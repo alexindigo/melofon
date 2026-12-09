@@ -1,10 +1,17 @@
 // Ordered core source ownership. Production HTTP early input is enabled by b08b.
-import { assert, assertEquals, assertThrows } from '@std/assert';
+import {
+  assert,
+  assertEquals,
+  assertNotEquals,
+  assertRejects,
+  assertThrows,
+} from '@std/assert';
 import {
   createPlayer,
   type PlaybackSource,
   type PlayerPersistence,
   type RepeatMode,
+  type ShuffleSettings,
 } from '../src/player.ts';
 import { createPlayback, type PlaybackSink } from '../src/playback.ts';
 import { createNotify } from '../src/notify.ts';
@@ -59,9 +66,19 @@ async function core(
     persistence?: PlayerPersistence;
     identity?: () => { id: bigint; epoch: bigint };
     state?: Pick<State, 'declare' | 'getTyped'>;
+    shuffle?: ShuffleSettings['method'];
+    startAt?: number;
   } = {},
 ) {
-  const player = createPlayer(), notify = createNotify();
+  const player = createPlayer({
+    ...(options.shuffle
+      ? {
+        shuffleSettings: { method: options.shuffle, reshuffleOnAdd: false },
+        rng: { int: () => 0 },
+      }
+      : {}),
+  });
+  const notify = createNotify();
   const playback = createPlayback({
     player,
     notify,
@@ -78,9 +95,11 @@ async function core(
   );
   await playback.setRepeat(options.repeat ?? 'off');
   await playback.setConsume(options.consume ?? false);
+  if (options.shuffle) await playback.setShuffle(true);
+  if (options.startAt !== undefined) player.play(options.startAt);
   await playback.play();
   const primary = playback.openSource(
-    entries[0].id,
+    player.status().current!.id,
     player.status().generation,
   )!;
   const identity = options.identity ?? (() => ({ id: 1n, epoch: 1n }));
@@ -133,6 +152,251 @@ async function core(
     },
   };
 }
+
+for (const shuffle of ['melofon', 'random'] as const) {
+  for (const overlap of [false, true]) {
+    test(`${shuffle} prepares the source that is promoted (overlap=${overlap})`, async () => {
+      const f = await core({ shuffle });
+      try {
+        const primary = f.primary.entryId;
+        const order = f.playback.queueView().items.map(({ id }) => id);
+        const next = await f.next();
+        assertNotEquals(next.source.entryId, primary);
+        if (shuffle === 'melofon') assertEquals(next.source.entryId, order[1]);
+        if (overlap) assert(f.playback.overlapSource(next.source, 221n));
+        f.sealed(f.primary);
+        await f.complete(f.primary, f.mapping);
+        assertEquals(f.player.status().current?.id, next.source.entryId);
+        assertEquals(f.playback.sourcePlanView().playing, next.source);
+        assertEquals(f.player.status().itemProgressMs, overlap ? 5 : 0);
+      } finally {
+        await f.close();
+      }
+    });
+  }
+}
+
+test('Melofon repeat-all discards an edited preview and publishes the exact prepared round', async () => {
+  const f = await core({ shuffle: 'melofon', repeat: 'all', startAt: 2 });
+  try {
+    const first = await f.playback.prepareNextSource(f.primary);
+    assert(first);
+    const order = f.playback.queueView().items.map(({ id }) => id);
+    await f.playback.queueMove(order[0], 1);
+    assert(first.source.signal.aborted);
+    const next = await f.next();
+    assertNotEquals(next.source, first.source);
+    const edited = f.playback.queueView().items.map(({ id }) => id);
+    assertEquals(edited, [order[1], order[0], order[2]]);
+    assert(f.playback.overlapSource(next.source, 221n));
+    f.sealed(f.primary);
+    await f.complete(f.primary, f.mapping);
+    assertEquals(f.player.status().current?.id, next.source.entryId);
+    assertEquals(f.playback.queueView().items[0].id, next.source.entryId);
+  } finally {
+    await f.close();
+  }
+});
+
+test('Random singleton growth revokes its repeated successor and then promotes the added entry', async () => {
+  const f = await core({ shuffle: 'random', items: [media] });
+  try {
+    const old = await f.playback.prepareNextSource(f.primary);
+    assertEquals(old?.source.entryId, f.entries[0].id);
+    const [added] = await f.playback.queueAddSources([media]);
+    assert(old?.source.signal.aborted);
+    const next = await f.next();
+    assertEquals(next.source.entryId, added.id);
+    f.sealed(f.primary);
+    await f.complete(f.primary, f.mapping);
+    assertEquals(f.player.status().current?.id, added.id);
+  } finally {
+    await f.close();
+  }
+});
+
+function missingStation(): QueueMedia {
+  assert(media.facts.kind === 'web');
+  return { reference: { kind: 'station', id: 'missing' }, facts: media.facts };
+}
+
+test('Random tries a playable C after failed picks', async () => {
+  const f = await core({
+    shuffle: 'random',
+    items: [media, missingStation(), media],
+    resolve: () => Promise.resolve(null),
+  });
+  try {
+    assertEquals(f.player.successorPlan('natural').randomUpcoming, [
+      2,
+      1,
+      2,
+      1,
+      2,
+      1,
+      2,
+      1,
+    ]);
+    const next = await f.next();
+    assertEquals(next.source.entryId, f.entries[2].id);
+    f.sealed(f.primary);
+    await f.complete(f.primary, f.mapping);
+    assertEquals(f.player.status().current?.id, f.entries[2].id);
+  } finally {
+    await f.close();
+  }
+});
+
+test('Random Next fallback never restarts the current song if another occurrence is playable', async () => {
+  const f = await core({
+    shuffle: 'random',
+    items: [missingStation(), media, media],
+    startAt: 1,
+    resolve: () => Promise.resolve(null),
+  });
+  try {
+    assertEquals(f.primary.entryId, f.entries[1].id);
+    assertEquals(f.player.successorPlan('natural').entryId, f.entries[0].id);
+    await f.playback.next();
+    assertEquals(f.player.status().current?.id, f.entries[2].id);
+    await f.playback.previous();
+    assertEquals(f.player.status().current?.id, f.entries[1].id);
+  } finally {
+    await f.close();
+  }
+});
+
+test('Random Previous skips an unavailable history entry without trying upcoming picks', async () => {
+  const f = await core({
+    shuffle: 'random',
+    items: [media, media, missingStation(), media],
+    startAt: 1,
+    resolve: () => Promise.resolve(null),
+  });
+  try {
+    f.player.play(2);
+    f.player.play(3);
+    assertEquals(f.player.successorPlan('natural').entryId, f.entries[0].id);
+    await f.playback.previous();
+    assertEquals(f.player.status().current?.id, f.entries[1].id);
+  } finally {
+    await f.close();
+  }
+});
+
+test('Shuffle settings retry after a load failure and cache the successful read', async () => {
+  let reads = 0;
+  const f = await core({
+    state: {
+      declare: () => {},
+      getTyped(key) {
+        if (key !== 'playback.shuffleMethod') return Promise.resolve(undefined);
+        return ++reads === 1
+          ? Promise.reject(new Error('settings temporarily unavailable'))
+          : Promise.resolve('random');
+      },
+    },
+  });
+  try {
+    await assertRejects(
+      async () => await f.playback.setShuffle(true),
+      Error,
+      'settings temporarily unavailable',
+    );
+    assertEquals(f.player.status().shuffle, false);
+    await f.playback.setShuffle(true);
+    assert(f.player.successorPlan('natural').randomUpcoming?.length);
+    await f.playback.setShuffle(false);
+    await f.playback.setShuffle(true);
+    assertEquals(reads, 2);
+  } finally {
+    await f.close();
+  }
+});
+
+test('Add and play with shuffle prepares the station at the final requested position', async () => {
+  const station: QueueMedia = {
+    ...media,
+    reference: { kind: 'station', id: 'b' },
+  };
+  assert(station.facts.kind === 'web');
+  const refreshed: QueueMedia = {
+    ...station,
+    facts: { ...station.facts, title: 'Refreshed station' },
+  };
+  const player = createPlayer({
+    shuffleSettings: { method: 'preshuffle', reshuffleOnAdd: false },
+    rng: { int: () => 0 },
+  });
+  const resolved: string[] = [];
+  const playback = createPlayback({
+    player,
+    notify: createNotify(),
+    cfg: {},
+    library: { getSong: () => Promise.resolve(null) },
+    nowPlaying: {} as NowPlaying,
+    resolveQueueReference(reference) {
+      assert(reference.kind === 'station');
+      resolved.push(reference.id);
+      return Promise.resolve(refreshed);
+    },
+  });
+  try {
+    const [a, b] = await playback.queueAddSources([media, station]);
+    const [c] = await playback.queueAddSources([media], {
+      shuffle: true,
+      play: true,
+      playbackFromPosition: 0,
+    });
+    assertEquals(playback.queueView().items.map(({ id }) => id), [
+      b.id,
+      c.id,
+      a.id,
+    ]);
+    assertEquals(resolved, ['b']);
+    assertEquals(player.status().current, { ...refreshed, id: b.id });
+  } finally {
+    await playback.close();
+  }
+});
+
+test('Random consume keeps the prepared B to C transition and exhausts the final entry', async () => {
+  const f = await core({ shuffle: 'random', consume: true });
+  try {
+    const first = f.player.successorPlan('natural');
+    const b = await f.next();
+    const projected = f.player.successorPlan('natural', undefined, {
+      plan: first,
+      entryId: b.source.entryId,
+    });
+    const c = await f.next(b.source);
+    assertEquals(b.source.entryId, f.entries[1].id);
+    assertEquals(c.source.entryId, f.entries[2].id);
+    assertEquals(
+      projected.randomUpcoming,
+      Array(8).fill(0).map((_, index) => f.entries[index % 2 === 0 ? 2 : 1].id),
+    );
+    f.sealed(f.primary);
+    f.sealed(b.source);
+    f.sealed(c.source);
+    assertEquals(await f.playback.prepareNextSource(c.source), null);
+    assert(f.playback.finishSources(c.source));
+    await f.complete(f.primary, f.mapping);
+    assertEquals(
+      f.player.successorPlan('natural').randomUpcoming,
+      projected.randomUpcoming,
+    );
+    assertEquals(f.player.status().current?.id, b.source.entryId);
+    assert(!c.source.signal.aborted);
+    await f.complete(b.source, b.mapping);
+    assertEquals(f.playback.sourcePlanView().playing, c.source);
+    await f.complete(c.source, c.mapping);
+    assertEquals(f.player.status().state, 'stop');
+    assertEquals(f.player.queue().items, []);
+  } finally {
+    await f.close();
+  }
+});
 
 for (const repeat of ['off', 'single', 'all'] as const) {
   for (const consume of [false, true]) {

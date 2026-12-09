@@ -46,9 +46,8 @@ import type {
   PlaybackCapacity,
   PlaybackReservation,
 } from './playback-capacity.ts';
-import { planSourceFailure } from './source-recovery.ts';
+import type { ShuffleSettings } from './player.ts';
 import {
-  planPlaybackSuccessor,
   reconcilePlaybackSuccessor,
   type SuccessorPlan,
 } from './playback-successor.ts';
@@ -120,6 +119,7 @@ interface ActivationPlan {
   items: PlannedOccurrence[];
   direction?: number;
   successor?: SuccessorPlan;
+  traversal?: 'next' | 'previous';
 }
 const existingOccurrences = (
   entries: readonly QueueEntry[],
@@ -127,10 +127,31 @@ const existingOccurrences = (
   entries.map(({ id, ...media }) => ({ kind: 'existing', entryId: id, media }));
 const newOccurrences = (media: QueueMedia[]): PlannedOccurrence[] =>
   media.map((item, offset) => ({ kind: 'new', offset, media: item }));
+function additionActivation(
+  addition: ReturnType<Player['planQueueAddition']>,
+  opts: QueueAddOptions,
+): ActivationPlan {
+  const offsets = new Map(addition.added.map(({ id }, offset) => [id, offset]));
+  const items = addition.items.map(
+    function occurrence({ id, ...media }): PlannedOccurrence {
+      const offset = offsets.get(id);
+      return offset === undefined
+        ? { kind: 'existing', entryId: id, media }
+        : { kind: 'new', offset, media };
+    },
+  );
+  const position = opts.playbackFromPosition;
+  const index = opts.startPlaying && addition.added.length
+    ? addition.items.findIndex(({ id }) => id === addition.added[0].id)
+    : position !== undefined
+    ? Math.min(Math.max(0, Math.trunc(position)), items.length - 1)
+    : addition.currentIndex ?? 0;
+  return { entry: items[index], items };
+}
 const existingActivation = (
   entries: readonly QueueEntry[],
   index: number,
-  options: Pick<ActivationPlan, 'direction'> = {},
+  options: Pick<ActivationPlan, 'direction' | 'traversal'> = {},
 ): ActivationPlan => {
   const items = existingOccurrences(entries);
   return { entry: items[index], items, ...options };
@@ -145,9 +166,33 @@ const successorActivation = (plan: SuccessorPlan): ActivationPlan => ({
 type Activate = (added?: QueueEntry[]) => AdvanceResult | void;
 type PrepareNew = (media: QueueMedia[]) => QueueMedia[];
 
+function activationCandidates(
+  player: Player,
+  activation: ActivationPlan,
+): PlannedOccurrence[] {
+  const { entry, items, direction = 1, traversal } = activation;
+  if (!entry) return [];
+  const index = items.indexOf(entry);
+  // Draft additions do not have public occurrence ids yet. A negative local
+  // key lets them participate in fallback without impersonating an existing id.
+  const key = (item: PlannedOccurrence) =>
+    item.kind === 'existing' ? item.entryId : -item.offset - 1;
+  const byId = new Map(items.map((item) => [key(item), item]));
+  const fallback = player.activationFallback(
+    [...byId.keys()],
+    key(entry),
+    direction,
+    traversal === 'next',
+  );
+  if (fallback) return [entry, ...fallback.map((id) => byId.get(id)!)];
+  return direction < 0
+    ? items.slice(0, index + 1).reverse()
+    : items.slice(index);
+}
+
 export interface QueueAddOptions {
   /** Core resolves destinations against the queue at the mutation boundary. */
-  where?: 'end' | 'next' | { position: number };
+  where?: 'end' | 'mix' | 'next' | { position: number };
   /** Start the first added occurrence; legacy play/from options stay unchanged. */
   startPlaying?: boolean;
   position?: number;
@@ -168,7 +213,7 @@ export interface QueueCopySnapshot {
 
 export interface QueueCopyOptions {
   mode: 'replace' | 'add';
-  where?: QueueAddOptions['where'];
+  where?: Exclude<QueueAddOptions['where'], 'mix'>;
   startPlaying?: boolean;
   expectedVersion?: number;
 }
@@ -380,7 +425,9 @@ export function createPlayback(deps: {
     media: QueueMedia,
     signal: AbortSignal,
   ) => Promise<QueueMedia>;
-  state?: Pick<State, 'declare' | 'getTyped'>;
+  state?:
+    & Pick<State, 'declare' | 'getTyped'>
+    & Partial<Pick<State, 'onChange'>>;
   log?: Log;
 }): Playback {
   const { player, library, outputs, notify, persistence } = deps;
@@ -453,6 +500,18 @@ export function createPlayback(deps: {
     default: defaultQueueLimit,
     description:
       'Maximum queue entries per server player; additions are atomic',
+  });
+  deps.state?.declare('playback.shuffleMethod', {
+    type: 'string',
+    enum: ['melofon', 'preshuffle', 'random'],
+    default: 'melofon',
+    description: 'How shuffle orders songs, for every player',
+  });
+  deps.state?.declare('playback.reshuffleOnAdd', {
+    type: 'boolean',
+    default: false,
+    description:
+      'Adding songs while shuffled reshuffles everything still to come',
   });
   const queueLimit = async () =>
     Number(
@@ -584,19 +643,11 @@ export function createPlayback(deps: {
     reason: SuccessorPlan['reason'],
     after?: PlaybackSource,
   ): SuccessorPlan | null => {
-    const view = player.status(), queue = player.queue();
-    let items = queue.items, currentEntryId = view.current?.id;
+    let projected: { plan: SuccessorPlan; entryId: number } | undefined;
     if (after && after !== sourcePlans.playing) {
       let found = false;
       for (const record of sourcePlans.admitted) {
-        const current = planPlaybackSuccessor({
-          reason: 'natural',
-          revision: queue.version,
-          items,
-          currentEntryId,
-          repeat: view.repeat,
-          consume: view.consume,
-        });
+        const current = player.successorPlan('natural', undefined, projected);
         const plan = reconcilePlaybackSuccessor(
           record.plan,
           current,
@@ -605,8 +656,7 @@ export function createPlayback(deps: {
         if (!plan || !record.source || record.source.signal.aborted) {
           return null;
         }
-        items = [...plan.items];
-        currentEntryId = record.source.entryId;
+        projected = { plan, entryId: record.source.entryId };
         if (record.source === after) {
           found = true;
           break;
@@ -614,15 +664,7 @@ export function createPlayback(deps: {
       }
       if (!found) return null;
     }
-    return planPlaybackSuccessor({
-      reason,
-      revision: queue.version,
-      items,
-      currentEntryId,
-      repeat: view.repeat,
-      consume: view.consume,
-      failed: failedSources,
-    });
+    return player.successorPlan(reason, failedSources, projected);
   };
   const needsPreparation = (item: QueueMedia) =>
     deps.prepareQueueMedia && item.facts.kind === 'web' &&
@@ -663,7 +705,11 @@ export function createPlayback(deps: {
   let targets = targetKey();
   const transition = <T>(
     starts: boolean,
-    commit: (activate: Activate, prepareNew: PrepareNew) => T,
+    commit: (
+      activate: Activate,
+      prepareNew: PrepareNew,
+      fallbackId?: number | null,
+    ) => T,
     authority?: PlaybackAuthority,
     activation?: ActivationPlan,
     submitted?: CommandHandle,
@@ -679,12 +725,14 @@ export function createPlayback(deps: {
       const current = () => externalCurrent() && command.isCurrent();
       if (!current()) throw cancelled();
       const before = player.queue().items;
-      const items = activation?.items ?? [];
       const candidate = activation?.entry;
       const needsResolution = starts && activation && candidate &&
         (deps.resolveQueueReference &&
             candidate.media.reference.kind === 'station' ||
           needsPreparation(candidate.media));
+      const ordered = needsResolution
+        ? activationCandidates(player, activation)
+        : [];
       const pendingBookmark =
         bookmark?.generation === player.status().generation
           ? bookmark.position
@@ -805,14 +853,7 @@ export function createPlayback(deps: {
           | undefined;
         if (needsResolution) {
           selected = null;
-          let index = items.indexOf(candidate);
-          for (
-            let visited = 0;
-            visited < items.length;
-            visited++
-          ) {
-            if (index < 0 || index >= items.length) break;
-            const item = items[index];
+          for (const item of ordered) {
             let media = item.media.reference.kind === 'station' &&
                 deps.resolveQueueReference
               ? await deps.resolveQueueReference!(item.media.reference)
@@ -825,7 +866,6 @@ export function createPlayback(deps: {
               selected = { occurrence: item, media };
               break;
             }
-            index += activation.direction ?? 1;
           }
         }
         if (starts && selected !== null) {
@@ -852,6 +892,14 @@ export function createPlayback(deps: {
         ) {
           throw cancelled();
         }
+        const traversal = activation?.traversal;
+        const fallbackId = traversal && selected !== undefined
+          ? selected === null
+            ? null
+            : selected.occurrence !== candidate
+            ? entryId
+            : undefined
+          : undefined;
         const result = commitStart(reservation, () =>
           commit((added) => {
             if (selected === undefined) return;
@@ -865,7 +913,7 @@ export function createPlayback(deps: {
             if (occurrence.kind === 'existing') {
               player.replaceOccurrence(occurrence.entryId, selected.media);
             }
-            if (occurrence !== candidate) {
+            if (occurrence !== candidate && fallbackId === undefined) {
               const id = occurrence.kind === 'existing'
                 ? occurrence.entryId
                 : added![occurrence.offset].id;
@@ -878,7 +926,7 @@ export function createPlayback(deps: {
                 offset === occurrence.offset ? selected!.media : item
               )
               : media;
-          }));
+          }, fallbackId));
         if (selected !== undefined) {
           flushQueue();
           emit(['queue']);
@@ -1265,8 +1313,6 @@ export function createPlayback(deps: {
       ? currentIndex + 1
       : typeof opts.where === 'object'
       ? opts.where.position
-      : opts.where === 'end'
-      ? future.length
       : opts.position;
     const at = Math.min(
       Math.max(0, Math.trunc(position ?? future.length)),
@@ -1280,31 +1326,30 @@ export function createPlayback(deps: {
         ? at
         : opts.playbackFromPosition,
     };
-    // Incoming occurrences are copied as media and receive fresh ids at commit.
-    // Only entries already in the destination carry occurrence identity in the
-    // activation plan; a source id must never be mistaken for a destination id.
-    const items = [
-      ...existingOccurrences(future.slice(0, at)),
-      ...newOccurrences(media),
-      ...existingOccurrences(future.slice(at)),
-    ];
-    const oldCurrent = player.status().current;
-    const index = opts.playbackFromPosition !== undefined
-      ? Math.min(Math.max(0, Math.trunc(opts.playbackFromPosition)), size - 1)
-      : oldCurrent && !opts.clear
-      ? items.findIndex((item) =>
-        item.kind === 'existing' && item.entryId === oldCurrent.id
-      )
-      : 0;
+    const addition = player.planQueueAddition(media, {
+      position: opts.where === 'mix'
+        ? 'mix'
+        : position === undefined
+        ? undefined
+        : at,
+      firstId,
+      clear: opts.clear,
+      shuffle: opts.shuffle,
+    });
     const commit = (
       activate: Activate,
       prepareNew: PrepareNew = (media) => media,
     ) => {
       checkSize(media.length, opts, limit);
-      if (opts.clear) player.queueClear();
-      const added = player.queueAddSources(prepareNew(media), at, firstId);
-      if (opts.shuffle !== undefined) player.setShuffle(opts.shuffle);
-      if (opts.play) player.play(opts.playbackFromPosition);
+      const added = addition.commit(prepareNew(media));
+      if (added === null) {
+        throw new PlaybackError(
+          'playback_cancelled',
+          'Queue addition cancelled',
+        );
+      }
+      if (opts.startPlaying && added.length) player.playOccurrence(added[0].id);
+      else if (opts.play) player.play(opts.playbackFromPosition);
       activate(added);
       record(
         'queueAdd',
@@ -1342,7 +1387,7 @@ export function createPlayback(deps: {
       undefined,
       opts.clear || opts.playbackFromPosition !== undefined ||
         player.status().state !== 'play'
-        ? { entry: items[index], items }
+        ? additionActivation(addition, opts)
         : undefined,
       submitted,
     );
@@ -1468,7 +1513,9 @@ export function createPlayback(deps: {
         if (!deps.state) return resolved();
         return queueLimit().then((value) => {
           limit = value;
-          return resolved();
+          return opts.shuffle === true
+            ? withShuffleSettings(resolved)
+            : resolved();
         });
       };
       try {
@@ -1503,15 +1550,7 @@ export function createPlayback(deps: {
         const command = submitCommand();
         const advance = async (): Promise<void> => {
           const view = player.status();
-          const queue = player.queue();
-          const plan = planSourceFailure(
-            queue.items,
-            view.current?.id,
-            failedSources,
-            view.repeat,
-            view.consume,
-            queue.version,
-          );
+          const plan = player.successorPlan('failure', failedSources);
           await transition(
             plan.entryId !== null,
             (activate) => {
@@ -1596,6 +1635,57 @@ export function createPlayback(deps: {
       emit(['player']);
     }
   };
+  const settings: Partial<ShuffleSettings> = {};
+  let initialShuffleSettings: Promise<void> | undefined;
+  function configuredShuffleMethod(value: unknown): ShuffleSettings['method'] {
+    return value === 'preshuffle' || value === 'random' ? value : 'melofon';
+  }
+  function applyShuffleSettings() {
+    player.configureShuffle({
+      method: settings.method ?? 'melofon',
+      reshuffleOnAdd: settings.reshuffleOnAdd ?? false,
+    });
+  }
+  function withShuffleSettings<T>(run: () => T | Promise<T>): T | Promise<T> {
+    const state = deps.state;
+    if (!state) return run();
+    return operations.runImmediate(async (operation) => {
+      initialShuffleSettings ??= Promise.all([
+        state.getTyped('playback.shuffleMethod'),
+        state.getTyped('playback.reshuffleOnAdd'),
+      ]).then(function loadSettings([method, reshuffle]) {
+        if (operations.closed) return;
+        settings.method ??= configuredShuffleMethod(method);
+        settings.reshuffleOnAdd ??= reshuffle === true;
+        applyShuffleSettings();
+      }).catch(function forgetFailedSettingsLoad(error) {
+        initialShuffleSettings = undefined;
+        throw error;
+      });
+      await initialShuffleSettings;
+      operation.signal.throwIfAborted();
+      return run();
+    });
+  }
+  const unsubscribeShuffle = deps.state?.onChange?.(
+    function shuffleSettingChanged(key, value) {
+      if (key === 'playback.reshuffleOnAdd') {
+        settings.reshuffleOnAdd = value === 'true';
+        if (settings.method !== undefined) applyShuffleSettings();
+        return;
+      }
+      if (key !== 'playback.shuffleMethod') return;
+      const method = configuredShuffleMethod(value);
+      if (settings.method === method) return;
+      settings.method = method;
+      if (player.status().shuffle) submitCommand();
+      applyShuffleSettings();
+      if (player.status().shuffle) {
+        flushState();
+        emit(['options']);
+      }
+    },
+  );
   return {
     attachSink(sink) {
       requireOpen();
@@ -1976,40 +2066,36 @@ export function createPlayback(deps: {
     },
     next(source) {
       const queue = player.queue().items;
-      const current = player.status().current;
-      const next = current
-        ? queue.findIndex((row) => row.id === current.id) + 1
-        : 0;
+      const next = player.traversalIndex('next');
       return transition(
-        next < queue.length,
-        (activate) => {
-          player.next();
+        next >= 0 && next < queue.length,
+        (activate, _prepareNew, fallbackId) => {
+          if (fallbackId !== null) player.next(fallbackId);
           activate();
           record('next', undefined, source, player.status().state);
           flushState();
           emit(['player']);
         },
         undefined,
-        existingActivation(queue, next),
+        existingActivation(queue, next, { traversal: 'next' }),
       );
     },
     previous(source) {
-      const view = player.status();
-      const index = Math.max(
-        0,
-        player.queue().items.findIndex((e) => e.id === view.current?.id) - 1,
-      );
+      const index = player.traversalIndex('previous');
       return transition(
         player.queue().items.length > 0,
-        (activate) => {
-          player.previous();
+        (activate, _prepareNew, fallbackId) => {
+          if (fallbackId !== null) player.previous(fallbackId);
           activate();
           record('previous', undefined, source, player.status().state);
           flushState();
           emit(['player']);
         },
         undefined,
-        existingActivation(player.queue().items, index, { direction: -1 }),
+        existingActivation(player.queue().items, index, {
+          direction: -1,
+          traversal: 'previous',
+        }),
       );
     },
     restart(source) {
@@ -2034,14 +2120,22 @@ export function createPlayback(deps: {
     },
     setShuffle(on, source) {
       requireOpen();
-      submitCommand();
-      player.setShuffle(on);
-      record('shuffle', `shuffle=${on}`, source, 'none', false, {
-        shuffle: on,
+      const command = submitCommand();
+      return withShuffleSettings(function changeShuffle() {
+        if (!command.isCurrent()) {
+          throw new PlaybackError(
+            'playback_cancelled',
+            'Shuffle command cancelled',
+          );
+        }
+        player.setShuffle(on);
+        record('shuffle', `shuffle=${on}`, source, 'none', false, {
+          shuffle: on,
+        });
+        flushState();
+        emit(['options']);
+        return afterMutation(undefined);
       });
-      flushState();
-      emit(['options']);
-      return afterMutation(undefined);
     },
     setConsume(on, source) {
       requireOpen();
@@ -2495,15 +2589,7 @@ export function createPlayback(deps: {
         const command = sourcePlans.reading?.command ?? submitCommand();
         const advance = (): void | Promise<void> => {
           const view = player.status();
-          const queue = player.queue();
-          const plan = planPlaybackSuccessor({
-            reason: 'natural',
-            revision: queue.version,
-            items: queue.items,
-            currentEntryId: view.current?.id,
-            repeat: view.repeat,
-            consume: view.consume,
-          });
+          const plan = player.successorPlan('natural');
           const commit = (activate: Activate) => {
             if (player.status().generation !== view.generation) return;
             const result = activate();
@@ -2546,70 +2632,77 @@ export function createPlayback(deps: {
       });
     },
 
-    restore: (snapshot) =>
-      operations.runImmediate(() => {
-        requireOpen();
-        cancelAdditions();
-        const command = submitCommand();
-        const index = snapshot.currentIndex ?? 0;
-        const candidate = snapshot.queue[index];
-        const prepareUrl = deps.prepareQueueMedia &&
-          candidate?.facts.kind === 'web' && candidate.facts.mode === 'unknown';
-        const commit = (restored = snapshot, activate?: Activate) => {
-          player.restore(restored);
-          activate?.();
-          record(
-            'restore',
-            undefined,
-            { kind: 'internal', via: 'restore' },
-            restored.state,
-          );
-          announcedCommander = commander;
-          announcedQueueVersion = player.queue().version;
-          if (restored.queueChanged) flushQueue();
-          emit(['queue', 'player', 'options']);
-        };
-        if (
-          snapshot.state !== 'play' || !snapshot.queue.length ||
-          !deps.targets && !prepareUrl && !needsCapacity()
-        ) {
-          return commit();
-        }
-        return (async () => {
-          await transition(
-            true,
-            (activate) => {
-              commit(snapshot, activate);
+    restore: (snapshot) => {
+      function restorePlayer() {
+        return operations.runImmediate(() => {
+          requireOpen();
+          cancelAdditions();
+          const command = submitCommand();
+          const index = snapshot.currentIndex ?? 0;
+          const candidate = snapshot.queue[index];
+          const prepareUrl = deps.prepareQueueMedia &&
+            candidate?.facts.kind === 'web' &&
+            candidate.facts.mode === 'unknown';
+          const commit = (restored = snapshot, activate?: Activate) => {
+            player.restore(restored);
+            activate?.();
+            record(
+              'restore',
+              undefined,
+              { kind: 'internal', via: 'restore' },
+              restored.state,
+            );
+            announcedCommander = commander;
+            announcedQueueVersion = player.queue().version;
+            if (restored.queueChanged) flushQueue();
+            emit(['queue', 'player', 'options']);
+          };
+          if (
+            snapshot.state !== 'play' || !snapshot.queue.length ||
+            !deps.targets && !prepareUrl && !needsCapacity()
+          ) {
+            return commit();
+          }
+          return (async () => {
+            await transition(
+              true,
+              (activate) => {
+                commit(snapshot, activate);
+              },
+              undefined,
+              existingActivation(snapshot.queue, index),
+              command,
+            );
+          })().catch(
+            (error) => {
+              requireOpen();
+              if (!command.isCurrent()) {
+                throw new PlaybackError(
+                  'playback_cancelled',
+                  'Restore cancelled',
+                );
+              }
+              if (
+                error instanceof PlaybackError &&
+                  error.code === 'target_unavailable' ||
+                error instanceof PlaybackError && error.code === 'no_target'
+              ) commit({ ...snapshot, state: 'pause' });
+              else if (prepareUrl && !(error instanceof PlaybackError)) {
+                log.event('media_failed', {
+                  operation: 'prepare-restored-source',
+                  path: String(candidate.id),
+                  error,
+                });
+                commit({ ...snapshot, state: 'pause' });
+              } else throw error;
             },
-            undefined,
-            existingActivation(snapshot.queue, index),
-            command,
           );
-        })().catch(
-          (error) => {
-            requireOpen();
-            if (!command.isCurrent()) {
-              throw new PlaybackError(
-                'playback_cancelled',
-                'Restore cancelled',
-              );
-            }
-            if (
-              error instanceof PlaybackError &&
-                error.code === 'target_unavailable' ||
-              error instanceof PlaybackError && error.code === 'no_target'
-            ) commit({ ...snapshot, state: 'pause' });
-            else if (prepareUrl && !(error instanceof PlaybackError)) {
-              log.event('media_failed', {
-                operation: 'prepare-restored-source',
-                path: String(candidate.id),
-                error,
-              });
-              commit({ ...snapshot, state: 'pause' });
-            } else throw error;
-          },
-        );
-      }),
+        });
+      }
+      return snapshot.shuffle
+        ? withShuffleSettings(restorePlayer)
+        : restorePlayer();
+    },
 
     checkpoint: flushState,
     playerView: () => player.status(),
@@ -2648,6 +2741,7 @@ export function createPlayback(deps: {
       // Revoke a parked source even if its boot is being closed separately.
       if (sourcePlans.playing) player.cancelSource(sourcePlans.playing);
       unsubscribeOutputs?.();
+      unsubscribeShuffle?.();
       if (tick !== null) clearInterval(tick);
       void Promise.all([
         settled,

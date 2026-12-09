@@ -154,7 +154,7 @@ Deno.test('playback commands emit: engine → player/options/volume/queue', () =
   playback.setShuffle(true);
   playback.setRepeat('all');
   playback.setConsume(true);
-  assertEquals(events, [['options'], ['options'], ['options']]);
+  assertEquals(events, [['options', 'queue'], ['options'], ['options']]);
 
   events.length = 0;
   playback.setVolume({ volume: 70 });

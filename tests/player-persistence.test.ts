@@ -140,6 +140,7 @@ Deno.test('queue, state, and position survive a restart', async () => {
   playback.seek({ positionMs: 4000 });
   playback.setRepeat('all');
   playback.setShuffle(true);
+  const version = playback.queueView().version;
   await persistence.drain();
   await close(true); // keep the dir — the "restart" reopens it
 
@@ -147,7 +148,7 @@ Deno.test('queue, state, and position survive a restart', async () => {
   try {
     assertEquals(
       await restarted.persistence.loadQueue(),
-      songQueue(songs.map((s) => s.id)),
+      { ...songQueue(songs.map((s) => s.id)), version },
       'queue ids in order',
     );
     const saved = await restarted.persistence.loadPlayerState();

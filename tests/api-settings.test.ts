@@ -18,6 +18,10 @@ import { createAnnotation } from '../src/annotation.ts';
 import { createListens } from '../src/listens.ts';
 import { tagged } from './helpers/tagged.ts';
 import { seedFirstUser } from '../src/users.ts';
+import { createPlayer } from '../src/player.ts';
+import { createPlayback, type Playback } from '../src/playback.ts';
+import type { NowPlaying } from '../src/nowplaying.ts';
+import type { SongRow } from '../src/library.ts';
 
 const base = '/api/v1/admin/settings';
 type Fixture = Awaited<ReturnType<typeof apiFixture>>;
@@ -79,6 +83,62 @@ function declare(f: Fixture) {
     default: 'hello',
   });
 }
+
+Deno.test('API settings lists shuffle defaults and changing the method reaches an open shuffled player', async () => {
+  let playback: Playback | undefined;
+  const player = createPlayer({ rng: { int: () => 0 } });
+  const f = await apiFixture({
+    services(f) {
+      playback = createPlayback({
+        player,
+        nowPlaying: {} as NowPlaying,
+        library: createLibrary(f.store),
+        cfg: {},
+        state: f.state,
+      });
+      return Promise.resolve({});
+    },
+  });
+  try {
+    const { credential } = await f.login();
+    const settings = await list(f, credential);
+    for (
+      const [key, value] of [
+        ['playback.shuffleMethod', 'melofon'],
+        ['playback.reshuffleOnAdd', false],
+      ] as const
+    ) {
+      const setting = settings.find((row) => row.key === key);
+      assertEquals(setting?.default, value);
+      assertEquals(setting?.value, value);
+    }
+    player.queueAdd(['A', 'B', 'C', 'D'].map((id) =>
+      ({
+        id,
+        artistId: id,
+        albumId: id,
+        durationMs: 1000,
+      }) as SongRow
+    ));
+    await playback!.play();
+    await playback!.setShuffle(true);
+    assertEquals(player.queue().items.map(({ id }) => id), [1, 3, 4, 2]);
+    const before = player.status();
+    const response = await change(f, credential, [{
+      key: 'playback.shuffleMethod',
+      revision: 0,
+      value: 'random',
+    }]);
+    assertEquals(response.status, 200, await response.text());
+    assertEquals(player.queue().items.map(({ id }) => id), [1, 2, 3, 4]);
+    assertEquals(player.status().current, before.current);
+    assertEquals(player.status().generation, before.generation);
+    assertEquals(player.successorPlan('natural').randomUpcoming?.length, 8);
+  } finally {
+    await playback?.close();
+    await f.close();
+  }
+});
 
 Deno.test('API settings: complete declaration inventory, schemas and owners include unset keys and inactive hats', async () => {
   let runner: Awaited<ReturnType<typeof createLookupRunner>> | undefined;

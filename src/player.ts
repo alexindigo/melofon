@@ -35,8 +35,20 @@ import type { SettingValue } from './settings-schema.ts';
 import { SpeakerError } from './speaker-errors.ts';
 import { outputPlayerId } from './player-outputs.ts';
 import { planSourceFailure } from './source-recovery.ts';
+import { createRandomSource, type RandomSource } from './random-source.ts';
 import {
+  fisherYates,
+  mixInto,
+  orderAfterShuffleOff,
+  pickRandom,
+  restoreOriginalOrder,
+  type ShuffleMethod,
+  spreadOrder,
+} from './shuffle.ts';
+import {
+  orderedRandomCandidates,
   planPlaybackSuccessor,
+  type RoundPreview,
   type SuccessorPlan,
 } from './playback-successor.ts';
 import { type Log, scopedLog } from './logging.ts';
@@ -50,6 +62,10 @@ import {
 
 export type PlayerState = 'play' | 'pause' | 'stop';
 export type RepeatMode = 'off' | 'all' | 'single';
+export interface ShuffleSettings {
+  method: ShuffleMethod;
+  reshuffleOnAdd: boolean;
+}
 
 /** Provenance for an engine-affecting command (plan command-provenance):
  * who asked, from where. 'http' for hat/core requests; 'internal' for
@@ -282,6 +298,24 @@ export async function planRestore(opts: {
   };
 }
 
+interface QueueAddition {
+  readonly added: readonly QueueEntry[];
+  readonly items: readonly QueueEntry[];
+  readonly currentIndex: number | null;
+  commit(prepared: QueueMedia[]): QueueEntry[] | null;
+}
+
+function sameOccurrenceOrder(
+  left: readonly QueueEntry[],
+  right: readonly QueueEntry[],
+): boolean {
+  return left === right || left.length === right.length && left.every(
+        function sameOccurrence(entry, index) {
+          return entry.id === right[index].id;
+        },
+      );
+}
+
 export interface Player {
   status(): PlayerStatus;
   /** A physical sink requires native completion even before/after its reader.
@@ -328,11 +362,19 @@ export interface Player {
   toggle(): void;
   /** Move within the queue and start playback (OwnTone semantics); next past
    * the last item stops. */
-  next(): void;
-  previous(): void;
+  traversalIndex(direction: 'next' | 'previous'): number;
+  next(fallbackId?: number): void;
+  activationFallback(
+    eligibleIds: readonly number[],
+    chosenId: number,
+    direction: number,
+    wrap: boolean,
+  ): readonly number[] | undefined;
+  previous(fallbackId?: number): void;
   /** Reset the current song without changing play/pause; no current is a no-op. */
   restart(): void;
   setShuffle(on: boolean): void;
+  configureShuffle(settings: ShuffleSettings): void;
   setConsume(on: boolean): void;
   setRepeat(mode: RepeatMode): void;
   setCrossfade(ms: number): void;
@@ -351,13 +393,23 @@ export interface Player {
   /** Appends — or inserts at 0-based `position` (OwnTone queue add
    * semantics: omit = append). Inserting at/before the current item shifts
    * it so it stays current. */
-  queueAdd(songs: SongRow[], position?: number): QueueEntry[];
+  queueAdd(songs: SongRow[], position?: number | 'mix'): QueueEntry[];
   /** Core-only additive path for resolved media; hats retain catalog admission. */
   queueAddSources(
     media: QueueMedia[],
-    position?: number,
+    position?: number | 'mix',
     firstId?: number,
   ): QueueEntry[];
+  /** Plan once before source preparation; null on commit if its basis changed. */
+  planQueueAddition(
+    media: QueueMedia[],
+    options: {
+      position?: number | 'mix';
+      firstId?: number;
+      clear?: boolean;
+      shuffle?: boolean;
+    },
+  ): QueueAddition;
   /** Clears the queue and stops playback. */
   queueClear(): void;
   /** Remove one occurrence; current advances without changing play/pause. */
@@ -373,6 +425,11 @@ export interface Player {
   advanceEnded(): AdvanceResult;
   /** Exhausted sources bypass repeat-single; failed occurrences cannot wrap. */
   advanceFailed(failed: ReadonlySet<number>): AdvanceResult;
+  successorPlan(
+    reason: SuccessorPlan['reason'],
+    failed?: ReadonlySet<number>,
+    after?: { plan: SuccessorPlan; entryId: number },
+  ): SuccessorPlan;
   /** Apply exactly the prepared occurrence/effects, only in its captured revision. */
   applySuccessor(
     plan: SuccessorPlan,
@@ -540,16 +597,36 @@ export function createPlayer(options: {
   monotonicNow?: () => number;
   volume?: number;
   crossfadeMs?: number;
+  shuffleSettings?: ShuffleSettings;
+  rng?: RandomSource;
 } = {}): Player {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
-  let items: QueueEntry[] = [];
+  let items: readonly QueueEntry[] = [];
   let version = 0;
   let nextId = 1;
   let state: PlayerState = 'stop';
   let repeat: RepeatMode = 'off';
   let consume = false;
   let shuffle = false;
+  let shuffleSettings = options.shuffleSettings ?? {
+    method: 'melofon',
+    reshuffleOnAdd: false,
+  } as const;
+  const rng = options.rng ?? createRandomSource();
+  const originalPos = new Map<number, number>();
+  let randomUpcoming: readonly number[] = [];
+  let roundHistory: number[] = [];
+  let historyCursor = -1;
+  const removedQueues = new WeakMap<
+    readonly QueueEntry[],
+    Map<number, readonly QueueEntry[]>
+  >();
+  const projectedPicks = new WeakMap<
+    readonly QueueEntry[],
+    WeakMap<readonly number[], Map<number, readonly number[]>>
+  >();
+  let roundPreviews = new WeakMap<readonly QueueEntry[], RoundPreview>();
   let volume = clampVolume(options.volume ?? 50);
   let crossfadeMs = options.crossfadeMs ?? 0;
   crossfadeFrames(crossfadeMs);
@@ -598,19 +675,14 @@ export function createPlayer(options: {
     const old = source;
     source = null;
     playbackRate = 0;
-    if (old) {
-      items = items.map((entry) => {
-        if (
-          entry.id !== old.token.entryId || entry.facts.kind !== 'web' ||
-          entry.reference.kind === 'song' ||
-          entry.facts.streamTitle === null && entry.facts.streamUrl === null
-        ) return entry;
-        version++;
-        return {
-          id: entry.id,
-          reference: entry.reference,
-          facts: { ...entry.facts, streamTitle: null, streamUrl: null },
-        };
+    const entry = old && items.find(({ id }) => id === old.token.entryId);
+    if (
+      entry?.facts.kind === 'web' && entry.reference.kind !== 'song' &&
+      (entry.facts.streamTitle !== null || entry.facts.streamUrl !== null)
+    ) {
+      replaceOccurrence(entry.id, {
+        reference: entry.reference,
+        facts: { ...entry.facts, streamTitle: null, streamUrl: null },
       });
     }
     old?.controller.abort();
@@ -636,6 +708,359 @@ export function createPlayer(options: {
   const currentEntry = (): QueueEntry | null =>
     currentIndex === null ? null : items[currentIndex] ?? null;
 
+  function activeShuffle(): ShuffleMethod | undefined {
+    return shuffle ? shuffleSettings.method : undefined;
+  }
+
+  function recordOriginalOrder() {
+    originalPos.clear();
+    for (const [position, entry] of items.entries()) {
+      originalPos.set(entry.id, position);
+    }
+  }
+
+  function rememberOriginalAdd(
+    added: readonly QueueEntry[],
+    positions = originalPos,
+  ) {
+    if (!positions.size && activeShuffle() !== 'melofon') return;
+    let position = -1;
+    for (const value of positions.values()) {
+      position = Math.max(position, value);
+    }
+    for (const entry of added) positions.set(entry.id, ++position);
+  }
+
+  function clearHistory() {
+    roundHistory = [];
+    historyCursor = -1;
+  }
+
+  function clearShuffleRun() {
+    randomUpcoming = [];
+    clearHistory();
+  }
+
+  function rememberSelection(
+    previous: number | undefined,
+    selected: number | undefined,
+  ) {
+    const method = activeShuffle();
+    if (!selected || method !== 'melofon' && method !== 'random') return;
+    if (roundHistory[historyCursor] === selected) return;
+    if (method === 'melofon' && roundHistory[historyCursor + 1] === selected) {
+      historyCursor++;
+      return;
+    }
+    if (previous !== undefined && roundHistory.at(-1) !== previous) {
+      roundHistory.push(previous);
+    }
+    roundHistory.push(selected);
+    if (method === 'random' && roundHistory.length > 101) {
+      roundHistory = roundHistory.slice(-101);
+    }
+    historyCursor = roundHistory.length - 1;
+  }
+
+  function forgetHistory(id: number) {
+    let cursor = -1;
+    roundHistory = roundHistory.filter(function keepVisit(visit, index) {
+      if (visit === id) return false;
+      if (index <= historyCursor) cursor++;
+      return true;
+    });
+    historyCursor = cursor;
+  }
+
+  function reconcilePicks(
+    pool: readonly QueueEntry[],
+    picks: readonly number[],
+    current: number | undefined,
+  ): number[] {
+    if (!pool.length) return [];
+    const eligible = new Set(pool.map(({ id }) => id));
+    const reconciled: number[] = [];
+    let previous = current;
+    for (const pick of picks) {
+      if (!eligible.has(pick)) continue;
+      if (pool.length > 1 && pick === previous) break;
+      reconciled.push(pick);
+      previous = pick;
+    }
+    while (reconciled.length < 8) {
+      previous = pickRandom(pool, previous, rng)!.id;
+      reconciled.push(previous);
+    }
+    return reconciled;
+  }
+
+  function refillRandom() {
+    if (activeShuffle() !== 'random' || !items.length) return;
+    const picks = [...randomUpcoming];
+    let previous = picks.at(-1) ?? currentEntry()?.id;
+    while (picks.length < 8) {
+      previous = pickRandom(items, previous, rng)!.id;
+      picks.push(previous);
+    }
+    randomUpcoming = picks;
+  }
+
+  function forgetOccurrence(id: number) {
+    originalPos.delete(id);
+    forgetHistory(id);
+    randomUpcoming = randomUpcoming.filter((pick) => pick !== id);
+  }
+
+  // Pool edits preserve the valid prefix of the published pick chain. An
+  // invalid pick (including repetitions inherited from a singleton) re-chains
+  // the rest from the last valid pick in the new pool.
+  function reconcileRandomPool() {
+    if (activeShuffle() !== 'random') return;
+    randomUpcoming = reconcilePicks(items, randomUpcoming, currentEntry()?.id);
+  }
+
+  function resetRandomUpcoming() {
+    randomUpcoming = [];
+    refillRandom();
+  }
+
+  function ordered(entries: readonly QueueEntry[], method: ShuffleMethod) {
+    if (method === 'melofon') return spreadOrder(entries, rng);
+    return fisherYates(entries, rng);
+  }
+
+  function orderForShuffleChange(
+    list: readonly QueueEntry[],
+    index: number | null,
+    on: boolean,
+    positions: ReadonlyMap<number, number>,
+  ): readonly QueueEntry[] {
+    const method = shuffleSettings.method;
+    if (shuffle === on || method === 'random') return list;
+    if (!on) {
+      return method === 'melofon' && positions.size
+        ? orderAfterShuffleOff(list, index, positions, roundHistory)
+        : list;
+    }
+    const split = (index ?? -1) + 1;
+    return [...list.slice(0, split), ...ordered(list.slice(split), method)];
+  }
+
+  function applyShuffleChange(on: boolean, order: readonly QueueEntry[]) {
+    if (shuffle === on) return;
+    shuffle = on;
+    roundPreviews = new WeakMap();
+    const method = shuffleSettings.method;
+    if (method === 'random') {
+      clearShuffleRun();
+      if (on) {
+        originalPos.clear();
+        rememberSelection(undefined, currentEntry()?.id);
+        refillRandom();
+      }
+      return;
+    }
+    if (!on) {
+      if (items !== order) {
+        const current = currentEntry()?.id;
+        items = order;
+        if (current !== undefined) {
+          currentIndex = items.findIndex(({ id }) => id === current);
+        }
+        version++;
+      }
+      clearHistory();
+      return;
+    }
+    if (method === 'melofon') {
+      recordOriginalOrder();
+      roundHistory = items.slice(0, (currentIndex ?? -1) + 1).map(({ id }) =>
+        id
+      );
+      historyCursor = roundHistory.length - 1;
+    } else originalPos.clear();
+    items = order;
+    version++;
+  }
+
+  function setShuffle(on: boolean) {
+    applyShuffleChange(
+      on,
+      orderForShuffleChange(items, currentIndex, on, originalPos),
+    );
+  }
+
+  function replaceOccurrence(entryId: number, media: QueueMedia): boolean {
+    if (!items.some(({ id }) => id === entryId)) return false;
+    const updated = { ...media, id: entryId };
+    function withUpdatedOccurrence(entry: QueueEntry): QueueEntry {
+      return entry.id === entryId ? updated : entry;
+    }
+    const next = items.map(withUpdatedOccurrence);
+    const preview = roundPreviews.get(items);
+    if (preview) {
+      // Facts change, not the order or membership that owns the preview.
+      roundPreviews.set(next, {
+        order: preview.order,
+        items: Object.freeze(preview.items.map(withUpdatedOccurrence)),
+      });
+    }
+    items = next;
+    version++;
+    return true;
+  }
+
+  function roundPreview(base: readonly QueueEntry[]): RoundPreview {
+    let preview = roundPreviews.get(base);
+    if (!preview) {
+      const next = Object.freeze(
+        shuffle
+          ? spreadOrder(base, rng)
+          : restoreOriginalOrder(base, originalPos),
+      );
+      preview = { order: Object.freeze(next.map(({ id }) => id)), items: next };
+      roundPreviews.set(base, preview);
+    }
+    return preview;
+  }
+
+  function queueAfterConsume(
+    list: readonly QueueEntry[],
+    removed: number,
+  ): readonly QueueEntry[] {
+    let byId = removedQueues.get(list);
+    if (!byId) removedQueues.set(list, byId = new Map());
+    let remaining = byId.get(removed);
+    if (!remaining) {
+      remaining = Object.freeze(list.filter(({ id }) => id !== removed));
+      byId.set(removed, remaining);
+    }
+    return remaining;
+  }
+
+  // Read-ahead and publication share the same pick chain for this transition.
+  // Weak keys keep projections only while their pool and input chain survive.
+  function picksAfterSuccessor(
+    plan: SuccessorPlan,
+    selected: number,
+  ): readonly number[] {
+    const picks = plan.randomUpcoming!;
+    let projections = projectedPicks.get(plan.items);
+    if (!projections) {
+      projectedPicks.set(plan.items, projections = new WeakMap());
+    }
+    let selections = projections.get(picks);
+    if (!selections) projections.set(picks, selections = new Map());
+    let result = selections.get(selected);
+    if (!result) {
+      const at = picks.indexOf(selected);
+      const tail = at < 0 ? [] : picks.slice(at + 1);
+      result = Object.freeze(reconcilePicks(plan.items, tail, selected));
+      selections.set(selected, result);
+    }
+    return result;
+  }
+
+  function successorPlan(
+    reason: SuccessorPlan['reason'],
+    failed?: ReadonlySet<number>,
+    after?: { plan: SuccessorPlan; entryId: number },
+  ): SuccessorPlan {
+    const list = after?.plan.items ?? Object.freeze(items);
+    const currentEntryId = after?.entryId ?? currentEntry()?.id;
+    const method = activeShuffle();
+    const upcoming = after?.plan.randomUpcoming
+      ? picksAfterSuccessor(after.plan, after.entryId)
+      : Object.freeze(randomUpcoming);
+    const wrap = (method === 'melofon' || !shuffle && originalPos.size > 0) &&
+      repeat === 'all' &&
+      reason === 'natural' && list.at(-1)?.id === currentEntryId && list.length;
+    if (reason === 'failure' && method !== 'random') {
+      return planSourceFailure(
+        list,
+        currentEntryId,
+        failed ?? new Set(),
+        repeat,
+        consume,
+        version,
+      );
+    }
+    return planPlaybackSuccessor({
+      reason,
+      items: list,
+      currentEntryId,
+      revision: version,
+      repeat,
+      consume,
+      failed,
+      randomUpcoming: method === 'random' ? upcoming : undefined,
+      itemsAfterConsume:
+        method === 'random' && consume && currentEntryId !== undefined
+          ? queueAfterConsume(list, currentEntryId)
+          : undefined,
+      roundPreview: wrap ? roundPreview(list) : undefined,
+    });
+  }
+
+  function traversalIndex(direction: 'next' | 'previous'): number {
+    const method = activeShuffle();
+    if (direction === 'previous' && method && method !== 'preshuffle') {
+      const id = roundHistory[historyCursor - 1] ?? currentEntry()?.id ??
+        items[0]?.id;
+      return items.findIndex((entry) => entry.id === id);
+    }
+    if (method === 'random') {
+      const id = direction === 'next' ? randomUpcoming[0] : currentEntry()?.id;
+      return items.findIndex((entry) => entry.id === id);
+    }
+    if (
+      direction === 'next' && method === 'melofon' && repeat === 'all' &&
+      currentIndex !== null && currentIndex === items.length - 1
+    ) {
+      const first = roundPreview(Object.freeze(items)).order[0];
+      return items.findIndex(({ id }) => id === first);
+    }
+    return direction === 'next'
+      ? (currentIndex ?? -1) + 1
+      : Math.max(0, (currentIndex ?? 0) - 1);
+  }
+
+  function activationFallback(
+    eligibleIds: readonly number[],
+    chosenId: number,
+    direction: number,
+    wrap: boolean,
+  ): readonly number[] | undefined {
+    const method = activeShuffle();
+    if (method !== 'random' && method !== 'melofon') return undefined;
+    const eligible = new Set(eligibleIds);
+    const current = currentEntry()?.id;
+    const fallback = direction < 0
+      ? roundHistory.slice(0, historyCursor).reverse()
+      : method === 'random'
+      ? orderedRandomCandidates(
+        eligibleIds,
+        randomUpcoming,
+        current,
+      )
+      : wrap && repeat === 'all' && currentIndex === items.length - 1
+      ? roundPreview(Object.freeze(items)).order
+      : eligibleIds.slice(eligibleIds.indexOf(chosenId));
+    return [...new Set(fallback)].filter((id) =>
+      eligible.has(id) && id !== chosenId &&
+      (id !== current || eligible.size === 1)
+    );
+  }
+
+  function endUnshuffledRound(): boolean {
+    if (shuffle || !originalPos.size) return false;
+    items = restoreOriginalOrder(items, originalPos);
+    originalPos.clear();
+    clearHistory();
+    version++;
+    return true;
+  }
+
   const progressMs = (): number => {
     const entry = currentEntry();
     if (entry === null) return 0;
@@ -660,6 +1085,14 @@ export function createPlayer(options: {
     anchor(true);
   };
 
+  function startNewAt(index: number, previous: number | undefined) {
+    startAt(index);
+    rememberSelection(previous, currentEntry()?.id);
+    if (activeShuffle() === 'random' && currentEntry()?.id !== previous) {
+      resetRandomUpcoming();
+    }
+  }
+
   const doPlay = (fromPosition?: number) => {
     if (items.length === 0) return; // empty queue: 204, state stays stop
     if (fromPosition !== undefined) {
@@ -667,7 +1100,7 @@ export function createPlayer(options: {
         Math.max(0, Math.trunc(fromPosition)),
         items.length - 1,
       );
-      startAt(at);
+      startNewAt(at, currentEntry()?.id);
       return;
     }
     if (state === 'pause') {
@@ -681,7 +1114,7 @@ export function createPlayer(options: {
       anchor();
       return;
     }
-    if (state === 'stop') startAt(currentIndex ?? 0);
+    if (state === 'stop') startNewAt(currentIndex ?? 0, currentEntry()?.id);
   };
 
   const doPause = () => {
@@ -700,30 +1133,143 @@ export function createPlayer(options: {
     clock = null;
   };
 
-  const addSources = (
-    media: QueueMedia[],
-    position?: number,
-    firstId?: number,
-  ) => {
-    if (firstId !== undefined) {
-      if (!Number.isSafeInteger(firstId) || firstId < nextId) {
-        throw new Error('Invalid reserved queue ids');
-      }
-      nextId = firstId;
+  function orderForAddition(
+    base: readonly QueueEntry[],
+    index: number | null,
+    added: readonly QueueEntry[],
+    position?: number | 'mix',
+  ): readonly QueueEntry[] {
+    const method = activeShuffle();
+    const split = (index ?? -1) + 1;
+    if (position === 'mix') {
+      return [
+        ...base.slice(0, split),
+        ...mixInto(
+          base.slice(split),
+          added,
+          method ?? 'melofon',
+          rng,
+          base[split - 1],
+        ),
+      ];
     }
-    const added = media.map((item) => ({ ...item, id: nextId++ }));
-    if (position === undefined || position >= items.length) {
-      items = [...items, ...added];
-    } else {
-      const at = Math.max(0, Math.trunc(position));
-      items = [...items.slice(0, at), ...added, ...items.slice(at)];
-      if (currentIndex !== null && at <= currentIndex) {
-        currentIndex += added.length;
+    if (position === undefined) {
+      if (method && method !== 'random' && shuffleSettings.reshuffleOnAdd) {
+        return [
+          ...base.slice(0, split),
+          ...ordered([...base.slice(split), ...added], method),
+        ];
       }
+      return [
+        ...base,
+        ...(method === 'melofon' ? spreadOrder(added, rng) : added),
+      ];
     }
+    if (position >= base.length) return [...base, ...added];
+    const at = Math.max(0, Math.trunc(position));
+    return [...base.slice(0, at), ...added, ...base.slice(at)];
+  }
+
+  function queueClear() {
+    items = [];
+    originalPos.clear();
+    clearShuffleRun();
     version++;
-    return added;
-  };
+    doStop();
+  }
+
+  function planQueueAddition(
+    media: QueueMedia[],
+    { position, firstId = nextId, clear, shuffle: toggle }: Parameters<
+      Player['planQueueAddition']
+    >[1],
+  ): QueueAddition {
+    if (!Number.isSafeInteger(firstId) || firstId < nextId) {
+      throw new Error('Invalid reserved queue ids');
+    }
+    const basis = { items, currentIndex, nextId, shuffle, shuffleSettings };
+    const base = clear ? [] : items;
+    const index = clear ? null : currentIndex;
+    const currentId = index === null ? undefined : base[index]?.id;
+    const added = media.map((item, offset) => ({
+      ...item,
+      id: firstId + offset,
+    }));
+    const inserted = orderForAddition(base, index, added, position);
+    const insertedIndex = currentId === undefined
+      ? null
+      : inserted.findIndex(({ id }) => id === currentId);
+    const positions = clear ? new Map<number, number>() : originalPos;
+    const finalOrder = toggle === undefined || toggle === shuffle
+      ? inserted
+      : orderForShuffleChange(
+        inserted,
+        insertedIndex,
+        toggle,
+        positionsForToggle(),
+      );
+
+    function positionsForToggle() {
+      if (toggle || activeShuffle() !== 'melofon') return positions;
+      const withAdded = new Map(positions);
+      rememberOriginalAdd(added, withAdded);
+      return withAdded;
+    }
+
+    function commit(prepared: QueueMedia[]): QueueEntry[] | null {
+      if (
+        nextId !== basis.nextId || shuffle !== basis.shuffle ||
+        shuffleSettings !== basis.shuffleSettings || !clear &&
+          (!sameOccurrenceOrder(items, basis.items) ||
+            currentIndex !== basis.currentIndex)
+      ) return null;
+      const refreshed = !clear && items !== basis.items
+        ? new Map(items.map((entry) => [entry.id, entry]))
+        : undefined;
+      if (clear) queueClear();
+      const publishAdded = prepared === media
+        ? added
+        : prepared.map((item, offset) => ({ ...item, id: firstId + offset }));
+      function publishOrder(list: readonly QueueEntry[]) {
+        return prepared === media && !refreshed
+          ? list
+          : list.map(function publishEntry(entry) {
+            return publishAdded[entry.id - firstId] ??
+              refreshed?.get(entry.id) ?? entry;
+          });
+      }
+      nextId = firstId + added.length;
+      rememberOriginalAdd(publishAdded);
+      items = publishOrder(inserted);
+      currentIndex = insertedIndex;
+      reconcileRandomPool();
+      version++;
+      if (toggle !== undefined) {
+        applyShuffleChange(
+          toggle,
+          finalOrder === inserted ? items : publishOrder(finalOrder),
+        );
+      }
+      return publishAdded;
+    }
+
+    return {
+      added,
+      items: finalOrder,
+      currentIndex: currentId === undefined
+        ? null
+        : finalOrder.findIndex(({ id }) => id === currentId),
+      commit,
+    };
+  }
+
+  function addSources(
+    media: QueueMedia[],
+    position?: number | 'mix',
+    firstId?: number,
+  ): QueueEntry[] {
+    return planQueueAddition(media, { position, firstId }).commit(media)!;
+  }
 
   const canAdvanceEnded = () => {
     if (state !== 'play') return false;
@@ -767,9 +1313,20 @@ export function createPlayer(options: {
     // future reads are revoked; the previous playing record still owns its EOF
     // and completion until this synchronous publication.
     if (prepared) preparedSources.delete(prepared);
-    if (plan.removedEntryId !== null) {
-      items = items.filter((item) => item.id !== plan.removedEntryId);
+    const previousId = currentEntry()?.id;
+    let queueChanged = false;
+    if (plan.roundPreview && entryId !== null) {
+      if (shuffle && !originalPos.size) recordOriginalOrder();
+      if (!shuffle) originalPos.clear();
+      clearHistory();
+      items = plan.items;
       version++;
+      queueChanged = true;
+    }
+    if (plan.removedEntryId !== null) {
+      items = plan.items;
+      version++;
+      queueChanged = true;
     }
     if (continuous && reading) {
       const previous = source;
@@ -787,7 +1344,23 @@ export function createPlayer(options: {
     } else if (entryId === null) doStop();
     else startAt(items.findIndex((item) => item.id === entryId));
     if (reading) source = reading;
-    return plan.removedEntryId === null ? 'player' : 'player+queue';
+    if (plan.removedEntryId !== null) forgetOccurrence(plan.removedEntryId);
+    if (entryId === null && activeShuffle() === 'melofon') clearHistory();
+    else if (entryId !== null) {
+      rememberSelection(
+        plan.removedEntryId !== null || plan.roundPreview
+          ? undefined
+          : previousId,
+        entryId,
+      );
+      if (plan.randomUpcoming) {
+        randomUpcoming = picksAfterSuccessor(plan, entryId);
+      } else if (plan.removedEntryId !== null || entryId !== previousId) {
+        reconcileRandomPool();
+      }
+    }
+    if (entryId === null && endUnshuffledRound()) queueChanged = true;
+    return queueChanged ? 'player+queue' : 'player';
   };
 
   return {
@@ -969,14 +1542,7 @@ export function createPlayer(options: {
         facts.streamTitle === entry.facts.streamTitle &&
         facts.streamUrl === entry.facts.streamUrl
       ) return false;
-      const updated: QueueEntry = {
-        id: entry.id,
-        reference: entry.reference,
-        facts,
-      };
-      items = items.map((item) => item === entry ? updated : item);
-      version++;
-      return true;
+      return replaceOccurrence(entry.id, { reference: entry.reference, facts });
     },
     canAdvanceEnded,
 
@@ -999,19 +1565,61 @@ export function createPlayer(options: {
       else doPlay();
     },
 
-    next() {
+    traversalIndex,
+    activationFallback,
+    next(fallbackId) {
       if (items.length === 0) return;
-      const index = (currentIndex ?? -1) + 1;
-      if (index >= items.length) {
+      const method = activeShuffle();
+      const index = fallbackId === undefined
+        ? traversalIndex('next')
+        : items.findIndex(({ id }) => id === fallbackId);
+      if (index < 0 || index >= items.length) {
+        endUnshuffledRound();
+        if (method === 'melofon') clearHistory();
         doStop();
         return;
       }
-      startAt(index);
+      const selected = items[index].id;
+      let previous = currentEntry()?.id;
+      if (method === 'random') {
+        const pick = randomUpcoming.indexOf(selected);
+        randomUpcoming = pick < 0 ? [] : randomUpcoming.slice(pick + 1);
+      } else if (
+        method === 'melofon' && repeat === 'all' &&
+        currentIndex === items.length - 1
+      ) {
+        if (!originalPos.size) recordOriginalOrder();
+        items = roundPreview(Object.freeze(items)).items;
+        version++;
+        clearHistory();
+        previous = undefined;
+      }
+      startAt(items.findIndex(({ id }) => id === selected));
+      rememberSelection(previous, selected);
+      reconcileRandomPool();
     },
 
-    previous() {
+    previous(fallbackId) {
       if (items.length === 0) return;
-      startAt(Math.max(0, (currentIndex ?? 0) - 1));
+      const index = fallbackId === undefined
+        ? traversalIndex('previous')
+        : items.findIndex(({ id }) => id === fallbackId);
+      const method = activeShuffle();
+      if (
+        method !== undefined && method !== 'preshuffle' && historyCursor > 0
+      ) {
+        if (fallbackId === undefined) historyCursor--;
+        else {
+          const from = roundHistory.lastIndexOf(fallbackId, historyCursor - 1);
+          if (from >= 0) historyCursor = from;
+          else rememberSelection(currentEntry()?.id, fallbackId);
+        }
+      }
+      if (method === 'random') {
+        roundHistory = roundHistory.slice(0, historyCursor + 1);
+      }
+      startAt(index);
+      if (method === 'random') resetRandomUpcoming();
     },
 
     restart() {
@@ -1021,8 +1629,12 @@ export function createPlayer(options: {
       if (paused) doPause();
     },
 
-    setShuffle(on) {
-      shuffle = on;
+    setShuffle,
+    configureShuffle(settings) {
+      const restart = shuffle && settings.method !== shuffleSettings.method;
+      if (restart) setShuffle(false);
+      shuffleSettings = settings;
+      if (restart) setShuffle(true);
     },
 
     setConsume(on) {
@@ -1030,6 +1642,7 @@ export function createPlayer(options: {
     },
 
     setRepeat(mode) {
+      if (repeat !== mode) roundPreviews = new WeakMap();
       repeat = mode;
     },
 
@@ -1057,6 +1670,8 @@ export function createPlayer(options: {
       const restart = state === 'stop';
       discontinuity();
       currentIndex = index;
+      if (restart) rememberSelection(undefined, entry.id);
+      if (restart && activeShuffle() === 'random') resetRandomUpcoming();
       baseProgressMs = Math.min(Math.max(0, Math.round(target)), length);
       startedAt = monotonicNow();
       state = 'play'; // OwnTone starts playback after a seek
@@ -1077,45 +1692,50 @@ export function createPlayer(options: {
         })),
       };
     },
-    replaceOccurrence(entryId, media) {
-      if (!items.some((entry) => entry.id === entryId)) return false;
-      items = items.map((entry) =>
-        entry.id === entryId ? { ...media, id: entryId } : entry
-      );
-      version++;
-      return true;
-    },
+    replaceOccurrence,
     playOccurrence(entryId) {
       const at = items.findIndex((entry) => entry.id === entryId);
-      if (at >= 0) startAt(at);
+      if (at < 0) return;
+      const previous = currentEntry()?.id;
+      const entry = items[at];
+      if (
+        activeShuffle() === 'melofon' && currentIndex !== null &&
+        at !== currentIndex
+      ) {
+        const after = currentIndex + (at > currentIndex ? 1 : 0);
+        const reordered = items.filter((item) => item.id !== entryId);
+        reordered.splice(after, 0, entry);
+        items = reordered;
+        version++;
+        startNewAt(after, previous);
+        return;
+      }
+      startNewAt(at, previous);
     },
 
     queueAdd(songs, position) {
       return addSources(songs.map(catalogMedia), position);
     },
     queueAddSources: addSources,
-
-    queueClear() {
-      items = [];
-      version++;
-      doStop();
-      // The clear also stopped playback — both reads changed.
-    },
+    planQueueAddition,
+    queueClear,
 
     queueRemove(entryId) {
       const at = items.findIndex((entry) => entry.id === entryId);
       if (at < 0) return;
-      const wasCurrent = currentIndex === at;
+      const previous = currentEntry()?.id;
       const paused = state === 'pause';
       items = items.filter((entry) => entry.id !== entryId);
       version++;
-      if (wasCurrent) {
+      if (previous === entryId) {
         if (at >= items.length) doStop();
         else {
-          startAt(at);
+          startNewAt(at, previous);
           if (paused) doPause();
         }
       } else if (currentIndex !== null && at < currentIndex) currentIndex--;
+      forgetOccurrence(entryId);
+      reconcileRandomPool();
     },
 
     queueMove(entryId, position) {
@@ -1130,35 +1750,42 @@ export function createPlayer(options: {
         entry,
       );
       if (future.every((item, index) => item === items[index])) return;
+      const before = currentIndex;
+      const oldItems = items;
       items = future;
       currentIndex = currentId === undefined
         ? null
         : items.findIndex((item) => item.id === currentId);
+      if (
+        activeShuffle() === 'melofon' && currentIndex !== null &&
+        before !== null
+      ) {
+        if (
+          entryId !== currentId &&
+          items.findIndex(({ id }) => id === entryId) > currentIndex
+        ) {
+          forgetHistory(entryId);
+        } else if (entryId === currentId && currentIndex < before) {
+          const nowUpcoming = new Set(
+            items.slice(currentIndex + 1).map(({ id }) => id),
+          );
+          for (const played of oldItems.slice(0, before)) {
+            if (nowUpcoming.has(played.id)) forgetHistory(played.id);
+          }
+        }
+      }
       version++;
     },
 
     advanceEnded() {
       if (!canAdvanceEnded()) return 'none';
-      return applySuccessor(planPlaybackSuccessor({
-        reason: 'natural',
-        revision: version,
-        items,
-        currentEntryId: currentEntry()?.id,
-        repeat,
-        consume,
-      }));
+      return applySuccessor(successorPlan('natural'));
     },
 
     advanceFailed(failed) {
-      return applySuccessor(planSourceFailure(
-        items,
-        currentEntry()?.id,
-        failed,
-        repeat,
-        consume,
-        version,
-      ));
+      return applySuccessor(successorPlan('failure', failed));
     },
+    successorPlan,
     applySuccessor,
 
     restore(snapshot) {
@@ -1172,6 +1799,8 @@ export function createPlayer(options: {
       repeat = snapshot.repeat;
       consume = snapshot.consume;
       shuffle = snapshot.shuffle;
+      originalPos.clear();
+      clearShuffleRun();
       const index = snapshot.currentIndex;
       if (snapshot.state === 'stop' || index === null || items.length === 0) {
         // Stopped (or nothing to point at): queue restored, playback not.
@@ -1179,6 +1808,7 @@ export function createPlayer(options: {
         currentIndex = null;
         baseProgressMs = 0;
         clock = null;
+        refillRandom();
         return;
       }
       currentIndex = Math.min(Math.max(0, index), items.length - 1);
@@ -1189,6 +1819,7 @@ export function createPlayer(options: {
       state = snapshot.state;
       // The snapshot stores position/state, not the original start time.
       clock = { startedAtMs: null, reportedAtMs: now() };
+      refillRandom();
     },
   };
 }

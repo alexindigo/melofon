@@ -183,6 +183,7 @@ for (const position of [undefined, 3, 10, 25]) {
           for (const play of [false, true]) {
             await json(`/api/queue/items/add?uris=${seed}&clear=true`, 'POST');
             const before = await json('/api/queue');
+            const wasShuffled = (await json('/api/player')).shuffle;
             assertEquals(before.count, 10);
             const query = new URLSearchParams({
               uris: `${uri},${uri}`,
@@ -193,15 +194,22 @@ for (const position of [undefined, 3, 10, 25]) {
             if (play) query.set('playback', 'start');
             const added = await json(`/api/queue/items/add?${query}`, 'POST');
             const queue = await json('/api/queue');
+            const toggled = shuffle !== undefined && shuffle !== wasShuffled;
             assertEquals(added.version, queue.version);
-            assertEquals(added.version, before.version + (clear ? 2 : 1));
+            assertEquals(
+              added.version,
+              before.version + (clear ? 2 : 1) + Number(toggled),
+            );
             assertEquals(added.count, 2);
             assertEquals(queue.count, clear ? 2 : 12);
-            const start = clear ? 0 : Math.min(position ?? 10, 10);
-            assertEquals(
-              added.items.map((item: { position: number }) => item.position),
-              [start, start + 1],
-            );
+            if (!toggled) {
+              const start = clear ? 0 : Math.min(position ?? 10, 10);
+              assertEquals(
+                added.items.map((item: { position: number }) => item.position)
+                  .sort((a: number, b: number) => a - b),
+                [start, start + 1],
+              );
+            }
             assertEquals(
               new Set(added.items.map((item: { id: number }) => item.id)).size,
               2,

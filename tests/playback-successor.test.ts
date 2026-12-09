@@ -12,6 +12,52 @@ import { createNotify } from '../src/notify.ts';
 import { createSourcePlanOwner } from '../src/playback-source-plan.ts';
 import { createCommandLane } from '../src/command-authority.ts';
 
+Deno.test('successor uses Random picks in order, excluding failed entries', () => {
+  const { items, version } = fixture('off', false, 0).player.queue();
+  const input = {
+    reason: 'natural',
+    revision: version,
+    items,
+    currentEntryId: items[0].id,
+    repeat: 'off',
+    consume: false,
+  } as const;
+  const picks = [items[2].id, items[1].id, items[2].id];
+  const random = planPlaybackSuccessor({ ...input, randomUpcoming: picks });
+  assertEquals(random.candidates, [items[2].id, items[1].id]);
+  assertEquals(
+    planPlaybackSuccessor({
+      ...input,
+      reason: 'failure',
+      repeat: 'single',
+      randomUpcoming: picks,
+      failed: new Set([items[0].id, items[2].id]),
+    }).candidates,
+    [items[1].id],
+  );
+  assertEquals(planPlaybackSuccessor(input).candidates, [
+    items[1].id,
+    items[2].id,
+  ]);
+  assertEquals(
+    planPlaybackSuccessor({
+      ...input,
+      reason: 'failure',
+      randomUpcoming: picks,
+      failed: new Set([items[2].id]),
+    }).candidates,
+    [items[1].id],
+  );
+  assertEquals(
+    planPlaybackSuccessor({
+      ...input,
+      repeat: 'single',
+      randomUpcoming: picks,
+    }).entryId,
+    items[0].id,
+  );
+});
+
 const media: QueueMedia = {
   reference: { kind: 'url', url: 'http://radio.home/duplicate' },
   facts: {
