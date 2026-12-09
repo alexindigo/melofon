@@ -106,6 +106,21 @@ export async function migrateCrossfade(q: Queries): Promise<void> {
   );
 }
 
+export async function migrateShuffle(q: Queries): Promise<void> {
+  await q.run(
+    'ALTER TABLE server_queue ADD COLUMN IF NOT EXISTS original_pos INTEGER',
+  );
+  await q.run(
+    'ALTER TABLE player_state ADD COLUMN IF NOT EXISTS random_upcoming VARCHAR',
+  );
+  await q.run(
+    'ALTER TABLE player_state ADD COLUMN IF NOT EXISTS shuffle_history VARCHAR',
+  );
+  await q.run(
+    'ALTER TABLE player_state ADD COLUMN IF NOT EXISTS shuffle_history_cursor INTEGER',
+  );
+}
+
 function volumeValue(volume: number): number {
   if (!Number.isInteger(volume) || volume < 0 || volume > 100) {
     throw new Error('Invalid player volume');

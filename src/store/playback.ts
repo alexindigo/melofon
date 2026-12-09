@@ -11,6 +11,9 @@ export interface PlayerSnapshot {
   repeat: 'off' | 'all' | 'single';
   shuffle: boolean;
   consume: boolean;
+  randomUpcoming?: readonly number[];
+  shuffleHistory?: readonly number[];
+  shuffleHistoryCursor?: number;
 }
 
 /** The persisted engine snapshot plus the resume-freshness reference. */
@@ -59,9 +62,17 @@ export async function savePlayerState(
   playerId: number,
   snapshot: PlayerSnapshot,
 ): Promise<void> {
+  const cursor = snapshot.shuffleHistoryCursor;
+  if (
+    cursor !== undefined &&
+    (!Number.isInteger(cursor) || cursor < -1 ||
+      cursor >= (snapshot.shuffleHistory?.length ?? 0))
+  ) {
+    throw new Error('Invalid shuffle history cursor');
+  }
   await q.run(
     `INSERT INTO player_state (player_id, state, current_index, position_ms,
-       repeat, shuffle, consume, updated_at)
+       repeat, shuffle, consume, random_upcoming, shuffle_history, shuffle_history_cursor, updated_at)
      VALUES (${playerId}, ${esc(snapshot.state)},
        ${
       snapshot.currentIndex === null
@@ -69,13 +80,35 @@ export async function savePlayerState(
         : Math.trunc(snapshot.currentIndex)
     },
        ${Math.trunc(snapshot.positionMs)}, ${esc(snapshot.repeat)},
-       ${snapshot.shuffle}, ${snapshot.consume}, now())
+        ${snapshot.shuffle}, ${snapshot.consume},
+        ${encodePicks(snapshot.randomUpcoming)}, ${
+      encodePicks(snapshot.shuffleHistory)
+    }, ${cursor ?? 'NULL'}, now())
      ON CONFLICT (player_id) DO UPDATE SET
        state = excluded.state, current_index = excluded.current_index,
        position_ms = excluded.position_ms, repeat = excluded.repeat,
-       shuffle = excluded.shuffle, consume = excluded.consume,
+        shuffle = excluded.shuffle, consume = excluded.consume,
+        random_upcoming = excluded.random_upcoming,
+        shuffle_history = excluded.shuffle_history,
+        shuffle_history_cursor = excluded.shuffle_history_cursor,
        updated_at = excluded.updated_at`,
   );
+}
+
+function encodePicks(picks: readonly number[] | undefined): string {
+  return picks?.length ? esc(JSON.stringify(picks)) : 'NULL';
+}
+
+function decodePicks(text: string | null): number[] | undefined {
+  if (text === null) return;
+  const ids: unknown = JSON.parse(text);
+  if (
+    !Array.isArray(ids) ||
+    !ids.every((id) => Number.isSafeInteger(id) && id > 0)
+  ) {
+    throw new Error('Invalid stored Random shuffle picks');
+  }
+  return ids;
 }
 
 /** Internal transaction primitives shared by single- and multi-player saves. */
@@ -100,20 +133,23 @@ export async function savePlayerQueue(
     !Number.isSafeInteger(snapshot.nextId) || snapshot.nextId < 1 ||
     !Number.isSafeInteger(snapshot.version) || snapshot.version < 0 ||
     snapshot.items.some((e) =>
-      !Number.isSafeInteger(e.id) || e.id < 1 || e.id >= snapshot.nextId
+      !Number.isSafeInteger(e.id) || e.id < 1 || e.id >= snapshot.nextId ||
+      e.originalPos !== undefined &&
+        (!Number.isInteger(e.originalPos) || e.originalPos < 0 ||
+          e.originalPos > 2147483647)
     )
   ) {
     throw new Error('Invalid queue identity snapshot');
   }
   await q.run(`DELETE FROM server_queue WHERE player_id = ${playerId}`);
   if (snapshot.items.length) {
-    const values = snapshot.items.map(({ id, reference }, pos) =>
+    const values = snapshot.items.map(({ id, reference, originalPos }, pos) =>
       `(${playerId}, ${pos}, ${id}, ${esc(reference.kind)}, ${
         esc(reference.kind === 'url' ? reference.url : reference.id)
-      })`
+      }, ${originalPos ?? 'NULL'})`
     ).join(', ');
     await q.run(
-      `INSERT INTO server_queue (player_id, pos, entry_id, reference_kind, reference_value) VALUES ${values}`,
+      `INSERT INTO server_queue (player_id, pos, entry_id, reference_kind, reference_value, original_pos) VALUES ${values}`,
     );
   }
   await q.run(
@@ -185,9 +221,10 @@ export function createPlaybackStore(
             entry_id: number;
             reference_kind: QueueReference['kind'];
             reference_value: string;
+            original_pos: number | null;
           }
         >(
-          `SELECT entry_id, reference_kind, reference_value FROM server_queue WHERE player_id = ${playerId} ORDER BY pos`,
+          `SELECT entry_id, reference_kind, reference_value, original_pos FROM server_queue WHERE player_id = ${playerId} ORDER BY pos`,
         );
         const [state] = await q.all<{ next_id: number; version: number }>(
           `SELECT a.next_id, s.version FROM server_queue_allocator a, server_queue_state s WHERE a.id = 1 AND s.player_id = ${playerId}`,
@@ -198,6 +235,7 @@ export function createPlaybackStore(
             reference: r.reference_kind === 'url'
               ? { kind: 'url', url: r.reference_value }
               : { kind: r.reference_kind, id: r.reference_value },
+            ...(r.original_pos === null ? {} : { originalPos: r.original_pos }),
           })),
           nextId: Number(state.next_id),
           version: Number(state.version),
@@ -215,14 +253,19 @@ export function createPlaybackStore(
           repeat: string | null;
           shuffle: boolean | null;
           consume: boolean | null;
+          random_upcoming: string | null;
+          shuffle_history: string | null;
+          shuffle_history_cursor: number | null;
           updated_ms: number | null;
         }>(
-          `SELECT state, current_index, position_ms, repeat, shuffle, consume,
+          `SELECT state, current_index, position_ms, repeat, shuffle, consume, random_upcoming, shuffle_history, shuffle_history_cursor,
                 epoch_ms(updated_at)::BIGINT AS updated_ms
          FROM player_state WHERE player_id = ${playerId}`,
         );
         const row = rows[0];
         if (row === undefined) return null;
+        const randomUpcoming = decodePicks(row.random_upcoming);
+        const shuffleHistory = decodePicks(row.shuffle_history);
         return {
           state: row.state as PlayerSnapshot['state'],
           currentIndex: row.current_index,
@@ -230,6 +273,11 @@ export function createPlaybackStore(
           repeat: (row.repeat ?? 'off') as PlayerSnapshot['repeat'],
           shuffle: row.shuffle ?? false,
           consume: row.consume ?? false,
+          ...(randomUpcoming ? { randomUpcoming } : {}),
+          ...(shuffleHistory ? { shuffleHistory } : {}),
+          ...(row.shuffle_history_cursor === null
+            ? {}
+            : { shuffleHistoryCursor: row.shuffle_history_cursor }),
           updatedAtMs: Number(row.updated_ms ?? 0),
         };
       });

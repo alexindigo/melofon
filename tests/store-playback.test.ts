@@ -30,7 +30,8 @@ Deno.test('store.playback.loadQueue returns empty or typed references ordered by
   try {
     assertEquals(await t.domain.loadQueue(1), songQueue([]));
     await t.run(
-      "INSERT INTO server_queue VALUES (1, 8, 3, 'song', 'last'), (1, 2, 1, 'song', 'first'), (1, 5, 2, 'song', 'middle')",
+      `INSERT INTO server_queue (player_id, pos, entry_id, reference_kind, reference_value)
+       VALUES (1, 8, 3, 'song', 'last'), (1, 2, 1, 'song', 'first'), (1, 5, 2, 'song', 'middle')`,
     );
     await t.run('UPDATE server_queue_state SET version = 1');
     await t.run('UPDATE server_queue_allocator SET next_id = 4');
@@ -200,6 +201,7 @@ Deno.test('store.playback.saveQueue restores the previous queue after real input
       entry_id BIGINT UNIQUE NOT NULL,
       reference_kind VARCHAR NOT NULL,
       reference_value VARCHAR NOT NULL REFERENCES files(id),
+      original_pos INTEGER,
       PRIMARY KEY (player_id, pos)
     )`);
     await t.domain.saveQueue(1, songQueue(['song', 'song']));
@@ -224,7 +226,7 @@ Deno.test('store.playback upgrades a song-only queue once, preserving order, dup
   let store = await openStore(dir);
   try {
     await rawSql(store).run(
-      "DELETE FROM migrations WHERE id IN ('server-queue-001', 'players-001')",
+      "DELETE FROM migrations WHERE id IN ('server-queue-001', 'players-001', 'players-shuffle-001')",
     );
     await rawSql(store).run('DROP TABLE server_queue');
     await rawSql(store).run('DROP TABLE server_queue_state');

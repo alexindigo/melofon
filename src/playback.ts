@@ -607,6 +607,7 @@ export function createPlayback(deps: {
   let serverPresent = hasServerRow();
   let announcedCommander: string | null = commander;
   let announcedQueueVersion = player.queue().version;
+  let savingQueueVersion = announcedQueueVersion;
   // Engine events keep their existing vocabulary. The aggregate additionally
   // changes on clock/current transitions and on external attribution changes,
   // including commands (volume/options/queue edits) without a player event.
@@ -616,7 +617,7 @@ export function createPlayback(deps: {
     if (version !== announcedQueueVersion) {
       announcedQueueVersion = version;
       if (!types.includes('queue')) {
-        flushQueue();
+        if (version !== savingQueueVersion) flushQueue();
         types = [...types, 'queue'];
       }
     }
@@ -1029,21 +1030,24 @@ export function createPlayback(deps: {
       repeat: status.repeat,
       shuffle: status.shuffle,
       consume: status.consume,
+      ...player.shuffleSnapshot(),
     };
   };
   const bookmarkPosition = () =>
     bookmark?.generation === player.status().generation
       ? bookmark.position
       : undefined;
-  const flushQueue = () => (reconcileFuture(),
-    persistence?.saveQueue(
-      player.queueSnapshot(),
-      stateSnapshot(),
-      bookmarkPosition(),
-    ));
-  const flushState =
-    () => (reconcileFuture(),
-      persistence?.saveState(stateSnapshot(), bookmarkPosition()));
+  function flushQueue() {
+    reconcileFuture();
+    const queue = player.queueSnapshot();
+    savingQueueVersion = queue.version;
+    persistence?.saveQueue(queue, stateSnapshot(), bookmarkPosition());
+  }
+  function flushState() {
+    if (player.queue().version !== savingQueueVersion) return flushQueue();
+    reconcileFuture();
+    persistence?.saveState(stateSnapshot(), bookmarkPosition());
+  }
   // All explicit and induced pauses share the same capture. The engine publishes
   // intent immediately; saves capture this command's immutable position receipt
   // in their existing ordered batch, including membership publications.

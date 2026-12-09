@@ -162,6 +162,9 @@ export interface PlayerStateSnapshot {
   repeat: RepeatMode;
   shuffle: boolean;
   consume: boolean;
+  randomUpcoming?: readonly number[];
+  shuffleHistory?: readonly number[];
+  shuffleHistoryCursor?: number;
 }
 
 /** Persistence port for restart transparency (plan restart-transparency).
@@ -195,6 +198,7 @@ export interface RestoreSnapshot extends PlayerStateSnapshot {
   nextId?: number;
   version?: number;
   queueChanged?: boolean;
+  originalPos?: readonly (readonly [number, number])[];
 }
 
 /** Auto-resume PLAY only when the save is fresh and the environment still
@@ -216,6 +220,31 @@ export function shouldAutoResume(opts: {
   return opts.currentTrackPresent && opts.selectedOutputPresent;
 }
 
+function shuffleHistoryForRestore(
+  saved: PlayerStateSnapshot | null,
+  replacement: number | undefined,
+): Pick<PlayerStateSnapshot, 'shuffleHistory' | 'shuffleHistoryCursor'> {
+  const history = saved?.shuffleHistory;
+  const cursor = saved?.shuffleHistoryCursor;
+  if (history?.length && replacement !== undefined) {
+    // Put the new current visit at the cursor before restore filters out the
+    // missing visits. Keep visits after the cursor for the played record.
+    const index = (cursor ?? history.length - 1) + 1;
+    return {
+      shuffleHistory: [
+        ...history.slice(0, index),
+        replacement,
+        ...history.slice(index),
+      ],
+      shuffleHistoryCursor: index,
+    };
+  }
+  return {
+    ...(history ? { shuffleHistory: history } : {}),
+    ...(cursor === undefined ? {} : { shuffleHistoryCursor: cursor }),
+  };
+}
+
 /** Build the boot-time RestoreSnapshot from the persisted rows: rehydrate
  * the queue via the library (missing tracks drop with a warn), map the
  * persisted current index onto the kept songs, and decide play-vs-pause
@@ -231,6 +260,7 @@ export async function planRestore(opts: {
 }): Promise<RestoreSnapshot | null> {
   const log = opts.log ?? scopedLog('player');
   const queue: QueueEntry[] = [];
+  const originalPos: [number, number][] = [];
   const keptPositions: number[] = []; // original queue pos per kept song
   for (const [pos, entry] of opts.queue.items.entries()) {
     const media = await opts.resolve(entry.reference);
@@ -244,6 +274,9 @@ export async function planRestore(opts: {
     }
     keptPositions.push(pos);
     queue.push({ ...media, id: entry.id });
+    if (entry.originalPos !== undefined) {
+      originalPos.push([entry.id, entry.originalPos]);
+    }
   }
   const { saved } = opts;
   if (saved === null && queue.length === 0 && opts.queue.nextId === 1) {
@@ -295,6 +328,12 @@ export async function planRestore(opts: {
     repeat: saved?.repeat ?? 'off',
     shuffle: saved?.shuffle ?? false,
     consume: saved?.consume ?? false,
+    ...(originalPos.length ? { originalPos } : {}),
+    ...(saved?.randomUpcoming ? { randomUpcoming: saved.randomUpcoming } : {}),
+    ...shuffleHistoryForRestore(
+      saved,
+      currentTrackPresent || saved?.state === 'stop' ? undefined : current?.id,
+    ),
   };
 }
 
@@ -386,6 +425,10 @@ export interface Player {
   seek(opts: { positionMs?: number; seekMs?: number }): boolean;
   queue(): { version: number; items: QueueEntry[] };
   queueSnapshot(): QueueSnapshot;
+  shuffleSnapshot(): Pick<
+    PlayerStateSnapshot,
+    'randomUpcoming' | 'shuffleHistory' | 'shuffleHistoryCursor'
+  >;
   /** Publish newly resolved facts at activation, never on station CRUD. */
   replaceOccurrence(entryId: number, media: QueueMedia): boolean;
   /** Start exactly this occurrence, independent of its current position. */
@@ -1686,10 +1729,27 @@ export function createPlayer(options: {
       return {
         version,
         nextId,
-        items: items.map(({ id, reference }) => ({
-          id,
-          reference: { ...reference },
-        })),
+        items: items.map(function snapshotOccurrence({ id, reference }) {
+          const position = originalPos.get(id);
+          return {
+            id,
+            reference: { ...reference },
+            ...(position === undefined ? {} : { originalPos: position }),
+          };
+        }),
+      };
+    },
+    shuffleSnapshot() {
+      return {
+        ...(randomUpcoming.length
+          ? { randomUpcoming: [...randomUpcoming] }
+          : {}),
+        ...(roundHistory.length
+          ? {
+            shuffleHistory: [...roundHistory],
+            shuffleHistoryCursor: historyCursor,
+          }
+          : {}),
       };
     },
     replaceOccurrence,
@@ -1801,6 +1861,23 @@ export function createPlayer(options: {
       shuffle = snapshot.shuffle;
       originalPos.clear();
       clearShuffleRun();
+      roundPreviews = new WeakMap();
+      const ids = new Set(items.map(({ id }) => id));
+      for (const [id, position] of snapshot.originalPos ?? []) {
+        if (ids.has(id)) originalPos.set(id, position);
+      }
+      if (activeShuffle() === 'random') {
+        randomUpcoming = snapshot.randomUpcoming?.filter((id) => ids.has(id)) ??
+          [];
+      }
+      const savedHistory = snapshot.shuffleHistory ?? [];
+      const savedCursor = snapshot.shuffleHistoryCursor ??
+        savedHistory.length - 1;
+      for (const [index, id] of savedHistory.entries()) {
+        if (!ids.has(id)) continue;
+        roundHistory.push(id);
+        if (index <= savedCursor) historyCursor++;
+      }
       const index = snapshot.currentIndex;
       if (snapshot.state === 'stop' || index === null || items.length === 0) {
         // Stopped (or nothing to point at): queue restored, playback not.
@@ -1808,7 +1885,7 @@ export function createPlayer(options: {
         currentIndex = null;
         baseProgressMs = 0;
         clock = null;
-        refillRandom();
+        reconcileRandomPool();
         return;
       }
       currentIndex = Math.min(Math.max(0, index), items.length - 1);
@@ -1819,7 +1896,7 @@ export function createPlayer(options: {
       state = snapshot.state;
       // The snapshot stores position/state, not the original start time.
       clock = { startedAtMs: null, reportedAtMs: now() };
-      refillRandom();
+      reconcileRandomPool();
     },
   };
 }
