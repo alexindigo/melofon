@@ -17,6 +17,11 @@ export function queueDestination(
   return { position: Number(value.position) };
 }
 
+/** Mix is an add-media destination, not a queue-copy destination. */
+export function addQueueDestination(value: unknown) {
+  return value === 'mix' ? 'mix' : queueDestination(value);
+}
+
 export function entryId(raw: string): number {
   const id = Number(raw);
   if (!/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(id)) {

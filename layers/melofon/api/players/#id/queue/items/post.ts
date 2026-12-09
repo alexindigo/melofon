@@ -7,7 +7,7 @@ import { core, fail } from '#melofon/errors.ts';
 import { fields } from '#melofon/input.ts';
 import { source } from '#melofon/libraries.ts';
 import { playerId, queueEntryPayload } from '#melofon/players.ts';
-import { queueDestination } from '#melofon/queue-edit.ts';
+import { addQueueDestination } from '#melofon/queue-edit.ts';
 
 function reference(value: unknown): PlayerQueueReference {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -57,7 +57,7 @@ export default async function (request: HatRequest, context: HatContext) {
       fail(400, 'invalid_field', `${key} must be a boolean`);
     }
   }
-  const where = queueDestination(body.where);
+  const where = addQueueDestination(body.where);
   return await core(async () => {
     const playback = context.app.players.get(playerId(request.params.id));
     const added = await playback.queueAddReferences(references, {

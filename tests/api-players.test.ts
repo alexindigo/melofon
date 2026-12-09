@@ -1808,6 +1808,39 @@ Deno.test('queue add HTTP expands every reference in order, preserving duplicate
   }
 });
 
+Deno.test('player PATCH accepts boolean shuffle with command provenance and rejects other values', async () => {
+  const t = await setup();
+  try {
+    const { credential } = await t.f.login();
+    const path = '/api/v1/players/1';
+    const home = t.players.get(1);
+    await home.queueAdd(t.songs);
+    for (const shuffle of [true, false]) {
+      const { player } = await t.command(
+        path,
+        'PATCH',
+        credential,
+        { shuffle },
+        200,
+      );
+      assertEquals(player.shuffle, shuffle);
+      assertEquals(home.lastCommand()?.kind, 'shuffle');
+      assertEquals(home.lastCommand()?.source.kind, 'http');
+      assertEquals(home.lastCommand()?.source.via, 'melofon');
+    }
+    for (const shuffle of ['true', 1, null]) {
+      await error(
+        await t.f.json(path, 'PATCH', { shuffle }, credential),
+        400,
+        'invalid_field',
+      );
+      assertEquals(home.playerView().shuffle, false);
+    }
+  } finally {
+    await t.close();
+  }
+});
+
 Deno.test('queue add HTTP resolves end, next and positions on the server and starts the first added song', async () => {
   const t = await setup();
   try {
@@ -3210,13 +3243,14 @@ Deno.test('player modes HTTP validates the whole PATCH, persists modes per playe
         { consume: 1 },
         { consume: null },
         { name: 'Changed', repeat: 'all', consume: 'yes' },
-        { repeat: 'all', shuffle: true },
+        { repeat: 'all', shuffle: 'yes' },
+        { repeat: 'all', unexpected: true },
       ]
     ) {
       await error(
         await t.f.json(path, 'PATCH', body, actor.credential),
         400,
-        'shuffle' in body ? 'unknown_field' : 'invalid_field',
+        'unexpected' in body ? 'unknown_field' : 'invalid_field',
       );
     }
     await error(

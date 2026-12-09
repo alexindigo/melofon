@@ -1,7 +1,8 @@
 // tests/owntone-queue.test.ts — HA-shaped queue adds: playlist / artist /
 // genre URIs expand in the hat, position/playback_from_position are core
 // playback commands. Fixture library + a seeded playlist ("Mix", one track).
-import { assert, assertEquals } from '@std/assert';
+import { assert, assertEquals, assertNotEquals } from '@std/assert';
+import type { RandomSource } from '../src/random-source.ts';
 import { pathfinder } from '@pathfinder/pathfinder';
 import { openStore } from '../src/store/index.ts';
 import { seedFirstUser } from '../src/users.ts';
@@ -33,7 +34,7 @@ function config(dir: string) {
   };
 }
 
-async function setup() {
+async function setup(rng?: RandomSource) {
   const dir = await restored('owntone-queue', async (dir) => {
     const store = await openStore(dir);
     try {
@@ -62,7 +63,7 @@ async function setup() {
   const fixtureAlbum = await library.getAlbum(albums[0].id);
   await playlists.create('admin', 'Mix', [fixtureAlbum!.songs[0].id]);
   const notify = createNotify();
-  const player = createPlayer();
+  const player = createPlayer({ rng });
   const state = createState(store);
   const bag = {
     state,
@@ -93,6 +94,7 @@ async function setup() {
   return {
     app,
     state,
+    playback: bag.playback,
     close: async () => {
       await db.close();
       await Deno.remove(dir, { recursive: true });
@@ -104,6 +106,139 @@ const get = (app: (r: Request) => Promise<Response>, path: string) =>
   app(new Request(`http://x${path}`));
 const post = (app: (r: Request) => Promise<Response>, path: string) =>
   app(new Request(`http://x${path}`, { method: 'POST' }));
+
+async function manualMoveFixture(size: number) {
+  const fixture = await setup({ int: () => 0 });
+  const server = Deno.serve(
+    { hostname: '0.0.0.0', port: 0, onListen() {} },
+    fixture.app,
+  );
+  const base = `http://melofon.home:${server.addr.port}`;
+  async function request(path: string, method = 'GET', status = 200) {
+    const response = await fetch(`${base}${path}`, { method });
+    assertEquals(response.status, status);
+    return status === 204 ? undefined : response.json();
+  }
+  const close = async () => {
+    await server.shutdown();
+    await fixture.playback.close();
+    await fixture.close();
+  };
+  try {
+    const albums = await request('/api/library/albums');
+    const tracks = await request(
+      `/api/library/albums/${albums.items[0].id}/tracks`,
+    );
+    const uri = `library:track:${tracks.items[0].id}`;
+    await request(
+      `/api/queue/items/add?uris=${Array(size).fill(uri).join(',')}`,
+      'POST',
+    );
+    await request('/api/player/shuffle?state=true', 'PUT', 204);
+    const queue = async (): Promise<{ id: number; position: number }[]> =>
+      (await request('/api/queue')).items;
+    return {
+      playback: fixture.playback,
+      queue,
+      next: () => request('/api/player/next', 'PUT', 204),
+      status: () => request('/api/player'),
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+Deno.test('OwnTone lists the moved current occurrence last and the shuffled round ends there', async () => {
+  const f = await manualMoveFixture(3);
+  try {
+    const [a, b, c] = (await f.queue()).map(({ id }) => id);
+    await f.next();
+    assertEquals((await f.status()).item_id, a);
+    await f.playback.queueMove(a, 2);
+    assertEquals((await f.queue()).map(({ id, position }) => [id, position]), [
+      [b, 0],
+      [c, 1],
+      [a, 2],
+    ]);
+    await f.next();
+    assertEquals((await f.status()).state, 'stop');
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('OwnTone shows a previously played occurrence moved after current and Next plays it again', async () => {
+  const f = await manualMoveFixture(4);
+  try {
+    const [a, b, c, d] = (await f.queue()).map(({ id }) => id);
+    await f.next();
+    await f.next();
+    await f.next();
+    assertEquals((await f.status()).item_id, c);
+    await f.playback.queueMove(b, 2);
+    assertEquals((await f.queue()).map(({ id, position }) => [id, position]), [
+      [a, 0],
+      [c, 1],
+      [b, 2],
+      [d, 3],
+    ]);
+    await f.next();
+    assertEquals((await f.status()).item_id, b);
+    await f.next();
+    assertEquals((await f.status()).item_id, d);
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('OwnTone shuffle changes the listed play order and Next plays its head', async () => {
+  const { app, close } = await setup({ int: () => 0 });
+  const server = Deno.serve(
+    { hostname: '0.0.0.0', port: 0, onListen() {} },
+    app,
+  );
+  const base = `http://melofon.home:${server.addr.port}`;
+  async function json(path: string, method = 'GET') {
+    const response = await fetch(`${base}${path}`, { method });
+    assertEquals(response.status, 200);
+    return response.json();
+  }
+  try {
+    const albums = await json('/api/library/albums');
+    const tracks = await json(
+      `/api/library/albums/${albums.items[0].id}/tracks`,
+    );
+    const uri = `library:track:${tracks.items[0].id}`;
+    await json(
+      `/api/queue/items/add?uris=${[uri, uri, uri].join(',')}`,
+      'POST',
+    );
+    const original = (await json('/api/queue')).items.map((
+      item: { id: number },
+    ) => item.id);
+    const toggle = await fetch(`${base}/api/player/shuffle?state=true`, {
+      method: 'PUT',
+    });
+    assertEquals(toggle.status, 204);
+    const order = (await json('/api/queue')).items;
+    assertNotEquals(order.map((item: { id: number }) => item.id), original);
+    assertEquals(order.map((item: { position: number }) => item.position), [
+      0,
+      1,
+      2,
+    ]);
+    assertEquals(
+      (await fetch(`${base}/api/player/next`, { method: 'PUT' })).status,
+      204,
+    );
+    assertEquals((await json('/api/player')).item_id, order[0].id);
+  } finally {
+    await server.shutdown();
+    await close();
+  }
+});
 
 Deno.test('OwnTone queue add keeps its wire reply and refuses overflow without clear, playback or shuffle changes', async () => {
   const { app, state, close } = await setup();
