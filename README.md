@@ -3,6 +3,8 @@
 Household music server: library + HTTP streamer + speaker control.
 Greenfield replacement for Navidrome (OpenSubsonic stays so existing apps keep working).
 
+API reference: [`API.md`](API.md)
+
 ## Development and testing
 
 ### Prerequisites
