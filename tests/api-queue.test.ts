@@ -8,8 +8,91 @@ import { createListens } from '../src/listens.ts';
 import { scanLibrary } from '../src/scan.ts';
 import { authFixture } from './helpers/authentication.ts';
 import { restored } from './helpers/prepared.ts';
+import { createPlayback, type Playback } from '../src/playback.ts';
+import { createPlayer } from '../src/player.ts';
+import { createNowPlaying } from '../src/nowplaying.ts';
+import type { SongRow } from '../src/library.ts';
 
 const path = '/api/v1/me/queue';
+
+Deno.test('native mix adds an occurrence among upcoming entries and preserves their order', async () => {
+  const player = createPlayer({ rng: { int: () => 0 }, monotonicNow: () => 0 });
+  const songs: SongRow[] = ['a', 'b', 'c', 'd'].map((id) => ({
+    id,
+    title: id,
+    path: `/music/${id}.mp3`,
+    fileName: `${id}.mp3`,
+    libraryId: null,
+    libraryPath: null,
+    artistId: id,
+    artistName: id,
+    albumId: id,
+    albumName: id,
+    albumFolderName: null,
+    track: 1,
+    disc: 1,
+    durationMs: 1000,
+    size: 1,
+    genre: null,
+    year: null,
+    firstSeenMs: null,
+    isVideo: false,
+    suffix: 'mp3',
+    contentType: 'audio/mpeg',
+  }));
+  let playback: Playback | undefined;
+  const f = await apiFixture({
+    services(f) {
+      playback = createPlayback({
+        player,
+        nowPlaying: createNowPlaying(f.store),
+        library: {
+          getSong: (id) =>
+            Promise.resolve(songs.find((song) => song.id === id) ?? null),
+        },
+        cfg: f.cfg,
+      });
+      return Promise.resolve({ players: { get: () => playback } });
+    },
+  });
+  try {
+    player.queueAdd(songs.slice(0, 3));
+    player.play();
+    player.setShuffle(true);
+    const before = player.queue().items.map(({ id }) => id);
+    const { credential } = await f.login();
+    const path = '/api/v1/players/1/queue/items';
+    const references = [{ kind: 'song', id: 'd' }];
+    for (const where of ['mxi', { position: -1 }]) {
+      await error(
+        await f.json(path, 'POST', { references, where }, credential),
+        400,
+        'invalid_field',
+      );
+      assertEquals(player.queue().items.map(({ id }) => id), before);
+    }
+    const response = await f.json(
+      path,
+      'POST',
+      { references, where: 'mix' },
+      credential,
+    );
+    assertEquals(response.status, 200, await response.clone().text());
+    const { items, count } = await response.json();
+    assertEquals(count, 1);
+    assertEquals(items[0].position, 1);
+    assertEquals(player.queue().items.map(({ id }) => id), [
+      before[0],
+      items[0].entryId,
+      ...before.slice(1),
+    ]);
+    assertEquals(player.status().current?.id, before[0]);
+  } finally {
+    await playback?.close();
+    await f.close();
+  }
+});
+
 interface Queue {
   songIds: string[];
   currentIndex: number;

@@ -13,9 +13,28 @@ export interface SuccessorPlan {
   /** Queue after this boundary's consume effect, before activation facts. */
   readonly items: readonly QueueEntry[];
   readonly removedEntryId: number | null;
+  readonly randomUpcoming?: readonly number[];
+  readonly roundPreview?: RoundPreview;
   /** Ordered activation candidates, including source-resolution fallthrough. */
   readonly candidates: readonly number[];
   readonly entryId: number | null;
+}
+
+export interface RoundPreview {
+  readonly order: readonly number[];
+  readonly items: readonly QueueEntry[];
+}
+
+export function orderedRandomCandidates(
+  ids: readonly number[],
+  picks: readonly number[],
+  currentId: number | undefined,
+  excluded: readonly number[] = [],
+): number[] {
+  const eligible = new Set(ids);
+  for (const id of excluded) eligible.delete(id);
+  if (eligible.size > 1 && currentId !== undefined) eligible.delete(currentId);
+  return [...new Set([...picks, ...eligible])].filter((id) => eligible.has(id));
 }
 
 export function planPlaybackSuccessor(input: {
@@ -26,6 +45,9 @@ export function planPlaybackSuccessor(input: {
   repeat: RepeatMode;
   consume: boolean;
   failed?: ReadonlySet<number>;
+  randomUpcoming?: readonly number[];
+  roundPreview?: RoundPreview;
+  itemsAfterConsume?: readonly QueueEntry[];
 }): SuccessorPlan {
   const { reason, revision, currentEntryId, repeat, consume } = input;
   const at = input.items.findIndex((item) => item.id === currentEntryId);
@@ -33,14 +55,37 @@ export function planPlaybackSuccessor(input: {
   // bypass repeat-single and consume even with repeat-all, as before.
   const remove = at >= 0 && consume &&
     (reason === 'failure' || repeat === 'off');
-  const items = Object.freeze(
-    input.items.filter((item) => !remove || item.id !== currentEntryId),
-  );
+  const items = input.roundPreview?.items ??
+    (remove
+      ? input.itemsAfterConsume ??
+        Object.freeze(input.items.filter((item) => item.id !== currentEntryId))
+      : Object.isFrozen(input.items)
+      ? input.items
+      : Object.freeze([...input.items]));
   const excluded = Object.freeze(
     reason === 'failure' ? [...input.failed ?? []] : [],
   );
   const candidates: number[] = [];
-  if (at >= 0 && items.length) {
+  const randomUpcoming =
+    reason === 'natural' && repeat === 'single' || !input.randomUpcoming
+      ? undefined
+      : Object.isFrozen(input.randomUpcoming)
+      ? input.randomUpcoming
+      : Object.freeze([...input.randomUpcoming]);
+  if (at >= 0 && randomUpcoming) {
+    candidates.push(
+      ...orderedRandomCandidates(
+        items.map(({ id }) => id),
+        randomUpcoming,
+        currentEntryId,
+        excluded,
+      ),
+    );
+  } else if (at >= 0 && input.roundPreview) {
+    for (const { id } of items) {
+      if (!excluded.includes(id)) candidates.push(id);
+    }
+  } else if (at >= 0 && items.length) {
     let index = reason === 'natural' && repeat === 'single'
       ? at
       : at + (remove ? 0 : 1);
@@ -62,6 +107,8 @@ export function planPlaybackSuccessor(input: {
     excluded,
     items,
     removedEntryId: remove ? currentEntryId! : null,
+    ...(randomUpcoming ? { randomUpcoming } : {}),
+    ...(input.roundPreview ? { roundPreview: input.roundPreview } : {}),
     candidates: Object.freeze(candidates),
     entryId: candidates[0] ?? null,
   });
@@ -81,6 +128,9 @@ export function reconcilePlaybackSuccessor(
     captured.repeat !== current.repeat ||
     captured.consume !== current.consume ||
     captured.removedEntryId !== current.removedEntryId ||
+    captured.roundPreview?.order !== current.roundPreview?.order ||
+    (captured.randomUpcoming === undefined) !==
+      (current.randomUpcoming === undefined) ||
     captured.excluded.length !== current.excluded.length ||
     captured.excluded.some((id) => !current.excluded.includes(id))
   ) return null;

@@ -655,7 +655,7 @@ export interface PlayerPlayback {
   queueAddReferences(
     references: PlayerQueueReference[],
     options: {
-      where?: 'end' | 'next' | { position: number };
+      where?: 'end' | 'mix' | 'next' | { position: number };
       clear?: boolean;
       startPlaying?: boolean;
     },
@@ -688,6 +688,7 @@ export interface PlayerPlayback {
     source?: Source,
   ): void | Promise<void>;
   setConsume(on: boolean, source?: Source): void | Promise<void>;
+  setShuffle(on: boolean, source?: Source): void | Promise<void>;
   setCrossfade(ms: number, source?: Source): void | Promise<void>;
   validateCrossfade(ms: unknown): number;
   setVolume(options: { volume: number }, source?: Source): Promise<void>;

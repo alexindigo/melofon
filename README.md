@@ -316,6 +316,19 @@ song's position includes the head already heard in that overlap. Changes apply
 at the next uncommitted boundary, never to accepted audio. OwnTone has no new
 crossfade field or route.
 
+`PATCH /api/v1/players/{id}` accepts `{"shuffle":true}` or `{"shuffle":false}`.
+The server-wide `playback.shuffleMethod` setting applies to every player:
+
+- `melofon` (default): play each entry once per round, spreading artists and albums.
+- `preshuffle`: scramble the upcoming entries once, then play the queue in order.
+- `random`: pick a new entry each time without reordering the queue.
+
+**Add to the queue** (`"end"`) appends the batch. With shuffle on,
+`playback.reshuffleOnAdd` (default `false`) can reshuffle the whole upcoming
+queue on append; it has no effect in Random mode. **Mix into the queue**
+(`"mix"`) places the new entries among the upcoming ones without changing the
+relative order of entries already there. In Random mode, mixing appends instead.
+
 `POST /api/v1/players/{id}/queue/items` adds a batch with a body such as
 `{"references":[{"kind":"album","id":"..."}],"where":"next","startPlaying":true}`.
 References accept `song`, `album`, `artist`, `playlist` or `station` with `id`,
@@ -325,7 +338,8 @@ order; folders include indexed descendants, songs first then subfolders in
 name order. Playlists use the caller's existing visibility, keeping duplicates.
 Saved entries retain song/station/URL references, not collection references.
 
-`where` defaults to `"end"`; `"next"` inserts after the current entry (at the
+`where` defaults to `"end"`; `"mix"` mixes into upcoming entries, `"next"`
+inserts after the current entry (at the
 head without one), and `{"position":0}` inserts at a zero-based position,
 clamped to the end. Optional `clear:true` clears first, so positions apply to
 the new queue. Optional `startPlaying:true` starts the first added entry;
@@ -347,7 +361,7 @@ Without a current song, up next starts at the queue head; stop retains the
 current bookmark. Offsets count from the chosen view, not the whole queue.
 Discard previously fetched pages if `version` changes, or if `currentEntryId`
 changes while paging up next. Queue edits and media-fact changes advance the
-version; playback navigation alone changes the current anchor, not the version.
+version; playback navigation changes it only when the list order changes too.
 The native hat's `melofon.queuePageRecords` and `melofon.queueMaxPageRecords`
 settings default to 50 and 500; the default page size is capped by the maximum.
 
@@ -357,8 +371,8 @@ source keeps its queue, modes, position and playback. Replace copies the whole
 queue, current song, spot, repeat and consume; the destination keeps playing
 or stays paused (an unstarted player is paused at the copied spot). If the source
 has no current song and playback does not start, the destination stops instead.
-Add copies
-the whole queue in order, accepting the same `where` choices as adding media.
+Add copies the whole queue in order, accepting `"end"`, `"next"` or
+`{"position":0}` as `where`.
 Both accept `startPlaying:true` and optional destination `expectedVersion`.
 Replace starts at the copied spot; add starts the first added entry. Copied
 occurrences have new ids. Empty replace clears/stops; empty add adds nothing.

@@ -53,7 +53,7 @@ export type QueueEntry = QueueMedia & {
 /** Durable identity only. Resolved URLs, decoder facts and broadcast metadata
  * belong to an activation, never to the saved queue. */
 export interface QueueSnapshot {
-  items: { id: number; reference: QueueReference }[];
+  items: { id: number; reference: QueueReference; originalPos?: number }[];
   nextId: number;
   version: number;
 }

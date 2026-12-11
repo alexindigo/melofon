@@ -140,6 +140,7 @@ Deno.test('queue, state, and position survive a restart', async () => {
   playback.seek({ positionMs: 4000 });
   playback.setRepeat('all');
   playback.setShuffle(true);
+  const version = playback.queueView().version;
   await persistence.drain();
   await close(true); // keep the dir — the "restart" reopens it
 
@@ -147,7 +148,17 @@ Deno.test('queue, state, and position survive a restart', async () => {
   try {
     assertEquals(
       await restarted.persistence.loadQueue(),
-      songQueue(songs.map((s) => s.id)),
+      {
+        ...songQueue(songs.map((s) => s.id)),
+        items: songQueue(songs.map((s) => s.id)).items.map((
+          item,
+          originalPos,
+        ) => ({
+          ...item,
+          originalPos,
+        })),
+        version,
+      },
       'queue ids in order',
     );
     const saved = await restarted.persistence.loadPlayerState();
@@ -197,6 +208,80 @@ Deno.test('queue, state, and position survive a restart', async () => {
     await restarted.close();
   }
 });
+
+for (const method of ['melofon', 'random'] as const) {
+  Deno.test(`shuffle restart preserves the ${method} round or buffered picks and history`, async () => {
+    const t = await setup();
+    const tracks = [song(), song(), song(), song()];
+    let closed = false;
+    try {
+      t.player.configureShuffle({ method, reshuffleOnAdd: false });
+      await t.playback.queueAdd(tracks);
+      await t.playback.play();
+      await t.playback.setShuffle(true);
+      await t.playback.next();
+      await t.playback.next();
+      await t.persistence.drain();
+      const before = t.player.queueSnapshot();
+      if (method === 'melofon') await t.playback.previous();
+      await t.persistence.drain();
+      const history = t.player.shuffleSnapshot();
+      const current = t.player.status().current?.id;
+      const expectedNext = t.player.successorPlan('natural').entryId;
+      await t.close(true);
+      closed = true;
+      const reopened = await reopen(t.dir);
+      try {
+        const queue = await reopened.persistence.loadQueue();
+        const saved = await reopened.persistence.loadPlayerState();
+        assert(saved);
+        assertEquals(queue, before);
+        assertEquals(saved.randomUpcoming, history.randomUpcoming);
+        assertEquals(saved.shuffleHistory, history.shuffleHistory);
+        assertEquals(saved.shuffleHistoryCursor, history.shuffleHistoryCursor);
+        const snapshot = await planRestore({
+          queue,
+          saved,
+          resolve: songResolver((id) =>
+            Promise.resolve(tracks.find((track) => track.id === id) ?? null)
+          ),
+          nowMs: saved.updatedAtMs,
+          maxAgeMs: 0,
+          selectedOutputPresent: false,
+        });
+        assert(snapshot);
+        const player = createPlayer({
+          shuffleSettings: { method, reshuffleOnAdd: false },
+        });
+        player.restore(snapshot);
+        assertEquals(player.shuffleSnapshot(), history);
+        assertEquals(player.queueSnapshot(), before);
+        assertEquals(player.status().current?.id, current);
+        assertEquals(player.successorPlan('natural').entryId, expectedNext);
+        if (method === 'random') {
+          assertEquals(history.shuffleHistory?.length, 3);
+          player.previous();
+          assertEquals(
+            player.status().current?.id,
+            history.shuffleHistory?.at(-2),
+          );
+        } else {
+          assertEquals(history.shuffleHistoryCursor, 1);
+          player.setShuffle(false);
+          t.player.setShuffle(false);
+          assertEquals(
+            player.queueSnapshot().items,
+            t.player.queueSnapshot().items,
+          );
+        }
+      } finally {
+        await reopened.close();
+      }
+    } finally {
+      if (!closed) await t.close();
+    }
+  });
+}
 
 Deno.test('core previous always goes back, restart preserves play/pause and stop keeps the bookmark', async () => {
   const { playback, persistence, close } = await setup();
@@ -284,6 +369,36 @@ Deno.test('a stale save restores paused at the saved place', async () => {
   } finally {
     await restarted.close();
   }
+});
+
+Deno.test('Shuffle Previous returns to the last visit when restore replaces the current occurrence', async () => {
+  const [a, b, c, d] = [song(), song(), song(), song()];
+  const snapshot = await planRestore({
+    queue: songQueue([a.id, b.id, c.id, d.id]),
+    saved: {
+      ...stopped,
+      state: 'pause',
+      currentIndex: 2,
+      shuffle: true,
+      shuffleHistory: [1, 3, 2],
+      shuffleHistoryCursor: 1,
+      updatedAtMs: 0,
+    },
+    resolve: songResolver((id) =>
+      Promise.resolve([a, b, d].find((s) => s.id === id) ?? null)
+    ),
+    nowMs: 0,
+    maxAgeMs: 300_000,
+    selectedOutputPresent: true,
+  });
+  assert(snapshot !== null);
+  const player = createPlayer({
+    shuffleSettings: { method: 'melofon', reshuffleOnAdd: false },
+  });
+  player.restore(snapshot);
+  assertEquals(player.status().current?.id, 4);
+  player.previous();
+  assertEquals(player.status().current?.id, 1);
 });
 
 Deno.test('missing tracks drop with a warn and the current index remaps', async () => {

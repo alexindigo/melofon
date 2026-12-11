@@ -93,7 +93,8 @@ test('fresh and upgrade default to zero without refreshing saved playback', asyn
     assertEquals((await store.players.list())[0].crossfadeMs, 0);
     const q = rawSql(store);
     await q.run(
-      `INSERT INTO player_state VALUES (1, 'play', NULL, 4321, 'all', false, true, TIMESTAMPTZ '2020-01-02 03:04:05.678+00')`,
+      `INSERT INTO player_state (player_id, state, current_index, position_ms, repeat, shuffle, consume, updated_at)
+       VALUES (1, 'play', NULL, 4321, 'all', false, true, TIMESTAMPTZ '2020-01-02 03:04:05.678+00')`,
     );
     const before = await store.playback.loadPlayerState(1);
     await q.run('ALTER TABLE players DROP COLUMN crossfade_ms');
@@ -267,7 +268,8 @@ test('restore rejects a legacy out-of-range crossfade without rewriting saved da
       'UPDATE players SET crossfade_ms = 1000000000 WHERE id = 1',
     );
     await rawSql(store).run(
-      `INSERT INTO player_state VALUES (1, 'pause', NULL, 4321, 'all', false, true, TIMESTAMPTZ '2020-01-02 03:04:05.678+00')`,
+      `INSERT INTO player_state (player_id, state, current_index, position_ms, repeat, shuffle, consume, updated_at)
+       VALUES (1, 'pause', NULL, 4321, 'all', false, true, TIMESTAMPTZ '2020-01-02 03:04:05.678+00')`,
     );
     const before = await store.playback.loadPlayerState(1);
     await store.close();

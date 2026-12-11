@@ -6,16 +6,27 @@ import { playerId, playerPayload } from '#melofon/players.ts';
 
 export default async function (request: HatRequest, context: HatContext) {
   const id = playerId(request.params.id);
-  const body = fields(context, ['name', 'repeat', 'consume', 'crossfadeMs']);
+  const body = fields(context, [
+    'name',
+    'repeat',
+    'consume',
+    'shuffle',
+    'crossfadeMs',
+  ]);
   const name = optionalText(body, 'name');
   const repeat = body.repeat;
   const consume = body.consume;
+  const shuffle = body.shuffle;
   const crossfadeMs = body.crossfadeMs;
   if (
     name === undefined && repeat === undefined && consume === undefined &&
-    crossfadeMs === undefined
+    shuffle === undefined && crossfadeMs === undefined
   ) {
-    fail(400, 'invalid_field', 'Provide name, repeat, consume or crossfadeMs');
+    fail(
+      400,
+      'invalid_field',
+      'Provide name, repeat, consume, shuffle or crossfadeMs',
+    );
   }
   if (
     repeat !== undefined && repeat !== 'off' && repeat !== 'all' &&
@@ -23,6 +34,9 @@ export default async function (request: HatRequest, context: HatContext) {
   ) fail(400, 'invalid_field', 'repeat must be off, all or single');
   if (consume !== undefined && typeof consume !== 'boolean') {
     fail(400, 'invalid_field', 'consume must be a boolean');
+  }
+  if (shuffle !== undefined && typeof shuffle !== 'boolean') {
+    fail(400, 'invalid_field', 'shuffle must be a boolean');
   }
   const player = await core(async () => {
     const playback = context.app.players.get(id);
@@ -41,6 +55,7 @@ export default async function (request: HatRequest, context: HatContext) {
     const provenance = source(request, context);
     if (repeat !== undefined) await playback.setRepeat(repeat, provenance);
     if (consume !== undefined) await playback.setConsume(consume, provenance);
+    if (shuffle !== undefined) await playback.setShuffle(shuffle, provenance);
     if (validatedCrossfade !== undefined) {
       await playback.setCrossfade(validatedCrossfade, provenance);
     }

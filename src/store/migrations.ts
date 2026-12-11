@@ -4,7 +4,7 @@ import { migrateUserNames } from './users.ts';
 import { migrateSettings } from './state.ts';
 import { migrateAdoptedSpeakers } from './speakers.ts';
 import { migrateQueueReferences } from './playback.ts';
-import { migrateCrossfade, migratePlayers } from './players.ts';
+import { migrateCrossfade, migratePlayers, migrateShuffle } from './players.ts';
 import { retireArtworkFacts } from './hat-data.ts';
 
 /** Run each release migration and its receipt in the same transaction. */
@@ -34,6 +34,9 @@ export async function migrate(q: Queries): Promise<string[]> {
   }, {
     id: 'players-crossfade-001',
     apply: migrateCrossfade,
+  }, {
+    id: 'players-shuffle-001',
+    apply: migrateShuffle,
   }];
   for (const migration of migrations) {
     await q.run('BEGIN TRANSACTION');

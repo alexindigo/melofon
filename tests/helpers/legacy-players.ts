@@ -8,7 +8,9 @@ export async function legacyPlayerStorage(
   empty = false,
 ) {
   const q = rawSql(store);
-  await q.run("DELETE FROM migrations WHERE id = 'players-001'");
+  await q.run(
+    "DELETE FROM migrations WHERE id IN ('players-001', 'players-shuffle-001')",
+  );
   if (prePart1) {
     await q.run(
       "DELETE FROM migrations WHERE id IN ('server-queue-001', 'speakers-001')",
