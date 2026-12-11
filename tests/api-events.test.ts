@@ -7,16 +7,22 @@ import { createNowPlaying } from '../src/nowplaying.ts';
 import { createOutputs, createPlayer, type Outputs } from '../src/player.ts';
 import { createPlayback, type Playback } from '../src/playback.ts';
 import { browseFixture } from './helpers/browse.ts';
+import { statusFixture } from './helpers/api-status.ts';
 import { createScan } from '../src/scan.ts';
 import { tagged } from './helpers/tagged.ts';
+import type { Invalidation } from '../layers/melofon/events.ts';
 
 type Fixture = Awaited<ReturnType<typeof apiFixture>>;
 interface Frame {
   type: string;
   version?: number;
+  api?: { version: number; features: string[] };
   heartbeatMs?: number;
   bootId?: string;
-  events?: Record<string, string[] | '*'>;
+  events?: Record<string, Invalidation>;
+}
+function invalidation(ids: Invalidation['ids'], ...aspects: string[]) {
+  return { ids, aspects };
 }
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitFor(condition: () => boolean, ms = 3000) {
@@ -56,9 +62,11 @@ function connect(
       const frame = frames.shift()!;
       assertEquals(frame.type, 'hello');
       assertEquals(frame.version, 1);
+      assertEquals(frame.api, { version: 1, features: [] });
       assertEquals(frame.heartbeatMs, heartbeatMs);
       assert(/^[0-9a-f-]{36}$/.test(frame.bootId!));
       assertEquals(Object.keys(frame).sort(), [
+        'api',
         'bootId',
         'heartbeatMs',
         'type',
@@ -102,7 +110,7 @@ async function member(
 }
 
 Deno.test('events: cookie/Bearer hello, forced mount, no replay and stable process boot id', async () => {
-  const f = await apiFixture();
+  const f = await statusFixture(true);
   const sockets: ReturnType<typeof connect>[] = [];
   try {
     const cookie = await f.login();
@@ -116,7 +124,16 @@ Deno.test('events: cookie/Bearer hello, forced mount, no replay and stable proce
     ) {
       const socket = connect(f, credential, path, origin);
       sockets.push(socket);
-      assertEquals((await socket.hello()).bootId, f.notify!.bootId);
+      const hello = await socket.hello();
+      assertEquals(hello.bootId, f.notify!.bootId);
+      const status = await f.get('/api/v1/server', credential);
+      assertEquals(status.status, 200);
+      assertEquals((await status.json()).api, hello.api);
+      f.notify.emit(
+        ['update', 'database', 'pairing', 'spotify', 'lastfm'],
+        undefined,
+        'all',
+      );
       f.notify!.emit(
         ['settings'],
         { settings: ['only-key-no-value'] },
@@ -125,7 +142,7 @@ Deno.test('events: cookie/Bearer hello, forced mount, no replay and stable proce
       await waitFor(() => socket.frames.length > 0);
       assertEquals(socket.frames.shift(), {
         type: 'changed',
-        events: { settings: ['only-key-no-value'] },
+        events: { settings: invalidation(['only-key-no-value']) },
       });
       await socket.close();
     }
@@ -147,13 +164,14 @@ Deno.test('events: regular cookie/Bearer clients receive committed library inval
   try {
     const song = f.songs.find((s) => s.title === 'Tagged Song')!;
     const path = `/api/v1/songs/${song.id}`;
-    const clients = [];
+    const logins = [];
     for (const mode of ['cookie', 'bearer'] as const) {
-      const { credential } = await f.login(
-        mode,
-        'listener',
-        'password-listener',
-      );
+      logins.push(await f.login(mode, 'listener', 'password-listener'));
+    }
+    // Both logins precede both sockets, so the account's session invalidation
+    // cannot appear ahead of the first catalog change.
+    const clients = [];
+    for (const { credential } of logins) {
       const socket = connect(f, credential);
       sockets.push(socket);
       await socket.hello();
@@ -176,11 +194,12 @@ Deno.test('events: regular cookie/Bearer clients receive committed library inval
     await scan.run({ mode: 'full' });
     for (const client of clients) {
       await waitFor(() =>
-        client.socket.frames.some((frame) => frame.events?.library)
+        client.socket.frames.some((frame) => frame.events?.libraries)
       );
       assert(
         !client.socket.frames.some((frame) =>
-          frame.events?.scan || frame.events?.libraries
+          frame.events?.scans ||
+          frame.events?.libraries?.aspects.includes('configuration')
         ),
       );
       const response = await f.get(path, client.credential, {
@@ -189,12 +208,10 @@ Deno.test('events: regular cookie/Bearer clients receive committed library inval
       assertEquals(response.status, 200);
       assert(response.headers.get('etag') !== client.etag);
       assertEquals((await response.json()).song.title, 'Published title');
-      // Publication invalidates before candidate acquisition finishes. Each
-      // event is delivered asynchronously; receipt of one is no drain barrier.
-      await waitFor(() =>
-        client.socket.frames.some((frame) => frame.events?.database) &&
-        client.socket.frames.some((frame) => frame.events?.update)
-      );
+      assertEquals(client.socket.frames.shift(), {
+        type: 'changed',
+        events: { libraries: invalidation('*', 'catalog') },
+      });
       client.socket.frames.length = 0;
     }
     const libraries = createLibraries(f.store, { notify: f.notify });
@@ -202,16 +219,17 @@ Deno.test('events: regular cookie/Bearer clients receive committed library inval
     await libraries.update(library.id, { name: 'Public source rename' });
     for (const client of clients) {
       await waitFor(() =>
-        client.socket.frames.some((frame) => frame.events?.library)
+        client.socket.frames.some((frame) => frame.events?.libraries)
       );
       assertEquals(
-        client.socket.frames.find((frame) => frame.events?.library)?.events
-          ?.library,
-        [],
+        client.socket.frames.find((frame) => frame.events?.libraries)?.events
+          ?.libraries,
+        invalidation('*', 'catalog'),
       );
       assert(
         !client.socket.frames.some((frame) =>
-          frame.events?.scan || frame.events?.libraries
+          frame.events?.scans ||
+          frame.events?.libraries?.aspects.includes('configuration')
         ),
       );
       const response = await f.get('/api/v1/libraries', client.credential);
@@ -306,17 +324,17 @@ Deno.test('events: current admin role, per-user profile/session audience and hou
     await waitFor(() => sa.frames.length > 0 && sc.frames.length > 0);
     assertEquals(sa.frames.shift(), {
       type: 'changed',
-      events: { me: [a.id] },
+      events: { me: invalidation([a.id]) },
     });
     assertEquals(sc.frames.shift(), {
       type: 'changed',
-      events: { users: [a.id] },
+      events: { users: invalidation([a.id]) },
     });
     const device = await f.login('bearer', 'alice', 'password-member');
     await waitFor(() => sa.frames.length > 0);
     assertEquals(sa.frames.shift(), {
       type: 'changed',
-      events: { sessions: [device.body.session.id] },
+      events: { sessions: invalidation([device.body.session.id]) },
     });
     const settings = await f.json('/api/v1/admin/settings', 'PATCH', {
       changes: [
@@ -333,7 +351,7 @@ Deno.test('events: current admin role, per-user profile/session audience and hou
         JSON.stringify(frame) ===
           JSON.stringify({
             type: 'changed',
-            events: { settings: ['auth.sessionIdleDays'] },
+            events: { settings: invalidation(['auth.sessionIdleDays']) },
           })
       ),
     );
@@ -344,8 +362,8 @@ Deno.test('events: current admin role, per-user profile/session audience and hou
     for (const socket of [sc, sd]) {
       assert(
         !socket.frames.some((frame) =>
-          frame.events?.me?.includes(a.id) ||
-          frame.events?.sessions?.includes(device.body.session.id)
+          frame.events?.me?.ids.includes(a.id) ||
+          frame.events?.sessions?.ids.includes(device.body.session.id)
         ),
       );
     }
@@ -364,20 +382,24 @@ Deno.test('events: current admin role, per-user profile/session audience and hou
     for (const socket of [sa, sb, sd]) {
       assertEquals(socket.frames, [{
         type: 'changed',
-        events: { player: [], queue: [], speakers: [] },
+        events: {
+          players: invalidation('*', 'state'),
+          queue: invalidation('*'),
+          speakers: invalidation('*'),
+        },
       }]);
     }
     assertEquals(sc.frames, [{
       type: 'changed',
       events: {
-        player: [],
-        queue: [],
-        speakers: [],
-        hats: [],
-        settings: [],
-        libraries: [],
-        scan: [],
-        users: ['admin-only'],
+        players: invalidation('*', 'state'),
+        queue: invalidation('*'),
+        speakers: invalidation('*'),
+        hats: invalidation('*'),
+        settings: invalidation('*'),
+        libraries: invalidation('*', 'configuration'),
+        scans: invalidation('*'),
+        users: invalidation(['admin-only']),
       },
     }]);
   } finally {
@@ -436,7 +458,11 @@ Deno.test('events: household queue, player and speaker changes reach cookie/Bear
       await waitFor(() => socket.frames.some((frame) => frame.events?.queue));
       assertEquals(socket.frames.shift(), {
         type: 'changed',
-        events: { queue: [], player: [], nowPlaying: [] },
+        events: {
+          queue: invalidation('*'),
+          players: invalidation('*', 'state'),
+          'now-playing': invalidation('*'),
+        },
       });
     }
     outputs.register({
@@ -454,7 +480,10 @@ Deno.test('events: household queue, player and speaker changes reach cookie/Bear
       );
       assertEquals(socket.frames.shift(), {
         type: 'changed',
-        events: { speakers: [], volume: ['1'] },
+        events: {
+          speakers: invalidation('*'),
+          players: invalidation(['1'], 'volume'),
+        },
       });
     }
   } finally {
@@ -496,11 +525,11 @@ Deno.test('events: core audience overrides names and same-name ids stay separate
     hold = new Promise<void>((resolve) => {
       release = resolve;
     });
-    f.notify.emit(['player'], { player: ['admin-only'] }, 'admins');
+    f.notify.emit(['options'], { options: ['admin-only'] }, 'admins');
     await waitFor(() => waiting === 2);
     f.notify.emit(['player'], { player: ['public'] }, 'all');
-    f.notify.emit(['database'], { database: ['private-a'] }, { userId: a.id });
-    f.notify.emit(['database'], { database: ['private-b'] }, { userId: b.id });
+    f.notify.emit(['plugins'], { plugins: ['private-a'] }, { userId: a.id });
+    f.notify.emit(['plugins'], { plugins: ['private-b'] }, { userId: b.id });
     // The name cannot add a restriction that core did not mark.
     f.notify.emit(['settings'], { settings: ['public-setting'] }, 'all');
     const demoted = await f.json(`/api/v1/admin/users/${a.id}`, 'PATCH', {
@@ -514,18 +543,18 @@ Deno.test('events: core audience overrides names and same-name ids stay separate
     assertEquals(sa.frames.shift(), {
       type: 'changed',
       events: {
-        player: ['public'],
-        database: ['private-a'],
-        settings: ['public-setting'],
-        me: [a.id],
+        players: invalidation(['public'], 'state'),
+        plugins: invalidation(['private-a']),
+        settings: invalidation(['public-setting']),
+        me: invalidation([a.id]),
       },
     });
     assertEquals(sb.frames.shift(), {
       type: 'changed',
       events: {
-        player: ['public'],
-        database: ['private-b'],
-        settings: ['public-setting'],
+        players: invalidation(['public'], 'state'),
+        plugins: invalidation(['private-b']),
+        settings: invalidation(['public-setting']),
       },
     });
     // With an admin still signed in, the two authorized buckets merge ids.
@@ -537,13 +566,13 @@ Deno.test('events: core audience overrides names and same-name ids stay separate
     await waitFor(() => sc.frames.length > 0);
     assertEquals(sc.frames.shift(), {
       type: 'changed',
-      events: { queue: ['public', 'duplicate', 'restricted'] },
+      events: { queue: invalidation(['public', 'duplicate', 'restricted']) },
     });
     for (const socket of [sa, sb]) {
       await waitFor(() => socket.frames.length > 0);
       assertEquals(socket.frames.shift(), {
         type: 'changed',
-        events: { queue: ['public', 'duplicate'] },
+        events: { queue: invalidation(['public', 'duplicate']) },
       });
     }
   } finally {
@@ -572,11 +601,11 @@ Deno.test('events: ten synchronous changes merge, duplicate ids deduplicate, >10
     assertEquals(socket.frames, [{
       type: 'changed',
       events: {
-        settings: [
+        settings: invalidation([
           'key-0',
           'duplicate',
           ...Array.from({ length: 9 }, (_, i) => `key-${i + 1}`),
-        ],
+        ]),
       },
     }]);
     socket.frames.length = 0;
@@ -589,7 +618,10 @@ Deno.test('events: ten synchronous changes merge, duplicate ids deduplicate, >10
     await waitFor(() => socket.frames.length > 0);
     assertEquals(socket.frames.shift(), {
       type: 'changed',
-      events: { users: '*', libraries: [] },
+      events: {
+        users: invalidation('*'),
+        libraries: invalidation('*', 'configuration'),
+      },
     });
   } finally {
     await socket.close();
@@ -729,7 +761,7 @@ Deno.test('events: one in-flight validation merges changes, rechecks a demotion 
     // same user's profile invalidation still arrives over the real socket.
     assertEquals(socket.frames.shift(), {
       type: 'changed',
-      events: { me: [other.id] },
+      events: { me: invalidation([other.id]) },
     });
     assertEquals(validations, before + 1);
 

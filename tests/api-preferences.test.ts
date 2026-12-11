@@ -1,4 +1,5 @@
 import { assert, assertEquals } from '@std/assert';
+import type { Invalidation } from '../layers/melofon/events.ts';
 import { apiFixture, error } from './helpers/api.ts';
 import { reservePorts } from './helpers/ports.ts';
 import type { Preferences } from '../layers/melofon/types.ts';
@@ -449,7 +450,7 @@ function socket(f: Fixture, credential: string) {
     `${f.origin.replace('http:', 'ws:')}/api/v1/events`,
     { headers },
   );
-  const frames: { type: string; events?: Record<string, string[]> }[] = [];
+  const frames: { type: string; events?: Record<string, Invalidation> }[] = [];
   ws.onmessage = (event) => frames.push(JSON.parse(String(event.data)));
   return {
     frames,
@@ -492,7 +493,7 @@ Deno.test('API preferences: real cookie/Bearer device sockets refetch private ch
     for (const s of sockets.slice(0, 2)) {
       assertEquals(s.frames.shift(), {
         type: 'changed',
-        events: { preferences: ['theme', 'ui.layout'] },
+        events: { preferences: { ids: ['theme', 'ui.layout'], aspects: [] } },
       });
     }
     assertEquals(await get(f, a2.credential), result);
@@ -501,7 +502,7 @@ Deno.test('API preferences: real cookie/Bearer device sockets refetch private ch
     await until(() => sockets[2].frames.length > 0);
     assertEquals(sockets[2].frames.shift(), {
       type: 'changed',
-      events: { preferences: ['viewMode'] },
+      events: { preferences: { ids: ['viewMode'], aspects: [] } },
     });
     // @ts-expect-error The required audience is also enforced at type-check time.
     f.notify.emit(['preferences'], { preferences: ['unscoped-must-not-leak'] });

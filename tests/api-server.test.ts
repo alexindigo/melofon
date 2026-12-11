@@ -22,6 +22,7 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
     assertEquals(response.status, 200);
     const basic = await response.json();
     assertEquals(Object.keys(basic).sort(), [
+      'api',
       'startedAt',
       'uptimeMs',
       'version',
@@ -34,6 +35,8 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
     assert(Number.isInteger(basic.uptimeMs) && basic.uptimeMs >= 0);
     const status = await (await f.get(base, admin, { Origin: f.origin }))
       .json();
+    assertEquals(basic.api, { version: 1, features: [] });
+    assertEquals(status.api, basic.api);
     assertEquals(status.startedAt, basic.startedAt);
     assert(status.uptimeMs >= basic.uptimeMs);
     assertEquals(status.hats.failed, ['bad']);
@@ -85,6 +88,7 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
     await f.auth.users.update(f.admin.id, readerId, { role: 'user' });
     const stillBasic = await (await f.get(base, reader)).json();
     assertEquals(Object.keys(stillBasic).sort(), [
+      'api',
       'startedAt',
       'uptimeMs',
       'version',

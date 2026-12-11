@@ -1,4 +1,5 @@
 import { assert, assertEquals } from '@std/assert';
+import type { Invalidation } from '../layers/melofon/events.ts';
 import { apiFixture } from './helpers/api.ts';
 import { restored } from './helpers/prepared.ts';
 import { openStore } from '../src/store/index.ts';
@@ -109,7 +110,7 @@ async function setup() {
       },
     },
   );
-  const frames: { type: string; events?: Record<string, string[]> }[] = [];
+  const frames: { type: string; events?: Record<string, Invalidation> }[] = [];
   ws.onmessage = (event) => frames.push(JSON.parse(String(event.data)));
   await waitFor(() => frames.some((f) => f.type === 'hello'));
   frames.length = 0;
@@ -120,7 +121,7 @@ async function setup() {
     const id = String(++marker);
     f.notify.emit(['library'], { library: [id] }, 'all');
     await waitFor(() =>
-      frames.some((frame) => frame.events?.library?.includes(id))
+      frames.some((frame) => frame.events?.libraries?.ids.includes(id))
     );
   }
   return {
@@ -158,7 +159,7 @@ for (const reported of [false, true]) {
         });
         await t.barrier();
         assert(
-          t.frames.some((frame) => frame.events?.nowPlaying),
+          t.frames.some((frame) => frame.events?.['now-playing']),
           'explicit report reaches native observer',
         );
       }
@@ -181,7 +182,7 @@ for (const reported of [false, true]) {
         assertEquals(
           t.frames.flatMap((frame) => Object.keys(frame.events ?? {})).filter((
             name,
-          ) => name !== 'library'),
+          ) => name !== 'libraries'),
           [],
         );
         t.frames.length = 0;
@@ -300,7 +301,7 @@ for (const reported of [false, true]) {
       // and the core report path; no synthetic emit proves that feature.
       await t.call('scrobble', { id: t.song.id, submission: 'false' });
       await t.barrier();
-      assert(t.frames.some((frame) => frame.events?.nowPlaying));
+      assert(t.frames.some((frame) => frame.events?.['now-playing']));
       assertEquals(
         (await t.call('getNowPlaying')).nowPlaying.entry[0].state,
         'playing',

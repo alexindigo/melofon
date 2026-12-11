@@ -10,6 +10,7 @@
 ## Contents
 
 - [Conventions](#conventions) and [errors](#errors)
+- [Compatibility](#compatibility)
 - [Events](#events)
 - [Endpoint reference](#endpoint-reference): [session and me](#session-and-me), [server](#server), [catalog and media](#catalog-and-media), [players and speakers](#players-and-speakers), [admin](#admin)
 - [Settings](#settings)
@@ -126,6 +127,22 @@ it defines none. Unlisted cache behavior means the handler does not set
 a validator or an explicit cache policy. Reads do not issue change
 notifications; writes that issue them are marked with the event names.
 
+## Compatibility
+
+The published `/api/v1` contract grows additively. New response fields,
+enum values, WebSocket frame types, event names and aspects, endpoints,
+and error codes are non-breaking additions. Clients should ignore fields,
+frame types, event names, and aspects they do not recognize. Handle an
+unknown enum value as "other"; for an unknown error code, use the HTTP
+status to decide how to handle the failure.
+
+`GET /api/v1/server` and the WebSocket `hello` frame both include
+`api: {version: 1, features: string[]}`. The integer `api.version` is the
+API major version, not the server release string. An empty `features`
+list means only the baseline contract is advertised. Requests are still
+validated strictly: check that the server advertises a feature before
+sending its new options. Ignore feature names you do not recognize.
+
 ## Events
 
 ### `GET /api/v1/events`
@@ -137,42 +154,51 @@ query credential, subscription filter, or client message protocol. A
 regular signed-in GET gives 400 `upgrade_required`; a missing login or
 bad origin is rejected as above. Not a cacheable read.
 
-| JSON frame                                                         | When it arrives                                                                                                           |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| `{type: "hello", version: 1, heartbeatMs: number, bootId: string}` | First server frame on an authenticated socket. `bootId` identifies the process boot.                                      |
-| `{type: "ping"}`                                                   | Application heartbeat when the socket is not backlogged. Default interval is 25000 ms. No application reply is requested. |
-| `{type: "changed", events: Record<string, string[] or "*">}`       | One or more resource invalidations, coalesced while waiting to send. No resource bodies are included.                     |
+| JSON frame                                                                           | When it arrives                                                                                                           |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `{type: "hello", version: 1, api: ApiIdentity, heartbeatMs: number, bootId: string}` | First frame. `api` is described in [Compatibility](#compatibility). `bootId` identifies the process boot.                 |
+| `{type: "ping"}`                                                                     | Application heartbeat when the socket is not backlogged. Default interval is 25000 ms. No application reply is requested. |
+| `{type: "changed", events: Record<string, Invalidation>}`                            | One or more resource invalidations, coalesced while waiting to send. No resource bodies are included.                     |
 
-Each key in `events` is a name from the table below. Values are affected
-IDs/keys (even numeric player IDs are encoded as strings), `[]` for a
-whole collection, or `"*"` after the ID cap is exceeded (default 100).
-Refetch the collection for either broad form. The server rechecks the
-session before sends and at heartbeat time; admin events use its current
+Each key in `events` is a collection name from the native API's allow-list
+below. Each `Invalidation` is `{ids: string[] | '*', aspects: string[]}`:
+affected IDs or keys as strings (even for numeric player IDs), and the
+parts of the collection that changed (`[]` if none are named). For example:
+
+```json
+{
+  "type": "changed",
+  "events": { "players": { "ids": ["1"], "aspects": ["volume", "options"] } }
+}
+```
+
+`ids: "*"` means refetch the collection. It is sent for broad changes or
+when the ID cap is exceeded (default 100). Coalesced IDs and aspects are
+unions: they do not say which aspect changed for which ID. The server
+rechecks the session before sends and at heartbeat time; admin events use its current
 role. A revocation, password change, or detected expiry can close a
 socket with code 4401 and reason `signed_out`. There are no replay or
 resume tokens: reconnect and refetch, even if the new `bootId` matches.
 
-| Name                           | Audience            | Payload and trigger                                                                                                                     |
-| ------------------------------ | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `players`                      | All signed-in users | Player IDs on create, rename, delete or default change. Refetch the list (a default change affects other rows too).                     |
-| `player`                       | All                 | Player state changed, including transport, position anchors, current item or default change.                                            |
-| `queue`                        | All                 | Queue edits, changed media facts or queue version, or default change.                                                                   |
-| `options`                      | All                 | Playback mode writes, shuffle method changes on shuffled players, copied modes or default change.                                       |
-| `volume`                       | All                 | Player/speaker level changes or default change.                                                                                         |
-| `speakers`                     | All                 | Broad output invalidation (`outputs` is sent as `speakers`), e.g. discovery, configuration, membership, pairing or preparation changes. |
-| `nowPlaying`                   | All                 | Broad household view invalidation: client reports, expiry, current item/clock/attribution or displayed speaker changes.                 |
-| `library`                      | All                 | Broad catalog invalidation: committed catalog, library source, order, reference facts, radio artwork or podcast changes.                |
-| `update`, `database`           | All                 | Broad legacy notifications also forwarded here: scan lifecycle (`update`) and successful database update (`database`).                  |
-| `libraries`                    | Admins              | Source IDs when library configuration or scan availability changes.                                                                     |
-| `scan`                         | Admins              | Broad scan start, progress and finish invalidations.                                                                                    |
-| `hats`                         | Admins              | Broad installed/active hat registry change.                                                                                             |
-| `settings`                     | Admins              | Changed setting keys.                                                                                                                   |
-| `plugins`                      | Admins              | Changed plugin IDs, including lifecycle state changes.                                                                                  |
-| `users`                        | Admins              | Changed account IDs.                                                                                                                    |
-| `me`                           | Affected user       | That user's ID when account facts change.                                                                                               |
-| `sessions`                     | Affected user       | Session IDs on login, revocation or detected expiry.                                                                                    |
-| `preferences`                  | Affected user       | Changed preference keys after a saved update.                                                                                           |
-| `pairing`, `spotify`, `lastfm` | Set by the emitter  | Recognized names, but no native producer is established for these names; use `speakers` to follow native pairing.                       |
+| Name          | Aspect          | Audience            | Payload and trigger                                                                                                      |
+| ------------- | --------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `players`     | `list`          | All signed-in users | Player IDs on create, rename, delete or default change. Refetch the list (a default change affects other rows too).      |
+| `players`     | `state`         | All                 | Player IDs on transport, position anchor, current item or default changes.                                               |
+| `players`     | `options`       | All                 | Player IDs on playback mode writes, shuffle method changes on shuffled players, copied modes or default changes.         |
+| `players`     | `volume`        | All                 | Player IDs on player/speaker level or default changes.                                                                   |
+| `queue`       | None            | All                 | Player IDs on queue edits, changed media facts or queue version, or default changes.                                     |
+| `speakers`    | None            | All                 | Broad output invalidation, e.g. discovery, configuration, membership, pairing or preparation changes.                    |
+| `now-playing` | None            | All                 | Broad household view invalidation: client reports, expiry, current item/clock/attribution or displayed speaker changes.  |
+| `libraries`   | `catalog`       | All                 | Broad catalog invalidation: committed catalog, library source, order, reference facts, radio artwork or podcast changes. |
+| `libraries`   | `configuration` | Admins              | Source IDs when library configuration or scan availability changes.                                                      |
+| `scans`       | None            | Admins              | Broad scan start, progress and finish invalidations.                                                                     |
+| `hats`        | None            | Admins              | Broad installed/active hat registry change.                                                                              |
+| `settings`    | None            | Admins              | Changed setting keys.                                                                                                    |
+| `plugins`     | None            | Admins              | Changed plugin IDs, including lifecycle state changes.                                                                   |
+| `users`       | None            | Admins              | Changed account IDs.                                                                                                     |
+| `me`          | None            | Affected user       | That user's ID when account facts change.                                                                                |
+| `sessions`    | None            | Affected user       | Session IDs on login, revocation or detected expiry.                                                                     |
+| `preferences` | None            | Affected user       | Changed preference keys after a saved update.                                                                            |
 
 ## Endpoint reference
 
@@ -404,11 +430,13 @@ Example from `tests/api-stream-capabilities.test.ts`:
 
 #### `GET /api/v1/server`
 
-**Signed in.** Read server identity and uptime. 200:
+**Signed in.** Read server identity, uptime and API features. 200:
 
 ```ts
+type ApiIdentity = { version: 1; features: string[] };
 type Server = {
   version: string;
+  api: ApiIdentity;
   startedAt: string;
   uptimeMs: number;
   // Admin only:
@@ -920,13 +948,13 @@ type UploadedArtwork = Omit<Artwork, 'thumbHash' | 'dominantColor'> & {
 
 The uploaded source normally has `sourceKind: "radio-upload"`. This
 write returns more descriptor fields than the browse `Artwork` shape.
-Emits `library`.
+Emits `libraries` (`catalog`).
 
 #### `DELETE /api/v1/radio-stations/{id}/artwork`
 
 **Signed in (either role).** Remove the uploaded image, revealing the
 station's fallback artwork. 200 `{}` even if there was no upload;
-unknown station gives `not_found`. Emits `library` if an upload was
+unknown station gives `not_found`. Emits `libraries` (`catalog`) if an upload was
 removed.
 
 #### `GET /api/v1/artwork/{id}`
@@ -1121,7 +1149,7 @@ Players and their queues are shared by the household, unlike the account's
 saved client queue (`/api/v1/me/queue`). Player `{id}` is a positive safe
 integer in decimal with no leading zeroes. Malformed or unknown player IDs
 return `not_found`. Speaker IDs are strings. See [Events](#events) for how
-to follow these resources; playback writes can also invalidate `nowPlaying`
+to follow these resources; playback writes can also invalidate `now-playing`
 when they change the current item, clock or commander.
 
 ```ts
@@ -1163,7 +1191,7 @@ Example from `tests/api-players.test.ts`:
 **Signed in.** Create a player. JSON `{name: string}`; names are trimmed,
 must be nonblank (`invalid_name`), and must be unique case-insensitively
 (`name_conflict`). 201 `{player: PlayerSummary}`, `Cache-Control: no-store`.
-The new player is not the default. Emits `players`.
+The new player is not the default. Emits `players` (`list`).
 
 #### `GET /api/v1/players/{id}`
 
@@ -1185,16 +1213,16 @@ of these JSON fields; omitted fields are unchanged.
 
 200 `{player: PlayerDetails}`, `Cache-Control: no-store`. An empty PATCH,
 invalid mode or out-of-range crossfade returns `invalid_field`. Renaming
-emits `players` and `nowPlaying`. Mode writes emit `options`, including
+emits `players` (`list`) and `now-playing`. Mode writes emit `players` (`options`), including
 a successful `shuffle` write that repeats the current value. Shuffle also
-emits `queue` if the queue version changes, and can emit `nowPlaying` if
+emits `queue` if the queue version changes, and can emit `now-playing` if
 the playing row's commander changes. A concurrent command can supersede a
-shuffle write (`playback_cancelled`). A changed crossfade also emits `player`.
+shuffle write (`playback_cancelled`). A changed crossfade also emits `players` (`state`).
 
 #### `POST /api/v1/players/{id}/default`
 
 **Signed in.** Make this the one household default player. Send `{}`.
-204, no body. Emits `players`, `player`, `queue`, `options` and `volume`
+204, no body. Emits `players` (`list`, `state`, `options`, `volume`) and `queue`
 with the new default's ID; refetch the list to see the previous default
 lose its flag.
 
@@ -1202,8 +1230,8 @@ lose its flag.
 
 **Signed in.** Delete a player and release its speakers. No body. The
 last player and the default player cannot be deleted (`last_player`,
-`default_player`). 204, no body. Emits `players`, `speakers` and
-`nowPlaying`.
+`default_player`). 204, no body. Emits `players` (`list`), `speakers` and
+`now-playing`.
 
 The transport commands below return 204 with no body. Read player detail
 after a command; success does not imply the state changed. Commands that
@@ -1213,22 +1241,22 @@ or `playback_cancelled`.
 #### `POST /api/v1/players/{id}/play`
 
 **Signed in.** Send `{}` to resume at the bookmark or start at the first
-queue item. An empty queue does not start playback. Emits `player`.
+queue item. An empty queue does not start playback. Emits `players` (`state`).
 
 #### `POST /api/v1/players/{id}/pause`
 
 **Signed in.** Send `{}` to pause, keeping the current item and position.
-Emits `player`.
+Emits `players` (`state`).
 
 #### `POST /api/v1/players/{id}/stop`
 
 **Signed in.** Send `{}` to release playback while keeping the bookmark
 and speaker membership. A retained current item reports state `"pause"`,
-so the next play can resume it. Emits `player`.
+so the next play can resume it. Emits `players` (`state`).
 
 #### `POST /api/v1/players/{id}/next`
 
-**Signed in.** Send `{}` to advance. Emits `player`.
+**Signed in.** Send `{}` to advance. Emits `players` (`state`).
 
 - Shuffle off or `preshuffle`: play the next occurrence in queue order
   (the first if none is current). Stop at the end, even with repeat on.
@@ -1240,7 +1268,7 @@ so the next play can resume it. Emits `player`.
 #### `POST /api/v1/players/{id}/previous`
 
 **Signed in.** Send `{}` to go back and play from the start of the selected
-occurrence. Emits `player`.
+occurrence. Emits `players` (`state`).
 
 - Shuffle off or `preshuffle`: play the preceding occurrence in queue order,
   or the first if there is no preceding occurrence.
@@ -1251,7 +1279,7 @@ occurrence. Emits `player`.
 #### `POST /api/v1/players/{id}/restart`
 
 **Signed in.** Send `{}` to return the current occurrence to its start,
-preserving pause. No current item is a no-op. Emits `player` on restart.
+preserving pause. No current item is a no-op. Emits `players` (`state`) on restart.
 
 #### `POST /api/v1/players/{id}/seek`
 
@@ -1259,7 +1287,7 @@ preserving pause. No current item is a no-op. Emits `player` on restart.
 current. Send exactly one of `positionMs` (nonnegative safe integer,
 absolute) and `seekMs` (signed safe integer, relative). The resulting
 position is clamped to the item bounds and the seek starts playback.
-An empty queue or non-seekable source is a no-op. Emits `player` on seek.
+An empty queue or non-seekable source is a no-op. Emits `players` (`state`) on seek.
 
 Examples from `tests/api-players.test.ts`:
 
@@ -1276,7 +1304,7 @@ Examples from `tests/api-players.test.ts`:
 **Signed in.** Set the saved player level. JSON `{volume: number}` with
 an integer from 0 to 100. Linked members move by the same delta with
 clipping; player zero sets all linked members to zero. Unlinked levels
-stay unchanged. 204, no body. Emits `volume` and may emit `speakers` for
+stay unchanged. 204, no body. Emits `players` (`volume`) and may emit `speakers` for
 changed speaker levels.
 
 #### `PUT /api/v1/players/{id}/speakers/{speakerId}`
@@ -1285,7 +1313,7 @@ changed speaker levels.
 exclusive; a speaker can transfer from another player. A new member is
 linked and keeps its existing volume. 204, no body. Unknown speaker gives
 `not_found`; unavailable membership gives `speaker_busy`. Invalidates
-`speakers` and may change the affected players' state and `nowPlaying`.
+`speakers` and may change the affected players' state and `now-playing`.
 
 #### `PATCH /api/v1/players/{id}/speakers/{speakerId}`
 
@@ -1300,7 +1328,7 @@ no body. Emits `speakers`.
 configuration. No body. A known speaker that is not a member is not
 detached from another player. Unknown speaker gives `not_found`;
 unavailable membership gives `speaker_busy`. 204, no body. Invalidates
-`speakers` and may change player state and `nowPlaying`.
+`speakers` and may change player state and `now-playing`.
 
 Player queue reads use these item shapes. The reference is the leaf
 identity after expansion, not the collection used to add it. A `url`
@@ -1425,8 +1453,8 @@ invisible playlists give `missing_reference`, malformed or unsupported
 URLs `invalid_reference`.
 Capacity errors give `queue_limit` (checked against the replacement
 size for `clear`). A requested start can fail with `no_target`,
-`target_unavailable` or `playback_cancelled`. Emits `queue`, and `player`
-when clearing or starting. Can also emit `nowPlaying` if household
+`target_unavailable` or `playback_cancelled`. Emits `queue`, and `players` (`state`)
+when clearing or starting. Can also emit `now-playing` if household
 playback or its commander changes.
 
 Folder reference from `tests/api-players.test.ts` (substitute the library ID):
@@ -1461,13 +1489,13 @@ playback position are preserved. 204, no body. Emits `queue`.
 `expectedVersion`. If removing the current item, select its successor
 preserving play or pause, or stop at the end without wrapping. Resuming
 play with the successor can fail with the playback start errors above.
-204, no body. Emits `queue` and, when removing current, `player`.
+204, no body. Emits `queue` and, when removing current, `players` (`state`).
 
 #### `DELETE /api/v1/players/{id}/queue`
 
 **Signed in.** Clear the queue and stop playback, dropping the bookmark.
 No body; optional query `expectedVersion`. 204, no body. Emits `queue`
-and `player`.
+and `players` (`state`).
 
 Both copy commands below snapshot the whole queue on source `{id}` and
 leave the source's queue and playback alone. JSON `targetPlayerId` is a
@@ -1487,7 +1515,7 @@ is `"end"` (default), `"next"` (after current, or at the head if none) or
 Copy preserves the batch order without reshuffling. `"mix"` is not allowed
 (`invalid_field`). Keep destination playback and modes unless asked to
 start at the first added item. An empty source adds nothing. Emits `queue`
-and, for a start request, `player` on the destination.
+and, for a start request, `players` (`state`) on the destination.
 
 #### `POST /api/v1/players/{id}/queue/copy/replace`
 
@@ -1498,7 +1526,7 @@ shuffle or speaker membership. If the destination was playing, it keeps
 playing; `startPlaying: true` also starts it. Start at the copied bookmark,
 or at the first item if none. Otherwise pause at the copied bookmark or
 stop if it is absent. An empty source clears and stops the destination.
-Emits `queue`, `player` and `options` on the destination.
+Emits `queue` and `players` (`state`, `options`) on the destination.
 
 #### `GET /api/v1/now-playing`
 
@@ -1537,7 +1565,7 @@ is the household view's app identity, not a player control ID. The
 position has already been advanced to the time of this read. If animating
 it, advance from `observedAtMs`, not `startedAtMs` or `reportedAtMs`,
 using `playbackRate` while playing (0 is possible on server rows). Refetch
-on `nowPlaying`; paused and starting app rows do not advance locally.
+on `now-playing`; paused and starting app rows do not advance locally.
 
 #### `POST /api/v1/me/playback`
 
@@ -1554,7 +1582,7 @@ from server player control and from fetching media. Send JSON:
 | `playbackRate`   | finite number greater than 0                                   | Default 1.                                                          |
 | `ignoreScrobble` | boolean                                                        | Default false. Set true on finish to prevent recording that listen. |
 
-200 `{"accepted":true}`. Emits `nowPlaying` to all signed-in users.
+200 `{"accepted":true}`. Emits `now-playing` to all signed-in users.
 Unknown song returns `not_found`. An older run, duplicate or out-of-order
 sequence, song change within a run, or report for a stopped or expired
 run returns `playback_conflict`. Stop requires a matching active run;
@@ -1749,7 +1777,7 @@ removal from the live registry; a failed durable delete can retry in the
 background. `persistence_failed` is possible if the deletion cannot be
 accepted. Future discovery can list the speaker again as unadopted.
 Emits `speakers`; losing a member can also change player state and
-`nowPlaying`.
+`now-playing`.
 
 #### `POST /api/v1/speakers/{id}/ignore`
 
@@ -1773,7 +1801,7 @@ save failure gives `persistence_failed`. Emits `speakers`.
 an integer 0-100. Does not move the player slider or other speakers,
 even when linked. Temporary speakers stay temporary. 204, no body;
 acknowledges the live preference, with independent save retries for an
-adopted speaker. Emits `speakers` and `volume` (with its player ID when
+adopted speaker. Emits `speakers` and `players` (`volume`, with its player ID when
 assigned).
 
 Example from `tests/api-players.test.ts`:
@@ -1978,7 +2006,8 @@ on the server to a directory it can list. The server resolves the path
 to its canonical form. Roots cannot duplicate or overlap one another,
 or be at or below the data directory. Returns a `path_*` validation
 error from [Errors](#errors) if invalid. 201 `{library: Library}`.
-Emits `libraries` and `library` and schedules a full background scan.
+Emits `libraries` (`configuration` to admins, `catalog` to all signed-in users)
+and schedules a full background scan.
 
 #### `GET /api/v1/admin/libraries/{id}`
 
@@ -1991,8 +2020,8 @@ a missing library returns `not_found`.
 
 **Admin.** Edit a library in place. JSON `{name?: string, path?: string}`;
 same validation as create, omitted fields unchanged. 200 `{library: Library}`
-with the same ID; missing library: `not_found`. Emits `libraries` and
-`library`. A path change schedules a full background scan; a rename
+with the same ID; missing library: `not_found`. Emits `libraries` (`configuration`
+to admins, `catalog` to all signed-in users). A path change schedules a full background scan; a rename
 alone does not.
 
 Example from `tests/api-libraries.test.ts`:
@@ -2005,7 +2034,8 @@ Example from `tests/api-libraries.test.ts`:
 
 **Admin.** Remove the source and its catalog entries, not the media files.
 No JSON body. 204 with no body, or `not_found` for an unknown ID. Emits
-`libraries` and `library`, and schedules a follow-up if a scan is running.
+`libraries` (`configuration` to admins, `catalog` to all signed-in users),
+and schedules a follow-up if a scan is running.
 
 ```ts
 type ScanScope = {
@@ -2053,7 +2083,8 @@ library or missing folder, or `path_outside_library` for an absolute path
 or an escape from the root. 202 `{scan: Scan}`, a status snapshot, not a job
 receipt. While a scan is running, new requests merge into one pending
 scan: scopes are combined and `full` wins over `quick`. Scanning emits
-`scan` and `update` and, on successful publication, `library` and `database`.
+`scans` to admins and, on successful publication, `libraries` (`catalog`)
+to all signed-in users.
 
 Example from `tests/api-libraries.test.ts`:
 
@@ -2151,9 +2182,9 @@ empty batch returns `{settings: []}`. Unknown keys return 400
 A stale revision rejects the whole batch with `revision_conflict` and
 a `revisions` map of conflicting keys to current revisions. Nonempty
 commits emit `settings` to admins. Changing `playback.shuffleMethod`
-also emits `options` for players with shuffle on, plus `queue` for each
-whose queue version changes. `playback.reshuffleOnAdd` has no immediate
-player or queue event; it affects future appends.
+also emits `players` (`options`) for players with shuffle on, plus `queue`
+for each whose queue version changes. `playback.reshuffleOnAdd` has no
+immediate `players` or `queue` event; it affects future appends.
 
 Example from `tests/api-log.test.ts`:
 
@@ -2376,29 +2407,29 @@ empty array. Reset an override with `reset: true`, not `value: null`.
 
 ### Library, scans and artwork
 
-| Key                            | Type and limits                                             | Default                                                                | Meaning                                                                                 |
-| ------------------------------ | ----------------------------------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `catalog.ignoredArticles`      | string[]; each a nonempty word without whitespace or commas | `["The", "El", "La", "Los", "Las", "Le", "Les", "Os", "As", "O", "A"]` | Leading words ignored in name sorting; `[]` disables stripping. Changes emit `library`. |
-| `scan.tagParseTimeoutSeconds`  | number 0.001-3600                                           | 30                                                                     | Time limit to parse tags for a file after the worker starts.                            |
-| `scan.tagWorkerStartupSeconds` | number 0.001-3600                                           | 120                                                                    | Time limit for a tag parser worker to start.                                            |
-| `scan.tagParseMaxBytes`        | integer >= 1                                                | 20971520                                                               | Byte budget for tag parsing.                                                            |
-| `scan.problemListLimit`        | integer 1-1000                                              | 1000                                                                   | Maximum scan problems retained in the recent problem list.                              |
-| `scan.progressIntervalMs`      | integer 1000-2147483647                                     | 1000                                                                   | Interval in ms for scan progress reporting.                                             |
-| `artwork.jpegQuality`          | integer 1-100                                               | 75                                                                     | Quality used when encoding artwork renditions.                                          |
-| `artwork.maxSourceMegabytes`   | number >= 0                                                 | 20                                                                     | Source artwork size cap in MiB.                                                         |
-| `artwork.maxPixels`            | integer >= 1                                                | 64000000                                                               | Pixel budget for artwork processing.                                                    |
-| `artwork.maxConcurrentResizes` | integer >= 1                                                | `C` (below)                                                            | Maximum concurrent artwork processing jobs.                                             |
-| `artwork.maxQueuedResizes`     | integer >= 0                                                | `2 * C`                                                                | Maximum waiting artwork jobs when all slots are busy.                                   |
-| `artwork.cacheMegabytes`       | number >= 0                                                 | 100                                                                    | Artwork rendition cache budget in MiB; 0 disables retention.                            |
-| `artwork.playlistTileSize`     | integer >= 1                                                | 300                                                                    | Playlist collage tile edge in pixels (two tiles per side).                              |
-| `artwork.radioTileSize`        | integer 64-2048                                             | 512                                                                    | Generated radio artwork edge in pixels.                                                 |
-| `artwork.radioTileCharacters`  | integer >= 1                                                | 512                                                                    | Text limit for generated radio artwork.                                                 |
-| `artwork.facts.startupSeconds` | number 0.001-3600                                           | 120                                                                    | Time limit for the artwork scanning worker to start.                                    |
-| `artwork.facts.computeSeconds` | number 0.001-3600                                           | 30                                                                     | Time limit to compute artwork facts per worker request.                                 |
-| `hatData.maxImageBytes`        | integer >= 1                                                | 20971520                                                               | Byte limit on an image stored by a hat.                                                 |
-| `hatData.maxImagePixels`       | integer >= 1                                                | 64000000                                                               | Pixel limit on an image stored by a hat.                                                |
-| `lyrics.maxBytes`              | integer >= 1                                                | 1048576                                                                | Size cap in bytes for a lyrics source.                                                  |
-| `lyrics.legacyCandidates`      | integer 1-10                                                | 10                                                                     | Maximum candidate songs to inspect in a legacy title/artist lyrics lookup.              |
+| Key                            | Type and limits                                             | Default                                                                | Meaning                                                                                               |
+| ------------------------------ | ----------------------------------------------------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `catalog.ignoredArticles`      | string[]; each a nonempty word without whitespace or commas | `["The", "El", "La", "Los", "Las", "Le", "Les", "Os", "As", "O", "A"]` | Leading words ignored in name sorting; `[]` disables stripping. Changes emit `libraries` (`catalog`). |
+| `scan.tagParseTimeoutSeconds`  | number 0.001-3600                                           | 30                                                                     | Time limit to parse tags for a file after the worker starts.                                          |
+| `scan.tagWorkerStartupSeconds` | number 0.001-3600                                           | 120                                                                    | Time limit for a tag parser worker to start.                                                          |
+| `scan.tagParseMaxBytes`        | integer >= 1                                                | 20971520                                                               | Byte budget for tag parsing.                                                                          |
+| `scan.problemListLimit`        | integer 1-1000                                              | 1000                                                                   | Maximum scan problems retained in the recent problem list.                                            |
+| `scan.progressIntervalMs`      | integer 1000-2147483647                                     | 1000                                                                   | Interval in ms for scan progress reporting.                                                           |
+| `artwork.jpegQuality`          | integer 1-100                                               | 75                                                                     | Quality used when encoding artwork renditions.                                                        |
+| `artwork.maxSourceMegabytes`   | number >= 0                                                 | 20                                                                     | Source artwork size cap in MiB.                                                                       |
+| `artwork.maxPixels`            | integer >= 1                                                | 64000000                                                               | Pixel budget for artwork processing.                                                                  |
+| `artwork.maxConcurrentResizes` | integer >= 1                                                | `C` (below)                                                            | Maximum concurrent artwork processing jobs.                                                           |
+| `artwork.maxQueuedResizes`     | integer >= 0                                                | `2 * C`                                                                | Maximum waiting artwork jobs when all slots are busy.                                                 |
+| `artwork.cacheMegabytes`       | number >= 0                                                 | 100                                                                    | Artwork rendition cache budget in MiB; 0 disables retention.                                          |
+| `artwork.playlistTileSize`     | integer >= 1                                                | 300                                                                    | Playlist collage tile edge in pixels (two tiles per side).                                            |
+| `artwork.radioTileSize`        | integer 64-2048                                             | 512                                                                    | Generated radio artwork edge in pixels.                                                               |
+| `artwork.radioTileCharacters`  | integer >= 1                                                | 512                                                                    | Text limit for generated radio artwork.                                                               |
+| `artwork.facts.startupSeconds` | number 0.001-3600                                           | 120                                                                    | Time limit for the artwork scanning worker to start.                                                  |
+| `artwork.facts.computeSeconds` | number 0.001-3600                                           | 30                                                                     | Time limit to compute artwork facts per worker request.                                               |
+| `hatData.maxImageBytes`        | integer >= 1                                                | 20971520                                                               | Byte limit on an image stored by a hat.                                                               |
+| `hatData.maxImagePixels`       | integer >= 1                                                | 64000000                                                               | Pixel limit on an image stored by a hat.                                                              |
+| `lyrics.maxBytes`              | integer >= 1                                                | 1048576                                                                | Size cap in bytes for a lyrics source.                                                                |
+| `lyrics.legacyCandidates`      | integer 1-10                                                | 10                                                                     | Maximum candidate songs to inspect in a legacy title/artist lyrics lookup.                            |
 
 `C` is half the server runtime's reported hardware concurrency rounded
 down, with a minimum of 2.
@@ -2563,12 +2594,12 @@ approval is always limited to hosts the plugin requested.
 1. Open the authenticated [events WebSocket](#events). After `hello`,
    load `GET /api/v1/players/{id}` and `GET /api/v1/players/{id}/queue`.
    If an invalidation arrives during a read, schedule another read.
-2. Refetch player state on `player`, `options`, `volume`, `speakers` or
-   `queue`. On `queue`, refetch the queue too: a move emits only `queue`
-   but changes the player's `queueVersion`. Match player IDs as strings,
-   and refetch on broad invalidations (`[]` or `"*"`). Refetch the list on
-   `players` to track the default or detect removals. Frames do not include
-   updated resource bodies.
+2. Refetch player state on `players` with `state`, `options` or `volume`
+   in `aspects`, or on `speakers` or `queue`. On `queue`, refetch the queue
+   too: a move emits only `queue` but changes the player's `queueVersion`.
+   Match player IDs as strings, and refetch on `ids: "*"`. Refetch the
+   list on `players` with the `list` aspect to track the default or detect
+   removals. Frames do not include updated resource bodies.
 3. After a disconnect, reopen and refetch your snapshots; there is no
    replay. On a signed-out close, restore the login first.
 

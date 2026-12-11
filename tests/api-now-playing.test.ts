@@ -1,4 +1,5 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
+import type { Invalidation } from '../layers/melofon/events.ts';
 import { apiFixture, error } from './helpers/api.ts';
 import { restored } from './helpers/prepared.ts';
 import { openStore } from '../src/store/index.ts';
@@ -26,7 +27,7 @@ async function waitFor(condition: () => boolean) {
 }
 interface Frame {
   type: string;
-  events?: Record<string, string[]>;
+  events?: Record<string, Invalidation>;
   notify?: string[];
 }
 function socket(url: string, headers?: Record<string, string>) {
@@ -176,7 +177,7 @@ async function setup(now?: () => number) {
     for (const observer of observers) {
       await waitFor(() =>
         observer.socket.frames.some((frame) =>
-          frame.events?.library?.includes(id)
+          frame.events?.libraries?.ids.includes(id)
         )
       );
     }
@@ -220,12 +221,12 @@ async function setup(now?: () => number) {
   const changed = async () => {
     for (const observer of observers) {
       await waitFor(() =>
-        observer.socket.frames.some((frame) => frame.events?.nowPlaying)
+        observer.socket.frames.some((frame) => frame.events?.['now-playing'])
       );
       assertEquals(
-        observer.socket.frames.find((frame) => frame.events?.nowPlaying)?.events
-          ?.nowPlaying,
-        [],
+        observer.socket.frames.find((frame) => frame.events?.['now-playing'])
+          ?.events?.['now-playing'],
+        { ids: '*', aspects: [] },
       );
     }
     await drain();
@@ -300,7 +301,7 @@ Deno.test('household now-playing: scheduled expiry notifies before observer read
     assertEquals(await t.playback.expireReports(), false);
     await t.drain();
     for (const o of t.observers) {
-      assert(!o.socket.frames.some((f) => f.events?.nowPlaying));
+      assert(!o.socket.frames.some((f) => f.events?.['now-playing']));
     }
     t.clear();
     clock++;
@@ -314,7 +315,11 @@ Deno.test('household now-playing: scheduled expiry notifies before observer read
         (await t.read(o)).nowPlaying.map((r: { client: string }) => r.client),
         ['Tablet'],
       );
-      assert(!o.socket.frames.some((f) => f.events?.player));
+      assert(
+        !o.socket.frames.some((f) =>
+          f.events?.players?.aspects.includes('state')
+        ),
+      );
     }
     assertEquals(t.ownSocket.frames, []);
     t.clear();
@@ -337,7 +342,7 @@ Deno.test('household now-playing: scheduled expiry notifies before observer read
     );
     await t.drain();
     for (const o of t.observers) {
-      assert(!o.socket.frames.some((f) => f.events?.nowPlaying));
+      assert(!o.socket.frames.some((f) => f.events?.['now-playing']));
     }
     assertEquals(t.ownSocket.frames, []);
     await t.rest('scrobble', { id: t.songs[0].id, submission: 'false' });
@@ -351,7 +356,7 @@ Deno.test('household now-playing: scheduled expiry notifies before observer read
     await t.drain();
     assertEquals((await t.f.store.nowPlaying.list()).length, 1);
     for (const o of t.observers) {
-      assert(!o.socket.frames.some((f) => f.events?.nowPlaying));
+      assert(!o.socket.frames.some((f) => f.events?.['now-playing']));
     }
     assertEquals(await rawSql(t.f.store).all('SELECT * FROM listens'), []);
   } finally {
@@ -389,7 +394,11 @@ Deno.test('household now-playing: Subsonic reports invalidate every native membe
       assertEquals(row.song.title, t.songs[0].title);
       assertEquals(row.state, 'playing');
       assertEquals(row.playbackRate, 1);
-      assert(!observer.socket.frames.some((frame) => frame.events?.player));
+      assert(
+        !observer.socket.frames.some((frame) =>
+          frame.events?.players?.aspects.includes('state')
+        ),
+      );
     }
     assertEquals(t.ownSocket.frames, []);
     t.clear();
@@ -708,7 +717,7 @@ Deno.test('household now-playing: native sessions separate same-name devices and
     await t.drain();
     assert(
       t.observers.every((o) =>
-        !o.socket.frames.some((f) => f.events?.nowPlaying)
+        !o.socket.frames.some((f) => f.events?.['now-playing'])
       ),
     );
     assertEquals((await t.read()).nowPlaying, before);

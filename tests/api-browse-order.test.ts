@@ -291,10 +291,12 @@ Deno.test('browse articles: admin HTTP edit → public WS → changed native val
     assertEquals(edited.revision, 1);
     assertEquals((await setting(f, admin)).value, []);
     for (const client of clients) {
-      await waitFor(() => client.frames.some((frame) => frame.events?.library));
-      assertEquals(client.frames.filter((frame) => frame.events?.library), [{
+      await waitFor(() =>
+        client.frames.some((frame) => frame.events?.libraries)
+      );
+      assertEquals(client.frames.filter((frame) => frame.events?.libraries), [{
         type: 'changed',
-        events: { library: [] },
+        events: { libraries: { ids: '*', aspects: ['catalog'] } },
       }]);
       assert(!client.frames.some((frame) => frame.events?.settings));
       for (const [i, path] of paths.entries()) {

@@ -3,7 +3,12 @@
 Household music server: library + HTTP streamer + speaker control.
 Greenfield replacement for Navidrome (OpenSubsonic stays so existing apps keep working).
 
-API reference: [`API.md`](API.md)
+Native API reference: [`API.md`](API.md). The published `/api/v1` contract
+grows additively. `GET /api/v1/server` and the WebSocket `hello` advertise
+`api: {version, features}`; check `features` before sending new options.
+The WebSocket sends collection-named invalidations with `{ids, aspects}`;
+`ids: "*"` means refetch the whole collection. See
+[Compatibility](API.md#compatibility) and [Events](API.md#events).
 
 ## Development and testing
 
@@ -658,7 +663,7 @@ its broadcast facts; stale callbacks cannot change the next source's views.
 
 Apps explicitly report playback; fetching media does not report a play.
 Signed-in clients can read the household view at `GET /api/v1/now-playing`
-and re-fetch when `/api/v1/events` sends a `nowPlaying` invalidation.
+and refetch when `/api/v1/events` sends a `now-playing` invalidation.
 Core expires playing/starting reports after their projected end plus
 `playback.sessionGraceMinutes`, and paused reports after
 `playback.pausedSessionMinutes` since the last report (both default to 30).
@@ -758,7 +763,7 @@ preserving the OpenSubsonic defaults. Edit it through
 Each entry is one nonempty word (no whitespace or commas); `[]` disables
 article stripping while retaining case/accent folding. Changes apply without a
 scan or restart, invalidate native list validators, and send signed-in clients
-a `library` change event. `reference.ignoredArticles` remains independent: it
+a `libraries` invalidation with the `catalog` aspect. `reference.ignoredArticles` remains independent: it
 controls matching external reference names, not browse order.
 
 Native catalog collections, artist album memberships and search accept

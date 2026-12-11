@@ -174,7 +174,7 @@ Deno.test('scan progress: live HTTP fields, throttled socket events, OwnTone upd
     for (let i = 1; i < inFlightEvents.length; i++) {
       assert(inFlightEvents[i].at - inFlightEvents[i - 1].at >= 900);
     }
-    assert(frames.some((v) => v.events?.scan));
+    assert(frames.some((v) => v.events?.scans));
     assertEquals(events.filter((e) => e.names.includes('update')).length, 1);
     gate.released.resolve();
     const ended = await f.idle();
@@ -189,7 +189,7 @@ Deno.test('scan progress: live HTTP fields, throttled socket events, OwnTone upd
     assertEquals((await ownStatus()).updating, false);
     assertEquals(events.filter((e) => e.names.includes('update')).length, 2);
     await until(() =>
-      frames.filter((v) => v.events?.scan).length >= inFlightEvents.length + 1
+      frames.filter((v) => v.events?.scans).length >= inFlightEvents.length + 1
     );
   } finally {
     gate.released.resolve();

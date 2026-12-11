@@ -166,7 +166,9 @@ Deno.test('API stream capabilities: per-login normalized replace is private to t
       );
       assertEquals(messages, [{
         type: 'changed',
-        events: { library: ['capability-drain'] },
+        events: {
+          libraries: { ids: ['capability-drain'], aspects: ['catalog'] },
+        },
       }]);
     }
   } finally {

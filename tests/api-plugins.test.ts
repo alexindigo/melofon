@@ -1,4 +1,5 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
+import type { Invalidation } from '../layers/melofon/events.ts';
 import { apiFixture, error } from './helpers/api.ts';
 import { eventually, lookupManifest, lookupPlugin } from './helpers/lookup.ts';
 import { pictured } from './helpers/pictured.ts';
@@ -681,7 +682,7 @@ function socket(f: Fixture, credential: string) {
       },
     },
   );
-  const frames: { type: string; events?: Record<string, string[]> }[] = [];
+  const frames: { type: string; events?: Record<string, Invalidation> }[] = [];
   ws.onmessage = (e) => frames.push(JSON.parse(String(e.data)));
   return {
     frames,
@@ -711,18 +712,19 @@ Deno.test('API plugins: real lifecycle and settings events reach admins only wit
     assertEquals(disabled.state, 'disabled');
     await eventually(() =>
       [sockets[0], sockets[2]].every((s) =>
-        s.frames.some((frame) => frame.events?.plugins?.includes('fixture'))
+        s.frames.some((frame) => frame.events?.plugins?.ids.includes('fixture'))
       )
     );
     for (const s of [sockets[0], sockets[2]]) {
       assert(
         s.frames.some((frame) =>
-          frame.events?.settings?.includes(key('enabled'))
+          frame.events?.settings?.ids.includes(key('enabled'))
         ),
       );
       assert(
         s.frames.every((frame) =>
-          Object.values(frame.events ?? {}).every((ids) =>
+          Object.values(frame.events ?? {}).every(({ ids }) =>
+            ids !== '*' &&
             ids.every((id) => id === 'fixture' || id === key('enabled'))
           )
         ),
@@ -736,7 +738,7 @@ Deno.test('API plugins: real lifecycle and settings events reach admins only wit
     await ready(f, admin.credential);
     await eventually(() =>
       sockets[0].frames.some((frame) =>
-        frame.events?.plugins?.includes('fixture')
+        frame.events?.plugins?.ids.includes('fixture')
       )
     );
     // A private preference event is a same-connection processing barrier.

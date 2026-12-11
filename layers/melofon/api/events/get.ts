@@ -2,8 +2,12 @@ import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { sessionKey } from '#melofon/auth.ts';
 import { checkOrigin } from '#melofon/origin.ts';
 import { fail } from '#melofon/errors.ts';
-
-type Ids = string[] | '*';
+import { apiIdentity } from '#melofon/discovery.ts';
+import {
+  mergeEvent,
+  type PendingEvents,
+  projectEvent,
+} from '#melofon/events.ts';
 
 export default async function (request: HatRequest, context: HatContext) {
   if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
@@ -23,10 +27,10 @@ export default async function (request: HatRequest, context: HatContext) {
   let sending = false;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
-  const pending = new Map<string, Ids>();
+  const pending: PendingEvents = new Map();
   // Keep restricted ids separate until the fresh send-time role check. A
   // public and admin emit of the same name must not change each other's access.
-  const adminPending = new Map<string, Ids>();
+  const adminPending: PendingEvents = new Map();
   const hasPending = () => pending.size > 0 || adminPending.size > 0;
   let unsubscribe = () => {};
   let unend = () => {};
@@ -68,16 +72,6 @@ export default async function (request: HatRequest, context: HatContext) {
       schedule();
     }, drainMs);
   }
-  function merge(target: Map<string, Ids>, name: string, incoming: Ids) {
-    const previous = target.get(name);
-    // [] invalidates the entire collection and dominates narrower changes.
-    if (previous === '*' || previous?.length === 0) return;
-    if (incoming === '*' || !incoming.length) target.set(name, incoming);
-    else {
-      const merged = [...new Set([...(previous ?? []), ...incoming])];
-      target.set(name, merged.length > maxIds ? '*' : merged);
-    }
-  }
   async function flush() {
     if (closed || !socket || !hasPending()) return;
     // One bounded accumulator, not a queue of frames/promises. Keep merging
@@ -91,7 +85,9 @@ export default async function (request: HatRequest, context: HatContext) {
       const auth = await current();
       if (!auth || socket.readyState !== WebSocket.OPEN) return;
       if (auth.user.role === 'admin') {
-        for (const [name, ids] of adminPending) merge(pending, name, ids);
+        for (const [collection, change] of adminPending) {
+          mergeEvent(pending, collection, change, maxIds);
+        }
       }
       const events = Object.fromEntries(pending);
       pending.clear();
@@ -114,7 +110,8 @@ export default async function (request: HatRequest, context: HatContext) {
     ) return;
     const target = audience === 'admins' ? adminPending : pending;
     for (const name of names) {
-      merge(target, name === 'outputs' ? 'speakers' : name, ids?.[name] ?? []);
+      const event = projectEvent(name, ids?.[name]);
+      if (event) mergeEvent(target, event.collection, event.change, maxIds);
     }
     if (hasPending()) schedule();
   });
@@ -137,6 +134,7 @@ export default async function (request: HatRequest, context: HatContext) {
           ws.send(JSON.stringify({
             type: 'hello',
             version: 1,
+            api: apiIdentity,
             heartbeatMs,
             bootId: notify.bootId,
           }));

@@ -1,4 +1,5 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
+import type { Invalidation } from '../layers/melofon/events.ts';
 import { apiFixture, error } from './helpers/api.ts';
 import { restored } from './helpers/prepared.ts';
 import { openStore } from '../src/store/index.ts';
@@ -584,7 +585,8 @@ Deno.test('a second user socket sees HTTP volume keys and link invalidations and
     const player = await t.players.create('Volume socket');
     await t.addSpeaker('socket-volume');
     await t.players.join(player.id, 'socket-volume');
-    const frames: { type: string; events?: Record<string, string[]> }[] = [];
+    const frames: { type: string; events?: Record<string, Invalidation> }[] =
+      [];
     ws = new WebSocket(t.f.origin.replace('http:', 'ws:') + '/api/v1/events', {
       headers: {
         Authorization: `Bearer ${observer.credential}`,
@@ -599,9 +601,17 @@ Deno.test('a second user socket sees HTTP volume keys and link invalidations and
       await waitFor(() =>
         frames.some((f) => f.events?.speakers) &&
         (!volume ||
-          frames.some((f) => f.events?.volume?.includes(String(player.id))))
+          frames.some((f) =>
+            f.events?.players?.aspects.includes('volume') &&
+            f.events.players.ids.includes(String(player.id))
+          ))
       );
-      assert(!frames.some((f) => f.events?.volume?.includes('1')));
+      assert(
+        !frames.some((f) =>
+          f.events?.players?.aspects.includes('volume') &&
+          f.events.players.ids.includes('1')
+        ),
+      );
       frames.length = 0;
     };
     await t.command(`${path}/volume`, 'PUT', actor.credential, { volume: 60 });
@@ -2813,10 +2823,17 @@ async function waitFor(condition: () => boolean) {
 Deno.test('a second user socket sees lifecycle, keyed player queue modes volume and speaker invalidations', async () => {
   const t = await setup();
   let ws: WebSocket | undefined;
+  const frames: { type: string; events?: Record<string, Invalidation> }[] = [];
+  function sawChange(collection: string, id?: string, aspect?: string) {
+    return frames.some(({ events }) => {
+      const change = events?.[collection];
+      return change && (id === undefined || change.ids.includes(id)) &&
+        (aspect === undefined || change.aspects.includes(aspect));
+    });
+  }
   try {
     const actor = await t.f.login('cookie');
     const observer = await t.f.login('bearer', 'member', 'password-member');
-    const frames: { type: string; events?: Record<string, string[]> }[] = [];
     ws = new WebSocket(t.f.origin.replace('http:', 'ws:') + '/api/v1/events', {
       headers: {
         Authorization: `Bearer ${observer.credential}`,
@@ -2825,12 +2842,12 @@ Deno.test('a second user socket sees lifecycle, keyed player queue modes volume 
     });
     ws.onmessage = (e) => frames.push(JSON.parse(String(e.data)));
     await waitFor(() => frames.some((f) => f.type === 'hello'));
-    const changed = async (name: string, id?: string) => {
-      await waitFor(() =>
-        frames.some((f) =>
-          f.events?.[name] && (id === undefined || f.events[name].includes(id))
-        )
-      );
+    const changed = async (
+      collection: string,
+      id?: string,
+      aspect?: string,
+    ) => {
+      await waitFor(() => sawChange(collection, id, aspect));
       frames.length = 0;
     };
     const { player } = await t.command(
@@ -2840,7 +2857,7 @@ Deno.test('a second user socket sees lifecycle, keyed player queue modes volume 
       { name: 'Kitchen' },
       201,
     );
-    await changed('players', String(player.id));
+    await changed('players', String(player.id), 'list');
     await t.addSpeaker('speaker');
     await t.command(
       `/api/v1/players/${player.id}/speakers/speaker`,
@@ -2852,20 +2869,19 @@ Deno.test('a second user socket sees lifecycle, keyed player queue modes volume 
     const playback = t.players.get(player.id);
     await playback.queueAdd(t.songs, { play: true });
     await waitFor(() =>
-      ['player', 'queue'].every((name) =>
-        frames.some((f) => f.events?.[name]?.includes(String(player.id)))
-      )
+      sawChange('players', String(player.id), 'state') &&
+      sawChange('queue', String(player.id))
     );
     frames.length = 0;
     playback.setRepeat('all');
-    await changed('options', String(player.id));
+    await changed('players', String(player.id), 'options');
     playback.setVolume({ volume: 30 });
-    await changed('volume', String(player.id));
+    await changed('players', String(player.id), 'volume');
     await t.command(`/api/v1/players/${player.id}`, 'PATCH', actor.credential, {
       name: 'Study',
     }, 200);
-    await waitFor(() => frames.some((f) => f.events?.nowPlaying));
-    await changed('players', String(player.id));
+    await waitFor(() => sawChange('now-playing'));
+    await changed('players', String(player.id), 'list');
     assertEquals(
       (await t.read(`/api/v1/players/${player.id}`, observer.credential)).player
         .name,
@@ -2884,16 +2900,14 @@ Deno.test('a second user socket sees lifecycle, keyed player queue modes volume 
     );
     await t.command(`${editPath}/items/${first}`, 'DELETE', actor.credential);
     await waitFor(() =>
-      ['queue', 'player'].every((name) =>
-        frames.some((f) => f.events?.[name]?.includes(String(player.id)))
-      )
+      sawChange('players', String(player.id), 'state') &&
+      sawChange('queue', String(player.id))
     );
     frames.length = 0;
     await t.command(editPath, 'DELETE', actor.credential);
     await waitFor(() =>
-      ['queue', 'player'].every((name) =>
-        frames.some((f) => f.events?.[name]?.includes(String(player.id)))
-      )
+      sawChange('players', String(player.id), 'state') &&
+      sawChange('queue', String(player.id))
     );
     frames.length = 0;
     assertEquals((await t.read(editPath, observer.credential)).total, 0);
@@ -2902,9 +2916,9 @@ Deno.test('a second user socket sees lifecycle, keyed player queue modes volume 
         targetPlayerId: 1,
       });
       await waitFor(() =>
-        frames.some((f) => f.events?.player?.includes(String(player.id))) &&
-        frames.some((f) => f.events?.queue?.includes('1')) &&
-        (mode === 'add' || frames.some((f) => f.events?.player?.includes('1')))
+        sawChange('players', String(player.id), 'state') &&
+        sawChange('queue', '1') &&
+        (mode === 'add' || sawChange('players', '1', 'state'))
       );
       frames.length = 0;
       assertEquals(
@@ -2919,15 +2933,16 @@ Deno.test('a second user socket sees lifecycle, keyed player queue modes volume 
       {},
     );
     await waitFor(() =>
-      ['players', 'player', 'queue', 'volume', 'options'].every((name) =>
-        frames.some((f) => f.events?.[name]?.includes(String(player.id)))
+      sawChange('queue', String(player.id)) &&
+      ['list', 'state', 'volume', 'options'].every((aspect) =>
+        sawChange('players', String(player.id), aspect)
       )
     );
     frames.length = 0;
     await t.command('/api/v1/players/1/default', 'POST', actor.credential, {});
-    await changed('players', '1');
+    await changed('players', '1', 'list');
     await t.command(`/api/v1/players/${player.id}`, 'DELETE', actor.credential);
-    await changed('players', String(player.id));
+    await changed('players', String(player.id), 'list');
     await error(
       await t.f.get(`/api/v1/players/${player.id}`, observer.credential),
       404,
@@ -3225,7 +3240,8 @@ Deno.test('player modes HTTP validates the whole PATCH, persists modes per playe
     const actor = await t.f.login('cookie', 'member', 'password-member');
     const observer = await t.f.login('bearer');
     const kitchen = await t.players.create('Kitchen');
-    const frames: { type: string; events?: Record<string, string[]> }[] = [];
+    const frames: { type: string; events?: Record<string, Invalidation> }[] =
+      [];
     ws = new WebSocket(t.f.origin.replace('http:', 'ws:') + '/api/v1/events', {
       headers: {
         Authorization: `Bearer ${observer.credential}`,
@@ -3299,7 +3315,10 @@ Deno.test('player modes HTTP validates the whole PATCH, persists modes per playe
       true,
     ]);
     await waitFor(() =>
-      frames.some((f) => f.events?.options?.includes(String(kitchen.id)))
+      frames.some((f) =>
+        f.events?.players?.aspects.includes('options') &&
+        f.events.players.ids.includes(String(kitchen.id))
+      )
     );
     const visible = (await t.read(path, observer.credential)).player;
     assertEquals([visible.repeat, visible.consume], ['single', true]);
