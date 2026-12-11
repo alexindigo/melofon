@@ -47,8 +47,9 @@ does not remove the sign-in origin requirement. The WebSocket applies
 the same origin rule even though the upgrade uses GET.
 
 Where specified, send a UTF-8 JSON object with
-`Content-Type: application/json`, even for an empty `{}` command. Invalid
-JSON, arrays, primitives and empty bodies on JSON routes give `not_json`.
+`Content-Type: application/json`. Zero-argument commands also accept no
+body and no `Content-Type`, equivalent to sending `{}` as JSON. Invalid
+JSON, arrays, primitives and zero-byte bodies sent as JSON give `not_json`.
 Undeclared keys in fixed-field bodies and query strings give `unknown_field`;
 invalid, missing or incorrectly typed fields can give `invalid_field`.
 JSON writes default to a 64 KiB cap; the saved-queue PUT uses
@@ -1262,7 +1263,7 @@ shuffle write (`playback_cancelled`). A changed crossfade also emits `players` (
 
 #### `POST /api/v1/players/{id}/default`
 
-**Signed in.** Make this the one household default player. Send `{}`.
+**Signed in.** Make this the one household default player. No body or JSON `{}`.
 204, no body. Emits `players` (`list`, `state`, `options`, `volume`) and `queue`
 with the new default's ID; refetch the list to see the previous default
 lose its flag.
@@ -1281,23 +1282,23 @@ or `playback_cancelled`.
 
 #### `POST /api/v1/players/{id}/play`
 
-**Signed in.** Send `{}` to resume at the bookmark or start at the first
+**Signed in.** No body or JSON `{}`. Resume at the bookmark or start at the first
 queue item. An empty queue does not start playback. Emits `players` (`state`).
 
 #### `POST /api/v1/players/{id}/pause`
 
-**Signed in.** Send `{}` to pause, keeping the current item and position.
+**Signed in.** No body or JSON `{}`. Pause, keeping the current item and position.
 Emits `players` (`state`).
 
 #### `POST /api/v1/players/{id}/stop`
 
-**Signed in.** Send `{}` to release playback while keeping the bookmark
+**Signed in.** No body or JSON `{}`. Release playback while keeping the bookmark
 and speaker membership. A retained current item reports state `"pause"`,
 so the next play can resume it. Emits `players` (`state`).
 
 #### `POST /api/v1/players/{id}/next`
 
-**Signed in.** Send `{}` to advance. Emits `players` (`state`).
+**Signed in.** No body or JSON `{}`. Advance. Emits `players` (`state`).
 
 - Shuffle off or `preshuffle`: play the next occurrence in queue order
   (the first if none is current). Stop at the end, even with repeat on.
@@ -1308,7 +1309,7 @@ so the next play can resume it. Emits `players` (`state`).
 
 #### `POST /api/v1/players/{id}/previous`
 
-**Signed in.** Send `{}` to go back and play from the start of the selected
+**Signed in.** No body or JSON `{}`. Go back and play from the start of the selected
 occurrence. Emits `players` (`state`).
 
 - Shuffle off or `preshuffle`: play the preceding occurrence in queue order,
@@ -1319,7 +1320,7 @@ occurrence. Emits `players` (`state`).
 
 #### `POST /api/v1/players/{id}/restart`
 
-**Signed in.** Send `{}` to return the current occurrence to its start,
+**Signed in.** No body or JSON `{}`. Return the current occurrence to its start,
 preserving pause. No current item is a no-op. Emits `players` (`state`) on restart.
 
 #### `POST /api/v1/players/{id}/seek`
@@ -1350,7 +1351,7 @@ and may emit `speakers` for changed speaker levels.
 
 #### `PUT /api/v1/players/{id}/speakers/{speakerId}`
 
-**Signed in.** Attach an existing speaker. Send `{}`. Membership is
+**Signed in.** Attach an existing speaker. No body or JSON `{}`. Membership is
 exclusive; a speaker can transfer from another player. A new member is
 linked and keeps its existing volume. 200 `{speaker: PlayerSpeaker}`.
 Unknown speaker gives `not_found`; unavailable membership gives
@@ -1804,7 +1805,7 @@ Example from `tests/speaker-management.test.ts`:
 
 #### `POST /api/v1/speakers/{id}/adopt`
 
-**Signed in.** Send `{}` to save the speaker's configuration and any
+**Signed in.** No body or JSON `{}`. Save the speaker's configuration and any
 temporary credentials without changing membership. Repeatable for an
 already adopted speaker. Can replace an ignore marker if the actual
 speaker row is available; a marker alone gives `not_found`. 200
@@ -1825,7 +1826,7 @@ Emits `speakers`; losing a member can also change player state and
 
 #### `POST /api/v1/speakers/{id}/ignore`
 
-**Signed in.** Send `{}` to hide an unadopted, unassigned speaker. A
+**Signed in.** No body or JSON `{}`. Hide an unadopted, unassigned speaker. A
 member of any player gives `speaker_in_use`, even if paused or stopped;
 an adopted or currently adopting speaker gives `already_adopted`. Only
 an identity marker is saved. Repeating ignore succeeds without adding
@@ -1856,7 +1857,7 @@ Example from `tests/api-players.test.ts`:
 
 #### `POST /api/v1/speakers/{id}/retry`
 
-**Signed in.** Send `{}` to refresh AirPlay preparation. Renews the
+**Signed in.** No body or JSON `{}`. Refresh AirPlay preparation. Renews the
 bounded retry budget only for this speaker's current failed playback
 demand; does not undo Pause or Stop, change membership, or adopt the
 speaker. 200 `{speaker: Speaker}`, `Cache-Control: private, no-store`. This is a
@@ -1897,7 +1898,7 @@ Invalidates `speakers` as state changes.
 
 #### `POST /api/v1/speakers/{id}/pair`
 
-**Signed in.** Send `{}` to begin a control-only AirPlay PIN pairing
+**Signed in.** No body or JSON `{}`. Begin a control-only AirPlay PIN pairing
 operation without selecting the speaker or starting playback. Core rejects
 any body key with `unknown_field`. 202 `{pairing: SpeakerPairing}`,
 `Cache-Control: private, no-store`. Refetch the speaker
@@ -2352,7 +2353,7 @@ diagnostics, not HTTP failures of this read.
 
 #### `POST /api/v1/admin/hats/rescan`
 
-**Admin.** Rediscover installed hats. Send `{}` as JSON. 200 `Hats`.
+**Admin.** Rediscover installed hats. No body or JSON `{}`. 200 `Hats`.
 Discovers new hats and records detected changes or removals, but does
 not load new code or replace existing routes. Emits `hats` when the
 registry changes.
@@ -2633,7 +2634,7 @@ approval is always limited to hosts the plugin requested.
    for `isDefault` if no player was chosen). The player needs a usable
    speaker to start. List available speakers with `GET /api/v1/speakers`;
    to join an eligible speaker, `PUT
-   /api/v1/players/{id}/speakers/{speakerId}` with `{}`.
+   /api/v1/players/{id}/speakers/{speakerId}` with no body or JSON `{}`.
 3. `POST /api/v1/players/{id}/queue/items` with the JSON below to replace
    the queue and start from the first track. Omit `clear` to preserve the
    existing entries. The response lists added occurrences; fetch the

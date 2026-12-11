@@ -3190,6 +3190,61 @@ Deno.test('write contract: transport returns 204 and state is read from player d
   }
 });
 
+Deno.test('write contract: zero-argument commands accept no body or a JSON object', async () => {
+  const t = await setup();
+  try {
+    const { credential } = await t.f.login('bearer');
+    const player = '/api/v1/players/1';
+    const headers = { Authorization: `Bearer ${credential}` };
+    await t.addSpeaker('empty-body');
+
+    for (
+      const send of [
+        (path: string, method: string) =>
+          t.f.request(path, { method, headers }),
+        (path: string, method: string) =>
+          t.f.json(path, method, {}, credential),
+      ]
+    ) {
+      const membership = await send(`${player}/speakers/empty-body`, 'PUT');
+      assertEquals(membership.status, 200, await membership.clone().text());
+      assertEquals((await membership.json()).speaker.id, 'empty-body');
+      await t.players.get(1).queueAdd(t.songs, { play: true, clear: true });
+      const pause = await send(`${player}/pause`, 'POST');
+      assertEquals(pause.status, 204, await pause.clone().text());
+      assertEquals((await t.read(player, credential)).player.state, 'pause');
+      await t.command(`${player}/speakers/empty-body`, 'DELETE', credential);
+    }
+
+    await error(
+      await t.f.request(`${player}/pause`, {
+        method: 'POST',
+        headers,
+        body: new TextEncoder().encode('{}'),
+      }),
+      415,
+      'unsupported_media_type',
+    );
+    await error(
+      await t.f.json(`${player}/pause`, 'POST', undefined, credential),
+      400,
+      'not_json',
+    );
+    await error(
+      await t.f.request(`${player}/seek`, { method: 'POST', headers }),
+      415,
+      'unsupported_media_type',
+    );
+    await error(
+      await t.f.json(`${player}/seek`, 'POST', undefined, credential),
+      400,
+      'not_json',
+    );
+  } finally {
+    await t.close();
+  }
+});
+
 Deno.test('player command HTTP validates bodies, methods, authentication and Origin before mutation', async () => {
   const t = await setup();
   try {

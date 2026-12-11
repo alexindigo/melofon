@@ -4,6 +4,8 @@ import { fields } from '#melofon/input.ts';
 import { source } from '#melofon/libraries.ts';
 import { playerId, playerSpeakerPayload } from '#melofon/players.ts';
 
+export const allowEmptyJsonBody = true;
+
 export default function (request: HatRequest, context: HatContext) {
   fields(context, []);
   const id = playerId(request.params.id);

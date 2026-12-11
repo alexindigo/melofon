@@ -3,6 +3,8 @@ import { core } from '#melofon/errors.ts';
 import { fields } from '#melofon/input.ts';
 import { speakerPayload } from '#melofon/speakers.ts';
 
+export const allowEmptyJsonBody = true;
+
 export default async function (request: HatRequest, context: HatContext) {
   fields(context, []);
   const speaker = await core(() =>

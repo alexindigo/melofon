@@ -124,7 +124,7 @@ export interface Hat {
   settings: string[];
 }
 export interface HatContext {
-  meta: { jsonMaxBytesSetting?: string };
+  meta: { jsonMaxBytesSetting?: string; allowEmptyJsonBody?: boolean };
   app: {
     cfg: { dataDir?: string };
     speakers: {

@@ -2,6 +2,17 @@ import type { HatContext, HatRequest } from './types.ts';
 import { fail } from './errors.ts';
 
 export const disableStreaming = true;
+
+export async function hasBodyBytes(
+  stream: ReadableStream<Uint8Array> | null,
+): Promise<boolean> {
+  if (stream === null) return false;
+  for await (const chunk of stream) {
+    if (chunk.byteLength !== 0) return true;
+  }
+  return false;
+}
+
 export default async function json(request: HatRequest, context: HatContext) {
   if (
     context.miss !== undefined ||
@@ -16,10 +27,15 @@ export default async function json(request: HatRequest, context: HatContext) {
   if (length !== null && Number(length) > max) {
     fail(413, 'too_large', 'Request body is too large');
   }
+  const contentType = request.headers.get('content-type');
   if (
-    request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !==
-      'application/json'
+    contentType === null && context.meta.allowEmptyJsonBody &&
+    !await hasBodyBytes(request.body.stream)
   ) {
+    context.state.json = {};
+    return;
+  }
+  if (contentType?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     fail(
       415,
       'unsupported_media_type',

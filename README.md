@@ -312,8 +312,9 @@ slider by the difference; linking and clipping still apply. With no members it
 uses the saved player level. OwnTone output volume edits change only that
 speaker, whether selected or not.
 
-Signed-in clients send `POST /api/v1/players/{id}/{command}` with `{}` for
-`play`, `pause`, `stop`, `next`, `previous` or `restart`. Seek uses `POST
+Signed-in clients send `POST /api/v1/players/{id}/{command}` for `play`, `pause`,
+`stop`, `next`, `previous` or `restart`. These commands accept no body (omit
+`Content-Type`) or JSON `{}`. Seek uses `POST
 /api/v1/players/{id}/seek` with exactly one integer millisecond field:
 `{"positionMs": 30000}` (absolute, nonnegative) or `{"seekMs": -10000}`
 (relative). Commands return 204; read `GET /api/v1/players/{id}` for state.
@@ -506,7 +507,7 @@ completion promise settles after cleanup.
 ### Ignoring discovered speakers
 
 Any signed-in user can hide an unadopted speaker with
-`POST /api/v1/speakers/{id}/ignore` and JSON `{}`. Deselect it first, even when
+`POST /api/v1/speakers/{id}/ignore` with no body or JSON `{}`. Deselect it first, even when
 playback is paused. Adopted speakers must be forgotten before they can be ignored.
 Ignore saves only an identity marker, which survives advertisements and restarts.
 It does not save the discovered speaker's configuration or credentials.
@@ -605,7 +606,7 @@ Pause, Stop, deselection or forgetting. `has_password` in OwnTone remains the
 receiver's advertised requirement, not whether Melofon has a password saved.
 
 Any signed-in user can start PIN pairing without playing music:
-`POST /api/v1/speakers/{id}/pair` with `{}`, then wait for
+`POST /api/v1/speakers/{id}/pair` with no body or JSON `{}`, then wait for
 `state.pairing.state` to become `awaiting_pin` on the speaker read. Submit the
 four displayed digits with `POST /api/v1/speakers/{id}/pin` and `{ "pin": "1234" }`.
 Both commands return 202 with `{ "pairing": ... }`; acceptance is not completion.
