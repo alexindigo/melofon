@@ -9,6 +9,8 @@ grows additively. `GET /api/v1/server` and the WebSocket `hello` advertise
 The WebSocket sends collection-named invalidations with `{ids, aspects}`;
 `ids: "*"` means refetch the whole collection. See
 [Compatibility](API.md#compatibility) and [Events](API.md#events).
+HTTP 401 means not signed in (including rejected sign-in credentials).
+Wrong current password and admin self-reset return 403.
 
 ## Development and testing
 

@@ -5,7 +5,10 @@ export function fail(status: number, code: string, message: string): never {
 }
 
 /** Translate only the public core failures; unexpected failures stay generic 500s. */
-export async function core<T>(operation: () => Promise<T>): Promise<T> {
+export async function core<T>(
+  operation: () => Promise<T>,
+  passwordFailure: 'wrong_password' | 'forbidden' = 'wrong_password',
+): Promise<T> {
   try {
     return await operation();
   } catch (error) {
@@ -107,7 +110,16 @@ export async function core<T>(operation: () => Promise<T>): Promise<T> {
     ) throw error;
     switch (code) {
       case 'invalid_credentials':
-        fail(401, code, 'Wrong username or password');
+        if (error.name === 'SignInError') {
+          fail(401, code, 'Wrong username or password');
+        }
+        fail(
+          403,
+          passwordFailure,
+          passwordFailure === 'forbidden'
+            ? 'Forbidden'
+            : 'Wrong current password',
+        );
         break;
       case 'forbidden':
         fail(403, code, 'Forbidden');

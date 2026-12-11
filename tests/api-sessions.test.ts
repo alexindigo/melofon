@@ -72,8 +72,8 @@ Deno.test('API password: re-proof and minimum; success ends current and other se
         current: 'wrong',
         new: 'password-next',
       }, a.credential),
-      401,
-      'invalid_credentials',
+      403,
+      'wrong_password',
     );
     await error(
       await f.json('/api/v1/me/password', 'PUT', {

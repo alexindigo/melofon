@@ -76,8 +76,9 @@ embedded status diagnostics are not always API error envelopes.
 | `invalid_value`, `unknown_preference`                                                                                                                         | 400         | Invalid setting, capability or preference value, or unknown preference; may include `key`.          |
 | `unknown_setting`                                                                                                                                             | 400, 404    | Unknown setting in a write (400) or missing setting on single-key GET (404); includes `key`.        |
 | `upgrade_required`                                                                                                                                            | 400         | The events route requires a WebSocket upgrade.                                                      |
-| `unauthenticated`, `invalid_credentials`                                                                                                                      | 401         | No valid login, or wrong username/password (also wrong current password on a self-service change).  |
-| `forbidden`, `origin`                                                                                                                                         | 403         | Role or ownership failure, or origin check failed.                                                  |
+| `unauthenticated`, `invalid_credentials`                                                                                                                      | 401         | No valid session or incorrect sign-in credentials.                                                  |
+| `forbidden`, `origin`                                                                                                                                         | 403         | Role or ownership failure, admin self-reset, or origin check failed.                                |
+| `wrong_password`                                                                                                                                              | 403         | Incorrect current password on a password change.                                                    |
 | `not_found`, `missing_reference`, `missing_entry`                                                                                                             | 404         | Missing or invisible resource, referenced media, or queue occurrence.                               |
 | `method_not_allowed`                                                                                                                                          | 405         | Method not available at this path.                                                                  |
 | `name_taken`, `last_admin`                                                                                                                                    | 409         | Username in use or attempted demotion of the last admin.                                            |
@@ -239,7 +240,7 @@ type SessionList = {
 200: `{session: SessionLabel & {createdAt: string}, user: Me, key?: string}`.
 Cookie mode sets `Set-Cookie` and omits `key`; Bearer mode returns `key`
 only on this response and does not set a cookie. Wrong username and
-wrong password both return `invalid_credentials`. By default, after ten
+wrong password both return 401 `invalid_credentials`. By default, after ten
 failures the next attempt returns `too_many_attempts` with a 60-second
 initial lockout. Emits `sessions` to the account's other devices.
 
@@ -271,7 +272,7 @@ Emits `me` and `users`. A concurrent revocation can return `unauthenticated`.
 #### `PUT /api/v1/me/password`
 
 **Signed in.** Change your password; JSON `{current: string, new: string}`.
-Wrong proof returns `invalid_credentials`; a new password below
+Wrong proof returns 403 `wrong_password`; a new password below
 `auth.passwordMinLength` (default 8 Unicode code points) returns
 `password_too_short`. 200 `{}`, clears the cookie and revokes every
 session including this one. Emits `sessions`, `me` and `users`. Sign in
@@ -1952,7 +1953,7 @@ Example from `tests/api-admin-users.test.ts`:
 
 **Admin.** Reset another account's password. JSON `{new: string}`. The
 same password policy as on create applies. For your own account, use
-`PUT /api/v1/me/password` instead; this route returns `invalid_credentials`
+`PUT /api/v1/me/password` instead; this route returns 403 `forbidden`
 for self-resets. A missing account returns `not_found`. 200 `{}` without
 changing the caller's cookie. Revokes the target's sessions and emits
 `sessions`, `users` and `me`.

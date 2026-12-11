@@ -223,8 +223,8 @@ Deno.test('API admin: reset and revoke sessions affect only the target user', as
       await f.json(`/api/v1/admin/users/${f.admin.id}/password`, 'PUT', {
         new: 'password-reset',
       }, admin.credential),
-      401,
-      'invalid_credentials',
+      403,
+      'forbidden',
     );
     response = await f.json(
       `/api/v1/admin/users/${f.admin.id}/sessions`,
