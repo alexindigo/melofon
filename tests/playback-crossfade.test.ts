@@ -2,6 +2,11 @@
 // timeline mixer, shipping FFI and the scheduled receiver model.
 import { assert, assertEquals, assertThrows } from '@std/assert';
 import { nativeHttpFixture } from './helpers/playback-native-http.ts';
+import { gateSuccessorHeads } from './helpers/crossfade-readiness.ts';
+import {
+  assertExactPcm,
+  captureStopSnapshot,
+} from './helpers/terminal-audio-proof.ts';
 import { renderScheduledAudio } from './helpers/raop-scheduled-consumer.ts';
 import { crossfadeFrames, type CrossfadeRecord } from '../src/playback-mix.ts';
 import { createPlayer } from '../src/player.ts';
@@ -69,13 +74,6 @@ function model(parts: Uint8Array[], requested: number) {
   assertEquals(at, total);
   return { pcm: out, applied };
 }
-async function until(predicate: () => boolean | Promise<boolean>) {
-  const deadline = performance.now() + 20000;
-  while (!await predicate()) {
-    assert(performance.now() < deadline, 'crossfade outcome timed out');
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-}
 async function libraryProof() {
   const path = await Deno.realPath(
     new URL('../helper/raop/libmelofon_raop.so', import.meta.url),
@@ -87,14 +85,20 @@ async function libraryProof() {
     ),
   );
 }
-async function render(parts: Uint8Array[], crossfadeMs: number) {
+async function render(
+  parts: Uint8Array[],
+  crossfadeMs: number,
+  readiness?: ReturnType<typeof gateSuccessorHeads>,
+) {
   const records: CrossfadeRecord[] = [];
   const f = await nativeHttpFixture({
     pcm: parts[0],
     additionalPcm: parts.slice(1),
     crossfadeMs: () => crossfadeMs,
     crossfadeObserved: (record) => records.push(record),
+    ...readiness?.hooks,
   });
+  let stop: ReturnType<typeof captureStopSnapshot> | undefined;
   try {
     const { credential } = await f.fixture.login('bearer');
     const added = await f.fixture.json(
@@ -105,6 +109,11 @@ async function render(parts: Uint8Array[], crossfadeMs: number) {
     );
     assertEquals(added.status, 200, await added.text());
     const entries = f.playback.queueView().items.map((e) => e.id);
+    stop = captureStopSnapshot(
+      f.fixture.notify!,
+      () => f.playback.playerView().state,
+      f.receiver,
+    );
     const played = await f.fixture.json(
       '/api/v1/players/1/play',
       'POST',
@@ -112,9 +121,9 @@ async function render(parts: Uint8Array[], crossfadeMs: number) {
       credential,
     );
     assertEquals(played.status, 204, await played.text());
-    await until(() => f.playback.playerView().state === 'stop');
-    assertEquals(f.receiver.sessions.length, 1, 'one receiver session');
-    const session = f.receiver.sessions[0];
+    const { atMs, sessions } = await stop.wait(20000);
+    assertEquals(sessions.length, 1, 'one receiver session');
+    const session = sessions[0];
     assertEquals(
       session.requests.filter((r) => r.method === 'FLUSH').length,
       0,
@@ -127,14 +136,14 @@ async function render(parts: Uint8Array[], crossfadeMs: number) {
       assertEquals(range.transportStart, boundary, 'no gap between sources');
       boundary += range.frames;
     }
-    const replay = renderScheduledAudio(session, f.receiver.nowMs());
+    const replay = renderScheduledAudio(session, atMs);
     assertEquals(replay.issues, []);
     await libraryProof();
     return {
       records,
       entries,
       audio: f.audio.realAudio(session),
-      scheduled: f.audio.scheduledRealAudio(session, f.receiver.nowMs()),
+      scheduled: f.audio.scheduledRealAudio(session, atMs),
       rendered: replay.pcm,
       // Native frames per source, in transport order.
       realFrames: [...Map.groupBy(real, (r) => r.source).values()].map((
@@ -142,6 +151,8 @@ async function render(parts: Uint8Array[], crossfadeMs: number) {
       ) => ranges.reduce((n, r) => n + Number(r.frames), 0)),
     };
   } finally {
+    stop?.close();
+    readiness?.release();
     await f.close();
   }
 }
@@ -153,14 +164,17 @@ function test(name: string, fn: () => Promise<void>) {
     fn,
   });
 }
-async function exact(parts: Uint8Array[], crossfadeMs: number) {
+async function exact(
+  parts: Uint8Array[],
+  crossfadeMs: number,
+  readiness?: ReturnType<typeof gateSuccessorHeads>,
+) {
   const requested = Math.floor(crossfadeMs * 44100 / 1000);
   const expected = model(parts, requested);
-  const out = await render(parts, crossfadeMs);
-  assertEquals(out.audio.length, expected.pcm.length, 'length A+B-F');
-  assertEquals(out.audio, expected.pcm);
-  assertEquals(out.scheduled, expected.pcm);
-  assertEquals(
+  const out = await render(parts, crossfadeMs, readiness);
+  assertExactPcm(out.audio, expected.pcm, 'arrival A+B-F');
+  assertExactPcm(out.scheduled, expected.pcm, 'scheduled real A+B-F');
+  assertExactPcm(
     out.rendered.subarray(0, expected.pcm.length),
     expected.pcm,
     'the mixed final tail renders before terminal stop',
@@ -249,11 +263,20 @@ test('antiphase overlap cancels to the rounded ramp', async () => {
 });
 
 test('ramps across nonaligned packet boundaries', async () => {
-  await exact([
-    pcm(3 * 352 + 17, (i) => [i * 7 - 4000, 3000 - i * 5]),
-    pcm(1000 + 351, (i) => [(i * 13) % 9000, -((i * 11) % 7000)]),
-    pcm(2 * 352 + 1, (i) => [-i, i]),
-  ], 10);
+  const readiness = gateSuccessorHeads([
+    { outgoing: 1n, incomingPath: '/next-0.wav' },
+    { outgoing: 2n, incomingPath: '/next-1.wav' },
+  ], 441n);
+  const out = await exact(
+    [
+      pcm(3 * 352 + 17, (i) => [i * 7 - 4000, 3000 - i * 5]),
+      pcm(1000 + 351, (i) => [(i * 13) % 9000, -((i * 11) % 7000)]),
+      pcm(2 * 352 + 1, (i) => [-i, i]),
+    ],
+    10,
+    readiness,
+  );
+  assertEquals(out.expected.applied, [441, 441]);
 });
 
 test('zero crossfade is byte-identical to gapless and records nothing', async () => {
@@ -265,7 +288,7 @@ test('zero crossfade is byte-identical to gapless and records nothing', async ()
   const expected = new Uint8Array(parts[0].length + parts[1].length);
   expected.set(parts[0]);
   expected.set(parts[1], parts[0].length);
-  assertEquals(out.audio, expected);
+  assertExactPcm(out.audio, expected, 'gapless arrival');
   assertEquals(out.records, []);
   assertEquals(out.realFrames, [353, 351]);
 });

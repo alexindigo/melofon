@@ -61,7 +61,11 @@ export function traceTimelineAudio(factory: () => AirplayTimelineStream) {
         },
       };
     },
-    realAudio(session: FakeRaopSession, firstEpoch = 0, completedOnly = false) {
+    realAudio(
+      session: Pick<FakeRaopSession, 'sdp' | 'wire'>,
+      firstEpoch = 0,
+      completedOnly = false,
+    ) {
       // RTSP and UDP are independently delivered. Arrival after FLUSH does not
       // grant an old datagram authority in the replacement epoch. Attribute by
       // RTP location, retaining hole/conflicting-duplicate checks before decode.
@@ -170,7 +174,7 @@ export function traceTimelineAudio(factory: () => AirplayTimelineStream) {
       return result;
     },
     scheduledRealAudio(
-      session: FakeRaopSession,
+      session: Parameters<typeof renderScheduledAudio>[0],
       throughMs: number,
       firstEpoch = 0,
       completedOnly = false,
@@ -230,7 +234,12 @@ export function traceTimelineAudio(factory: () => AirplayTimelineStream) {
             assertEquals(
               real,
               end,
-              'every real frame renders before transition',
+              `every real frame renders before transition: receiver snapshot at ${throughMs} ms; ` +
+                `epoch ${epoch.id} native real range [${start}, ${end}), ` +
+                `scheduled through ${real}; pending ${replay.pendingFrames} frames, ` +
+                `discarded ${
+                  replay.discarded.reduce((n, r) => n + r.frames, 0)
+                } frames`,
             );
           }
         }

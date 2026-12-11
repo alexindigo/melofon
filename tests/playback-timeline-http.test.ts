@@ -3,6 +3,10 @@
 import { assert, assertEquals } from '@std/assert';
 import type { PlaybackSource } from '../src/player.ts';
 import { nativeHttpFixture } from './helpers/playback-native-http.ts';
+import {
+  assertExactPcm,
+  captureStopSnapshot,
+} from './helpers/terminal-audio-proof.ts';
 import { renderScheduledAudio } from './helpers/raop-scheduled-consumer.ts';
 
 async function resolverEntry(pending: Promise<void>) {
@@ -111,6 +115,7 @@ for (const frames of [[353, 351], [44100 + 137, 22050 + 19], [441, 351, 353]]) {
         return receipt;
       },
     });
+    let stop: ReturnType<typeof captureStopSnapshot> | undefined;
     try {
       const c = await control(f);
       const added = await f.fixture.json(
@@ -123,6 +128,11 @@ for (const frames of [[353, 351], [44100 + 137, 22050 + 19], [441, 351, 353]]) {
       );
       assertEquals(added.status, 200, await added.text());
       const entries = f.playback.queueView().items;
+      stop = captureStopSnapshot(
+        f.fixture.notify!,
+        () => f.playback.playerView().state,
+        f.receiver,
+      );
       await c.command('play');
       await until(() => acceptedSources.size === frames.length && !!f.key);
       assertEquals(
@@ -130,18 +140,20 @@ for (const frames of [[353, 351], [44100 + 137, 22050 + 19], [441, 351, 353]]) {
         entries[0].id,
         'accept/EOF never publish the read cursor as current',
       );
-      await until(() => f.playback.playerView().state === 'stop');
-      assertEquals(f.receiver.sessions.length, 1);
+      const { atMs, sessions } = await stop.wait(15000);
+      assertEquals(sessions.length, 1);
+      const [session] = sessions;
       const expected = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
       let at = 0;
       for (const part of parts) {
         expected.set(part, at);
         at += part.length;
       }
-      assertEquals(f.audio.realAudio(f.receiver.sessions[0]), expected);
-      assertEquals(
-        f.audio.scheduledRealAudio(f.receiver.sessions[0], f.receiver.nowMs()),
+      assertExactPcm(f.audio.realAudio(session), expected, 'gapless arrival');
+      assertExactPcm(
+        f.audio.scheduledRealAudio(session, atMs),
         expected,
+        'gapless scheduled real PCM',
       );
       const real = f.audio.epochs.flatMap((e) => e.ranges).filter((r) =>
         r.kind === 'real'
@@ -159,12 +171,9 @@ for (const frames of [[353, 351], [44100 + 137, 22050 + 19], [441, 351, 353]]) {
         );
         boundary += range.frames;
       }
-      const replay = renderScheduledAudio(
-        f.receiver.sessions[0],
-        f.receiver.nowMs(),
-      );
+      const replay = renderScheduledAudio(session, atMs);
       assertEquals(replay.issues, []);
-      assertEquals(
+      assertExactPcm(
         replay.pcm.subarray(0, expected.length),
         expected,
         'the final real tail rendered before terminal stop',
@@ -176,7 +185,7 @@ for (const frames of [[353, 351], [44100 + 137, 22050 + 19], [441, 351, 353]]) {
         remaining -= frames;
         if (!remaining) break;
       }
-      for (const request of f.receiver.sessions[0].requests) {
+      for (const request of session.requests) {
         if (request.method === 'FLUSH' || request.method === 'TEARDOWN') {
           assert(
             request.atMs >= lastRealEnd,
@@ -186,6 +195,7 @@ for (const frames of [[353, 351], [44100 + 137, 22050 + 19], [441, 351, 353]]) {
       }
       await libraryProof();
     } finally {
+      stop?.close();
       await f.close();
     }
   });
