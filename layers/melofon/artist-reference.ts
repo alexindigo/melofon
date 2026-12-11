@@ -1,7 +1,7 @@
 import type { HatContext, HatRequest } from './types.ts';
 import { browseInteger, browseLibrary, browseQuery } from './browse.ts';
 import { artistReference } from './browse-payloads.ts';
-import { core, fail } from './errors.ts';
+import { core, fail, invalidField } from './errors.ts';
 
 export async function artistReferenceQuery(
   request: HatRequest,
@@ -24,7 +24,7 @@ export async function artistReferenceQuery(
   const limit = browseInteger(params, 'limit', fallback, 1, max);
   const include = params.get('includeNotPresent');
   if (include !== null && include !== 'true' && include !== 'false') {
-    fail(400, 'invalid_field', 'Invalid includeNotPresent');
+    invalidField('includeNotPresent', 'Invalid includeNotPresent');
   }
   const { artist } = await core(() =>
     context.app.library.getArtistSnapshot(

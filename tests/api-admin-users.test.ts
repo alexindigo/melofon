@@ -48,14 +48,14 @@ Deno.test('API admin: create, read, rename, uniqueness, roles and last-admin inv
         password: 'password-reader',
       }, admin.credential),
       409,
-      'name_taken',
+      'name_conflict',
     );
     await error(
       await f.json(`/api/v1/admin/users/${user.id}`, 'PATCH', {
         username: 'ADMIN',
       }, admin.credential),
       409,
-      'name_taken',
+      'name_conflict',
     );
     response = await f.json(`/api/v1/admin/users/${user.id}`, 'PATCH', {
       role: 'user',
@@ -223,8 +223,8 @@ Deno.test('API admin: reset and revoke sessions affect only the target user', as
       await f.json(`/api/v1/admin/users/${f.admin.id}/password`, 'PUT', {
         new: 'password-reset',
       }, admin.credential),
-      401,
-      'invalid_credentials',
+      403,
+      'forbidden',
     );
     response = await f.json(
       `/api/v1/admin/users/${f.admin.id}/sessions`,

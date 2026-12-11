@@ -1,6 +1,6 @@
 import { browseQuery } from './browse.ts';
 import { videoFacts } from './browse-payloads.ts';
-import { core, fail } from './errors.ts';
+import { core, fail, invalidField } from './errors.ts';
 import type { HatContext, HatRequest } from './types.ts';
 
 export async function getVideo(context: HatContext, id: string) {
@@ -31,9 +31,8 @@ export async function videoCaption(request: HatRequest, context: HatContext) {
   const key = params.get('key');
   const format = params.get('format') ?? 'vtt';
   if (!key || (format !== 'vtt' && format !== 'srt')) {
-    fail(
-      400,
-      'invalid_field',
+    invalidField(
+      !key ? 'key' : 'format',
       'A caption key and VTT or SRT format are required',
     );
   }

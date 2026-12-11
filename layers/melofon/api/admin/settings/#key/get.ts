@@ -1,15 +1,12 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
-import { core } from '#melofon/errors.ts';
-import { HttpError } from '@pathfinder/pathfinder';
+import { core, fail } from '#melofon/errors.ts';
 export default async function (request: HatRequest, context: HatContext) {
   const settings = await core(() =>
     context.app.settings.describe(context.state.user.id)
   );
   const item = settings.find((item) => item.key === request.params.key);
   if (!item) {
-    throw new HttpError(404, {
-      code: 'unknown_setting',
-      message: 'Unknown setting',
+    fail(404, 'unknown_setting', 'Unknown setting', {
       key: request.params.key,
     });
   }

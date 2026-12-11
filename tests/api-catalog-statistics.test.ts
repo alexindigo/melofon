@@ -446,7 +446,7 @@ Deno.test('API catalog statistics: strict queries, missing scopes, auth preceden
         await error(
           await f.get(`${path}?${query}`, credential),
           400,
-          'invalid_field',
+          query === 'unknown=1' ? 'unknown_field' : 'invalid_field',
         );
       }
       await error(
@@ -477,14 +477,15 @@ Deno.test('API catalog statistics: strict queries, missing scopes, auth preceden
       await error(
         await f.get(`${genres}?${query}`, credential),
         400,
-        'invalid_field',
+        query === 'genre=Jazz' ? 'unknown_field' : 'invalid_field',
       );
     }
     for (const query of ['limit=1', 'offset=0', 'sort=name', 'genre=Jazz']) {
       await error(
         await f.get(`${statistics}?${query}`, credential),
         400,
-        'invalid_field',
+        'unknown_field',
+        new URLSearchParams(query).keys().next().value,
       );
     }
     await f.state.set('melofon.browseMaxPageRecords', '1');

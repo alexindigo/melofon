@@ -536,7 +536,9 @@ Deno.test('API artist reference: strict query, shared limits, authentication pre
           await error(
             await f.get(url + query, credential),
             400,
-            'invalid_field',
+            /^\?(unknown|offset)=/.test(query)
+              ? 'unknown_field'
+              : 'invalid_field',
           );
         }
         await error(
@@ -559,7 +561,8 @@ Deno.test('API artist reference: strict query, shared limits, authentication pre
     await error(
       await f.get(path(f, 'top-songs') + '?includeNotPresent=true', cookie),
       400,
-      'invalid_field',
+      'unknown_field',
+      'includeNotPresent',
     );
     await acquired(f);
     await f.state.set('melofon.browseMaxPageRecords', '1');

@@ -112,7 +112,11 @@ Deno.test('API log: inherited authentication, Origin, strict query validation an
         'limit=1&limit=2',
       ]
     ) {
-      await error(await f.get(`${base}?${q}`, admin), 400, 'invalid_field');
+      await error(
+        await f.get(`${base}?${q}`, admin),
+        400,
+        q === 'unknown=1' ? 'unknown_field' : 'invalid_field',
+      );
     }
     f.logger.clear();
     f.lines.length = 0;

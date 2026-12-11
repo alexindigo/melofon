@@ -1,5 +1,5 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
-import { core, fail } from '#melofon/errors.ts';
+import { core, invalidField } from '#melofon/errors.ts';
 import { browseInteger, browseQuery } from '#melofon/browse.ts';
 import { playerId, queueEntryPayload } from '#melofon/players.ts';
 
@@ -8,7 +8,7 @@ export default async function (request: HatRequest, context: HatContext) {
   const params = browseQuery(request, ['view', 'offset', 'limit']);
   const view = params.get('view') ?? 'upNext';
   if (view !== 'upNext' && view !== 'all') {
-    fail(400, 'invalid_field', 'Invalid view');
+    invalidField('view', 'Invalid view');
   }
   const max = Number(
     await context.app.state.getTyped('melofon.queueMaxPageRecords'),

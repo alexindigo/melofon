@@ -504,7 +504,7 @@ Deno.test('API albums: strict query validation, missing resources and explicit a
         await error(
           await f.get(base + query, credential, { 'If-None-Match': '*' }),
           400,
-          'invalid_field',
+          query === '?unknown=1' ? 'unknown_field' : 'invalid_field',
         );
       }
       for (
@@ -520,7 +520,7 @@ Deno.test('API albums: strict query validation, missing resources and explicit a
             'If-None-Match': '*',
           }),
           400,
-          'invalid_field',
+          query.startsWith('?library=') ? 'invalid_field' : 'unknown_field',
         );
       }
       for (

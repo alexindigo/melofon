@@ -460,7 +460,7 @@ Deno.test('API songs: strict queries, missing libraries, auth precedence and liv
         await error(
           await f.get(base + query, credential, { 'If-None-Match': '*' }),
           400,
-          'invalid_field',
+          query === '?unknown=1' ? 'unknown_field' : 'invalid_field',
         );
       }
       await error(

@@ -127,7 +127,10 @@ Deno.test('API video captions: one safe discovery projection and relative authen
           const parent = new URL(`${base}/playback`, t.f.origin);
           const response = await t.f.get(parent.pathname, credential);
           assertEquals(response.status, 200);
-          assertEquals(response.headers.get('cache-control'), 'no-store');
+          assertEquals(
+            response.headers.get('cache-control'),
+            'private, no-store',
+          );
           const playback = await response.json();
           const detailResponse = await t.f.get(base, credential);
           const detail = (await detailResponse.json()).video.details;
@@ -278,7 +281,7 @@ Deno.test('API video captions: strict exact-key lookup, video scoping, native er
       const body = await error(
         await t.f.get(`${base}/captions?${query}`, t.cookie),
         400,
-        'invalid_field',
+        /&(path|stream)=/.test(query) ? 'unknown_field' : 'invalid_field',
       );
       assert(!JSON.stringify(body).includes(t.root));
     }
@@ -311,7 +314,8 @@ Deno.test('API video captions: strict exact-key lookup, video scoping, native er
     await error(
       await t.f.get(`${base}/playback?path=x`, t.cookie),
       400,
-      'invalid_field',
+      'unknown_field',
+      'path',
     );
     await Deno.remove(`${t.root}/music/clip.en.srt`);
     await error(

@@ -1,6 +1,7 @@
 // Phase A's composition proof: no injected app bag or prebuilt database. State
 // enters through the shipped HTTP hats; main.ts owns scanning and persistence.
 import { assert, assertEquals, assertNotEquals } from '@std/assert';
+import type { Invalidation } from '../layers/melofon/events.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { tagged } from './helpers/tagged.ts';
 import { createTestHttp } from './helpers/http.ts';
@@ -244,7 +245,7 @@ async function events(server: Server, credential: string) {
   const frames: {
     type: string;
     bootId?: string;
-    events?: Record<string, unknown>;
+    events?: Record<string, Invalidation>;
   }[] = [];
   ws.onmessage = (event) => frames.push(JSON.parse(String(event.data)));
   const close = async () => {
@@ -266,12 +267,18 @@ async function events(server: Server, credential: string) {
     close,
     async changed() {
       await until(
-        () => frames.some((f) => f.events?.library),
+        () => frames.some((f) => f.events?.libraries),
         'no committed library invalidation',
       );
-      assertEquals(frames.find((f) => f.events?.library)!.events!.library, []);
+      assertEquals(frames.find((f) => f.events?.libraries)!.events!.libraries, {
+        ids: '*',
+        aspects: ['catalog'],
+      });
       assert(
-        !frames.some((f) => f.events?.scan || f.events?.libraries),
+        !frames.some((f) =>
+          f.events?.scans ||
+          f.events?.libraries?.aspects.includes('configuration')
+        ),
         'admin events leaked',
       );
     },

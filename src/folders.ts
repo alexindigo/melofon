@@ -18,7 +18,7 @@ export function createFolders(store: Store) {
         !isFolderPath(path) ||
         (options.libraryId === undefined && path !== '')
       ) {
-        throw new LibraryError('invalid_field', 'Invalid folder path');
+        throw new LibraryError('invalid_field', 'Invalid folder path', 'path');
       }
       for (const page of [options.folders, options.songs]) {
         if (

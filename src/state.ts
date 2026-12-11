@@ -226,6 +226,10 @@ export function createState(
           throw new SettingsError(
             'invalid_value',
             'Each change must name a key',
+            undefined,
+            undefined,
+            undefined,
+            'key',
           );
         }
         const { key } = item;
@@ -233,20 +237,34 @@ export function createState(
         if (!declaration) {
           throw new SettingsError('unknown_setting', 'Unknown setting', key);
         }
-        const invalid = (message: string): never => {
-          throw new SettingsError('invalid_value', message, key);
+        const invalid = (message: string, field?: string): never => {
+          throw new SettingsError(
+            'invalid_value',
+            message,
+            key,
+            undefined,
+            undefined,
+            field,
+          );
         };
-        if (keys.has(key)) invalid('Duplicate setting');
+        if (keys.has(key)) invalid('Duplicate setting', 'key');
         keys.add(key);
-        if (
-          Object.keys(item).some((k) =>
-            !['key', 'value', 'reset', 'revision'].includes(k)
-          )
-        ) invalid('Unknown change field');
+        const unknown = Object.keys(item).find((k) =>
+          !['key', 'value', 'reset', 'revision'].includes(k)
+        );
+        if (unknown !== undefined) {
+          throw new SettingsError(
+            'invalid_value',
+            'Unknown change field',
+            key,
+            undefined,
+            unknown,
+          );
+        }
         if (
           item.revision !== undefined &&
           (!Number.isSafeInteger(item.revision) || item.revision < 0)
-        ) invalid('revision must be a non-negative safe integer');
+        ) invalid('revision must be a non-negative safe integer', 'revision');
         if (
           ('reset' in item)
             ? item.reset !== true || 'value' in item
@@ -258,7 +276,7 @@ export function createState(
             value = encodeSetting(declaration.schema, item.value);
           } catch (error) {
             if (error instanceof SettingsValidationError) {
-              invalid(error.message);
+              invalid(error.message, 'value');
             }
             throw error;
           }

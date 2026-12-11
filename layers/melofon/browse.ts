@@ -8,17 +8,12 @@ import type {
   PlaylistPageOptions,
   SongRow,
 } from './types.ts';
-import { fail } from './errors.ts';
+import { fail, invalidField } from './errors.ts';
+import { queryFields } from './input.ts';
 
 /** Each browse route opts into its query vocabulary; duplicates never win. */
 export function browseQuery(request: HatRequest, allowed: string[] = []) {
-  const params = new URL(request._raw.url).searchParams;
-  for (const key of params.keys()) {
-    if (!allowed.includes(key) || params.getAll(key).length !== 1) {
-      fail(400, 'invalid_field', 'Unknown or repeated browse parameter');
-    }
-  }
-  return params;
+  return queryFields(new URL(request._raw.url).searchParams, allowed);
 }
 
 export function browseInteger(
@@ -35,14 +30,14 @@ export function browseInteger(
     !/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value < min ||
     value > max
   ) {
-    fail(400, 'invalid_field', `Invalid ${key}`);
+    invalidField(key, `Invalid ${key}`);
   }
   return value;
 }
 
 export function browseLibrary(params: URLSearchParams): string | undefined {
   const library = params.get('library');
-  if (library === '') fail(400, 'invalid_field', 'Invalid library');
+  if (library === '') invalidField('library', 'Invalid library');
   return library ?? undefined;
 }
 
@@ -50,7 +45,7 @@ function booleanOption(params: URLSearchParams, key: string) {
   const raw = params.get(key);
   if (raw === null) return {};
   if (raw !== 'true' && raw !== 'false') {
-    fail(400, 'invalid_field', `Invalid ${key}`);
+    invalidField(key, `Invalid ${key}`);
   }
   return { [key]: raw === 'true' };
 }
@@ -65,7 +60,7 @@ function nameOptions(params: URLSearchParams) {
 function pageOptions(params: URLSearchParams, sort: string) {
   const index = booleanOption(params, 'index');
   if (index.index && sort !== 'name') {
-    fail(400, 'invalid_field', 'Index requires name sort');
+    invalidField('index', 'Index requires name sort');
   }
   return {
     ...nameOptions(params),
@@ -212,7 +207,7 @@ export async function namePageQuery(
   ]);
   const sort = params.get('sort') ?? 'name';
   if (sort !== 'name' && !(extended && sort === '-name')) {
-    fail(400, 'invalid_field', 'Invalid sort');
+    invalidField('sort', 'Invalid sort');
   }
   return {
     ...await browsePaging(params, context),
@@ -228,7 +223,7 @@ export async function playlistPageQuery(
 ): Promise<PlaylistPageOptions> {
   const params = browseQuery(request, ['offset', 'limit', 'sort']);
   if ((params.get('sort') ?? 'name') !== 'name') {
-    fail(400, 'invalid_field', 'Invalid sort');
+    invalidField('sort', 'Invalid sort');
   }
   const { offset, limit, ignoredArticles, articleRevision } =
     await browsePaging(
@@ -279,17 +274,17 @@ export async function browsePageQuery(
       )) ||
     (rawSort.startsWith('-') && (personal || sort === 'random'))
   ) {
-    fail(400, 'invalid_field', 'Invalid sort');
+    invalidField('sort', 'Invalid sort');
   }
   const seed = params.get('seed') ?? undefined;
   if (
     sort === 'random' ? seed === undefined || seed === '' : seed !== undefined
   ) {
-    fail(400, 'invalid_field', 'Seed is required only for random sort');
+    invalidField('seed', 'Seed is required only for random sort');
   }
   const genre = params.get('genre') ?? undefined;
   if (genre === '' || (sort === 'genre' && genre === undefined)) {
-    fail(400, 'invalid_field', 'Genre is required');
+    invalidField('genre', 'Genre is required');
   }
   const fromYear = params.has('fromYear')
     ? browseInteger(params, 'fromYear', 0, 0)
@@ -298,7 +293,7 @@ export async function browsePageQuery(
     ? browseInteger(params, 'toYear', 0, 0)
     : undefined;
   if (fromYear !== undefined && toYear !== undefined && fromYear > toYear) {
-    fail(400, 'invalid_field', 'Invalid year range');
+    invalidField('toYear', 'Invalid year range');
   }
   return {
     sort: sort as AlbumPageOptions['sort'],

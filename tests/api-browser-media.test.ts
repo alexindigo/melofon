@@ -174,7 +174,7 @@ for (const prefix of ['', '/music']) {
       await player.evaluate(
         `audio.pause(); report('${song.id}', 1, 0, audio)`,
       );
-      await observer.poll(`frames.some(f => f.events?.nowPlaying)`);
+      await observer.poll(`frames.some(f => f.events?.['now-playing'])`);
       const row = await observer.evaluate<{
         nowPlaying: {
           username: string;
@@ -190,9 +190,9 @@ for (const prefix of ['', '/music']) {
       assert(row.nowPlaying[0].positionMs >= 250);
       assertEquals(
         await observer.evaluate(
-          `frames.find(f => f.events?.nowPlaying).events.nowPlaying`,
+          `frames.find(f => f.events?.['now-playing']).events['now-playing']`,
         ),
-        [],
+        { ids: '*', aspects: [] },
       );
 
       // The same jar registers direct MP3 abilities and plays original bytes.
@@ -263,7 +263,7 @@ for (const prefix of ['', '/music']) {
       await player.evaluate('video.pause()');
       await observer.evaluate('frames.length = 0');
       await player.evaluate(`report('${video.id}', 2, 0, video)`);
-      await observer.poll(`frames.some(f => f.events?.nowPlaying)`);
+      await observer.poll(`frames.some(f => f.events?.['now-playing'])`);
       assertEquals(
         await observer.evaluate(
           `json('/now-playing','GET').then(body => body.nowPlaying[0].song.id)`,

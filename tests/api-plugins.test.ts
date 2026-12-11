@@ -1,4 +1,5 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
+import type { Invalidation } from '../layers/melofon/events.ts';
 import { apiFixture, error } from './helpers/api.ts';
 import { eventually, lookupManifest, lookupPlugin } from './helpers/lookup.ts';
 import { pictured } from './helpers/pictured.ts';
@@ -190,7 +191,7 @@ async function failure(r: Response, code: string, field?: string) {
   );
   assertEquals(body.code, code);
   assertEquals(typeof body.message, 'string');
-  if (field !== undefined) assertEquals(body.key, field);
+  if (field !== undefined) assertEquals(body.details.key, field);
   return body;
 }
 async function ready(f: Fixture, credential: string) {
@@ -377,7 +378,7 @@ Deno.test('API plugins: admin placement, core role checks, cookie/Bearer and inh
         revisions: null,
       }]
     ) {
-      await failure(await patch(f, cookie.credential, body), 'invalid_value');
+      await failure(await patch(f, cookie.credential, body), 'invalid_field');
     }
     await error(
       await f.request(`${base}/fixture`, {
@@ -463,7 +464,7 @@ Deno.test('API plugins: requested-host subsets only, wildcard narrowing and imme
     for (const hosts of [12, ['http://fixture.test'], [1]]) {
       await failure(
         await patch(f, credential, { hosts }),
-        'invalid_value',
+        'invalid_field',
         key('hosts'),
       );
     }
@@ -532,7 +533,9 @@ Deno.test('API plugins: one atomic a6 batch, shared revisions, stale conflict, v
           hosts: ['fixture.test'],
           settings,
         }),
-        'invalid_value',
+        field === 'missing' || field === 'count.other'
+          ? 'unknown_field'
+          : 'invalid_field',
         key(`settings.${field}`),
       );
       assertEquals(await get(f, credential), before);
@@ -574,7 +577,7 @@ Deno.test('API plugins: one atomic a6 batch, shared revisions, stale conflict, v
       }),
       'revision_conflict',
     );
-    assertEquals(conflict.revisions[key('enabled')], 1);
+    assertEquals(conflict.details.revisions[key('enabled')], 1);
     assertEquals(await get(f, credential), first);
     for (
       const revisions of [{ other: 0 }, { [key('settings.count')]: -1 }, {
@@ -583,7 +586,7 @@ Deno.test('API plugins: one atomic a6 batch, shared revisions, stale conflict, v
     ) {
       await failure(
         await patch(f, credential, { settings: { count: 3 }, revisions }),
-        'invalid_value',
+        'invalid_field',
       );
     }
     const genericChange = await f.json('/api/v1/admin/settings', 'PATCH', {
@@ -646,7 +649,7 @@ Deno.test('API plugins: setting change reaches the real worker and its HTTP cons
     const revision = result.settings.revisions[key('settings.count')];
     await failure(
       await patch(f, credential, { settings: { count: 0 } }),
-      'invalid_value',
+      'invalid_field',
       key('settings.count'),
     );
     assertEquals(
@@ -681,7 +684,7 @@ function socket(f: Fixture, credential: string) {
       },
     },
   );
-  const frames: { type: string; events?: Record<string, string[]> }[] = [];
+  const frames: { type: string; events?: Record<string, Invalidation> }[] = [];
   ws.onmessage = (e) => frames.push(JSON.parse(String(e.data)));
   return {
     frames,
@@ -711,18 +714,19 @@ Deno.test('API plugins: real lifecycle and settings events reach admins only wit
     assertEquals(disabled.state, 'disabled');
     await eventually(() =>
       [sockets[0], sockets[2]].every((s) =>
-        s.frames.some((frame) => frame.events?.plugins?.includes('fixture'))
+        s.frames.some((frame) => frame.events?.plugins?.ids.includes('fixture'))
       )
     );
     for (const s of [sockets[0], sockets[2]]) {
       assert(
         s.frames.some((frame) =>
-          frame.events?.settings?.includes(key('enabled'))
+          frame.events?.settings?.ids.includes(key('enabled'))
         ),
       );
       assert(
         s.frames.every((frame) =>
-          Object.values(frame.events ?? {}).every((ids) =>
+          Object.values(frame.events ?? {}).every(({ ids }) =>
+            ids !== '*' &&
             ids.every((id) => id === 'fixture' || id === key('enabled'))
           )
         ),
@@ -736,7 +740,7 @@ Deno.test('API plugins: real lifecycle and settings events reach admins only wit
     await ready(f, admin.credential);
     await eventually(() =>
       sockets[0].frames.some((frame) =>
-        frame.events?.plugins?.includes('fixture')
+        frame.events?.plugins?.ids.includes('fixture')
       )
     );
     // A private preference event is a same-connection processing barrier.

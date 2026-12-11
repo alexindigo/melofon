@@ -423,15 +423,15 @@ Deno.test('API HLS: every child authenticates, revocation and native validation 
       await error(
         await t.f.get(`${t.route()}?${query}`, t.cookie),
         400,
-        'invalid_field',
+        /^(token|u|offset)=/.test(query) ? 'unknown_field' : 'invalid_field',
       );
     }
     const segmentPath = t.route().replace('hls.m3u8', 'hls/segments/');
     for (const index of ['-1', '1.5', 'x', '9007199254740992']) {
       await error(
         await t.f.get(`${segmentPath}${index}.ts`, t.cookie),
-        400,
-        'invalid_field',
+        404,
+        'not_found',
       );
     }
     await error(

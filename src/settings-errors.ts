@@ -5,6 +5,8 @@ export class SettingsError extends Error {
     message: string,
     readonly key?: string,
     readonly revisions?: Record<string, number>,
+    readonly unknownField?: string,
+    readonly field?: string,
   ) {
     super(message);
   }

@@ -291,10 +291,12 @@ Deno.test('browse articles: admin HTTP edit → public WS → changed native val
     assertEquals(edited.revision, 1);
     assertEquals((await setting(f, admin)).value, []);
     for (const client of clients) {
-      await waitFor(() => client.frames.some((frame) => frame.events?.library));
-      assertEquals(client.frames.filter((frame) => frame.events?.library), [{
+      await waitFor(() =>
+        client.frames.some((frame) => frame.events?.libraries)
+      );
+      assertEquals(client.frames.filter((frame) => frame.events?.libraries), [{
         type: 'changed',
-        events: { library: [] },
+        events: { libraries: { ids: '*', aspects: ['catalog'] } },
       }]);
       assert(!client.frames.some((frame) => frame.events?.settings));
       for (const [i, path] of paths.entries()) {
@@ -418,9 +420,9 @@ Deno.test('browse articles: validation/conflicts publish nothing; reset and reop
       }, admin);
       assertEquals(response.status, 400);
       const body = await response.json();
-      assertEquals(body.code, 'invalid_value');
-      assertEquals(body.key, 'catalog.ignoredArticles');
-      assertEquals(Object.keys(body).sort(), ['code', 'key', 'message']);
+      assertEquals(body.code, 'invalid_field');
+      assertEquals(body.details.key, 'catalog.ignoredArticles');
+      assertEquals(Object.keys(body).sort(), ['code', 'details', 'message']);
     }
     const conflict = await f.json('/api/v1/admin/settings', 'PATCH', {
       changes: [{ key: 'catalog.ignoredArticles', value: [], revision: 0 }],

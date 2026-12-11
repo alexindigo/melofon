@@ -9,6 +9,7 @@ export interface HlsOptions {
   width?: number;
   height?: number;
   audioTrack?: number;
+  dimensionField?: 'size' | 'bitRate';
 }
 /** Request policy, checked before cache reuse and never passed to encoding. */
 export interface HlsAdmissionSettings {
@@ -86,7 +87,7 @@ const ENCODING_DEFAULTS: HlsEncodingSettings = {
 
 export class HlsError extends Error {
   readonly code = 'invalid_field';
-  constructor(message: string) {
+  constructor(message: string, readonly field?: HlsOptions['dimensionField']) {
     super(message);
     this.name = 'HlsError';
   }
@@ -101,7 +102,10 @@ export function hlsDimensions(
   let { width, height } = source;
   if (options.width !== undefined && options.height !== undefined) {
     if (options.width > width || options.height > height) {
-      throw new HlsError('HLS dimensions exceed the source');
+      throw new HlsError(
+        'HLS dimensions exceed the source',
+        options.dimensionField,
+      );
     }
     width = options.width;
     height = options.height;
@@ -525,8 +529,9 @@ export function createHlsCache(
     }
     const options = requested.map((option) => ({ ...option }));
     for (const option of options) {
+      const { dimensionField, ...rendition } = option;
       if (
-        Object.values(option).some((value) =>
+        Object.values(rendition).some((value) =>
           value !== undefined && (!Number.isSafeInteger(value) || value < 0)
         ) || option.kbps === 0 ||
         (option.width === undefined) !== (option.height === undefined) ||
@@ -544,7 +549,10 @@ export function createHlsCache(
         (option.width ?? 0) > admission.maxDimension ||
         (option.height ?? 0) > admission.maxDimension
       ) {
-        throw new HlsError('HLS dimensions exceed media.hls.maxDimension');
+        throw new HlsError(
+          'HLS dimensions exceed media.hls.maxDimension',
+          dimensionField,
+        );
       }
     }
     const source = await sourceFor(path);
@@ -557,7 +565,10 @@ export function createHlsCache(
       for (const option of options) {
         const { width, height } = hlsDimensions(facts, option, encoding);
         if (width > admission.maxDimension || height > admission.maxDimension) {
-          throw new HlsError('HLS dimensions exceed media.hls.maxDimension');
+          throw new HlsError(
+            'HLS dimensions exceed media.hls.maxDimension',
+            option.dimensionField,
+          );
         }
       }
       for (const option of options) {

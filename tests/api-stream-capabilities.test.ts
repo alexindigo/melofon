@@ -166,7 +166,9 @@ Deno.test('API stream capabilities: per-login normalized replace is private to t
       );
       assertEquals(messages, [{
         type: 'changed',
-        events: { library: ['capability-drain'] },
+        events: {
+          libraries: { ids: ['capability-drain'], aspects: ['catalog'] },
+        },
       }]);
     }
   } finally {
@@ -184,7 +186,7 @@ Deno.test('API stream capabilities: invalid, oversized and unauthenticated write
     const a = await f.login();
     const bearer = await f.login('bearer');
     await (await f.json(path, 'PUT', declaration, a.credential)).body?.cancel();
-    const invalid: unknown[] = [
+    const invalid = [
       {},
       { ...declaration, userId: f.admin.id },
       { ...declaration, sessionId: a.body.session.id },
@@ -270,7 +272,9 @@ Deno.test('API stream capabilities: invalid, oversized and unauthenticated write
       await error(
         await f.json(path, 'PUT', input, a.credential),
         400,
-        'invalid_value',
+        'userId' in input || 'sessionId' in input
+          ? 'unknown_field'
+          : 'invalid_field',
       );
       assertEquals(await read(f, a.credential), { capabilities: normalized });
     }

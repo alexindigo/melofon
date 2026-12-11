@@ -340,7 +340,9 @@ Deno.test('API song playlists: auth, strict paging, caller spoofing and missing 
           'If-None-Match': '*',
         }),
         400,
-        'invalid_field',
+        /^\?(username|library|unknown)=/.test(query)
+          ? 'unknown_field'
+          : 'invalid_field',
       );
     }
     for (const use of ['cookie', 'bearer'] as const) {

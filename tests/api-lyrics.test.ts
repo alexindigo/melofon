@@ -368,7 +368,8 @@ Deno.test('API lyrics: known empty, unknown song, auth precedence, strict querie
         await error(
           await f.get(endpoint + query, credential),
           400,
-          'invalid_field',
+          'unknown_field',
+          new URLSearchParams(query).keys().next().value,
         );
       }
       const method = await f.json(endpoint, 'POST', {}, credential);

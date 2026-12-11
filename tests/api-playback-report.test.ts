@@ -1,4 +1,5 @@
 import { assert, assertEquals } from '@std/assert';
+import type { Invalidation } from '../layers/melofon/events.ts';
 import { apiFixture, error } from './helpers/api.ts';
 import { authFixture } from './helpers/authentication.ts';
 import { restored } from './helpers/prepared.ts';
@@ -64,7 +65,7 @@ async function setup() {
   const observers: {
     credential: string;
     ws: WebSocket;
-    frames: { type: string; events?: Record<string, string[]> }[];
+    frames: { type: string; events?: Record<string, Invalidation> }[];
   }[] = [];
   for (
     const [name, mode] of [['alice', 'cookie'], ['bob', 'bearer'], [
@@ -95,7 +96,8 @@ async function setup() {
         },
       },
     );
-    const frames: { type: string; events?: Record<string, string[]> }[] = [];
+    const frames: { type: string; events?: Record<string, Invalidation> }[] =
+      [];
     ws.onmessage = (event) => frames.push(JSON.parse(String(event.data)));
     await waitFor(() => frames.some((frame) => frame.type === 'hello'));
     observers.push({ ...login, ws, frames });
@@ -155,7 +157,7 @@ async function setup() {
     f.notify.emit(['library'], { library: [id] }, 'all');
     for (const o of observers) {
       await waitFor(() =>
-        o.frames.some((frame) => frame.events?.library?.includes(id))
+        o.frames.some((frame) => frame.events?.libraries?.ids.includes(id))
       );
     }
   };
@@ -164,12 +166,19 @@ async function setup() {
   };
   const changed = async () => {
     for (const o of observers) {
-      await waitFor(() => o.frames.some((frame) => frame.events?.nowPlaying));
-      assertEquals(
-        o.frames.find((frame) => frame.events?.nowPlaying)!.events!.nowPlaying,
-        [],
+      await waitFor(() =>
+        o.frames.some((frame) => frame.events?.['now-playing'])
       );
-      assert(!o.frames.some((frame) => frame.events?.player));
+      assertEquals(
+        o.frames.find((frame) => frame.events?.['now-playing'])!
+          .events!['now-playing'],
+        { ids: '*', aspects: [] },
+      );
+      assert(
+        !o.frames.some((frame) =>
+          frame.events?.players?.aspects.includes('state')
+        ),
+      );
     }
     await drain();
     const rows = await read(observers[0].credential);
@@ -305,7 +314,7 @@ Deno.test('API playback reports: cookie and Bearer progress reaches every househ
     await t.drain();
     assert(
       t.observers.every((o) =>
-        !o.frames.some((frame) => frame.events?.nowPlaying)
+        !o.frames.some((frame) => frame.events?.['now-playing'])
       ),
     );
     assertEquals(await t.read(a.credential), current);
@@ -478,7 +487,7 @@ Deno.test('API playback reports: invalid input auth and Origin preserve live rep
     await t.drain();
     assert(
       t.observers.every((o) =>
-        !o.frames.some((frame) => frame.events?.nowPlaying)
+        !o.frames.some((frame) => frame.events?.['now-playing'])
       ),
     );
     assertEquals(await t.read(a.credential), before);

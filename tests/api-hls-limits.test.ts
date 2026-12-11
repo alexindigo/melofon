@@ -101,8 +101,36 @@ for (const hat of ['native', 'opensubsonic']) {
         // No earlier valid rung may start work before a later rejection.
         await assertNoCache(f.cfg.dataDir!);
       }
+      if (hat === 'native') {
+        await error(
+          await read('bitRate=100&size=320x180'),
+          400,
+          'invalid_field',
+          'size',
+        );
+        await error(
+          await read('bitRate=100@320x180'),
+          400,
+          'invalid_field',
+          'bitRate',
+        );
+      }
       // Source dimensions apply independently of the configured ceiling.
       await f.state.set('media.hls.maxDimension', '4096');
+      if (hat === 'native') {
+        await error(
+          await read('bitRate=100&size=322x180', true),
+          400,
+          'invalid_field',
+          'size',
+        );
+        await error(
+          await read('bitRate=100@322x180', true),
+          400,
+          'invalid_field',
+          'bitRate',
+        );
+      }
       for (const query of ['size=322x180', 'size=320x182', 'bitRate=401']) {
         const response = await read(query, true);
         if (hat === 'native') await error(response, 400, 'invalid_field');

@@ -39,11 +39,11 @@ export function createUsers(store: Store, options: {
     minimum: 60,
     default: 60,
   });
-  async function encryptNew(password: string) {
+  async function encryptNew(password: string, field?: 'password' | 'new') {
     if (
       Array.from(password).length <
         Number(await state.getTyped('auth.passwordMinLength'))
-    ) throw new UserError('password_too_short');
+    ) throw new UserError('password_too_short', field);
     if (cfg.secret === undefined) {
       throw new Error('MELOFON_SECRET is required to store passwords');
     }
@@ -120,7 +120,7 @@ export function createUsers(store: Store, options: {
       const ids = await store.users.setPassword(
         caller,
         target,
-        await encryptNew(input.new),
+        await encryptNew(input.new, 'new'),
         expected,
       );
       sessions.ended({ userId: target, sessionIds: ids });

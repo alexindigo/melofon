@@ -246,8 +246,8 @@ Deno.test('admin default speaker volume applies to new AirPlay speakers, not sav
         const response = await change(value);
         assertEquals(response.status, 400);
         const body = await response.json();
-        assertEquals(body.code, 'invalid_value');
-        assertEquals(body.key, key);
+        assertEquals(body.code, 'invalid_field');
+        assertEquals(body.details.key, key);
         assertEquals(typeof body.message, 'string');
       }
       assertEquals((await readSetting()).value, 40);
@@ -375,6 +375,7 @@ Deno.test('speaker HTTP address/adopt/strategy configuration is durable without 
         }),
         400,
         'invalid_field',
+        'connectionStrategy',
       );
       for (let i = 0; i < 2; i++) {
         const adopted = await t.speaker(

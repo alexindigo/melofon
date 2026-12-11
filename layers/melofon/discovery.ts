@@ -1,0 +1,8 @@
+export const apiIdentity = {
+  version: 1,
+  features: [] as readonly string[],
+} as const;
+
+export function withApiIdentity<T extends object>(status: T) {
+  return { ...status, api: apiIdentity };
+}

@@ -502,7 +502,13 @@ Deno.test('API radio: strict queries, live shared limits, auth precedence and un
           '?library=a&library=b',
         ]
       ) {
-        await error(await f.get(url + query, cookie), 400, 'invalid_field');
+        await error(
+          await f.get(url + query, cookie),
+          400,
+          /^\?(station|seed|offset)=/.test(query)
+            ? 'unknown_field'
+            : 'invalid_field',
+        );
       }
       await error(
         await f.get(url + '?library=missing', cookie),

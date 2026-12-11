@@ -654,7 +654,7 @@ Deno.test('controls cold HTTP: edit up next, resume stopped bookmark after resta
     );
     assertEquals(stale.status, 409);
     const conflict = await stale.json();
-    assertEquals([conflict.code, conflict.version], [
+    assertEquals([conflict.code, conflict.details.version], [
       'queue_conflict',
       moved.version,
     ]);

@@ -1,5 +1,5 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
-import { core, fail } from '#melofon/errors.ts';
+import { core, invalidField } from '#melofon/errors.ts';
 import { fields, optionalText } from '#melofon/input.ts';
 import { source } from '#melofon/libraries.ts';
 import { playerId, playerPayload } from '#melofon/players.ts';
@@ -22,21 +22,20 @@ export default async function (request: HatRequest, context: HatContext) {
     name === undefined && repeat === undefined && consume === undefined &&
     shuffle === undefined && crossfadeMs === undefined
   ) {
-    fail(
-      400,
-      'invalid_field',
+    invalidField(
+      'body',
       'Provide name, repeat, consume, shuffle or crossfadeMs',
     );
   }
   if (
     repeat !== undefined && repeat !== 'off' && repeat !== 'all' &&
     repeat !== 'single'
-  ) fail(400, 'invalid_field', 'repeat must be off, all or single');
+  ) invalidField('repeat', 'repeat must be off, all or single');
   if (consume !== undefined && typeof consume !== 'boolean') {
-    fail(400, 'invalid_field', 'consume must be a boolean');
+    invalidField('consume', 'consume must be a boolean');
   }
   if (shuffle !== undefined && typeof shuffle !== 'boolean') {
-    fail(400, 'invalid_field', 'shuffle must be a boolean');
+    invalidField('shuffle', 'shuffle must be a boolean');
   }
   const player = await core(async () => {
     const playback = context.app.players.get(id);
@@ -46,7 +45,7 @@ export default async function (request: HatRequest, context: HatContext) {
         validatedCrossfade = playback.validateCrossfade(crossfadeMs);
       } catch (error) {
         if (error instanceof RangeError) {
-          fail(400, 'invalid_field', error.message);
+          invalidField('crossfadeMs', error.message);
         }
         throw error;
       }

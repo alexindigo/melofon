@@ -31,6 +31,7 @@ export function createSpeakerCredentials(deps: {
       throw new SpeakerError(
         'invalid_field',
         'Invalid speaker credential kind',
+        'kind',
       );
     }
   };
@@ -160,7 +161,11 @@ export function createSpeakerCredentials(deps: {
       if (typeof value === 'string') deps.secrets.register(value);
       kindOf(kind);
       if (value !== null && typeof value !== 'string') {
-        throw new SpeakerError('invalid_field', 'Invalid speaker credential');
+        throw new SpeakerError(
+          'invalid_field',
+          'Invalid speaker credential',
+          'value',
+        );
       }
       changed(id);
       await serialize(id, async (revision) => {

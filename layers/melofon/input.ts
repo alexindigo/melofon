@@ -1,11 +1,24 @@
 import type { HatContext } from './types.ts';
-import { fail } from './errors.ts';
+import { invalidField, unknownField } from './errors.ts';
+
+export function queryFields(
+  params: URLSearchParams,
+  allowed: string[],
+  repeatable?: string,
+): URLSearchParams {
+  for (const key of params.keys()) {
+    if (!allowed.includes(key)) unknownField(key, 'Unknown query parameter');
+    if (key !== repeatable && params.getAll(key).length !== 1) {
+      invalidField(key, 'Repeated query parameter');
+    }
+  }
+  return params;
+}
 
 export function fields(context: HatContext, allowed: string[]) {
   const body = context.state.json;
-  if (Object.keys(body).some((key) => !allowed.includes(key))) {
-    fail(400, 'unknown_field', 'Unknown field');
-  }
+  const unknown = Object.keys(body).find((key) => !allowed.includes(key));
+  if (unknown !== undefined) unknownField(unknown);
   return body;
 }
 export function volume(context: HatContext): number {
@@ -13,12 +26,12 @@ export function volume(context: HatContext): number {
   if (
     typeof volume !== 'number' || !Number.isInteger(volume) ||
     volume < 0 || volume > 100
-  ) fail(400, 'invalid_field', 'volume must be an integer from 0 to 100');
+  ) invalidField('volume', 'volume must be an integer from 0 to 100');
   return volume;
 }
 export function text(body: Record<string, unknown>, key: string): string {
   if (typeof body[key] !== 'string') {
-    fail(400, 'invalid_field', `${key} must be a string`);
+    invalidField(key, `${key} must be a string`);
   }
   return body[key];
 }
@@ -40,10 +53,10 @@ export function role(
   if (
     body.role === undefined || body.role === 'admin' || body.role === 'user'
   ) return body.role;
-  fail(400, 'invalid_field', 'role must be admin or user');
+  invalidField('role', 'role must be admin or user');
 }
 export function username(body: Record<string, unknown>): string {
   const value = text(body, 'username');
-  if (!value.trim()) fail(400, 'invalid_field', 'username must not be empty');
+  if (!value.trim()) invalidField('username', 'username must not be empty');
   return value;
 }

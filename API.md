@@ -10,6 +10,7 @@
 ## Contents
 
 - [Conventions](#conventions) and [errors](#errors)
+- [Compatibility](#compatibility)
 - [Events](#events)
 - [Endpoint reference](#endpoint-reference): [session and me](#session-and-me), [server](#server), [catalog and media](#catalog-and-media), [players and speakers](#players-and-speakers), [admin](#admin)
 - [Settings](#settings)
@@ -48,21 +49,24 @@ the same origin rule even though the upgrade uses GET.
 Where specified, send a UTF-8 JSON object with
 `Content-Type: application/json`, even for an empty `{}` command. Invalid
 JSON, arrays, primitives and empty bodies on JSON routes give `not_json`.
-Fixed-field bodies reject extra keys with `unknown_field`; invalid,
-missing or incorrectly typed fields can give `invalid_field`. Some
-structured values use `invalid_value` and their own key validation (see
-the route). JSON writes default to a 64 KiB cap; the saved-queue PUT uses
+Undeclared keys in fixed-field bodies and query strings give `unknown_field`;
+invalid, missing or incorrectly typed fields can give `invalid_field`.
+JSON writes default to a 64 KiB cap; the saved-queue PUT uses
 2 MiB. Caps apply even without `Content-Length`. Raw artwork uploads
 have a separate limit. Server player queues default to at most 8192
 entries each (`playback.queueLimit`). Sign-in rate limits are keyed by
 case-insensitive username and the transport peer address. A rate-limit
-response includes `Retry-After` in seconds.
+response includes `Retry-After` in seconds when the retry interval is known.
 
 ### Errors
 
-Normal native JSON errors have `code` and `message`; use `code`, not the
-message text, for branching. Some include the extra fields below. A
-method miss can include an `Allow` header. Media HTTP responses and
+Native JSON errors use `{code, message, details?}`. Branch on `code`, not
+the human-readable `message`. Each code has one HTTP status. Validation
+errors identify the input in `details.field`; for `unknown_field`, this
+is the unrecognized key. Other structured error data, including `limit`,
+`version`, `key` and `revisions`, also belongs under `details`. Malformed
+resource IDs in paths return 404 `not_found`, like IDs that do not exist.
+A method miss can include an `Allow` header. Media HTTP responses and
 embedded status diagnostics are not always API error envelopes.
 
 | Code                                                                                                                                                          | HTTP status | Meaning or extra fields                                                                             |
@@ -72,26 +76,26 @@ embedded status diagnostics are not always API error envelopes.
 | `invalid_image`, `unsupported_protocol`, `pairing_unavailable`                                                                                                | 400         | Invalid artwork, unsupported speaker protocol, or unavailable pairing.                              |
 | `password_too_short`, `host_not_requested`                                                                                                                    | 400         | Password below policy, or plugin host not requested by its manifest.                                |
 | `path_not_absolute`, `path_not_found`, `path_not_directory`, `path_unreadable`, `path_overlaps`, `path_duplicate`, `path_in_data_dir`, `path_outside_library` | 400         | Invalid library or scan scope path.                                                                 |
-| `invalid_value`, `unknown_preference`                                                                                                                         | 400         | Invalid setting, capability or preference value, or unknown preference; may include `key`.          |
-| `unknown_setting`                                                                                                                                             | 400, 404    | Unknown setting in a write (400) or missing setting on single-key GET (404); includes `key`.        |
-| `upgrade_required`                                                                                                                                            | 400         | The events route requires a WebSocket upgrade.                                                      |
-| `unauthenticated`, `invalid_credentials`                                                                                                                      | 401         | No valid login, or wrong username/password (also wrong current password on a self-service change).  |
-| `forbidden`, `origin`                                                                                                                                         | 403         | Role or ownership failure, or origin check failed.                                                  |
+| `unknown_preference`                                                                                                                                          | 400         | Unknown preference; includes `details.key`.                                                         |
+| `unauthenticated`, `invalid_credentials`                                                                                                                      | 401         | No valid session or incorrect sign-in credentials.                                                  |
+| `forbidden`, `origin`                                                                                                                                         | 403         | Role or ownership failure, admin self-reset, or origin check failed.                                |
+| `wrong_password`                                                                                                                                              | 403         | Incorrect current password on a password change.                                                    |
 | `not_found`, `missing_reference`, `missing_entry`                                                                                                             | 404         | Missing or invisible resource, referenced media, or queue occurrence.                               |
+| `unknown_setting`                                                                                                                                             | 404         | Undeclared setting in a read or write; includes `details.key`.                                      |
 | `method_not_allowed`                                                                                                                                          | 405         | Method not available at this path.                                                                  |
-| `name_taken`, `last_admin`                                                                                                                                    | 409         | Username in use or attempted demotion of the last admin.                                            |
-| `name_conflict`, `last_player`, `default_player`                                                                                                              | 409         | Player name collision or attempt to delete the last or default player.                              |
-| `queue_limit`, `queue_conflict`                                                                                                                               | 409         | Queue capacity exceeded (`limit`) or stale edit (`version` is the current version).                 |
-| `revision_conflict`                                                                                                                                           | 409         | Optimistic settings/preferences write failed; may include `key` or a `revisions` map.               |
+| `name_conflict`                                                                                                                                               | 409         | Username or player name already in use.                                                             |
+| `last_admin`, `last_player`, `default_player`                                                                                                                 | 409         | Attempt to demote the last admin or delete the last or default player.                              |
+| `queue_limit`, `queue_conflict`                                                                                                                               | 409         | Queue capacity exceeded (`details.limit`) or stale edit (`details.version` is the current version). |
+| `revision_conflict`                                                                                                                                           | 409         | Optimistic settings/preferences write failed; may include `details.key` or `details.revisions`.     |
 | `no_target`, `target_unavailable`, `playback_cancelled`, `playback_conflict`                                                                                  | 409         | No usable speaker target, cancelled playback, or stale client playback report.                      |
 | `not_adopted`, `already_adopted`, `speaker_in_use`, `speaker_busy`, `pairing_required`                                                                        | 409         | Speaker state prevents the requested operation.                                                     |
 | `hat_failed`, `hat_reserved`, `hat_self`, `activation_failed`                                                                                                 | 409         | Hat in failed state, reserved setup hat, self-deactivation, or listener activation failure.         |
-| `too_large`                                                                                                                                                   | 400, 413    | Per-user preference quota (400) or request/capability/artwork size limit (413).                     |
+| `too_large`                                                                                                                                                   | 413         | Per-user preference quota or request, capability, or artwork size limit exceeded.                   |
 | `unsupported_media_type`                                                                                                                                      | 415         | Expected `application/json`.                                                                        |
 | `incompatible_media`                                                                                                                                          | 422         | No compatible stream, including an unavailable requested encoder.                                   |
-| `too_many_attempts`                                                                                                                                           | 429         | Sign-in temporarily locked out; observe `Retry-After`.                                              |
+| `upgrade_required`                                                                                                                                            | 426         | The events route requires a WebSocket upgrade.                                                      |
+| `too_many_attempts`                                                                                                                                           | 429         | Sign-in temporarily locked out; observe `Retry-After` when present.                                 |
 | `internal_error`                                                                                                                                              | 500         | Unexpected error or media preparation failed.                                                       |
-| `cannot_stream_media`                                                                                                                                         | 500         | Stream inspection or creation failure; the generic 500 handler can expose this as `internal_error`. |
 | `persistence_failed`                                                                                                                                          | 500         | Could not save speaker configuration.                                                               |
 | `secret_missing`, `secret_unavailable`, `invalid_ciphertext`, `unsupported_ciphertext`, `authentication_failed`                                               | 500         | Saved speaker credential configuration, encryption or recovery error.                               |
 | `closed`                                                                                                                                                      | 503         | Player registry closed.                                                                             |
@@ -111,6 +115,8 @@ embedded status diagnostics are not always API error envelopes.
   session timestamps and saved-queue `changedAt` are ISO date-time
   strings. Exceptions such as stream offset in seconds and bitrate units
   are called out at the route.
+- Native JSON responses default to `Cache-Control: private, no-store`
+  unless an endpoint sets a more specific policy.
 - **Catalog cache** below means a weak `ETag` and
   `Cache-Control: private, no-cache`. Save the tag with the exact listing
   or detail and send `If-None-Match` on a later read. After auth, query
@@ -119,12 +125,27 @@ embedded status diagnostics are not always API error envelopes.
   Artwork bytes and audio use their own HTTP cache behavior.
 - `expectedVersion` is an optional optimistic queue edit precondition on
   the routes that accept it, not an HTTP ETag. A stale edit is rejected
-  with 409 `queue_conflict` and the current queue `version`.
+  with 409 `queue_conflict` and the current queue version in `details.version`.
 
 Read routes take no request body. Where a route has no parameters listed,
-it defines none. Unlisted cache behavior means the handler does not set
-a validator or an explicit cache policy. Reads do not issue change
+it defines none. Reads do not issue change
 notifications; writes that issue them are marked with the event names.
+
+## Compatibility
+
+The published `/api/v1` contract grows additively. New response fields,
+enum values, WebSocket frame types, event names and aspects, endpoints,
+and error codes are non-breaking additions. Clients should ignore fields,
+frame types, event names, and aspects they do not recognize. Handle an
+unknown enum value as "other"; for an unknown error code, use the HTTP
+status to decide how to handle the failure.
+
+`GET /api/v1/server` and the WebSocket `hello` frame both include
+`api: {version: 1, features: string[]}`. The integer `api.version` is the
+API major version, not the server release string. An empty `features`
+list means only the baseline contract is advertised. Requests are still
+validated strictly: check that the server advertises a feature before
+sending its new options. Ignore feature names you do not recognize.
 
 ## Events
 
@@ -134,45 +155,54 @@ notifications; writes that issue them are marked with the event names.
 (e.g. browser WebSocket on the same origin) or a Bearer header if your
 WebSocket client supports it. Apply the origin rule above. There is no
 query credential, subscription filter, or client message protocol. A
-regular signed-in GET gives 400 `upgrade_required`; a missing login or
+regular signed-in GET gives 426 `upgrade_required`; a missing login or
 bad origin is rejected as above. Not a cacheable read.
 
-| JSON frame                                                         | When it arrives                                                                                                           |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| `{type: "hello", version: 1, heartbeatMs: number, bootId: string}` | First server frame on an authenticated socket. `bootId` identifies the process boot.                                      |
-| `{type: "ping"}`                                                   | Application heartbeat when the socket is not backlogged. Default interval is 25000 ms. No application reply is requested. |
-| `{type: "changed", events: Record<string, string[] or "*">}`       | One or more resource invalidations, coalesced while waiting to send. No resource bodies are included.                     |
+| JSON frame                                                                           | When it arrives                                                                                                           |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `{type: "hello", version: 1, api: ApiIdentity, heartbeatMs: number, bootId: string}` | First frame. `api` is described in [Compatibility](#compatibility). `bootId` identifies the process boot.                 |
+| `{type: "ping"}`                                                                     | Application heartbeat when the socket is not backlogged. Default interval is 25000 ms. No application reply is requested. |
+| `{type: "changed", events: Record<string, Invalidation>}`                            | One or more resource invalidations, coalesced while waiting to send. No resource bodies are included.                     |
 
-Each key in `events` is a name from the table below. Values are affected
-IDs/keys (even numeric player IDs are encoded as strings), `[]` for a
-whole collection, or `"*"` after the ID cap is exceeded (default 100).
-Refetch the collection for either broad form. The server rechecks the
-session before sends and at heartbeat time; admin events use its current
+Each key in `events` is a collection name from the native API's allow-list
+below. Each `Invalidation` is `{ids: string[] | '*', aspects: string[]}`:
+affected IDs or keys as strings (even for numeric player IDs), and the
+parts of the collection that changed (`[]` if none are named). For example:
+
+```json
+{
+  "type": "changed",
+  "events": { "players": { "ids": ["1"], "aspects": ["volume", "options"] } }
+}
+```
+
+`ids: "*"` means refetch the collection. It is sent for broad changes or
+when the ID cap is exceeded (default 100). Coalesced IDs and aspects are
+unions: they do not say which aspect changed for which ID. The server
+rechecks the session before sends and at heartbeat time; admin events use its current
 role. A revocation, password change, or detected expiry can close a
 socket with code 4401 and reason `signed_out`. There are no replay or
 resume tokens: reconnect and refetch, even if the new `bootId` matches.
 
-| Name                           | Audience            | Payload and trigger                                                                                                                     |
-| ------------------------------ | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `players`                      | All signed-in users | Player IDs on create, rename, delete or default change. Refetch the list (a default change affects other rows too).                     |
-| `player`                       | All                 | Player state changed, including transport, position anchors, current item or default change.                                            |
-| `queue`                        | All                 | Queue edits, changed media facts or queue version, or default change.                                                                   |
-| `options`                      | All                 | Playback mode writes, shuffle method changes on shuffled players, copied modes or default change.                                       |
-| `volume`                       | All                 | Player/speaker level changes or default change.                                                                                         |
-| `speakers`                     | All                 | Broad output invalidation (`outputs` is sent as `speakers`), e.g. discovery, configuration, membership, pairing or preparation changes. |
-| `nowPlaying`                   | All                 | Broad household view invalidation: client reports, expiry, current item/clock/attribution or displayed speaker changes.                 |
-| `library`                      | All                 | Broad catalog invalidation: committed catalog, library source, order, reference facts, radio artwork or podcast changes.                |
-| `update`, `database`           | All                 | Broad legacy notifications also forwarded here: scan lifecycle (`update`) and successful database update (`database`).                  |
-| `libraries`                    | Admins              | Source IDs when library configuration or scan availability changes.                                                                     |
-| `scan`                         | Admins              | Broad scan start, progress and finish invalidations.                                                                                    |
-| `hats`                         | Admins              | Broad installed/active hat registry change.                                                                                             |
-| `settings`                     | Admins              | Changed setting keys.                                                                                                                   |
-| `plugins`                      | Admins              | Changed plugin IDs, including lifecycle state changes.                                                                                  |
-| `users`                        | Admins              | Changed account IDs.                                                                                                                    |
-| `me`                           | Affected user       | That user's ID when account facts change.                                                                                               |
-| `sessions`                     | Affected user       | Session IDs on login, revocation or detected expiry.                                                                                    |
-| `preferences`                  | Affected user       | Changed preference keys after a saved update.                                                                                           |
-| `pairing`, `spotify`, `lastfm` | Set by the emitter  | Recognized names, but no native producer is established for these names; use `speakers` to follow native pairing.                       |
+| Name          | Aspect          | Audience            | Payload and trigger                                                                                                      |
+| ------------- | --------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `players`     | `list`          | All signed-in users | Player IDs on create, rename, delete or default change. Refetch the list (a default change affects other rows too).      |
+| `players`     | `state`         | All                 | Player IDs on transport, position anchor, current item or default changes.                                               |
+| `players`     | `options`       | All                 | Player IDs on playback mode writes, shuffle method changes on shuffled players, copied modes or default changes.         |
+| `players`     | `volume`        | All                 | Player IDs on player/speaker level or default changes.                                                                   |
+| `queue`       | None            | All                 | Player IDs on queue edits, changed media facts or queue version, or default changes.                                     |
+| `speakers`    | None            | All                 | Broad output invalidation, e.g. discovery, configuration, membership, pairing or preparation changes.                    |
+| `now-playing` | None            | All                 | Broad household view invalidation: client reports, expiry, current item/clock/attribution or displayed speaker changes.  |
+| `libraries`   | `catalog`       | All                 | Broad catalog invalidation: committed catalog, library source, order, reference facts, radio artwork or podcast changes. |
+| `libraries`   | `configuration` | Admins              | Source IDs when library configuration or scan availability changes.                                                      |
+| `scans`       | None            | Admins              | Broad scan start, progress and finish invalidations.                                                                     |
+| `hats`        | None            | Admins              | Broad installed/active hat registry change.                                                                              |
+| `settings`    | None            | Admins              | Changed setting keys.                                                                                                    |
+| `plugins`     | None            | Admins              | Changed plugin IDs, including lifecycle state changes.                                                                   |
+| `users`       | None            | Admins              | Changed account IDs.                                                                                                     |
+| `me`          | None            | Affected user       | That user's ID when account facts change.                                                                                |
+| `sessions`    | None            | Affected user       | Session IDs on login, revocation or detected expiry.                                                                     |
+| `preferences` | None            | Affected user       | Changed preference keys after a saved update.                                                                            |
 
 ## Endpoint reference
 
@@ -213,7 +243,7 @@ type SessionList = {
 200: `{session: SessionLabel & {createdAt: string}, user: Me, key?: string}`.
 Cookie mode sets `Set-Cookie` and omits `key`; Bearer mode returns `key`
 only on this response and does not set a cookie. Wrong username and
-wrong password both return `invalid_credentials`. By default, after ten
+wrong password both return 401 `invalid_credentials`. By default, after ten
 failures the next attempt returns `too_many_attempts` with a 60-second
 initial lockout. Emits `sessions` to the account's other devices.
 
@@ -238,14 +268,15 @@ session can return `unauthenticated`.
 #### `PATCH /api/v1/me`
 
 **Signed in.** Update profile fields. JSON `{displayName?: string | null,
-email?: string | null}`; omitted fields are unchanged. A null display
-name restores the username fallback; null email clears it. 200 `Me`.
+email?: string | null}`; omitted fields are unchanged. Use `null` or `""`
+to clear either field. Clearing the display name restores the username
+fallback. 200 `Me`.
 Emits `me` and `users`. A concurrent revocation can return `unauthenticated`.
 
 #### `PUT /api/v1/me/password`
 
 **Signed in.** Change your password; JSON `{current: string, new: string}`.
-Wrong proof returns `invalid_credentials`; a new password below
+Wrong proof returns 403 `wrong_password`; a new password below
 `auth.passwordMinLength` (default 8 Unicode code points) returns
 `password_too_short`. 200 `{}`, clears the cookie and revokes every
 session including this one. Emits `sessions`, `me` and `users`. Sign in
@@ -300,8 +331,8 @@ still appear in `revisions` without a value in `preferences`.
 Pass `null` for a key to reset it. `revisions` may contain a nonnegative
 safe integer for any changed key; omitted keys are unconditional. 200
 same snapshot as GET. Returns `unknown_preference` for unknown keys,
-`invalid_value` for invalid shapes or values, `revision_conflict` if
-an expected revision differs, or `too_large` if serialized `ui.*`
+`invalid_field` for invalid shapes or values, `revision_conflict` if
+an expected revision differs, or 413 `too_large` if serialized `ui.*`
 preferences exceed `preferences.uiMaxBytes` (default 65536). Emits
 `preferences` for the changed keys.
 
@@ -390,7 +421,7 @@ lowercased and checked against `^[a-z0-9][a-z0-9._+-]*$`; token lists
 deduplicate. All numeric limits are positive safe integers (bitrates in
 bits/s). Limitation values are nonempty lists of integer strings, except
 `audioProfile`, which takes tokens and only equality comparisons. Invalid
-or unknown fields here return `invalid_value`, not `unknown_field`.
+values give `invalid_field`; unknown keys give `unknown_field`.
 Both input and normalized JSON must fit `stream.capabilitiesMaxBytes`
 (default 65536), or the route returns `too_large` (413).
 
@@ -404,11 +435,15 @@ Example from `tests/api-stream-capabilities.test.ts`:
 
 #### `GET /api/v1/server`
 
-**Signed in.** Read server identity and uptime. 200:
+**Signed in.** Read server identity, uptime and API features. 200 with
+the shape below, which the HTTP layer passes through from core without
+type-checking the payload:
 
 ```ts
+type ApiIdentity = { version: 1; features: string[] };
 type Server = {
   version: string;
+  api: ApiIdentity;
   startedAt: string;
   uptimeMs: number;
   // Admin only:
@@ -609,28 +644,45 @@ IndexEntry[]}`. Catalog cache.
 **Signed in.** Read a song's lyrics. 200 `{lyrics: Lyrics[]}`:
 
 ```ts
+type LyricsCue = {
+  start: number;
+  end?: number;
+  text: string;
+  byteStart: number;
+  byteEnd: number;
+};
 type Lyrics = {
   language: string;
   synced: boolean;
   offset?: number;
   artist?: string;
   title?: string;
+  kind?: 'main' | 'translation' | 'pronunciation';
+  agents?: {
+    id: string;
+    role: 'main' | 'voice' | 'bg' | 'group';
+    name?: string;
+  }[];
   lines: {
     start?: number;
+    end?: number;
     text: string;
-    cues?: {
-      start: number;
+    cues?: LyricsCue[];
+    vocals?: {
+      agentId: string;
+      start?: number;
       end?: number;
       text: string;
-      byteStart: number;
-      byteEnd: number;
+      cues: LyricsCue[];
     }[];
   }[];
 };
 ```
 
 Times and the signed `offset` are in milliseconds; cue byte indexes into
-the line's UTF-8 text are zero-based and inclusive. Embedded lyrics take
+the line's or vocal's UTF-8 text are zero-based and inclusive. Structured
+or provider sources can include `kind`, vocal attribution and line end
+times. Embedded lyrics take
 precedence over live sidecars, which take precedence over provider
 fallbacks. A known song without lyrics returns `[]` in `lyrics`; an
 unknown song returns `not_found`. `Cache-Control: private, no-store`.
@@ -806,7 +858,8 @@ Example `songs` page at the roots from `tests/api-folders.test.ts`:
 **Signed in.** List visible playlists, without paging. A user sees their
 own and public playlists; an admin can also see private playlists owned by
 other users. 200 `{playlists: Playlist[]}`. `Cache-Control: private,
-no-store`.
+no-store`. If the playlist listing is unavailable, returns 404
+`not_found`.
 
 ```ts
 type Playlist = {
@@ -920,13 +973,13 @@ type UploadedArtwork = Omit<Artwork, 'thumbHash' | 'dominantColor'> & {
 
 The uploaded source normally has `sourceKind: "radio-upload"`. This
 write returns more descriptor fields than the browse `Artwork` shape.
-Emits `library`.
+Emits `libraries` (`catalog`).
 
 #### `DELETE /api/v1/radio-stations/{id}/artwork`
 
 **Signed in (either role).** Remove the uploaded image, revealing the
 station's fallback artwork. 200 `{}` even if there was no upload;
-unknown station gives `not_found`. Emits `library` if an upload was
+unknown station gives `not_found`. Emits `libraries` (`catalog`) if an upload was
 removed.
 
 #### `GET /api/v1/artwork/{id}`
@@ -934,8 +987,8 @@ removed.
 **Signed in.** Fetch image bytes. Use the `Artwork.url` from a catalog
 response. The path segment is an encoded `kind:id`, where `kind` is
 `song`, `album`, `artist`, `playlist`, `podcast` or `radio` and `id` is
-the entity ID. Malformed references give `invalid_field`; unknown or
-invisible entities give `not_found`.
+the entity ID. Malformed references and unknown or invisible entities give
+404 `not_found`.
 
 | Query parameter | Meaning                                                                                                                                   |
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
@@ -989,7 +1042,8 @@ Without one it tries MP3 transcoding, not arbitrary original bytes.
 | `maxBitRate`    | Integer 1-9007199254740 in kbps. Replaces the session's bitrate ceilings for this request; encoder limits still apply. Does not select a different codec by itself. |
 | `offset`        | Integer 0-9007199254740 in seconds, default 0. Seeks a transcode; original files ignore it.                                                                         |
 
-Unknown, repeated or malformed query parameters give `invalid_field`.
+Unknown query keys give `unknown_field`; repeated or malformed parameters
+give `invalid_field`.
 An unknown ID gives `not_found`; no compatible stream or a requested
 encoder that is unavailable gives 422 `incompatible_media`. Stream
 preparation can fail with `internal_error`. Options do not change the
@@ -1065,7 +1119,7 @@ present. The descriptors do not expose file paths.
 MediaTrack[], captions: (Caption & {href: string})[], hls: string}`.
 `hls` is `"hls.m3u8"`; caption links request WebVTT. Resolve the links
 relative to this response URL, then authenticate each request. An
-unknown or non-video ID gives `not_found`. `Cache-Control: no-store`.
+unknown or non-video ID gives `not_found`. `Cache-Control: private, no-store`.
 
 #### `GET /api/v1/videos/{id}/captions`
 
@@ -1089,9 +1143,9 @@ not use the session audio declaration.
 | `size`          | Exact `WIDTHxHEIGHT`, as an alternative to attaching dimensions to a bitrate. Both dimensions must be even safe integers of at least 2 and no larger than the source or the server limit. |
 | `audioTrack`    | Nonnegative safe integer demuxer stream index from the video audio facts. Omit for the server's default selection. The selected audio is multiplexed into each rendition.                 |
 
-Unknown and repeated parameters (other than master `bitRate`), unknown
-audio tracks, conflicting dimensions and requests outside admission limits
-give `invalid_field`. Settings `media.hls.maxRenditions`,
+Unknown query keys give `unknown_field`. Repeated parameters (other than
+master `bitRate`), unknown audio tracks, conflicting dimensions and requests
+outside admission limits give `invalid_field`. Settings `media.hls.maxRenditions`,
 `media.hls.maxDimension` and `media.hls.maxKbps` default to 8, 4096
 and 100000 respectively. Unknown and non-video IDs give `not_found`;
 media preparation failure can give `internal_error`.
@@ -1111,8 +1165,8 @@ Example query from `tests/api-hls.test.ts`:
 index. Follow the segment URL from the media playlist, keeping its
 rendition query: `bitRate`, `size`, `audioTrack` as above, but no
 repetitions. 200 `video/MP2T` bytes, `Cache-Control: no-store`. Invalid
-indexes or rendition parameters give `invalid_field`; unknown
-segments or videos give `not_found`. Media preparation failure can give
+rendition parameters give `invalid_field`; malformed indexes, unknown
+segments or unknown videos give `not_found`. Media preparation failure can give
 `internal_error`.
 
 ### Players and speakers
@@ -1121,7 +1175,7 @@ Players and their queues are shared by the household, unlike the account's
 saved client queue (`/api/v1/me/queue`). Player `{id}` is a positive safe
 integer in decimal with no leading zeroes. Malformed or unknown player IDs
 return `not_found`. Speaker IDs are strings. See [Events](#events) for how
-to follow these resources; playback writes can also invalidate `nowPlaying`
+to follow these resources; playback writes can also invalidate `now-playing`
 when they change the current item, clock or commander.
 
 ```ts
@@ -1150,7 +1204,7 @@ separate from the server-wide shuffle method in [Settings](#settings).
 #### `GET /api/v1/players`
 
 **Signed in.** List household players. 200 `{players: PlayerSummary[]}`;
-`Cache-Control: no-store`.
+`Cache-Control: private, no-store`.
 
 Example from `tests/api-players.test.ts`:
 
@@ -1162,13 +1216,13 @@ Example from `tests/api-players.test.ts`:
 
 **Signed in.** Create a player. JSON `{name: string}`; names are trimmed,
 must be nonblank (`invalid_name`), and must be unique case-insensitively
-(`name_conflict`). 201 `{player: PlayerSummary}`, `Cache-Control: no-store`.
-The new player is not the default. Emits `players`.
+(`name_conflict`). 201 `{player: PlayerSummary}`, `Cache-Control: private, no-store`.
+The new player is not the default. Emits `players` (`list`).
 
 #### `GET /api/v1/players/{id}`
 
 **Signed in.** Read playback state, the current occurrence and speaker
-membership. 200 `{player: PlayerDetails}`, `Cache-Control: no-store`.
+membership. 200 `{player: PlayerDetails}`, `Cache-Control: private, no-store`.
 
 #### `PATCH /api/v1/players/{id}`
 
@@ -1183,18 +1237,20 @@ of these JSON fields; omitted fields are unchanged.
 | `shuffle`     | boolean                        | Turn shuffle on or off for this player without interrupting the current item.                              |
 | `crossfadeMs` | integer 0-13000                | Saved crossfade duration, default 0 (disabled); applies to eligible natural transitions, not manual skips. |
 
-200 `{player: PlayerDetails}`, `Cache-Control: no-store`. An empty PATCH,
-invalid mode or out-of-range crossfade returns `invalid_field`. Renaming
-emits `players` and `nowPlaying`. Mode writes emit `options`, including
+200 `{player: PlayerDetails}`, `Cache-Control: private, no-store`. An empty
+PATCH, invalid mode or out-of-range crossfade returns `invalid_field`.
+After validation, writes run in this order: `name`, `repeat`, `consume`,
+`shuffle`, `crossfadeMs`. A later write failure does not undo earlier writes. Renaming
+emits `players` (`list`) and `now-playing`. Mode writes emit `players` (`options`), including
 a successful `shuffle` write that repeats the current value. Shuffle also
-emits `queue` if the queue version changes, and can emit `nowPlaying` if
+emits `queue` if the queue version changes, and can emit `now-playing` if
 the playing row's commander changes. A concurrent command can supersede a
-shuffle write (`playback_cancelled`). A changed crossfade also emits `player`.
+shuffle write (`playback_cancelled`). A changed crossfade also emits `players` (`state`).
 
 #### `POST /api/v1/players/{id}/default`
 
 **Signed in.** Make this the one household default player. Send `{}`.
-204, no body. Emits `players`, `player`, `queue`, `options` and `volume`
+204, no body. Emits `players` (`list`, `state`, `options`, `volume`) and `queue`
 with the new default's ID; refetch the list to see the previous default
 lose its flag.
 
@@ -1202,8 +1258,8 @@ lose its flag.
 
 **Signed in.** Delete a player and release its speakers. No body. The
 last player and the default player cannot be deleted (`last_player`,
-`default_player`). 204, no body. Emits `players`, `speakers` and
-`nowPlaying`.
+`default_player`). 204, no body. Emits `players` (`list`), `speakers` and
+`now-playing`.
 
 The transport commands below return 204 with no body. Read player detail
 after a command; success does not imply the state changed. Commands that
@@ -1213,22 +1269,22 @@ or `playback_cancelled`.
 #### `POST /api/v1/players/{id}/play`
 
 **Signed in.** Send `{}` to resume at the bookmark or start at the first
-queue item. An empty queue does not start playback. Emits `player`.
+queue item. An empty queue does not start playback. Emits `players` (`state`).
 
 #### `POST /api/v1/players/{id}/pause`
 
 **Signed in.** Send `{}` to pause, keeping the current item and position.
-Emits `player`.
+Emits `players` (`state`).
 
 #### `POST /api/v1/players/{id}/stop`
 
 **Signed in.** Send `{}` to release playback while keeping the bookmark
 and speaker membership. A retained current item reports state `"pause"`,
-so the next play can resume it. Emits `player`.
+so the next play can resume it. Emits `players` (`state`).
 
 #### `POST /api/v1/players/{id}/next`
 
-**Signed in.** Send `{}` to advance. Emits `player`.
+**Signed in.** Send `{}` to advance. Emits `players` (`state`).
 
 - Shuffle off or `preshuffle`: play the next occurrence in queue order
   (the first if none is current). Stop at the end, even with repeat on.
@@ -1240,7 +1296,7 @@ so the next play can resume it. Emits `player`.
 #### `POST /api/v1/players/{id}/previous`
 
 **Signed in.** Send `{}` to go back and play from the start of the selected
-occurrence. Emits `player`.
+occurrence. Emits `players` (`state`).
 
 - Shuffle off or `preshuffle`: play the preceding occurrence in queue order,
   or the first if there is no preceding occurrence.
@@ -1251,7 +1307,7 @@ occurrence. Emits `player`.
 #### `POST /api/v1/players/{id}/restart`
 
 **Signed in.** Send `{}` to return the current occurrence to its start,
-preserving pause. No current item is a no-op. Emits `player` on restart.
+preserving pause. No current item is a no-op. Emits `players` (`state`) on restart.
 
 #### `POST /api/v1/players/{id}/seek`
 
@@ -1259,7 +1315,7 @@ preserving pause. No current item is a no-op. Emits `player` on restart.
 current. Send exactly one of `positionMs` (nonnegative safe integer,
 absolute) and `seekMs` (signed safe integer, relative). The resulting
 position is clamped to the item bounds and the seek starts playback.
-An empty queue or non-seekable source is a no-op. Emits `player` on seek.
+An empty queue or non-seekable source is a no-op. Emits `players` (`state`) on seek.
 
 Examples from `tests/api-players.test.ts`:
 
@@ -1276,7 +1332,7 @@ Examples from `tests/api-players.test.ts`:
 **Signed in.** Set the saved player level. JSON `{volume: number}` with
 an integer from 0 to 100. Linked members move by the same delta with
 clipping; player zero sets all linked members to zero. Unlinked levels
-stay unchanged. 204, no body. Emits `volume` and may emit `speakers` for
+stay unchanged. 204, no body. Emits `players` (`volume`) and may emit `speakers` for
 changed speaker levels.
 
 #### `PUT /api/v1/players/{id}/speakers/{speakerId}`
@@ -1285,7 +1341,7 @@ changed speaker levels.
 exclusive; a speaker can transfer from another player. A new member is
 linked and keeps its existing volume. 204, no body. Unknown speaker gives
 `not_found`; unavailable membership gives `speaker_busy`. Invalidates
-`speakers` and may change the affected players' state and `nowPlaying`.
+`speakers` and may change the affected players' state and `now-playing`.
 
 #### `PATCH /api/v1/players/{id}/speakers/{speakerId}`
 
@@ -1300,7 +1356,7 @@ no body. Emits `speakers`.
 configuration. No body. A known speaker that is not a member is not
 detached from another player. Unknown speaker gives `not_found`;
 unavailable membership gives `speaker_busy`. 204, no body. Invalidates
-`speakers` and may change player state and `nowPlaying`.
+`speakers` and may change player state and `now-playing`.
 
 Player queue reads use these item shapes. The reference is the leaf
 identity after expansion, not the collection used to add it. A `url`
@@ -1349,13 +1405,13 @@ type QueueItem = PlaybackMedia & {
 
 **Signed in.** Read a page of one player's current queue snapshot.
 
-| Query    | Type                     | Meaning                                                                                                                       |
-| -------- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| `view`   | `"upNext"` or `"all"`    | Default `"upNext"`, beginning with the current item or the queue head if none. `"all"` begins at the head.                    |
-| `offset` | nonnegative safe integer | Default 0; relative to the chosen view.                                                                                       |
-| `limit`  | positive safe integer    | Default 50, capped by the configured maximum (default 500). See `melofon.queuePageRecords` and `melofon.queueMaxPageRecords`. |
+| Query    | Type                     | Meaning                                                                                                                                             |
+| -------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `view`   | `"upNext"` or `"all"`    | Default `"upNext"`, beginning with the current item or the queue head if none. `"all"` begins at the head.                                          |
+| `offset` | nonnegative safe integer | Default 0; relative to the chosen view.                                                                                                             |
+| `limit`  | positive safe integer    | Default 50. Above the configured maximum (default 500) gives 400 `invalid_field`. See `melofon.queuePageRecords` and `melofon.queueMaxPageRecords`. |
 
-200 with `Cache-Control: no-store`:
+200 with `Cache-Control: private, no-store`:
 
 ```ts
 type QueuePage = {
@@ -1372,8 +1428,8 @@ type QueuePage = {
 
 `startIndex` is the view's first whole-queue index; `total` counts all
 items in the view before paging. Item positions count from the queue
-head. Out-of-range offsets return an empty page. Duplicate or unknown
-query keys and invalid values give `invalid_field`. Discard accumulated
+head. Out-of-range offsets return an empty page. Duplicate query keys and
+invalid values give `invalid_field`; unknown keys give `unknown_field`. Discard accumulated
 pages when `version` changes, or when `currentEntryId` changes while
 paging `upNext`. Navigation can change the current occurrence without
 changing the version; edits and media fact changes can change it.
@@ -1417,7 +1473,7 @@ and `"next"` do not trigger a reshuffle on add.
 | `{kind: "url", url: string}`                        | One absolute HTTP(S) URL without user info.                                                                             |
 
 200 `{version: number, count: number, items: QueueItem[]}` with
-`Cache-Control: no-store`; only the added occurrences are returned, in
+`Cache-Control: private, no-store`; only the added occurrences are returned, in
 expansion order. Use each item's `position` for its index in the queue.
 No `expectedVersion` on this route. An invalid `where` gives `invalid_field`.
 Extra fields in a reference give `unknown_field`; unavailable media or
@@ -1425,8 +1481,9 @@ invisible playlists give `missing_reference`, malformed or unsupported
 URLs `invalid_reference`.
 Capacity errors give `queue_limit` (checked against the replacement
 size for `clear`). A requested start can fail with `no_target`,
-`target_unavailable` or `playback_cancelled`. Emits `queue`, and `player`
-when clearing or starting. Can also emit `nowPlaying` if household
+`target_unavailable` or `playback_cancelled`. A refused `startPlaying`
+leaves the queue unchanged, even with `clear: true`. Emits `queue`, and `players` (`state`)
+when clearing or starting. Can also emit `now-playing` if household
 playback or its commander changes.
 
 Folder reference from `tests/api-players.test.ts` (substitute the library ID):
@@ -1461,13 +1518,13 @@ playback position are preserved. 204, no body. Emits `queue`.
 `expectedVersion`. If removing the current item, select its successor
 preserving play or pause, or stop at the end without wrapping. Resuming
 play with the successor can fail with the playback start errors above.
-204, no body. Emits `queue` and, when removing current, `player`.
+204, no body. Emits `queue` and, when removing current, `players` (`state`).
 
 #### `DELETE /api/v1/players/{id}/queue`
 
 **Signed in.** Clear the queue and stop playback, dropping the bookmark.
 No body; optional query `expectedVersion`. 204, no body. Emits `queue`
-and `player`.
+and `players` (`state`).
 
 Both copy commands below snapshot the whole queue on source `{id}` and
 leave the source's queue and playback alone. JSON `targetPlayerId` is a
@@ -1487,7 +1544,7 @@ is `"end"` (default), `"next"` (after current, or at the head if none) or
 Copy preserves the batch order without reshuffling. `"mix"` is not allowed
 (`invalid_field`). Keep destination playback and modes unless asked to
 start at the first added item. An empty source adds nothing. Emits `queue`
-and, for a start request, `player` on the destination.
+and, for a start request, `players` (`state`) on the destination.
 
 #### `POST /api/v1/players/{id}/queue/copy/replace`
 
@@ -1498,13 +1555,13 @@ shuffle or speaker membership. If the destination was playing, it keeps
 playing; `startPlaying: true` also starts it. Start at the copied bookmark,
 or at the first item if none. Otherwise pause at the copied bookmark or
 stop if it is absent. An empty source clears and stops the destination.
-Emits `queue`, `player` and `options` on the destination.
+Emits `queue` and `players` (`state`, `options`) on the destination.
 
 #### `GET /api/v1/now-playing`
 
 **Signed in.** Read household playback, not just the caller's devices.
 200 `{nowPlaying: (ServerNowPlaying | AppNowPlaying)[], observedAtMs: number}`,
-`Cache-Control: no-store`.
+`Cache-Control: private, no-store`.
 
 ```ts
 type NowPlayingClock = {
@@ -1537,7 +1594,7 @@ is the household view's app identity, not a player control ID. The
 position has already been advanced to the time of this read. If animating
 it, advance from `observedAtMs`, not `startedAtMs` or `reportedAtMs`,
 using `playbackRate` while playing (0 is possible on server rows). Refetch
-on `nowPlaying`; paused and starting app rows do not advance locally.
+on `now-playing`; paused and starting app rows do not advance locally.
 
 #### `POST /api/v1/me/playback`
 
@@ -1554,7 +1611,7 @@ from server player control and from fetching media. Send JSON:
 | `playbackRate`   | finite number greater than 0                                   | Default 1.                                                          |
 | `ignoreScrobble` | boolean                                                        | Default false. Set true on finish to prevent recording that listen. |
 
-200 `{"accepted":true}`. Emits `nowPlaying` to all signed-in users.
+200 `{"accepted":true}`. Emits `now-playing` to all signed-in users.
 Unknown song returns `not_found`. An older run, duplicate or out-of-order
 sequence, song change within a run, or report for a stopped or expired
 run returns `playback_conflict`. Stop requires a matching active run;
@@ -1661,7 +1718,7 @@ PIN prompt from a password challenge.
 `true` or `false` (default `false`); any other value gives `invalid_field`.
 With `true`, include ignored speakers as full rows when present and as
 identity-only markers otherwise. 200 `{speakers: SpeakerEntry[]}` with
-`Cache-Control: no-store`. Reads do not refresh discovery or start a
+`Cache-Control: private, no-store`. Reads do not refresh discovery or start a
 connection.
 
 Example from `tests/speaker-management.test.ts` (substitute the speaker ID):
@@ -1682,7 +1739,7 @@ Example from `tests/speaker-management.test.ts` (substitute the speaker ID):
 #### `GET /api/v1/speakers/{id}`
 
 **Signed in.** Read one speaker. Same `includeIgnored` query as the list.
-200 `{speaker: SpeakerEntry}`, `Cache-Control: no-store`; a missing or
+200 `{speaker: SpeakerEntry}`, `Cache-Control: private, no-store`; a missing or
 hidden speaker gives `not_found`.
 
 #### `POST /api/v1/speakers`
@@ -1697,7 +1754,7 @@ hidden speaker gives `not_found`.
 | `name`               | string                | Optional nonblank label, trimmed. Existing names are kept if omitted; a new address starts with the hostname as its fallback. |
 | `connectionStrategy` | `ConnectionStrategy`  | Defaults to the existing strategy for a known speaker, or `airplay.connectionStrategy.default` (`"melofon"`) for a new one.   |
 
-201 `{speaker: Speaker}`, `Cache-Control: no-store`. The command may
+201 `{speaker: Speaker}`, `Cache-Control: private, no-store`. The command may
 return an existing receiver ID and can replace an ignore marker. A newly
 registered speaker is not selected. An offline speaker can be saved; check
 `state.preparation` before offering playback. An invalid or unsupported
@@ -1721,7 +1778,7 @@ seek or track change (idle hold is at most 10 seconds). `"audiostation"`
 currently uses the conservative
 Melofon policy. Temporary edits do not adopt the speaker. Other fields,
 including `name`, `volume` and `selected`, are not accepted. 200
-`{speaker: Speaker}`, `Cache-Control: no-store`. Saving an adopted edit
+`{speaker: Speaker}`, `Cache-Control: private, no-store`. Saving an adopted edit
 can fail with `persistence_failed`. Emits `speakers`.
 
 Example from `tests/speaker-management.test.ts`:
@@ -1736,7 +1793,7 @@ Example from `tests/speaker-management.test.ts`:
 temporary credentials without changing membership. Repeatable for an
 already adopted speaker. Can replace an ignore marker if the actual
 speaker row is available; a marker alone gives `not_found`. 200
-`{speaker: Speaker}`, `Cache-Control: no-store`. A concurrent ignore can
+`{speaker: Speaker}`, `Cache-Control: private, no-store`. A concurrent ignore can
 give `speaker_busy`; saving can give `persistence_failed` or a credential
 error. Emits `speakers`.
 
@@ -1749,7 +1806,7 @@ removal from the live registry; a failed durable delete can retry in the
 background. `persistence_failed` is possible if the deletion cannot be
 accepted. Future discovery can list the speaker again as unadopted.
 Emits `speakers`; losing a member can also change player state and
-`nowPlaying`.
+`now-playing`.
 
 #### `POST /api/v1/speakers/{id}/ignore`
 
@@ -1757,7 +1814,7 @@ Emits `speakers`; losing a member can also change player state and
 member of any player gives `speaker_in_use`, even if paused or stopped;
 an adopted or currently adopting speaker gives `already_adopted`. Only
 an identity marker is saved. Repeating ignore succeeds without adding
-another marker. 200 `{speaker: SpeakerEntry}`, `Cache-Control: no-store`.
+another marker. 200 `{speaker: SpeakerEntry}`, `Cache-Control: private, no-store`.
 Save failure gives `persistence_failed`. Emits `speakers` on change.
 
 #### `DELETE /api/v1/speakers/{id}/ignore`
@@ -1773,7 +1830,7 @@ save failure gives `persistence_failed`. Emits `speakers`.
 an integer 0-100. Does not move the player slider or other speakers,
 even when linked. Temporary speakers stay temporary. 204, no body;
 acknowledges the live preference, with independent save retries for an
-adopted speaker. Emits `speakers` and `volume` (with its player ID when
+adopted speaker. Emits `speakers` and `players` (`volume`, with its player ID when
 assigned).
 
 Example from `tests/api-players.test.ts`:
@@ -1787,7 +1844,7 @@ Example from `tests/api-players.test.ts`:
 **Signed in.** Send `{}` to refresh AirPlay preparation. Renews the
 bounded retry budget only for this speaker's current failed playback
 demand; does not undo Pause or Stop, change membership, or adopt the
-speaker. 200 `{speaker: Speaker}`, `Cache-Control: no-store`. This is a
+speaker. 200 `{speaker: Speaker}`, `Cache-Control: private, no-store`. This is a
 snapshot, not a promise of successful preparation or connection. Other
 protocols give `unsupported_protocol`; active pairing can give
 `speaker_busy`. Emits `speakers` as state changes.
@@ -1802,8 +1859,10 @@ under [Errors](#errors).
 
 **Signed in.** Set or replace an AirPlay receiver password. JSON
 `{password: string}`, at most 4096 UTF-8 bytes and no NUL. An empty string
-sets an empty password; it does not clear it. 200 `{"passwordSet":true}`,
-`Cache-Control: no-store`; this confirms storage, not receiver acceptance.
+sets an empty password; it does not clear it. Core rejects extra body keys
+with `unknown_field` and missing or invalid passwords with `invalid_field`.
+200 `{"passwordSet":true}`, `Cache-Control: private, no-store`; this confirms
+storage, not receiver acceptance.
 Other protocols give `unsupported_protocol`. A concurrent loss of speaker
 control can give `speaker_busy`. Invalidates `speakers` as state changes.
 
@@ -1816,7 +1875,7 @@ Example from `tests/speaker-password.test.ts`:
 #### `DELETE /api/v1/speakers/{id}/password`
 
 **Signed in.** Clear the AirPlay receiver password without deleting the
-pairing key. No body. 200 `{"passwordSet":false}`, `Cache-Control: no-store`.
+pairing key. No body. 200 `{"passwordSet":false}`, `Cache-Control: private, no-store`.
 Clearing does not require decrypting the old password. Possible errors
 include `unsupported_protocol`, `speaker_busy` and `persistence_failed`.
 Invalidates `speakers` as state changes.
@@ -1824,8 +1883,9 @@ Invalidates `speakers` as state changes.
 #### `POST /api/v1/speakers/{id}/pair`
 
 **Signed in.** Send `{}` to begin a control-only AirPlay PIN pairing
-operation without selecting the speaker or starting playback. 202
-`{pairing: SpeakerPairing}`, `Cache-Control: no-store`. Refetch the speaker
+operation without selecting the speaker or starting playback. Core rejects
+any body key with `unknown_field`. 202 `{pairing: SpeakerPairing}`,
+`Cache-Control: private, no-store`. Refetch the speaker
 on `speakers` invalidations and wait for `state.pairing.state` to be
 `"awaiting_pin"` before submitting the PIN. `airplay.pairingSeconds`
 bounds the operation (default 120 seconds); Pause, Stop, changes to
@@ -1836,10 +1896,12 @@ that cannot be prepared for PIN pairing `pairing_unavailable`.
 #### `POST /api/v1/speakers/{id}/pin`
 
 **Signed in.** Submit the displayed PIN as JSON `{pin: string}` with
-exactly four ASCII digits, keeping leading zeroes. Use an explicit pairing
+exactly four ASCII digits, keeping leading zeroes. Core rejects extra body
+keys with `unknown_field` and a missing or invalid PIN with `invalid_field`.
+Use an explicit pairing
 prompt or a current playback PIN challenge. Without one, the route gives
 `pairing_required`; failed submission can give `pairing_unavailable`.
-202 `{pairing: SpeakerPairing}`, `Cache-Control: no-store`; acceptance is
+202 `{pairing: SpeakerPairing}`, `Cache-Control: private, no-store`; acceptance is
 not confirmation that the PIN worked. Follow `speakers` invalidations
 and refetch the state. For explicit pairing, `"complete"` with
 `saved: true` means the key was stored durably; `"complete"` with
@@ -1886,7 +1948,7 @@ No passwords, session keys or session objects are included.
 | `displayName` | string                | Omit or send `""` to use the username.                             |
 | `email`       | string                | Omit or send `""` for no email.                                    |
 
-201 `User` (no session is created). Returns `name_taken` for a duplicate
+201 `User` (no session is created). Returns `name_conflict` for a duplicate
 username and `password_too_short` for a short password. Emits `users` and `me`.
 
 Example from `tests/api-admin-users.test.ts`:
@@ -1910,7 +1972,7 @@ Example from `tests/api-admin-users.test.ts`:
 displayName?: string | null, email?: string | null, role?: "user" | "admin"}`.
 Omitted fields stay unchanged, `null` or `""` clears email or restores
 the username as the display name. Username validation is the same as on
-create. 200 `User`. Returns `not_found`, `name_taken` or `last_admin` as
+create. 200 `User`. Returns `not_found`, `name_conflict` or `last_admin` as
 applicable. Existing sessions use the new role on subsequent requests.
 Emits `users` and `me`.
 
@@ -1924,7 +1986,7 @@ Example from `tests/api-admin-users.test.ts`:
 
 **Admin.** Reset another account's password. JSON `{new: string}`. The
 same password policy as on create applies. For your own account, use
-`PUT /api/v1/me/password` instead; this route returns `invalid_credentials`
+`PUT /api/v1/me/password` instead; this route returns 403 `forbidden`
 for self-resets. A missing account returns `not_found`. 200 `{}` without
 changing the caller's cookie. Revokes the target's sessions and emits
 `sessions`, `users` and `me`.
@@ -1978,7 +2040,8 @@ on the server to a directory it can list. The server resolves the path
 to its canonical form. Roots cannot duplicate or overlap one another,
 or be at or below the data directory. Returns a `path_*` validation
 error from [Errors](#errors) if invalid. 201 `{library: Library}`.
-Emits `libraries` and `library` and schedules a full background scan.
+Emits `libraries` (`configuration` to admins, `catalog` to all signed-in users)
+and schedules a full background scan.
 
 #### `GET /api/v1/admin/libraries/{id}`
 
@@ -1991,8 +2054,8 @@ a missing library returns `not_found`.
 
 **Admin.** Edit a library in place. JSON `{name?: string, path?: string}`;
 same validation as create, omitted fields unchanged. 200 `{library: Library}`
-with the same ID; missing library: `not_found`. Emits `libraries` and
-`library`. A path change schedules a full background scan; a rename
+with the same ID; missing library: `not_found`. Emits `libraries` (`configuration`
+to admins, `catalog` to all signed-in users). A path change schedules a full background scan; a rename
 alone does not.
 
 Example from `tests/api-libraries.test.ts`:
@@ -2005,7 +2068,8 @@ Example from `tests/api-libraries.test.ts`:
 
 **Admin.** Remove the source and its catalog entries, not the media files.
 No JSON body. 204 with no body, or `not_found` for an unknown ID. Emits
-`libraries` and `library`, and schedules a follow-up if a scan is running.
+`libraries` (`configuration` to admins, `catalog` to all signed-in users),
+and schedules a follow-up if a scan is running.
 
 ```ts
 type ScanScope = {
@@ -2053,7 +2117,8 @@ library or missing folder, or `path_outside_library` for an absolute path
 or an escape from the root. 202 `{scan: Scan}`, a status snapshot, not a job
 receipt. While a scan is running, new requests merge into one pending
 scan: scopes are combined and `full` wins over `quick`. Scanning emits
-`scan` and `update` and, on successful publication, `library` and `database`.
+`scans` to admins and, on successful publication, `libraries` (`catalog`)
+to all signed-in users.
 
 Example from `tests/api-libraries.test.ts`:
 
@@ -2074,11 +2139,13 @@ reported in `lastError`, not as an HTTP error from this endpoint.
 #### `GET /api/v1/admin/scans/last/problems`
 
 **Admin.** Read problems from the latest committed scan of each library.
-Optional `library` query parameter filters to one library ID. Empty,
-repeated or unknown query parameters return `invalid_field`; an unknown
-library returns `not_found`. 200 `{problems: ScanProblem[], truncated: boolean}`.
+Optional `library` query parameter filters to one library ID. Empty or
+repeated values give `invalid_field`, unknown query keys give `unknown_field`,
+and an unknown library gives `not_found`. 200 `{problems: ScanProblem[], truncated: boolean}`.
 Ordered by library ID, path, then kind; capped by `scan.problemListLimit`
 (default 1000), with `truncated: true` if additional problems exist.
+The HTTP layer passes through the core problem records without type-checking
+their shape:
 
 ```ts
 type ScanProblem = {
@@ -2129,7 +2196,7 @@ See [Settings](#settings) for built-in keys.
 #### `GET /api/v1/admin/settings/{key}`
 
 **Admin.** Read one declared key (its full dotted name as a path segment).
-200 `Setting`, or 404 `unknown_setting` with `key`.
+200 `Setting`, or 404 `unknown_setting` with `details.key`.
 
 #### `PATCH /api/v1/admin/settings`
 
@@ -2146,14 +2213,15 @@ Keys must be declared and distinct. Each change has a schema-typed
 without rolling back its revision. Optional `revision` is a nonnegative
 safe integer; leaving it out makes the write unconditional for that key.
 200 `{settings: Setting[]}` for the changed keys in request order; an
-empty batch returns `{settings: []}`. Unknown keys return 400
-`unknown_setting`; invalid shapes or values return `invalid_value`.
+empty batch returns `{settings: []}`. Undeclared setting keys return 404
+`unknown_setting`; invalid shapes or values return `invalid_field`, and
+extra keys in a change give `unknown_field`.
 A stale revision rejects the whole batch with `revision_conflict` and
-a `revisions` map of conflicting keys to current revisions. Nonempty
+a `details.revisions` map of conflicting keys to current revisions. Nonempty
 commits emit `settings` to admins. Changing `playback.shuffleMethod`
-also emits `options` for players with shuffle on, plus `queue` for each
-whose queue version changes. `playback.reshuffleOnAdd` has no immediate
-player or queue event; it affects future appends.
+also emits `players` (`options`) for players with shuffle on, plus `queue`
+for each whose queue version changes. `playback.reshuffleOnAdd` has no
+immediate `players` or `queue` event; it affects future appends.
 
 Example from `tests/api-log.test.ts`:
 
@@ -2229,7 +2297,7 @@ Revisions use the full setting keys: `lookups.plugin.<id>.enabled`,
 | `revisions` | object           | Optional expected revisions, keyed by the full keys of changed fields and given as nonnegative safe integers.          |
 
 Omitted fields are unchanged. 200 `PluginDetail`; a worker may still be
-`starting`. Returns `not_found`, `invalid_value`, `host_not_requested`
+`starting`. Returns `not_found`, `invalid_field`, `unknown_field`, `host_not_requested`
 if a host is outside the manifest request, or `revision_conflict` if any
 expected revision is stale. Revisions are shared with the general settings
 API. Emits `settings` for changed keys and `plugins` for configuration
@@ -2299,10 +2367,13 @@ Example from `tests/api-hats.test.ts`:
 | `level`     | `debug`, `info`, `notice`, `warn`, `error`, `fatal` | Minimum severity; omitted includes all levels.              |
 | `component` | string matching `^[a-zA-Z0-9_.:-]+$`                | Exact case-sensitive component match; omitted includes all. |
 
-Unknown, repeated or invalid parameters return `invalid_field`. 200
+Unknown query keys give `unknown_field`; repeated or invalid parameters
+give `invalid_field`. 200
 `{records: LogRecord[], next: number | null}` in ascending sequence
 order. If more matching records are retained, use `next` as `after`;
 otherwise `next` is `null`. Old records can be evicted between requests.
+The HTTP layer passes through the core log records without type-checking
+their shape:
 
 ```ts
 type LogRecord = {
@@ -2376,29 +2447,29 @@ empty array. Reset an override with `reset: true`, not `value: null`.
 
 ### Library, scans and artwork
 
-| Key                            | Type and limits                                             | Default                                                                | Meaning                                                                                 |
-| ------------------------------ | ----------------------------------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `catalog.ignoredArticles`      | string[]; each a nonempty word without whitespace or commas | `["The", "El", "La", "Los", "Las", "Le", "Les", "Os", "As", "O", "A"]` | Leading words ignored in name sorting; `[]` disables stripping. Changes emit `library`. |
-| `scan.tagParseTimeoutSeconds`  | number 0.001-3600                                           | 30                                                                     | Time limit to parse tags for a file after the worker starts.                            |
-| `scan.tagWorkerStartupSeconds` | number 0.001-3600                                           | 120                                                                    | Time limit for a tag parser worker to start.                                            |
-| `scan.tagParseMaxBytes`        | integer >= 1                                                | 20971520                                                               | Byte budget for tag parsing.                                                            |
-| `scan.problemListLimit`        | integer 1-1000                                              | 1000                                                                   | Maximum scan problems retained in the recent problem list.                              |
-| `scan.progressIntervalMs`      | integer 1000-2147483647                                     | 1000                                                                   | Interval in ms for scan progress reporting.                                             |
-| `artwork.jpegQuality`          | integer 1-100                                               | 75                                                                     | Quality used when encoding artwork renditions.                                          |
-| `artwork.maxSourceMegabytes`   | number >= 0                                                 | 20                                                                     | Source artwork size cap in MiB.                                                         |
-| `artwork.maxPixels`            | integer >= 1                                                | 64000000                                                               | Pixel budget for artwork processing.                                                    |
-| `artwork.maxConcurrentResizes` | integer >= 1                                                | `C` (below)                                                            | Maximum concurrent artwork processing jobs.                                             |
-| `artwork.maxQueuedResizes`     | integer >= 0                                                | `2 * C`                                                                | Maximum waiting artwork jobs when all slots are busy.                                   |
-| `artwork.cacheMegabytes`       | number >= 0                                                 | 100                                                                    | Artwork rendition cache budget in MiB; 0 disables retention.                            |
-| `artwork.playlistTileSize`     | integer >= 1                                                | 300                                                                    | Playlist collage tile edge in pixels (two tiles per side).                              |
-| `artwork.radioTileSize`        | integer 64-2048                                             | 512                                                                    | Generated radio artwork edge in pixels.                                                 |
-| `artwork.radioTileCharacters`  | integer >= 1                                                | 512                                                                    | Text limit for generated radio artwork.                                                 |
-| `artwork.facts.startupSeconds` | number 0.001-3600                                           | 120                                                                    | Time limit for the artwork scanning worker to start.                                    |
-| `artwork.facts.computeSeconds` | number 0.001-3600                                           | 30                                                                     | Time limit to compute artwork facts per worker request.                                 |
-| `hatData.maxImageBytes`        | integer >= 1                                                | 20971520                                                               | Byte limit on an image stored by a hat.                                                 |
-| `hatData.maxImagePixels`       | integer >= 1                                                | 64000000                                                               | Pixel limit on an image stored by a hat.                                                |
-| `lyrics.maxBytes`              | integer >= 1                                                | 1048576                                                                | Size cap in bytes for a lyrics source.                                                  |
-| `lyrics.legacyCandidates`      | integer 1-10                                                | 10                                                                     | Maximum candidate songs to inspect in a legacy title/artist lyrics lookup.              |
+| Key                            | Type and limits                                             | Default                                                                | Meaning                                                                                               |
+| ------------------------------ | ----------------------------------------------------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `catalog.ignoredArticles`      | string[]; each a nonempty word without whitespace or commas | `["The", "El", "La", "Los", "Las", "Le", "Les", "Os", "As", "O", "A"]` | Leading words ignored in name sorting; `[]` disables stripping. Changes emit `libraries` (`catalog`). |
+| `scan.tagParseTimeoutSeconds`  | number 0.001-3600                                           | 30                                                                     | Time limit to parse tags for a file after the worker starts.                                          |
+| `scan.tagWorkerStartupSeconds` | number 0.001-3600                                           | 120                                                                    | Time limit for a tag parser worker to start.                                                          |
+| `scan.tagParseMaxBytes`        | integer >= 1                                                | 20971520                                                               | Byte budget for tag parsing.                                                                          |
+| `scan.problemListLimit`        | integer 1-1000                                              | 1000                                                                   | Maximum scan problems retained in the recent problem list.                                            |
+| `scan.progressIntervalMs`      | integer 1000-2147483647                                     | 1000                                                                   | Interval in ms for scan progress reporting.                                                           |
+| `artwork.jpegQuality`          | integer 1-100                                               | 75                                                                     | Quality used when encoding artwork renditions.                                                        |
+| `artwork.maxSourceMegabytes`   | number >= 0                                                 | 20                                                                     | Source artwork size cap in MiB.                                                                       |
+| `artwork.maxPixels`            | integer >= 1                                                | 64000000                                                               | Pixel budget for artwork processing.                                                                  |
+| `artwork.maxConcurrentResizes` | integer >= 1                                                | `C` (below)                                                            | Maximum concurrent artwork processing jobs.                                                           |
+| `artwork.maxQueuedResizes`     | integer >= 0                                                | `2 * C`                                                                | Maximum waiting artwork jobs when all slots are busy.                                                 |
+| `artwork.cacheMegabytes`       | number >= 0                                                 | 100                                                                    | Artwork rendition cache budget in MiB; 0 disables retention.                                          |
+| `artwork.playlistTileSize`     | integer >= 1                                                | 300                                                                    | Playlist collage tile edge in pixels (two tiles per side).                                            |
+| `artwork.radioTileSize`        | integer 64-2048                                             | 512                                                                    | Generated radio artwork edge in pixels.                                                               |
+| `artwork.radioTileCharacters`  | integer >= 1                                                | 512                                                                    | Text limit for generated radio artwork.                                                               |
+| `artwork.facts.startupSeconds` | number 0.001-3600                                           | 120                                                                    | Time limit for the artwork scanning worker to start.                                                  |
+| `artwork.facts.computeSeconds` | number 0.001-3600                                           | 30                                                                     | Time limit to compute artwork facts per worker request.                                               |
+| `hatData.maxImageBytes`        | integer >= 1                                                | 20971520                                                               | Byte limit on an image stored by a hat.                                                               |
+| `hatData.maxImagePixels`       | integer >= 1                                                | 64000000                                                               | Pixel limit on an image stored by a hat.                                                              |
+| `lyrics.maxBytes`              | integer >= 1                                                | 1048576                                                                | Size cap in bytes for a lyrics source.                                                                |
+| `lyrics.legacyCandidates`      | integer 1-10                                                | 10                                                                     | Maximum candidate songs to inspect in a legacy title/artist lyrics lookup.                            |
 
 `C` is half the server runtime's reported hardware concurrency rounded
 down, with a minimum of 2.
@@ -2563,12 +2634,12 @@ approval is always limited to hosts the plugin requested.
 1. Open the authenticated [events WebSocket](#events). After `hello`,
    load `GET /api/v1/players/{id}` and `GET /api/v1/players/{id}/queue`.
    If an invalidation arrives during a read, schedule another read.
-2. Refetch player state on `player`, `options`, `volume`, `speakers` or
-   `queue`. On `queue`, refetch the queue too: a move emits only `queue`
-   but changes the player's `queueVersion`. Match player IDs as strings,
-   and refetch on broad invalidations (`[]` or `"*"`). Refetch the list on
-   `players` to track the default or detect removals. Frames do not include
-   updated resource bodies.
+2. Refetch player state on `players` with `state`, `options` or `volume`
+   in `aspects`, or on `speakers` or `queue`. On `queue`, refetch the queue
+   too: a move emits only `queue` but changes the player's `queueVersion`.
+   Match player IDs as strings, and refetch on `ids: "*"`. Refetch the
+   list on `players` with the `list` aspect to track the default or detect
+   removals. Frames do not include updated resource bodies.
 3. After a disconnect, reopen and refetch your snapshots; there is no
    replay. On a signed-out close, restore the login first.
 
@@ -2604,6 +2675,10 @@ approval is always limited to hosts the plugin requested.
    finishing or disconnecting a stream does not itself report a play.
 
 ## Other APIs
+
+`/setup` serves first-run setup. `/share` serves public share pages and media.
+Core operator routes are served at `/_/`; except for the health probe, they
+are loopback-only. See [the server documentation](README.md) for these routes.
 
 ### OpenSubsonic
 

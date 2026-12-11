@@ -459,14 +459,16 @@ Deno.test('API videos: auth, strict scoped name paging, methods and live bounds 
         await error(
           await f.get(base + query, credential, { 'If-None-Match': '*' }),
           400,
-          'invalid_field',
+          /^\?(unknown|genre|seed)=/.test(query)
+            ? 'unknown_field'
+            : 'invalid_field',
         );
       }
       for (const query of ['?offset=0', '?library=', '?library=x&library=x']) {
         await error(
           await f.get(`${base}/${video.id}${query}`, credential),
           400,
-          'invalid_field',
+          query === '?offset=0' ? 'unknown_field' : 'invalid_field',
         );
       }
       for (const path of [base, `${base}/${video.id}`]) {

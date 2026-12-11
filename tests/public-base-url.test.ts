@@ -1,4 +1,5 @@
 import { assert, assertEquals, assertStringIncludes } from '@std/assert';
+import type { Invalidation } from '../layers/melofon/events.ts';
 import { startServer } from '../src/server.ts';
 import { createLogger } from '../src/logging.ts';
 import { reservePorts } from './helpers/ports.ts';
@@ -660,8 +661,8 @@ Deno.test('base URL: settings API rejects malformed values atomically and accept
         }, signed.cookie);
         assertEquals(response.status, 400, JSON.stringify(value));
         const body = await response.json();
-        assertEquals([body.code, body.key], [
-          'invalid_value',
+        assertEquals([body.code, body.details.key], [
+          'invalid_field',
           'server.baseUrl',
         ]);
         await f.rest('', 'ping.view');
@@ -834,8 +835,10 @@ Deno.test('base URL: WebSocket upgrades keep their transport through the prefix 
       const signed = await f.login('/music');
       let prefix = '/music';
       for (const alias of ['', '/_melofon']) {
-        const frames: { type: string; events?: Record<string, string[]> }[] =
-          [];
+        const frames: {
+          type: string;
+          events?: Record<string, Invalidation>;
+        }[] = [];
         socket = new WebSocket(
           `${f.origin.replace('http:', 'ws:')}${prefix}${alias}/api/v1/events`,
           {
@@ -854,7 +857,7 @@ Deno.test('base URL: WebSocket upgrades keep their transport through the prefix 
         await f.change(prefix, signed.cookie, next);
         while (
           !frames.some((frame) =>
-            frame.events?.settings?.includes('server.baseUrl')
+            frame.events?.settings?.ids.includes('server.baseUrl')
           )
         ) {
           assert(Date.now() < until, 'WebSocket setting event timeout');

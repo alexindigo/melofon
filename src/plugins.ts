@@ -84,23 +84,35 @@ export function createPlugins(
     async change(caller: string, id: string, input: unknown) {
       await admin(caller);
       const plugin = await target(id);
-      const invalid = (message: string, key?: string): never => {
-        throw new SettingsError('invalid_value', message, key);
+      const invalid = (message: string, field: string, key?: string): never => {
+        throw new SettingsError(
+          'invalid_value',
+          message,
+          key,
+          undefined,
+          undefined,
+          field,
+        );
       };
-      if (!object(input)) invalid('Expected an object');
+      if (!object(input)) invalid('Expected an object', 'body');
       const body = input as Record<string, unknown>;
-      if (
-        Object.keys(body).some((k) =>
-          !['enabled', 'hosts', 'settings', 'revisions'].includes(k)
-        )
-      ) {
-        invalid('Unknown plugin change field');
+      const unknown = Object.keys(body).find((k) =>
+        !['enabled', 'hosts', 'settings', 'revisions'].includes(k)
+      );
+      if (unknown !== undefined) {
+        throw new SettingsError(
+          'invalid_value',
+          'Unknown plugin change field',
+          undefined,
+          undefined,
+          unknown,
+        );
       }
       if ('settings' in body && !object(body.settings)) {
-        invalid('settings must be an object');
+        invalid('settings must be an object', 'settings');
       }
       if ('revisions' in body && !object(body.revisions)) {
-        invalid('revisions must be an object');
+        invalid('revisions must be an object', 'revisions');
       }
       const prefix = `lookups.plugin.${id}`;
       const values = new Map<string, unknown>();
@@ -110,7 +122,13 @@ export function createPlugins(
       for (const [key, value] of Object.entries(body.settings ?? {})) {
         const full = `${prefix}.settings.${key}`;
         if (!plugin.settingKeys.includes(full)) {
-          invalid('Unknown plugin setting', full);
+          throw new SettingsError(
+            'invalid_value',
+            'Unknown plugin setting',
+            full,
+            undefined,
+            key,
+          );
         }
         values.set(full, value);
       }
@@ -122,6 +140,7 @@ export function createPlugins(
         ) {
           invalid(
             'revision must be a non-negative safe integer for a changed key',
+            'revisions',
             key,
           );
         }
@@ -134,7 +153,7 @@ export function createPlugins(
           try {
             return hostPattern(host);
           } catch {
-            return invalid('Invalid network host', `${prefix}.hosts`);
+            return invalid('Invalid network host', 'hosts', `${prefix}.hosts`);
           }
         });
         const requested = plugin.network.requestedHosts.map((h) => h.host);

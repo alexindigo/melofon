@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertNotEquals } from '@std/assert';
-import { apiFixture } from './helpers/api.ts';
+import { apiFixture, error } from './helpers/api.ts';
 import { tagged } from './helpers/tagged.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { createLibrary } from '../src/library.ts';
@@ -96,12 +96,6 @@ async function fixture() {
 async function body(response: Response): Promise<Body> {
   assertEquals(response.status, 200, await response.clone().text());
   return await response.json();
-}
-async function error(response: Response, status: number, code: string) {
-  assertEquals(response.status, status, await response.clone().text());
-  const value = await response.json();
-  assertEquals(value.code, code);
-  assertEquals(Object.keys(value).sort(), ['code', 'message']);
 }
 
 Deno.test('API folders: roots, real nested directories and immediate songs navigate with both credentials', async () => {
@@ -426,7 +420,9 @@ Deno.test('API folders: strict path/query validation, authentication and live pa
         await error(
           await f.get(base + suffix, credential, { 'If-None-Match': '*' }),
           400,
-          'invalid_field',
+          /^\?(unknown|offset|sort)=/.test(suffix)
+            ? 'unknown_field'
+            : 'invalid_field',
         );
       }
       await error(

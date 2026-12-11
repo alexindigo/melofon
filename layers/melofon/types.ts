@@ -240,7 +240,11 @@ export interface HatContext {
       ): Promise<Preferences>;
     };
     server: {
-      get(caller: string): Promise<unknown>;
+      get(caller: string): Promise<{
+        version: string;
+        startedAt: string;
+        uptimeMs: number;
+      }>;
       log(caller: string, query: LogQuery): Promise<unknown>;
       logText(caller: string): Promise<string>;
       clearLog(caller: string): Promise<void>;
@@ -1004,6 +1008,7 @@ export interface HlsOptions {
   width?: number;
   height?: number;
   audioTrack?: number;
+  dimensionField?: 'size' | 'bitRate';
 }
 export interface HlsView {
   width: number;

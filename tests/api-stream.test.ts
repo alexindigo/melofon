@@ -1,4 +1,5 @@
 import { assert, assertEquals } from '@std/assert';
+import type { Invalidation } from '../layers/melofon/events.ts';
 import { apiFixture, error } from './helpers/api.ts';
 import { authFixture } from './helpers/authentication.ts';
 import { restored } from './helpers/prepared.ts';
@@ -398,7 +399,9 @@ Deno.test('API song stream: native errors reject invalid/auth/unsupported reques
       await error(
         await t.f.get(t.route(t.song.id, query), t.cookie),
         400,
-        'invalid_field',
+        /^\?(abilities|unknown)=/.test(query)
+          ? 'unknown_field'
+          : 'invalid_field',
       );
     }
     await t.register(t.cookie, {
@@ -443,7 +446,8 @@ Deno.test('API song stream: read/HEAD/range/EOF/abort preserve playback, listens
   const t = await setup(120);
   let ws: WebSocket | undefined;
   try {
-    const frames: { type: string; events?: Record<string, string[]> }[] = [];
+    const frames: { type: string; events?: Record<string, Invalidation> }[] =
+      [];
     ws = new WebSocket(t.f.origin.replace('http:', 'ws:') + '/api/v1/events', {
       headers: { Origin: t.f.origin, Cookie: t.cookie },
     });
@@ -460,7 +464,9 @@ Deno.test('API song stream: read/HEAD/range/EOF/abort preserve playback, listens
         }, t.cookie);
         assertEquals(report.status, 200);
         await report.body?.cancel();
-        await waitFor(() => frames.some((frame) => frame.events?.nowPlaying));
+        await waitFor(() =>
+          frames.some((frame) => frame.events?.['now-playing'])
+        );
       }
       const before =
         (await (await t.f.get('/api/v1/now-playing', t.cookie)).json())
@@ -500,12 +506,12 @@ Deno.test('API song stream: read/HEAD/range/EOF/abort preserve playback, listens
       const marker = String(reported);
       t.f.notify.emit(['library'], { library: [marker] }, 'all');
       await waitFor(() =>
-        frames.some((frame) => frame.events?.library?.includes(marker))
+        frames.some((frame) => frame.events?.libraries?.ids.includes(marker))
       );
       assertEquals(
         frames.flatMap((frame) => Object.keys(frame.events ?? {})).filter((
           name,
-        ) => name !== 'library'),
+        ) => name !== 'libraries'),
         [],
       );
       assertEquals(

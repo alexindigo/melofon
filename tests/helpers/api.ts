@@ -323,11 +323,34 @@ export async function apiFixture(
   }
 }
 
-export async function error(response: Response, status: number, code: string) {
+export async function error(
+  response: Response,
+  status: number,
+  code: string,
+  field?: string,
+) {
   const body = await response.json();
   assertEquals(response.status, status, JSON.stringify(body));
   assertEquals(body.code, code);
-  assertEquals(Object.keys(body).sort(), ['code', 'message']);
+  const validation = code === 'invalid_field' || code === 'unknown_field';
+  assertEquals(
+    Object.keys(body).sort(),
+    validation || body.details !== undefined
+      ? ['code', 'details', 'message']
+      : ['code', 'message'],
+  );
+  if (validation) assertEquals(typeof body.details?.field, 'string');
+  if (field !== undefined) assertEquals(body.details.field, field);
+  if (body.details !== undefined) {
+    assert(body.details !== null && typeof body.details === 'object');
+    const keys = Object.keys(body.details);
+    assert(keys.length > 0);
+    assert(
+      keys.every((key) =>
+        ['field', 'key', 'limit', 'version', 'revisions'].includes(key)
+      ),
+    );
+  }
   assertEquals(typeof body.message, 'string');
   return body;
 }

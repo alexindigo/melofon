@@ -142,7 +142,12 @@ Deno.test('scan problems API caps results at 1000, validates query and protects 
       await error(
         await f.get(`/api/v1/admin/scans/last/problems${query}`, f.bearer),
         query === '?library=missing' ? 404 : 400,
-        query === '?library=missing' ? 'not_found' : 'invalid_field',
+        query === '?library=missing'
+          ? 'not_found'
+          : query === '?extra=x'
+          ? 'unknown_field'
+          : 'invalid_field',
+        query === '?extra=x' ? 'extra' : undefined,
       );
     }
     await f.auth.users.create(f.admin.id, {

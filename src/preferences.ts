@@ -34,8 +34,8 @@ const SCHEMAS: Record<string, SettingsSchema> = {
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
-function invalid(message: string, key?: string): never {
-  throw new PreferenceError('invalid_value', message, key);
+function invalid(message: string, key?: string, field?: string): never {
+  throw new PreferenceError('invalid_value', message, key, undefined, field);
 }
 function jsonValue(value: unknown): boolean {
   if (
@@ -79,7 +79,7 @@ export function createPreferences(store: Store, state: State, notify: Notify) {
     async change(userId: string, preferences: unknown, revisions?: unknown) {
       if (!object(preferences)) invalid('preferences must be an object');
       if (revisions !== undefined && !object(revisions)) {
-        invalid('revisions must be an object');
+        invalid('revisions must be an object', undefined, 'revisions');
       }
       const expected = (revisions ?? {}) as Record<string, unknown>;
       for (const [key, revision] of Object.entries(expected)) {
@@ -90,6 +90,7 @@ export function createPreferences(store: Store, state: State, notify: Notify) {
           invalid(
             'revision must be a non-negative safe integer for a changed key',
             key,
+            'revisions',
           );
         }
       }

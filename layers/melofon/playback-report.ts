@@ -1,5 +1,5 @@
 import type { HatContext, SessionPlaybackReport } from './types.ts';
-import { fail } from './errors.ts';
+import { invalidField } from './errors.ts';
 import { fields, text } from './input.ts';
 
 /** Wire values only. Identity, device label, ordering and listens belong to core. */
@@ -14,15 +14,14 @@ export function playbackReport(context: HatContext): SessionPlaybackReport {
     'ignoreScrobble',
   ]);
   const trackId = text(body, 'songId');
-  if (!trackId.trim()) fail(400, 'invalid_field', 'songId must not be empty');
+  if (!trackId.trim()) invalidField('songId', 'songId must not be empty');
   for (const key of ['run', 'sequence', 'positionMs']) {
     if (
       !Number.isSafeInteger(body[key]) ||
       (body[key] as number) < (key === 'run' ? 1 : 0)
     ) {
-      fail(
-        400,
-        'invalid_field',
+      invalidField(
+        key,
         `${key} must be a ${
           key === 'run' ? 'positive' : 'non-negative'
         } safe integer`,
@@ -34,9 +33,8 @@ export function playbackReport(context: HatContext): SessionPlaybackReport {
     state !== 'starting' && state !== 'playing' && state !== 'paused' &&
     state !== 'stopped'
   ) {
-    fail(
-      400,
-      'invalid_field',
+    invalidField(
+      'state',
       'state must be starting, playing, paused or stopped',
     );
   }
@@ -45,13 +43,16 @@ export function playbackReport(context: HatContext): SessionPlaybackReport {
     typeof playbackRate !== 'number' || !Number.isFinite(playbackRate) ||
     playbackRate <= 0
   ) {
-    fail(400, 'invalid_field', 'playbackRate must be a finite positive number');
+    invalidField(
+      'playbackRate',
+      'playbackRate must be a finite positive number',
+    );
   }
   const ignoreScrobble = body.ignoreScrobble === undefined
     ? false
     : body.ignoreScrobble;
   if (typeof ignoreScrobble !== 'boolean') {
-    fail(400, 'invalid_field', 'ignoreScrobble must be a boolean');
+    invalidField('ignoreScrobble', 'ignoreScrobble must be a boolean');
   }
   return {
     userId: context.state.user.id,

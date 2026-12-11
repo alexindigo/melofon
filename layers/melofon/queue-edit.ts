@@ -1,5 +1,5 @@
 import type { HatRequest } from './types.ts';
-import { fail } from './errors.ts';
+import { fail, invalidField, unknownField } from './errors.ts';
 import { browseInteger, browseQuery } from './browse.ts';
 
 export function queueDestination(
@@ -7,12 +7,18 @@ export function queueDestination(
 ): 'end' | 'next' | { position: number } {
   if (value === undefined || value === 'end') return 'end';
   if (value === 'next') return 'next';
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const unknown = Object.keys(value).find((key) => key !== 'position');
+    if (unknown !== undefined) {
+      unknownField(unknown, 'Unknown destination field');
+    }
+  }
   if (
     !value || typeof value !== 'object' || Array.isArray(value) ||
     Object.keys(value).length !== 1 || !('position' in value) ||
     !Number.isSafeInteger(value.position) || Number(value.position) < 0
   ) {
-    fail(400, 'invalid_field', 'Invalid queue destination');
+    invalidField('where', 'Invalid queue destination');
   }
   return { position: Number(value.position) };
 }
@@ -33,7 +39,10 @@ export function entryId(raw: string): number {
 export function expectedVersion(value: unknown): number | undefined {
   if (value === undefined) return;
   if (!Number.isSafeInteger(value) || Number(value) < 0) {
-    fail(400, 'invalid_field', 'expectedVersion must be a nonnegative integer');
+    invalidField(
+      'expectedVersion',
+      'expectedVersion must be a nonnegative integer',
+    );
   }
   return Number(value);
 }

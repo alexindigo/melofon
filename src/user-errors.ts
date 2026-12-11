@@ -7,7 +7,7 @@ export type UserErrorCode =
   | 'invalid_credentials';
 
 export class UserError extends Error {
-  constructor(public readonly code: UserErrorCode) {
+  constructor(public readonly code: UserErrorCode, readonly field?: string) {
     super(code === 'invalid_credentials' ? 'Wrong username or password' : code);
     this.name = 'UserError';
   }
