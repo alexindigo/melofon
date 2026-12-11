@@ -48,14 +48,14 @@ Deno.test('API admin: create, read, rename, uniqueness, roles and last-admin inv
         password: 'password-reader',
       }, admin.credential),
       409,
-      'name_taken',
+      'name_conflict',
     );
     await error(
       await f.json(`/api/v1/admin/users/${user.id}`, 'PATCH', {
         username: 'ADMIN',
       }, admin.credential),
       409,
-      'name_taken',
+      'name_conflict',
     );
     response = await f.json(`/api/v1/admin/users/${user.id}`, 'PATCH', {
       role: 'user',

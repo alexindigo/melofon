@@ -967,9 +967,9 @@ Deno.test('queue copy HTTP refuses invalid starts but admits disjoint AirPlay wi
       assertEquals(response.status, 409);
       const reply = await response.json();
       assertEquals(reply.code, code);
-      if (code === 'queue_limit') assertEquals(reply.limit, 3);
+      if (code === 'queue_limit') assertEquals(reply.details.limit, 3);
       if (code === 'queue_conflict') {
-        assertEquals(reply.version, target.queueView().version);
+        assertEquals(reply.details.version, target.queueView().version);
       }
       assertEquals([
         home.queueView(),
@@ -1517,7 +1517,7 @@ Deno.test('queue edit HTTP refuses stale versions before mutation or provenance 
       assertEquals(await response.json(), {
         code: 'queue_conflict',
         message: 'Queue version has changed',
-        version: before.version,
+        details: { version: before.version },
       });
       assertEquals(home.queueView(), before);
       assertEquals(home.lastCommand(), last);
@@ -1697,7 +1697,7 @@ Deno.test('queue edit HTTP rechecks the expected version after slow successor pr
     const response = await pending;
     assertEquals(response.status, 409);
     const conflict = await response.json();
-    assertEquals([conflict.code, conflict.version], [
+    assertEquals([conflict.code, conflict.details.version], [
       'queue_conflict',
       before.version,
     ]);
@@ -2042,7 +2042,7 @@ Deno.test('queue add HTTP enforces a live per-player limit atomically on every c
     );
     assertEquals(response.status, 409);
     const refusal = await response.json();
-    assertEquals([refusal.code, refusal.limit], ['queue_limit', 3]);
+    assertEquals([refusal.code, refusal.details.limit], ['queue_limit', 3]);
     assertEquals(home.queueView(), before);
     assertEquals(home.lastCommand(), last);
     await assertRejects(
@@ -2555,7 +2555,7 @@ Deno.test('queue HTTP validates paging and settings and requires auth but not Or
         await error(
           await t.f.get(`${path}?${query}`, credential),
           400,
-          'invalid_field',
+          query === 'unknown=1' ? 'unknown_field' : 'invalid_field',
         );
       }
       for (const id of ['0', '01', '-1', '1.5', '9007199254740992', '99999']) {

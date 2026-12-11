@@ -399,7 +399,9 @@ Deno.test('API song stream: native errors reject invalid/auth/unsupported reques
       await error(
         await t.f.get(t.route(t.song.id, query), t.cookie),
         400,
-        'invalid_field',
+        /^\?(abilities|unknown)=/.test(query)
+          ? 'unknown_field'
+          : 'invalid_field',
       );
     }
     await t.register(t.cookie, {

@@ -14,6 +14,7 @@ export class SpeakerError extends Error {
       | 'pairing_unavailable'
       | 'persistence_failed',
     message: string,
+    readonly field?: string,
   ) {
     super(message);
   }

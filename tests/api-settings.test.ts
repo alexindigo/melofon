@@ -52,7 +52,7 @@ async function settingError(
   assertEquals(response.status, status, JSON.stringify(body));
   assertEquals(body.code, code);
   assertEquals(typeof body.message, 'string');
-  if (key !== undefined) assertEquals(body.key, key);
+  if (key !== undefined) assertEquals(body.details.key, key);
   return body;
 }
 function declare(f: Fixture) {
@@ -354,7 +354,7 @@ Deno.test('API settings: typed batches validate completely before writing or ann
           bad,
         ]),
         400,
-        'invalid_value',
+        'extra' in bad ? 'unknown_field' : 'invalid_field',
         bad.key,
       );
       if (bad.value === 0) assertEquals(failure.message, 'must be at least 1');
@@ -365,7 +365,7 @@ Deno.test('API settings: typed batches validate completely before writing or ann
         key: 'not.declared',
         value: 3,
       }]),
-      400,
+      404,
       'unknown_setting',
       'not.declared',
     );
@@ -375,14 +375,14 @@ Deno.test('API settings: typed batches validate completely before writing or ann
         value: 9,
       }]),
       400,
-      'invalid_value',
+      'invalid_field',
       'fixture.limit',
     );
     for (const bad of [null, {}, [null], [{ value: 1 }]]) {
       await settingError(
         await change(f, credential, bad),
         400,
-        'invalid_value',
+        'invalid_field',
       );
     }
     assertEquals(await list(f, credential), before);
@@ -436,7 +436,7 @@ Deno.test('API settings: events drain interval rejects timer overflow and accept
       await settingError(
         await change(f, credential, [{ key, value: 2147483648 }]),
         400,
-        'invalid_value',
+        'invalid_field',
         key,
       );
       assertEquals(await item(f, credential, key), before);
@@ -547,7 +547,7 @@ Deno.test('API settings: concurrent admins conflict atomically; reset retains ri
       409,
       'revision_conflict',
     );
-    assertEquals(conflict.revisions, { 'fixture.limit': 1 });
+    assertEquals(conflict.details.revisions, { 'fixture.limit': 1 });
     assertEquals(await item(f, first.credential, 'fixture.limit'), current);
     await settingError(
       await change(f, first.credential, [{ key: 'fixture.flag', value: true }, {
@@ -590,7 +590,7 @@ Deno.test('API settings: concurrent admins conflict atomically; reset retains ri
       409,
       'revision_conflict',
     );
-    assertEquals(stale.revisions, { 'fixture.limit': 2 });
+    assertEquals(stale.details.revisions, { 'fixture.limit': 2 });
     const newer = createState(f.store);
     newer.declare('fixture.limit', { type: 'integer', default: 6 });
     assertEquals(

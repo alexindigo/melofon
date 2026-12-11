@@ -44,12 +44,12 @@ async function failure(r: Response, code: string, key?: string) {
   const body = await r.json();
   assertEquals(
     r.status,
-    code === 'revision_conflict' ? 409 : 400,
+    code === 'revision_conflict' ? 409 : code === 'too_large' ? 413 : 400,
     JSON.stringify(body),
   );
   assertEquals(body.code, code);
   assertEquals(typeof body.message, 'string');
-  if (key !== undefined) assertEquals(body.key, key);
+  if (key !== undefined) assertEquals(body.details.key, key);
   return body;
 }
 async function member(
@@ -179,7 +179,7 @@ Deno.test('API preferences: inherited authentication, cookie/Bearer Origin and s
     ) {
       await failure(
         await f.json(base, 'PATCH', body, cookie.credential),
-        'invalid_value',
+        'invalid_field',
       );
     }
     for (
@@ -189,7 +189,7 @@ Deno.test('API preferences: inherited authentication, cookie/Bearer Origin and s
     ) {
       await failure(
         await change(f, cookie.credential, { theme: 'dark' }, revisions),
-        'invalid_value',
+        'invalid_field',
       );
     }
     await error(
@@ -244,7 +244,7 @@ Deno.test('API preferences: shared schema validation and unknown keys reject the
           'ui.valid': ['not committed'],
           [key]: value,
         }),
-        'invalid_value',
+        'invalid_field',
         key,
       );
       assertEquals(await get(f, credential), before);
@@ -343,9 +343,9 @@ Deno.test('API preferences: arbitrary UI JSON, exact aggregate UTF-8 cap, atomic
         change(f, a.credential, { [key]: 'z'.repeat(40000) })
       ),
     );
-    assertEquals(results.map((r) => r.status).sort(), [200, 400]);
+    assertEquals(results.map((r) => r.status).sort(), [200, 413]);
     for (const r of results) {
-      if (r.status === 400) await failure(r, 'too_large');
+      if (r.status === 413) await failure(r, 'too_large');
       else await r.json();
     }
     const after = await get(f, a.credential);
@@ -374,9 +374,12 @@ Deno.test('API preferences: two-device revisions, all-or-nothing conflict and re
     assertEquals(responses.map((r) => r.status).sort(), [200, 409]);
     for (const r of responses) {
       if (r.status === 409) {
-        assertEquals((await failure(r, 'revision_conflict')).revisions, {
-          theme: 1,
-        });
+        assertEquals(
+          (await failure(r, 'revision_conflict')).details.revisions,
+          {
+            theme: 1,
+          },
+        );
       } else await r.json();
     }
     const before = await get(f, a.credential);
@@ -387,7 +390,7 @@ Deno.test('API preferences: two-device revisions, all-or-nothing conflict and re
       }),
       'revision_conflict',
     );
-    assertEquals(conflict.revisions, { theme: 1, volume: 0 });
+    assertEquals(conflict.details.revisions, { theme: 1, volume: 0 });
     assertEquals(await get(f, a.credential), before);
     const reset = await changed(
       f,
@@ -512,7 +515,7 @@ Deno.test('API preferences: real cookie/Bearer device sockets refetch private ch
     );
     await failure(
       await change(f, a.credential, { volume: 101 }),
-      'invalid_value',
+      'invalid_field',
       'volume',
     );
     await changed(f, a.credential, {});

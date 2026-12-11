@@ -935,7 +935,11 @@ function catalogReads(q: Queries): Omit<CatalogReads, 'artistFolder'> {
 
   async function songPage(opts: SongPageOptions, videosOnly = false) {
     if (opts.index && opts.sort !== 'name') {
-      throw new LibraryError('invalid_field', 'Index requires name sort');
+      throw new LibraryError(
+        'invalid_field',
+        'Index requires name sort',
+        'sort',
+      );
     }
     await requireLibrary(opts.folderId);
     const predicates = songPredicates(opts);
@@ -1280,7 +1284,11 @@ function catalogReads(q: Queries): Omit<CatalogReads, 'artistFolder'> {
 
     async albumsPage(opts) {
       if (opts.index && opts.sort !== 'name') {
-        throw new LibraryError('invalid_field', 'Index requires name sort');
+        throw new LibraryError(
+          'invalid_field',
+          'Index requires name sort',
+          'sort',
+        );
       }
       await requireLibrary(opts.folderId);
       const query: AlbumQuery = {

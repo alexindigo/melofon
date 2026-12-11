@@ -972,7 +972,7 @@ export function createScan(
       return operations.run(async ({ signal }) => {
         const { mode = 'quick', ...scope } = input;
         if (mode !== 'quick' && mode !== 'full') {
-          throw new LibraryError('invalid_field', 'Invalid scan mode');
+          throw new LibraryError('invalid_field', 'Invalid scan mode', 'mode');
         }
         const validated = await validateScanScope(
           scope,

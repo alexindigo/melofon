@@ -226,18 +226,18 @@ Deno.test('API artwork: authenticated native images, arbitrary aspect fit, versi
         await error(
           await t.f.get(`${path}&${query}`, key),
           400,
-          'invalid_field',
+          query === 'unknown=1' ? 'unknown_field' : 'invalid_field',
         );
       }
       await error(
         await t.f.get('/api/v1/artwork/untyped', key),
-        400,
-        'invalid_field',
+        404,
+        'not_found',
       );
       await error(
         await t.f.get('/api/v1/artwork/wrong:kind', key),
-        400,
-        'invalid_field',
+        404,
+        'not_found',
       );
     }
     await t.f.state.set('server.baseUrl', `${t.f.origin}/music`);

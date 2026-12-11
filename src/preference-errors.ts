@@ -8,6 +8,7 @@ export class PreferenceError extends Error {
     message: string,
     readonly key?: string,
     readonly revisions?: Record<string, number>,
+    readonly field?: string,
   ) {
     super(message);
     this.name = 'PreferenceError';

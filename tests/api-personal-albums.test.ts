@@ -369,7 +369,7 @@ Deno.test('API personal albums: strict native auth/query rules and empty caller 
           await error(
             await f.get(`${base}?${query}`, credential),
             400,
-            'invalid_field',
+            query.endsWith('&username=bob') ? 'unknown_field' : 'invalid_field',
           );
         }
         await error(

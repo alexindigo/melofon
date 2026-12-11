@@ -121,7 +121,8 @@ Deno.test('API browse cache: conditional reads still authenticate, validate quer
       await error(
         await f.get(`${path}?unknown=1`, credential, { 'If-None-Match': '*' }),
         400,
-        'invalid_field',
+        'unknown_field',
+        'unknown',
       );
       await error(
         await f.get('/api/v1/songs/missing', credential, {

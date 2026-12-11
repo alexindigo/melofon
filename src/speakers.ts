@@ -18,10 +18,12 @@ function fields(input: unknown, allowed: string[]): Record<string, unknown> {
       'Speaker configuration must be an object',
     );
   }
-  if (Object.keys(input).some((key) => !allowed.includes(key))) {
+  const unknown = Object.keys(input).find((key) => !allowed.includes(key));
+  if (unknown !== undefined) {
     throw new SpeakerError(
       'unknown_field',
       'Unknown speaker configuration field',
+      unknown,
     );
   }
   return input as Record<string, unknown>;
@@ -29,7 +31,11 @@ function fields(input: unknown, allowed: string[]): Record<string, unknown> {
 
 function strategy(value: unknown) {
   if (!isConnectionStrategy(value)) {
-    throw new SpeakerError('invalid_field', 'Invalid connection strategy');
+    throw new SpeakerError(
+      'invalid_field',
+      'Invalid connection strategy',
+      'strategy',
+    );
   }
   return value;
 }
@@ -255,7 +261,11 @@ export function createSpeakers(deps: {
       }
       const body = fields(input, ['pin']);
       if (typeof body.pin !== 'string' || !/^[0-9]{4}$/.test(body.pin)) {
-        throw new SpeakerError('invalid_field', 'PIN must contain four digits');
+        throw new SpeakerError(
+          'invalid_field',
+          'PIN must contain four digits',
+          'pin',
+        );
       }
       requireRow(id);
       if (!deps.submitPin) throw new Error('Speaker pairing unavailable');
@@ -278,7 +288,11 @@ export function createSpeakers(deps: {
         typeof body.password !== 'string' || body.password.includes('\0') ||
         new TextEncoder().encode(body.password).length > 4096
       ) {
-        throw new SpeakerError('invalid_field', 'Invalid speaker password');
+        throw new SpeakerError(
+          'invalid_field',
+          'Invalid speaker password',
+          'password',
+        );
       }
       return await password(id, body.password);
     },

@@ -9,6 +9,11 @@ grows additively. `GET /api/v1/server` and the WebSocket `hello` advertise
 The WebSocket sends collection-named invalidations with `{ids, aspects}`;
 `ids: "*"` means refetch the whole collection. See
 [Compatibility](API.md#compatibility) and [Events](API.md#events).
+
+Native JSON errors use `{code, message, details?}` with one HTTP status per
+code. Use `code` for branching and `details.field` to identify an invalid or
+unknown input field. Malformed resource IDs in paths return 404 `not_found`.
+See [Errors](API.md#errors) for codes and details.
 HTTP 401 means not signed in (including rejected sign-in credentials).
 Wrong current password and admin self-reset return 403.
 
@@ -355,7 +360,7 @@ The response contains `version`, `count` and added `items` in the queue-read
 shape. Core resolves and prepares the batch before mutation; unavailable media,
 start refusal and overflow leave the queue untouched. `playback.queueLimit`
 defaults to 8192 entries per player; overflow returns 409 `queue_limit` with
-`limit`, never a partial addition. OwnTone retains its existing add wire shape
+`details.limit`, never a partial addition. OwnTone retains its existing add wire shape
 and legacy playback-position semantics, subject to the same core queue limit.
 
 Player state includes `queueVersion`. `GET /api/v1/players/{id}/queue` reads
@@ -395,7 +400,7 @@ clamped to the end; moving preserves the current song, spot and source lifetime.
 `DELETE .../queue/items/{entryId}` removes one occurrence; `DELETE .../queue`
 clears and stops. Both DELETE routes accept optional `?expectedVersion=12`.
 PATCH's `expectedVersion` is optional too. A stale version returns 409
-`queue_conflict` with the current `version`, without applying the edit. Missing
+`queue_conflict` with the current `details.version`, without applying the edit. Missing
 entries return 404. Removing the current song chooses its successor and keeps
 play/pause; removing the tail stops without wrapping, regardless of repeat.
 

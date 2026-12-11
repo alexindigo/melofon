@@ -3,7 +3,7 @@ import type {
   HatRequest,
   PlayerQueueReference,
 } from '#melofon/types.ts';
-import { core, fail } from '#melofon/errors.ts';
+import { core, invalidField, unknownField } from '#melofon/errors.ts';
 import { fields } from '#melofon/input.ts';
 import { source } from '#melofon/libraries.ts';
 import { playerId, queueEntryPayload } from '#melofon/players.ts';
@@ -11,7 +11,7 @@ import { addQueueDestination } from '#melofon/queue-edit.ts';
 
 function reference(value: unknown): PlayerQueueReference {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    fail(400, 'invalid_field', 'Invalid queue reference');
+    invalidField('references', 'Invalid queue reference');
   }
   const row = value as Record<string, unknown>;
   const keys = row.kind === 'url'
@@ -19,9 +19,8 @@ function reference(value: unknown): PlayerQueueReference {
     : row.kind === 'folder'
     ? ['kind', 'libraryId', 'path']
     : ['kind', 'id'];
-  if (Object.keys(row).some((key) => !keys.includes(key))) {
-    fail(400, 'unknown_field', 'Unknown reference field');
-  }
+  const unknown = Object.keys(row).find((key) => !keys.includes(key));
+  if (unknown !== undefined) unknownField(unknown, 'Unknown reference field');
   if (row.kind === 'url' && typeof row.url === 'string' && row.url) {
     return { kind: row.kind, url: row.url };
   }
@@ -38,7 +37,7 @@ function reference(value: unknown): PlayerQueueReference {
   ) {
     return { kind: row.kind, id: row.id };
   }
-  fail(400, 'invalid_field', 'Invalid queue reference');
+  invalidField('references', 'Invalid queue reference');
 }
 
 export default async function (request: HatRequest, context: HatContext) {
@@ -49,12 +48,12 @@ export default async function (request: HatRequest, context: HatContext) {
     'startPlaying',
   ]);
   if (!Array.isArray(body.references) || !body.references.length) {
-    fail(400, 'invalid_field', 'references must be a nonempty array');
+    invalidField('references', 'references must be a nonempty array');
   }
   const references = body.references.map(reference);
   for (const key of ['clear', 'startPlaying']) {
     if (body[key] !== undefined && typeof body[key] !== 'boolean') {
-      fail(400, 'invalid_field', `${key} must be a boolean`);
+      invalidField(key, `${key} must be a boolean`);
     }
   }
   const where = addQueueDestination(body.where);

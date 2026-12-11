@@ -53,7 +53,7 @@ export function createLibraries(store: Store, options: {
   const log = options.log ?? scopedLog('libraries');
   const nameOf = (name: string) => {
     if (typeof name !== 'string' || !name.trim()) {
-      throw new LibraryError('invalid_field', 'name must not be empty');
+      throw new LibraryError('invalid_field', 'name must not be empty', 'name');
     }
     return name.trim();
   };

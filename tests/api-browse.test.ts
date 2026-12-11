@@ -224,7 +224,8 @@ Deno.test('API browse: auth precedence, missing songs, strict queries and admin 
           await error(
             await f.get(path + query, credential),
             400,
-            'invalid_field',
+            'unknown_field',
+            new URLSearchParams(query).keys().next().value,
           );
         }
         const response = await f.json(path, 'POST', {}, credential);

@@ -12,7 +12,11 @@ export type LibraryErrorCode =
 
 export class LibraryError extends Error {
   override name = 'LibraryError';
-  constructor(public readonly code: LibraryErrorCode, message: string) {
+  constructor(
+    public readonly code: LibraryErrorCode,
+    message: string,
+    readonly field?: string,
+  ) {
     super(message);
   }
 }

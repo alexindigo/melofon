@@ -1,15 +1,13 @@
 import type { HatContext, HatRequest, LogQuery } from '#melofon/types.ts';
-import { core, fail } from '#melofon/errors.ts';
+import { core, invalidField } from '#melofon/errors.ts';
+import { queryFields } from '#melofon/input.ts';
 export default async function (request: HatRequest, context: HatContext) {
-  const params = new URL(request._raw.url).searchParams;
-  for (const key of params.keys()) {
-    if (
-      !['after', 'level', 'component', 'limit'].includes(key) ||
-      params.getAll(key).length !== 1
-    ) {
-      fail(400, 'invalid_field', 'Unknown or repeated log parameter');
-    }
-  }
+  const params = queryFields(new URL(request._raw.url).searchParams, [
+    'after',
+    'level',
+    'component',
+    'limit',
+  ]);
   const integer = (key: string, fallback: number, max: number) => {
     const raw = params.get(key);
     if (raw === null) return fallback;
@@ -18,7 +16,7 @@ export default async function (request: HatRequest, context: HatContext) {
       !/^\d+$/.test(raw) || !Number.isSafeInteger(n) ||
       n < (key === 'after' ? 0 : 1) || n > max
     ) {
-      fail(400, 'invalid_field', `Invalid ${key}`);
+      invalidField(key, `Invalid ${key}`);
     }
     return n;
   };
@@ -27,11 +25,11 @@ export default async function (request: HatRequest, context: HatContext) {
     level !== null &&
     !['debug', 'info', 'notice', 'warn', 'error', 'fatal'].includes(level)
   ) {
-    fail(400, 'invalid_field', 'Invalid level');
+    invalidField('level', 'Invalid level');
   }
   const component = params.get('component');
   if (component !== null && !/^[a-zA-Z0-9_.:-]+$/.test(component)) {
-    fail(400, 'invalid_field', 'Invalid component');
+    invalidField('component', 'Invalid component');
   }
   const query: LogQuery = {
     after: integer('after', 0, 9007199254740991),

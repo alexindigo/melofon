@@ -11,7 +11,7 @@ import {
 
 export default async function (request: HatRequest, context: HatContext) {
   if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
-    fail(400, 'upgrade_required', 'WebSocket upgrade required');
+    fail(426, 'upgrade_required', 'WebSocket upgrade required');
   }
   await checkOrigin(request, context);
   const { sessions, notify, state } = context.app;

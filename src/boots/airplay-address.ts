@@ -14,6 +14,7 @@ export function normalizeAirplayAddress(value: string): string {
     throw new SpeakerError(
       'invalid_field',
       'Address must be an IPv4 address or DNS host name',
+      'address',
     );
   }
   return host;

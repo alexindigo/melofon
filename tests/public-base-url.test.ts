@@ -661,8 +661,8 @@ Deno.test('base URL: settings API rejects malformed values atomically and accept
         }, signed.cookie);
         assertEquals(response.status, 400, JSON.stringify(value));
         const body = await response.json();
-        assertEquals([body.code, body.key], [
-          'invalid_value',
+        assertEquals([body.code, body.details.key], [
+          'invalid_field',
           'server.baseUrl',
         ]);
         await f.rest('', 'ping.view');

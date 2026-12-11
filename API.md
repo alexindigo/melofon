@@ -49,21 +49,24 @@ the same origin rule even though the upgrade uses GET.
 Where specified, send a UTF-8 JSON object with
 `Content-Type: application/json`, even for an empty `{}` command. Invalid
 JSON, arrays, primitives and empty bodies on JSON routes give `not_json`.
-Fixed-field bodies reject extra keys with `unknown_field`; invalid,
-missing or incorrectly typed fields can give `invalid_field`. Some
-structured values use `invalid_value` and their own key validation (see
-the route). JSON writes default to a 64 KiB cap; the saved-queue PUT uses
+Undeclared keys in fixed-field bodies and query strings give `unknown_field`;
+invalid, missing or incorrectly typed fields can give `invalid_field`.
+JSON writes default to a 64 KiB cap; the saved-queue PUT uses
 2 MiB. Caps apply even without `Content-Length`. Raw artwork uploads
 have a separate limit. Server player queues default to at most 8192
 entries each (`playback.queueLimit`). Sign-in rate limits are keyed by
 case-insensitive username and the transport peer address. A rate-limit
-response includes `Retry-After` in seconds.
+response includes `Retry-After` in seconds when the retry interval is known.
 
 ### Errors
 
-Normal native JSON errors have `code` and `message`; use `code`, not the
-message text, for branching. Some include the extra fields below. A
-method miss can include an `Allow` header. Media HTTP responses and
+Native JSON errors use `{code, message, details?}`. Branch on `code`, not
+the human-readable `message`. Each code has one HTTP status. Validation
+errors identify the input in `details.field`; for `unknown_field`, this
+is the unrecognized key. Other structured error data, including `limit`,
+`version`, `key` and `revisions`, also belongs under `details`. Malformed
+resource IDs in paths return 404 `not_found`, like IDs that do not exist.
+A method miss can include an `Allow` header. Media HTTP responses and
 embedded status diagnostics are not always API error envelopes.
 
 | Code                                                                                                                                                          | HTTP status | Meaning or extra fields                                                                             |
@@ -73,27 +76,26 @@ embedded status diagnostics are not always API error envelopes.
 | `invalid_image`, `unsupported_protocol`, `pairing_unavailable`                                                                                                | 400         | Invalid artwork, unsupported speaker protocol, or unavailable pairing.                              |
 | `password_too_short`, `host_not_requested`                                                                                                                    | 400         | Password below policy, or plugin host not requested by its manifest.                                |
 | `path_not_absolute`, `path_not_found`, `path_not_directory`, `path_unreadable`, `path_overlaps`, `path_duplicate`, `path_in_data_dir`, `path_outside_library` | 400         | Invalid library or scan scope path.                                                                 |
-| `invalid_value`, `unknown_preference`                                                                                                                         | 400         | Invalid setting, capability or preference value, or unknown preference; may include `key`.          |
-| `unknown_setting`                                                                                                                                             | 400, 404    | Unknown setting in a write (400) or missing setting on single-key GET (404); includes `key`.        |
-| `upgrade_required`                                                                                                                                            | 400         | The events route requires a WebSocket upgrade.                                                      |
+| `unknown_preference`                                                                                                                                          | 400         | Unknown preference; includes `details.key`.                                                         |
 | `unauthenticated`, `invalid_credentials`                                                                                                                      | 401         | No valid session or incorrect sign-in credentials.                                                  |
 | `forbidden`, `origin`                                                                                                                                         | 403         | Role or ownership failure, admin self-reset, or origin check failed.                                |
 | `wrong_password`                                                                                                                                              | 403         | Incorrect current password on a password change.                                                    |
 | `not_found`, `missing_reference`, `missing_entry`                                                                                                             | 404         | Missing or invisible resource, referenced media, or queue occurrence.                               |
+| `unknown_setting`                                                                                                                                             | 404         | Undeclared setting in a read or write; includes `details.key`.                                      |
 | `method_not_allowed`                                                                                                                                          | 405         | Method not available at this path.                                                                  |
-| `name_taken`, `last_admin`                                                                                                                                    | 409         | Username in use or attempted demotion of the last admin.                                            |
-| `name_conflict`, `last_player`, `default_player`                                                                                                              | 409         | Player name collision or attempt to delete the last or default player.                              |
-| `queue_limit`, `queue_conflict`                                                                                                                               | 409         | Queue capacity exceeded (`limit`) or stale edit (`version` is the current version).                 |
-| `revision_conflict`                                                                                                                                           | 409         | Optimistic settings/preferences write failed; may include `key` or a `revisions` map.               |
+| `name_conflict`                                                                                                                                               | 409         | Username or player name already in use.                                                             |
+| `last_admin`, `last_player`, `default_player`                                                                                                                 | 409         | Attempt to demote the last admin or delete the last or default player.                              |
+| `queue_limit`, `queue_conflict`                                                                                                                               | 409         | Queue capacity exceeded (`details.limit`) or stale edit (`details.version` is the current version). |
+| `revision_conflict`                                                                                                                                           | 409         | Optimistic settings/preferences write failed; may include `details.key` or `details.revisions`.     |
 | `no_target`, `target_unavailable`, `playback_cancelled`, `playback_conflict`                                                                                  | 409         | No usable speaker target, cancelled playback, or stale client playback report.                      |
 | `not_adopted`, `already_adopted`, `speaker_in_use`, `speaker_busy`, `pairing_required`                                                                        | 409         | Speaker state prevents the requested operation.                                                     |
 | `hat_failed`, `hat_reserved`, `hat_self`, `activation_failed`                                                                                                 | 409         | Hat in failed state, reserved setup hat, self-deactivation, or listener activation failure.         |
-| `too_large`                                                                                                                                                   | 400, 413    | Per-user preference quota (400) or request/capability/artwork size limit (413).                     |
+| `too_large`                                                                                                                                                   | 413         | Per-user preference quota or request, capability, or artwork size limit exceeded.                   |
 | `unsupported_media_type`                                                                                                                                      | 415         | Expected `application/json`.                                                                        |
 | `incompatible_media`                                                                                                                                          | 422         | No compatible stream, including an unavailable requested encoder.                                   |
-| `too_many_attempts`                                                                                                                                           | 429         | Sign-in temporarily locked out; observe `Retry-After`.                                              |
+| `upgrade_required`                                                                                                                                            | 426         | The events route requires a WebSocket upgrade.                                                      |
+| `too_many_attempts`                                                                                                                                           | 429         | Sign-in temporarily locked out; observe `Retry-After` when present.                                 |
 | `internal_error`                                                                                                                                              | 500         | Unexpected error or media preparation failed.                                                       |
-| `cannot_stream_media`                                                                                                                                         | 500         | Stream inspection or creation failure; the generic 500 handler can expose this as `internal_error`. |
 | `persistence_failed`                                                                                                                                          | 500         | Could not save speaker configuration.                                                               |
 | `secret_missing`, `secret_unavailable`, `invalid_ciphertext`, `unsupported_ciphertext`, `authentication_failed`                                               | 500         | Saved speaker credential configuration, encryption or recovery error.                               |
 | `closed`                                                                                                                                                      | 503         | Player registry closed.                                                                             |
@@ -121,7 +123,7 @@ embedded status diagnostics are not always API error envelopes.
   Artwork bytes and audio use their own HTTP cache behavior.
 - `expectedVersion` is an optional optimistic queue edit precondition on
   the routes that accept it, not an HTTP ETag. A stale edit is rejected
-  with 409 `queue_conflict` and the current queue `version`.
+  with 409 `queue_conflict` and the current queue version in `details.version`.
 
 Read routes take no request body. Where a route has no parameters listed,
 it defines none. Unlisted cache behavior means the handler does not set
@@ -152,7 +154,7 @@ sending its new options. Ignore feature names you do not recognize.
 (e.g. browser WebSocket on the same origin) or a Bearer header if your
 WebSocket client supports it. Apply the origin rule above. There is no
 query credential, subscription filter, or client message protocol. A
-regular signed-in GET gives 400 `upgrade_required`; a missing login or
+regular signed-in GET gives 426 `upgrade_required`; a missing login or
 bad origin is rejected as above. Not a cacheable read.
 
 | JSON frame                                                                           | When it arrives                                                                                                           |
@@ -327,8 +329,8 @@ still appear in `revisions` without a value in `preferences`.
 Pass `null` for a key to reset it. `revisions` may contain a nonnegative
 safe integer for any changed key; omitted keys are unconditional. 200
 same snapshot as GET. Returns `unknown_preference` for unknown keys,
-`invalid_value` for invalid shapes or values, `revision_conflict` if
-an expected revision differs, or `too_large` if serialized `ui.*`
+`invalid_field` for invalid shapes or values, `revision_conflict` if
+an expected revision differs, or 413 `too_large` if serialized `ui.*`
 preferences exceed `preferences.uiMaxBytes` (default 65536). Emits
 `preferences` for the changed keys.
 
@@ -417,7 +419,7 @@ lowercased and checked against `^[a-z0-9][a-z0-9._+-]*$`; token lists
 deduplicate. All numeric limits are positive safe integers (bitrates in
 bits/s). Limitation values are nonempty lists of integer strings, except
 `audioProfile`, which takes tokens and only equality comparisons. Invalid
-or unknown fields here return `invalid_value`, not `unknown_field`.
+values give `invalid_field`; unknown keys give `unknown_field`.
 Both input and normalized JSON must fit `stream.capabilitiesMaxBytes`
 (default 65536), or the route returns `too_large` (413).
 
@@ -963,8 +965,8 @@ removed.
 **Signed in.** Fetch image bytes. Use the `Artwork.url` from a catalog
 response. The path segment is an encoded `kind:id`, where `kind` is
 `song`, `album`, `artist`, `playlist`, `podcast` or `radio` and `id` is
-the entity ID. Malformed references give `invalid_field`; unknown or
-invisible entities give `not_found`.
+the entity ID. Malformed references and unknown or invisible entities give
+404 `not_found`.
 
 | Query parameter | Meaning                                                                                                                                   |
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1018,7 +1020,8 @@ Without one it tries MP3 transcoding, not arbitrary original bytes.
 | `maxBitRate`    | Integer 1-9007199254740 in kbps. Replaces the session's bitrate ceilings for this request; encoder limits still apply. Does not select a different codec by itself. |
 | `offset`        | Integer 0-9007199254740 in seconds, default 0. Seeks a transcode; original files ignore it.                                                                         |
 
-Unknown, repeated or malformed query parameters give `invalid_field`.
+Unknown query keys give `unknown_field`; repeated or malformed parameters
+give `invalid_field`.
 An unknown ID gives `not_found`; no compatible stream or a requested
 encoder that is unavailable gives 422 `incompatible_media`. Stream
 preparation can fail with `internal_error`. Options do not change the
@@ -1118,9 +1121,9 @@ not use the session audio declaration.
 | `size`          | Exact `WIDTHxHEIGHT`, as an alternative to attaching dimensions to a bitrate. Both dimensions must be even safe integers of at least 2 and no larger than the source or the server limit. |
 | `audioTrack`    | Nonnegative safe integer demuxer stream index from the video audio facts. Omit for the server's default selection. The selected audio is multiplexed into each rendition.                 |
 
-Unknown and repeated parameters (other than master `bitRate`), unknown
-audio tracks, conflicting dimensions and requests outside admission limits
-give `invalid_field`. Settings `media.hls.maxRenditions`,
+Unknown query keys give `unknown_field`. Repeated parameters (other than
+master `bitRate`), unknown audio tracks, conflicting dimensions and requests
+outside admission limits give `invalid_field`. Settings `media.hls.maxRenditions`,
 `media.hls.maxDimension` and `media.hls.maxKbps` default to 8, 4096
 and 100000 respectively. Unknown and non-video IDs give `not_found`;
 media preparation failure can give `internal_error`.
@@ -1140,8 +1143,8 @@ Example query from `tests/api-hls.test.ts`:
 index. Follow the segment URL from the media playlist, keeping its
 rendition query: `bitRate`, `size`, `audioTrack` as above, but no
 repetitions. 200 `video/MP2T` bytes, `Cache-Control: no-store`. Invalid
-indexes or rendition parameters give `invalid_field`; unknown
-segments or videos give `not_found`. Media preparation failure can give
+rendition parameters give `invalid_field`; malformed indexes, unknown
+segments or unknown videos give `not_found`. Media preparation failure can give
 `internal_error`.
 
 ### Players and speakers
@@ -1401,8 +1404,8 @@ type QueuePage = {
 
 `startIndex` is the view's first whole-queue index; `total` counts all
 items in the view before paging. Item positions count from the queue
-head. Out-of-range offsets return an empty page. Duplicate or unknown
-query keys and invalid values give `invalid_field`. Discard accumulated
+head. Out-of-range offsets return an empty page. Duplicate query keys and
+invalid values give `invalid_field`; unknown keys give `unknown_field`. Discard accumulated
 pages when `version` changes, or when `currentEntryId` changes while
 paging `upNext`. Navigation can change the current occurrence without
 changing the version; edits and media fact changes can change it.
@@ -1915,7 +1918,7 @@ No passwords, session keys or session objects are included.
 | `displayName` | string                | Omit or send `""` to use the username.                             |
 | `email`       | string                | Omit or send `""` for no email.                                    |
 
-201 `User` (no session is created). Returns `name_taken` for a duplicate
+201 `User` (no session is created). Returns `name_conflict` for a duplicate
 username and `password_too_short` for a short password. Emits `users` and `me`.
 
 Example from `tests/api-admin-users.test.ts`:
@@ -1939,7 +1942,7 @@ Example from `tests/api-admin-users.test.ts`:
 displayName?: string | null, email?: string | null, role?: "user" | "admin"}`.
 Omitted fields stay unchanged, `null` or `""` clears email or restores
 the username as the display name. Username validation is the same as on
-create. 200 `User`. Returns `not_found`, `name_taken` or `last_admin` as
+create. 200 `User`. Returns `not_found`, `name_conflict` or `last_admin` as
 applicable. Existing sessions use the new role on subsequent requests.
 Emits `users` and `me`.
 
@@ -2106,9 +2109,9 @@ reported in `lastError`, not as an HTTP error from this endpoint.
 #### `GET /api/v1/admin/scans/last/problems`
 
 **Admin.** Read problems from the latest committed scan of each library.
-Optional `library` query parameter filters to one library ID. Empty,
-repeated or unknown query parameters return `invalid_field`; an unknown
-library returns `not_found`. 200 `{problems: ScanProblem[], truncated: boolean}`.
+Optional `library` query parameter filters to one library ID. Empty or
+repeated values give `invalid_field`, unknown query keys give `unknown_field`,
+and an unknown library gives `not_found`. 200 `{problems: ScanProblem[], truncated: boolean}`.
 Ordered by library ID, path, then kind; capped by `scan.problemListLimit`
 (default 1000), with `truncated: true` if additional problems exist.
 
@@ -2161,7 +2164,7 @@ See [Settings](#settings) for built-in keys.
 #### `GET /api/v1/admin/settings/{key}`
 
 **Admin.** Read one declared key (its full dotted name as a path segment).
-200 `Setting`, or 404 `unknown_setting` with `key`.
+200 `Setting`, or 404 `unknown_setting` with `details.key`.
 
 #### `PATCH /api/v1/admin/settings`
 
@@ -2178,10 +2181,11 @@ Keys must be declared and distinct. Each change has a schema-typed
 without rolling back its revision. Optional `revision` is a nonnegative
 safe integer; leaving it out makes the write unconditional for that key.
 200 `{settings: Setting[]}` for the changed keys in request order; an
-empty batch returns `{settings: []}`. Unknown keys return 400
-`unknown_setting`; invalid shapes or values return `invalid_value`.
+empty batch returns `{settings: []}`. Undeclared setting keys return 404
+`unknown_setting`; invalid shapes or values return `invalid_field`, and
+extra keys in a change give `unknown_field`.
 A stale revision rejects the whole batch with `revision_conflict` and
-a `revisions` map of conflicting keys to current revisions. Nonempty
+a `details.revisions` map of conflicting keys to current revisions. Nonempty
 commits emit `settings` to admins. Changing `playback.shuffleMethod`
 also emits `players` (`options`) for players with shuffle on, plus `queue`
 for each whose queue version changes. `playback.reshuffleOnAdd` has no
@@ -2261,7 +2265,7 @@ Revisions use the full setting keys: `lookups.plugin.<id>.enabled`,
 | `revisions` | object           | Optional expected revisions, keyed by the full keys of changed fields and given as nonnegative safe integers.          |
 
 Omitted fields are unchanged. 200 `PluginDetail`; a worker may still be
-`starting`. Returns `not_found`, `invalid_value`, `host_not_requested`
+`starting`. Returns `not_found`, `invalid_field`, `unknown_field`, `host_not_requested`
 if a host is outside the manifest request, or `revision_conflict` if any
 expected revision is stale. Revisions are shared with the general settings
 API. Emits `settings` for changed keys and `plugins` for configuration
@@ -2331,7 +2335,8 @@ Example from `tests/api-hats.test.ts`:
 | `level`     | `debug`, `info`, `notice`, `warn`, `error`, `fatal` | Minimum severity; omitted includes all levels.              |
 | `component` | string matching `^[a-zA-Z0-9_.:-]+$`                | Exact case-sensitive component match; omitted includes all. |
 
-Unknown, repeated or invalid parameters return `invalid_field`. 200
+Unknown query keys give `unknown_field`; repeated or invalid parameters
+give `invalid_field`. 200
 `{records: LogRecord[], next: number | null}` in ascending sequence
 order. If more matching records are retained, use `next` as `after`;
 otherwise `next` is `null`. Old records can be evicted between requests.

@@ -1,5 +1,5 @@
 import type { HatContext, HatRequest } from './types.ts';
-import { core, fail } from './errors.ts';
+import { core, invalidField } from './errors.ts';
 import { fields } from './input.ts';
 import { source } from './libraries.ts';
 import { playerId } from './players.ts';
@@ -20,12 +20,12 @@ export async function copyQueue(
     !Number.isSafeInteger(body.targetPlayerId) ||
     Number(body.targetPlayerId) < 1
   ) {
-    fail(400, 'invalid_field', 'targetPlayerId must be a positive integer');
+    invalidField('targetPlayerId', 'targetPlayerId must be a positive integer');
   }
   if (
     body.startPlaying !== undefined && typeof body.startPlaying !== 'boolean'
   ) {
-    fail(400, 'invalid_field', 'startPlaying must be a boolean');
+    invalidField('startPlaying', 'startPlaying must be a boolean');
   }
   const options = {
     mode,

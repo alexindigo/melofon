@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertNotEquals } from '@std/assert';
-import { apiFixture } from './helpers/api.ts';
+import { apiFixture, error } from './helpers/api.ts';
 import { tagged } from './helpers/tagged.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { createLibrary } from '../src/library.ts';
@@ -116,13 +116,6 @@ async function searchFixture() {
     await Deno.remove(root, { recursive: true });
     throw error;
   }
-}
-
-async function error(response: Response, status: number, code: string) {
-  assertEquals(response.status, status);
-  const body = await response.json();
-  assertEquals(body.code, code);
-  assertEquals(Object.keys(body).sort(), ['code', 'message']);
 }
 
 Deno.test('API search: independent bounded category pages have exact totals, folded name/ID ties and shared native DTOs', async () => {
@@ -402,7 +395,9 @@ Deno.test('API search: strict per-category paging, library validation, authentic
       await error(
         await f.get(base + query, credential, { 'If-None-Match': '*' }),
         400,
-        'invalid_field',
+        /^\?(unknown|offset|limit|sort)=/.test(query)
+          ? 'unknown_field'
+          : 'invalid_field',
       );
     }
     await error(

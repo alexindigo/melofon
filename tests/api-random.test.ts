@@ -413,7 +413,7 @@ Deno.test('API random: strict seed vocabulary, authentication and source validat
           await error(
             await f.get(path + query, credential, { 'If-None-Match': '*' }),
             400,
-            'invalid_field',
+            query.endsWith('&unknown=1') ? 'unknown_field' : 'invalid_field',
           );
         }
         await error(

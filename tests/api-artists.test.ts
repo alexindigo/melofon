@@ -483,7 +483,7 @@ Deno.test('API artists: strict queries, absent scopes/resources, auth precedence
           await error(
             await f.get(path + query, credential, { 'If-None-Match': '*' }),
             400,
-            'invalid_field',
+            query === '?unknown=1' ? 'unknown_field' : 'invalid_field',
           );
         }
         await error(
@@ -517,14 +517,15 @@ Deno.test('API artists: strict queries, absent scopes/resources, auth precedence
           await error(
             await f.get(path + query, credential, { 'If-None-Match': '*' }),
             400,
-            'invalid_field',
+            query === '?genre=Jazz' ? 'unknown_field' : 'invalid_field',
           );
         }
       }
       await error(
         await f.get(`${base}/${beta.id}?limit=1`, credential),
         400,
-        'invalid_field',
+        'unknown_field',
+        'limit',
       );
       for (const suffix of ['', '/albums']) {
         await error(

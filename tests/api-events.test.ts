@@ -295,7 +295,7 @@ Deno.test('events: authentication and Origin reject before 101; plain authentica
     );
     await error(
       await f.get('/api/v1/events', bearer.credential),
-      400,
+      426,
       'upgrade_required',
     );
   } finally {

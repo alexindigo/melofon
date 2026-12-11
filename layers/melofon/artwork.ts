@@ -23,7 +23,7 @@ function artworkRef(id: string): ArtworkRef {
   if (
     colon < 1 || !id.slice(colon + 1) ||
     !['song', 'album', 'artist', 'playlist', 'podcast', 'radio'].includes(kind)
-  ) fail(400, 'invalid_field', 'Invalid artwork id');
+  ) fail(404, 'not_found', 'Invalid artwork id');
   return { kind: kind as ArtworkRef['kind'], id: id.slice(colon + 1) };
 }
 

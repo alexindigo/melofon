@@ -1,5 +1,5 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
-import { core, fail } from '#melofon/errors.ts';
+import { core, fail, invalidField } from '#melofon/errors.ts';
 import { fields } from '#melofon/input.ts';
 import { savedQueue } from '#melofon/queue.ts';
 
@@ -9,19 +9,18 @@ export default async function (_request: HatRequest, context: HatContext) {
   const body = fields(context, ['songIds', 'currentIndex', 'positionMs']);
   const songIds = body.songIds;
   if (!Array.isArray(songIds) || songIds.some((id) => typeof id !== 'string')) {
-    fail(400, 'invalid_field', 'songIds must be an array of strings');
+    invalidField('songIds', 'songIds must be an array of strings');
   }
   for (const key of ['currentIndex', 'positionMs']) {
     if (
       body[key] !== undefined &&
       (!Number.isSafeInteger(body[key]) || (body[key] as number) < 0)
-    ) fail(400, 'invalid_field', `${key} must be a non-negative integer`);
+    ) invalidField(key, `${key} must be a non-negative integer`);
   }
   const currentIndex = body.currentIndex as number | undefined;
   if (songIds.length > 0 && (currentIndex ?? 0) >= songIds.length) {
-    fail(
-      400,
-      'invalid_field',
+    invalidField(
+      'currentIndex',
       'currentIndex must identify an entry in the queue',
     );
   }
