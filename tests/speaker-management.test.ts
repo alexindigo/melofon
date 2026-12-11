@@ -375,6 +375,7 @@ Deno.test('speaker HTTP address/adopt/strategy configuration is durable without 
         }),
         400,
         'invalid_field',
+        'connectionStrategy',
       );
       for (let i = 0; i < 2; i++) {
         const adopted = await t.speaker(

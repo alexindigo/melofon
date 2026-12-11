@@ -1008,6 +1008,7 @@ export interface HlsOptions {
   width?: number;
   height?: number;
   audioTrack?: number;
+  dimensionField?: 'size' | 'bitRate';
 }
 export interface HlsView {
   width: number;

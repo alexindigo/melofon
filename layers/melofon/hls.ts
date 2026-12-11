@@ -36,7 +36,8 @@ export function hlsOptions(request: HatRequest, master = true): HlsOptions[] {
       invalidField('size', 'Specify HLS dimensions only once');
     }
     const size = embeddedSize ?? params.get('size');
-    let dimensions: Pick<HlsOptions, 'width' | 'height'> = {};
+    let dimensions: Pick<HlsOptions, 'width' | 'height' | 'dimensionField'> =
+      {};
     if (size != null) {
       const field = embeddedSize === undefined ? 'size' : 'bitRate';
       if (!/^\d+x\d+$/.test(size)) {
@@ -48,7 +49,7 @@ export function hlsOptions(request: HatRequest, master = true): HlsOptions[] {
       if (width % 2 || height % 2) {
         invalidField(field, 'HLS dimensions must be even');
       }
-      dimensions = { width, height };
+      dimensions = { width, height, dimensionField: field };
     }
     return {
       ...(rate === undefined

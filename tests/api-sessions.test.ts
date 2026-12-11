@@ -62,7 +62,7 @@ Deno.test('API sessions: two devices, selective revoke, ownership, and sign out 
   }
 });
 
-Deno.test('API password: re-proof and minimum; success ends current and other sessions, new password signs in', async () => {
+Deno.test('API password: re-proof; success ends current and other sessions, new password signs in', async () => {
   const f = await apiFixture();
   try {
     const a = await f.login();
@@ -74,14 +74,6 @@ Deno.test('API password: re-proof and minimum; success ends current and other se
       }, a.credential),
       403,
       'wrong_password',
-    );
-    await error(
-      await f.json('/api/v1/me/password', 'PUT', {
-        current: 'password-admin',
-        new: 'short',
-      }, a.credential),
-      400,
-      'password_too_short',
     );
     const response = await f.json('/api/v1/me/password', 'PUT', {
       current: 'password-admin',
@@ -107,6 +99,46 @@ Deno.test('API password: re-proof and minimum; success ends current and other se
     );
     const next = await f.login('cookie', 'admin', 'password-next');
     assertEquals(next.body.user.username, 'admin');
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('API password: minimum length names the rejected input on each route', async () => {
+  const f = await apiFixture();
+  try {
+    const { credential } = await f.login('bearer');
+    const user = await f.auth.users.create(f.admin.id, {
+      username: 'reader',
+      password: 'password-reader',
+      role: 'user',
+    });
+    for (
+      const [path, body] of [
+        [
+          '/api/v1/me/password',
+          { current: 'password-admin', new: 'short' },
+        ],
+        [`/api/v1/admin/users/${user.id}/password`, { new: 'short' }],
+      ] as const
+    ) {
+      await error(
+        await f.json(path, 'PUT', body, credential),
+        400,
+        'password_too_short',
+        'new',
+      );
+    }
+    await error(
+      await f.json('/api/v1/admin/users', 'POST', {
+        username: 'new-reader',
+        password: 'short',
+        role: 'user',
+      }, credential),
+      400,
+      'password_too_short',
+      'password',
+    );
   } finally {
     await f.close();
   }

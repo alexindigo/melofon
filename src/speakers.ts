@@ -34,7 +34,7 @@ function strategy(value: unknown) {
     throw new SpeakerError(
       'invalid_field',
       'Invalid connection strategy',
-      'strategy',
+      'connectionStrategy',
     );
   }
   return value;
