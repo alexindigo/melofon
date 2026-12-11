@@ -74,7 +74,7 @@ for (const mode of ['cookie', 'bearer'] as const) {
       assertEquals(outputs!.get('changed')?.connectionStrategy, 'owntone');
 
       const reset = await f.json(base, 'PATCH', {
-        changes: [{ key, reset: true, revision: stored.revision }],
+        changes: [{ key, value: null, revision: stored.revision }],
       }, credential);
       assertEquals(reset.status, 200, await reset.clone().text());
       const fallback = (await reset.json()).settings[0];

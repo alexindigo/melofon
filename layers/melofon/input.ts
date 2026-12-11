@@ -45,7 +45,10 @@ export function nullableText(
   body: Record<string, unknown>,
   key: string,
 ): string | null | undefined {
-  return body[key] === null ? null : optionalText(body, key);
+  if (body[key] === null) return null;
+  const value = optionalText(body, key);
+  if (value === '') invalidField(key, `${key} must not be empty; use null`);
+  return value;
 }
 export function role(
   body: Record<string, unknown>,

@@ -652,7 +652,6 @@ Deno.test('base URL: settings API rejects malformed values atomically and accept
           'http://example.0x100000000/music',
           'http://example.0x1/music',
           '/music%',
-          null,
           7,
         ]
       ) {
@@ -700,6 +699,15 @@ Deno.test('base URL: settings API rejects malformed values atomically and accept
         'stored',
       ]);
       assertEquals(typeof item.schema.pattern, 'string');
+      await f.change(prefix, signed.cookie, '/reset-me');
+      await f.rest('/reset-me', 'ping.view');
+      const reset = await f.json(`/reset-me${settings}`, 'PATCH', {
+        changes: [{ key: 'server.baseUrl', value: null }],
+      }, signed.cookie);
+      assertEquals(reset.status, 200, await reset.clone().text());
+      const { settings: [restored] } = await reset.json();
+      assertEquals([restored.value, restored.source], ['', 'default']);
+      await f.rest('', 'ping.view');
     } finally {
       await f.close();
     }

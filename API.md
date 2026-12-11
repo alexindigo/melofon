@@ -282,9 +282,9 @@ session can return `unauthenticated`.
 #### `PATCH /api/v1/me`
 
 **Signed in.** Update profile fields. JSON `{displayName?: string | null,
-email?: string | null}`; omitted fields are unchanged. Use `null` or `""`
-to clear either field. Clearing the display name restores the username
-fallback. 200 `{me: Me}`.
+email?: string | null}`; omitted fields are unchanged. Use `null` to clear
+either field; blank strings are invalid. Clearing the display name restores
+the username fallback. 200 `{me: Me}`.
 Emits `me` and `users`. A concurrent revocation can return `unauthenticated`.
 
 #### `PUT /api/v1/me/password`
@@ -1461,12 +1461,13 @@ With `random`, the list shows the queue, not the sequence of random picks.
 **Signed in.** Expand references in supplied order, retaining duplicates,
 and insert the resulting occurrences using the requested placement.
 
-| Field          | Type                                               | Meaning                                                                                                                                 |
-| -------------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `references`   | nonempty array of references                       | See below; all references are resolved before committing the batch.                                                                     |
-| `where`        | `"end"`, `"next"`, `"mix"` or `{position: number}` | Defaults to `"end"`. `"next"` inserts after current or at index 0 if none. A position is a nonnegative safe integer clamped to the end. |
-| `clear`        | boolean                                            | Defaults to false. When true, clear the destination queue first; placement is then in an empty queue.                                   |
-| `startPlaying` | boolean                                            | Defaults to false. When true, start at the first added occurrence. Otherwise an insertion without clear preserves the current playback. |
+| Field             | Type                                               | Meaning                                                                                                                                 |
+| ----------------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `references`      | nonempty array of references                       | See below; all references are resolved before committing the batch.                                                                     |
+| `where`           | `"end"`, `"next"`, `"mix"` or `{position: number}` | Defaults to `"end"`. `"next"` inserts after current or at index 0 if none. A position is a nonnegative safe integer clamped to the end. |
+| `clear`           | boolean                                            | Defaults to false. When true, clear the destination queue first; placement is then in an empty queue.                                   |
+| `startPlaying`    | boolean                                            | Defaults to false. When true, start at the first added occurrence. Otherwise an insertion without clear preserves the current playback. |
+| `expectedVersion` | nonnegative safe integer                           | Optional destination queue version. A mismatch at the time of the edit returns 409 `queue_conflict` with the current `details.version`. |
 
 `"mix"` inserts the batch among entries after the current one (or anywhere
 if there is no current item), preserving the relative order of existing
@@ -1489,7 +1490,7 @@ and `"next"` do not trigger a reshuffle on add.
 201 `{version: number, count: number, items: QueueItem[]}` with
 `Cache-Control: private, no-store`; only the added occurrences are returned, in
 expansion order. Use each item's `position` for its index in the queue.
-No `expectedVersion` on this route. An invalid `where` gives `invalid_field`.
+An invalid `where` or `expectedVersion` gives `invalid_field`.
 Extra fields in a reference give `unknown_field`; unavailable media or
 invisible playlists give `missing_reference`, malformed or unsupported
 URLs `invalid_reference`.
@@ -1959,8 +1960,8 @@ No passwords, session keys or session objects are included.
 | `username`    | string, required      | Must not be blank; uniqueness is case-insensitive.                 |
 | `password`    | string, required      | At least `auth.passwordMinLength` Unicode code points (default 8). |
 | `role`        | `"user"` or `"admin"` | Defaults to `"user"`.                                              |
-| `displayName` | string                | Omit or send `""` to use the username.                             |
-| `email`       | string                | Omit or send `""` for no email.                                    |
+| `displayName` | string or null        | Omit or send `null` to use the username.                           |
+| `email`       | string or null        | Omit or send `null` for no email.                                  |
 
 201 `{user: User}` (no session is created). Returns `name_conflict` for a duplicate
 username and `password_too_short` for a short password. Emits `users` and `me`.
@@ -1984,8 +1985,8 @@ Example from `tests/api-admin-users.test.ts`:
 
 **Admin.** Update an account by ID. JSON `{username?: string,
 displayName?: string | null, email?: string | null, role?: "user" | "admin"}`.
-Omitted fields stay unchanged, `null` or `""` clears email or restores
-the username as the display name. Username validation is the same as on
+Omitted fields stay unchanged; `null` clears email or restores the username
+as the display name. Blank strings are invalid for both fields. Username validation is the same as on
 create. 200 `{user: User}`. Returns `not_found`, `name_conflict` or `last_admin` as
 applicable. Existing sessions use the new role on subsequent requests.
 Emits `users` and `me`.
@@ -2217,13 +2218,11 @@ See [Settings](#settings) for built-in keys.
 **Admin.** Apply a batch atomically. Send JSON `{changes: Change[]}`:
 
 ```ts
-type Change =
-  & { key: string; revision?: number }
-  & ({ value: JSONValue } | { reset: true });
+type Change = { key: string; value: JSONValue; revision?: number };
 ```
 
 Keys must be declared and distinct. Each change has a schema-typed
-`value` or `reset: true`, not both. Reset removes the stored override
+`value`; `null` removes the stored override
 without rolling back its revision. Optional `revision` is a nonnegative
 safe integer; leaving it out makes the write unconditional for that key.
 200 `{settings: Setting[]}` for the changed keys in request order; an
@@ -2296,24 +2295,29 @@ unknown ID: `not_found`. `hosts` contains the configured host patterns;
 `network.approvedHosts` gives the effective approval. Schema properties
 and values use short setting names. Write-only properties contain
 `writeOnly: true` in the schema and `{isSet: boolean}` in `values`.
-Revisions use the full setting keys: `lookups.plugin.<id>.enabled`,
-`lookups.plugin.<id>.hosts`, and `lookups.plugin.<id>.settings.<name>`.
+`settings.revisions` uses the same short names as `settings.values`, plus
+`enabled` and `hosts` for the top-level fields. If a form setting has one of
+those names, it keeps the short name and the corresponding top-level field
+uses `plugin.enabled` or `plugin.hosts` instead. `settingKeys` still lists
+the full keys used by the general settings API.
 
 #### `PATCH /api/v1/admin/plugins/{id}`
 
 **Admin.** Atomically edit plugin configuration. Send JSON:
 
-| Field       | Type             | Meaning                                                                                                                |
-| ----------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `enabled`   | boolean or null  | Enable or disable; `null` resets to the declared default.                                                              |
-| `hosts`     | string[] or null | Replace approved host patterns; `null` resets to the default. A requested wildcard can be narrowed to a specific host. |
-| `settings`  | object           | Map short names to schema-typed values, or `null` per key to reset.                                                    |
-| `revisions` | object           | Optional expected revisions, keyed by the full keys of changed fields and given as nonnegative safe integers.          |
+| Field       | Type             | Meaning                                                                                                                  |
+| ----------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `enabled`   | boolean or null  | Enable or disable; `null` resets to the declared default.                                                                |
+| `hosts`     | string[] or null | Replace approved host patterns; `null` resets to the default. A requested wildcard can be narrowed to a specific host.   |
+| `settings`  | object           | Map short names to schema-typed values, or `null` per key to reset.                                                      |
+| `revisions` | object           | Optional expected revisions for changed fields, keyed as in `settings.revisions` and given as nonnegative safe integers. |
 
 Omitted fields are unchanged. 200 `{plugin: PluginDetail}`; a worker may still be
 `starting`. Returns `not_found`, `invalid_field`, `unknown_field`, `host_not_requested`
 if a host is outside the manifest request, or `revision_conflict` if any
-expected revision is stale. Revisions are shared with the general settings
+expected revision is stale. `details.revisions` gives current revisions for the
+fields in the rejected batch, using the same keys as `settings.revisions`.
+Revision tokens are shared with the general settings
 API. Emits `settings` for changed keys and `plugins` for configuration
 or lifecycle changes.
 
@@ -2426,7 +2430,7 @@ The tables give declaration defaults, not stored overrides. Bounds are
 inclusive; `integer` means a safe integer, and `number` means a finite
 number. `>=` indicates no additional maximum in the schema. String array
 entries cannot contain commas or surrounding whitespace; use `[]` for an
-empty array. Reset an override with `reset: true`, not `value: null`.
+empty array. Reset an override with `value: null`.
 
 ### Server, sign-in and native API
 
@@ -2666,11 +2670,11 @@ approval is always limited to hosts the plugin requested.
 2. Keep the occurrence's `entryId`, not its `songId` or current index.
    To move it, PATCH the item path with the final zero-based `position`
    and the read `expectedVersion`. For DELETE on an item or the whole
-   queue, pass `expectedVersion` in the query. On queue copy the
-   precondition checks the destination's version.
+   queue, pass `expectedVersion` in the query. On queue add and copy, pass it
+   in the body to check the destination's version.
 3. On 409 `queue_conflict`, refetch and recalculate the edit against the
    latest entries. Do not just substitute the returned version into an
-   old edit. Adding by references does not accept a version precondition.
+   old edit.
 
 ### Stream a song in the client
 

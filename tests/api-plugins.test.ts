@@ -44,7 +44,7 @@ const manifest = lookupManifest({
   },
 });
 type Runner = Awaited<ReturnType<typeof createLookupRunner>>;
-async function fixture() {
+async function fixture(operatorManifest = manifest) {
   let runner: Runner | undefined;
   let plugins: ReturnType<typeof createPlugins> | undefined;
   let builtin = '';
@@ -81,7 +81,7 @@ async function fixture() {
           `${f.dir}/plugins/lookups`,
           code,
           'fixture',
-          manifest,
+          operatorManifest,
         );
         const broken = await lookupPlugin(
           `${f.dir}/plugins/lookups`,
@@ -274,7 +274,7 @@ Deno.test('API plugins: shipped, overridden and broken discovery, truthful state
     assertEquals(p.hosts, []);
     assertEquals(
       p.settings.revisions,
-      Object.fromEntries(p.settingKeys.map((k) => [k, 0])),
+      { enabled: 0, hosts: 0, label: 0, count: 0, token: 0, optional: 0 },
     );
     const broken = await get(f, credential, 'broken');
     assertEquals(broken.settings.schema, { type: 'object', properties: {} });
@@ -545,11 +545,7 @@ Deno.test('API plugins: one atomic a6 batch, shared revisions, stale conflict, v
       enabled: false,
       hosts: ['fixture.test'],
       settings: { label: 'new', count: 5 },
-      revisions: Object.fromEntries(
-        ['enabled', 'hosts', 'settings.label', 'settings.count'].map((
-          k,
-        ) => [key(k), 0]),
-      ),
+      revisions: { enabled: 0, hosts: 0, label: 0, count: 0 },
     });
     assertEquals(first.state, 'disabled');
     assertEquals(first.settings.values.count, 5);
@@ -563,26 +559,44 @@ Deno.test('API plugins: one atomic a6 batch, shared revisions, stale conflict, v
     }]);
     const generic = await f.get('/api/v1/admin/settings', credential);
     const rows = (await generic.json()).settings;
-    for (const [k, revision] of Object.entries(first.settings.revisions)) {
+    const names = {
+      enabled: 'enabled',
+      hosts: 'hosts',
+      label: 'settings.label',
+      count: 'settings.count',
+      token: 'settings.token',
+      optional: 'settings.optional',
+    };
+    assertEquals(
+      Object.keys(first.settings.revisions).sort(),
+      Object.keys(names).sort(),
+    );
+    for (const [name, suffix] of Object.entries(names)) {
       assertEquals(
-        rows.find((s: { key: string }) => s.key === k).revision,
-        revision,
+        rows.find((s: { key: string }) => s.key === key(suffix)).revision,
+        first.settings.revisions[name],
       );
     }
     const conflict = await failure(
       await patch(f, credential, {
         enabled: true,
         settings: { label: 'stale' },
-        revisions: { [key('enabled')]: 0 },
+        revisions: { enabled: 0 },
       }),
       'revision_conflict',
     );
-    assertEquals(conflict.details.revisions[key('enabled')], 1);
+    assertEquals(conflict.details.revisions, { enabled: 1, label: 1 });
     assertEquals(await get(f, credential), first);
     for (
-      const revisions of [{ other: 0 }, { [key('settings.count')]: -1 }, {
-        [key('settings.count')]: '1',
-      }, { [key('settings.count')]: 1.5 }]
+      const revisions of [
+        { other: 0 },
+        { [key('settings.count')]: 1 },
+        {
+          count: -1,
+        },
+        { count: '1' },
+        { count: 1.5 },
+      ]
     ) {
       await failure(
         await patch(f, credential, { settings: { count: 3 }, revisions }),
@@ -598,7 +612,7 @@ Deno.test('API plugins: one atomic a6 batch, shared revisions, stale conflict, v
     await failure(
       await patch(f, credential, {
         settings: { label: 'stale' },
-        revisions: { [key('settings.label')]: 1 },
+        revisions: { label: 1 },
       }),
       'revision_conflict',
     );
@@ -611,9 +625,66 @@ Deno.test('API plugins: one atomic a6 batch, shared revisions, stale conflict, v
     assertEquals(reset.hosts, []);
     assertEquals(reset.settings.values.label, 'original');
     assertEquals(reset.settings.values.count, 2);
-    assertEquals(reset.settings.revisions[key('settings.label')], 3);
-    assertEquals(reset.settings.revisions[key('enabled')], 2);
+    assertEquals(reset.settings.revisions.label, 3);
+    assertEquals(reset.settings.revisions.enabled, 2);
     await ready(f, credential);
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('API plugins: form settings named enabled and hosts have independent revision keys', async () => {
+  const f = await fixture(lookupManifest({
+    ...manifest,
+    settings: {
+      type: 'object',
+      properties: {
+        enabled: { type: 'string', default: 'form enabled' },
+        hosts: { type: 'string', default: 'form hosts' },
+      },
+    },
+  }));
+  try {
+    const { credential } = await f.login();
+    const before = await get(f, credential);
+    assertEquals(before.settings.revisions, {
+      'plugin.enabled': 0,
+      'plugin.hosts': 0,
+      enabled: 0,
+      hosts: 0,
+    });
+    const form = await changed(f, credential, {
+      settings: { enabled: 'new enabled', hosts: 'new hosts' },
+      revisions: { enabled: 0, hosts: 0 },
+    });
+    const after = await changed(f, credential, {
+      enabled: false,
+      hosts: ['fixture.test'],
+      revisions: {
+        'plugin.enabled': form.settings.revisions['plugin.enabled'],
+        'plugin.hosts': form.settings.revisions['plugin.hosts'],
+      },
+    });
+    assertEquals(after.enabled, false);
+    assertEquals(after.hosts, ['fixture.test']);
+    assertEquals(after.settings.values, {
+      enabled: 'new enabled',
+      hosts: 'new hosts',
+    });
+    assertEquals(after.settings.revisions.enabled, 1);
+    assertEquals(after.settings.revisions.hosts, 1);
+    assertEquals(after.settings.revisions['plugin.enabled'], 1);
+    assertEquals(after.settings.revisions['plugin.hosts'], 1);
+    const conflict = await failure(
+      await patch(f, credential, {
+        enabled: true,
+        settings: { hosts: 'stale' },
+        revisions: { 'plugin.enabled': 0, hosts: 0 },
+      }),
+      'revision_conflict',
+    );
+    assertEquals(conflict.details.revisions, { 'plugin.enabled': 1, hosts: 1 });
+    assertEquals(await get(f, credential), after);
   } finally {
     await f.close();
   }
@@ -646,14 +717,14 @@ Deno.test('API plugins: setting change reaches the real worker and its HTTP cons
     await f.run();
     await eventually(async () => (await f.stats()).done === 2);
     assertEquals(f.echoes[1], { label: 'from-api', count: 4, token: secret });
-    const revision = result.settings.revisions[key('settings.count')];
+    const revision = result.settings.revisions.count;
     await failure(
       await patch(f, credential, { settings: { count: 0 } }),
       'invalid_field',
       key('settings.count'),
     );
     assertEquals(
-      (await get(f, credential)).settings.revisions[key('settings.count')],
+      (await get(f, credential)).settings.revisions.count,
       revision,
     );
     await changed(f, credential, {

@@ -499,8 +499,8 @@ export interface HatContext {
         username: string;
         password: string;
         role: 'admin' | 'user';
-        displayName?: string;
-        email?: string;
+        displayName?: string | null;
+        email?: string | null;
       }): Promise<User>;
       update(caller: string, target: string, input: {
         username?: string;
@@ -662,6 +662,7 @@ export interface PlayerPlayback {
       where?: 'end' | 'mix' | 'next' | { position: number };
       clear?: boolean;
       startPlaying?: boolean;
+      expectedVersion?: number;
     },
     source?: Source,
   ): Promise<PlayerQueueEntry[]>;

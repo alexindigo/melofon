@@ -24,6 +24,12 @@ See [Errors](API.md#errors) for codes and details.
 HTTP 401 means not signed in (including rejected sign-in credentials).
 Wrong current password and admin self-reset return 403.
 
+Send `null` to clear a user's display name or email, or to reset a settings
+override (`{"key":"...","value":null}`). Plugin revision keys match the short
+form setting names. Top-level `enabled` and `hosts` use those same names unless
+a form setting takes the name, in which case use `plugin.enabled` or
+`plugin.hosts` for the top-level field.
+
 ## Development and testing
 
 ### Prerequisites
@@ -350,6 +356,7 @@ relative order of entries already there. In Random mode, mixing appends instead.
 
 `POST /api/v1/players/{id}/queue/items` adds a batch with a body such as
 `{"references":[{"kind":"album","id":"..."}],"where":"next","startPlaying":true}`.
+Include `expectedVersion` in the body to require a matching queue version.
 References accept `song`, `album`, `artist`, `playlist` or `station` with `id`,
 `folder` with `libraryId` and canonical library-relative `path` (empty for the
 root), or `url` with an HTTP(S) `url`. Artists expand their albums in catalog

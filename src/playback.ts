@@ -195,6 +195,7 @@ export interface QueueAddOptions {
   where?: 'end' | 'mix' | 'next' | { position: number };
   /** Start the first added occurrence; legacy play/from options stay unchanged. */
   startPlaying?: boolean;
+  expectedVersion?: number;
   position?: number;
   playbackFromPosition?: number;
   play?: boolean;
@@ -1344,6 +1345,7 @@ export function createPlayback(deps: {
       activate: Activate,
       prepareNew: PrepareNew = (media) => media,
     ) => {
+      checkVersion(opts.expectedVersion);
       checkSize(media.length, opts, limit);
       const added = addition.commit(prepareNew(media));
       if (added === null) {
@@ -1432,6 +1434,7 @@ export function createPlayback(deps: {
   ): QueueEntry[] | Promise<QueueEntry[]> =>
     operations.runImmediate((operation) => {
       requireOpen();
+      checkVersion(opts.expectedVersion);
       const replacedStart = commands.capture();
       const controller = new AbortController();
       const abort = () => controller.abort();
@@ -1474,6 +1477,7 @@ export function createPlayback(deps: {
         check();
         const commit = (firstId?: number) => {
           check();
+          checkVersion(opts.expectedVersion);
           additions.delete(controller);
           const result = commitAdd(
             media,
@@ -1509,6 +1513,7 @@ export function createPlayback(deps: {
         check();
         const resolved = () => {
           check();
+          checkVersion(opts.expectedVersion);
           const media = resolve(controller.signal, limit);
           return media instanceof Promise
             ? media.then(prepared)

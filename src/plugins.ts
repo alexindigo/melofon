@@ -22,6 +22,38 @@ function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function revisionNames(prefix: string, keys: string[]): Map<string, string> {
+  const form = `${prefix}.settings.`;
+  return new Map(keys.map((key) => {
+    if (key.startsWith(form)) return [key, key.slice(form.length)];
+    const name = key.slice(prefix.length + 1);
+    // Form properties keep their short names, even if named enabled or hosts.
+    return [key, keys.includes(form + name) ? `plugin.${name}` : name];
+  }));
+}
+
+async function changePluginSettings(
+  apply: () => Promise<unknown>,
+  names: Map<string, string>,
+) {
+  try {
+    await apply();
+  } catch (error) {
+    if (!(error instanceof SettingsError) || !error.revisions) throw error;
+    throw new SettingsError(
+      error.code,
+      error.message,
+      error.key,
+      Object.fromEntries(
+        Object.entries(error.revisions).map(([key, revision]) => [
+          names.get(key)!,
+          revision,
+        ]),
+      ),
+    );
+  }
+}
+
 export function createPlugins(
   store: Pick<Store, 'users'>,
   runner: Pick<Awaited<ReturnType<typeof createLookupRunner>>, 'list'>,
@@ -44,6 +76,7 @@ export function createPlugins(
       plugin.settingKeys.includes(s.key)
     );
     const form = rows.filter((s) => s.key.startsWith(`${prefix}.settings.`));
+    const names = revisionNames(prefix, plugin.settingKeys);
     const name = (s: SettingDescription) =>
       s.key.slice(`${prefix}.settings.`.length);
     return {
@@ -66,9 +99,9 @@ export function createPlugins(
           name(s),
           s.writeOnly ? { isSet: s.isSet } : s.value,
         ])),
-        // Canonical a6 keys, including enabled/hosts: the same revision tokens
-        // work through both admin surfaces without another revision scheme.
-        revisions: Object.fromEntries(rows.map((s) => [s.key, s.revision])),
+        revisions: Object.fromEntries(
+          rows.map((s) => [names.get(s.key)!, s.revision]),
+        ),
       },
     };
   }
@@ -132,10 +165,12 @@ export function createPlugins(
         }
         values.set(full, value);
       }
+      const names = revisionNames(prefix, plugin.settingKeys);
+      const changed = new Set([...values.keys()].map((key) => names.get(key)!));
       const revisions = (body.revisions ?? {}) as Record<string, unknown>;
       for (const [key, revision] of Object.entries(revisions)) {
         if (
-          !values.has(key) || !Number.isSafeInteger(revision) ||
+          !changed.has(key) || !Number.isSafeInteger(revision) ||
           (revision as number) < 0
         ) {
           invalid(
@@ -166,15 +201,22 @@ export function createPlugins(
         }
         values.set(`${prefix}.hosts`, approved);
       }
-      await settings.change(
-        caller,
-        [...values].map(([key, value]) => ({
-          key,
-          ...(value === null ? { reset: true } : { value }),
-          ...(Object.hasOwn(revisions, key)
-            ? { revision: revisions[key] }
-            : {}),
-        })),
+      await changePluginSettings(
+        () =>
+          settings.change(
+            caller,
+            [...values].map(([key, value]) => {
+              const name = names.get(key)!;
+              return {
+                key,
+                value,
+                ...(Object.hasOwn(revisions, name)
+                  ? { revision: revisions[name] }
+                  : {}),
+              };
+            }),
+          ),
+        names,
       );
       // The settings write and runner configuration have been applied. Worker
       // startup is asynchronous, so this may truthfully return starting.

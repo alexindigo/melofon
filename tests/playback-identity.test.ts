@@ -1,7 +1,7 @@
-import { assert, assertEquals } from '@std/assert';
+import { assert, assertEquals, assertRejects } from '@std/assert';
 import { createPlayback, type QueueCopySnapshot } from '../src/playback.ts';
 import { createPlayer } from '../src/player.ts';
-import { PlaybackError } from '../src/playback-errors.ts';
+import { PlaybackError, QueueConflictError } from '../src/playback-errors.ts';
 import type { QueueMedia } from '../src/queue-source.ts';
 import type { NowPlaying } from '../src/nowplaying.ts';
 
@@ -111,6 +111,39 @@ Deno.test('ordinary copy appends preserve a pending start and allocate fresh occ
   } finally {
     release.resolve();
     await start;
+    await f.playback.close();
+  }
+});
+
+Deno.test('queue add rechecks the version after reserving occurrence IDs', async () => {
+  const reserving = Promise.withResolvers<void>();
+  const reserved = Promise.withResolvers<number>();
+  const f = fixture({
+    resolveQueueReference: () => Promise.resolve(media('append')),
+    reserveQueueIds: () => {
+      reserving.resolve();
+      return reserved.promise;
+    },
+  });
+  const expectedVersion = f.playback.queueView().version;
+  const rejected = assertRejects(
+    async () => {
+      await f.playback.queueAddReferences([{ kind: 'station', id: 'append' }], {
+        expectedVersion,
+      });
+    },
+    QueueConflictError,
+  );
+  try {
+    await Promise.race([reserving.promise, rejected]);
+    f.playback.queueMove(f.entries[0].id, 1, expectedVersion);
+    const moved = f.playback.queueView();
+    reserved.resolve(100);
+    assertEquals((await rejected).version, moved.version);
+    assertEquals(f.playback.queueView(), moved);
+  } finally {
+    reserved.resolve(100);
+    await Promise.allSettled([rejected]);
     await f.playback.close();
   }
 });

@@ -3,6 +3,64 @@ import { apiFixture, cleared, error, iso } from './helpers/api.ts';
 import { openStore } from '../src/store/index.ts';
 import { rawSql } from '../src/store/testing.ts';
 
+Deno.test('API user fields: null clears profile overrides and empty strings are rejected', async () => {
+  const f = await apiFixture();
+  try {
+    const { credential } = await f.login('bearer');
+    const users = '/api/v1/admin/users';
+    const account = { username: 'Reader', password: 'password-reader' };
+    const clearedFields = { displayName: null, email: null };
+    for (const field of Object.keys(clearedFields)) {
+      await error(
+        await f.json(users, 'POST', { ...account, [field]: '' }, credential),
+        400,
+        'invalid_field',
+        field,
+      );
+    }
+    const created = await f.json(users, 'POST', {
+      ...account,
+      ...clearedFields,
+    }, credential);
+    assertEquals(created.status, 201);
+    const { user } = await created.json();
+    assertEquals(user.displayName, account.username);
+    assertEquals(user.email, null);
+    const signed = await f.login('bearer', account.username, account.password);
+    const overrides = { displayName: 'A reader', email: 'reader@example.test' };
+    for (
+      const [path, key, auth] of [
+        [`${users}/${user.id}`, 'user', credential],
+        ['/api/v1/me', 'me', signed.credential],
+      ] as const
+    ) {
+      const updated = await f.json(path, 'PATCH', overrides, auth);
+      assertEquals(updated.status, 200);
+      const stored = (await updated.json())[key];
+      assertEquals(stored.displayName, overrides.displayName);
+      assertEquals(stored.email, overrides.email);
+      for (const field of Object.keys(clearedFields)) {
+        await error(
+          await f.json(path, 'PATCH', { [field]: '' }, auth),
+          400,
+          'invalid_field',
+          field,
+        );
+      }
+      const unchanged = (await (await f.get(path, auth)).json())[key];
+      assertEquals(unchanged.displayName, overrides.displayName);
+      assertEquals(unchanged.email, overrides.email);
+      const reset = await f.json(path, 'PATCH', clearedFields, auth);
+      assertEquals(reset.status, 200);
+      const result = (await reset.json())[key];
+      assertEquals(result.displayName, account.username);
+      assertEquals(result.email, null);
+    }
+  } finally {
+    await f.close();
+  }
+});
+
 Deno.test('API admin: create, read, rename, uniqueness, roles and last-admin invariant', async () => {
   const f = await apiFixture();
   try {

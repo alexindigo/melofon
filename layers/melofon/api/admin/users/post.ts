@@ -1,6 +1,6 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core } from '#melofon/errors.ts';
-import { fields, optionalText, role, text, username } from '#melofon/input.ts';
+import { fields, nullableText, role, text, username } from '#melofon/input.ts';
 export default async function (_request: HatRequest, context: HatContext) {
   const body = fields(context, [
     'username',
@@ -14,8 +14,8 @@ export default async function (_request: HatRequest, context: HatContext) {
       username: username(body),
       password: text(body, 'password'),
       role: role(body) ?? 'user',
-      displayName: optionalText(body, 'displayName'),
-      email: optionalText(body, 'email'),
+      displayName: nullableText(body, 'displayName'),
+      email: nullableText(body, 'email'),
     })
   );
   return Response.json({ user }, { status: 201 });

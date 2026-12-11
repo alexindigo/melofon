@@ -72,8 +72,8 @@ export function createUsers(store: Store, options: {
         username: string;
         password: string;
         role: 'admin' | 'user';
-        displayName?: string;
-        email?: string;
+        displayName?: string | null;
+        email?: string | null;
       },
     ) {
       // Fail authorization before processing credentials; store rechecks it at commit.

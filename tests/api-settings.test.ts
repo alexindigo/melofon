@@ -338,7 +338,8 @@ Deno.test('API settings: typed batches validate completely before writing or ann
       const bad of [
         { key: 'fixture.limit', value: 0 },
         { key: 'fixture.limit', value: '7' },
-        { key: 'fixture.limit', value: null },
+        { key: 'fixture.limit' },
+        { key: 'fixture.limit', reset: true },
         { key: 'fixture.limit', value: 2, reset: true },
         { key: 'fixture.limit', reset: false },
         { key: 'fixture.limit', value: 2, revision: -1 },
@@ -354,10 +355,11 @@ Deno.test('API settings: typed batches validate completely before writing or ann
           bad,
         ]),
         400,
-        'extra' in bad ? 'unknown_field' : 'invalid_field',
+        'extra' in bad || 'reset' in bad ? 'unknown_field' : 'invalid_field',
         bad.key,
       );
       if (bad.value === 0) assertEquals(failure.message, 'must be at least 1');
+      if ('reset' in bad) assertEquals(failure.details.field, 'reset');
       assertEquals(await list(f, credential), before);
     }
     await settingError(
@@ -563,7 +565,7 @@ Deno.test('API settings: concurrent admins conflict atomically; reset retains ri
     f.state.onChange((key, value) => seen.push([key, value]));
     const reset = await change(f, second.credential, [{
       key: 'fixture.limit',
-      reset: true,
+      value: null,
       revision: 1,
     }]);
     assertEquals(reset.status, 200);
@@ -600,7 +602,7 @@ Deno.test('API settings: concurrent admins conflict atomically; reset retains ri
     );
     const resetAgain = await change(f, first.credential, [{
       key: 'fixture.limit',
-      reset: true,
+      value: null,
       revision: 2,
     }]);
     assertEquals(resetAgain.status, 200);
@@ -670,7 +672,7 @@ Deno.test('API settings: write-only values never enter read responses, change re
     await read(true);
     const cleared = await change(f, credential, [{
       key: 'fixture.secret',
-      reset: true,
+      value: null,
     }]);
     assertEquals(cleared.status, 200);
     responses.push(await cleared.json());
@@ -736,7 +738,7 @@ Deno.test('settings upgrade: BASE rows and revisions survive ledger migration; r
     assertEquals((await state.getWithRevision('fixture.kept')).revision, 42);
     await state.change(admin.id, [{
       key: 'fixture.kept',
-      reset: true,
+      value: null,
       revision: 42,
     }]);
     state.declare('fixture.retiredSecret', { type: 'string', writeOnly: true });
@@ -851,7 +853,7 @@ Deno.test('API settings: changed real hat setting reaches the /rest consumer ove
     assert(limited[0].id !== seed);
     const reset = await change(f, credential, [{
       key: 'opensubsonic.similarSongsMax',
-      reset: true,
+      value: null,
       revision: 1,
     }]);
     assertEquals(reset.status, 200);

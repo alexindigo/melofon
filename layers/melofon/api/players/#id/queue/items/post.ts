@@ -7,7 +7,7 @@ import { core, invalidField, unknownField } from '#melofon/errors.ts';
 import { fields } from '#melofon/input.ts';
 import { source } from '#melofon/libraries.ts';
 import { playerId, queueEntryPayload } from '#melofon/players.ts';
-import { addQueueDestination } from '#melofon/queue-edit.ts';
+import { addQueueDestination, expectedVersion } from '#melofon/queue-edit.ts';
 
 function reference(value: unknown): PlayerQueueReference {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -46,6 +46,7 @@ export default async function (request: HatRequest, context: HatContext) {
     'where',
     'clear',
     'startPlaying',
+    'expectedVersion',
   ]);
   if (!Array.isArray(body.references) || !body.references.length) {
     invalidField('references', 'references must be a nonempty array');
@@ -57,12 +58,14 @@ export default async function (request: HatRequest, context: HatContext) {
     }
   }
   const where = addQueueDestination(body.where);
+  const version = expectedVersion(body.expectedVersion);
   return await core(async () => {
     const playback = context.app.players.get(playerId(request.params.id));
     const added = await playback.queueAddReferences(references, {
       where,
       clear: body.clear as boolean | undefined,
       startPlaying: body.startPlaying as boolean | undefined,
+      expectedVersion: version,
     }, source(request, context));
     const queue = playback.queueView();
     const positions = new Map(

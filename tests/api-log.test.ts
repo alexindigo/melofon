@@ -256,7 +256,7 @@ Deno.test('API log: live owner-declared ring capacity bounds retention, resize, 
       (await (await f.get(base, admin)).json()).records[0].fields.payload,
       100,
     );
-    await change({ reset: true });
+    await change({ value: null });
     f.logger.clear();
     for (let i = 0; i < 1005; i++) {
       f.logger.event('fixture_info', { payload: i });

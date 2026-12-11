@@ -250,7 +250,7 @@ export function createState(
         if (keys.has(key)) invalid('Duplicate setting', 'key');
         keys.add(key);
         const unknown = Object.keys(item).find((k) =>
-          !['key', 'value', 'reset', 'revision'].includes(k)
+          !['key', 'value', 'revision'].includes(k)
         );
         if (unknown !== undefined) {
           throw new SettingsError(
@@ -265,13 +265,9 @@ export function createState(
           item.revision !== undefined &&
           (!Number.isSafeInteger(item.revision) || item.revision < 0)
         ) invalid('revision must be a non-negative safe integer', 'revision');
-        if (
-          ('reset' in item)
-            ? item.reset !== true || 'value' in item
-            : !('value' in item)
-        ) invalid('Specify value or reset: true');
+        if (!('value' in item)) invalid('Specify value', 'value');
         let value: string | null = null;
-        if (!('reset' in item)) {
+        if (item.value !== null) {
           try {
             value = encodeSetting(declaration.schema, item.value);
           } catch (error) {

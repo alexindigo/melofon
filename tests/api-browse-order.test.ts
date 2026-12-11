@@ -432,7 +432,7 @@ Deno.test('browse articles: validation/conflicts publish nothing; reset and reop
     assertEquals(f.notifications.length, notifications);
     assertEquals(await read(f, '/api/v1/artists', admin), changed);
     const reset = await f.json('/api/v1/admin/settings', 'PATCH', {
-      changes: [{ key: 'catalog.ignoredArticles', reset: true, revision: 1 }],
+      changes: [{ key: 'catalog.ignoredArticles', value: null, revision: 1 }],
     }, admin);
     assertEquals(reset.status, 200);
     const restored = (await reset.json()).settings[0];

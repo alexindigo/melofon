@@ -63,6 +63,7 @@ Deno.test('native mix adds an occurrence among upcoming entries and preserves th
     const { credential } = await f.login();
     const path = '/api/v1/players/1/queue/items';
     const references = [{ kind: 'song', id: 'd' }];
+    const expectedVersion = player.queue().version;
     for (const where of ['mxi', { position: -1 }]) {
       await error(
         await f.json(path, 'POST', { references, where }, credential),
@@ -71,10 +72,21 @@ Deno.test('native mix adds an occurrence among upcoming entries and preserves th
       );
       assertEquals(player.queue().items.map(({ id }) => id), before);
     }
+    await error(
+      await f.json(
+        path,
+        'POST',
+        { references, expectedVersion: -1 },
+        credential,
+      ),
+      400,
+      'invalid_field',
+      'expectedVersion',
+    );
     const response = await f.json(
       path,
       'POST',
-      { references, where: 'mix' },
+      { references, where: 'mix', expectedVersion },
       credential,
     );
     assertEquals(response.status, 201, await response.clone().text());
@@ -87,6 +99,14 @@ Deno.test('native mix adds an occurrence among upcoming entries and preserves th
       ...before.slice(1).map(String),
     ]);
     assertEquals(player.status().current?.id, before[0]);
+    const after = player.queue();
+    const conflict = await error(
+      await f.json(path, 'POST', { references, expectedVersion }, credential),
+      409,
+      'queue_conflict',
+    );
+    assertEquals(conflict.details, { version: after.version });
+    assertEquals(player.queue(), after);
   } finally {
     await playback?.close();
     await f.close();

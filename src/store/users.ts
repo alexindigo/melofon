@@ -30,8 +30,8 @@ type NewUser = {
   username: string;
   passwordEnc: string;
   role: UserProfile['role'];
-  displayName?: string;
-  email?: string;
+  displayName?: string | null;
+  email?: string | null;
 };
 
 async function insertUser(q: Queries, input: NewUser) {
@@ -239,8 +239,8 @@ export function createUsersStore(engine: Engine) {
         username: string;
         passwordEnc: string;
         role: UserProfile['role'];
-        displayName?: string;
-        email?: string;
+        displayName?: string | null;
+        email?: string | null;
       },
     ) {
       return atomic(engine, async (q) => {
