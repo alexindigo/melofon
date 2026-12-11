@@ -5,5 +5,7 @@ export default async function (request: HatRequest, context: HatContext) {
   const result = await core(() =>
     context.app.speakers.setPassword(request.params.id, context.state.json)
   );
-  return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
+  return Response.json({ password: result }, {
+    headers: { 'Cache-Control': 'no-store' },
+  });
 }

@@ -200,7 +200,7 @@ Deno.test('API hats: runtime activation opens a mapped port; deactivation keeps 
       admin.credential,
     );
     assertEquals(response.status, 200);
-    let hat = await response.json();
+    let { hat } = await response.json();
     assertEquals([hat.state, hat.active, hat.pendingRestart], [
       'active',
       true,
@@ -216,7 +216,7 @@ Deno.test('API hats: runtime activation opens a mapped port; deactivation keeps 
       admin.credential,
     );
     assertEquals(response.status, 200);
-    hat = await response.json();
+    ({ hat } = await response.json());
     assertEquals([hat.state, hat.active, hat.pendingRestart], [
       'active',
       false,
@@ -281,7 +281,7 @@ Deno.test('API hats: rescan imports no code; found activation waits; failed/rese
       admin.credential,
     );
     assertEquals(response.status, 200);
-    const later = await response.json();
+    const { hat: later } = await response.json();
     assertEquals([later.state, later.active, later.pendingRestart], [
       'found',
       true,
@@ -342,7 +342,7 @@ Deno.test('API hats: rescan imports no code; found activation waits; failed/rese
       admin.credential,
     );
     assertEquals(response.status, 200);
-    assertEquals((await response.json()).errors, []);
+    assertEquals((await response.json()).hat.errors, []);
     response = await fetch(`http://melofon.home:${f.actual}/extra/probe`, {
       signal: AbortSignal.timeout(2000),
     });

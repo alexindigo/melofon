@@ -251,7 +251,7 @@ for (
           },
           c.credential,
         );
-        assertEquals(added.status, 200, await added.text());
+        assertEquals(added.status, 201, await added.text());
       } else await c.add();
       const entries = f.playback.queueView().items;
       armed = true;

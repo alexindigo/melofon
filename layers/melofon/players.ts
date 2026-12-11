@@ -22,6 +22,12 @@ export function playerSummary({ id, name, isDefault }: PlayerRow) {
   return { id: String(id), name, isDefault };
 }
 
+export function playerSpeakerPayload(
+  { id, name, linked }: { id: string; name: string; linked?: boolean },
+) {
+  return { id, name, linked: linked ?? true };
+}
+
 export function queueEntryPayload(entry: PlayerQueueEntry, position: number) {
   return {
     entryId: String(entry.id),
@@ -69,10 +75,6 @@ export function playerPayload(context: HatContext, id: number) {
       entryId: String(current.entryId),
       ...nowPlayingPayload(current),
     },
-    speakers: context.app.players.members(id).map(({ id, name, linked }) => ({
-      id,
-      name,
-      linked: linked ?? true,
-    })),
+    speakers: context.app.players.members(id).map(playerSpeakerPayload),
   };
 }

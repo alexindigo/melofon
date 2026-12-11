@@ -10,5 +10,5 @@ export default async function (request: HatRequest, context: HatContext) {
       key: request.params.key,
     });
   }
-  return item;
+  return { setting: item };
 }

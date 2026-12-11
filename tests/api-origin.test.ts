@@ -23,7 +23,7 @@ Deno.test('API Origin: cookie writes require own origin, bearer may omit it, rea
       displayName: 'Same origin',
     }, cookie.credential);
     assertEquals(response.status, 200);
-    assertEquals((await response.json()).displayName, 'Same origin');
+    assertEquals((await response.json()).me.displayName, 'Same origin');
     response = await f.json(
       '/api/v1/me',
       'PATCH',
@@ -32,7 +32,7 @@ Deno.test('API Origin: cookie writes require own origin, bearer may omit it, rea
       null,
     );
     assertEquals(response.status, 200);
-    assertEquals((await response.json()).displayName, 'Native app');
+    assertEquals((await response.json()).me.displayName, 'Native app');
     await error(
       await f.json(
         '/api/v1/me',
@@ -53,7 +53,7 @@ Deno.test('API Origin: cookie writes require own origin, bearer may omit it, rea
       Origin: 'http://evil.melofon.home',
     });
     assertEquals(response.status, 200);
-    assertEquals((await response.json()).displayName, 'Native app');
+    assertEquals((await response.json()).me.displayName, 'Native app');
     response = await f.request('/api/v1/me', {
       method: 'HEAD',
       headers: { Cookie: cookie.credential, Origin: 'null' },
@@ -112,7 +112,7 @@ Deno.test('API Origin: public sign-in also requires origin and forwarded headers
       },
       body: JSON.stringify({ username: 'admin', password: 'password-admin' }),
     });
-    assertEquals(signed.status, 200);
+    assertEquals(signed.status, 201);
     assertEquals(signed.headers.get('set-cookie')!.includes('Secure'), false);
     await signed.body?.cancel();
   } finally {

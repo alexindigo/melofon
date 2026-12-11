@@ -56,7 +56,7 @@ Deno.test('API cache: sign-in and authenticated JSON are private and not stored'
         credential,
       );
       await signOut.body?.cancel();
-      assertEquals(signOut.status, 200);
+      assertEquals(signOut.status, 204);
       assertEquals(signOut.headers.get('cache-control'), 'private, no-store');
     }
   } finally {

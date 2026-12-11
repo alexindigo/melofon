@@ -3,7 +3,8 @@ import { core } from '#melofon/errors.ts';
 import { cookie } from '#melofon/payloads.ts';
 export default async function (request: HatRequest, context: HatContext) {
   await core(() => context.app.sessions.revokeAll(context.state.user.id));
-  return Response.json({}, {
+  return new Response(null, {
+    status: 204,
     headers: { 'Set-Cookie': await cookie(request, context) },
   });
 }

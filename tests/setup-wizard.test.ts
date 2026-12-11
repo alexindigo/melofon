@@ -196,11 +196,11 @@ Deno.test('setup: only setup hats serve, log-only code, completed response then 
           use: 'bearer',
         }),
       });
-      assertEquals(signed.status, 200);
+      assertEquals(signed.status, 201);
       assertEquals(
         (await second.request('/api/v1/me', {
           headers: { Authorization: `Bearer ${signed.body.key}` },
-        })).body.role,
+        })).body.me.role,
         'admin',
       );
       assertEquals(

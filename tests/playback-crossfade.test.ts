@@ -107,7 +107,7 @@ async function render(
       { references: f.songIds.map((id) => ({ kind: 'song', id })) },
       credential,
     );
-    assertEquals(added.status, 200, await added.text());
+    assertEquals(added.status, 201, await added.text());
     const entries = f.playback.queueView().items.map((e) => e.id);
     stop = captureStopSnapshot(
       f.fixture.notify!,

@@ -74,6 +74,6 @@ export default async function (request: HatRequest, context: HatContext) {
       items: added.map((entry) =>
         queueEntryPayload(entry, positions.get(entry.id)!)
       ),
-    }, { headers: { 'Cache-Control': 'no-store' } });
+    }, { status: 201, headers: { 'Cache-Control': 'no-store' } });
   });
 }

@@ -66,12 +66,12 @@ export async function timelineControl(
     add: (ids = f.songIds) =>
       json('/queue/items', 'POST', {
         references: ids.map((id) => ({ kind: 'song', id })),
-      }, 200),
+      }, 201),
     command: (kind: string, body: unknown = {}) =>
       json(`/${kind}`, 'POST', body, 204),
     modes: (body: unknown) => json('', 'PATCH', body, 200),
     move: (id: number, position: number) =>
-      json(`/queue/items/${id}`, 'PATCH', { position }, 204),
+      json(`/queue/items/${id}`, 'PATCH', { position }, 200),
     async remove(id?: number) {
       const response = await f.fixture.request(
         `/api/v1/players/1/queue${id === undefined ? '' : `/items/${id}`}`,

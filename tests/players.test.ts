@@ -935,7 +935,8 @@ Deno.test('HTTP membership succeeds after publication while health exposes and c
       {},
       credential,
     );
-    assertEquals(joined.status, 204);
+    assertEquals(joined.status, 200);
+    assertEquals((await joined.json()).speaker.id, '11');
     assertEquals(h.outputs.get('11')?.playerId, 2);
     assertEquals((await f.store.speakers.loadMemberships())[0].playerId, 1);
     const degraded = await f.request('/_/health');

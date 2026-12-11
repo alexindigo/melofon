@@ -37,7 +37,7 @@ async function item(
 ): Promise<Setting> {
   const response = await f.get(`${base}/${key}`, credential);
   assertEquals(response.status, 200, await response.clone().text());
-  return response.json();
+  return (await response.json()).setting;
 }
 async function change(f: Fixture, credential: string, changes: unknown) {
   return await f.json(base, 'PATCH', { changes }, credential);

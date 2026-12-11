@@ -196,13 +196,14 @@ Deno.test('membership, queue copy and linked volume succeed once while their who
       'PUT',
       credential,
       {},
+      200,
     );
     await t.command('/api/v1/players/1/queue/copy/add', 'POST', credential, {
       targetPlayerId: String(kitchen.id),
     });
     await t.command(`/api/v1/players/${kitchen.id}/volume`, 'PUT', credential, {
       volume: 60,
-    });
+    }, 200);
     const runtime = t.players.get(kitchen.id).queueView();
     assertEquals(runtime.items.length, t.songs.length);
     assertEquals(t.outputs.get('receipt-speaker')!.playerId, kitchen.id);
@@ -294,11 +295,17 @@ Deno.test('volume HTTP moves only linked members, clips and persists absolute le
       const speakerVolume = (id: string, volume: number) =>
         t.command(`${base}/speakers/${id}/volume`, 'PUT', credential, {
           volume,
-        });
+        }, 200);
       const playerVolume = (volume: number) =>
-        t.command(`${path}/volume`, 'PUT', credential, { volume });
+        t.command(`${path}/volume`, 'PUT', credential, { volume }, 200);
       const link = (id: string, linked: boolean) =>
-        t.command(`${path}/speakers/${id}`, 'PATCH', credential, { linked });
+        t.command(
+          `${path}/speakers/${id}`,
+          'PATCH',
+          credential,
+          { linked },
+          200,
+        );
       const levels = async () => {
         const list = await t.read(`${base}/speakers`, credential);
         return ids.map((id) =>
@@ -307,7 +314,7 @@ Deno.test('volume HTTP moves only linked members, clips and persists absolute le
       };
       await playerVolume(40);
       for (const id of [ids[0], ids[1], ids[2], ids[4]]) {
-        await t.command(`${path}/speakers/${id}`, 'PUT', credential, {});
+        await t.command(`${path}/speakers/${id}`, 'PUT', credential, {}, 200);
       }
       for (const [index, value] of [40, 20, 35, 15, 10].entries()) {
         await speakerVolume(ids[index], value);
@@ -374,6 +381,7 @@ Deno.test('volume HTTP moves only linked members, clips and persists absolute le
         'PUT',
         credential,
         {},
+        200,
       );
       assertEquals(
         t.outputs.get(ids[1])!.linked,
@@ -522,7 +530,7 @@ Deno.test('volume HTTP acknowledges published speaker preferences and exposes wh
     };
     await t.command('/api/v1/speakers/saved-volume/volume', 'PUT', credential, {
       volume: 27,
-    });
+    }, 200);
     assertEquals(
       (await t.read('/api/v1/speakers/saved-volume', credential)).speaker
         .volume,
@@ -545,6 +553,7 @@ Deno.test('volume HTTP acknowledges published speaker preferences and exposes wh
       'PUT',
       credential,
       { volume: 19 },
+      200,
     );
     assertEquals(
       (await t.read('/api/v1/speakers/temporary-volume', credential)).speaker
@@ -566,7 +575,7 @@ Deno.test('volume HTTP acknowledges published speaker preferences and exposes wh
     assertEquals(await healthy.json(), { ok: true });
     await t.command('/api/v1/speakers/saved-volume/volume', 'PUT', credential, {
       volume: 29,
-    });
+    }, 200);
     assertEquals(
       (await t.f.store.speakers.loadAdopted()).find((s) =>
         s.id === 'saved-volume'
@@ -617,7 +626,13 @@ Deno.test('a second user socket sees HTTP volume keys and link invalidations and
       );
       frames.length = 0;
     };
-    await t.command(`${path}/volume`, 'PUT', actor.credential, { volume: 60 });
+    await t.command(
+      `${path}/volume`,
+      'PUT',
+      actor.credential,
+      { volume: 60 },
+      200,
+    );
     await changed(true);
     assertEquals((await t.read(path, observer.credential)).player.volume, 60);
     assertEquals(
@@ -630,6 +645,7 @@ Deno.test('a second user socket sees HTTP volume keys and link invalidations and
       'PATCH',
       actor.credential,
       { linked: false },
+      200,
     );
     await changed(false);
     assertEquals(
@@ -641,6 +657,7 @@ Deno.test('a second user socket sees HTTP volume keys and link invalidations and
       'PUT',
       actor.credential,
       { volume: 22 },
+      200,
     );
     await changed(true);
     assertEquals(
@@ -654,6 +671,7 @@ Deno.test('a second user socket sees HTTP volume keys and link invalidations and
       'PATCH',
       actor.credential,
       { linked: true },
+      200,
     );
     await changed(false);
     assertEquals(
@@ -1372,10 +1390,19 @@ Deno.test('queue edit HTTP moves permanent occurrences without interrupting curr
     const lease = home.openSource(entries[0].id, before.generation)!;
     assert(lease);
     const path = '/api/v1/players/1/queue/items';
-    await t.command(`${path}/${entries[0].id}`, 'PATCH', credential, {
-      position: 2,
-      expectedVersion: home.queueView().version,
-    });
+    const moved = await t.command(
+      `${path}/${entries[0].id}`,
+      'PATCH',
+      credential,
+      {
+        position: 2,
+        expectedVersion: home.queueView().version,
+      },
+      200,
+    );
+    assertEquals(Object.keys(moved), ['entry']);
+    assertEquals(moved.entry.entryId, String(entries[0].id));
+    assertEquals(moved.entry.position, 2);
     assertEquals(home.queueView().items.map((e) => e.id), [
       entries[1].id,
       entries[2].id,
@@ -1386,10 +1413,10 @@ Deno.test('queue edit HTTP moves permanent occurrences without interrupting curr
     assert(!lease.signal.aborted);
     await t.command(`${path}/${entries[3].id}`, 'PATCH', credential, {
       position: 0,
-    });
+    }, 200);
     await t.command(`${path}/${entries[1].id}`, 'PATCH', credential, {
       position: 999,
-    });
+    }, 200);
     assertEquals(home.queueView().items.map((e) => e.id), [
       entries[3].id,
       entries[2].id,
@@ -1532,7 +1559,7 @@ Deno.test('queue edit HTTP refuses stale versions before mutation or provenance 
     await t.command(`${path}/items/${entry.id}`, 'PATCH', credential, {
       position: 1,
       expectedVersion: before.version,
-    });
+    }, 200);
     await t.command(
       `${path}?expectedVersion=${home.queueView().version}`,
       'DELETE',
@@ -1655,8 +1682,8 @@ Deno.test('queue edit HTTP validates ids, positions, versions, Origin and authen
       { position: 1 },
       credential,
     );
-    assertEquals(rebased.status, 204);
-    await rebased.body?.cancel();
+    assertEquals(rebased.status, 200);
+    assertEquals((await rebased.json()).entry.entryId, String(entry.id));
   } finally {
     await t.close();
   }
@@ -1772,7 +1799,7 @@ Deno.test('queue add HTTP expands every reference in order, preserving duplicate
         'POST',
         credential,
         { references: [reference], clear: true },
-        200,
+        201,
       );
       assertEquals(result.count, ids.length);
       assertEquals(
@@ -1797,7 +1824,7 @@ Deno.test('queue add HTTP expands every reference in order, preserving duplicate
           { kind: 'song', id: t.songs[0].id },
         ],
       },
-      200,
+      201,
     );
     assertEquals(result.count, 4);
     assertEquals(
@@ -1874,7 +1901,7 @@ Deno.test('queue add HTTP resolves end, next and positions on the server and sta
     await t.addSpeaker('add-target');
     await t.players.join(1, 'add-target');
     const add = (body: unknown) =>
-      t.command(`${path}/queue/items`, 'POST', credential, body, 200);
+      t.command(`${path}/queue/items`, 'POST', credential, body, 201);
     const refs = (index: number) => [{ kind: 'song', id: t.songs[index].id }];
     await add({ references: [...refs(0), ...refs(1)], startPlaying: true });
     const original = home.playerView().current!.id;
@@ -1970,7 +1997,7 @@ Deno.test('queue add HTTP uses caller playlist visibility and refuses entire unr
         references: [{ kind: 'playlist', id: publicList.id }],
         clear: true,
       },
-      200,
+      201,
     );
     assertEquals(result.items[0].reference.id, t.songs[1].id);
   } finally {
@@ -1994,7 +2021,7 @@ Deno.test('queue add HTTP recursively expands canonical folders without filesyst
       {
         references: [{ kind: 'folder', libraryId: root.id, path: '' }],
       },
-      200,
+      201,
     );
     assertEquals(result.count, all.length);
     assertEquals(
@@ -2036,7 +2063,7 @@ Deno.test('queue add HTTP enforces a live per-player limit atomically on every c
     const path = '/api/v1/players/1/queue/items';
     const ref = { kind: 'song', id: t.songs[0].id };
     const add = (body: unknown) =>
-      t.command(path, 'POST', credential, body, 200);
+      t.command(path, 'POST', credential, body, 201);
     await add({ references: [ref, ref] });
     const home = t.players.get(1);
     const before = home.queueView();
@@ -2086,7 +2113,7 @@ Deno.test('queue add HTTP enforces a live per-player limit atomically on every c
         'POST',
         credential,
         { references: [ref, ref, ref] },
-        200,
+        201,
       )).count,
       3,
     );
@@ -2161,7 +2188,7 @@ Deno.test('queue add HTTP no-target refusal and independent AirPlay start preser
       body,
       credential,
     );
-    assertEquals(response.status, 200, await response.clone().text());
+    assertEquals(response.status, 201, await response.clone().text());
     await response.json();
     assertEquals(
       other.queueView().items.map((r) => r.reference),
@@ -2258,7 +2285,7 @@ Deno.test('queue add HTTP validates complete input and keeps auth, Origin and re
     assertEquals(
       (await t.command(`/_melofon${path}`, 'POST', credential, {
         references: [ref],
-      }, 200)).count,
+      }, 201)).count,
       1,
     );
   } finally {
@@ -2727,15 +2754,15 @@ Deno.test('players HTTP moves and releases adopted and temporary speakers, retai
     await t.addSpeaker('temporary', 'Test', false);
     const path = (id: number, speaker: string) =>
       `/api/v1/players/${id}/speakers/${speaker}`;
-    await t.command(path(1, 'one'), 'PUT', a.credential, {});
+    await t.command(path(1, 'one'), 'PUT', a.credential, {}, 200);
     await t.players.get(1).queueAdd(t.songs, { play: true }, {
       kind: 'http',
       user: 'admin',
     });
     await t.players.get(1).seek({ positionMs: 100 });
     const queue = t.players.get(1).queueView();
-    await t.command(path(kitchen.id, 'one'), 'PUT', b.credential, {});
-    await t.command(path(kitchen.id, 'one'), 'PUT', b.credential, {});
+    await t.command(path(kitchen.id, 'one'), 'PUT', b.credential, {}, 200);
+    await t.command(path(kitchen.id, 'one'), 'PUT', b.credential, {}, 200);
     const home = (await t.read('/api/v1/players/1', a.credential)).player;
     assertEquals(home.state, 'pause');
     assertEquals(home.positionMs, 100);
@@ -2759,7 +2786,13 @@ Deno.test('players HTTP moves and releases adopted and temporary speakers, retai
     await t.command(path(kitchen.id, 'one'), 'DELETE', b.credential);
     speaker = (await t.read('/api/v1/speakers/one', b.credential)).speaker;
     assertEquals(speaker.playerId, null);
-    await t.command(path(kitchen.id, 'temporary'), 'PUT', b.credential, {});
+    await t.command(
+      path(kitchen.id, 'temporary'),
+      'PUT',
+      b.credential,
+      {},
+      200,
+    );
     assertEquals(
       (await t.f.store.speakers.loadOutputs()).length,
       1,
@@ -2810,7 +2843,10 @@ Deno.test('players HTTP admits disjoint AirPlay membership while another player 
       {},
       credential,
     );
-    assertEquals(response.status, 204, await response.text());
+    assertEquals(response.status, 200, await response.clone().text());
+    const body = await response.json();
+    assertEquals(Object.keys(body), ['speaker']);
+    assertEquals(body.speaker.id, 'free-air');
     assertEquals(outputPlayerId(t.outputs.get('free-air')!), kitchen.id);
     assertEquals(outputPlayerId(t.outputs.get('air')!), 1);
     assertEquals(t.players.get(1).playerView().state, 'play');
@@ -2872,6 +2908,7 @@ Deno.test('a second user socket sees lifecycle, keyed player queue modes volume 
       'PUT',
       actor.credential,
       {},
+      200,
     );
     await changed('speakers');
     const playback = t.players.get(Number(player.id));
@@ -2899,7 +2936,7 @@ Deno.test('a second user socket sees lifecycle, keyed player queue modes volume 
     const first = playback.queueView().items[0].id;
     await t.command(`${editPath}/items/${first}`, 'PATCH', actor.credential, {
       position: 1,
-    });
+    }, 200);
     await changed('queue', String(player.id));
     assertEquals(
       (await t.read(`${editPath}?view=all`, observer.credential)).items[1]
@@ -3130,6 +3167,24 @@ Deno.test('player commands HTTP preserve per-player bookmarks, previous/restart 
       assertEquals(other.playerView(), otherBefore);
       assertEquals(other.lastCommand(), otherCommand);
     }
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('write contract: transport returns 204 and state is read from player detail', async () => {
+  const t = await setup();
+  try {
+    const { credential } = await t.f.login('bearer');
+    const path = '/api/v1/players/1';
+    await t.addSpeaker('transport');
+    await t.players.join(1, 'transport');
+    await t.players.get(1).queueAdd(t.songs, { play: true });
+    assertEquals((await t.read(path, credential)).player.state, 'play');
+    const response = await t.f.json(`${path}/pause`, 'POST', {}, credential);
+    assertEquals(response.status, 204);
+    assertEquals(response.body, null);
+    assertEquals((await t.read(path, credential)).player.state, 'pause');
   } finally {
     await t.close();
   }

@@ -5,5 +5,5 @@ export default async function (request: HatRequest, context: HatContext) {
   if (!await context.app.radio.removeArtwork(request.params.id)) {
     fail(404, 'not_found', 'Station not found');
   }
-  return {};
+  return new Response(null, { status: 204 });
 }

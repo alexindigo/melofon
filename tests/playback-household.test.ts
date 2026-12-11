@@ -278,12 +278,12 @@ Deno.test('household aggregate reads each engine and app once over HTTP and surv
       'Kitchen',
     ]);
     const revoked = await f.json(
-      `/api/v1/me/sessions/${app.body.session.id}`,
+      `/api/v1/me/sessions/${app.body.me.session.id}`,
       'DELETE',
       undefined,
       observer.credential,
     );
-    assertEquals(revoked.status, 200);
+    assertEquals(revoked.status, 204);
     await revoked.body?.cancel();
     await sessionExpired;
     assertEquals(expiries, 1, 'one cleanup sweep for the ended session');

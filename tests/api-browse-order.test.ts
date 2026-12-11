@@ -92,7 +92,7 @@ async function setting(f: Fixture, admin: string) {
     admin,
   );
   assertEquals(response.status, 200, await response.clone().text());
-  return await response.json();
+  return (await response.json()).setting;
 }
 async function change(
   f: Fixture,

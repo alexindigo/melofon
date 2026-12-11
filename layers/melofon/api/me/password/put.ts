@@ -14,7 +14,9 @@ export default async function (request: HatRequest, context: HatContext) {
       },
     )
   );
-  return Response.json({}, {
+  // The password change revokes the caller's session. Return the user without
+  // a session label rather than representing the revoked session as current.
+  return Response.json({ user: context.state.user }, {
     headers: { 'Set-Cookie': await cookie(request, context) },
   });
 }

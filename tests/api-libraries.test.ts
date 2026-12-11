@@ -152,6 +152,35 @@ async function fixture() {
   };
 }
 
+Deno.test('write contract: a scan returns 202 while work is still in progress', async () => {
+  const f = await fixture();
+  let hold: ReturnType<typeof f.holdNext> | undefined;
+  try {
+    await Deno.mkdir(`${f.root}/scanned`);
+    await f.add(`${f.root}/scanned`, 'Scanned');
+    await f.idle();
+    await Deno.copyFile(
+      'tests/fixtures/library/Fixture Artist/Fixture Album/01 - First Song.mp3',
+      `${f.root}/scanned/first.mp3`,
+    );
+    hold = f.holdNext();
+    const response = await f.json(`${base}/scans`, 'POST', {}, f.credential);
+    assertEquals(response.status, 202);
+    const body = await response.json();
+    assertEquals(Object.keys(body), ['scan']);
+    assertEquals(body.scan.scanning, true);
+    await hold.entered;
+    assertEquals((await f.status()).scanning, true);
+    hold.release();
+    const finished = await f.idle();
+    assertEquals(finished.scanning, false);
+    assertEquals(finished.lastError, null);
+  } finally {
+    hold?.release();
+    await f.close();
+  }
+});
+
 Deno.test('API libraries: canonical paths, every validation code and atomic disjointness', async () => {
   const f = await fixture();
   const blocked = `${f.root}/blocked`;

@@ -4,8 +4,9 @@ Household music server: library + HTTP streamer + speaker control.
 Greenfield replacement for Navidrome (OpenSubsonic stays so existing apps keep working).
 
 Native API reference: [`API.md`](API.md). The published `/api/v1` contract
-grows additively. `GET /api/v1/server` and the WebSocket `hello` advertise
-`api: {version, features}`; check `features` before sending new options.
+grows additively. `GET /api/v1/server` advertises `server.api` and the
+WebSocket `hello` advertises `api`, both shaped as `{version, features}`.
+Check `features` before sending new options.
 The WebSocket sends collection-named invalidations with `{ids, aspects}`;
 `ids: "*"` means refetch the whole collection. See
 [Compatibility](API.md#compatibility) and [Events](API.md#events).
@@ -13,6 +14,12 @@ The WebSocket sends collection-named invalidations with `{ids, aspects}`;
 Native JSON errors use `{code, message, details?}` with one HTTP status per
 code. Use `code` for branching and `details.field` to identify an invalid or
 unknown input field. Malformed resource IDs in paths return 404 `not_found`.
+
+Successful writes return 201 for creates, 200 with the updated resource
+for `PUT` and `PATCH`, 202 for commands that continue in the background,
+and 204 with no body for `DELETE` and transport commands. Single JSON
+resources use named envelopes. Sign-in returns 201 `{me, key?}`; only
+Bearer sign-in includes `key`. See [Conventions](API.md#conventions).
 See [Errors](API.md#errors) for codes and details.
 HTTP 401 means not signed in (including rejected sign-in credentials).
 Wrong current password and admin self-reset return 403.
@@ -356,7 +363,7 @@ head without one), and `{"position":0}` inserts at a zero-based position,
 clamped to the end. Optional `clear:true` clears first, so positions apply to
 the new queue. Optional `startPlaying:true` starts the first added entry;
 otherwise the current entry, spot and play/pause stay unchanged unless cleared.
-The response contains `version`, `count` and added `items` in the queue-read
+The 201 response contains `version`, `count` and added `items` in the queue-read
 shape. Core resolves and prepares the batch before mutation; unavailable media,
 start refusal and overflow leave the queue untouched. `playback.queueLimit`
 defaults to 8192 entries per player; overflow returns 409 `queue_limit` with
@@ -398,6 +405,7 @@ client to apply the command again.
 `PATCH /api/v1/players/{id}/queue/items/{entryId}` moves an occurrence with
 `{"position":0,"expectedVersion":12}`. Position is its final zero-based index,
 clamped to the end; moving preserves the current song, spot and source lifetime.
+The 200 response contains the moved occurrence as `{entry}`.
 `DELETE .../queue/items/{entryId}` removes one occurrence; `DELETE .../queue`
 clears and stops. Both DELETE routes accept optional `?expectedVersion=12`.
 PATCH's `expectedVersion` is optional too. A stale version returns 409
@@ -580,8 +588,9 @@ configuration. PINs are transient commands, not stored credentials. Public speak
 reads and notifications contain no password or pairing key.
 
 Any signed-in user can set a receiver password with
-`PUT /api/v1/speakers/{id}/password` and JSON `{ "password": "..." }`, or clear it
-with `DELETE` on the same route. Both return only `{ "passwordSet": true|false }`.
+`PUT /api/v1/speakers/{id}/password` and JSON `{ "password": "..." }`.
+It returns 200 `{ "password": { "passwordSet": true } }`. Clearing with
+`DELETE` on the same route returns 204 with no body.
 An empty password is distinct from clearing it; passwords must contain no NUL and
 fit the native bridge's 4096-byte UTF-8 limit. Replacement retires old credential
 sessions and can recover an existing play intent after saving. It never overrides
@@ -630,7 +639,8 @@ Signed-in users can send raw PNG, JPEG, GIF or WebP bytes to
 `PUT /api/v1/radio-stations/{id}/artwork`. Core validates and durably stores the
 image; the response's `artwork` includes its versioned local `url` and original
 dimensions. Cookie and Bearer authentication work over plain HTTP; change
-requests follow the usual Origin policy. `DELETE` removes the override.
+requests follow the usual Origin policy. `DELETE` removes the override and
+returns 204 with no body.
 `radio.maxArtworkBytes` (default 20971520) and `radio.maxArtworkPixels` (default
 64000000) bound uploads. Invalid images leave the previous override intact.
 Back up `radio-images/` together with the database, just like `hat-images/`.

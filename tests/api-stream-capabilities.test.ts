@@ -189,7 +189,7 @@ Deno.test('API stream capabilities: invalid, oversized and unauthenticated write
     const invalid = [
       {},
       { ...declaration, userId: f.admin.id },
-      { ...declaration, sessionId: a.body.session.id },
+      { ...declaration, sessionId: a.body.me.session.id },
       { ...declaration, name: '' },
       { ...declaration, platform: false },
       ...[-1, 0, 1.5, '320000', Number.MAX_SAFE_INTEGER + 1].map((
@@ -465,12 +465,12 @@ Deno.test('API stream capabilities: old session schema migrates and HTTP declara
     assertEquals(await read(f, a.credential), { capabilities: normalized });
     assertEquals(await read(f, b.credential), { capabilities: null });
     const revoked = await f.json(
-      `/api/v1/me/sessions/${a.body.session.id}`,
+      `/api/v1/me/sessions/${a.body.me.session.id}`,
       'DELETE',
       undefined,
       b.credential,
     );
-    assertEquals(revoked.status, 200);
+    assertEquals(revoked.status, 204);
     await revoked.body?.cancel();
     await error(await f.get(path, a.credential), 401, 'unauthenticated');
     await error(

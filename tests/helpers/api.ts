@@ -274,7 +274,7 @@ export async function apiFixture(
           deviceName,
         },
       );
-      assertEquals(response.status, 200, await response.clone().text());
+      assertEquals(response.status, 201, await response.clone().text());
       const body = await response.json();
       const credential: string = use === 'cookie'
         ? response.headers.get('set-cookie')!.split(';')[0]

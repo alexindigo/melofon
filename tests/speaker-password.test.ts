@@ -250,10 +250,16 @@ async function setup(
   };
 }
 
-async function status(response: Response, passwordSet: boolean) {
+async function storedPassword(response: Response) {
   assertEquals(response.status, 200);
   assertEquals(response.headers.get('cache-control'), 'private, no-store');
-  assertEquals(await response.json(), { passwordSet });
+  assertEquals(await response.json(), { password: { passwordSet: true } });
+}
+
+async function deletedPassword(response: Response) {
+  assertEquals(response.status, 204);
+  assertEquals(response.headers.get('cache-control'), 'no-store');
+  assertEquals(await response.text(), '');
 }
 
 Deno.test({
@@ -291,7 +297,7 @@ Deno.test({
     try {
       t = await setup(dir, fake.port, root);
       t.register();
-      await status(await t.write(wrong), true);
+      await storedPassword(await t.write(wrong));
       await t.play();
       await until(() =>
         t!.devices.describe('1').session?.authentication ===
@@ -301,7 +307,7 @@ Deno.test({
       assert(!fake.sessions[0].acceptedRequests.includes('RECORD'));
       assertEquals((await t.own('/player')).state, 'pause');
       visible.push(JSON.stringify(await t.read()));
-      await status(await t.write(password), true);
+      await storedPassword(await t.write(password));
       await audio(1); // No new Play: only the existing intent may recover.
       assertEquals((await t.read()).state.authentication, 'none');
       assertEquals((await t.own('/outputs')).outputs[0].has_password, true);
@@ -325,14 +331,13 @@ Deno.test({
       assertEquals(adopt.status, 200);
       visible.push(await adopt.text());
       const bearer = await t.f.login('bearer', 'member', 'password-member');
-      await status(
+      await storedPassword(
         await t.f.json(
           '/api/v1/speakers/1/password',
           'PUT',
           { password },
           bearer.credential,
         ),
-        true,
       );
       await t.close();
       t = undefined;
@@ -359,14 +364,13 @@ Deno.test({
       ws.onmessage = (event) => frames.push(String(event.data));
       try {
         await until(() => frames.length > 0);
-        await status(
+        await deletedPassword(
           await t.f.json(
             '/api/v1/speakers/1/password',
             'DELETE',
             undefined,
             t.credential,
           ),
-          false,
         );
         await until(() =>
           t!.devices.describe('1').session?.authentication ===
@@ -468,15 +472,13 @@ Deno.test('password HTTP validation permissions and durable failures return safe
       404,
       'not_found',
     );
-    await status(
+    await storedPassword(
       await t.f.json('/_melofon/api/v1/speakers/1/password', 'PUT', {
         password: '',
       }, t.credential),
-      true,
     );
-    await status(
+    await deletedPassword(
       await t.f.json(path, 'DELETE', undefined, t.credential),
-      false,
     );
     await t.outputs.adopt('1');
     await error(await t.write(value), 500, 'secret_missing');
@@ -487,11 +489,10 @@ Deno.test('password HTTP validation permissions and durable failures return safe
     await t.close();
     t = undefined;
     t = await setup(dir, 7000, canary());
-    await status(await t.write(value), true);
+    await storedPassword(await t.write(value));
     const admin = await t.f.login('bearer');
-    await status(
+    await storedPassword(
       await t.f.json(path, 'PUT', { password: value }, admin.credential),
-      true,
     );
     const save = t.f.store.speakers.saveCredential;
     t.f.store.speakers.saveCredential = () => Promise.reject(new Error(value));
@@ -506,9 +507,8 @@ Deno.test('password HTTP validation permissions and durable failures return safe
       await t.credentials.get('1', 'password') === value,
       'Failed writes replaced durable credential',
     );
-    await status(
+    await deletedPassword(
       await t.f.json(path, 'DELETE', undefined, t.credential),
-      false,
     );
   } finally {
     await t?.close();
@@ -604,9 +604,9 @@ Deno.test({
             await t.f.store.speakers.loadCredential('1', 'password'),
             null,
           );
-        } else await status(await pending, true);
+        } else await storedPassword(await pending);
         if (newer) {
-          await status(await newer, true);
+          await storedPassword(await newer);
           await until(() => starts === 2);
           assert(
             await t.credentials.get('1', 'password') === replacement,

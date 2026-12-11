@@ -126,7 +126,7 @@ for (const frames of [[353, 351], [44100 + 137, 22050 + 19], [441, 351, 353]]) {
         },
         c.credential,
       );
-      assertEquals(added.status, 200, await added.text());
+      assertEquals(added.status, 201, await added.text());
       const entries = f.playback.queueView().items;
       stop = captureStopSnapshot(
         f.fixture.notify!,
@@ -332,7 +332,7 @@ test('failed speculative preparation preserves the healthy primary tail until it
       },
       c.credential,
     );
-    assertEquals(added.status, 200, await added.text());
+    assertEquals(added.status, 201, await added.text());
     const primary = f.playback.queueView().items[0].id;
     armed = true;
     await c.command('play');
@@ -427,7 +427,7 @@ for (const edit of ['remove', 'move', 'append', 'unrelated-move'] as const) {
         },
         c.credential,
       );
-      assertEquals(added.status, 200, await added.text());
+      assertEquals(added.status, 201, await added.text());
       const entries = f.playback.queueView().items;
       assert(
         entries.slice(1).every((entry) =>
@@ -461,7 +461,7 @@ for (const edit of ['remove', 'move', 'append', 'unrelated-move'] as const) {
             },
             c.credential,
           );
-        assertEquals(r.status, 204, await r.text());
+        assertEquals(r.status, edit === 'remove' ? 204 : 200, await r.text());
       }
       assertEquals(f.playback.playerView().generation, generation);
       assertEquals((await c.current()).current.entryId, String(entries[0].id));
@@ -526,7 +526,7 @@ for (const command of ['seek', 'restart', 'stop', 'next'] as const) {
       const r = await f.fixture.json('/api/v1/players/1/queue/items', 'POST', {
         references: [{ kind: 'station', id: 'B' }],
       }, c.credential);
-      assertEquals(r.status, 200, await r.text());
+      assertEquals(r.status, 201, await r.text());
       const entries = f.playback.queueView().items;
       armed = true;
       await c.command('play');
@@ -586,7 +586,7 @@ test('owner close joins held read acquisition and retains the playing identity u
     const r = await f.fixture.json('/api/v1/players/1/queue/items', 'POST', {
       references: [{ kind: 'station', id: 'B' }],
     }, c.credential);
-    assertEquals(r.status, 200, await r.text());
+    assertEquals(r.status, 201, await r.text());
     const current = f.playback.queueView().items[0].id;
     armed = true;
     await c.command('play');
@@ -642,7 +642,7 @@ test('ordinary HTTP additions retain FIFO across held source resolution', async 
     assertEquals(f.playback.queueView().items.length, 0);
     held.resolve();
     for (const response of await Promise.all([first, second])) {
-      assertEquals(response.status, 200, await response.text());
+      assertEquals(response.status, 201, await response.text());
     }
     assertEquals(observed, ['first', 'second']);
     const entries = f.playback.queueView().items;
@@ -685,7 +685,7 @@ test('held failure successor acquisition is joined and cannot override a newer S
     const r = await f.fixture.json('/api/v1/players/1/queue/items', 'POST', {
       references: [{ kind: 'station', id: 'B' }],
     }, c.credential);
-    assertEquals(r.status, 200, await r.text());
+    assertEquals(r.status, 201, await r.text());
     const entryId = f.playback.queueView().items[0].id;
     armed = true;
     await c.command('play');

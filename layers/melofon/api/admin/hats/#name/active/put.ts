@@ -6,9 +6,13 @@ export default function (request: HatRequest, context: HatContext) {
   if (typeof active !== 'boolean') {
     invalidField('active', 'active must be a boolean');
   }
-  return core(() =>
-    active
-      ? context.app.hats.activate(context.state.user.id, request.params.name)
-      : context.app.hats.deactivate(context.state.user.id, request.params.name)
-  );
+  return core(async () => ({
+    hat:
+      await (active
+        ? context.app.hats.activate(context.state.user.id, request.params.name)
+        : context.app.hats.deactivate(
+          context.state.user.id,
+          request.params.name,
+        )),
+  }));
 }

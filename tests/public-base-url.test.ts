@@ -71,7 +71,7 @@ async function boot(dataDir: string, extra: Record<string, string> = {}) {
       password: 'prefix-password',
       use: 'cookie',
     });
-    assertEquals(response.status, 200, await response.clone().text());
+    assertEquals(response.status, 201, await response.clone().text());
     await response.json();
     const header = response.headers.get('set-cookie')!;
     return { header, cookie: header.split(';')[0] };
@@ -307,7 +307,7 @@ Deno.test('base URL Origin: sign-in and WebSocket accept own/configured origin l
               use: 'cookie',
             }),
           });
-          assertEquals(response.status, allow ? 200 : 403);
+          assertEquals(response.status, allow ? 201 : 403);
           await response.json();
           // A real Upgrade request observes the HTTP rejection, without hiding
           // it behind a WebSocket constructor's generic connection error.
@@ -389,7 +389,7 @@ Deno.test('base URL Secure: request HTTPS or configured HTTPS with exact host/po
               use: 'cookie',
             }),
           });
-          assertEquals(response.status, 200);
+          assertEquals(response.status, 201);
           await response.json();
           const cookie = response.headers.get('set-cookie')!;
           assertEquals(
@@ -404,8 +404,8 @@ Deno.test('base URL Secure: request HTTPS or configured HTTPS with exact host/po
             undefined,
             cookie.split(';')[0],
           );
-          assertEquals(logout.status, 200);
-          await logout.json();
+          assertEquals(logout.status, 204);
+          assertEquals(await logout.text(), '');
           assertEquals(
             logout.headers.get('set-cookie')!.includes('; Secure'),
             secure,
@@ -513,7 +513,7 @@ Deno.test('base URL: real default listen strips once before mounts, aliases, cor
         headers: { Cookie: signed.cookie },
       });
       assertEquals(me.status, 200);
-      assertEquals((await me.json()).username, 'admin');
+      assertEquals((await me.json()).me.username, 'admin');
       const local = f.origin.replace('melofon.home', '127.0.0.1');
       const config = await f.request('/music/_/config', {}, local);
       assertEquals(config.status, 200);
@@ -563,7 +563,7 @@ Deno.test('base URL: cookie sign-in, sign-out and live prefix changes keep one s
         signed.cookie,
       );
       assertEquals(before.status, 200);
-      const status = await before.json();
+      const { server: status } = await before.json();
       await f.change(
         '/music',
         signed.cookie,
@@ -577,14 +577,14 @@ Deno.test('base URL: cookie sign-in, sign-out and live prefix changes keep one s
       const me = await f.request('/records/api/v1/me', {
         headers: { Cookie: signed.cookie },
       });
-      assertEquals((await me.json()).username, 'admin');
+      assertEquals((await me.json()).me.username, 'admin');
       const after = await f.json(
         '/records/api/v1/server',
         'GET',
         undefined,
         signed.cookie,
       );
-      const movedStatus = await after.json();
+      const { server: movedStatus } = await after.json();
       assertEquals(movedStatus.startedAt, status.startedAt);
       assertEquals(movedStatus.listens, status.listens);
       assert(movedStatus.uptimeMs >= status.uptimeMs);
@@ -600,13 +600,13 @@ Deno.test('base URL: cookie sign-in, sign-out and live prefix changes keep one s
         undefined,
         moved.cookie,
       );
-      assertEquals(logout.status, 200);
+      assertEquals(logout.status, 204);
       assertStringIncludes(
         logout.headers.get('set-cookie')!,
         '; Path=/records;',
       );
       assertStringIncludes(logout.headers.get('set-cookie')!, 'Max-Age=0');
-      await logout.json();
+      assertEquals(await logout.text(), '');
       await f.change('/records', signed.cookie, '');
       await f.rest('', 'ping.view');
       await missing(await f.request('/records/rest/ping.view'));
@@ -692,7 +692,7 @@ Deno.test('base URL: settings API rejects malformed values atomically and accept
         undefined,
         signed.cookie,
       );
-      const item = await response.json();
+      const { setting: item } = await response.json();
       assertEquals([item.owner, item.default, item.value, item.source], [
         'core',
         '',
@@ -734,7 +734,7 @@ Deno.test('base URL: first-boot env seed persists and never overwrites an operat
         undefined,
         signed.cookie,
       );
-      const item = await response.json();
+      const { setting: item } = await response.json();
       assertEquals([item.value, item.source], ['', 'stored']);
     } finally {
       await third.close();
@@ -873,7 +873,7 @@ Deno.test('base URL: WebSocket upgrades keep their transport through the prefix 
         const me = await f.request(`${prefix}/api/v1/me`, {
           headers: { Cookie: signed.cookie },
         });
-        assertEquals((await me.json()).username, 'admin');
+        assertEquals((await me.json()).me.username, 'admin');
       }
     } finally {
       if (socket && socket.readyState < WebSocket.CLOSING) socket.close();

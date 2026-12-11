@@ -15,10 +15,10 @@ Deno.test('API sign-in: directly received HTTPS sets Secure on issued and cleare
       undefined,
       signed.credential,
     );
-    assertEquals(out.status, 200);
+    assertEquals(out.status, 204);
     cleared(out);
     assert(out.headers.get('set-cookie')!.includes('; Secure'));
-    await out.body?.cancel();
+    assertEquals(await out.text(), '');
   } finally {
     await f.close();
   }
@@ -42,18 +42,12 @@ Deno.test('API sign-in: plain HTTP cookie authenticates me without exposing key 
       !JSON.stringify(signed.body).includes(signed.credential.split('=')[1]),
     );
     assertEquals(signed.body.key, undefined);
-    assertEquals(Object.keys(signed.body).sort(), ['session', 'user']);
-    assertEquals(Object.keys(signed.body.session).sort(), [
-      'createdAt',
-      'deviceName',
-      'id',
-    ]);
-    iso(signed.body.session.createdAt);
-    iso(signed.body.user.lastLoginAt);
+    assertEquals(Object.keys(signed.body), ['me']);
+    iso(signed.body.me.lastLoginAt);
     const response = await f.get('/api/v1/me', signed.credential);
     assertEquals(response.status, 200);
-    const me = await response.json();
-    assertEquals(me, signed.body.user);
+    const { me } = await response.json();
+    assertEquals(me, signed.body.me);
     assertEquals(Object.keys(me).sort(), [
       'displayName',
       'email',
@@ -64,11 +58,17 @@ Deno.test('API sign-in: plain HTTP cookie authenticates me without exposing key 
       'username',
     ]);
     assertEquals(me.session, {
-      id: signed.body.session.id,
+      id: signed.body.me.session.id,
       deviceName: 'Device',
     });
     const alias = await f.get('/_melofon/api/v1/me', signed.credential);
-    assertEquals(await alias.json(), me);
+    assertEquals(await alias.json(), { me });
+    const listed = await f.get('/api/v1/me/sessions', signed.credential);
+    assertEquals(listed.status, 200);
+    const { sessions } = await listed.json();
+    assertEquals(sessions.length, 1);
+    assertEquals(sessions[0].id, me.session.id);
+    iso(sessions[0].createdAt);
     assertEquals(f.peers.length, 1);
     assert(
       Deno.networkInterfaces().some((item) => item.address === f.peers[0]),
@@ -83,6 +83,7 @@ Deno.test('API sign-in: bearer returned once, default cookie mode, logout revoke
   const f = await apiFixture();
   try {
     const signed = await f.login('bearer');
+    assertEquals(Object.keys(signed.body).sort(), ['key', 'me']);
     assert(/^mfs_[A-Za-z0-9_-]+$/.test(signed.body.key));
     assertEquals(signed.response.headers.get('set-cookie'), null);
     const me = await f.get('/api/v1/me', signed.credential);
@@ -95,9 +96,9 @@ Deno.test('API sign-in: bearer returned once, default cookie mode, logout revoke
       signed.credential,
       null,
     );
-    assertEquals(out.status, 200);
+    assertEquals(out.status, 204);
     cleared(out);
-    await out.body?.cancel();
+    assertEquals(await out.text(), '');
     await error(
       await f.get('/api/v1/me', signed.credential),
       401,
@@ -107,9 +108,9 @@ Deno.test('API sign-in: bearer returned once, default cookie mode, logout revoke
       username: 'admin',
       password: 'password-admin',
     });
-    assertEquals(defaultMode.status, 200);
+    assertEquals(defaultMode.status, 201);
     assert(defaultMode.headers.has('set-cookie'));
-    assertEquals((await defaultMode.json()).key, undefined);
+    assertEquals(Object.keys(await defaultMode.json()), ['me']);
   } finally {
     await f.close();
   }

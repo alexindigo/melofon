@@ -1,21 +1,27 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
-import { core, invalidField } from '#melofon/errors.ts';
+import { core, fail, invalidField } from '#melofon/errors.ts';
 import { fields } from '#melofon/input.ts';
 import { source } from '#melofon/libraries.ts';
-import { playerId } from '#melofon/players.ts';
+import { playerId, playerSpeakerPayload } from '#melofon/players.ts';
 
-export default async function (request: HatRequest, context: HatContext) {
+export default function (request: HatRequest, context: HatContext) {
   const { linked } = fields(context, ['linked']);
   if (typeof linked !== 'boolean') {
     invalidField('linked', 'linked must be a boolean');
   }
-  await core(() =>
-    context.app.players.setLinked(
-      playerId(request.params.id),
-      request.params.speakerId,
+  const id = playerId(request.params.id);
+  const { speakerId } = request.params;
+  return core(async () => {
+    await context.app.players.setLinked(
+      id,
+      speakerId,
       linked,
       source(request, context),
-    )
-  );
-  return new Response(null, { status: 204 });
+    );
+    const member = context.app.players.members(id).find((row) =>
+      row.id === speakerId
+    );
+    if (!member) fail(404, 'not_found', 'Speaker not found on this player');
+    return { speaker: playerSpeakerPayload(member) };
+  });
 }

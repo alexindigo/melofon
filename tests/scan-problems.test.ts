@@ -221,7 +221,7 @@ Deno.test('missing library: catalog and stars survive, availability warning and 
       false,
     );
     assertEquals(
-      (await f.getApi('server')).warnings.filter((w: { code: string }) =>
+      (await f.getApi('server')).server.warnings.filter((w: { code: string }) =>
         w.code === 'library_unavailable'
       ).length,
       1,
@@ -239,7 +239,7 @@ Deno.test('missing library: catalog and stars survive, availability warning and 
       true,
     );
     assertEquals(
-      (await f.getApi('server')).warnings.filter((w: { code: string }) =>
+      (await f.getApi('server')).server.warnings.filter((w: { code: string }) =>
         w.code === 'library_unavailable'
       ),
       [],

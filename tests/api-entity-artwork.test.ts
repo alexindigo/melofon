@@ -491,8 +491,8 @@ Deno.test('native entity artwork: playlist edits/privacy, podcast replacement, r
         headers: { Cookie: key, Origin: t.f.origin },
       },
     );
-    assertEquals(removed.status, 200);
-    await removed.json();
+    assertEquals(removed.status, 204);
+    assertEquals(await removed.text(), '');
     assertEquals(
       (await image(t, await station(), reader)).bytes,
       tileBody.bytes,

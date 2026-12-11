@@ -125,7 +125,7 @@ test('an incoming live source is never mixed into the healthy catalog tail', asy
       },
       c.credential,
     );
-    assertEquals(response.status, 200, await response.text());
+    assertEquals(response.status, 201, await response.text());
     await c.command('play');
     await timelineUntil(
       'healthy A completes before live failure policy',

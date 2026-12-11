@@ -1,14 +1,17 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core } from '#melofon/errors.ts';
 import { fields, text } from '#melofon/input.ts';
-export default async function (request: HatRequest, context: HatContext) {
+export default function (request: HatRequest, context: HatContext) {
   const body = fields(context, ['new']);
-  await core(
-    () =>
-      context.app.users.setPassword(context.state.user.id, request.params.id, {
+  const caller = context.state.user.id;
+  const target = request.params.id;
+  return core(
+    async () => {
+      await context.app.users.setPassword(caller, target, {
         new: text(body, 'new'),
-      }),
+      });
+      return { user: await context.app.users.get(caller, target) };
+    },
     'forbidden',
   );
-  return {};
 }

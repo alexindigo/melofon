@@ -18,5 +18,5 @@ export default async function (_request: HatRequest, context: HatContext) {
       email: optionalText(body, 'email'),
     })
   );
-  return Response.json(user, { status: 201 });
+  return Response.json({ user }, { status: 201 });
 }

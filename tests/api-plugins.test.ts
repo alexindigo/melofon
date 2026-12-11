@@ -168,7 +168,7 @@ async function get(
     Origin: f.origin,
   });
   assertEquals(response.status, 200, await response.clone().text());
-  return response.json();
+  return (await response.json()).plugin;
 }
 function patch(f: Fixture, credential: string, body: unknown, id = 'fixture') {
   return f.json(`${base}/${id}`, 'PATCH', body, credential);
@@ -180,7 +180,7 @@ async function changed(
 ): Promise<PluginDetail> {
   const r = await patch(f, credential, body);
   assertEquals(r.status, 200, await r.clone().text());
-  return r.json();
+  return (await r.json()).plugin;
 }
 async function failure(r: Response, code: string, field?: string) {
   const body = await r.json();

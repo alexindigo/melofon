@@ -20,7 +20,7 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
       (await f.login('bearer', 'reader', 'password-reader')).credential;
     const response = await f.get(base, reader, { Origin: f.origin });
     assertEquals(response.status, 200);
-    const basic = await response.json();
+    const { server: basic } = await response.json();
     assertEquals(Object.keys(basic).sort(), [
       'api',
       'startedAt',
@@ -33,8 +33,9 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
     );
     iso(basic.startedAt);
     assert(Number.isInteger(basic.uptimeMs) && basic.uptimeMs >= 0);
-    const status = await (await f.get(base, admin, { Origin: f.origin }))
-      .json();
+    const { server: status } =
+      await (await f.get(base, admin, { Origin: f.origin }))
+        .json();
     assertEquals(basic.api, { version: 1, features: [] });
     assertEquals(status.api, basic.api);
     assertEquals(status.startedAt, basic.startedAt);
@@ -68,7 +69,7 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
     );
     assertEquals(deactivated.status, 200);
     await deactivated.text();
-    const after = await (await f.get(base, admin)).json();
+    const { server: after } = await (await f.get(base, admin)).json();
     assert(after.hats.restartRequired);
     assert(after.hats.active.includes('owntone'));
     assert(
@@ -84,9 +85,9 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
     const readerId =
       (await f.store.users.credentials({ username: 'reader' }))!.user.id;
     await f.auth.users.update(f.admin.id, readerId, { role: 'admin' });
-    assert('listens' in await (await f.get(base, reader)).json());
+    assert('listens' in (await (await f.get(base, reader)).json()).server);
     await f.auth.users.update(f.admin.id, readerId, { role: 'user' });
-    const stillBasic = await (await f.get(base, reader)).json();
+    const { server: stillBasic } = await (await f.get(base, reader)).json();
     assertEquals(Object.keys(stillBasic).sort(), [
       'api',
       'startedAt',
@@ -130,7 +131,7 @@ Deno.test('API server: production composition exposes deno.json version and star
       }),
       signal: AbortSignal.timeout(5000),
     });
-    assertEquals(login.status, 200);
+    assertEquals(login.status, 201);
     const { key } = await login.json();
     const get = (path: string) =>
       fetch(origin + path, {
@@ -139,7 +140,7 @@ Deno.test('API server: production composition exposes deno.json version and star
       });
     const statusResponse = await get(base);
     assertEquals(statusResponse.status, 200);
-    const status = await statusResponse.json();
+    const { server: status } = await statusResponse.json();
     assertEquals(
       status.version,
       JSON.parse(await Deno.readTextFile('deno.json')).version,
@@ -165,7 +166,7 @@ Deno.test('API server: no-library, scanning, scan failure and log loss reflect c
   try {
     const admin = (await f.login('bearer')).credential;
     const warnings = async () =>
-      (await (await f.get(base, admin)).json()).warnings.map((
+      (await (await f.get(base, admin)).json()).server.warnings.map((
         w: { code: string },
       ) => w.code);
     assert((await warnings()).includes('no_library'));

@@ -20,16 +20,16 @@ Deno.test('API sessions: two devices, selective revoke, ownership, and sign out 
       ]);
       iso(session.createdAt);
       iso(session.lastUsedAt);
-      assertEquals(session.current, session.id === a.body.session.id);
+      assertEquals(session.current, session.id === a.body.me.session.id);
       assertEquals(session.userAgent, 'Melofon API test');
     }
     let response = await f.json(
-      `/api/v1/me/sessions/${b.body.session.id}`,
+      `/api/v1/me/sessions/${b.body.me.session.id}`,
       'DELETE',
       undefined,
       a.credential,
     );
-    assertEquals(response.status, 200);
+    assertEquals(response.status, 204);
     assertEquals(response.headers.get('set-cookie'), null);
     await response.body?.cancel();
     await error(
@@ -47,7 +47,7 @@ Deno.test('API sessions: two devices, selective revoke, ownership, and sign out 
       undefined,
       a.credential,
     );
-    assertEquals(response.status, 200);
+    assertEquals(response.status, 204);
     cleared(response);
     await response.body?.cancel();
     for (const credential of [a.credential, c.credential]) {
@@ -81,7 +81,7 @@ Deno.test('API password: re-proof; success ends current and other sessions, new 
     }, a.credential);
     assertEquals(response.status, 200);
     cleared(response);
-    await response.body?.cancel();
+    assertEquals((await response.json()).user.id, a.body.me.id);
     for (const signed of [a, b]) {
       await error(
         await f.get('/api/v1/me', signed.credential),
@@ -98,7 +98,7 @@ Deno.test('API password: re-proof; success ends current and other sessions, new 
       'invalid_credentials',
     );
     const next = await f.login('cookie', 'admin', 'password-next');
-    assertEquals(next.body.user.username, 'admin');
+    assertEquals(next.body.me.username, 'admin');
   } finally {
     await f.close();
   }
@@ -156,7 +156,7 @@ Deno.test('API sessions: regular user cannot revoke another user session; deleti
     const user = await f.login('cookie', 'reader', 'password-reader');
     await error(
       await f.json(
-        `/api/v1/me/sessions/${admin.body.session.id}`,
+        `/api/v1/me/sessions/${admin.body.me.session.id}`,
         'DELETE',
         undefined,
         user.credential,
@@ -165,14 +165,14 @@ Deno.test('API sessions: regular user cannot revoke another user session; deleti
       'forbidden',
     );
     const response = await f.json(
-      `/api/v1/me/sessions/${user.body.session.id}`,
+      `/api/v1/me/sessions/${user.body.me.session.id}`,
       'DELETE',
       undefined,
       user.credential,
     );
-    assertEquals(response.status, 200);
+    assertEquals(response.status, 204);
     cleared(response);
-    await response.body?.cancel();
+    assertEquals(await response.text(), '');
     await error(
       await f.get('/api/v1/me', user.credential),
       401,

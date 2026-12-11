@@ -215,7 +215,7 @@ export async function crossfadeHttp(options: {
       add: (id = 1) =>
         json(`/players/${id}/queue/items`, 'POST', {
           references: songIds.map((id) => ({ kind: 'song', id })),
-        }),
+        }, 201),
       command: (kind: string, id = 1, body = {}) =>
         json(`/players/${id}/${kind}`, 'POST', body, 204),
       patch: (body: unknown, id = 1) => json(`/players/${id}`, 'PATCH', body),

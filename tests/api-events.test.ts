@@ -128,7 +128,7 @@ Deno.test('events: cookie/Bearer hello, forced mount, no replay and stable proce
       assertEquals(hello.bootId, f.notify!.bootId);
       const status = await f.get('/api/v1/server', credential);
       assertEquals(status.status, 200);
-      assertEquals((await status.json()).api, hello.api);
+      assertEquals((await status.json()).server.api, hello.api);
       f.notify.emit(
         ['update', 'database', 'pairing', 'spotify', 'lastfm'],
         undefined,
@@ -334,7 +334,7 @@ Deno.test('events: current admin role, per-user profile/session audience and hou
     await waitFor(() => sa.frames.length > 0);
     assertEquals(sa.frames.shift(), {
       type: 'changed',
-      events: { sessions: invalidation([device.body.session.id]) },
+      events: { sessions: invalidation([device.body.me.session.id]) },
     });
     const settings = await f.json('/api/v1/admin/settings', 'PATCH', {
       changes: [
@@ -363,7 +363,7 @@ Deno.test('events: current admin role, per-user profile/session audience and hou
       assert(
         !socket.frames.some((frame) =>
           frame.events?.me?.ids.includes(a.id) ||
-          frame.events?.sessions?.ids.includes(device.body.session.id)
+          frame.events?.sessions?.ids.includes(device.body.me.session.id)
         ),
       );
     }
@@ -648,7 +648,7 @@ Deno.test('events: revoke, password change and sign-out-everywhere close exact s
       const start = Date.now();
       const response = operation === 'revoke'
         ? await f.json(
-          `/api/v1/me/sessions/${user.body.session.id}`,
+          `/api/v1/me/sessions/${user.body.me.session.id}`,
           'DELETE',
           undefined,
           device.credential,
@@ -664,7 +664,7 @@ Deno.test('events: revoke, password change and sign-out-everywhere close exact s
           undefined,
           device.credential,
         );
-      assertEquals(response.status, 200);
+      assertEquals(response.status, operation === 'password' ? 200 : 204);
       await response.body?.cancel();
       await waitFor(() => socket.ended() !== undefined, 1000);
       assert(Date.now() - start < 1100);
@@ -771,7 +771,7 @@ Deno.test('events: one in-flight validation merges changes, rechecks a demotion 
     });
     f.notify.emit(['me'], { me: [other.id] }, { userId: other.id });
     await waitFor(() => waiting > 0);
-    await f.auth.sessions.revoke(f.admin.id, other.body.session.id);
+    await f.auth.sessions.revoke(f.admin.id, other.body.me.session.id);
     await waitFor(() => socket.ended() !== undefined, 1000);
     assertEquals(socket.ended()!.code, 4401);
     hold = undefined;
@@ -794,7 +794,7 @@ Deno.test('events: heartbeat detects a missing session without an ended signal',
   try {
     await socket.hello(1000);
     // Deliberately bypass the core ended signal to exercise the backstop.
-    await f.store.sessions.revoke(f.admin.id, login.body.session.id);
+    await f.store.sessions.revoke(f.admin.id, login.body.me.session.id);
     await waitFor(() => socket.ended() !== undefined, 1600);
     assertEquals(socket.ended()!.code, 4401);
     assertEquals(socket.ended()!.reason, 'signed_out');
@@ -855,7 +855,7 @@ Deno.test('events: closing the real socket unsubscribes both core listeners', as
     await socket.close();
     await waitFor(() => changes === 0 && endings === 0);
     f.notify.emit(['settings'], { settings: ['after-close'] }, 'admins');
-    await f.auth.sessions.revoke(f.admin.id, login.body.session.id);
+    await f.auth.sessions.revoke(f.admin.id, login.body.me.session.id);
     assertEquals(socket.frames, []);
   } finally {
     await socket.close();

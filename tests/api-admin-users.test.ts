@@ -14,25 +14,25 @@ Deno.test('API admin: create, read, rename, uniqueness, roles and last-admin inv
       email: 'reader@example.test',
     }, admin.credential);
     assertEquals(created.status, 201);
-    const user = await created.json();
+    const { user } = await created.json();
     assertEquals(typeof user.id, 'string');
     assertEquals(user.role, 'user');
     iso(user.createdAt);
     const signed = await f.login('bearer', 'reader', 'password-reader');
-    assertEquals(signed.body.user.id, user.id);
+    assertEquals(signed.body.me.id, user.id);
     let response = await f.get(
       `/api/v1/admin/users/${user.id}`,
       admin.credential,
     );
-    assertEquals((await response.json()).email, 'reader@example.test');
+    assertEquals((await response.json()).user.email, 'reader@example.test');
     response = await f.json(`/api/v1/admin/users/${user.id}`, 'PATCH', {
       username: 'Renamed',
       role: 'admin',
     }, admin.credential);
     assertEquals(response.status, 200);
-    assertEquals((await response.json()).username, 'Renamed');
+    assertEquals((await response.json()).user.username, 'Renamed');
     response = await f.get('/api/v1/me', signed.credential);
-    let me = await response.json();
+    let { me } = await response.json();
     assertEquals(me.username, 'Renamed');
     assertEquals(me.role, 'admin');
     response = await f.get('/api/v1/admin/users', signed.credential);
@@ -78,7 +78,7 @@ Deno.test('API admin: create, read, rename, uniqueness, roles and last-admin inv
       displayName: 'Changed',
       email: null,
     }, signed.credential);
-    me = await response.json();
+    ({ me } = await response.json());
     assertEquals(me.displayName, 'Changed');
     assertEquals(me.email, null);
     await error(
@@ -193,7 +193,7 @@ Deno.test('API admin: reset and revoke sessions affect only the target user', as
     }, admin.credential);
     assertEquals(response.status, 200);
     assertEquals(response.headers.get('set-cookie'), null);
-    await response.body?.cancel();
+    assertEquals((await response.json()).user.id, user.id);
     for (const signed of [a, b]) {
       await error(
         await f.get('/api/v1/me', signed.credential),
@@ -211,8 +211,8 @@ Deno.test('API admin: reset and revoke sessions affect only the target user', as
       undefined,
       admin.credential,
     );
-    assertEquals(response.status, 200);
-    await response.body?.cancel();
+    assertEquals(response.status, 204);
+    assertEquals(await response.text(), '');
     await error(
       await f.get('/api/v1/me', c.credential),
       401,
@@ -232,9 +232,9 @@ Deno.test('API admin: reset and revoke sessions affect only the target user', as
       undefined,
       admin.credential,
     );
-    assertEquals(response.status, 200);
+    assertEquals(response.status, 204);
     cleared(response);
-    await response.body?.cancel();
+    assertEquals(await response.text(), '');
     await error(
       await f.get('/api/v1/me', admin.credential),
       401,

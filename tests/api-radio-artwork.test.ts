@@ -234,8 +234,8 @@ Deno.test('radio artwork HTTP: upload, shared pixels/legacy delivery, replacemen
     assert(description.kind === 'image');
     assertEquals(description.descriptor.version, second.version);
     const removed = await t.write('DELETE', after);
-    assertEquals(removed.status, 200);
-    await removed.json();
+    assertEquals(removed.status, 204);
+    assertEquals(await removed.text(), '');
     const revealed = await t.f.get(second.url, after, {
       'If-None-Match': `"${second.sourceHash}"`,
     });
@@ -753,8 +753,8 @@ Deno.test('radio name tile HTTP: stable source/palette/version across restart; n
     const override = await uploaded(await t.write('PUT', after, source(80)));
     await original(t.f, override.url, after, source(80));
     const removal = await t.write('DELETE', after);
-    assertEquals(removal.status, 200);
-    await removal.json();
+    assertEquals(removal.status, 204);
+    assertEquals(await removal.text(), '');
     await original(
       t.f,
       radioUrl(t.station.id, moved.descriptor.version),

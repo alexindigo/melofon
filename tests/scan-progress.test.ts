@@ -153,7 +153,7 @@ Deno.test('scan progress: live HTTP fields, throttled socket events, OwnTone upd
       during.problems,
     ], [1, 1, 0, 1, 0]);
     assert(/Z$/.test(during.startedAt));
-    const server = await f.getApi('server');
+    const { server } = await f.getApi('server');
     const own = server.listens.find((l: { hats: string[]; kind: string }) =>
       l.hats.includes('owntone') && l.kind === 'extra'
     );

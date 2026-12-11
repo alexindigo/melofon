@@ -8,7 +8,8 @@ export default async function (request: HatRequest, context: HatContext) {
   await core(() =>
     context.app.sessions.revokeAll(context.state.user.id, request.params.id)
   );
-  return Response.json({}, {
+  return new Response(null, {
+    status: 204,
     headers: request.params.id === context.state.user.id
       ? { 'Set-Cookie': await cookie(request, context) }
       : {},

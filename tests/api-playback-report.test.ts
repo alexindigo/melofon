@@ -133,8 +133,8 @@ async function setup() {
         dir,
         a.credential,
         b.credential,
-        a.body.session.id,
-        b.body.session.id,
+        a.body.me.session.id,
+        b.body.me.session.id,
         ...songs.map((s) => s.path),
       ]
     ) {
@@ -396,7 +396,7 @@ Deno.test('API playback reports: invalid input auth and Origin preserve live rep
     ) {
       await error(
         await t.post(a.credential, {
-          [key]: key === 'sessionId' ? b.body.session.id : 'spoofed',
+          [key]: key === 'sessionId' ? b.body.me.session.id : 'spoofed',
         }),
         400,
         'unknown_field',
@@ -505,12 +505,12 @@ Deno.test('API playback reports: invalid input auth and Origin preserve live rep
     assertEquals(await bearer.json(), { accepted: true });
     assertEquals((await t.changed()).length, 2);
     const revoke = await f.json(
-      `/api/v1/me/sessions/${b.body.session.id}`,
+      `/api/v1/me/sessions/${b.body.me.session.id}`,
       'DELETE',
       undefined,
       a.credential,
     );
-    assertEquals(revoke.status, 200);
+    assertEquals(revoke.status, 204);
     await revoke.body?.cancel();
     assertEquals(await t.changed(), before);
     await error(await t.post(b.credential, { run: 2 }), 401, 'unauthenticated');

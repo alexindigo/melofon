@@ -203,7 +203,7 @@ async function setup(now?: () => number) {
         'private-peer',
         'private-agent',
         ...songs.map((s) => s.path),
-        ...observers.flatMap((o) => [o.credential, o.body.session.id]),
+        ...observers.flatMap((o) => [o.credential, o.body.me.session.id]),
       ]
     ) {
       assert(
@@ -636,8 +636,8 @@ Deno.test('household now-playing: native sessions separate same-name devices and
     const c = await t.f.login('bearer', 'alice', 'password-member', 'Phone');
     const song = t.songs[0];
     const base = {
-      userId: a.body.user.id,
-      sessionId: a.body.session.id,
+      userId: a.body.me.id,
+      sessionId: a.body.me.session.id,
       run: 1,
       sequence: 0,
       trackId: song.id,
@@ -655,13 +655,13 @@ Deno.test('household now-playing: native sessions separate same-name devices and
     const savedQueue = await queue.json();
     assertEquals(await send(), true);
     assertEquals(
-      await send({ sessionId: b.body.session.id, state: 'paused' }),
+      await send({ sessionId: b.body.me.session.id, state: 'paused' }),
       true,
     );
     assertEquals(
       await send({
-        userId: c.body.user.id,
-        sessionId: c.body.session.id,
+        userId: c.body.me.id,
+        sessionId: c.body.me.session.id,
         state: 'paused',
       }),
       true,
@@ -693,7 +693,7 @@ Deno.test('household now-playing: native sessions separate same-name devices and
       assertEquals((await t.read(observer)).nowPlaying, before);
     }
     for (const login of [a, b, c]) {
-      assert(!JSON.stringify(before).includes(login.body.session.id));
+      assert(!JSON.stringify(before).includes(login.body.me.session.id));
       assert(!JSON.stringify(before).includes(login.credential));
     }
     t.clear();
@@ -713,7 +713,7 @@ Deno.test('household now-playing: native sessions separate same-name devices and
           'Invalid session playback report',
         );}
     }
-    assertEquals(await send({ userId: c.body.user.id, sequence: 1 }), false);
+    assertEquals(await send({ userId: c.body.me.id, sequence: 1 }), false);
     assertEquals(await send({ sequence: 1, trackId: 'missing' }), false);
     assertEquals(await send({ sequence: 1, trackId: t.songs[1].id }), false);
     await t.drain();
@@ -802,8 +802,8 @@ Deno.test('household now-playing: logout revoke-all password and observed idle e
     let a = await login();
     const seed = (signed: typeof a, run = 1) =>
       t.playback.reportSessionPlayback({
-        userId: signed.body.user.id,
-        sessionId: signed.body.session.id,
+        userId: signed.body.me.id,
+        sessionId: signed.body.me.session.id,
         run,
         sequence: 0,
         trackId: t.songs[0].id,
@@ -828,12 +828,12 @@ Deno.test('household now-playing: logout revoke-all password and observed idle e
     await t.changed();
     t.clear();
     const revoked = await t.f.json(
-      `/api/v1/me/sessions/${a.body.session.id}`,
+      `/api/v1/me/sessions/${a.body.me.session.id}`,
       'DELETE',
       undefined,
       t.observers[2].credential,
     );
-    assertEquals(revoked.status, 200);
+    assertEquals(revoked.status, 204);
     await revoked.body?.cancel();
     await ended();
     assertEquals(await seed(a, 2), false);
@@ -850,7 +850,7 @@ Deno.test('household now-playing: logout revoke-all password and observed idle e
       undefined,
       a.credential,
     );
-    assertEquals(all.status, 200);
+    assertEquals(all.status, 204);
     await all.body?.cancel();
     // The admin observer was also signed out; ordinary household observers remain.
     await waitFor(() =>

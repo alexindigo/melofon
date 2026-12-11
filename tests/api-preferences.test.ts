@@ -646,7 +646,7 @@ Deno.test('API preferences: values, defaults, per-key revisions and reset surviv
         use: 'bearer',
       }),
     });
-    assertEquals(login.status, 200);
+    assertEquals(login.status, 201);
     const { key } = await login.json();
     const write = async (preferences: unknown) => {
       const r = await server!.request(base, {

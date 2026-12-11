@@ -129,15 +129,16 @@ async function boot(data: string) {
   };
   const login = async (use: 'cookie' | 'bearer', username = 'admin') => {
     const res = await json('/session', 'POST', { username, password, use });
-    assertEquals(res.status, 200, await res.clone().text());
-    const body = await res.json();
+    assertEquals(res.status, 201, await res.clone().text());
+    const { me, key } = await res.json();
+    assertEquals(me.username, username);
     if (use === 'cookie') {
       const cookie = res.headers.get('set-cookie')!;
       assert(cookie.includes('HttpOnly') && !cookie.includes('Secure'));
       return cookie.split(';')[0];
     }
-    assert(typeof body.key === 'string' && body.key.length > 0);
-    return body.key as string;
+    assert(typeof key === 'string' && key.length > 0);
+    return key;
   };
   const rest = async (
     username: string,

@@ -58,6 +58,19 @@ entries each (`playback.queueLimit`). Sign-in rate limits are keyed by
 case-insensitive username and the transport peer address. A rate-limit
 response includes `Retry-After` in seconds when the retry interval is known.
 
+### Successful responses
+
+- `DELETE` returns 204 with no body.
+- `PUT` and `PATCH` return 200 with the updated resource.
+- Creates return 201 with the created resource or batch.
+- Commands that continue after the response, such as pairing, PIN submission
+  and library scans, return 202. Transport commands return 204 with no body;
+  read player detail and follow events for state.
+
+Single JSON resources are wrapped under their name, such as `{player}`,
+`{user}` or `{server}`. Sign-in returns `{me, key?}`; only Bearer sign-in
+includes `key`.
+
 ### Errors
 
 Native JSON errors use `{code, message, details?}`. Branch on `code`, not
@@ -140,9 +153,10 @@ frame types, event names, and aspects they do not recognize. Handle an
 unknown enum value as "other"; for an unknown error code, use the HTTP
 status to decide how to handle the failure.
 
-`GET /api/v1/server` and the WebSocket `hello` frame both include
-`api: {version: 1, features: string[]}`. The integer `api.version` is the
-API major version, not the server release string. An empty `features`
+`GET /api/v1/server` includes `server.api` and the WebSocket `hello` frame
+includes `api`, both shaped as `{version: 1, features: string[]}`.
+The integer `api.version` is the API major version, not the server release
+string. An empty `features`
 list means only the baseline contract is advertised. Requests are still
 validated strictly: check that the server advertises a feature before
 sending its new options. Ignore feature names you do not recognize.
@@ -240,7 +254,7 @@ type SessionList = {
 | `deviceName` | string                   | Label for this device, default `""`. `User-Agent` is also stored if sent. |
 | `use`        | `"cookie"` or `"bearer"` | Defaults to `"cookie"`.                                                   |
 
-200: `{session: SessionLabel & {createdAt: string}, user: Me, key?: string}`.
+201 `{me: Me, key?: string}`. The device label is in `me.session`.
 Cookie mode sets `Set-Cookie` and omits `key`; Bearer mode returns `key`
 only on this response and does not set a cookie. Wrong username and
 wrong password both return 401 `invalid_credentials`. By default, after ten
@@ -255,14 +269,14 @@ Example from `tests/api-signin.test.ts` (test credentials):
 
 #### `DELETE /api/v1/session`
 
-**Signed in.** Revoke the calling session. 200 `{}` and clears the cookie
+**Signed in.** Revoke the calling session. 204, no body; clears the cookie
 (even when authenticated with a Bearer key). Emits `sessions` and closes
 that session's events sockets.
 
 #### `GET /api/v1/me`
 
-**Signed in.** Read the calling account and device label. 200 `Me`, the
-same shape as the `user` in the login response. A concurrently revoked
+**Signed in.** Read the calling account and device label. 200 `{me: Me}`,
+with the same `me` as the login response. A concurrently revoked
 session can return `unauthenticated`.
 
 #### `PATCH /api/v1/me`
@@ -270,7 +284,7 @@ session can return `unauthenticated`.
 **Signed in.** Update profile fields. JSON `{displayName?: string | null,
 email?: string | null}`; omitted fields are unchanged. Use `null` or `""`
 to clear either field. Clearing the display name restores the username
-fallback. 200 `Me`.
+fallback. 200 `{me: Me}`.
 Emits `me` and `users`. A concurrent revocation can return `unauthenticated`.
 
 #### `PUT /api/v1/me/password`
@@ -278,7 +292,7 @@ Emits `me` and `users`. A concurrent revocation can return `unauthenticated`.
 **Signed in.** Change your password; JSON `{current: string, new: string}`.
 Wrong proof returns 403 `wrong_password`; a new password below
 `auth.passwordMinLength` (default 8 Unicode code points) returns
-`password_too_short`. 200 `{}`, clears the cookie and revokes every
+`password_too_short`. 200 `{user: User}`, clears the cookie and revokes every
 session including this one. Emits `sessions`, `me` and `users`. Sign in
 again with the new password.
 
@@ -298,13 +312,13 @@ Example from `tests/api-sessions.test.ts`:
 **Signed in.** Revoke the session by string ID. Users may only revoke
 their own sessions; an admin can revoke another account's session by
 ID. Unknown ID returns `not_found`; a user targeting another account
-gets `forbidden`. 200 `{}`; clears the cookie only when revoking the
+gets `forbidden`. 204, no body; clears the cookie only when revoking the
 calling session. Emits `sessions` to the owner.
 
 #### `DELETE /api/v1/me/sessions`
 
-**Signed in.** Revoke all sessions for the calling account. 200 `{}`
-and clears the cookie. Emits `sessions`.
+**Signed in.** Revoke all sessions for the calling account. 204, no body;
+clears the cookie. Emits `sessions`.
 
 #### `GET /api/v1/me/preferences`
 
@@ -435,9 +449,8 @@ Example from `tests/api-stream-capabilities.test.ts`:
 
 #### `GET /api/v1/server`
 
-**Signed in.** Read server identity, uptime and API features. 200 with
-the shape below, which the HTTP layer passes through from core without
-type-checking the payload:
+**Signed in.** Read server identity, uptime and API features. 200
+`{server: Server}`, with the inner resource passed through from core:
 
 ```ts
 type ApiIdentity = { version: 1; features: string[] };
@@ -978,7 +991,7 @@ Emits `libraries` (`catalog`).
 #### `DELETE /api/v1/radio-stations/{id}/artwork`
 
 **Signed in (either role).** Remove the uploaded image, revealing the
-station's fallback artwork. 200 `{}` even if there was no upload;
+station's fallback artwork. 204, no body, even if there was no upload;
 unknown station gives `not_found`. Emits `libraries` (`catalog`) if an upload was
 removed.
 
@@ -1179,6 +1192,7 @@ when they change the current item, clock or commander.
 
 ```ts
 type PlayerSummary = { id: string; name: string; isDefault: boolean };
+type PlayerSpeaker = { id: string; name: string; linked: boolean };
 type PlayerDetails = PlayerSummary & {
   queueVersion: number;
   state: 'play' | 'pause' | 'stop';
@@ -1191,7 +1205,7 @@ type PlayerDetails = PlayerSummary & {
   durationMs: number;
   capabilities: { live: boolean; seekable: boolean };
   current: (ServerNowPlaying & { entryId: string }) | null;
-  speakers: { id: string; name: string; linked: boolean }[];
+  speakers: PlayerSpeaker[];
 };
 ```
 
@@ -1331,23 +1345,24 @@ Examples from `tests/api-players.test.ts`:
 **Signed in.** Set the saved player level. JSON `{volume: number}` with
 an integer from 0 to 100. Linked members move by the same delta with
 clipping; player zero sets all linked members to zero. Unlinked levels
-stay unchanged. 204, no body. Emits `players` (`volume`) and may emit `speakers` for
-changed speaker levels.
+stay unchanged. 200 `{player: PlayerDetails}`. Emits `players` (`volume`)
+and may emit `speakers` for changed speaker levels.
 
 #### `PUT /api/v1/players/{id}/speakers/{speakerId}`
 
 **Signed in.** Attach an existing speaker. Send `{}`. Membership is
 exclusive; a speaker can transfer from another player. A new member is
-linked and keeps its existing volume. 204, no body. Unknown speaker gives
-`not_found`; unavailable membership gives `speaker_busy`. Invalidates
+linked and keeps its existing volume. 200 `{speaker: PlayerSpeaker}`.
+Unknown speaker gives `not_found`; unavailable membership gives
+`speaker_busy`. Invalidates
 `speakers` and may change the affected players' state and `now-playing`.
 
 #### `PATCH /api/v1/players/{id}/speakers/{speakerId}`
 
 **Signed in.** Set whether a member follows its player's volume changes.
 JSON `{linked: boolean}`. Does not change the speaker's current volume.
-An unknown speaker or one not on this player gives `not_found`. 204,
-no body. Emits `speakers`.
+An unknown speaker or one not on this player gives `not_found`. 200
+`{speaker: PlayerSpeaker}`. Emits `speakers`.
 
 #### `DELETE /api/v1/players/{id}/speakers/{speakerId}`
 
@@ -1471,7 +1486,7 @@ and `"next"` do not trigger a reshuffle on add.
 | `{kind: "station", id: string}`                     | One radio station.                                                                                                      |
 | `{kind: "url", url: string}`                        | One absolute HTTP(S) URL without user info.                                                                             |
 
-200 `{version: number, count: number, items: QueueItem[]}` with
+201 `{version: number, count: number, items: QueueItem[]}` with
 `Cache-Control: private, no-store`; only the added occurrences are returned, in
 expansion order. Use each item's `position` for its index in the queue.
 No `expectedVersion` on this route. An invalid `where` gives `invalid_field`.
@@ -1509,7 +1524,7 @@ nonnegative safe integer, as described in [Conventions](#conventions).
 **Signed in.** Move an occurrence. JSON `{position: number,
 expectedVersion?: number}`. `position` is the final zero-based index,
 a nonnegative safe integer clamped to the end. The ID, current item and
-playback position are preserved. 204, no body. Emits `queue`.
+playback position are preserved. 200 `{entry: QueueItem}`. Emits `queue`.
 
 #### `DELETE /api/v1/players/{id}/queue/items/{entryId}`
 
@@ -1827,7 +1842,7 @@ save failure gives `persistence_failed`. Emits `speakers`.
 
 **Signed in.** Set only this speaker's volume. JSON `{volume: number}`,
 an integer 0-100. Does not move the player slider or other speakers,
-even when linked. Temporary speakers stay temporary. 204, no body;
+even when linked. Temporary speakers stay temporary. 200 `{speaker: Speaker}`;
 acknowledges the live preference, with independent save retries for an
 adopted speaker. Emits `speakers` and `players` (`volume`, with its player ID when
 assigned).
@@ -1860,8 +1875,8 @@ under [Errors](#errors).
 `{password: string}`, at most 4096 UTF-8 bytes and no NUL. An empty string
 sets an empty password; it does not clear it. Core rejects extra body keys
 with `unknown_field` and missing or invalid passwords with `invalid_field`.
-200 `{"passwordSet":true}`, `Cache-Control: private, no-store`; this confirms
-storage, not receiver acceptance.
+200 `{"password":{"passwordSet":true}}`, `Cache-Control: private, no-store`;
+this confirms storage, not receiver acceptance.
 Other protocols give `unsupported_protocol`. A concurrent loss of speaker
 control can give `speaker_busy`. Invalidates `speakers` as state changes.
 
@@ -1874,7 +1889,7 @@ Example from `tests/speaker-password.test.ts`:
 #### `DELETE /api/v1/speakers/{id}/password`
 
 **Signed in.** Clear the AirPlay receiver password without deleting the
-pairing key. No body. 200 `{"passwordSet":false}`, `Cache-Control: private, no-store`.
+pairing key. No request body. 204, no response body, `Cache-Control: no-store`.
 Clearing does not require decrypting the old password. Possible errors
 include `unsupported_protocol`, `speaker_busy` and `persistence_failed`.
 Invalidates `speakers` as state changes.
@@ -1947,7 +1962,7 @@ No passwords, session keys or session objects are included.
 | `displayName` | string                | Omit or send `""` to use the username.                             |
 | `email`       | string                | Omit or send `""` for no email.                                    |
 
-201 `User` (no session is created). Returns `name_conflict` for a duplicate
+201 `{user: User}` (no session is created). Returns `name_conflict` for a duplicate
 username and `password_too_short` for a short password. Emits `users` and `me`.
 
 Example from `tests/api-admin-users.test.ts`:
@@ -1963,7 +1978,7 @@ Example from `tests/api-admin-users.test.ts`:
 
 #### `GET /api/v1/admin/users/{id}`
 
-**Admin.** Get one account by ID. 200 `User`; missing account: `not_found`.
+**Admin.** Get one account by ID. 200 `{user: User}`; missing account: `not_found`.
 
 #### `PATCH /api/v1/admin/users/{id}`
 
@@ -1971,7 +1986,7 @@ Example from `tests/api-admin-users.test.ts`:
 displayName?: string | null, email?: string | null, role?: "user" | "admin"}`.
 Omitted fields stay unchanged, `null` or `""` clears email or restores
 the username as the display name. Username validation is the same as on
-create. 200 `User`. Returns `not_found`, `name_conflict` or `last_admin` as
+create. 200 `{user: User}`. Returns `not_found`, `name_conflict` or `last_admin` as
 applicable. Existing sessions use the new role on subsequent requests.
 Emits `users` and `me`.
 
@@ -1986,7 +2001,7 @@ Example from `tests/api-admin-users.test.ts`:
 **Admin.** Reset another account's password. JSON `{new: string}`. The
 same password policy as on create applies. For your own account, use
 `PUT /api/v1/me/password` instead; this route returns 403 `forbidden`
-for self-resets. A missing account returns `not_found`. 200 `{}` without
+for self-resets. A missing account returns `not_found`. 200 `{user: User}` without
 changing the caller's cookie. Revokes the target's sessions and emits
 `sessions`, `users` and `me`.
 
@@ -2004,8 +2019,8 @@ when the target is another user. Missing account: `not_found`.
 
 #### `DELETE /api/v1/admin/users/{id}/sessions`
 
-**Admin.** Revoke all sessions for the target account. No JSON body. 200
-`{}`; clears the cookie if the target is the caller. Missing account:
+**Admin.** Revoke all sessions for the target account. No request body. 204,
+no response body; clears the cookie if the target is the caller. Missing account:
 `not_found`. Emits `sessions` to the affected account and ends its sockets.
 
 ```ts
@@ -2195,7 +2210,7 @@ See [Settings](#settings) for built-in keys.
 #### `GET /api/v1/admin/settings/{key}`
 
 **Admin.** Read one declared key (its full dotted name as a path segment).
-200 `Setting`, or 404 `unknown_setting` with `details.key`.
+200 `{setting: Setting}`, or 404 `unknown_setting` with `details.key`.
 
 #### `PATCH /api/v1/admin/settings`
 
@@ -2276,7 +2291,7 @@ type PluginDetail = Plugin & {
 
 #### `GET /api/v1/admin/plugins/{id}`
 
-**Admin.** Read a plugin and its configuration. 200 `PluginDetail`;
+**Admin.** Read a plugin and its configuration. 200 `{plugin: PluginDetail}`;
 unknown ID: `not_found`. `hosts` contains the configured host patterns;
 `network.approvedHosts` gives the effective approval. Schema properties
 and values use short setting names. Write-only properties contain
@@ -2295,7 +2310,7 @@ Revisions use the full setting keys: `lookups.plugin.<id>.enabled`,
 | `settings`  | object           | Map short names to schema-typed values, or `null` per key to reset.                                                    |
 | `revisions` | object           | Optional expected revisions, keyed by the full keys of changed fields and given as nonnegative safe integers.          |
 
-Omitted fields are unchanged. 200 `PluginDetail`; a worker may still be
+Omitted fields are unchanged. 200 `{plugin: PluginDetail}`; a worker may still be
 `starting`. Returns `not_found`, `invalid_field`, `unknown_field`, `host_not_requested`
 if a host is outside the manifest request, or `revision_conflict` if any
 expected revision is stale. Revisions are shared with the general settings
@@ -2341,7 +2356,7 @@ registry changes.
 #### `PUT /api/v1/admin/hats/{name}/active`
 
 **Admin.** Set a hat's desired activation state. JSON `{active: boolean}`.
-200 `Hat`. Enabling a loaded hat opens necessary listeners and starts
+200 `{hat: Hat}`. Enabling a loaded hat opens necessary listeners and starts
 serving immediately. Enabling a newly found hat waits for restart;
 disabling a serving hat also waits for restart. Check `pendingRestart`
 and `state`, not just `active`. Returns `not_found`, `hat_failed`,
@@ -2592,8 +2607,9 @@ approval is always limited to hosts the plugin requested.
 ### Sign in and stay signed in
 
 1. Send username, password and an optional `deviceName` to `POST
-   /api/v1/session`, with JSON and a matching `Origin`. In a same-origin
-   browser let the cookie jar keep the default HttpOnly cookie. In an app
+   /api/v1/session`, with JSON and a matching `Origin`. The 201 response
+   has `{me, key?}`. In a same-origin browser let the cookie jar keep
+   the default HttpOnly cookie. In an app
    that supplies its own auth headers, send `use: "bearer"`, store the
    returned `key` securely, and send it in `Authorization: Bearer <key>`.
 2. On app startup, call `GET /api/v1/me` with that credential to restore

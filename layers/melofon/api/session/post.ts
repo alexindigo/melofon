@@ -25,15 +25,11 @@ export default async function (request: HatRequest, context: HatContext) {
     context.app.users.get(result.session.userId, result.session.userId)
   );
   const payload = {
-    session: {
-      id: result.session.id,
-      deviceName: result.session.deviceName,
-      createdAt: result.session.createdAt,
-    },
-    user: me(user, result.session),
+    me: me(user, result.session),
     ...(use === 'bearer' ? { key: result.key } : {}),
   };
   return Response.json(payload, {
+    status: 201,
     headers: use === 'cookie'
       ? { 'Set-Cookie': await cookie(request, context, result.key) }
       : {},

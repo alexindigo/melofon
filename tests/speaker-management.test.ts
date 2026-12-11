@@ -235,7 +235,8 @@ Deno.test('admin default speaker volume applies to new AirPlay speakers, not sav
       const readSetting = async () => {
         const response = await t.f.get(`${path}/${key}`, credential);
         assertEquals(response.status, 200);
-        return await response.json();
+        const { setting } = await response.json();
+        return setting;
       };
       const change = (value: number) =>
         t.f.json(path, 'PATCH', { changes: [{ key, value }] }, credential);

@@ -21,7 +21,7 @@ export async function current(context: HatContext) {
     // A concurrent revocation may happen after the authentication middleware.
     fail(401, 'unauthenticated', 'Sign in required');
   }
-  return me(context.state.user, session);
+  return { me: me(context.state.user, session) };
 }
 export async function cookie(
   request: HatRequest,

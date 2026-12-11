@@ -77,7 +77,7 @@ Deno.test('native mix adds an occurrence among upcoming entries and preserves th
       { references, where: 'mix' },
       credential,
     );
-    assertEquals(response.status, 200, await response.clone().text());
+    assertEquals(response.status, 201, await response.clone().text());
     const { items, count } = await response.json();
     assertEquals(count, 1);
     assertEquals(items[0].position, 1);

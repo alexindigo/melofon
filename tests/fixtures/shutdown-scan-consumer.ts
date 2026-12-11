@@ -64,7 +64,7 @@ Deno.test('server joins an admitted scan publication before store close begins',
         deviceName: 'Scan shutdown',
       }),
     });
-    assertEquals(login.status, 200);
+    assertEquals(login.status, 201);
     const { key } = await login.json();
     armed = true;
     const response = await fetch(`${origin}/api/v1/admin/scans`, {

@@ -324,8 +324,8 @@ Deno.test('ICY StreamUrl -> core acquisition -> native versioned image; upload p
         headers: { Authorization: `Bearer ${bearer}`, Origin: t.f.origin },
       },
     );
-    assertEquals(removal.status, 200);
-    await removal.text();
+    assertEquals(removal.status, 204);
+    assertEquals(await removal.text(), '');
     const second = await t.art(station.id, bearer);
     assertEquals(second.sourceKind, 'radio-stream');
     assertNotEquals(second.version, first.version);
