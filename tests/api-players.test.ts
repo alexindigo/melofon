@@ -137,7 +137,7 @@ async function setup(beforePrepare?: () => Promise<void>) {
       Origin: 'http://other.home',
     });
     assertEquals(response.status, 200, await response.clone().text());
-    assertEquals(response.headers.get('cache-control'), 'no-store');
+    assertEquals(response.headers.get('cache-control'), 'private, no-store');
     return await response.json();
   };
   const command = async (

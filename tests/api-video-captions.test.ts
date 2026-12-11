@@ -127,7 +127,10 @@ Deno.test('API video captions: one safe discovery projection and relative authen
           const parent = new URL(`${base}/playback`, t.f.origin);
           const response = await t.f.get(parent.pathname, credential);
           assertEquals(response.status, 200);
-          assertEquals(response.headers.get('cache-control'), 'no-store');
+          assertEquals(
+            response.headers.get('cache-control'),
+            'private, no-store',
+          );
           const playback = await response.json();
           const detailResponse = await t.f.get(base, credential);
           const detail = (await detailResponse.json()).video.details;

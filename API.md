@@ -115,6 +115,8 @@ embedded status diagnostics are not always API error envelopes.
   session timestamps and saved-queue `changedAt` are ISO date-time
   strings. Exceptions such as stream offset in seconds and bitrate units
   are called out at the route.
+- Native JSON responses default to `Cache-Control: private, no-store`
+  unless an endpoint sets a more specific policy.
 - **Catalog cache** below means a weak `ETag` and
   `Cache-Control: private, no-cache`. Save the tag with the exact listing
   or detail and send `If-None-Match` on a later read. After auth, query
@@ -126,8 +128,7 @@ embedded status diagnostics are not always API error envelopes.
   with 409 `queue_conflict` and the current queue version in `details.version`.
 
 Read routes take no request body. Where a route has no parameters listed,
-it defines none. Unlisted cache behavior means the handler does not set
-a validator or an explicit cache policy. Reads do not issue change
+it defines none. Reads do not issue change
 notifications; writes that issue them are marked with the event names.
 
 ## Compatibility
@@ -267,8 +268,9 @@ session can return `unauthenticated`.
 #### `PATCH /api/v1/me`
 
 **Signed in.** Update profile fields. JSON `{displayName?: string | null,
-email?: string | null}`; omitted fields are unchanged. A null display
-name restores the username fallback; null email clears it. 200 `Me`.
+email?: string | null}`; omitted fields are unchanged. Use `null` or `""`
+to clear either field. Clearing the display name restores the username
+fallback. 200 `Me`.
 Emits `me` and `users`. A concurrent revocation can return `unauthenticated`.
 
 #### `PUT /api/v1/me/password`
@@ -433,7 +435,9 @@ Example from `tests/api-stream-capabilities.test.ts`:
 
 #### `GET /api/v1/server`
 
-**Signed in.** Read server identity, uptime and API features. 200:
+**Signed in.** Read server identity, uptime and API features. 200 with
+the shape below, which the HTTP layer passes through from core without
+type-checking the payload:
 
 ```ts
 type ApiIdentity = { version: 1; features: string[] };
@@ -640,28 +644,45 @@ IndexEntry[]}`. Catalog cache.
 **Signed in.** Read a song's lyrics. 200 `{lyrics: Lyrics[]}`:
 
 ```ts
+type LyricsCue = {
+  start: number;
+  end?: number;
+  text: string;
+  byteStart: number;
+  byteEnd: number;
+};
 type Lyrics = {
   language: string;
   synced: boolean;
   offset?: number;
   artist?: string;
   title?: string;
+  kind?: 'main' | 'translation' | 'pronunciation';
+  agents?: {
+    id: string;
+    role: 'main' | 'voice' | 'bg' | 'group';
+    name?: string;
+  }[];
   lines: {
     start?: number;
+    end?: number;
     text: string;
-    cues?: {
-      start: number;
+    cues?: LyricsCue[];
+    vocals?: {
+      agentId: string;
+      start?: number;
       end?: number;
       text: string;
-      byteStart: number;
-      byteEnd: number;
+      cues: LyricsCue[];
     }[];
   }[];
 };
 ```
 
 Times and the signed `offset` are in milliseconds; cue byte indexes into
-the line's UTF-8 text are zero-based and inclusive. Embedded lyrics take
+the line's or vocal's UTF-8 text are zero-based and inclusive. Structured
+or provider sources can include `kind`, vocal attribution and line end
+times. Embedded lyrics take
 precedence over live sidecars, which take precedence over provider
 fallbacks. A known song without lyrics returns `[]` in `lyrics`; an
 unknown song returns `not_found`. `Cache-Control: private, no-store`.
@@ -837,7 +858,8 @@ Example `songs` page at the roots from `tests/api-folders.test.ts`:
 **Signed in.** List visible playlists, without paging. A user sees their
 own and public playlists; an admin can also see private playlists owned by
 other users. 200 `{playlists: Playlist[]}`. `Cache-Control: private,
-no-store`.
+no-store`. If the playlist listing is unavailable, returns 404
+`not_found`.
 
 ```ts
 type Playlist = {
@@ -1097,7 +1119,7 @@ present. The descriptors do not expose file paths.
 MediaTrack[], captions: (Caption & {href: string})[], hls: string}`.
 `hls` is `"hls.m3u8"`; caption links request WebVTT. Resolve the links
 relative to this response URL, then authenticate each request. An
-unknown or non-video ID gives `not_found`. `Cache-Control: no-store`.
+unknown or non-video ID gives `not_found`. `Cache-Control: private, no-store`.
 
 #### `GET /api/v1/videos/{id}/captions`
 
@@ -1182,7 +1204,7 @@ separate from the server-wide shuffle method in [Settings](#settings).
 #### `GET /api/v1/players`
 
 **Signed in.** List household players. 200 `{players: PlayerSummary[]}`;
-`Cache-Control: no-store`.
+`Cache-Control: private, no-store`.
 
 Example from `tests/api-players.test.ts`:
 
@@ -1194,13 +1216,13 @@ Example from `tests/api-players.test.ts`:
 
 **Signed in.** Create a player. JSON `{name: string}`; names are trimmed,
 must be nonblank (`invalid_name`), and must be unique case-insensitively
-(`name_conflict`). 201 `{player: PlayerSummary}`, `Cache-Control: no-store`.
+(`name_conflict`). 201 `{player: PlayerSummary}`, `Cache-Control: private, no-store`.
 The new player is not the default. Emits `players` (`list`).
 
 #### `GET /api/v1/players/{id}`
 
 **Signed in.** Read playback state, the current occurrence and speaker
-membership. 200 `{player: PlayerDetails}`, `Cache-Control: no-store`.
+membership. 200 `{player: PlayerDetails}`, `Cache-Control: private, no-store`.
 
 #### `PATCH /api/v1/players/{id}`
 
@@ -1215,8 +1237,10 @@ of these JSON fields; omitted fields are unchanged.
 | `shuffle`     | boolean                        | Turn shuffle on or off for this player without interrupting the current item.                              |
 | `crossfadeMs` | integer 0-13000                | Saved crossfade duration, default 0 (disabled); applies to eligible natural transitions, not manual skips. |
 
-200 `{player: PlayerDetails}`, `Cache-Control: no-store`. An empty PATCH,
-invalid mode or out-of-range crossfade returns `invalid_field`. Renaming
+200 `{player: PlayerDetails}`, `Cache-Control: private, no-store`. An empty
+PATCH, invalid mode or out-of-range crossfade returns `invalid_field`.
+After validation, writes run in this order: `name`, `repeat`, `consume`,
+`shuffle`, `crossfadeMs`. A later write failure does not undo earlier writes. Renaming
 emits `players` (`list`) and `now-playing`. Mode writes emit `players` (`options`), including
 a successful `shuffle` write that repeats the current value. Shuffle also
 emits `queue` if the queue version changes, and can emit `now-playing` if
@@ -1381,13 +1405,13 @@ type QueueItem = PlaybackMedia & {
 
 **Signed in.** Read a page of one player's current queue snapshot.
 
-| Query    | Type                     | Meaning                                                                                                                       |
-| -------- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| `view`   | `"upNext"` or `"all"`    | Default `"upNext"`, beginning with the current item or the queue head if none. `"all"` begins at the head.                    |
-| `offset` | nonnegative safe integer | Default 0; relative to the chosen view.                                                                                       |
-| `limit`  | positive safe integer    | Default 50, capped by the configured maximum (default 500). See `melofon.queuePageRecords` and `melofon.queueMaxPageRecords`. |
+| Query    | Type                     | Meaning                                                                                                                                             |
+| -------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `view`   | `"upNext"` or `"all"`    | Default `"upNext"`, beginning with the current item or the queue head if none. `"all"` begins at the head.                                          |
+| `offset` | nonnegative safe integer | Default 0; relative to the chosen view.                                                                                                             |
+| `limit`  | positive safe integer    | Default 50. Above the configured maximum (default 500) gives 400 `invalid_field`. See `melofon.queuePageRecords` and `melofon.queueMaxPageRecords`. |
 
-200 with `Cache-Control: no-store`:
+200 with `Cache-Control: private, no-store`:
 
 ```ts
 type QueuePage = {
@@ -1449,7 +1473,7 @@ and `"next"` do not trigger a reshuffle on add.
 | `{kind: "url", url: string}`                        | One absolute HTTP(S) URL without user info.                                                                             |
 
 200 `{version: number, count: number, items: QueueItem[]}` with
-`Cache-Control: no-store`; only the added occurrences are returned, in
+`Cache-Control: private, no-store`; only the added occurrences are returned, in
 expansion order. Use each item's `position` for its index in the queue.
 No `expectedVersion` on this route. An invalid `where` gives `invalid_field`.
 Extra fields in a reference give `unknown_field`; unavailable media or
@@ -1457,7 +1481,8 @@ invisible playlists give `missing_reference`, malformed or unsupported
 URLs `invalid_reference`.
 Capacity errors give `queue_limit` (checked against the replacement
 size for `clear`). A requested start can fail with `no_target`,
-`target_unavailable` or `playback_cancelled`. Emits `queue`, and `players` (`state`)
+`target_unavailable` or `playback_cancelled`. A refused `startPlaying`
+leaves the queue unchanged, even with `clear: true`. Emits `queue`, and `players` (`state`)
 when clearing or starting. Can also emit `now-playing` if household
 playback or its commander changes.
 
@@ -1536,7 +1561,7 @@ Emits `queue` and `players` (`state`, `options`) on the destination.
 
 **Signed in.** Read household playback, not just the caller's devices.
 200 `{nowPlaying: (ServerNowPlaying | AppNowPlaying)[], observedAtMs: number}`,
-`Cache-Control: no-store`.
+`Cache-Control: private, no-store`.
 
 ```ts
 type NowPlayingClock = {
@@ -1693,7 +1718,7 @@ PIN prompt from a password challenge.
 `true` or `false` (default `false`); any other value gives `invalid_field`.
 With `true`, include ignored speakers as full rows when present and as
 identity-only markers otherwise. 200 `{speakers: SpeakerEntry[]}` with
-`Cache-Control: no-store`. Reads do not refresh discovery or start a
+`Cache-Control: private, no-store`. Reads do not refresh discovery or start a
 connection.
 
 Example from `tests/speaker-management.test.ts` (substitute the speaker ID):
@@ -1714,7 +1739,7 @@ Example from `tests/speaker-management.test.ts` (substitute the speaker ID):
 #### `GET /api/v1/speakers/{id}`
 
 **Signed in.** Read one speaker. Same `includeIgnored` query as the list.
-200 `{speaker: SpeakerEntry}`, `Cache-Control: no-store`; a missing or
+200 `{speaker: SpeakerEntry}`, `Cache-Control: private, no-store`; a missing or
 hidden speaker gives `not_found`.
 
 #### `POST /api/v1/speakers`
@@ -1729,7 +1754,7 @@ hidden speaker gives `not_found`.
 | `name`               | string                | Optional nonblank label, trimmed. Existing names are kept if omitted; a new address starts with the hostname as its fallback. |
 | `connectionStrategy` | `ConnectionStrategy`  | Defaults to the existing strategy for a known speaker, or `airplay.connectionStrategy.default` (`"melofon"`) for a new one.   |
 
-201 `{speaker: Speaker}`, `Cache-Control: no-store`. The command may
+201 `{speaker: Speaker}`, `Cache-Control: private, no-store`. The command may
 return an existing receiver ID and can replace an ignore marker. A newly
 registered speaker is not selected. An offline speaker can be saved; check
 `state.preparation` before offering playback. An invalid or unsupported
@@ -1753,7 +1778,7 @@ seek or track change (idle hold is at most 10 seconds). `"audiostation"`
 currently uses the conservative
 Melofon policy. Temporary edits do not adopt the speaker. Other fields,
 including `name`, `volume` and `selected`, are not accepted. 200
-`{speaker: Speaker}`, `Cache-Control: no-store`. Saving an adopted edit
+`{speaker: Speaker}`, `Cache-Control: private, no-store`. Saving an adopted edit
 can fail with `persistence_failed`. Emits `speakers`.
 
 Example from `tests/speaker-management.test.ts`:
@@ -1768,7 +1793,7 @@ Example from `tests/speaker-management.test.ts`:
 temporary credentials without changing membership. Repeatable for an
 already adopted speaker. Can replace an ignore marker if the actual
 speaker row is available; a marker alone gives `not_found`. 200
-`{speaker: Speaker}`, `Cache-Control: no-store`. A concurrent ignore can
+`{speaker: Speaker}`, `Cache-Control: private, no-store`. A concurrent ignore can
 give `speaker_busy`; saving can give `persistence_failed` or a credential
 error. Emits `speakers`.
 
@@ -1789,7 +1814,7 @@ Emits `speakers`; losing a member can also change player state and
 member of any player gives `speaker_in_use`, even if paused or stopped;
 an adopted or currently adopting speaker gives `already_adopted`. Only
 an identity marker is saved. Repeating ignore succeeds without adding
-another marker. 200 `{speaker: SpeakerEntry}`, `Cache-Control: no-store`.
+another marker. 200 `{speaker: SpeakerEntry}`, `Cache-Control: private, no-store`.
 Save failure gives `persistence_failed`. Emits `speakers` on change.
 
 #### `DELETE /api/v1/speakers/{id}/ignore`
@@ -1819,7 +1844,7 @@ Example from `tests/api-players.test.ts`:
 **Signed in.** Send `{}` to refresh AirPlay preparation. Renews the
 bounded retry budget only for this speaker's current failed playback
 demand; does not undo Pause or Stop, change membership, or adopt the
-speaker. 200 `{speaker: Speaker}`, `Cache-Control: no-store`. This is a
+speaker. 200 `{speaker: Speaker}`, `Cache-Control: private, no-store`. This is a
 snapshot, not a promise of successful preparation or connection. Other
 protocols give `unsupported_protocol`; active pairing can give
 `speaker_busy`. Emits `speakers` as state changes.
@@ -1834,8 +1859,10 @@ under [Errors](#errors).
 
 **Signed in.** Set or replace an AirPlay receiver password. JSON
 `{password: string}`, at most 4096 UTF-8 bytes and no NUL. An empty string
-sets an empty password; it does not clear it. 200 `{"passwordSet":true}`,
-`Cache-Control: no-store`; this confirms storage, not receiver acceptance.
+sets an empty password; it does not clear it. Core rejects extra body keys
+with `unknown_field` and missing or invalid passwords with `invalid_field`.
+200 `{"passwordSet":true}`, `Cache-Control: private, no-store`; this confirms
+storage, not receiver acceptance.
 Other protocols give `unsupported_protocol`. A concurrent loss of speaker
 control can give `speaker_busy`. Invalidates `speakers` as state changes.
 
@@ -1848,7 +1875,7 @@ Example from `tests/speaker-password.test.ts`:
 #### `DELETE /api/v1/speakers/{id}/password`
 
 **Signed in.** Clear the AirPlay receiver password without deleting the
-pairing key. No body. 200 `{"passwordSet":false}`, `Cache-Control: no-store`.
+pairing key. No body. 200 `{"passwordSet":false}`, `Cache-Control: private, no-store`.
 Clearing does not require decrypting the old password. Possible errors
 include `unsupported_protocol`, `speaker_busy` and `persistence_failed`.
 Invalidates `speakers` as state changes.
@@ -1856,8 +1883,9 @@ Invalidates `speakers` as state changes.
 #### `POST /api/v1/speakers/{id}/pair`
 
 **Signed in.** Send `{}` to begin a control-only AirPlay PIN pairing
-operation without selecting the speaker or starting playback. 202
-`{pairing: SpeakerPairing}`, `Cache-Control: no-store`. Refetch the speaker
+operation without selecting the speaker or starting playback. Core rejects
+any body key with `unknown_field`. 202 `{pairing: SpeakerPairing}`,
+`Cache-Control: private, no-store`. Refetch the speaker
 on `speakers` invalidations and wait for `state.pairing.state` to be
 `"awaiting_pin"` before submitting the PIN. `airplay.pairingSeconds`
 bounds the operation (default 120 seconds); Pause, Stop, changes to
@@ -1868,10 +1896,12 @@ that cannot be prepared for PIN pairing `pairing_unavailable`.
 #### `POST /api/v1/speakers/{id}/pin`
 
 **Signed in.** Submit the displayed PIN as JSON `{pin: string}` with
-exactly four ASCII digits, keeping leading zeroes. Use an explicit pairing
+exactly four ASCII digits, keeping leading zeroes. Core rejects extra body
+keys with `unknown_field` and a missing or invalid PIN with `invalid_field`.
+Use an explicit pairing
 prompt or a current playback PIN challenge. Without one, the route gives
 `pairing_required`; failed submission can give `pairing_unavailable`.
-202 `{pairing: SpeakerPairing}`, `Cache-Control: no-store`; acceptance is
+202 `{pairing: SpeakerPairing}`, `Cache-Control: private, no-store`; acceptance is
 not confirmation that the PIN worked. Follow `speakers` invalidations
 and refetch the state. For explicit pairing, `"complete"` with
 `saved: true` means the key was stored durably; `"complete"` with
@@ -2114,6 +2144,8 @@ repeated values give `invalid_field`, unknown query keys give `unknown_field`,
 and an unknown library gives `not_found`. 200 `{problems: ScanProblem[], truncated: boolean}`.
 Ordered by library ID, path, then kind; capped by `scan.problemListLimit`
 (default 1000), with `truncated: true` if additional problems exist.
+The HTTP layer passes through the core problem records without type-checking
+their shape:
 
 ```ts
 type ScanProblem = {
@@ -2340,6 +2372,8 @@ give `invalid_field`. 200
 `{records: LogRecord[], next: number | null}` in ascending sequence
 order. If more matching records are retained, use `next` as `after`;
 otherwise `next` is `null`. Old records can be evicted between requests.
+The HTTP layer passes through the core log records without type-checking
+their shape:
 
 ```ts
 type LogRecord = {
@@ -2641,6 +2675,10 @@ approval is always limited to hosts the plugin requested.
    finishing or disconnecting a stream does not itself report a play.
 
 ## Other APIs
+
+`/setup` serves first-run setup. `/share` serves public share pages and media.
+Core operator routes are served at `/_/`; except for the health probe, they
+are loopback-only. See [the server documentation](README.md) for these routes.
 
 ### OpenSubsonic
 

@@ -190,7 +190,7 @@ async function setup(now?: () => number) {
   ) => {
     const response = await f.get(path, observer.credential);
     assertEquals(response.status, 200, await response.clone().text());
-    assertEquals(response.headers.get('cache-control'), 'no-store');
+    assertEquals(response.headers.get('cache-control'), 'private, no-store');
     const body = await response.json();
     assert(Number.isSafeInteger(body.observedAtMs));
     const text = JSON.stringify(body);

@@ -252,7 +252,7 @@ async function setup(
 
 async function status(response: Response, passwordSet: boolean) {
   assertEquals(response.status, 200);
-  assertEquals(response.headers.get('cache-control'), 'no-store');
+  assertEquals(response.headers.get('cache-control'), 'private, no-store');
   assertEquals(await response.json(), { passwordSet });
 }
 
