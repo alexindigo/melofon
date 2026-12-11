@@ -389,7 +389,9 @@ Deno.test('household now-playing: Subsonic reports invalidate every native membe
       assertEquals(row.kind, 'app');
       assertEquals(row.username, 'admin');
       assertEquals(row.client, 'Phone');
-      assert(row.appPlayerId > 0);
+      assert(
+        typeof row.appPlayerId === 'string' && Number(row.appPlayerId) > 0,
+      );
       assertEquals(row.song.id, t.songs[0].id);
       assertEquals(row.song.title, t.songs[0].title);
       assertEquals(row.state, 'playing');
@@ -674,7 +676,7 @@ Deno.test('household now-playing: native sessions separate same-name devices and
     const before = (await t.read()).nowPlaying;
     assertEquals(before.length, 4);
     assertEquals(
-      new Set(before.map((r: { appPlayerId: number }) => r.appPlayerId)).size,
+      new Set(before.map((r: { appPlayerId: string }) => r.appPlayerId)).size,
       4,
     );
     assert(before.every((r: { client: string }) => r.client === 'Phone'));
@@ -728,8 +730,8 @@ Deno.test('household now-playing: native sessions separate same-name devices and
     );
     await t.changed();
     const current = (await t.read()).nowPlaying;
-    const row = current.find((r: { appPlayerId: number }) =>
-      r.appPlayerId === nativeId
+    const row = current.find((r: { appPlayerId: string }) =>
+      r.appPlayerId === String(nativeId)
     )!;
     assertEquals(row.startedAtMs, clock);
     assertEquals(row.positionMs, 200);
@@ -750,8 +752,8 @@ Deno.test('household now-playing: native sessions separate same-name devices and
     );
     assertEquals(await send({ run: 2, sequence: 1, state: 'playing' }), false);
     assertEquals(
-      (await t.read()).nowPlaying.find((r: { appPlayerId: number }) =>
-        r.appPlayerId === nativeId
+      (await t.read()).nowPlaying.find((r: { appPlayerId: string }) =>
+        r.appPlayerId === String(nativeId)
       ).positionMs,
       250,
     );

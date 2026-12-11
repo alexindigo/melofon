@@ -734,14 +734,14 @@ for (const cleanupRejects of [false, true]) {
       const entries = f.playback.queueView().items;
       await c.command('play');
       await timelineUntil('incoming failure is retained', () => failed);
-      assertEquals((await c.current()).current.entryId, entries[0].id);
+      assertEquals((await c.current()).current.entryId, String(entries[0].id));
       assertEquals(f.playback.queueView().items.length, 2);
       publishCompletion.resolve();
       await timelineUntil(
         'failed B becomes due and pauses',
         () => f.playback.playerView().state === 'pause',
       );
-      assertEquals((await c.current()).current.entryId, entries[1].id);
+      assertEquals((await c.current()).current.entryId, String(entries[1].id));
       assertEquals((await c.current()).positionMs, 0);
       assert(
         f.completions.some((r) => r.source === 1n && r.status === 'complete'),

@@ -102,12 +102,12 @@ embedded status diagnostics are not always API error envelopes.
 
 ### IDs, units and conditional requests
 
-- Treat catalog, library, user, session and speaker IDs as opaque strings.
+- Treat all IDs as opaque strings, including player, speaker, app-player,
+  queue entry and event IDs. Use the returned IDs without parsing them.
   Song IDs survive tag edits and moves that the scanner links to the same
   identity; not every external move can be linked. Artist routes also
   accept the reserved browse groups `various` and `unknown` where noted.
-  Player IDs and player queue occurrence IDs are numbers. Two occurrences
-  of the same song have different entry IDs; positions are zero-based and
+  Two occurrences of the same song have different entry IDs; positions are zero-based and
   can change. Client saved queues use song IDs and an occurrence index,
   not player queue entry IDs.
 - Time values ending in `Ms` are milliseconds: durations/positions are
@@ -166,7 +166,7 @@ bad origin is rejected as above. Not a cacheable read.
 
 Each key in `events` is a collection name from the native API's allow-list
 below. Each `Invalidation` is `{ids: string[] | '*', aspects: string[]}`:
-affected IDs or keys as strings (even for numeric player IDs), and the
+affected IDs or keys as strings, and the
 parts of the collection that changed (`[]` if none are named). For example:
 
 ```json
@@ -1172,14 +1172,13 @@ segments or unknown videos give `not_found`. Media preparation failure can give
 ### Players and speakers
 
 Players and their queues are shared by the household, unlike the account's
-saved client queue (`/api/v1/me/queue`). Player `{id}` is a positive safe
-integer in decimal with no leading zeroes. Malformed or unknown player IDs
-return `not_found`. Speaker IDs are strings. See [Events](#events) for how
+saved client queue (`/api/v1/me/queue`). Malformed or unknown player IDs
+return `not_found`. See [Events](#events) for how
 to follow these resources; playback writes can also invalidate `now-playing`
 when they change the current item, clock or commander.
 
 ```ts
-type PlayerSummary = { id: number; name: string; isDefault: boolean };
+type PlayerSummary = { id: string; name: string; isDefault: boolean };
 type PlayerDetails = PlayerSummary & {
   queueVersion: number;
   state: 'play' | 'pause' | 'stop';
@@ -1191,7 +1190,7 @@ type PlayerDetails = PlayerSummary & {
   positionMs: number;
   durationMs: number;
   capabilities: { live: boolean; seekable: boolean };
-  current: (ServerNowPlaying & { entryId: number }) | null;
+  current: (ServerNowPlaying & { entryId: string }) | null;
   speakers: { id: string; name: string; linked: boolean }[];
 };
 ```
@@ -1392,7 +1391,7 @@ type PlaybackMedia =
     };
   };
 type QueueItem = PlaybackMedia & {
-  entryId: number;
+  entryId: string;
   position: number;
   reference: { kind: 'song' | 'station'; id: string } | {
     kind: 'url';
@@ -1416,7 +1415,7 @@ type QueueItem = PlaybackMedia & {
 ```ts
 type QueuePage = {
   version: number;
-  currentEntryId: number | null;
+  currentEntryId: string | null;
   startIndex: number;
   total: number;
   view: 'upNext' | 'all';
@@ -1500,8 +1499,8 @@ Folder reference from `tests/api-players.test.ts` (substitute the library ID):
 }
 ```
 
-Queue edit `{entryId}` is a positive safe integer in decimal without
-leading zeroes. A malformed ID gives `not_found`; a valid ID absent from
+Use the occurrence's `{entryId}` to edit it. A malformed ID gives
+`not_found`; a valid ID absent from
 this queue gives `missing_entry`. Optional `expectedVersion` is a
 nonnegative safe integer, as described in [Conventions](#conventions).
 
@@ -1528,7 +1527,7 @@ and `players` (`state`).
 
 Both copy commands below snapshot the whole queue on source `{id}` and
 leave the source's queue and playback alone. JSON `targetPlayerId` is a
-required positive safe integer. `expectedVersion`, if provided, checks
+required opaque string. `expectedVersion`, if provided, checks
 the **destination** queue. `startPlaying` is an optional boolean defaulting
 to false. The copy uses new occurrence IDs, not the source IDs. Both
 return 204 with no body. Unknown player gives `not_found`, self-copy
@@ -1537,7 +1536,7 @@ A copy that must start playback can also fail with the start errors above.
 
 #### `POST /api/v1/players/{id}/queue/copy/add`
 
-**Signed in.** JSON `{targetPlayerId: number, where?: QueueDestination,
+**Signed in.** JSON `{targetPlayerId: string, where?: QueueDestination,
 startPlaying?: boolean, expectedVersion?: number}`, where `QueueDestination`
 is `"end"` (default), `"next"` (after current, or at the head if none) or
 `{position: number}` (a nonnegative safe integer clamped to the end).
@@ -1548,7 +1547,7 @@ and, for a start request, `players` (`state`) on the destination.
 
 #### `POST /api/v1/players/{id}/queue/copy/replace`
 
-**Signed in.** JSON `{targetPlayerId: number, startPlaying?: boolean,
+**Signed in.** JSON `{targetPlayerId: string, startPlaying?: boolean,
 expectedVersion?: number}`. Replace the destination queue, current
 occurrence, position, repeat and consume. Do not copy volume, crossfade,
 shuffle or speaker membership. If the destination was playing, it keeps
@@ -1574,7 +1573,7 @@ type NowPlayingClock = {
 type ServerNowPlaying = PlaybackMedia & NowPlayingClock & {
   kind: 'server';
   label: string;
-  playerId: number;
+  playerId: string;
   playerName: string;
   commander: string | null;
   speakers: { id: string; name: string }[];
@@ -1583,7 +1582,7 @@ type AppNowPlaying = PlaybackMedia & NowPlayingClock & {
   kind: 'app';
   username: string;
   client: string;
-  appPlayerId: number;
+  appPlayerId: string;
 };
 ```
 
@@ -1637,7 +1636,7 @@ Example from `tests/api-playback-report.test.ts` (substitute the song ID):
 
 The standalone speaker routes manage household speaker configuration and
 status. Use the player speaker routes above to change membership. For
-these routes, `{id}` is the opaque speaker ID, not the numeric player ID.
+these routes, `{id}` is the opaque speaker ID, not the player ID.
 Unknown speakers normally return `not_found`, as do ignored speakers
 except where noted. Speaker snapshots never contain passwords, PINs or
 pairing keys. Refetch them on `speakers` invalidations.
@@ -1664,7 +1663,7 @@ type Speaker = {
   port?: number;
   model?: string;
   selected: boolean;
-  playerId: number | null;
+  playerId: string | null;
   linked: boolean;
   volume: number;
   connectionStrategy: ConnectionStrategy;

@@ -235,7 +235,7 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
     }
 
     server = await boot(`${dir}/db`);
-    const home = { id: 1, name: 'Home', isDefault: true };
+    const home = { id: '1', name: 'Home', isDefault: true };
     assertEquals((await server.native('/players')).players, [home]);
     const initial = (await server.native('/players/1')).player;
     assertEquals(
@@ -247,7 +247,7 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
         initial.consume,
         initial.current.entryId,
       ],
-      ['pause', 4321, 'all', true, false, 9],
+      ['pause', 4321, 'all', true, false, '9'],
     );
     assertEquals(
       initial.speakers.map((s: { id: string }) => s.id).sort(),
@@ -286,7 +286,7 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
       restoredHome.state,
       restoredHome.positionMs,
       restoredHome.current.entryId,
-    ], ['pause', 4321, 9]);
+    ], ['pause', 4321, '9']);
     assertEquals(
       await server.own('/queue'),
       queue,
@@ -459,7 +459,7 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
     );
     assertEquals(kitchenQueue.total, sourceQueue.total * 2);
     assert(
-      kitchenQueue.items.every((item: { entryId: number }) =>
+      kitchenQueue.items.every((item: { entryId: string }) =>
         item.entryId !== nextId
       ),
     );
@@ -620,7 +620,7 @@ Deno.test('controls cold HTTP: edit up next, resume stopped bookmark after resta
     ]);
     assertEquals(
       [...first.items, ...second.items].map(
-        (item: { entryId: number }) => item.entryId,
+        (item: { entryId: string }) => item.entryId,
       ),
       [currentId, album.items[0].entryId, station.items[0].entryId],
     );
@@ -640,7 +640,7 @@ Deno.test('controls cold HTTP: edit up next, resume stopped bookmark after resta
     );
     const moved = await server.native(`${home}/queue?view=all`);
     assert(moved.version > first.version);
-    assertEquals(moved.items.map((item: { entryId: number }) => item.entryId), [
+    assertEquals(moved.items.map((item: { entryId: string }) => item.entryId), [
       album.items[0].entryId,
       initial.items[0].entryId,
       currentId,
@@ -668,7 +668,7 @@ Deno.test('controls cold HTTP: edit up next, resume stopped bookmark after resta
     const edited = await server.native(`${home}/queue?view=all`);
     assert(edited.version > moved.version);
     assertEquals(
-      edited.items.map((item: { entryId: number }) => item.entryId),
+      edited.items.map((item: { entryId: string }) => item.entryId),
       [
         album.items[0].entryId,
         currentId,

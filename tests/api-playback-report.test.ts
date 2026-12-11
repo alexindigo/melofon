@@ -144,7 +144,7 @@ async function setup() {
       kind: string;
       username: string;
       client: string;
-      appPlayerId: number;
+      appPlayerId: string;
       state: string;
       positionMs: number;
       playbackRate: number;

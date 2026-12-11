@@ -91,7 +91,7 @@ test('failed speculative catalog decoder preserves A then pauses B under existin
     const entries = f.playback.queueView().items;
     const a = f.playback.queueView().items[0].id;
     await timelineUntil('speculative decode failed', () => failed);
-    assertEquals((await c.current()).current.entryId, a);
+    assertEquals((await c.current()).current.entryId, String(a));
     assertEquals(f.playback.queueView().items.length, 3);
     await timelineUntil(
       'due catalog failure pauses without native quarantine',
@@ -101,7 +101,7 @@ test('failed speculative catalog decoder preserves A then pauses B under existin
       f.playback.queueView().items.map((entry) => entry.id),
       entries.slice(1).map((entry) => entry.id),
     );
-    assertEquals((await c.current()).current.entryId, entries[1].id);
+    assertEquals((await c.current()).current.entryId, String(entries[1].id));
     assertEquals((await c.current()).positionMs, 0);
     assertEquals(f.audio.realAudio(f.receiver.sessions[0]), parts[0]);
     assertEquals(
@@ -351,7 +351,10 @@ for (
                 e.completedThrough >= BigInt(parts[0].length / 4)
               ),
           );
-          assertEquals((await c.current()).current.entryId, entries[0].id);
+          assertEquals(
+            (await c.current()).current.entryId,
+            String(entries[0].id),
+          );
           assertEquals(
             f.audio.realAudio(f.receiver.sessions[0], 1, true),
             parts[0],

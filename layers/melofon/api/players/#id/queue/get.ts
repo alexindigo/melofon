@@ -1,6 +1,7 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core, invalidField } from '#melofon/errors.ts';
 import { browseInteger, browseQuery } from '#melofon/browse.ts';
+import { nullableWireId } from '#melofon/ids.ts';
 import { playerId, queueEntryPayload } from '#melofon/players.ts';
 
 export default async function (request: HatRequest, context: HatContext) {
@@ -31,6 +32,7 @@ export default async function (request: HatRequest, context: HatContext) {
   );
   return Response.json({
     ...page,
+    currentEntryId: nullableWireId(page.currentEntryId),
     view,
     offset,
     limit,

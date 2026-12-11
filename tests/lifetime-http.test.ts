@@ -239,7 +239,7 @@ Deno.test('cold HTTP two-player command burst succeeds once and saves in publica
       targetPlayerId: kitchen.id,
     });
     await t.api(`/players/${kitchen.id}/queue/copy/add`, 'POST', {
-      targetPlayerId: 1,
+      targetPlayerId: '1',
     });
     for (
       const [id, volume] of [[1, 61], [kitchen.id, 71], [1, 62], [
@@ -291,30 +291,36 @@ Deno.test('cold HTTP two-player command burst succeeds once and saves in publica
       }[];
     }[];
     assertEquals(
-      batches[0].players.find((p) => p.playerId === kitchen.id)!.queue!.items
-        .map((e) => e.id),
-      kitchenQueue.items.map((e: { entryId: number }) => e.entryId),
+      batches[0].players.find((p) => String(p.playerId) === kitchen.id)!.queue!
+        .items
+        .map((e) => String(e.id)),
+      kitchenQueue.items.map((e: { entryId: string }) => e.entryId),
     );
     assertEquals(
       batches[1].players.find((p) => p.playerId === 1)!.queue!.items
-        .map((e) => e.id),
-      homeQueue.items.map((e: { entryId: number }) => e.entryId),
+        .map((e) => String(e.id)),
+      homeQueue.items.map((e: { entryId: string }) => e.entryId),
     );
     assertEquals(
       batches.slice(2).map((b) => b.players.map((p) => [p.playerId, p.volume])),
-      [[[1, 61]], [[kitchen.id, 71]], [[1, 62]], [[kitchen.id, 72]]],
+      [[[1, 61]], [[Number(kitchen.id), 71]], [[1, 62]], [[
+        Number(kitchen.id),
+        72,
+      ]]],
     );
     t.child.kill('SIGTERM');
     await t.exited();
     const store = await openStore(`${t.dir}/db`);
     try {
       assertEquals(
-        (await store.playback.loadQueue(1)).items.map((e) => e.id),
-        homeQueue.items.map((e: { entryId: number }) => e.entryId),
+        (await store.playback.loadQueue(1)).items.map((e) => String(e.id)),
+        homeQueue.items.map((e: { entryId: string }) => e.entryId),
       );
       assertEquals(
-        (await store.playback.loadQueue(kitchen.id)).items.map((e) => e.id),
-        kitchenQueue.items.map((e: { entryId: number }) => e.entryId),
+        (await store.playback.loadQueue(Number(kitchen.id))).items.map((e) =>
+          String(e.id)
+        ),
+        kitchenQueue.items.map((e: { entryId: string }) => e.entryId),
       );
       const players = await store.players.list();
       assertEquals(players.map((p) => p.volume), [62, 72]);

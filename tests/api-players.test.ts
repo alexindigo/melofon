@@ -198,7 +198,7 @@ Deno.test('membership, queue copy and linked volume succeed once while their who
       {},
     );
     await t.command('/api/v1/players/1/queue/copy/add', 'POST', credential, {
-      targetPlayerId: kitchen.id,
+      targetPlayerId: String(kitchen.id),
     });
     await t.command(`/api/v1/players/${kitchen.id}/volume`, 'PUT', credential, {
       volume: 60,
@@ -286,6 +286,7 @@ Deno.test('volume HTTP moves only linked members, clips and persists absolute le
         201,
       );
       const path = `${base}/players/${player.id}`;
+      const corePlayer = t.players.get(Number(player.id));
       const ids = ['a', 'b', 'unlinked', 'free', 'temporary'].map((s) =>
         `${mode}-${s}`
       );
@@ -317,11 +318,11 @@ Deno.test('volume HTTP moves only linked members, clips and persists absolute le
       assertEquals(await levels(), [60, 40, 35, 15, 30]);
       assertEquals(t.players.get(1).playerView().volume, 50);
       assertEquals(
-        t.players.get(player.id).lastCommand()!.source.user,
+        corePlayer.lastCommand()!.source.user,
         'member',
       );
       assertEquals(
-        t.players.get(player.id).lastCommand()!.source.via,
+        corePlayer.lastCommand()!.source.via,
         'melofon',
       );
       await speakerVolume(ids[0], 90);
@@ -345,7 +346,9 @@ Deno.test('volume HTTP moves only linked members, clips and persists absolute le
         false,
       );
       assertEquals(
-        (await t.f.store.players.list()).find((p) => p.id === player.id)!
+        (await t.f.store.players.list()).find((p) =>
+          String(p.id) === player.id
+        )!
           .volume,
         10,
       );
@@ -696,7 +699,7 @@ Deno.test('queue copy HTTP replaces the other queue with new ids, bookmark and m
       'POST',
       credential,
       {
-        targetPlayerId: kitchen.id,
+        targetPlayerId: String(kitchen.id),
         expectedVersion: version,
       },
     );
@@ -712,8 +715,8 @@ Deno.test('queue copy HTTP replaces the other queue with new ids, bookmark and m
     );
     assertEquals(
       new Set([
-        ...entries.map((e) => e.id),
-        ...copied.items.map((e: { entryId: number }) => e.entryId),
+        ...entries.map((e) => String(e.id)),
+        ...copied.items.map((e: { entryId: string }) => e.entryId),
       ]).size,
       6,
     );
@@ -750,8 +753,8 @@ Deno.test('queue copy HTTP replaces the other queue with new ids, bookmark and m
     const saved = await t.f.store.playback.loadQueue(kitchen.id);
     const bookmark = await t.f.store.playback.loadPlayerState(kitchen.id);
     assertEquals(
-      saved.items.map((e) => e.id),
-      copied.items.map((e: { entryId: number }) => e.entryId),
+      saved.items.map((e) => String(e.id)),
+      copied.items.map((e: { entryId: string }) => e.entryId),
     );
     assertEquals([
       bookmark!.currentIndex,
@@ -795,7 +798,7 @@ Deno.test('queue copy HTTP replace preserves destination play or pause, starts o
         ? null
         : target.openSource(old.current!.id, old.generation);
       await t.command(path, 'POST', credential, {
-        targetPlayerId: kitchen.id,
+        targetPlayerId: String(kitchen.id),
         startPlaying,
       });
       const state =
@@ -810,20 +813,24 @@ Deno.test('queue copy HTTP replace preserves destination play or pause, starts o
     }
     home.queueClear();
     await home.queueAdd(t.songs);
-    await t.command(path, 'POST', credential, { targetPlayerId: kitchen.id });
+    await t.command(path, 'POST', credential, {
+      targetPlayerId: String(kitchen.id),
+    });
     assertEquals([
       target.playerView().state,
       target.playerView().current!.reference,
     ], ['play', { kind: 'song', id: t.songs[0].id }]);
     target.stop();
-    await t.command(path, 'POST', credential, { targetPlayerId: kitchen.id });
+    await t.command(path, 'POST', credential, {
+      targetPlayerId: String(kitchen.id),
+    });
     assertEquals([target.playerView().state, target.playerView().current], [
       'stop',
       null,
     ]);
     home.queueClear();
     await t.command(path, 'POST', credential, {
-      targetPlayerId: kitchen.id,
+      targetPlayerId: String(kitchen.id),
       startPlaying: true,
     });
     assertEquals(target.queueView().items, []);
@@ -880,7 +887,7 @@ Deno.test('queue copy HTTP adds the whole ordered queue at end, next or position
       const state = target.playerView();
       const lease = target.openSource(state.current!.id, state.generation)!;
       await t.command(path, 'POST', credential, {
-        targetPlayerId: kitchen.id,
+        targetPlayerId: String(kitchen.id),
         where,
       });
       const queue = await t.read(
@@ -903,12 +910,12 @@ Deno.test('queue copy HTTP adds the whole ordered queue at end, next or position
         false,
       ]);
       assertEquals(
-        new Set(queue.items.map((e: { entryId: number }) => e.entryId)).size,
+        new Set(queue.items.map((e: { entryId: string }) => e.entryId)).size,
         5,
       );
     }
     await t.command(path, 'POST', credential, {
-      targetPlayerId: kitchen.id,
+      targetPlayerId: String(kitchen.id),
       where: { position: 2 },
       startPlaying: true,
     });
@@ -961,7 +968,7 @@ Deno.test('queue copy HTTP refuses invalid starts but admits disjoint AirPlay wi
       const response = await t.f.json(
         `/api/v1/players/1/queue/copy/${mode}`,
         'POST',
-        { targetPlayerId: kitchen.id, ...body },
+        { targetPlayerId: String(kitchen.id), ...body },
         credential,
       );
       assertEquals(response.status, 409);
@@ -999,7 +1006,7 @@ Deno.test('queue copy HTTP refuses invalid starts but admits disjoint AirPlay wi
         'POST',
         credential,
         {
-          targetPlayerId: kitchen.id,
+          targetPlayerId: String(kitchen.id),
           startPlaying: true,
         },
       );
@@ -1011,7 +1018,7 @@ Deno.test('queue copy HTTP refuses invalid starts but admits disjoint AirPlay wi
       '/api/v1/players/1/queue/copy/replace',
       'POST',
       credential,
-      { targetPlayerId: kitchen.id },
+      { targetPlayerId: String(kitchen.id) },
     );
     assertEquals(home.playerView(), old);
     assertEquals(target.playerView().state, 'play');
@@ -1043,14 +1050,14 @@ Deno.test('queue copy HTTP validates both actions, authentication, Origin and ta
       for (
         const body of [
           {},
-          { targetPlayerId: '2' },
+          { targetPlayerId: kitchen.id },
           { targetPlayerId: 0 },
           { targetPlayerId: 2.5 },
           { targetPlayerId: null },
-          { targetPlayerId: kitchen.id, startPlaying: 1 },
-          { targetPlayerId: kitchen.id, expectedVersion: -1 },
-          { targetPlayerId: kitchen.id, expectedVersion: '1' },
-          { targetPlayerId: kitchen.id, extra: true },
+          { targetPlayerId: String(kitchen.id), startPlaying: 1 },
+          { targetPlayerId: String(kitchen.id), expectedVersion: -1 },
+          { targetPlayerId: String(kitchen.id), expectedVersion: '1' },
+          { targetPlayerId: String(kitchen.id), extra: true },
         ]
       ) {
         const response = await t.f.json(path, 'POST', body, credential);
@@ -1058,31 +1065,31 @@ Deno.test('queue copy HTTP validates both actions, authentication, Origin and ta
         await response.body?.cancel();
       }
       await error(
-        await t.f.json(path, 'POST', { targetPlayerId: 1 }, credential),
+        await t.f.json(path, 'POST', { targetPlayerId: '1' }, credential),
         400,
         'same_player',
       );
       await error(
-        await t.f.json(path, 'POST', { targetPlayerId: 999 }, credential),
+        await t.f.json(path, 'POST', { targetPlayerId: '999' }, credential),
         404,
         'not_found',
       );
       await error(
         await t.f.json(path.replace('/1/', '/999/'), 'POST', {
-          targetPlayerId: kitchen.id,
+          targetPlayerId: String(kitchen.id),
         }, credential),
         404,
         'not_found',
       );
       await error(
-        await t.f.json(path, 'POST', { targetPlayerId: kitchen.id }),
+        await t.f.json(path, 'POST', { targetPlayerId: String(kitchen.id) }),
         401,
         'unauthenticated',
       );
       const foreign = await t.f.json(
         path,
         'POST',
-        { targetPlayerId: kitchen.id },
+        { targetPlayerId: String(kitchen.id) },
         credential,
         'http://foreign.home',
       );
@@ -1098,7 +1105,7 @@ Deno.test('queue copy HTTP validates both actions, authentication, Origin and ta
       const response = await t.f.json(
         '/api/v1/players/1/queue/copy/add',
         'POST',
-        { targetPlayerId: kitchen.id, where },
+        { targetPlayerId: String(kitchen.id), where },
         credential,
       );
       assertEquals(response.status, 400);
@@ -1107,7 +1114,7 @@ Deno.test('queue copy HTTP validates both actions, authentication, Origin and ta
     const response = await t.f.json(
       '/api/v1/players/1/queue/copy/replace',
       'POST',
-      { targetPlayerId: kitchen.id, where: 'end' },
+      { targetPlayerId: String(kitchen.id), where: 'end' },
       credential,
     );
     await error(response, 400, 'unknown_field');
@@ -1120,7 +1127,7 @@ Deno.test('queue copy HTTP validates both actions, authentication, Origin and ta
     const copied = await t.f.json(
       '/_melofon/api/v1/players/1/queue/copy/add',
       'POST',
-      { targetPlayerId: kitchen.id },
+      { targetPlayerId: String(kitchen.id) },
       credential,
     );
     assertEquals(copied.status, 204, await copied.text());
@@ -1176,7 +1183,7 @@ Deno.test('queue copy HTTP snapshots source without cancelling it and rejects st
     const ready = new Promise<void>((done) => entered = done);
     barrier = new Promise<void>((done) => release = done);
     const response = t.f.json('/api/v1/players/1/queue/copy/replace', 'POST', {
-      targetPlayerId: kitchen.id,
+      targetPlayerId: String(kitchen.id),
       expectedVersion: target.queueView().version,
     }, credential);
     await ready;
@@ -1198,7 +1205,7 @@ Deno.test('queue copy HTTP snapshots source without cancelling it and rejects st
     assert(!fromLease.signal.aborted);
     assert(!toLease.signal.aborted);
     await t.command('/api/v1/players/1/queue/copy/add', 'POST', credential, {
-      targetPlayerId: kitchen.id,
+      targetPlayerId: String(kitchen.id),
     });
     assert(!fromLease.signal.aborted);
     assert(!toLease.signal.aborted);
@@ -1209,7 +1216,7 @@ Deno.test('queue copy HTTP snapshots source without cancelling it and rejects st
     const copying = new Promise<void>((done) => entered = done);
     barrier = new Promise<void>((done) => release = done);
     const success = t.f.json('/api/v1/players/1/queue/copy/replace', 'POST', {
-      targetPlayerId: kitchen.id,
+      targetPlayerId: String(kitchen.id),
     }, credential);
     await copying;
     assert(
@@ -1268,7 +1275,7 @@ Deno.test('queue copy HTTP acknowledges applied changes and retries both command
       const response = await t.f.json(
         `/api/v1/players/1/queue/copy/${mode}`,
         'POST',
-        { targetPlayerId: kitchen.id },
+        { targetPlayerId: String(kitchen.id) },
         credential,
       );
       assertEquals(response.status, 204);
@@ -1445,7 +1452,7 @@ Deno.test('queue edit HTTP removes current into its successor preserving play or
         state.state,
         state.repeat,
         state.consume,
-      ], [entries[1].id, 0, paused ? 'pause' : 'play', 'single', true]);
+      ], [String(entries[1].id), 0, paused ? 'pause' : 'play', 'single', true]);
       if (lease) assert(lease.signal.aborted);
       await t.command(
         `${path}/queue/items/${entries[1].id}`,
@@ -1800,7 +1807,7 @@ Deno.test('queue add HTTP expands every reference in order, preserving duplicate
       ['song', 'station', 'url', 'song'],
     );
     assertEquals(
-      new Set(result.items.map((e: { entryId: number }) => e.entryId)).size,
+      new Set(result.items.map((e: { entryId: string }) => e.entryId)).size,
       4,
     );
     assertEquals(result.items[1].media.title, 'Local station');
@@ -1884,12 +1891,12 @@ Deno.test('queue add HTTP resolves end, next and positions on the server and sta
       startPlaying: true,
     });
     assertEquals(end.items[0].position, 4);
-    assertEquals(home.playerView().current!.id, end.items[0].entryId);
+    assertEquals(String(home.playerView().current!.id), end.items[0].entryId);
     await t.command(`${path}/pause`, 'POST', credential, {});
     const append = await add({ references: refs(0), where: 'end' });
     assertEquals(append.items[0].position, 5);
     assertEquals(home.playerView().state, 'pause');
-    assertEquals(home.playerView().current!.id, end.items[0].entryId);
+    assertEquals(String(home.playerView().current!.id), end.items[0].entryId);
     const fresh = await add({
       references: [...refs(1), ...refs(0)],
       where: 'next',
@@ -1900,7 +1907,7 @@ Deno.test('queue add HTTP resolves end, next and positions on the server and sta
       0,
       1,
     ]);
-    assertEquals(home.playerView().current!.id, fresh.items[0].entryId);
+    assertEquals(String(home.playerView().current!.id), fresh.items[0].entryId);
     assertEquals(home.playerView().state, 'play');
     assertEquals(t.players.get(other.id).queueView(), otherBefore);
     await t.command(`${path}/stop`, 'POST', credential, {});
@@ -2282,7 +2289,7 @@ Deno.test('queue HTTP pages whole and upcoming snapshots across edits with indep
       t.songs[0],
       t.songs[1],
     ]);
-    const ids = entries.map((entry) => entry.id);
+    const ids = entries.map((entry) => String(entry.id));
     assertEquals(new Set(ids).size, 4);
     assert(!ids.includes(otherBefore.items[0].entryId));
     const page1 = await t.read(`${path}/queue?view=all&limit=2`, credential);
@@ -2295,7 +2302,7 @@ Deno.test('queue HTTP pages whole and upcoming snapshots across edits with indep
       page1.currentEntryId,
     ], ['all', 0, 4, 0, 2, null]);
     assertEquals(
-      page1.items.map((item: { entryId: number }) => item.entryId),
+      page1.items.map((item: { entryId: string }) => item.entryId),
       ids.slice(0, 2),
     );
     assertEquals(
@@ -2310,7 +2317,7 @@ Deno.test('queue HTTP pages whole and upcoming snapshots across edits with indep
     );
     assertEquals(page2.version, page1.version);
     assertEquals(
-      page2.items.map((item: { entryId: number }) => item.entryId),
+      page2.items.map((item: { entryId: string }) => item.entryId),
       ids.slice(2),
     );
     assertEquals(
@@ -2325,7 +2332,7 @@ Deno.test('queue HTTP pages whole and upcoming snapshots across edits with indep
     assert(edited.version > page1.version);
     assertEquals(edited.total, 5);
     assertEquals(
-      edited.items.map((item: { entryId: number }) => item.entryId),
+      edited.items.map((item: { entryId: string }) => item.entryId),
       ids.slice(1, 3),
     );
     assertEquals(
@@ -2337,9 +2344,9 @@ Deno.test('queue HTTP pages whole and upcoming snapshots across edits with indep
       otherBefore,
     );
     const all = await t.read(`${path}/queue?view=all`, credential);
-    assertEquals(all.items.map((item: { entryId: number }) => item.entryId), [
+    assertEquals(all.items.map((item: { entryId: string }) => item.entryId), [
       ids[0],
-      added[0].id,
+      String(added[0].id),
       ...ids.slice(1),
     ]);
     for (const offset of [5, 999, 9007199254740991]) {
@@ -2383,7 +2390,7 @@ Deno.test('queue HTTP up next includes current across navigation pause stop exha
     await t.players.join(1, 'queue');
     await t.command(`${path}/play`, 'POST', credential, {});
     const first = await t.read(`${path}/queue?limit=1`, credential);
-    assertEquals(first.items[0].entryId, entries[0].id);
+    assertEquals(first.items[0].entryId, String(entries[0].id));
     await t.command(`${path}/next`, 'POST', credential, {});
     const next = await t.read(`${path}/queue?limit=1`, credential);
     assertEquals([
@@ -2391,18 +2398,18 @@ Deno.test('queue HTTP up next includes current across navigation pause stop exha
       next.currentEntryId,
       next.startIndex,
       next.total,
-    ], [first.version, entries[1].id, 1, 2]);
-    assertEquals(next.items[0].entryId, entries[1].id);
+    ], [first.version, String(entries[1].id), 1, 2]);
+    assertEquals(next.items[0].entryId, String(entries[1].id));
     const page2 = await t.read(`${path}/queue?offset=1&limit=1`, credential);
     assertEquals([page2.items[0].entryId, page2.items[0].position], [
-      entries[2].id,
+      String(entries[2].id),
       2,
     ]);
     const all = await t.read(`${path}/queue?view=all`, credential);
     assertEquals([all.total, all.startIndex, all.currentEntryId], [
       3,
       0,
-      entries[1].id,
+      String(entries[1].id),
     ]);
     for (const command of ['pause', 'stop', 'restart']) {
       await t.command(`${path}/${command}`, 'POST', credential, {});
@@ -2504,7 +2511,7 @@ Deno.test('queue HTTP encodes original web references and refreshed facts withou
     assert(home.reportSourceMetadata(token, { streamTitle: 'New title' }));
     const after = await t.read(`${path}/queue`, credential);
     assert(after.version > activated.version);
-    assertEquals(after.items[0].entryId, entries[0].id);
+    assertEquals(after.items[0].entryId, String(entries[0].id));
     assertEquals(after.items[0].media.streamTitle, 'New title');
     assertEquals(
       (await t.read(path, credential)).player.queueVersion,
@@ -2590,7 +2597,7 @@ Deno.test('players HTTP lifecycle is shared by cookie and Bearer users on non-lo
         ? '/api/v1/players'
         : '/_melofon/api/v1/players';
       assertEquals(await t.read(base, credential), {
-        players: [{ id: 1, name: 'Home', isDefault: true }],
+        players: [{ id: '1', name: 'Home', isDefault: true }],
       });
       const created = await t.command(base, 'POST', credential, {
         name: ' Kitchen ',
@@ -2618,7 +2625,8 @@ Deno.test('players HTTP lifecycle is shared by cookie and Bearer users on non-lo
         true,
       );
       assertEquals(
-        (await t.f.store.players.list()).find((r) => r.id === id)?.isDefault,
+        (await t.f.store.players.list()).find((r) => String(r.id) === id)
+          ?.isDefault,
         true,
       );
       await error(
@@ -2731,11 +2739,11 @@ Deno.test('players HTTP moves and releases adopted and temporary speakers, retai
     const home = (await t.read('/api/v1/players/1', a.credential)).player;
     assertEquals(home.state, 'pause');
     assertEquals(home.positionMs, 100);
-    assertEquals(home.current.entryId, queue.items[0].id);
+    assertEquals(home.current.entryId, String(queue.items[0].id));
     assertEquals(home.current.commander, 'admin');
     assertEquals(t.players.get(1).queueView(), queue);
     let speaker = (await t.read('/api/v1/speakers/one', a.credential)).speaker;
-    assertEquals(speaker.playerId, kitchen.id);
+    assertEquals(speaker.playerId, String(kitchen.id));
     assertEquals(speaker.linked, true);
     assertEquals(
       (await t.f.store.speakers.loadMemberships())[0].playerId,
@@ -2866,7 +2874,7 @@ Deno.test('a second user socket sees lifecycle, keyed player queue modes volume 
       {},
     );
     await changed('speakers');
-    const playback = t.players.get(player.id);
+    const playback = t.players.get(Number(player.id));
     await playback.queueAdd(t.songs, { play: true });
     await waitFor(() =>
       sawChange('players', String(player.id), 'state') &&
@@ -2896,7 +2904,7 @@ Deno.test('a second user socket sees lifecycle, keyed player queue modes volume 
     assertEquals(
       (await t.read(`${editPath}?view=all`, observer.credential)).items[1]
         .entryId,
-      first,
+      String(first),
     );
     await t.command(`${editPath}/items/${first}`, 'DELETE', actor.credential);
     await waitFor(() =>
@@ -2913,7 +2921,7 @@ Deno.test('a second user socket sees lifecycle, keyed player queue modes volume 
     assertEquals((await t.read(editPath, observer.credential)).total, 0);
     for (const mode of ['replace', 'add']) {
       await t.command(`${editPath}/copy/${mode}`, 'POST', actor.credential, {
-        targetPlayerId: 1,
+        targetPlayerId: '1',
       });
       await waitFor(() =>
         sawChange('players', String(player.id), 'state') &&
@@ -2985,12 +2993,14 @@ Deno.test('household HTTP identifies each server player while OpenSubsonic retai
     const rows = before.nowPlaying;
     assertEquals(
       rows.filter((r: { kind: string }) => r.kind === 'server').map((
-        r: { playerId: number; playerName: string },
+        r: { playerId: string; playerName: string },
       ) => [r.playerId, r.playerName]),
-      [[1, 'Home'], [kitchen.id, 'Kitchen']],
+      [['1', 'Home'], [String(kitchen.id), 'Kitchen']],
     );
     const app = rows.find((r: { kind: string }) => r.kind === 'app');
-    assert(app.appPlayerId > 0);
+    assertEquals(typeof app.appPlayerId, 'string');
+    const appPlayerId = Number(app.appPlayerId);
+    assert(appPlayerId > 0);
     for (
       const privateValue of [
         t.dir,
@@ -3022,7 +3032,7 @@ Deno.test('household HTTP identifies each server player while OpenSubsonic retai
     assertEquals(entries.map((r: { playerId: number }) => r.playerId), [
       0,
       1 - kitchen.id,
-      app.appPlayerId,
+      appPlayerId,
     ]);
     assertEquals(entries.map((r: { playerName: string }) => r.playerName), [
       'Home',
@@ -3063,7 +3073,7 @@ Deno.test('player commands HTTP preserve per-player bookmarks, previous/restart 
         t.command(`${path}/${name}`, 'POST', credential, body);
       await command('play');
       assertEquals((await state()).state, 'play');
-      assertEquals((await state()).current.entryId, entries[0].id);
+      assertEquals((await state()).current.entryId, String(entries[0].id));
       await command('seek', { positionMs: 100 });
       assertEquals((await state()).positionMs, 100);
       await command('seek', { seekMs: 25 });
@@ -3083,19 +3093,19 @@ Deno.test('player commands HTTP preserve per-player bookmarks, previous/restart 
       await command('play');
       await t.command(path, 'PATCH', credential, { repeat: 'single' }, 200);
       await command('next');
-      assertEquals((await state()).current.entryId, entries[1].id);
+      assertEquals((await state()).current.entryId, String(entries[1].id));
       await command('seek', { positionMs: 150 });
       await command('restart');
-      assertEquals((await state()).current.entryId, entries[1].id);
+      assertEquals((await state()).current.entryId, String(entries[1].id));
       assertEquals([(await state()).state, (await state()).positionMs], [
         'play',
         0,
       ]);
       await command('previous');
-      assertEquals((await state()).current.entryId, entries[0].id);
+      assertEquals((await state()).current.entryId, String(entries[0].id));
       await command('seek', { positionMs: 100 });
       await command('previous');
-      assertEquals((await state()).current.entryId, entries[0].id);
+      assertEquals((await state()).current.entryId, String(entries[0].id));
       assertEquals((await state()).positionMs, 0);
       await command('seek', { positionMs: 100 });
       await command('stop');
@@ -3103,7 +3113,7 @@ Deno.test('player commands HTTP preserve per-player bookmarks, previous/restart 
         'pause',
         100,
       ]);
-      assertEquals((await state()).current.entryId, entries[0].id);
+      assertEquals((await state()).current.entryId, String(entries[0].id));
       assertEquals((await state()).speakers[0].id, `speaker-${id}`);
       await command('play');
       assertEquals([(await state()).state, (await state()).positionMs], [

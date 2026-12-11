@@ -378,7 +378,8 @@ The native hat's `melofon.queuePageRecords` and `melofon.queueMaxPageRecords`
 settings default to 50 and 500; the default page size is capped by the maximum.
 
 `POST /api/v1/players/{id}/queue/copy/replace` and `.../queue/copy/add`
-copy into another player with `{"targetPlayerId":2}`; both return 204. The
+copy into another player with `{"targetPlayerId":"2"}`; both return 204. All
+IDs are opaque strings; pass back the ID returned by the API. The
 source keeps its queue, modes, position and playback. Replace copies the whole
 queue, current song, spot, repeat and consume; the destination keeps playing
 or stays paused (an unstarted player is paused at the copied spot). If the source

@@ -60,7 +60,7 @@ for (const strategy of ['melofon', 'owntone', 'audiostation'] as const) {
       );
       assertEquals(
         (await c.current()).current.entryId,
-        first,
+        String(first),
         'read-ahead never publishes the read cursor as current',
       );
       assertEquals(f.playback.queueView().items.length, 3);
@@ -214,7 +214,7 @@ for (const action of ['release', 'cancel'] as const) {
       );
       await sleep(1200);
       const held = await c.current();
-      assertEquals(held.current.entryId, ids[0]);
+      assertEquals(held.current.entryId, String(ids[0]));
       assertEquals(held.positionMs, 0, 'no position without emission');
       assertEquals(f.playback.queueView().items.map((e) => e.id), ids);
       assertEquals(f.ackStates, [], 'no completion before emission');
@@ -250,7 +250,7 @@ for (const action of ['release', 'cancel'] as const) {
           );
         }
         assertEquals(f.audio.epochs, []);
-        assertEquals((await c.current()).current.entryId, ids[0]);
+        assertEquals((await c.current()).current.entryId, String(ids[0]));
         assertEquals((await c.current()).positionMs, 0);
       } else {
         await Deno.remove(hold);

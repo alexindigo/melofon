@@ -117,6 +117,7 @@ test('authenticated PATCH, restart and independent players reach rendered mixed 
     const { player: kitchen } = await t.json('/players', 'POST', {
       name: 'Kitchen',
     }, 201);
+    const kitchenCoreId = Number(kitchen.id);
     await t.add();
     await t.add(kitchen.id);
     const snapshot = await t.f.store.playback.loadPlayerState(1);
@@ -159,7 +160,7 @@ test('authenticated PATCH, restart and independent players reach rendered mixed 
       t.records.filter((r) => r.playerId === 1).map((r) => r.appliedFrames),
       [4410n],
     );
-    await t.players.setSpeakers(kitchen.id, ['2']);
+    await t.players.setSpeakers(kitchenCoreId, ['2']);
     await timelineUntil(
       'Home transport released',
       () => session.closedAtMs !== null,
@@ -167,14 +168,15 @@ test('authenticated PATCH, restart and independent players reach rendered mixed 
     await t.command('play', kitchen.id);
     await timelineUntil(
       'Kitchen drain',
-      () => t.players.get(kitchen.id).playerView().state === 'stop',
+      () => t.players.get(kitchenCoreId).playerView().state === 'stop',
     );
-    const peer = t.receivers[1].sessions[0], other = t.traces.get(kitchen.id)!;
+    const peer = t.receivers[1].sessions[0],
+      other = t.traces.get(kitchenCoreId)!;
     assertEquals(
       other.scheduledRealAudio(peer, t.receivers[1].nowMs()),
       concatenate(parts),
     );
-    assertEquals(t.records.filter((r) => r.playerId === kitchen.id), []);
+    assertEquals(t.records.filter((r) => r.playerId === kitchenCoreId), []);
     assertEquals((await t.current()).crossfadeMs, 100);
     // The destination retains its own setting across both kinds of copy.
     await t.patch({ crossfadeMs: 25 }, kitchen.id);
@@ -473,11 +475,12 @@ test('accepted overlap keeps its setting, scheduled current, position and metada
     await c.command('play');
     await timelineUntil('B accepted after its mixed head', () => blocked);
     await c.modes({ crossfadeMs: 0 });
-    assertEquals((await c.current()).current.entryId, entries[0].id);
+    assertEquals((await c.current()).current.entryId, String(entries[0].id));
     held.resolve();
     await timelineUntil(
       'B scheduled with its head already played',
-      async () => (await c.current()).current?.entryId === entries[1].id,
+      async () =>
+        (await c.current()).current?.entryId === String(entries[1].id),
     );
     assert((await c.current()).positionMs >= 100);
     assertEquals((await f.own('/player')).item_id, entries[1].id);
@@ -658,7 +661,7 @@ test('OwnTone previous counts the already played overlap head', async () => {
     await f.own('/player/previous', 'PUT');
     assertEquals(
       (await c.current()).current.entryId,
-      b,
+      String(b),
       'OwnTone restarts B, not A',
     );
     await timelineUntil(

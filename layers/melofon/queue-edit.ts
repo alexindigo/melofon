@@ -1,5 +1,6 @@
 import type { HatRequest } from './types.ts';
 import { fail, invalidField, unknownField } from './errors.ts';
+import { decodeNumericId } from './ids.ts';
 import { browseInteger, browseQuery } from './browse.ts';
 
 export function queueDestination(
@@ -29,8 +30,8 @@ export function addQueueDestination(value: unknown) {
 }
 
 export function entryId(raw: string): number {
-  const id = Number(raw);
-  if (!/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(id)) {
+  const id = decodeNumericId(raw);
+  if (id === undefined) {
     fail(404, 'not_found', 'Queue entry not found');
   }
   return id;

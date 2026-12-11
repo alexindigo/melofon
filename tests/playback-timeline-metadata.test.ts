@@ -125,7 +125,7 @@ test('HTTP, OwnTone, WS and RTSP follow exact scheduled natural markers', async 
       'B sealed ahead',
       () => !!f.key && f.key.target === BigInt(parts[1].length / 4),
     );
-    assertEquals((await c.current()).current.entryId, entries[0].id);
+    assertEquals((await c.current()).current.entryId, String(entries[0].id));
     assertEquals(
       text(f.receiver.sessions[0]),
       [],
@@ -133,7 +133,8 @@ test('HTTP, OwnTone, WS and RTSP follow exact scheduled natural markers', async 
     );
     await timelineUntil(
       'B publicly scheduled',
-      async () => (await c.current()).current?.entryId === entries[1].id,
+      async () =>
+        (await c.current()).current?.entryId === String(entries[1].id),
     );
     assertEquals((await f.own('/player')).item_id, entries[1].id);
     assertEquals((await c.current()).current.song.title, 'Marker B');
@@ -231,7 +232,7 @@ test('repeat-single refreshes timed marker identity without resetting the sessio
       (target(messages[1]) - target(messages[0]) + 2 ** 32) % 2 ** 32,
       bytes.length / 4,
     );
-    assertEquals((await c.current()).current.entryId, id);
+    assertEquals((await c.current()).current.entryId, String(id));
     assertEquals(f.receiver.sessions.length, 1);
     assertEquals(f.receiver.sessions[0].flushes, 0);
     await assertStartup(f.receiver.sessions[0], 'Repeated source');
@@ -337,7 +338,7 @@ test('late join receives current scheduled metadata instead of the read cursor',
     await timelineUntil(
       'B scheduled',
       async () =>
-        (await c.current()).current?.entryId === bId &&
+        (await c.current()).current?.entryId === String(bId) &&
         text(f.receiver.sessions[0]).some((p) => p.value.includes('Joined B')),
     );
     await f.own('/outputs/2', 'PUT', { selected: true });
@@ -377,7 +378,7 @@ test('keepalive and OwnTone previous use frozen real-source progress during comp
     await timelineUntil(
       'B scheduled and frozen',
       async () =>
-        (await c.current()).current?.entryId === entries[1].id &&
+        (await c.current()).current?.entryId === String(entries[1].id) &&
         (await c.current()).current.playbackRate === 0,
     );
     const session = f.receiver.sessions[0];
@@ -393,7 +394,7 @@ test('keepalive and OwnTone previous use frozen real-source progress during comp
     await f.own('/player/previous', 'PUT');
     assertEquals(
       (await c.current()).current.entryId,
-      entries[0].id,
+      String(entries[0].id),
       'scheduled 8 ms stays below OwnTone previous 3000 ms',
     );
     await timelineLibraryProof();

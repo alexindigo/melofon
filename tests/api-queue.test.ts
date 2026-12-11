@@ -81,10 +81,10 @@ Deno.test('native mix adds an occurrence among upcoming entries and preserves th
     const { items, count } = await response.json();
     assertEquals(count, 1);
     assertEquals(items[0].position, 1);
-    assertEquals(player.queue().items.map(({ id }) => id), [
-      before[0],
+    assertEquals(player.queue().items.map(({ id }) => String(id)), [
+      String(before[0]),
       items[0].entryId,
-      ...before.slice(1),
+      ...before.slice(1).map(String),
     ]);
     assertEquals(player.status().current?.id, before[0]);
   } finally {

@@ -243,7 +243,7 @@ Deno.test('household aggregate reads each engine and app once over HTTP and surv
       const rows = (await response.json()).nowPlaying as {
         kind: string;
         state: string;
-        playerId: number;
+        playerId: string;
         playerName: string;
         song: { id: string };
       }[];
@@ -259,8 +259,8 @@ Deno.test('household aggregate reads each engine and app once over HTTP and surv
     assertEquals(
       rows.slice(0, 2).map((row) => [row.playerId, row.playerName]),
       [
-        [1, 'Home'],
-        [2, 'Kitchen'],
+        ['1', 'Home'],
+        ['2', 'Kitchen'],
       ],
     );
     assertEquals(rows.slice(0, 2).map((row) => row.state), [
@@ -274,7 +274,7 @@ Deno.test('household aggregate reads each engine and app once over HTTP and surv
     const remaining = await read();
     assertEquals(remaining.map((row) => row.kind), ['server', 'app']);
     assertEquals([remaining[0].playerId, remaining[0].playerName], [
-      2,
+      '2',
       'Kitchen',
     ]);
     const revoked = await f.json(

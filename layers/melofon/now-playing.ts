@@ -9,12 +9,12 @@ export function nowPlayingPayload(row: NowPlayingViewRow) {
         kind: row.kind,
         username: row.username,
         client: row.client,
-        appPlayerId: row.appPlayerId,
+        appPlayerId: String(row.appPlayerId),
       }
       : {
         kind: row.kind,
         label: row.label,
-        playerId: row.playerId,
+        playerId: String(row.playerId),
         playerName: row.playerName,
         commander: row.commander,
         speakers: row.speakers.map(({ id, name }) => ({ id, name })),

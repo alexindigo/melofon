@@ -57,7 +57,7 @@ for (const mode of ['add', 'replace']) {
         (f.receivers[0].sessions[0]?.audioPackets ?? 0) >= 100
       );
       await f.server.call(`/players/2/queue/copy/${mode}`, 'POST', {
-        targetPlayerId: 1,
+        targetPlayerId: '1',
         startPlaying: mode === 'replace',
       });
       await until(() => f.players.get(1).playerView().state === 'stop');
@@ -103,13 +103,17 @@ test('delete and recreate cannot publish the sealed old incarnation into the rep
       name: 'Replacement',
     });
     const replacement = created.player.id;
-    assert(replacement > 2);
+    assert(typeof replacement === 'string');
+    const replacementCoreId = Number(replacement);
+    assert(replacementCoreId > 2);
     await f.server.call(`/players/${replacement}/speakers/1`, 'PUT', {});
     await f.server.call('/players/2/queue/copy/replace', 'POST', {
       targetPlayerId: replacement,
       startPlaying: true,
     });
-    await until(() => f.players.get(replacement).playerView().state === 'stop');
+    await until(() =>
+      f.players.get(replacementCoreId).playerView().state === 'stop'
+    );
     const trace = f.traces.at(-1)!;
     exact(
       trace.audio.realAudio(f.receivers[0].sessions[1]),

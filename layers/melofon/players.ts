@@ -6,24 +6,25 @@ import type {
 } from './types.ts';
 import { core, fail } from './errors.ts';
 import { fields } from './input.ts';
+import { decodeNumericId } from './ids.ts';
 import { source } from './libraries.ts';
 import { nowPlayingPayload, queueMediaPayload } from './now-playing.ts';
 
 export function playerId(raw: string): number {
-  const id = Number(raw);
-  if (!/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(id)) {
+  const id = decodeNumericId(raw);
+  if (id === undefined) {
     fail(404, 'not_found', 'Player not found');
   }
   return id;
 }
 
 export function playerSummary({ id, name, isDefault }: PlayerRow) {
-  return { id, name, isDefault };
+  return { id: String(id), name, isDefault };
 }
 
 export function queueEntryPayload(entry: PlayerQueueEntry, position: number) {
   return {
-    entryId: entry.id,
+    entryId: String(entry.id),
     position,
     reference: entry.reference.kind === 'url'
       ? { kind: 'url', url: entry.reference.url }
@@ -65,7 +66,7 @@ export function playerPayload(context: HatContext, id: number) {
     durationMs: status.itemLengthMs,
     capabilities: status.capabilities,
     current: current === null ? null : {
-      entryId: current.entryId,
+      entryId: String(current.entryId),
       ...nowPlayingPayload(current),
     },
     speakers: context.app.players.members(id).map(({ id, name, linked }) => ({

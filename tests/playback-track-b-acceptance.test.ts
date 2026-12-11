@@ -110,7 +110,7 @@ test('A fans out a persisted natural fade while B stays gapless, through both fi
       }),
       { accepted: true },
     );
-    const rows: { kind: string; appPlayerId?: number }[] =
+    const rows: { kind: string; appPlayerId?: string }[] =
       (await f.server.call('/now-playing')).nowPlaying;
     assertEquals(rows.filter((r) => r.kind === 'server').length, 2);
     assertEquals(rows.filter((r) => r.kind === 'app').length, 1);
@@ -123,7 +123,7 @@ test('A fans out a persisted natural fade while B stays gapless, through both fi
       const { player } = await f.server.call(`/players/${id}`);
       assertEquals(
         player.current.entryId,
-        current[id - 1],
+        String(current[id - 1]),
         'read-ahead is not the playing cursor',
       );
     }
@@ -286,7 +286,7 @@ test('manual Next discards an accepted overlap without fading or losing the repl
     await f.server.call('/players/1/next', 'POST', {});
     assertEquals(
       (await f.server.call('/players/1')).player.current.entryId,
-      replacement,
+      String(replacement),
     );
     assertEquals(b.native.epoch, epoch);
     await stopped(f);
@@ -513,7 +513,7 @@ test('speculative failure never turns healthy A tail into a fade or disturbs B',
     await until(() => failed);
     assertEquals(
       (await f.server.call('/players/1')).player.current.entryId,
-      entries[0],
+      String(entries[0]),
     );
     await until(() => f.players.get(1).playerView().state === 'pause');
     assertEquals(

@@ -137,7 +137,7 @@ for (const frames of [[353, 351], [44100 + 137, 22050 + 19], [441, 351, 353]]) {
       await until(() => acceptedSources.size === frames.length && !!f.key);
       assertEquals(
         (await c.current()).current.entryId,
-        entries[0].id,
+        String(entries[0].id),
         'accept/EOF never publish the read cursor as current',
       );
       const { atMs, sessions } = await stop.wait(15000);
@@ -222,7 +222,7 @@ for (const repeat of ['off', 'all', 'single'] as const) {
         assertEquals(opened[1].entryId, expected);
         assert(opened[0].signal.aborted);
         assert(opened[1].generation > opened[0].generation);
-        assertEquals((await c.current()).current.entryId, expected);
+        assertEquals((await c.current()).current.entryId, String(expected));
         assertEquals(
           f.playback.queueView().items.map((e) => e.id),
           consume && repeat === 'off'
@@ -337,7 +337,7 @@ test('failed speculative preparation preserves the healthy primary tail until it
     armed = true;
     await c.command('play');
     await resolverEntry(entered.promise);
-    assertEquals((await c.current()).current.entryId, primary);
+    assertEquals((await c.current()).current.entryId, String(primary));
     assertEquals(
       f.audio.epochs.length,
       0,
@@ -365,15 +365,15 @@ test('manual next, previous and restart remain separate under repeat-single and 
     await c.command('play');
     await until(() => !!f.token);
     await c.command('next');
-    assertEquals((await c.current()).current.entryId, entries[1].id);
+    assertEquals((await c.current()).current.entryId, String(entries[1].id));
     await c.command('previous');
-    assertEquals((await c.current()).current.entryId, entries[0].id);
+    assertEquals((await c.current()).current.entryId, String(entries[0].id));
     await c.command('next');
     await c.command('pause');
     await c.command('restart');
     const paused = await c.current();
     assertEquals(paused.state, 'pause');
-    assertEquals(paused.current.entryId, entries[1].id);
+    assertEquals(paused.current.entryId, String(entries[1].id));
     assertEquals(paused.positionMs, 0);
     await c.command('next');
     assertEquals(
@@ -443,7 +443,7 @@ for (const edit of ['remove', 'move', 'append', 'unrelated-move'] as const) {
       assertEquals(reading.entryId, entries[1].id);
       assertEquals(playing.entryId, entries[0].id);
       assert(reading !== playing && !playing.signal.aborted);
-      assertEquals((await c.current()).current.entryId, entries[0].id);
+      assertEquals((await c.current()).current.entryId, String(entries[0].id));
       const generation = f.playback.playerView().generation;
       if (edit === 'append') await f.play(false);
       else {
@@ -464,7 +464,7 @@ for (const edit of ['remove', 'move', 'append', 'unrelated-move'] as const) {
         assertEquals(r.status, 204, await r.text());
       }
       assertEquals(f.playback.playerView().generation, generation);
-      assertEquals((await c.current()).current.entryId, entries[0].id);
+      assertEquals((await c.current()).current.entryId, String(entries[0].id));
       const changed = edit === 'remove' || edit === 'move';
       assertEquals(reading.signal.aborted, changed);
       held.resolve();
@@ -482,7 +482,10 @@ for (const edit of ['remove', 'move', 'append', 'unrelated-move'] as const) {
         edit === 'move' ? 2 : 1,
         'unrelated edits never redo B; a moved B is read again only in its new relationship',
       );
-      assertEquals((await c.current()).current.entryId, opened[1].entryId);
+      assertEquals(
+        (await c.current()).current.entryId,
+        String(opened[1].entryId),
+      );
       assertEquals(
         f.audio.scheduledRealAudio(
           f.receiver.sessions[0],
@@ -542,7 +545,7 @@ for (const command of ['seek', 'restart', 'stop', 'next'] as const) {
         generation = f.playback.playerView().generation;
       assertEquals(
         before.current.entryId,
-        entries[command === 'next' ? 1 : 0].id,
+        String(entries[command === 'next' ? 1 : 0].id),
       );
       held.resolve();
       await until(() => settled);
@@ -600,7 +603,7 @@ test('owner close joins held read acquisition and retains the playing identity u
     held.resolve();
     await close;
     assert(acquired && closed);
-    assertEquals((await c.current()).current.entryId, current);
+    assertEquals((await c.current()).current.entryId, String(current));
     assertEquals(f.playback.sourcePlanView(), { reading: null, playing: null });
     await libraryProof();
   } finally {
@@ -689,7 +692,7 @@ test('held failure successor acquisition is joined and cannot override a newer S
     await resolverEntry(entered.promise);
     const read = f.playback.sourcePlanView().reading!;
     assert(read && read.entryId !== entryId);
-    assertEquals((await c.current()).current.entryId, entryId);
+    assertEquals((await c.current()).current.entryId, String(entryId));
     assertEquals(
       f.audio.epochs.length,
       0,
@@ -704,7 +707,7 @@ test('held failure successor acquisition is joined and cannot override a newer S
     await f.playback.close();
     assertEquals(f.playback.playerView().generation, generation);
     assertEquals((await c.current()).state, 'pause');
-    assertEquals((await c.current()).current.entryId, entryId);
+    assertEquals((await c.current()).current.entryId, String(entryId));
     assertEquals(opened.map((source) => source.entryId), [entryId]);
     await libraryProof();
   } finally {

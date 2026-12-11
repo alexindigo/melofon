@@ -1,13 +1,14 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core } from '#melofon/errors.ts';
 import { fields } from '#melofon/input.ts';
+import { speakerPayload } from '#melofon/speakers.ts';
 
 export default async function (request: HatRequest, context: HatContext) {
   fields(context, []);
   const speaker = await core(() =>
     context.app.speakers.adopt(request.params.id)
   );
-  return Response.json({ speaker }, {
+  return Response.json({ speaker: speakerPayload(speaker) }, {
     headers: { 'Cache-Control': 'no-store' },
   });
 }

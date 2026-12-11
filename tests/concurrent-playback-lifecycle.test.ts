@@ -86,7 +86,8 @@ test('clear/delete/recreate and default changes never retarget B existing stream
     const { player: created } = await f.server.call('/players', 'POST', {
       name: 'Home',
     });
-    assert(created.id !== 1 && created.id !== 2);
+    assert(typeof created.id === 'string');
+    assert(created.id !== '1' && created.id !== '2');
     await f.server.call(`/players/${created.id}/speakers/1`, 'PUT', {});
     await f.server.call(`/players/${created.id}/queue/items`, 'POST', {
       references: [reference],
@@ -101,7 +102,9 @@ test('clear/delete/recreate and default changes never retarget B existing stream
       0,
       null,
     ]);
-    await until(() => f.players.get(created.id).playerView().state === 'stop');
+    await until(() =>
+      f.players.get(Number(created.id)).playerView().state === 'stop'
+    );
     const recreated = f.traces.filter((t) => t.ports.has(f.receivers[0].port));
     assertEquals(
       recreated.length,

@@ -1,5 +1,6 @@
 import type { HatContext, HatRequest } from './types.ts';
 import { core, invalidField } from './errors.ts';
+import { decodeNumericId } from './ids.ts';
 import { fields } from './input.ts';
 import { source } from './libraries.ts';
 import { playerId } from './players.ts';
@@ -16,11 +17,9 @@ export async function copyQueue(
       ? ['targetPlayerId', 'where', 'startPlaying', 'expectedVersion']
       : ['targetPlayerId', 'startPlaying', 'expectedVersion'],
   );
-  if (
-    !Number.isSafeInteger(body.targetPlayerId) ||
-    Number(body.targetPlayerId) < 1
-  ) {
-    invalidField('targetPlayerId', 'targetPlayerId must be a positive integer');
+  const targetId = decodeNumericId(body.targetPlayerId);
+  if (targetId === undefined) {
+    invalidField('targetPlayerId', 'Invalid targetPlayerId');
   }
   if (
     body.startPlaying !== undefined && typeof body.startPlaying !== 'boolean'
@@ -36,7 +35,7 @@ export async function copyQueue(
   await core(() =>
     context.app.players.copyQueue(
       playerId(request.params.id),
-      Number(body.targetPlayerId),
+      targetId,
       options,
       source(request, context),
     )
