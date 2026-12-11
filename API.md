@@ -1228,15 +1228,25 @@ so the next play can resume it. Emits `player`.
 
 #### `POST /api/v1/players/{id}/next`
 
-**Signed in.** Send `{}` to play the next occurrence (the first if none is
-current). At the end it stops without wrapping, even in a repeat mode.
-Emits `player`.
+**Signed in.** Send `{}` to advance. Emits `player`.
+
+- Shuffle off or `preshuffle`: play the next occurrence in queue order
+  (the first if none is current). Stop at the end, even with repeat on.
+- `melofon`: advance in the same way, but at the end with repeat `all`,
+  start a newly shuffled round instead of stopping.
+- `random`: play the next random pick. There is no end as long as the queue
+  is nonempty, regardless of repeat mode.
 
 #### `POST /api/v1/players/{id}/previous`
 
-**Signed in.** Send `{}` to play the preceding occurrence from its start.
-If there is no preceding occurrence, play from the start of the first
-item. Emits `player`.
+**Signed in.** Send `{}` to go back and play from the start of the selected
+occurrence. Emits `player`.
+
+- Shuffle off or `preshuffle`: play the preceding occurrence in queue order,
+  or the first if there is no preceding occurrence.
+- `melofon` follows the current round's playback history; `random` follows
+  its random pick history. If there is no earlier visit, restart the current
+  occurrence (or start the first if none is current).
 
 #### `POST /api/v1/players/{id}/restart`
 
@@ -2553,11 +2563,12 @@ approval is always limited to hosts the plugin requested.
 1. Open the authenticated [events WebSocket](#events). After `hello`,
    load `GET /api/v1/players/{id}` and `GET /api/v1/players/{id}/queue`.
    If an invalidation arrives during a read, schedule another read.
-2. Refetch player state on `player`, `options`, `volume` or `speakers`;
-   refetch the queue on `queue`. Match player IDs as strings, and refetch
-   on broad invalidations (`[]` or `"*"`). Refetch the list on `players`
-   to track the default or detect removals. Frames do not include updated
-   resource bodies.
+2. Refetch player state on `player`, `options`, `volume`, `speakers` or
+   `queue`. On `queue`, refetch the queue too: a move emits only `queue`
+   but changes the player's `queueVersion`. Match player IDs as strings,
+   and refetch on broad invalidations (`[]` or `"*"`). Refetch the list on
+   `players` to track the default or detect removals. Frames do not include
+   updated resource bodies.
 3. After a disconnect, reopen and refetch your snapshots; there is no
    replay. On a signed-out close, restore the login first.
 
