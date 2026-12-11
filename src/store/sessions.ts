@@ -155,6 +155,17 @@ export function createSessionsStore(engine: Engine) {
         return endUserSessions(q, userId);
       });
     },
+    revokeOwn(caller: string, id: string) {
+      return atomic(engine, async (q) => {
+        const deleted = await q.all<{ id: string }>(
+          `DELETE FROM sessions WHERE user_id = ${esc(caller)} AND id = ${
+            esc(id)
+          } RETURNING id`,
+        );
+        if (deleted.length === 0) throw new UserError('not_found');
+        return { userId: caller, sessionIds: [id] };
+      });
+    },
   };
 }
 

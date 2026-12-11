@@ -161,8 +161,8 @@ Deno.test('API sessions: regular user cannot revoke another user session; deleti
         undefined,
         user.credential,
       ),
-      403,
-      'forbidden',
+      404,
+      'not_found',
     );
     const response = await f.json(
       `/api/v1/me/sessions/${user.body.me.session.id}`,

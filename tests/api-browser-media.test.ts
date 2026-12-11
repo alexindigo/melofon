@@ -133,13 +133,16 @@ for (const prefix of ['', '/music']) {
       assert(ips.length > 0 && ips.every((ip) => !ip.startsWith('127.')));
       await f.state.set('server.baseUrl', `http://melofon.home${prefix}`);
       await f.state.set('media.hls.segmentSeconds', '1');
-      for (const username of ['listener', 'observer']) {
-        await f.auth.users.create(f.admin.id, {
-          username,
-          password: `password-${username}`,
-          role: 'user',
-        });
-      }
+      const listener = await f.auth.users.create(f.admin.id, {
+        username: 'listener',
+        password: 'password-listener',
+        role: 'user',
+      });
+      await f.auth.users.create(f.admin.id, {
+        username: 'observer',
+        password: 'password-observer',
+        role: 'user',
+      });
       const songs = await createLibrary(f.store).listSongs({
         size: 100,
         offset: 0,
@@ -177,14 +180,17 @@ for (const prefix of ['', '/music']) {
       await observer.poll(`frames.some(f => f.events?.['now-playing'])`);
       const row = await observer.evaluate<{
         nowPlaying: {
-          username: string;
+          user: { id: string; username: string };
           client: string;
           song: { id: string };
           positionMs: number;
         }[];
       }>(`json('/now-playing', 'GET')`);
       assertEquals(row.nowPlaying.length, 1);
-      assertEquals(row.nowPlaying[0].username, 'listener');
+      assertEquals(row.nowPlaying[0].user, {
+        id: listener.id,
+        username: 'listener',
+      });
       assertEquals(row.nowPlaying[0].client, 'Chromium');
       assertEquals(row.nowPlaying[0].song.id, song.id);
       assert(row.nowPlaying[0].positionMs >= 250);

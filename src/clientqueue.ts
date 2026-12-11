@@ -5,6 +5,7 @@ export type { PlayQueueRow } from './store/clientqueue.ts';
 
 export interface ClientQueue {
   get(username: string): Promise<PlayQueueRow | null>;
+  getByUserId(id: string): Promise<PlayQueueRow | null>;
   save(
     username: string,
     queue: {
@@ -13,6 +14,10 @@ export interface ClientQueue {
       positionMs?: number;
       changedBy?: string;
     },
+  ): Promise<void>;
+  saveByUserId(
+    id: string,
+    queue: Parameters<ClientQueue['save']>[1],
   ): Promise<void>;
 }
 

@@ -118,6 +118,9 @@ export function createSessions(
     async revoke(caller: string, sessionId: string) {
       ended(await store.sessions.revoke(caller, sessionId));
     },
+    async revokeOwn(caller: string, sessionId: string) {
+      ended(await store.sessions.revokeOwn(caller, sessionId));
+    },
     async revokeAll(userId: string, caller?: string) {
       ended({
         userId,

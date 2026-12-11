@@ -597,7 +597,16 @@ export function createPlayback(deps: {
   // Provenance (plan command-provenance): every mutation is recorded and
   // logged with its source. Unsourced callers are internal drivers.
   let last: LastCommand | null = null;
-  let commander: string | null = null;
+  let commander: ServerNowPlayingRow['commander'] = null;
+  function attributeCommand(source: CommandSource) {
+    if (source.kind !== 'http') return;
+    const { userId, user } = source;
+    if (userId === undefined || user === undefined) {
+      commander = null;
+    } else if (commander?.id !== userId || commander.username !== user) {
+      commander = { id: userId, username: user };
+    }
+  }
   const serverNowPlayingView = (): ServerNowPlayingRow | null => {
     const status = player.status();
     if (status.current === null || status.clock === null) return null;
@@ -609,7 +618,7 @@ export function createPlayback(deps: {
       playerId: deps.playerId ?? 1,
       playerName: deps.playerName?.() ?? 'melofon',
       label: 'melofon',
-      commander,
+      commander: commander && { ...commander },
       speakers: selectedSpeakers(),
       positionMs: status.itemProgressMs,
       startedAtMs: status.clock.startedAtMs,
@@ -619,7 +628,7 @@ export function createPlayback(deps: {
     };
   };
   let serverPresent = hasServerRow();
-  let announcedCommander: string | null = commander;
+  let announcedCommander: ServerNowPlayingRow['commander'] = commander;
   let announcedQueueVersion = player.queue().version;
   let savingQueueVersion = announcedQueueVersion;
   // Engine events keep their existing vocabulary. The aggregate additionally
@@ -1014,7 +1023,7 @@ export function createPlayback(deps: {
     if (intent !== 'none' && src.via !== 'source-outcome') {
       failedSources.clear();
     }
-    if (src.kind === 'http') commander = src.user ?? null;
+    attributeCommand(src);
     last = {
       kind,
       ...(detail !== undefined ? { detail } : {}),

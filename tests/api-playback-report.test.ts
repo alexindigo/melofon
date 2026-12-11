@@ -62,11 +62,10 @@ async function setup() {
   const songs = await createLibrary(f.store).listSongs({ size: 2, offset: 0 });
   const a = await f.login('cookie', 'admin', 'password-admin', 'Phone');
   const b = await f.login('bearer', 'admin', 'password-admin', 'Phone');
-  const observers: {
-    credential: string;
+  const observers: (Awaited<ReturnType<typeof f.login>> & {
     ws: WebSocket;
     frames: { type: string; events?: Record<string, Invalidation> }[];
-  }[] = [];
+  })[] = [];
   for (
     const [name, mode] of [['alice', 'cookie'], ['bob', 'bearer'], [
       'admin',
@@ -142,7 +141,7 @@ async function setup() {
     }
     return body.nowPlaying as {
       kind: string;
-      username: string;
+      user: { id: string; username: string };
       client: string;
       appPlayerId: string;
       state: string;
@@ -236,7 +235,7 @@ Deno.test('API playback reports: cookie and Bearer progress reaches every househ
     let rows = await t.changed();
     assertEquals(rows.length, 1);
     assertEquals(rows[0].state, 'starting');
-    assertEquals(rows[0].username, 'admin');
+    assertEquals(rows[0].user, { id: a.body.me.id, username: 'admin' });
     assertEquals(rows[0].client, 'Phone');
     assertEquals(rows[0].positionMs, 0);
     assertEquals(rows[0].playbackRate, 1);
@@ -253,7 +252,12 @@ Deno.test('API playback reports: cookie and Bearer progress reaches every househ
     await t.send(t.observers[0].credential, { state: 'paused' });
     rows = await t.changed();
     assertEquals(rows.length, 3);
-    assertEquals(rows.find((r) => r.username === 'alice')!.client, 'Device');
+    const alice = rows.find((r) => r.user.id === t.observers[0].body.me.id)!;
+    assertEquals(alice.user, {
+      id: t.observers[0].body.me.id,
+      username: 'alice',
+    });
+    assertEquals(alice.client, 'Device');
     await t.send(t.observers[0].credential, { sequence: 1, state: 'stopped' });
     assertEquals((await t.changed()).length, 2);
     await t.send(a.credential, {

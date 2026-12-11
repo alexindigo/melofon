@@ -29,11 +29,13 @@ export default async function (_request: HatRequest, context: HatContext) {
       s,
     ) => s.id === context.state.sessionId);
   if (!session) fail(401, 'unauthenticated', 'Sign in required');
-  await context.app.clientQueue.save(context.state.user.username, {
-    trackIds: songIds,
-    currentIndex,
-    positionMs: body.positionMs as number | undefined,
-    changedBy: session.deviceName,
-  });
+  await core(() =>
+    context.app.clientQueue.saveByUserId(context.state.user.id, {
+      trackIds: songIds,
+      currentIndex,
+      positionMs: body.positionMs as number | undefined,
+      changedBy: session.deviceName,
+    })
+  );
   return savedQueue(context);
 }

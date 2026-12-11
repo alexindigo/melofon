@@ -7,7 +7,7 @@ export function nowPlayingPayload(row: NowPlayingViewRow) {
     ...(row.kind === 'app'
       ? {
         kind: row.kind,
-        username: row.username,
+        user: { id: row.userId, username: row.username },
         client: row.client,
         appPlayerId: String(row.appPlayerId),
       }

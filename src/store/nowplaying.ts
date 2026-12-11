@@ -3,6 +3,7 @@ import { requireUserId } from './users.ts';
 import { appendListen, type ListenAppend } from './listens.ts';
 
 export interface NowPlayingRow {
+  userId: string;
   username: string;
   client: string;
   trackId: string;
@@ -100,6 +101,7 @@ async function rows(
   protocol?: string,
 ): Promise<NowPlayingRow[]> {
   const result = await q.all<{
+    user_id: string;
     username: string;
     client: string;
     track_id: string;
@@ -111,7 +113,7 @@ async function rows(
     state: NowPlayingRow['state'];
     playback_rate: number;
     player_id: number;
-  }>(`SELECT u.name AS username,
+  }>(`SELECT u.id AS user_id, u.name AS username,
     CASE WHEN p.protocol = 'melofon' THEN s.device_name ELSE p.display_name END AS client,
     n.track_id, n.stream_id,
     n.position_ms, epoch_ms(n.started_at)::BIGINT AS started_ms,
@@ -127,6 +129,7 @@ async function rows(
     ${expiry ? `AND (n.user_id, n.client) NOT IN (${expiredKeys(expiry)})` : ''}
     ORDER BY coalesce(n.reported_at, n.started_at) DESC, p.player_id DESC`);
   return result.map((r) => ({
+    userId: r.user_id,
     username: r.username,
     client: r.client,
     trackId: r.track_id,

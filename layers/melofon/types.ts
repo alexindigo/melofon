@@ -218,8 +218,8 @@ export interface HatContext {
       secure(request: Request): Promise<boolean>;
     };
     clientQueue: {
-      get(username: string): Promise<SavedQueue | null>;
-      save(username: string, queue: {
+      getByUserId(id: string): Promise<SavedQueue | null>;
+      saveByUserId(id: string, queue: {
         trackIds: string[];
         currentIndex?: number;
         positionMs?: number;
@@ -496,6 +496,7 @@ export interface HatContext {
       ): () => void;
       list(caller: string, target?: string): Promise<Session[]>;
       revoke(caller: string, id: string): Promise<void>;
+      revokeOwn(caller: string, id: string): Promise<void>;
       revokeAll(caller: string, target?: string): Promise<void>;
     };
     users: {
@@ -632,13 +633,19 @@ export type NowPlayingViewRow =
     }
   )
   & (
-    | { kind: 'app'; username: string; client: string; appPlayerId: number }
+    | {
+      kind: 'app';
+      userId: string;
+      username: string;
+      client: string;
+      appPlayerId: number;
+    }
     | {
       kind: 'server';
       playerId: number;
       playerName: string;
       label: string;
-      commander: string | null;
+      commander: { id: string; username: string } | null;
       speakers: { id: string; name: string }[];
     }
   );
@@ -876,6 +883,7 @@ export interface PlaylistRow {
   id: string;
   name: string;
   comment: string | null;
+  ownerId: string;
   owner: string;
   public: boolean;
   createdAtMs: number;
@@ -1056,6 +1064,7 @@ export interface Source {
   peer?: string;
   userAgent?: string;
   user?: string;
+  userId?: string;
   via?: string;
 }
 export interface ScanStatus {

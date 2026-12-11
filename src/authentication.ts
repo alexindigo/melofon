@@ -106,6 +106,7 @@ export function createAuthentication(
         return sessions.list(target, caller);
       },
       revoke: sessions.revoke,
+      revokeOwn: sessions.revokeOwn,
       async revokeAll(caller: string, target = caller) {
         await sessions.revokeAll(target, caller);
       },

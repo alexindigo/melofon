@@ -118,7 +118,7 @@ export function playlistSummary(playlist: PlaylistRow) {
     id: playlist.id,
     name: playlist.name,
     comment: playlist.comment,
-    owner: playlist.owner,
+    owner: { id: playlist.ownerId, username: playlist.owner },
     public: playlist.public,
     createdAtMs: playlist.createdAtMs,
     changedAtMs: playlist.changedAtMs,

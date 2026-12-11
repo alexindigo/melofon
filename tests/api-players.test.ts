@@ -817,7 +817,7 @@ Deno.test('a second user socket sees HTTP volume keys and link invalidations and
 Deno.test('queue copy HTTP replaces the other queue with new ids, bookmark and modes without touching the playing source', async () => {
   const t = await setup();
   try {
-    const { credential } = await t.f.login(
+    const { credential, body } = await t.f.login(
       'cookie',
       'member',
       'password-member',
@@ -890,7 +890,10 @@ Deno.test('queue copy HTTP replaces the other queue with new ids, bookmark and m
     for (const playback of [home, target]) {
       assertEquals(playback.lastCommand()!.kind, 'queueCopy');
       assertEquals(playback.lastCommand()!.source.user, 'member');
-      assertEquals(playback.serverNowPlayingView()!.commander, 'member');
+      assertEquals(playback.serverNowPlayingView()!.commander, {
+        id: body.me.id,
+        username: 'member',
+      });
     }
     await t.persistence.drain();
     assertEquals(
@@ -2887,6 +2890,7 @@ Deno.test('players HTTP moves and releases adopted and temporary speakers, retai
     await t.players.get(1).queueAdd(t.songs, { play: true }, {
       kind: 'http',
       user: 'admin',
+      userId: a.body.me.id,
     });
     await t.players.get(1).seek({ positionMs: 100 });
     const queue = t.players.get(1).queueView();
@@ -2896,7 +2900,10 @@ Deno.test('players HTTP moves and releases adopted and temporary speakers, retai
     assertEquals(home.state, 'pause');
     assertEquals(home.positionMs, 100);
     assertEquals(home.current.entryId, String(queue.items[0].id));
-    assertEquals(home.current.commander, 'admin');
+    assertEquals(home.current.commander, {
+      id: a.body.me.id,
+      username: 'admin',
+    });
     assertEquals(t.players.get(1).queueView(), queue);
     let speaker = (await t.read('/api/v1/speakers/one', a.credential)).speaker;
     assertEquals(speaker.playerId, String(kitchen.id));
@@ -3224,7 +3231,11 @@ Deno.test('player commands HTTP preserve per-player bookmarks, previous/restart 
   try {
     const kitchen = await t.players.create('Kitchen');
     for (const mode of ['cookie', 'bearer'] as const) {
-      const { credential } = await t.f.login(mode, 'member', 'password-member');
+      const { credential, body } = await t.f.login(
+        mode,
+        'member',
+        'password-member',
+      );
       const base = mode === 'cookie' ? '/api/v1' : '/_melofon/api/v1';
       const id = mode === 'cookie' ? 1 : kitchen.id;
       const path = `${base}/players/${id}`;
@@ -3286,7 +3297,10 @@ Deno.test('player commands HTTP preserve per-player bookmarks, previous/restart 
         'play',
         100,
       ]);
-      assertEquals((await state()).current.commander, 'member');
+      assertEquals((await state()).current.commander, {
+        id: body.me.id,
+        username: 'member',
+      });
       const provenance = t.players.get(id).lastCommand()!.source;
       assertEquals(provenance.kind, 'http');
       assertEquals(provenance.via, 'melofon');

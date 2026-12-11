@@ -17,6 +17,7 @@ export interface PlaylistRow {
   id: string;
   name: string;
   comment: string | null;
+  ownerId: string;
   owner: string;
   public: boolean;
   createdAtMs: number;
@@ -41,6 +42,7 @@ interface PlaylistSqlRow {
   id: string;
   name: string;
   comment: string | null;
+  owner_id: string;
   owner: string;
   public: boolean;
   created_ms: number;
@@ -54,6 +56,7 @@ function playlistOf(row: PlaylistSqlRow): PlaylistRow {
     id: row.id,
     name: row.name,
     comment: row.comment,
+    ownerId: row.owner_id,
     owner: row.owner,
     public: row.public,
     createdAtMs: Number(row.created_ms),
@@ -64,7 +67,7 @@ function playlistOf(row: PlaylistSqlRow): PlaylistRow {
 }
 
 const PLAYLIST_SELECT = `
-  SELECT p.id, p.name, p.comment, u.name AS owner, p.public,
+  SELECT p.id, p.name, p.comment, u.id AS owner_id, u.name AS owner, p.public,
          epoch_ms(p.created_at)::BIGINT AS created_ms,
          epoch_ms(p.changed_at)::BIGINT AS changed_ms,
          COUNT(f.id) AS song_count,
@@ -106,7 +109,7 @@ async function getOwned(
   const rows = await q.all<PlaylistSqlRow>(
     `${PLAYLIST_SELECT}
        WHERE p.id = ${esc(id)} AND p.user_id = ${esc(userId_)}
-        GROUP BY p.id, p.name, p.comment, u.name, p.public, p.created_at, p.changed_at`,
+        GROUP BY p.id, p.name, p.comment, u.id, u.name, p.public, p.created_at, p.changed_at`,
   );
   const row = rows[0];
   if (!row) return null;
@@ -152,7 +155,7 @@ export function createPlaylistsStore(engine: Engine) {
         );
         const rows = await q.all<PlaylistSqlRow>(`${PLAYLIST_SELECT}
           WHERE ${eligible}
-          GROUP BY p.id, p.name, p.comment, u.name, p.public, p.created_at, p.changed_at
+          GROUP BY p.id, p.name, p.comment, u.id, u.name, p.public, p.created_at, p.changed_at
           ORDER BY ${sortKeySql('p.name', opts.ignoredArticles)}, p.id
           LIMIT ${Math.max(0, Math.trunc(opts.limit))}
           OFFSET ${Math.max(0, Math.trunc(opts.offset))}`);
@@ -173,7 +176,7 @@ export function createPlaylistsStore(engine: Engine) {
                 includePublic ? ' OR p.public' : ''
               })`
           }
-         GROUP BY p.id, p.name, p.comment, u.name, p.public, p.created_at, p.changed_at
+         GROUP BY p.id, p.name, p.comment, u.id, u.name, p.public, p.created_at, p.changed_at
          ORDER BY p.name, p.id`,
         );
         return rows.map(playlistOf);
@@ -183,7 +186,7 @@ export function createPlaylistsStore(engine: Engine) {
       return engine.exclusive(async (q) => {
         const [row] = await q.all<PlaylistSqlRow>(`${PLAYLIST_SELECT}
           WHERE p.id = ${esc(id)}
-          GROUP BY p.id, p.name, p.comment, u.name, p.public, p.created_at, p.changed_at`);
+          GROUP BY p.id, p.name, p.comment, u.id, u.name, p.public, p.created_at, p.changed_at`);
         return row
           ? { ...playlistOf(row), trackIds: await trackIdsOf(q, id) }
           : null;

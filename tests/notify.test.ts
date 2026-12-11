@@ -246,14 +246,15 @@ Deno.test('household invalidations follow selected speaker facts and commander i
     check(() => outputs.unregister('0'), 1);
     check(() => outputs.unregister('0'), 0);
     check(() => outputs.setEnabled(['missing']), 0);
+    const alice = { kind: 'http', user: 'alice', userId: 'alice-id' } as const;
+    const bob = { kind: 'http', user: 'bob', userId: 'bob-id' } as const;
     for (
       const action of [
-        () =>
-          playback.setVolume({ volume: 42 }, { kind: 'http', user: 'alice' }),
-        () => playback.setShuffle(true, { kind: 'http', user: 'bob' }),
-        () => playback.setConsume(true, { kind: 'http', user: 'alice' }),
-        () => playback.setRepeat('all', { kind: 'http', user: 'bob' }),
-        () => playback.queueAdd([], {}, { kind: 'http', user: 'alice' }),
+        () => playback.setVolume({ volume: 42 }, alice),
+        () => playback.setShuffle(true, bob),
+        () => playback.setConsume(true, alice),
+        () => playback.setRepeat('all', bob),
+        () => playback.queueAdd([], {}, alice),
       ]
     ) check(action, 1);
     check(() => playback.setVolume({ volume: 40 }), 0); // Internal retains attribution.

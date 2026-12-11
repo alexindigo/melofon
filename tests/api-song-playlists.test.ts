@@ -106,7 +106,10 @@ async function read(
   assertEquals(response.headers.get('cache-control'), 'private, no-store');
   assertEquals(response.headers.get('etag'), null);
   const body = await response.json() as {
-    playlists: (PlaylistRow & { artwork: null })[];
+    playlists: (Omit<PlaylistRow, 'owner' | 'ownerId'> & {
+      owner: { id: string; username: string };
+      artwork: null;
+    })[];
     total: number;
     offset: number;
     limit: number;
@@ -156,8 +159,12 @@ Deno.test('API song playlists: core own/public/admin visibility agrees with the 
           assert(legacy.some((p) => p.id === row.id));
           const detail = await f.playlists.get(username, row.id);
           assert(detail);
-          const { trackIds: _tracks, ...summary } = detail;
-          assertEquals(row, { ...summary, artwork: null });
+          const { trackIds: _tracks, owner, ownerId, ...summary } = detail;
+          assertEquals(row, {
+            ...summary,
+            owner: { id: ownerId, username: owner },
+            artwork: null,
+          });
           assertEquals(Object.keys(row).sort(), [
             'artwork',
             'changedAtMs',

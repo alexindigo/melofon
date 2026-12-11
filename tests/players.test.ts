@@ -431,12 +431,25 @@ Deno.test('registry engines have independent durable queues, clocks, modes and p
       home.queueAdd(songs.slice(0, 2), { play: true }, {
         kind: 'http',
         user: 'alice',
+        userId: 'alice-id',
       }),
-      other.queueAdd([songs[2]], { play: true }, { kind: 'http', user: 'bob' }),
+      other.queueAdd([songs[2]], { play: true }, {
+        kind: 'http',
+        user: 'bob',
+        userId: 'bob-id',
+      }),
     ]);
     assertEquals(new Set([...a, ...b].map((e) => e.id)).size, 3);
-    home.seek({ positionMs: 100 }, { kind: 'http', user: 'alice' });
-    other.seek({ positionMs: 600 }, { kind: 'http', user: 'bob' });
+    home.seek({ positionMs: 100 }, {
+      kind: 'http',
+      user: 'alice',
+      userId: 'alice-id',
+    });
+    other.seek({ positionMs: 600 }, {
+      kind: 'http',
+      user: 'bob',
+      userId: 'bob-id',
+    });
     other.pause({ kind: 'internal', via: 'test' });
     home.setRepeat('all');
     other.setConsume(true);
@@ -446,8 +459,8 @@ Deno.test('registry engines have independent durable queues, clocks, modes and p
     assertEquals(home.playerView().itemProgressMs, 300);
     assertEquals(other.playerView().itemProgressMs, 600);
     assertEquals(f.players.serverRows().map((row) => row.commander), [
-      'alice',
-      'bob',
+      { id: 'alice-id', username: 'alice' },
+      { id: 'bob-id', username: 'bob' },
     ]);
     for (const type of ['player', 'queue', 'options', 'volume']) {
       const seen = events.filter(([types]) => types.includes(type));

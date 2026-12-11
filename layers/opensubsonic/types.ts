@@ -754,7 +754,6 @@ export type NowPlayingViewRow =
       playerId: number;
       playerName: string;
       label: string;
-      commander: string | null;
       speakers: { id: string; name: string }[];
     }
   );

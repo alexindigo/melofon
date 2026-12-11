@@ -34,7 +34,13 @@ export type NowPlayingViewRow =
   & NowPlayingFacts
   & QueueMedia
   & (
-    | { kind: 'app'; username: string; client: string; appPlayerId: number }
+    | {
+      kind: 'app';
+      userId: string;
+      username: string;
+      client: string;
+      appPlayerId: number;
+    }
     | {
       kind: 'server';
       entryId: number;
@@ -42,7 +48,7 @@ export type NowPlayingViewRow =
       playerName: string;
       label: string;
       /** External commands replace attribution; internal transitions retain it. */
-      commander: string | null;
+      commander: { id: string; username: string } | null;
       /** Selected targets, not evidence of audible output. */
       speakers: { id: string; name: string }[];
     }
@@ -188,6 +194,7 @@ export function createPlaybackReports(deps: {
           if (song === null) continue;
           out.push({
             kind: 'app',
+            userId: row.userId,
             username: row.username,
             client: row.client,
             ...catalogMedia(song),

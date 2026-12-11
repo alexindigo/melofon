@@ -123,7 +123,9 @@ embedded status diagnostics are not always API error envelopes.
   accept the reserved browse groups `various` and `unknown` where noted.
   Two occurrences of the same song have different entry IDs; positions are zero-based and
   can change. Client saved queues use song IDs and an occurrence index,
-  not player queue entry IDs.
+  not player queue entry IDs. Native user references are `UserRef`
+  (`{id: string, username: string}`); use `id` for identity because usernames
+  can change. Saved queues belong to the account ID and survive a rename.
 - Time values ending in `Ms` are milliseconds: durations/positions are
   relative, timestamps such as `createdAtMs` are Unix times. Account and
   session timestamps and saved-queue `changedAt` are ISO date-time
@@ -310,11 +312,11 @@ Example from `tests/api-sessions.test.ts`:
 
 #### `DELETE /api/v1/me/sessions/{id}`
 
-**Signed in.** Revoke the session by string ID. Users may only revoke
-their own sessions; an admin can revoke another account's session by
-ID. Unknown ID returns `not_found`; a user targeting another account
-gets `forbidden`. 204, no body; clears the cookie only when revoking the
-calling session. Emits `sessions` to the owner.
+**Signed in.** Revoke one of the caller's sessions by string ID. Unknown
+IDs and sessions belonging to another account return 404 `not_found`,
+even for admins. Admins revoke other accounts' sessions through
+`DELETE /api/v1/admin/users/{id}/sessions`. 204, no body; clears the cookie
+only when revoking the calling session. Emits `sessions` to the owner.
 
 #### `DELETE /api/v1/me/sessions`
 
@@ -880,7 +882,7 @@ type Playlist = {
   id: string;
   name: string;
   comment: string | null;
-  owner: string;
+  owner: UserRef;
   public: boolean;
   createdAtMs: number;
   changedAtMs: number;
@@ -1595,19 +1597,19 @@ type ServerNowPlaying = PlaybackMedia & NowPlayingClock & {
   label: string;
   playerId: string;
   playerName: string;
-  commander: string | null;
+  commander: UserRef | null;
   speakers: { id: string; name: string }[];
 };
 type AppNowPlaying = PlaybackMedia & NowPlayingClock & {
   kind: 'app';
-  username: string;
+  user: UserRef;
   client: string;
   appPlayerId: string;
 };
 ```
 
 Server rows describe household players with current items; `commander`
-is the last attributed username when known. App rows use the client label
+identifies the last attributed user when known. App rows use the client label
 (session device name for a native report), not a session ID. `appPlayerId`
 is the household view's app identity, not a player control ID. The
 position has already been advanced to the time of this read. If animating

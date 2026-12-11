@@ -263,6 +263,19 @@ Deno.test('API admin: reset and revoke sessions affect only the target user', as
     assertEquals(response.status, 200);
     await response.body?.cancel();
     const c = await f.login('bearer', 'reader', 'password-reset');
+    await error(
+      await f.json(
+        `/api/v1/me/sessions/${c.body.me.session.id}`,
+        'DELETE',
+        undefined,
+        admin.credential,
+      ),
+      404,
+      'not_found',
+    );
+    response = await f.get('/api/v1/me', c.credential);
+    assertEquals(response.status, 200);
+    assertEquals((await response.json()).me.session.id, c.body.me.session.id);
     response = await f.json(
       `/api/v1/admin/users/${user.id}/sessions`,
       'DELETE',

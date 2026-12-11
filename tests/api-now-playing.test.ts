@@ -11,6 +11,7 @@ import { createUserService } from '../src/user.ts';
 import { createAnnotation } from '../src/annotation.ts';
 import { createListens } from '../src/listens.ts';
 import { createClientQueue } from '../src/clientqueue.ts';
+import { createPlaylists } from '../src/playlists.ts';
 import { createNowPlaying } from '../src/nowplaying.ts';
 import { createPlayback, type Playback } from '../src/playback.ts';
 import { createOutputs, createPlayer, type Outputs } from '../src/player.ts';
@@ -94,6 +95,7 @@ async function setup(now?: () => number) {
         annotation: createAnnotation(f.store),
         listens: createListens(f.store),
         clientQueue: createClientQueue(f.store),
+        playlists: createPlaylists(f.store),
         outputs,
         playback,
       });
@@ -387,7 +389,7 @@ Deno.test('household now-playing: Subsonic reports invalidate every native membe
       assertEquals(nowPlaying.length, 1);
       const row = nowPlaying[0];
       assertEquals(row.kind, 'app');
-      assertEquals(row.username, 'admin');
+      assertEquals(row.user, { id: t.f.admin.id, username: 'admin' });
       assertEquals(row.client, 'Phone');
       assert(
         typeof row.appPlayerId === 'string' && Number(row.appPlayerId) > 0,
@@ -434,6 +436,52 @@ Deno.test('household now-playing: Subsonic reports invalidate every native membe
       assertEquals((await t.read(observer)).nowPlaying, []);
     }
     assertEquals(t.ownSocket.frames, []);
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('native playlist owner and now-playing user retain their ID after a rename', async () => {
+  const t = await setup();
+  try {
+    const [alice, , admin] = t.observers;
+    const id = alice.body.me.id;
+    const songId = t.songs[0].id;
+    const playlist = await createPlaylists(t.f.store).create('alice', 'Mix', [
+      songId,
+    ]);
+    const report = await t.f.json('/api/v1/me/playback', 'POST', {
+      songId,
+      run: 1,
+      sequence: 0,
+      state: 'paused',
+      positionMs: 0,
+    }, alice.credential);
+    assertEquals(report.status, 200);
+    assertEquals(await report.json(), { accepted: true });
+
+    const readRefs = async () => {
+      const detail = await t.f.get(
+        `/api/v1/playlists/${playlist.id}`,
+        alice.credential,
+      );
+      assertEquals(detail.status, 200);
+      const { nowPlaying } = await t.read(admin);
+      assertEquals(nowPlaying.length, 1);
+      const [row] = nowPlaying;
+      assertEquals([row.kind, row.song.id], ['app', songId]);
+      assert(!('username' in row));
+      return [(await detail.json()).playlist.owner, row.user];
+    };
+    const before = { id, username: 'alice' };
+    assertEquals(await readRefs(), [before, before]);
+    const renamed = await t.f.json(`/api/v1/admin/users/${id}`, 'PATCH', {
+      username: 'renamed',
+    }, admin.credential);
+    assertEquals(renamed.status, 200);
+    assertEquals((await renamed.json()).user.id, id);
+    const after = { id, username: 'renamed' };
+    assertEquals(await readRefs(), [after, after]);
   } finally {
     await t.close();
   }
@@ -505,11 +553,15 @@ Deno.test('household now-playing: OwnTone commands, selected speakers and comman
     t.playback.setRepeat('all', {
       kind: 'http',
       user: 'alice',
+      userId: t.observers[0].body.me.id,
       peer: 'private-peer',
       userAgent: 'private-agent',
     });
     await t.changed();
-    assertEquals((await t.read()).nowPlaying[0].commander, 'alice');
+    assertEquals((await t.read()).nowPlaying[0].commander, {
+      id: t.observers[0].body.me.id,
+      username: 'alice',
+    });
     t.clear();
     await t.own('/api/player/volume?volume=42');
     await t.changed();
@@ -680,12 +732,14 @@ Deno.test('household now-playing: native sessions separate same-name devices and
       4,
     );
     assert(before.every((r: { client: string }) => r.client === 'Phone'));
-    assertEquals(before.map((r: { username: string }) => r.username).sort(), [
-      'admin',
-      'admin',
-      'admin',
-      'alice',
-    ]);
+    const adminRef = { id: a.body.me.id, username: 'admin' };
+    type UserRef = typeof adminRef;
+    assertEquals(
+      (before as { user: UserRef }[]).map((r) => r.user).sort((a, b) =>
+        a.username.localeCompare(b.username)
+      ),
+      [adminRef, adminRef, adminRef, { id: c.body.me.id, username: 'alice' }],
+    );
     const nativeId = (await t.f.store.nowPlaying.list()).find((r) =>
       r.state === 'starting'
     )!.playerId;

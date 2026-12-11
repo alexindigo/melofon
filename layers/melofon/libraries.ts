@@ -7,5 +7,6 @@ export function source(request: HatRequest, context: HatContext): Source {
     peer: request.remoteAddr?.hostname,
     userAgent: request.headers.get('user-agent') ?? undefined,
     user: context.state.user.username,
+    userId: context.state.user.id,
   };
 }

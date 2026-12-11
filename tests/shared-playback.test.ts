@@ -383,15 +383,17 @@ Deno.test('core server row retains truthful clocks, selected speakers and extern
       selected: false,
       volume: 60,
     });
+    const alice = { id: 'alice-id', username: 'alice' };
     s.playback.queueAdd([song, song], { play: true }, {
       kind: 'http',
-      user: 'alice',
+      user: alice.username,
+      userId: alice.id,
       peer: '192.0.2.2',
       userAgent: 'private diagnostics',
     });
     const first = await server();
     assertEquals(first.label, 'melofon');
-    assertEquals(first.commander, 'alice');
+    assertEquals(first.commander, alice);
     assertEquals(first.speakers, [{ id: 'living', name: 'Living room' }]);
     assertEquals(first.startedAtMs, time);
     assertEquals(first.reportedAtMs, time);
@@ -413,7 +415,7 @@ Deno.test('core server row retains truthful clocks, selected speakers and extern
     monotonic += 100;
     assertEquals(await server(), paused);
     assertEquals(s.playback.lastCommand()?.source.kind, 'internal');
-    assertEquals(paused.commander, 'alice');
+    assertEquals(paused.commander, alice);
     s.playback.play();
     assertEquals((await server()).startedAtMs, first.startedAtMs);
     s.playback.seek({ positionMs: song.durationMs! });
@@ -421,7 +423,7 @@ Deno.test('core server row retains truthful clocks, selected speakers and extern
     monotonic += 100;
     s.playback.advanceEnded();
     const next = await server();
-    assertEquals(next.commander, 'alice');
+    assertEquals(next.commander, alice);
     assertEquals(next.startedAtMs, time);
     assertEquals(next.reportedAtMs, time);
     s.outputs.setEnabled(['study']);
@@ -430,9 +432,9 @@ Deno.test('core server row retains truthful clocks, selected speakers and extern
     assertEquals((await server()).speakers, []);
 
     // Returned facts are snapshots, not handles to the retained state.
-    next.commander = 'forged';
+    next.commander!.username = 'forged';
     next.speakers.push({ id: 'fake', name: 'fake' });
-    assertEquals((await server()).commander, 'alice');
+    assertEquals((await server()).commander, alice);
     s.playback.pause({ kind: 'http' });
     assertEquals((await server()).commander, null);
     s.playback.play();

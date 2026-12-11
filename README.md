@@ -690,6 +690,11 @@ its broadcast facts; stale callbacks cannot change the next source's views.
 Apps explicitly report playback; fetching media does not report a play.
 Signed-in clients can read the household view at `GET /api/v1/now-playing`
 and refetch when `/api/v1/events` sends a `now-playing` invalidation.
+The native API identifies playlist owners, users reporting app playback, and
+known household playback commanders as `{id, username}`. Use the ID as the
+stable identity across renames. Saved queues follow the account ID, too.
+`/api/v1/me` session operations affect only the caller; admins revoke another
+account's sessions through `/api/v1/admin/users/{id}/sessions`.
 Core expires playing/starting reports after their projected end plus
 `playback.sessionGraceMinutes`, and paused reports after
 `playback.pausedSessionMinutes` since the last report (both default to 30).
