@@ -219,6 +219,13 @@ export interface QueueCopyOptions {
   expectedVersion?: number;
 }
 
+export interface PlaybackOptionsPatch {
+  repeat?: RepeatMode;
+  consume?: boolean;
+  shuffle?: boolean;
+  crossfadeMs?: number;
+}
+
 export interface Playback {
   reportPlaying(report: ReportPlaying): Promise<void>;
   reportStopped(opts: { streamId: string }): Promise<void>;
@@ -245,6 +252,12 @@ export interface Playback {
   setCrossfade(ms: number, source?: CommandSource): void | Promise<void>;
   /** Pure validation for adapters that must validate a complete body first. */
   validateCrossfade(ms: unknown): number;
+  /** The registry publishes playback and metadata within the same change. */
+  patchOptions(
+    opts: PlaybackOptionsPatch,
+    source: CommandSource | undefined,
+    publish: (change: (types: string[]) => void) => Promise<void>,
+  ): void | Promise<void>;
   setVolume(
     opts: { volume?: number; step?: number },
     source?: CommandSource,
@@ -628,12 +641,15 @@ export function createPlayback(deps: {
     serverPresent = present;
     announcedCommander = commander;
     const engineTypes = types.filter((type) =>
-      ['player', 'queue', 'volume', 'options'].includes(type)
+      ['player', 'players', 'queue', 'volume', 'options'].includes(type)
     );
     const keys = deps.playerId === undefined ? undefined : Object.fromEntries(
       engineTypes.map((type) => [type, [String(deps.playerId)]]),
     );
-    notify?.emit(changed ? [...types, 'nowPlaying'] : types, keys, 'all');
+    if (changed && !types.includes('nowPlaying')) {
+      types = [...types, 'nowPlaying'];
+    }
+    notify?.emit(types, keys, 'all');
     releaseInactiveCapacity();
   };
   // Playback owns the aggregate dependency on selected target names/ids, not
@@ -1676,6 +1692,88 @@ export function createPlayback(deps: {
       return run();
     });
   }
+
+  function applyOptions(
+    { repeat, consume, shuffle, crossfadeMs }: PlaybackOptionsPatch,
+    source?: CommandSource,
+  ): string[] {
+    const saveState = repeat !== undefined || consume !== undefined ||
+      shuffle !== undefined;
+    if (repeat !== undefined) {
+      player.setRepeat(repeat);
+      record('repeat', `repeat=${repeat}`, source, 'none', false, { repeat });
+    }
+    if (consume !== undefined) {
+      player.setConsume(consume);
+      record('consume', `consume=${consume}`, source, 'none', false, {
+        consume,
+      });
+    }
+    if (shuffle !== undefined) {
+      player.setShuffle(shuffle);
+      record('shuffle', `shuffle=${shuffle}`, source, 'none', false, {
+        shuffle,
+      });
+    }
+    if (crossfadeMs !== undefined) {
+      player.setCrossfade(crossfadeMs);
+      persistence?.saveCrossfade?.(crossfadeMs);
+      record(
+        'crossfade',
+        `crossfade_ms=${crossfadeMs}`,
+        source,
+        'none',
+        false,
+        {
+          crossfadeMs,
+        },
+      );
+    }
+    if (saveState) flushState();
+    return crossfadeMs !== undefined
+      ? ['options', 'player']
+      : saveState
+      ? ['options']
+      : [];
+  }
+
+  function patchOptions(
+    opts: PlaybackOptionsPatch,
+    source: CommandSource | undefined,
+    publish: (change: (types: string[]) => void) => void | Promise<void>,
+  ): void | Promise<void> {
+    requireOpen();
+    if (opts.crossfadeMs !== undefined) crossfadeFrames(opts.crossfadeMs);
+    const changesModes = opts.repeat !== undefined ||
+      opts.consume !== undefined ||
+      opts.shuffle !== undefined;
+    const command = changesModes ? submitCommand() : undefined;
+    function publishOptions() {
+      requireOpen();
+      if (command && !command.isCurrent()) {
+        throw new PlaybackError(
+          'playback_cancelled',
+          'Shuffle command cancelled',
+        );
+      }
+      const result = publish(function changeOptions(types) {
+        emit([...types, ...applyOptions(opts, source)]);
+      });
+      if (changesModes) {
+        return result
+          ? result.then(() => afterMutation(undefined))
+          : afterMutation(undefined);
+      }
+      return result;
+    }
+    return opts.shuffle === undefined
+      ? publishOptions()
+      : withShuffleSettings(publishOptions);
+  }
+
+  function publishDirect(change: (types: string[]) => void) {
+    change([]);
+  }
   const unsubscribeShuffle = deps.state?.onChange?.(
     function shuffleSettingChanged(key, value) {
       if (key === 'playback.reshuffleOnAdd') {
@@ -2127,63 +2225,25 @@ export function createPlayback(deps: {
         existingActivation(player.queue().items, index),
       );
     },
-    setShuffle(on, source) {
-      requireOpen();
-      const command = submitCommand();
-      return withShuffleSettings(function changeShuffle() {
-        if (!command.isCurrent()) {
-          throw new PlaybackError(
-            'playback_cancelled',
-            'Shuffle command cancelled',
-          );
-        }
-        player.setShuffle(on);
-        record('shuffle', `shuffle=${on}`, source, 'none', false, {
-          shuffle: on,
-        });
-        flushState();
-        emit(['options']);
-        return afterMutation(undefined);
-      });
-    },
-    setConsume(on, source) {
-      requireOpen();
-      submitCommand();
-      player.setConsume(on);
-      record('consume', `consume=${on}`, source, 'none', false, {
-        consume: on,
-      });
-      flushState();
-      emit(['options']);
-      return afterMutation(undefined);
-    },
-    setRepeat(mode, source) {
-      requireOpen();
-      submitCommand();
-      player.setRepeat(mode);
-      record('repeat', `repeat=${mode}`, source, 'none', false, {
-        repeat: mode,
-      });
-      flushState();
-      emit(['options']);
-      return afterMutation(undefined);
-    },
+    setShuffle: (on, source) =>
+      patchOptions({ shuffle: on }, source, publishDirect),
+    setConsume: (on, source) =>
+      patchOptions({ consume: on }, source, publishDirect),
+    setRepeat: (mode, source) =>
+      patchOptions({ repeat: mode }, source, publishDirect),
+    patchOptions,
     validateCrossfade: validateCrossfadeMs,
     setCrossfade: (ms, source) =>
       operations.runImmediate(() => {
-        requireOpen();
-        crossfadeFrames(ms);
-        const change = () => {
-          player.setCrossfade(ms);
-          persistence?.saveCrossfade?.(ms);
-          record('crossfade', `crossfade_ms=${ms}`, source, 'none', false, {
-            crossfadeMs: ms,
-          });
-          emit(['options', 'player']);
-        };
-        return persistence?.publishedCommands
-          ? persistence.publishedCommands.publish(change).command
-          : change();
+        return patchOptions(
+          { crossfadeMs: ms },
+          source,
+          function publishCrossfade(change) {
+            return persistence?.publishedCommands
+              ? persistence.publishedCommands.publish(() => change([])).command
+              : change([]);
+          },
+        );
       }),
     setVolume: (opts, source) =>
       operations.runImmediate(() => {

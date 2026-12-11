@@ -267,7 +267,13 @@ export interface HatContext {
       list(): PlayerRow[];
       get(id: number): PlayerPlayback;
       create(name: string): Promise<PlayerRow>;
-      rename(id: number, name: string): Promise<void>;
+      patch(id: number, changes: {
+        name?: string;
+        repeat?: 'off' | 'all' | 'single';
+        consume?: boolean;
+        shuffle?: boolean;
+        crossfadeMs?: unknown;
+      }, source?: Source): Promise<void>;
       delete(id: number): Promise<void>;
       setDefault(id: number): Promise<void>;
       members(id: number): { id: string; name: string; linked?: boolean }[];

@@ -13,6 +13,7 @@ import { SpeakerError } from './speaker-errors.ts';
 import {
   createPlayback,
   type Playback,
+  type PlaybackOptionsPatch,
   type QueueCopyOptions,
 } from './playback.ts';
 import type { PlaybackReports } from './playback-reports.ts';
@@ -35,6 +36,7 @@ export class PlayerError extends Error {
     public readonly code:
       | 'not_found'
       | 'invalid_name'
+      | 'invalid_crossfade'
       | 'same_player'
       | 'name_conflict'
       | 'last_player'
@@ -53,6 +55,11 @@ export interface PlayerBoot {
   pair(id: string): Promise<SpeakerPairingView>;
   submitPin(id: string, pin: string): Promise<SpeakerPairingView>;
   close(): Promise<void>;
+}
+
+export interface PlayerPatch extends Omit<PlaybackOptionsPatch, 'crossfadeMs'> {
+  name?: string;
+  crossfadeMs?: unknown;
 }
 
 export async function createPlayers(deps: {
@@ -147,6 +154,68 @@ export async function createPlayers(deps: {
     }
     return name;
   };
+  const pendingNameReleases = new Map<string, Promise<void>>();
+
+  function releasePlayerName(
+    previous: string,
+    name: string,
+    saved: Promise<void>,
+  ) {
+    const key = previous.toLowerCase();
+    if (key === name.toLowerCase()) return;
+    pendingNameReleases.set(key, saved);
+    void saved.then(function forgetSavedRename() {
+      if (pendingNameReleases.get(key) === saved) {
+        pendingNameReleases.delete(key);
+      }
+    });
+  }
+
+  function validatePatchCrossfade(
+    playback: Playback,
+    value: unknown,
+  ): number | undefined {
+    if (value === undefined) return;
+    try {
+      return playback.validateCrossfade(value);
+    } catch (error) {
+      if (error instanceof RangeError) {
+        throw new PlayerError('invalid_crossfade', error.message);
+      }
+      throw error;
+    }
+  }
+
+  function patch(
+    id: number,
+    { name, crossfadeMs, ...opts }: PlayerPatch,
+    source?: CommandSource,
+  ) {
+    return mutate(async function patchPlayer() {
+      const engine = requireEngine(id);
+      const crossfade = validatePatchCrossfade(engine.playback, crossfadeMs);
+      const validatedName = name === undefined ? undefined : nameFor(name, id);
+      await engine.playback.patchOptions(
+        { ...opts, crossfadeMs: crossfade },
+        source,
+        function publishPatch(change) {
+          const previous = engine.row.name;
+          const receipt = deps.persistence.publishedCommands.publish(
+            function changePlayer() {
+              if (validatedName === undefined) return change([]);
+              engine.row.name = validatedName;
+              engine.persistence.saveName(validatedName);
+              change(['players', 'nowPlaying']);
+            },
+          );
+          if (validatedName !== undefined) {
+            releasePlayerName(previous, validatedName, receipt.saved);
+          }
+          return receipt.command;
+        },
+      );
+    });
+  }
   const add = async (row: StoredPlayer): Promise<Engine> => {
     const owned = createReleaseSet();
     try {
@@ -362,6 +431,7 @@ export async function createPlayers(deps: {
     setConsume: (...args) => current().setConsume(...args),
     setRepeat: (...args) => current().setRepeat(...args),
     setCrossfade: (...args) => current().setCrossfade(...args),
+    patchOptions: (...args) => current().patchOptions(...args),
     validateCrossfade: (...args) => current().validateCrossfade(...args),
     setVolume: (...args) => current().setVolume(...args),
     seek: (...args) => current().seek(...args),
@@ -510,21 +580,19 @@ export async function createPlayers(deps: {
     create: (name: string) =>
       mutate(async () => {
         name = nameFor(name);
+        // Create is durability-first and writes directly to the store. A
+        // retained rename must free this name in storage before inserting it.
+        if (pendingNameReleases.has(name.toLowerCase())) {
+          await deps.persistence.drain();
+        }
         const row = await deps.store.players.create(name);
         const engine = await add(row);
         start(engine);
         changed(row.id);
         return { ...row };
       }),
-    rename: (id: number, name: string) =>
-      mutate(async () => {
-        const engine = requireEngine(id);
-        name = nameFor(name, id);
-        await deps.store.players.rename(id, name);
-        engine.row.name = name;
-        changed(id);
-        deps.notify.emit(['nowPlaying'], undefined, 'all');
-      }),
+    rename: (id: number, name: string) => patch(id, { name }),
+    patch,
     setDefault: (id: number) =>
       mutate(async () => {
         requireEngine(id);

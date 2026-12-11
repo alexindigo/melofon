@@ -52,6 +52,7 @@ export type { PersistedPlayerState } from './store/playback.ts';
 
 export interface EnginePersistence extends PlayerPersistence {
   publishedCommands: PublishedCommandPort;
+  saveName(name: string): void;
   /** Ordered occurrences, durable allocator and revision, without runtime facts. */
   loadQueue(): Promise<QueueSnapshot>;
   /** The player's state row, or null when never persisted. */
@@ -324,6 +325,9 @@ export function createPersistence(
       },
       saveCrossfade(crossfadeMs) {
         if (active) savePlayer({ playerId, crossfadeMs }, save);
+      },
+      saveName(name) {
+        if (active) savePlayer({ playerId, name }, save);
       },
       publishedCommands,
       changeVolume: async (change) =>

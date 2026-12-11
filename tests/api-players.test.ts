@@ -173,6 +173,135 @@ async function setup(beforePrepare?: () => Promise<void>) {
   };
 }
 
+Deno.test('player PATCH leaves every field unchanged when shuffle is superseded', async () => {
+  const t = await setup();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const getTyped = t.f.state.getTyped;
+  let request: Promise<Response> | undefined;
+  try {
+    const { credential } = await t.f.login('bearer');
+    const path = '/api/v1/players/1';
+    const before = (await t.read(path, credential)).player;
+    t.f.state.getTyped = async function loadShuffleMethod(key) {
+      if (key === 'playback.shuffleMethod') {
+        entered.resolve();
+        await release.promise;
+      }
+      return getTyped(key);
+    };
+    request = t.f.json(path, 'PATCH', {
+      name: 'Study',
+      repeat: 'all',
+      consume: true,
+      shuffle: true,
+      crossfadeMs: 1000,
+    }, credential);
+    await Promise.race([
+      entered.promise,
+      request.then(function unexpectedResponse(response) {
+        throw new Error(`PATCH did not load settings: ${response.status}`);
+      }),
+    ]);
+    // An independent command supersedes shuffle without changing the fields.
+    await t.players.get(1).stop();
+    release.resolve();
+    await error(await request, 409, 'playback_cancelled');
+    assertEquals((await t.read(path, credential)).player, before);
+  } finally {
+    release.resolve();
+    t.f.state.getTyped = getTyped;
+    await request?.catch(() => {});
+    await t.close();
+  }
+});
+
+Deno.test('player PATCH leaves modes unchanged on a name conflict', async () => {
+  const t = await setup();
+  try {
+    const { credential } = await t.f.login('bearer');
+    await t.players.create('Study');
+    const path = '/api/v1/players/1';
+    const before = (await t.read(path, credential)).player;
+    await error(
+      await t.f.json(path, 'PATCH', {
+        name: 'study',
+        repeat: 'all',
+        consume: true,
+        shuffle: true,
+        crossfadeMs: 1000,
+      }, credential),
+      409,
+      'name_conflict',
+    );
+    assertEquals((await t.read(path, credential)).player, before);
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('player PATCH applies and saves every field before invalidating each aspect once', async () => {
+  const t = await setup();
+  const saveChanges = t.f.store.players.saveChanges;
+  const fields = {
+    name: 'Study',
+    repeat: 'all',
+    consume: true,
+    shuffle: true,
+    crossfadeMs: 1000,
+  };
+  function patchedFields(
+    { name, repeat, consume, shuffle, crossfadeMs }: typeof fields,
+  ) {
+    return { name, repeat, consume, shuffle, crossfadeMs };
+  }
+  try {
+    const { credential } = await t.f.login('bearer');
+    const events: { type: string; changes: typeof fields }[] = [];
+    const unsubscribe = t.f.notify.subscribe(function observePatch(types) {
+      const { name } = t.players.list()[0];
+      const changes = patchedFields({ name, ...t.players.get(1).playerView() });
+      for (const type of types) events.push({ type, changes });
+    });
+    const saves: Parameters<typeof saveChanges>[0][] = [];
+    t.f.store.players.saveChanges = function captureSave(changes) {
+      saves.push(changes);
+      return saveChanges(changes);
+    };
+    try {
+      const { player } = await t.command(
+        '/api/v1/players/1',
+        'PATCH',
+        credential,
+        fields,
+        200,
+      );
+      assertEquals(patchedFields(player), fields);
+    } finally {
+      unsubscribe();
+    }
+    assertEquals(
+      events.sort((a, b) => a.type.localeCompare(b.type)),
+      [
+        'nowPlaying',
+        'options',
+        'player',
+        'players',
+        'queue',
+      ].map((type) => ({ type, changes: fields })),
+    );
+    await t.persistence.drain();
+    assertEquals(saves.length, 1);
+    const [row] = await t.f.store.players.list();
+    const state = await t.f.store.playback.loadPlayerState(row.id);
+    assert(state);
+    assertEquals(patchedFields({ ...row, ...state }), fields);
+  } finally {
+    t.f.store.players.saveChanges = saveChanges;
+    await t.close();
+  }
+});
+
 Deno.test('membership, queue copy and linked volume succeed once while their whole save batches recover in order', async () => {
   const t = await setup();
   let fail = false;

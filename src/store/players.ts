@@ -29,6 +29,7 @@ export interface StoredPlayer {
 
 export interface PlayerSave {
   playerId: number;
+  name?: string;
   queue?: QueueSnapshot;
   state?: PlayerSnapshot;
   volume?: number;
@@ -182,13 +183,7 @@ export function createPlayersStore(engine: Engine) {
     rename(playerId: number, name: string): Promise<void> {
       return atomic(engine, async (q) => {
         await requirePlayer(q, playerId);
-        name = name.trim();
-        if (!name) throw new Error('Player name is required');
-        await q.run(
-          `UPDATE players SET name = ${esc(name)}, name_key = ${
-            esc(name.toLowerCase())
-          } WHERE id = ${playerId}`,
-        );
+        await saveName(q, playerId, name);
       });
     },
 
@@ -222,7 +217,7 @@ export function createPlayersStore(engine: Engine) {
       });
     },
 
-    /** Moving speakers, copying queues and linked-volume saves share one commit. */
+    /** Persist all facts captured in one publication in one transaction. */
     saveChanges(changes: {
       players?: PlayerSave[];
       outputs?: AdoptedSpeakerSnapshot[];
@@ -235,6 +230,7 @@ export function createPlayersStore(engine: Engine) {
         }
         for (const row of changes.players ?? []) {
           await requirePlayer(q, row.playerId);
+          if (row.name !== undefined) await saveName(q, row.playerId, row.name);
           if (row.queue) await savePlayerQueue(q, row.playerId, row.queue);
           if (row.state) await savePlayerState(q, row.playerId, row.state);
           if (row.volume !== undefined) {
@@ -273,4 +269,14 @@ export function createPlayersStore(engine: Engine) {
       return atomic(engine, (q) => reservePlayerQueueIds(q, count));
     },
   };
+}
+
+function saveName(q: Queries, playerId: number, input: string): Promise<void> {
+  const name = input.trim();
+  if (!name) throw new Error('Player name is required');
+  return q.run(
+    `UPDATE players SET name = ${esc(name)}, name_key = ${
+      esc(name.toLowerCase())
+    } WHERE id = ${playerId}`,
+  );
 }

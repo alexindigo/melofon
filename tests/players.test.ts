@@ -86,6 +86,46 @@ async function household(
   };
 }
 
+Deno.test('registry saves a retained player patch before reusing its old name', async () => {
+  const dir = await dataDir();
+  const store = await openStore(dir);
+  let failRename = true;
+  const wrapped: Store = {
+    ...store,
+    players: {
+      ...store.players,
+      saveChanges(changes) {
+        if (failRename && changes.players?.some((row) => row.name === 'Den')) {
+          return Promise.reject(new Error('Rename storage unavailable'));
+        }
+        return store.players.saveChanges(changes);
+      },
+    },
+  };
+  const f = await household(wrapped);
+  try {
+    await f.players.patch(1, { name: 'Den', repeat: 'all' });
+    assertEquals(f.players.list()[0].name, 'Den');
+    assertEquals(f.players.get(1).playerView().repeat, 'all');
+    assertEquals((await store.players.list())[0].name, 'Home');
+
+    failRename = false;
+    const created = await f.players.create(' HOME ');
+    assertEquals(
+      (await store.players.list()).map(({ id, name }) => ({ id, name })),
+      [
+        { id: 1, name: 'Den' },
+        { id: created.id, name: 'HOME' },
+      ],
+    );
+    assertEquals((await store.playback.loadPlayerState(1))?.repeat, 'all');
+  } finally {
+    failRename = false;
+    await f.close();
+    await store.close();
+  }
+});
+
 Deno.test('registry startup rollback joins all engines after a sibling release fails', async () => {
   const dir = await dataDir();
   const store = await openStore(dir);

@@ -6,9 +6,11 @@ import { createMedia } from '../../src/media.ts';
 import { createLibrary } from '../../src/library.ts';
 import { createLibraries } from '../../src/libraries.ts';
 import { scanLibrary } from '../../src/scan.ts';
-import { createOutputs, createPlayer, planRestore } from '../../src/player.ts';
-import { catalogMedia } from '../../src/queue-source.ts';
-import { createPlayback } from '../../src/playback.ts';
+import { createOutputs } from '../../src/player.ts';
+import { createQueueResolver } from '../../src/queue-source.ts';
+import type { Playback } from '../../src/playback.ts';
+import { createPlayers, type Players } from '../../src/players.ts';
+import { createPlaybackReports } from '../../src/playback-reports.ts';
 import { createNowPlaying } from '../../src/nowplaying.ts';
 import { createAirplayBoot } from '../../src/boots/airplay.ts';
 import { createFfiStream } from '../../src/boots/raop-ffi.ts';
@@ -143,8 +145,9 @@ export async function nativeHttpFixture(options: {
       })),
   );
   const receiver = receivers[0];
-  let playback!: ReturnType<typeof createPlayback>;
-  let boot!: ReturnType<typeof createAirplayBoot>;
+  let playback!: Playback;
+  let players!: Players;
+  let reports!: ReturnType<typeof createPlaybackReports>;
   let devices!: ReturnType<typeof createTestAirplayDevices>;
   let outputOwner!: ReturnType<typeof createOutputs>;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -155,7 +158,7 @@ export async function nativeHttpFixture(options: {
   const origins: number[] = [], cutoffs: AirplaySourceCancelResult[] = [];
   const capturedCutoffs: AirplaySourceCutoff[] = [], cancelAcks: bigint[] = [];
   const cancelTimes: { before: number; after: number }[] = [];
-  let persistence: ReturnType<typeof createPersistence> | undefined;
+  let persistence!: ReturnType<typeof createPersistence>;
   let native!: AirplayTimelineStream, token: PlaybackSource | undefined;
   let key: AirplayCompletionKey | undefined;
   const ackStates: { state: string; generation: number }[] = [];
@@ -231,7 +234,8 @@ export async function nativeHttpFixture(options: {
       env: ([port]) => ({ MELOFON_LISTEN_owntone: `${port},${port}` }),
     },
     services: async (f) => {
-      assert(f.notify);
+      const { notify } = f;
+      assert(notify);
       const libraries = createLibraries(f.store);
       if (!(await libraries.list()).length) {
         await libraries.add('Native gate', `${directory}/media`);
@@ -266,10 +270,10 @@ export async function nativeHttpFixture(options: {
             : null;
         },
       };
-      if (options.persist) persistence = createPersistence(f.store);
+      persistence = createPersistence(f.store);
       const outputs = outputOwner = createOutputs({
-        notify: f.notify,
-        persistence,
+        notify,
+        persistence: options.persist ? persistence : undefined,
       });
       for (const [index, peer] of receivers.entries()) {
         outputs.register({
@@ -361,98 +365,37 @@ export async function nativeHttpFixture(options: {
           });
         },
       };
-      const engine = createPlayback({
-        player: createPlayer(),
+      const nowPlaying = createNowPlaying(f.store);
+      reports = createPlaybackReports({
+        nowPlaying,
         library,
-        outputs,
-        cfg: f.cfg,
-        notify: f.notify,
-        nowPlaying: createNowPlaying(f.store),
-        ...(options.resolveSource
-          ? {
-            resolveQueueReference: (reference: QueueReference) =>
-              options.resolveSource!(reference, async () => {
-                if (reference.kind === 'song') {
-                  const song = await library.getSong(reference.id);
-                  return song ? catalogMedia(song) : null;
-                }
-                assert(radio);
-                // Inspection accepts a direct URL. Retain the caller's station
-                // identity only after acquiring its actual finite/live facts.
-                const prepared = await sources.prepare({
-                  reference: { kind: 'url', url: `${radio.origin}/source` },
-                  facts: {
-                    kind: 'web',
-                    url: `${radio.origin}/source`,
-                    title: null,
-                    artistName: null,
-                    durationMs: null,
-                    mode: 'unknown',
-                    seekable: false,
-                    streamTitle: null,
-                    streamUrl: null,
-                  },
-                }, new AbortController().signal);
-                assert(prepared.facts.kind === 'web');
-                return { reference, facts: prepared.facts };
-              }),
-          }
-          : {}),
-        ...(options.targetChecks
-          ? {
-            targets: {
-              preparePlayback: () => Promise.resolve(),
-              hasPlaybackTarget: () => outputs.list().some((o) => o.selected),
-            },
-          }
-          : {}),
-        persistence,
-        ...(options.web
-          ? { prepareQueueMedia: sources.prepare, state: f.state }
-          : {}),
+        notify,
+        serverRows: () => players?.serverRows() ?? [],
       });
-      if (options.web) await f.state.set('playback.source.retryBackoffMs', '');
-      playback = {
-        ...engine,
-        seek(...args) {
-          const result = engine.seek(...args);
-          if (args[0].positionMs !== undefined) {
-            options.seekAdmitted?.(args[0].positionMs);
-          }
-          return result;
-        },
-        openSource(...args) {
-          token = engine.openSource(...args) ?? undefined;
-          if (token && !published.has(token)) {
-            published.add(token);
-            options.sourceOpened?.(token);
-          }
-          return token ?? null;
-        },
-      };
-      unsubscribePlaying = f.notify.subscribe(() => {
-        const playing = engine.sourcePlanView().playing;
-        if (!playing || published.has(playing)) return;
-        token = playing;
-        published.add(playing);
-        options.sourceOpened?.(playing);
+      const resolveCatalog = createQueueResolver({
+        getSong: library.getSong,
+        getStation: () => Promise.resolve(null),
       });
-      if (options.restore && persistence) {
-        const snapshot = await planRestore({
-          queue: await persistence.loadQueue(),
-          saved: await persistence.loadPlayerState(),
-          resolve: async (reference) => {
-            const song = reference.kind === 'song'
-              ? await library.getSong(reference.id)
-              : null;
-            return song ? catalogMedia(song) : null;
-          },
-          nowMs: Date.now(),
-          maxAgeMs: 60000,
-          selectedOutputPresent: true,
+      function resolveReference(reference: QueueReference) {
+        if (!options.resolveSource) return resolveCatalog(reference);
+        return options.resolveSource(reference, async function inspectSource() {
+          if (reference.kind === 'song') return resolveCatalog(reference);
+          assert(radio);
+          // Inspect the actual URL before restoring the caller's reference.
+          const media = await resolveCatalog({
+            kind: 'url',
+            url: `${radio.origin}/source`,
+          });
+          assert(media);
+          const prepared = await sources.prepare(
+            media,
+            new AbortController().signal,
+          );
+          assert(prepared.facts.kind === 'web');
+          return { reference, facts: prepared.facts };
         });
-        if (snapshot) await playback.restore(snapshot);
       }
+      if (options.web) await f.state.set('playback.source.retryBackoffMs', '');
       devices = createTestAirplayDevices(
         outputs,
         undefined,
@@ -479,28 +422,76 @@ export async function nativeHttpFixture(options: {
         },
         options.metadata ? { md: '0,2' } : {},
       );
-      boot = createAirplayBoot({
+      players = await createPlayers({
+        store: f.store,
+        persistence,
         outputs,
-        playback,
-        notify: f.notify,
-        devices,
-        retryBackoffMs: [],
-        crossfadeMs: options.crossfadeMs,
-        crossfadeObserved: options.crossfadeObserved,
-        crossfadeWaiting: options.crossfadeWaiting,
-        ...(options.web ? { sources } : {}),
-        media: wrappedMedia,
+        reports,
+        notify,
+        maxResumeAgeMs: options.restore ? 60_000 : 0,
+        playback: {
+          library,
+          nowPlaying,
+          cfg: f.cfg,
+          resolveQueueReference: resolveReference,
+          ...(options.web
+            ? { prepareQueueMedia: sources.prepare, state: f.state }
+            : {}),
+        },
+        targets: options.targetChecks
+          ? () => ({
+            preparePlayback: () => Promise.resolve(),
+            hasPlaybackTarget: () => outputs.list().some((o) => o.selected),
+          })
+          : undefined,
+        createBoot(playerId, engine, targets) {
+          const openSource = engine.openSource;
+          // Observe the fixed engine used by the boot and by player routes.
+          engine.openSource = function observeOpenSource(...args) {
+            token = openSource(...args) ?? undefined;
+            if (token && !published.has(token)) {
+              published.add(token);
+              options.sourceOpened?.(token);
+            }
+            return token ?? null;
+          };
+          const seek = engine.seek;
+          engine.seek = function observeSeek(...args) {
+            const result = seek(...args);
+            if (args[0].positionMs !== undefined) {
+              options.seekAdmitted?.(args[0].positionMs);
+            }
+            return result;
+          };
+          unsubscribePlaying = notify.subscribe(function observePlaying() {
+            const playing = engine.sourcePlanView().playing;
+            if (!playing || published.has(playing)) return;
+            token = playing;
+            published.add(playing);
+            options.sourceOpened?.(playing);
+          });
+          return createAirplayBoot({
+            playerId,
+            outputs: targets,
+            playback: engine,
+            notify,
+            devices,
+            retryBackoffMs: [],
+            crossfadeMs: options.crossfadeMs,
+            crossfadeObserved: options.crossfadeObserved,
+            crossfadeWaiting: options.crossfadeWaiting,
+            ...(options.web ? { sources } : {}),
+            media: wrappedMedia,
+          });
+        },
       });
+      playback = players.get(players.defaultId());
       timer = setInterval(() => void playback.advanceEnded(), 10);
       return {
         outputs,
-        playback,
+        playback: players.playback,
         library,
-        players: {
-          get: () => playback,
-          list: () => [{ id: 1, name: 'Home', isDefault: true }],
-          members: () => outputs.list(),
-        },
+        players,
       };
     },
   });
@@ -537,12 +528,11 @@ export async function nativeHttpFixture(options: {
     outputs: outputOwner,
     songIds,
     publish(change: () => void) {
-      assert(persistence);
       return persistence.publishedCommands.publish(change);
     },
     async saved() {
-      await persistence?.drain();
-      return persistence?.loadPlayerState();
+      await persistence.drain();
+      return persistence.loadPlayerState();
     },
     get native() {
       return native;
@@ -570,10 +560,10 @@ export async function nativeHttpFixture(options: {
     async close() {
       clearInterval(timer);
       unsubscribePlaying?.();
-      await boot.close();
+      await players.close();
       devices.close();
-      await playback.close();
-      await persistence?.close();
+      await reports.close();
+      await persistence.close();
       for (const peer of receivers) peer.close();
       await f.close();
       await radio?.close();

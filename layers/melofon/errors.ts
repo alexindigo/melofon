@@ -117,6 +117,7 @@ const mappings: Record<string, Record<string, Mapping>> = {
   PlayerError: {
     not_found: 'not_found',
     invalid_name: { code: 'invalid_name', field: 'name' },
+    invalid_crossfade: { code: 'invalid_field', field: 'crossfadeMs' },
     same_player: 'same_player',
     name_conflict: 'name_conflict',
     last_player: 'last_player',

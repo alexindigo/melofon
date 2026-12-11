@@ -1253,13 +1253,16 @@ of these JSON fields; omitted fields are unchanged.
 
 200 `{player: PlayerDetails}`, `Cache-Control: private, no-store`. An empty
 PATCH, invalid mode or out-of-range crossfade returns `invalid_field`.
-After validation, writes run in this order: `name`, `repeat`, `consume`,
-`shuffle`, `crossfadeMs`. A later write failure does not undo earlier writes. Renaming
-emits `players` (`list`) and `now-playing`. Mode writes emit `players` (`options`), including
-a successful `shuffle` write that repeats the current value. Shuffle also
-emits `queue` if the queue version changes, and can emit `now-playing` if
-the playing row's commander changes. A concurrent command can supersede a
-shuffle write (`playback_cancelled`). A changed crossfade also emits `players` (`state`).
+The whole patch is validated before any field changes. All supplied fields
+take effect together and are saved in one batch. If a concurrent command
+supersedes a patch that includes `shuffle`, it returns `playback_cancelled`
+and none of its fields change.
+
+Notifications reflect the complete patch. Renaming emits `players` (`list`)
+and `now-playing`. Mode writes emit `players` (`options`) once, including a
+successful `shuffle` write that repeats the current value. Shuffle also emits
+`queue` if the queue version changes, and can emit `now-playing` if the playing
+row's commander changes. A crossfade write also emits `players` (`state`).
 
 #### `POST /api/v1/players/{id}/default`
 

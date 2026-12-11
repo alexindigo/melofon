@@ -38,26 +38,13 @@ export default async function (request: HatRequest, context: HatContext) {
     invalidField('shuffle', 'shuffle must be a boolean');
   }
   const player = await core(async () => {
-    const playback = context.app.players.get(id);
-    let validatedCrossfade: number | undefined;
-    if (crossfadeMs !== undefined) {
-      try {
-        validatedCrossfade = playback.validateCrossfade(crossfadeMs);
-      } catch (error) {
-        if (error instanceof RangeError) {
-          invalidField('crossfadeMs', error.message);
-        }
-        throw error;
-      }
-    }
-    if (name !== undefined) await context.app.players.rename(id, name);
-    const provenance = source(request, context);
-    if (repeat !== undefined) await playback.setRepeat(repeat, provenance);
-    if (consume !== undefined) await playback.setConsume(consume, provenance);
-    if (shuffle !== undefined) await playback.setShuffle(shuffle, provenance);
-    if (validatedCrossfade !== undefined) {
-      await playback.setCrossfade(validatedCrossfade, provenance);
-    }
+    await context.app.players.patch(id, {
+      name,
+      repeat,
+      consume,
+      shuffle,
+      crossfadeMs,
+    }, source(request, context));
     return playerPayload(context, id);
   });
   return Response.json({ player }, {
