@@ -157,7 +157,7 @@ resume tokens: reconnect and refetch, even if the new `bootId` matches.
 | `players`                      | All signed-in users | Player IDs on create, rename, delete or default change. Refetch the list (a default change affects other rows too).                     |
 | `player`                       | All                 | Player state changed, including transport, position anchors, current item or default change.                                            |
 | `queue`                        | All                 | Queue edits, changed media facts or queue version, or default change.                                                                   |
-| `options`                      | All                 | Playback mode changes, copied modes or default change.                                                                                  |
+| `options`                      | All                 | Playback mode writes, shuffle method changes on shuffled players, copied modes or default change.                                       |
 | `volume`                       | All                 | Player/speaker level changes or default change.                                                                                         |
 | `speakers`                     | All                 | Broad output invalidation (`outputs` is sent as `speakers`), e.g. discovery, configuration, membership, pairing or preparation changes. |
 | `nowPlaying`                   | All                 | Broad household view invalidation: client reports, expiry, current item/clock/attribution or displayed speaker changes.                 |
@@ -1144,7 +1144,8 @@ type PlayerDetails = PlayerSummary & {
 
 `ServerNowPlaying` is defined under the household now-playing read below.
 `durationMs` is 0 when unknown or stopped; a stopped player has no current
-occurrence. `shuffle` is returned but is not writable through this API.
+occurrence. `shuffle` is the player's saved on/off flag (default `false`),
+separate from the server-wide shuffle method in [Settings](#settings).
 
 #### `GET /api/v1/players`
 
@@ -1179,12 +1180,16 @@ of these JSON fields; omitted fields are unchanged.
 | `name`        | string                         | Same validation and errors as create (excluding this player from the uniqueness check).                    |
 | `repeat`      | `"off"`, `"all"` or `"single"` | Repeat nothing, the queue, or the current item on natural advancement.                                     |
 | `consume`     | boolean                        | Remove completed occurrences on natural advancement.                                                       |
+| `shuffle`     | boolean                        | Turn shuffle on or off for this player without interrupting the current item.                              |
 | `crossfadeMs` | integer 0-13000                | Saved crossfade duration, default 0 (disabled); applies to eligible natural transitions, not manual skips. |
 
 200 `{player: PlayerDetails}`, `Cache-Control: no-store`. An empty PATCH,
 invalid mode or out-of-range crossfade returns `invalid_field`. Renaming
-emits `players` and `nowPlaying`; mode writes emit `options`, and a changed
-crossfade also emits `player`.
+emits `players` and `nowPlaying`. Mode writes emit `options`, including
+a successful `shuffle` write that repeats the current value. Shuffle also
+emits `queue` if the queue version changes, and can emit `nowPlaying` if
+the playing row's commander changes. A concurrent command can supersede a
+shuffle write (`playback_cancelled`). A changed crossfade also emits `player`.
 
 #### `POST /api/v1/players/{id}/default`
 
@@ -1363,17 +1368,33 @@ pages when `version` changes, or when `currentEntryId` changes while
 paging `upNext`. Navigation can change the current occurrence without
 changing the version; edits and media fact changes can change it.
 
+With `melofon` or `preshuffle`, the list is the play order: turning shuffle
+on reorders entries after the current one (or the whole queue if none),
+and a manual move changes that order. `melofon` tries to spread artists
+and albums. Turning it off resumes in original order after the current
+entry, skips already played entries and puts any remaining earlier entries
+at the end. `preshuffle` leaves its order in place when switched off.
+With `random`, the list shows the queue, not the sequence of random picks.
+
 #### `POST /api/v1/players/{id}/queue/items`
 
-**Signed in.** Expand references and insert the resulting occurrences
-in supplied order, retaining duplicates.
+**Signed in.** Expand references in supplied order, retaining duplicates,
+and insert the resulting occurrences using the requested placement.
 
-| Field          | Type                                      | Meaning                                                                                                                                 |
-| -------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `references`   | nonempty array of references              | See below; all references are resolved before committing the batch.                                                                     |
-| `where`        | `"end"`, `"next"` or `{position: number}` | Defaults to `"end"`. `"next"` inserts after current or at index 0 if none. A position is a nonnegative safe integer clamped to the end. |
-| `clear`        | boolean                                   | Defaults to false. When true, clear the destination queue first; placement is then in an empty queue.                                   |
-| `startPlaying` | boolean                                   | Defaults to false. When true, start at the first added occurrence. Otherwise an insertion without clear preserves the current playback. |
+| Field          | Type                                               | Meaning                                                                                                                                 |
+| -------------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `references`   | nonempty array of references                       | See below; all references are resolved before committing the batch.                                                                     |
+| `where`        | `"end"`, `"next"`, `"mix"` or `{position: number}` | Defaults to `"end"`. `"next"` inserts after current or at index 0 if none. A position is a nonnegative safe integer clamped to the end. |
+| `clear`        | boolean                                            | Defaults to false. When true, clear the destination queue first; placement is then in an empty queue.                                   |
+| `startPlaying` | boolean                                            | Defaults to false. When true, start at the first added occurrence. Otherwise an insertion without clear preserves the current playback. |
+
+`"mix"` inserts the batch among entries after the current one (or anywhere
+if there is no current item), preserving the relative order of existing
+entries. It uses Melofon's mix when shuffle is off; with `random` shuffle
+it appends instead. `"end"` reshuffles the upcoming entries and the batch
+together if `playback.reshuffleOnAdd` applies. Otherwise it appends,
+reordering only the batch with `melofon` shuffle on. Explicit positions
+and `"next"` do not trigger a reshuffle on add.
 
 | Reference object                                    | Expansion                                                                                                               |
 | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -1386,14 +1407,17 @@ in supplied order, retaining duplicates.
 | `{kind: "url", url: string}`                        | One absolute HTTP(S) URL without user info.                                                                             |
 
 200 `{version: number, count: number, items: QueueItem[]}` with
-`Cache-Control: no-store`; only the added occurrences are returned.
-No `expectedVersion` on this route. Extra fields in a reference give
-`unknown_field`; unavailable media or invisible playlists give
-`missing_reference`, malformed or unsupported URLs `invalid_reference`.
+`Cache-Control: no-store`; only the added occurrences are returned, in
+expansion order. Use each item's `position` for its index in the queue.
+No `expectedVersion` on this route. An invalid `where` gives `invalid_field`.
+Extra fields in a reference give `unknown_field`; unavailable media or
+invisible playlists give `missing_reference`, malformed or unsupported
+URLs `invalid_reference`.
 Capacity errors give `queue_limit` (checked against the replacement
 size for `clear`). A requested start can fail with `no_target`,
-`target_unavailable` or `playback_cancelled`. Emits `queue` when adding
-or clearing, and `player` when clearing or starting.
+`target_unavailable` or `playback_cancelled`. Emits `queue`, and `player`
+when clearing or starting. Can also emit `nowPlaying` if household
+playback or its commander changes.
 
 Folder reference from `tests/api-players.test.ts` (substitute the library ID):
 
@@ -1448,9 +1472,12 @@ A copy that must start playback can also fail with the start errors above.
 
 **Signed in.** JSON `{targetPlayerId: number, where?: QueueDestination,
 startPlaying?: boolean, expectedVersion?: number}`, where `QueueDestination`
-is the same `where` as on queue add. Keep destination playback and modes
-unless asked to start at the first added item. An empty source adds
-nothing. Emits `queue` and, for a start request, `player` on the destination.
+is `"end"` (default), `"next"` (after current, or at the head if none) or
+`{position: number}` (a nonnegative safe integer clamped to the end).
+Copy preserves the batch order without reshuffling. `"mix"` is not allowed
+(`invalid_field`). Keep destination playback and modes unless asked to
+start at the first added item. An empty source adds nothing. Emits `queue`
+and, for a start request, `player` on the destination.
 
 #### `POST /api/v1/players/{id}/queue/copy/replace`
 
@@ -2113,7 +2140,10 @@ empty batch returns `{settings: []}`. Unknown keys return 400
 `unknown_setting`; invalid shapes or values return `invalid_value`.
 A stale revision rejects the whole batch with `revision_conflict` and
 a `revisions` map of conflicting keys to current revisions. Nonempty
-commits emit `settings`.
+commits emit `settings` to admins. Changing `playback.shuffleMethod`
+also emits `options` for players with shuffle on, plus `queue` for each
+whose queue version changes. `playback.reshuffleOnAdd` has no immediate
+player or queue event; it affects future appends.
 
 Example from `tests/api-log.test.ts`:
 
@@ -2368,6 +2398,8 @@ down, with a minimum of 2.
 | Key                                  | Type and limits                                      | Default               | Meaning                                                                                                                                              |
 | ------------------------------------ | ---------------------------------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `playback.queueLimit`                | integer 1-9007199254740990                           | 8192                  | Maximum entries per server player queue; an over-limit addition is rejected in full.                                                                 |
+| `playback.shuffleMethod`             | `"melofon"`, `"preshuffle"` or `"random"`            | `"melofon"`           | Server-wide shuffle method. A change reapplies shuffle on players that have it on.                                                                   |
+| `playback.reshuffleOnAdd`            | boolean                                              | `false`               | Reshuffle the upcoming queue with a newly appended batch when `melofon` or `preshuffle` is active. Does not affect `"mix"`.                          |
 | `playback.sessionGraceMinutes`       | number >= 0                                          | 30                    | Grace period after the projected end of a playing or starting client report.                                                                         |
 | `playback.pausedSessionMinutes`      | number >= 0                                          | 30                    | Time after the last paused report before it expires.                                                                                                 |
 | `playback.sessionSweepSeconds`       | number 0.01-3600                                     | 1                     | How often the server sweeps expired client playback reports.                                                                                         |
