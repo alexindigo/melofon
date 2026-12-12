@@ -350,7 +350,7 @@ Deno.test('API playback reports: cookie and Bearer progress reaches every househ
       sequence: 1,
       state: 'stopped',
       positionMs: duration,
-      ignoreScrobble: true,
+      recordListen: false,
     });
     assertEquals(await t.changed(), []);
     await t.send(a.credential, { run: 3, state: 'playing' });
@@ -430,10 +430,16 @@ Deno.test('API playback reports: invalid input auth and Origin preserve live rep
         { playbackRate: -1 },
         { playbackRate: '1' },
         { playbackRate: null },
-        { ignoreScrobble: 'false' },
-        { ignoreScrobble: null },
+        { recordListen: 'false' },
+        { recordListen: null },
       ]
     ) await error(await t.post(a.credential, extra), 400, 'invalid_field');
+    await error(
+      await t.post(a.credential, { ignoreScrobble: true }),
+      400,
+      'unknown_field',
+      'ignoreScrobble',
+    );
     for (const key of ['songId', 'run', 'sequence', 'state', 'positionMs']) {
       const body: Record<string, unknown> = { ...t.base };
       delete body[key];

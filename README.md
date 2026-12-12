@@ -38,6 +38,10 @@ for `PUT` and `PATCH`, 202 for commands that continue in the background,
 and 204 with no body for `DELETE` and transport commands. Single JSON
 resources use named envelopes. Sign-in returns 201 `{me, key?}`; only
 Bearer sign-in includes `key`. See [Conventions](API.md#conventions).
+Both Cookie and Bearer sign-in report `Me.auth.kind: "session"` with
+`auth.sessionId` matching `session.id`. Clients should tolerate new auth kinds;
+`"apiKey"` is reserved but not implemented. `Me.session` will be `null` for
+future API-key callers.
 `Me` and admin `User` report the account's
 [rights](API.md#account-rights). Gate role-restricted UI on known rights, not
 on `role`; ignore unknown rights. Existing permissions are unchanged.
@@ -729,6 +733,9 @@ Repeated facts do not invalidate views. Closing or replacing the source clears
 its broadcast facts; stale callbacks cannot change the next source's views.
 
 Apps explicitly report playback; fetching media does not report a play.
+When sending a stopped report to `POST /api/v1/me/playback`, set
+`recordListen: false` to suppress recording that listen. The default is `true`
+and records only eligible listens.
 Signed-in clients can read the household view at `GET /api/v1/now-playing`
 and refetch when `/api/v1/events` sends a `now-playing` invalidation.
 The native API identifies playlist owners, users reporting app playback, and

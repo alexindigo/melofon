@@ -41,6 +41,7 @@ export function me(user: User, session: Pick<Session, 'id' | 'deviceName'>) {
     role: user.role,
     rights: rightsForRole(user.role),
     lastLoginAtMs: instantMs(user.lastLoginAt),
+    auth: { kind: 'session' as const, sessionId: session.id },
     session: { id: session.id, deviceName: session.deviceName },
   };
 }

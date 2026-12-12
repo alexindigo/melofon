@@ -49,6 +49,7 @@ Deno.test('API sign-in: plain HTTP cookie authenticates me without exposing key 
     const { me } = await response.json();
     assertEquals(me, signed.body.me);
     assertEquals(Object.keys(me).sort(), [
+      'auth',
       'displayName',
       'email',
       'id',
@@ -63,6 +64,7 @@ Deno.test('API sign-in: plain HTTP cookie authenticates me without exposing key 
       id: signed.body.me.session.id,
       deviceName: 'Device',
     });
+    assertEquals(me.auth, { kind: 'session', sessionId: me.session.id });
     const alias = await f.get('/_melofon/api/v1/me', signed.credential);
     assertEquals(await alias.json(), { me });
     const listed = await f.get('/api/v1/me/sessions', signed.credential);
@@ -88,9 +90,15 @@ Deno.test('API sign-in: bearer returned once, default cookie mode, logout revoke
     assertEquals(Object.keys(signed.body).sort(), ['key', 'me']);
     assert(/^mfs_[A-Za-z0-9_-]+$/.test(signed.body.key));
     assertEquals(signed.response.headers.get('set-cookie'), null);
+    assertEquals(signed.body.me.auth, {
+      kind: 'session',
+      sessionId: signed.body.me.session.id,
+    });
     const me = await f.get('/api/v1/me', signed.credential);
     assertEquals(me.status, 200);
-    assert(!(await me.text()).includes(signed.body.key));
+    const text = await me.text();
+    assert(!text.includes(signed.body.key));
+    assertEquals(JSON.parse(text), { me: signed.body.me });
     const out = await f.json(
       '/api/v1/session',
       'DELETE',

@@ -237,6 +237,7 @@ resume tokens: reconnect and refetch, even if the new `bootId` matches.
 
 ```ts
 type SessionLabel = { id: string; deviceName: string };
+type MeAuth = { kind: 'session'; sessionId: string }; // Open union
 type Me = {
   id: string;
   username: string;
@@ -245,7 +246,8 @@ type Me = {
   role: 'user' | 'admin';
   rights: string[];
   lastLoginAtMs: number | null;
-  session: SessionLabel;
+  auth: MeAuth;
+  session: SessionLabel | null;
 };
 type SessionList = Page & {
   sessions: (SessionLabel & {
@@ -256,6 +258,12 @@ type SessionList = Page & {
   })[];
 };
 ```
+
+`Me.auth` is an open union keyed by `kind`. Both Cookie and Bearer logins use
+`"session"`: `auth.sessionId` matches `session.id`, and `session` is always
+present and non-null for those callers. `"apiKey"` is reserved for future
+API-key callers, for whom `session` will be `null`. API keys are not supported
+yet. Clients must tolerate unknown `auth.kind` values.
 
 ##### Account rights
 
@@ -1712,15 +1720,15 @@ on `now-playing`; paused and starting app rows do not advance locally.
 **Signed in.** Report local playback for the calling session, separate
 from server player control and from fetching media. Send JSON:
 
-| Field            | Type                                                           | Meaning                                                             |
-| ---------------- | -------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `songId`         | nonblank string, required                                      | Catalog song being played.                                          |
-| `run`            | positive safe integer, required                                | Increase for each new playback run in this session.                 |
-| `sequence`       | nonnegative safe integer, required                             | Increase for each report in the same run. A new run can begin at 0. |
-| `state`          | `"starting"`, `"playing"`, `"paused"` or `"stopped"`, required | `"stopped"` ends the active run and removes its row.                |
-| `positionMs`     | nonnegative safe integer, required                             | Observed position, in milliseconds.                                 |
-| `playbackRate`   | finite number greater than 0                                   | Default 1.                                                          |
-| `ignoreScrobble` | boolean                                                        | Default false. Set true on finish to prevent recording that listen. |
+| Field          | Type                                                           | Meaning                                                             |
+| -------------- | -------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `songId`       | nonblank string, required                                      | Catalog song being played.                                          |
+| `run`          | positive safe integer, required                                | Increase for each new playback run in this session.                 |
+| `sequence`     | nonnegative safe integer, required                             | Increase for each report in the same run. A new run can begin at 0. |
+| `state`        | `"starting"`, `"playing"`, `"paused"` or `"stopped"`, required | `"stopped"` ends the active run and removes its row.                |
+| `positionMs`   | nonnegative safe integer, required                             | Observed position, in milliseconds.                                 |
+| `playbackRate` | finite number greater than 0                                   | Default 1.                                                          |
+| `recordListen` | boolean                                                        | Default true. Set false on stop to prevent recording that listen.   |
 
 200 `{"accepted":true}`. Emits `now-playing` to all signed-in users.
 Unknown song returns `not_found`. An older run, duplicate or out-of-order

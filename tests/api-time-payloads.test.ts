@@ -9,7 +9,7 @@ import {
   podcastSummary,
 } from '../layers/melofon/browse-payloads.ts';
 import { lyricsPayload } from '../layers/melofon/lyrics.ts';
-import { userPayload } from '../layers/melofon/payloads.ts';
+import { me, userPayload } from '../layers/melofon/payloads.ts';
 import { instantMs } from '../layers/melofon/time.ts';
 
 const iso = '2000-01-01T01:30:00.123+01:30';
@@ -136,7 +136,7 @@ Deno.test('admin payloads convert ISO timestamps and keep existing millisecond v
   });
 });
 
-Deno.test('user payload exposes millisecond instants and preserves null activity', () => {
+Deno.test('account payloads use millisecond instants and preserve null activity', () => {
   const user = {
     id: 'user',
     username: 'user',
@@ -144,13 +144,14 @@ Deno.test('user payload exposes millisecond instants and preserves null activity
     email: null,
     role: 'user',
   } as const;
+  const account = {
+    ...user,
+    createdAt: iso,
+    lastLoginAt: null,
+    lastAccessAt: iso,
+  };
   assertEquals(
-    userPayload({
-      ...user,
-      createdAt: iso,
-      lastLoginAt: null,
-      lastAccessAt: iso,
-    }),
+    userPayload(account),
     {
       ...user,
       rights: [],
@@ -159,6 +160,14 @@ Deno.test('user payload exposes millisecond instants and preserves null activity
       lastAccessAtMs: ms,
     },
   );
+  const session = { id: 'login-id', deviceName: 'Phone' };
+  assertEquals(me(account, session), {
+    ...user,
+    rights: [],
+    lastLoginAtMs: null,
+    auth: { kind: 'session', sessionId: 'login-id' },
+    session,
+  });
 });
 
 Deno.test('podcast payloads preserve missing instants and convert fractional seconds', () => {

@@ -2,6 +2,14 @@ import type { HatContext, SessionPlaybackReport } from './types.ts';
 import { invalidField } from './errors.ts';
 import { fields, text } from './input.ts';
 
+export function ignoreScrobbleFor(recordListen: unknown): boolean {
+  if (recordListen === undefined) return false;
+  if (typeof recordListen !== 'boolean') {
+    invalidField('recordListen', 'recordListen must be a boolean');
+  }
+  return !recordListen;
+}
+
 /** Wire values only. Identity, device label, ordering and listens belong to core. */
 export function playbackReport(context: HatContext): SessionPlaybackReport {
   const body = fields(context, [
@@ -11,7 +19,7 @@ export function playbackReport(context: HatContext): SessionPlaybackReport {
     'state',
     'positionMs',
     'playbackRate',
-    'ignoreScrobble',
+    'recordListen',
   ]);
   const trackId = text(body, 'songId');
   if (!trackId.trim()) invalidField('songId', 'songId must not be empty');
@@ -48,12 +56,6 @@ export function playbackReport(context: HatContext): SessionPlaybackReport {
       'playbackRate must be a finite positive number',
     );
   }
-  const ignoreScrobble = body.ignoreScrobble === undefined
-    ? false
-    : body.ignoreScrobble;
-  if (typeof ignoreScrobble !== 'boolean') {
-    invalidField('ignoreScrobble', 'ignoreScrobble must be a boolean');
-  }
   return {
     userId: context.state.user.id,
     sessionId: context.state.sessionId,
@@ -63,6 +65,6 @@ export function playbackReport(context: HatContext): SessionPlaybackReport {
     state,
     positionMs: body.positionMs as number,
     playbackRate,
-    ignoreScrobble,
+    ignoreScrobble: ignoreScrobbleFor(body.recordListen),
   };
 }
