@@ -1,5 +1,8 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
+import { HttpError } from '@pathfinder/pathfinder';
 import type { Invalidation } from '../layers/melofon/events.ts';
+import { playerPayload } from '../layers/melofon/players.ts';
+import type { HatContext, PlayerRow } from '../layers/melofon/types.ts';
 import { apiFixture, error } from './helpers/api.ts';
 import { restored } from './helpers/prepared.ts';
 import { openStore } from '../src/store/index.ts';
@@ -2158,6 +2161,38 @@ Deno.test('a regular user reads the effective method even with shuffle off', asy
   } finally {
     await t.close();
   }
+});
+
+Deno.test('reading a player deleted during the shuffle setting read returns not_found', async () => {
+  const row = { id: 2, name: 'Study', isDefault: false };
+  const rows: PlayerRow[] = [row];
+  const shuffle = Promise.withResolvers<'melofon'>();
+  const player = createPlayer();
+  const context = {
+    app: {
+      players: {
+        get: () => ({
+          shuffleMethod: () => shuffle.promise,
+          playerView: () => player.status(),
+          serverNowPlayingView: () => null,
+          queueView: () => ({ version: 0 }),
+        }),
+        list: () => rows,
+        members: () => [],
+      },
+      publicAddress: { prefix: () => Promise.resolve('/api/v1') },
+    },
+  } as unknown as HatContext;
+  const payload = playerPayload(context, row.id);
+  rows.pop();
+  shuffle.resolve('melofon');
+
+  const failure = await assertRejects(() => payload, HttpError);
+  assertEquals(failure.status, 404);
+  assertEquals(failure.body, {
+    code: 'not_found',
+    message: 'Player not found',
+  });
 });
 
 Deno.test('reserved episode reference fails without changing the queue', async () => {

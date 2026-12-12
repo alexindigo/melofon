@@ -66,7 +66,10 @@ export async function playerCommand(
 export async function playerPayload(context: HatContext, id: number) {
   const playback = context.app.players.get(id);
   const shuffleMethod = await playback.shuffleMethod();
-  const row = context.app.players.list().find((row) => row.id === id)!;
+  const row = context.app.players.list().find((row) => row.id === id);
+  if (row === undefined) {
+    fail(404, 'not_found', 'Player not found');
+  }
   const status = playback.playerView();
   const current = playback.serverNowPlayingView();
   const queueVersion = playback.queueView().version;
