@@ -193,25 +193,25 @@ Deno.test('speaker HTTP reads project discovered facts and failures while OwnTon
     assertEquals(listed.length, 1);
     const expiresAt = t.admission.describe(id).expiresAt;
     assert(Number.isInteger(expiresAt));
-    assertEquals(listed[0], {
+    assertEquals<unknown>(listed[0], {
       id,
       name: 'Kitchen',
-      protocol: 'AirPlay',
+      protocol: 'airplay',
       address: service.address,
       port: 7000,
       model: 'AppleTV3,1',
-      selected: false,
+      isSelected: false,
       playerId: null,
-      linked: true,
+      isLinked: true,
       volume: 25,
       connectionStrategy: 'melofon',
-      adopted: false,
-      discovered: true,
+      isAdopted: false,
+      isDiscovered: true,
       abilities: {
-        volume: true,
-        seek: true,
-        pin: false,
-        password: false,
+        isVolumeSupported: true,
+        isSeekSupported: true,
+        isPinSupported: false,
+        isPasswordSupported: false,
         formats: ['pcm'],
       },
       state: {
@@ -256,7 +256,7 @@ Deno.test('speaker HTTP reads project discovered facts and failures while OwnTon
     t.announce('up', { ...service, txt: { ...service.txt, pw: 'true' } });
     const protectedSpeaker = (await t.read(credential)).speakers[0];
     assertEquals(protectedSpeaker.state.preparation.state, 'ready');
-    assertEquals(protectedSpeaker.abilities.password, true);
+    assertEquals(protectedSpeaker.abilities.isPasswordSupported, true);
     assertEquals(protectedSpeaker.state.authentication, 'none');
     assertEquals((await (await t.own()).json()).outputs[0].has_password, true);
     assertEquals(t.effects(), before, 'password facts cannot grant sessions');
@@ -317,7 +317,7 @@ Deno.test('speaker HTTP reads track preparation without granting sessions or inf
       state: 'unresolved',
       targetRevision: 1,
     });
-    assertEquals(initial.selected, true);
+    assertEquals(initial.isSelected, true);
     const pending = t.devices.registerAddress({
       name: 'Manual',
       host: service.address,
@@ -346,7 +346,7 @@ Deno.test('speaker HTTP reads track preparation without granting sessions or inf
     const failed = (await t.read(credential, path)).speaker;
     assertEquals(failed.state.preparation.state, 'failed');
     assertEquals(failed.state.preparation.error.code, 'unavailable');
-    assertEquals(failed.selected, true);
+    assertEquals(failed.isSelected, true);
     t.outputs.register({
       ...t.outputs.get('manual-speaker')!,
       host: '192.0.2.11',
@@ -391,16 +391,16 @@ Deno.test('temporary selected speakers retain session intent across withdrawal a
       t.announce('down');
       let row = (await t.read(credential)).speakers[0];
       assert(row, 'selected temporary identity survives observation loss');
-      assertEquals(row.adopted, false);
-      assertEquals(row.discovered, false);
-      assertEquals(row.selected, true);
+      assertEquals(row.isAdopted, false);
+      assertEquals(row.isDiscovered, false);
+      assertEquals(row.isSelected, true);
       assertEquals(row.volume, 37);
       assertEquals(row.state.preparation.state, 'unresolved');
       t.announce('up');
       row = (await t.read(credential)).speakers[0];
-      assertEquals(row.selected, true);
+      assertEquals(row.isSelected, true);
       assertEquals(row.volume, 37);
-      assertEquals(row.discovered, true);
+      assertEquals(row.isDiscovered, true);
       assertEquals(row.state.preparation.state, 'ready');
       t.announce('down');
       if (mode === 'set') await command('/set', { outputs: [] });
@@ -410,7 +410,7 @@ Deno.test('temporary selected speakers retain session intent across withdrawal a
       assertEquals(await (await t.own()).json(), { outputs: [] });
       t.announce('up');
       row = (await t.read(credential)).speakers[0];
-      assertEquals(row.selected, false);
+      assertEquals(row.isSelected, false);
       assertEquals(row.volume, 25, 'released temporary preferences are gone');
       t.announce('down');
       assertEquals((await t.read(credential)).speakers, []);

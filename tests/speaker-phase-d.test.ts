@@ -51,10 +51,10 @@ Deno.test({
     try {
       await reopen();
       for (const service of services) t!.discover(service);
-      assertEquals((await t!.read('1')).adopted, false);
+      assertEquals((await t!.read('1')).isAdopted, false);
       await ok(await t!.write('1', 'adopt'), 200);
       await reopen();
-      assertEquals((await t!.read('1')).adopted, true);
+      assertEquals((await t!.read('1')).isAdopted, true);
       for (const service of services) t!.discover(service);
       await ok(await t!.write('2', 'ignore'), 200);
       await reopen();
@@ -63,14 +63,14 @@ Deno.test({
       assertEquals(hidden.status, 404);
       await hidden.text();
       await ok(await t!.write('2', 'ignore', 'DELETE'), 204);
-      assertEquals((await t!.read('2')).adopted, false);
+      assertEquals((await t!.read('2')).isAdopted, false);
       await ok(await t!.write('1', '', 'DELETE'), 204);
       await reopen();
       assertEquals(t!.outputs.list(), []);
       t!.discover(services[0]);
       await t!.play('1');
       await consume(plain, 0);
-      assertEquals((await t!.read('1')).adopted, false);
+      assertEquals((await t!.read('1')).isAdopted, false);
       assertEquals(await t!.f.store.speakers.loadAdopted(), []);
       await t!.own('/player/stop', 'PUT');
       await reopen();
@@ -89,7 +89,7 @@ Deno.test({
       assert(protectedSpeaker.sessions[0].authChallenges > 0);
       await t!.own('/player/stop', 'PUT');
       await reopen();
-      assertEquals((await t!.read('2')).adopted, true);
+      assertEquals((await t!.read('2')).isAdopted, true);
       await t!.play('2');
       await consume(protectedSpeaker, 1);
       assert(protectedSpeaker.sessions[1].acceptedRequests.includes('RECORD'));

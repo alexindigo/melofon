@@ -52,6 +52,10 @@ body and no `Content-Type`, equivalent to sending `{}` as JSON. Invalid
 JSON, arrays, primitives and zero-byte bodies sent as JSON give `not_json`.
 Undeclared keys in fixed-field bodies and query strings give `unknown_field`;
 invalid, missing or incorrectly typed fields can give `invalid_field`.
+Native resource flags use `isX` names. Enum values use lowercase camelCase
+and are case-sensitive where enumerated: old spellings such as `AirPlay`,
+`AudioCodec`, `Equals` and `HTTP` are rejected on input, not aliases.
+HTTP error codes retain their documented snake_case spellings.
 JSON writes default to a 64 KiB cap; the saved-queue PUT uses
 2 MiB. Caps apply even without `Content-Length`. Raw artwork uploads
 have a separate limit. Server player queues default to at most 8192
@@ -240,7 +244,7 @@ type SessionList = Page & {
     userAgent: string;
     createdAtMs: number;
     lastUsedAtMs: number;
-    current: boolean;
+    isCurrent: boolean;
   })[];
 };
 ```
@@ -307,7 +311,7 @@ Example from `tests/api-sessions.test.ts`:
 #### `GET /api/v1/me/sessions`
 
 **Signed in.** List this account's devices, without credentials. 200
-`SessionList`; `current` is true only for the calling session.
+`SessionList`; `isCurrent` is true only for the calling session.
 
 #### `DELETE /api/v1/me/sessions/{id}`
 
@@ -395,7 +399,7 @@ lists and `limitations` return as `[]`. No event. This affects audio
 negotiation, not household players or video HLS.
 
 ```ts
-type Protocol = 'http' | 'hls';
+type StreamProtocol = 'http' | 'hls';
 type Capabilities = {
   name: string;
   platform: string;
@@ -404,17 +408,17 @@ type Capabilities = {
   directPlayProfiles?: {
     containers: string[];
     audioCodecs: string[];
-    protocols: Protocol[];
+    protocols: StreamProtocol[];
     maxAudioChannels?: number;
   }[];
   transcodingProfiles?: {
     container: string;
     audioCodec: string;
-    protocol: Protocol;
+    protocol: StreamProtocol;
     maxAudioChannels?: number;
   }[];
   codecProfiles?: {
-    type: 'AudioCodec';
+    type: 'audioCodec';
     name: string;
     limitations?: Limitation[];
   }[];
@@ -426,13 +430,16 @@ type Limitation = {
     | 'audioProfile'
     | 'audioSamplerate'
     | 'audioBitdepth';
-  comparison: 'Equals' | 'NotEquals' | 'LessThanEqual' | 'GreaterThanEqual';
+  comparison: 'equals' | 'notEquals' | 'lessThanEqual' | 'greaterThanEqual';
   values: string[];
-  required: boolean;
+  isRequired: boolean;
 };
 ```
 
-`name` and `platform` at the root must be nonblank. Tokens are trimmed,
+`name` and `platform` at the root must be nonblank. The `protocol` and
+`protocols` fields are open enums for readers; the only accepted stream
+protocols for writes today are `http` and `hls`. Codec profile types and
+limitation comparisons must also use the exact values above. Other tokens are trimmed,
 lowercased and checked against `^[a-z0-9][a-z0-9._+-]*$`; token lists
 deduplicate. All numeric limits are positive safe integers. The bitrate ceilings
 and `audioBitrateKbps` limitation values use kbps (at most 9007199254740).
@@ -469,14 +476,14 @@ type Server = {
     kind: 'default' | 'extra';
     hats: string[];
   }[];
-  hats?: { active: string[]; failed: string[]; restartRequired: boolean };
+  hats?: { active: string[]; failed: string[]; isRestartRequired: boolean };
   warnings?: { code: string; message: string }[];
 };
 ```
 
-Warning codes are `no_library`,
-`library_unavailable`, `scanning`, `scan_failed`, `hat_failed`,
-`restart_required` and `log_dropped`. These are diagnostics in a 200
+Warning codes are `noLibrary`,
+`libraryUnavailable`, `scanning`, `scanFailed`, `hatFailed`,
+`restartRequired` and `logDropped`. These are diagnostics in a 200
 response, not HTTP errors.
 
 ### Catalog and media
@@ -508,7 +515,7 @@ collections, `total` counts all matching rows before paging. An offset at or
 past the end returns an empty array with the requested window and unchanged
 `total`. Small collections return everything in one page: `offset` is 0 and
 `limit` and `total` both equal the returned count (including 0 when empty).
-Generated song lists (radio mixes and artist top songs) take `limit` but no
+Generated song lists (catalog mixes and artist top songs) take `limit` but no
 `offset`: they return `offset: 0` and `total` equal to the number of songs
 returned, not the number of candidates. The capped scan problem list has its
 own limit. The log uses a cursor and the player queue uses its own window.
@@ -561,9 +568,9 @@ type SongMetadata = {
   albumGain: number | null;
   albumPeak: number | null;
   baseGain: number | null;
-  recordingMbid: string | null;
-  artistMbid: string | null;
-  albumArtistMbid: string | null;
+  recordingMusicBrainzId: string | null;
+  artistMusicBrainzId: string | null;
+  albumArtistMusicBrainzId: string | null;
   isrc: string[];
   genres: string[];
   moods: string[];
@@ -574,12 +581,12 @@ type SongMetadata = {
   bpm: number | null;
   explicit: 'explicit' | 'clean' | null;
   discSubtitle: string | null;
-  albumMbid: string | null;
+  albumMusicBrainzId: string | null;
   recordLabels: string[];
   releaseTypes: string[];
   releaseDate: string | null;
   originalReleaseDate: string | null;
-  compilation: boolean;
+  isCompilation: boolean;
   version: string | null;
   albumSortName: string | null;
 };
@@ -605,7 +612,7 @@ type Album = {
     moods: string[];
     releaseDate: string | null;
     originalReleaseDate: string | null;
-    compilation: boolean;
+    isCompilation: boolean;
     version: string | null;
     sortName: string | null;
     explicit: 'explicit' | 'clean' | null;
@@ -636,7 +643,7 @@ Index entries use uppercase initials (or `#`) or the keys `various` and
 #### `GET /api/v1/libraries`
 
 **Signed in.** List configured sources without filesystem paths. 200
-`Page & {libraries: {id: string, name: string, available: boolean}[]}`. Offline
+`Page & {libraries: {id: string, name: string, isAvailable: boolean}[]}`. Offline
 sources can still have indexed catalog entries. Catalog cache.
 
 #### `GET /api/v1/search`
@@ -683,7 +690,7 @@ type LyricsCue = {
 };
 type Lyrics = {
   language: string;
-  synced: boolean;
+  isSynced: boolean;
   offsetMs?: number;
   artist?: string;
   title?: string;
@@ -724,7 +731,7 @@ Example from `tests/api-lyrics.test.ts`:
   "lyrics": [
     {
       "language": "eng",
-      "synced": true,
+      "isSynced": true,
       "offset": 125,
       "lines": [{ "start": 1250, "text": "Synced" }]
     }
@@ -747,13 +754,15 @@ Example from `tests/api-song-playlists.test.ts` for a page past the end:
 { "playlists": [], "total": 3, "offset": 999, "limit": 2 }
 ```
 
-#### `GET /api/v1/songs/{id}/radio`
+#### `GET /api/v1/songs/{id}/mix`
 
 **Signed in.** Generate a mix from a song seed, excluding the seed song.
 Accepts `libraryId` and `limit` (no offset). 200 `Page & {songs: Song[]}`;
 a valid seed with no eligible suggestions gives an empty list.
 A missing, wrong-kind or out-of-scope seed gives `not_found`. The mix
 can depend on the caller's history. `Cache-Control: private, no-store`.
+The old `/radio` suffix on song, album and artist routes is not accepted;
+internet radio uses `/api/v1/radio-stations`.
 
 #### `GET /api/v1/albums`
 
@@ -777,10 +786,10 @@ restricts the result to that source. 200 `{album: Album & {songs: Song[]}}`
 with no track paging. Absent or out-of-scope album gives `not_found`.
 Catalog cache.
 
-#### `GET /api/v1/albums/{id}/radio`
+#### `GET /api/v1/albums/{id}/mix`
 
 **Signed in.** Generate a mix from an album seed. Same query parameters,
-response, scope errors and cache policy as song radio. The ID must
+response, scope errors and cache policy as the song mix. The ID must
 identify an album, not a song.
 
 #### `GET /api/v1/artists`
@@ -847,10 +856,10 @@ caller's listening history into account. Accepts `libraryId` and `limit`
 have no top songs; unknown or out-of-scope group gives `not_found`.
 `Cache-Control: private, no-store`.
 
-#### `GET /api/v1/artists/{id}/radio`
+#### `GET /api/v1/artists/{id}/mix`
 
 **Signed in.** Generate a mix from an artist seed. Same query parameters,
-response, scope errors and cache policy as song radio. Known `various`
+response, scope errors and cache policy as the song mix. Known `various`
 and `unknown` groups return empty mixes.
 
 #### `GET /api/v1/genres`
@@ -898,7 +907,7 @@ type Playlist = {
   name: string;
   comment: string | null;
   owner: UserRef;
-  public: boolean;
+  isPublic: boolean;
   createdAtMs: number;
   updatedAtMs: number;
   songCount: number;
@@ -938,7 +947,7 @@ type Podcast = {
 };
 type Episode = {
   id: string;
-  channelId: string;
+  podcastId: string;
   title: string | null;
   description: string | null;
   publishedAtMs: number | null;
@@ -1009,7 +1018,9 @@ type UploadedArtwork = Omit<Artwork, 'thumbHash' | 'dominantColor'> & {
 };
 ```
 
-The uploaded source normally has `sourceKind: "radio-upload"`. This
+The uploaded source normally has `sourceKind: "radioUpload"`. Other known
+source kinds are `embedded`, `albumFile`, `albumCandidate`, `artistPhoto`,
+`playlist`, `podcast`, `radioStream` and `radioName`. This
 write returns more descriptor fields than the browse `Artwork` shape.
 Emits `libraries` (`catalog`).
 
@@ -1223,17 +1234,17 @@ type PlayerSummary = {
   isDefault: boolean;
   state: PlaybackState;
 };
-type PlayerSpeaker = { id: string; name: string; linked: boolean };
+type PlayerSpeaker = { id: string; name: string; isLinked: boolean };
 type PlayerDetails = PlayerSummary & {
   queueVersion: number;
   repeat: 'off' | 'all' | 'single';
-  consume: boolean;
-  shuffle: boolean;
+  isConsumeEnabled: boolean;
+  isShuffleEnabled: boolean;
   crossfadeMs: number;
   volume: number;
   positionMs: number;
   durationMs: number;
-  capabilities: { live: boolean; seekable: boolean };
+  capabilities: { isLive: boolean; isSeekable: boolean };
   current: (Omit<ServerNowPlaying, 'state'> & { entryId: string }) | null;
   speakers: PlayerSpeaker[];
 };
@@ -1242,7 +1253,7 @@ type PlayerDetails = PlayerSummary & {
 `ServerNowPlaying` is defined under the household now-playing read below.
 Playback state is on the player, not repeated inside `current`. `durationMs`
 is 0 when unknown or there is no current occurrence. A stopped player can
-retain a current occurrence and its resume position. `shuffle` is the player's
+retain a current occurrence and its resume position. `isShuffleEnabled` is the player's
 saved on/off flag (default `false`),
 separate from the server-wide shuffle method in [Settings](#settings).
 
@@ -1281,24 +1292,24 @@ membership. 200 `{player: PlayerDetails}`, `Cache-Control: private, no-store`.
 **Signed in.** Change the name or saved playback modes. Send at least one
 of these JSON fields; omitted fields are unchanged.
 
-| Field         | Type                           | Meaning                                                                                                    |
-| ------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| `name`        | string                         | Same validation and errors as create (excluding this player from the uniqueness check).                    |
-| `repeat`      | `"off"`, `"all"` or `"single"` | Repeat nothing, the queue, or the current item on natural advancement.                                     |
-| `consume`     | boolean                        | Remove completed occurrences on natural advancement.                                                       |
-| `shuffle`     | boolean                        | Turn shuffle on or off for this player without interrupting the current item.                              |
-| `crossfadeMs` | integer 0-13000                | Saved crossfade duration, default 0 (disabled); applies to eligible natural transitions, not manual skips. |
+| Field              | Type                           | Meaning                                                                                                    |
+| ------------------ | ------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `name`             | string                         | Same validation and errors as create (excluding this player from the uniqueness check).                    |
+| `repeat`           | `"off"`, `"all"` or `"single"` | Repeat nothing, the queue, or the current item on natural advancement.                                     |
+| `isConsumeEnabled` | boolean                        | Remove completed occurrences on natural advancement.                                                       |
+| `isShuffleEnabled` | boolean                        | Turn shuffle on or off for this player without interrupting the current item.                              |
+| `crossfadeMs`      | integer 0-13000                | Saved crossfade duration, default 0 (disabled); applies to eligible natural transitions, not manual skips. |
 
 200 `{player: PlayerDetails}`, `Cache-Control: private, no-store`. An empty
 PATCH, invalid mode or out-of-range crossfade returns `invalid_field`.
 The whole patch is validated before any field changes. All supplied fields
 take effect together and are saved in one batch. If a concurrent command
-supersedes a patch that includes `shuffle`, it returns `playback_cancelled`
+supersedes a patch that includes `isShuffleEnabled`, it returns `playback_cancelled`
 and none of its fields change.
 
 Notifications reflect the complete patch. Renaming emits `players` (`list`)
 and `now-playing`. Mode writes emit `players` (`options`) once, including a
-successful `shuffle` write that repeats the current value. Shuffle also emits
+successful `isShuffleEnabled` write that repeats the current value. Shuffle also emits
 `queue` if the queue version changes, and can emit `now-playing` if the playing
 row's commander changes. A crossfade write also emits `players` (`state`).
 
@@ -1402,7 +1413,7 @@ Unknown speaker gives `not_found`; unavailable membership gives
 #### `PATCH /api/v1/players/{id}/speakers/{speakerId}`
 
 **Signed in.** Set whether a member follows its player's volume changes.
-JSON `{linked: boolean}`. Does not change the speaker's current volume.
+JSON `{isLinked: boolean}`. Does not change the speaker's current volume.
 An unknown speaker or one not on this player gives `not_found`. 200
 `{speaker: PlayerSpeaker}`. Emits `speakers`.
 
@@ -1443,7 +1454,7 @@ type PlaybackMedia =
       artistName: string | null;
       durationMs: number | null;
       mode: 'live' | 'finite' | 'unknown';
-      seekable: boolean;
+      isSeekable: boolean;
       streamTitle: string | null;
     };
   };
@@ -1706,12 +1717,12 @@ type SpeakerError = { code: string; message: string };
 type SpeakerPairing = {
   state:
     | 'preparing'
-    | 'awaiting_pin'
+    | 'awaitingPin'
     | 'pairing'
     | 'complete'
     | 'failed'
     | 'cancelled';
-  saved: boolean;
+  isSaved: boolean;
   error?: SpeakerError;
 };
 type Speaker = {
@@ -1721,19 +1732,19 @@ type Speaker = {
   address?: string;
   port?: number;
   model?: string;
-  selected: boolean;
+  isSelected: boolean;
   playerId: string | null;
-  linked: boolean;
+  isLinked: boolean;
   volume: number;
   connectionStrategy: ConnectionStrategy;
-  adopted: boolean;
-  discovered: boolean;
-  ignored?: true;
+  isAdopted: boolean;
+  isDiscovered: boolean;
+  isIgnored: boolean;
   abilities: {
-    volume: boolean;
-    seek: boolean;
-    pin: boolean;
-    password: boolean;
+    isVolumeSupported: boolean;
+    isSeekSupported: boolean;
+    isPinSupported: boolean;
+    isPasswordSupported: boolean;
     formats: string[];
   } | null;
   state: {
@@ -1745,29 +1756,31 @@ type Speaker = {
       error?: SpeakerError;
     };
     connection: 'disconnected' | 'connecting' | 'connected' | 'failed';
-    authentication: 'none' | 'authentication_required';
+    authentication: 'none' | 'authenticationRequired';
     error?: SpeakerError;
     pairing?: SpeakerPairing;
   };
 };
 type SpeakerIgnoreMarker = {
   id: string;
-  ignored: true;
-  adopted: false;
-  discovered: false;
+  isIgnored: true;
+  isAdopted: false;
+  isDiscovered: false;
 };
 type SpeakerEntry = Speaker | SpeakerIgnoreMarker;
 ```
 
-`adopted` means saved configuration; `discovered` means currently
+`protocol` is an open enum: today `airplay` is known, but clients must
+accept other strings on read and treat them as unknown protocols.
+`isAdopted` means saved configuration; `isDiscovered` means currently
 observed by discovery. `playerId: null` means no player owns the speaker.
 Selection, preparation and connection are independent: a selected speaker
 can be offline, and `ready` does not imply connection or sound. `expiresAtMs`
 is a Unix timestamp in milliseconds; `abilities` is `null` without fresh,
 supported receiver facts. AirPlay `formats` describes the bridge input
-(`"pcm"`), and `abilities.password` describes the receiver's requirement,
+(`"pcm"`), and `abilities.isPasswordSupported` describes the receiver's requirement,
 not whether a password is stored. Errors nested in `state` are diagnostics,
-not HTTP errors. `authentication_required` alone does not distinguish a
+not HTTP errors. `authenticationRequired` alone does not distinguish a
 PIN prompt from a password challenge.
 
 #### `GET /api/v1/speakers`
@@ -1786,9 +1799,9 @@ Example from `tests/speaker-management.test.ts` (substitute the speaker ID):
   "speakers": [
     {
       "id": "<speakerId>",
-      "ignored": true,
-      "adopted": false,
-      "discovered": false
+      "isIgnored": true,
+      "isAdopted": false,
+      "isDiscovered": false
     }
   ],
   "offset": 0,
@@ -1809,7 +1822,7 @@ hidden speaker gives `not_found`.
 
 | Field                | Type                  | Meaning                                                                                                                       |
 | -------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `protocol`           | `"AirPlay"`, required | Exact spelling. Other values give `unsupported_protocol`.                                                                     |
+| `protocol`           | `"airplay"`, required | Exact spelling. Noncanonical spellings of `airplay` give `invalid_field`; unsupported protocols give `unsupported_protocol`.  |
 | `address`            | string, required      | IPv4 address or DNS hostname, not a URL. Trimmed, lowercased and stripped of a trailing dot.                                  |
 | `port`               | integer 1-65535       | Optional endpoint port. Omit when unknown; a matching registered speaker can supply its port.                                 |
 | `name`               | string                | Optional nonblank label, trimmed. Existing names are kept if omitted; a new address starts with the hostname as its fallback. |
@@ -1826,7 +1839,7 @@ failure gives `persistence_failed` or a credential error. Emits `speakers`.
 Example from `tests/speaker-management.test.ts`:
 
 ```json
-{ "protocol": "AirPlay", "address": "192.0.2.20" }
+{ "protocol": "airplay", "address": "192.0.2.20" }
 ```
 
 #### `PATCH /api/v1/speakers/{id}`
@@ -1838,7 +1851,7 @@ pause/stop and replaces the connection on seek or track changes;
 seek or track change (idle hold is at most 10 seconds). `"audiostation"`
 currently uses the conservative
 Melofon policy. Temporary edits do not adopt the speaker. Other fields,
-including `name`, `volume` and `selected`, are not accepted. 200
+including `name`, `volume` and `isSelected`, are not accepted. 200
 `{speaker: Speaker}`, `Cache-Control: private, no-store`. Saving an adopted edit
 can fail with `persistence_failed`. Emits `speakers`.
 
@@ -1922,7 +1935,7 @@ under [Errors](#errors).
 `{password: string}`, at most 4096 UTF-8 bytes and no NUL. An empty string
 sets an empty password; it does not clear it. Core rejects extra body keys
 with `unknown_field` and missing or invalid passwords with `invalid_field`.
-200 `{"password":{"passwordSet":true}}`, `Cache-Control: private, no-store`;
+200 `{"password":{"isSet":true}}`, `Cache-Control: private, no-store`;
 this confirms storage, not receiver acceptance.
 Other protocols give `unsupported_protocol`. A concurrent loss of speaker
 control can give `speaker_busy`. Invalidates `speakers` as state changes.
@@ -1948,7 +1961,7 @@ operation without selecting the speaker or starting playback. Core rejects
 any body key with `unknown_field`. 202 `{pairing: SpeakerPairing}`,
 `Cache-Control: private, no-store`. Refetch the speaker
 on `speakers` invalidations and wait for `state.pairing.state` to be
-`"awaiting_pin"` before submitting the PIN. `airplay.pairingSeconds`
+`"awaitingPin"` before submitting the PIN. `airplay.pairingSeconds`
 bounds the operation (default 120 seconds); Pause, Stop, changes to
 membership or endpoint, and forget can cancel it. In-use speakers can give
 `speaker_busy`, non-AirPlay speakers `unsupported_protocol`, and speakers
@@ -1965,8 +1978,8 @@ prompt or a current playback PIN challenge. Without one, the route gives
 202 `{pairing: SpeakerPairing}`, `Cache-Control: private, no-store`; acceptance is
 not confirmation that the PIN worked. Follow `speakers` invalidations
 and refetch the state. For explicit pairing, `"complete"` with
-`saved: true` means the key was stored durably; `"complete"` with
-`saved: false` means it was kept in memory. A PIN is not stored.
+`isSaved: true` means the key was stored durably; `"complete"` with
+`isSaved: false` means it was kept in memory. A PIN is not stored.
 
 Example from `tests/raop-pairing-export.test.ts` (use the displayed PIN):
 
@@ -2061,7 +2074,7 @@ Example from `tests/api-admin-users.test.ts`:
 #### `GET /api/v1/admin/users/{id}/sessions`
 
 **Admin.** List the target account's devices. 200 `SessionList` (see
-[Session and me](#session-and-me)). All entries have `current: false`
+[Session and me](#session-and-me)). All entries have `isCurrent: false`
 when the target is another user. Missing account: `not_found`.
 
 #### `DELETE /api/v1/admin/users/{id}/sessions`
@@ -2071,19 +2084,19 @@ no response body; clears the cookie if the target is the caller. Missing account
 `not_found`. Emits `sessions` to the affected account and ends its sockets.
 
 ```ts
-type Library = { id: string; name: string; path: string; available: boolean };
+type Library = { id: string; name: string; path: string; isAvailable: boolean };
 type LibraryStats = {
-  songs: number;
-  albums: number;
-  artists: number;
-  files: number;
+  songCount: number;
+  albumCount: number;
+  artistCount: number;
+  fileCount: number;
   sizeBytes: number;
   durationMs: number;
-  problems: number;
+  problemCount: number;
   lastScanStartedAtMs: number;
   lastScanEndedAtMs: number;
   lastScanMode: 'quick' | 'full';
-  available: boolean;
+  isAvailable: boolean;
 };
 ```
 
@@ -2140,7 +2153,7 @@ type ScanScope = {
 type ScanSelection = ScanScope & { scopes?: ScanScope[] };
 type ScanMode = 'quick' | 'full';
 type Scan = {
-  scanning: boolean;
+  isScanning: boolean;
   count: number;
   folderCount: number;
   lastScanEndedAtMs: number | null;
@@ -2191,7 +2204,7 @@ Example from `tests/api-libraries.test.ts`:
 
 **Admin.** Read scan progress and the pending selection. 200 `{scan: Scan}`.
 Progress fields are absent before the first scan and can remain after a
-scan ends; read `scanning` to tell whether one is running. `count` is the
+scan ends; read `isScanning` to tell whether one is running. `count` is the
 file count from the last successful scan, `folderCount` the count of
 configured roots. `lastScanEndedAtMs` is from the last successful scan;
 `lastScanStartedAtMs` is from the latest scan. A background failure is
@@ -2202,10 +2215,10 @@ reported in `lastError`, not as an HTTP error from this endpoint.
 **Admin.** Read problems from the latest committed scan of each library.
 Optional `libraryId` query parameter accepts one ID or a comma-separated list.
 Empty elements or repeated query parameters give `invalid_field`, unknown query keys give `unknown_field`,
-and an unknown library gives `not_found`. 200 `Page & {problems: ScanProblem[], truncated: boolean}`.
+and an unknown library gives `not_found`. 200 `Page & {problems: ScanProblem[], isTruncated: boolean}`.
 Ordered by library ID, path, then kind; capped by `scan.problemListLimit`
 (default 1000). `offset` is 0, `limit` is the cap, and `total` counts all
-matching problems; `truncated` is true when `total` exceeds `limit`.
+matching problems; `isTruncated` is true when `total` exceeds `limit`.
 The HTTP layer passes through the core problem records without type-checking
 their shape:
 
@@ -2216,11 +2229,11 @@ type ScanProblem = {
   path: string;
   message: string;
   kind:
-    | 'folder_unreadable'
-    | 'root_unavailable'
-    | 'tags_unreadable'
-    | 'no_streams'
-    | 'fingerprint_failed';
+    | 'folderUnreadable'
+    | 'rootUnavailable'
+    | 'tagsUnreadable'
+    | 'noStreams'
+    | 'fingerprintFailed';
 };
 ```
 
@@ -2232,10 +2245,10 @@ type Setting = {
   schema: Record<string, JSONValue>;
   source: 'stored' | 'default';
   revision: number;
-  writeOnly: boolean;
+  isWriteOnly: boolean;
   default?: JSONValue;
   value?: JSONValue;
-  invalid?: true;
+  isInvalid?: true;
   isSet?: boolean;
 };
 ```
@@ -2244,7 +2257,7 @@ type Setting = {
 first part of the key before the dot. The schema gives the accepted
 type and constraints. Regular settings include `default` and `value`
 (`null` if unset with no default). Invalid stored values are marked
-`invalid: true` with `source: "stored"`, but the displayed value falls
+`isInvalid: true` with `source: "stored"`, but the displayed value falls
 back to the default. Write-only settings omit both `default` and `value`
 and report `isSet` instead. An unwritten key starts at revision 0.
 
@@ -2317,7 +2330,7 @@ type Plugin = {
   discovery: 'startup';
 };
 type PluginDetail = Plugin & {
-  enabled: boolean;
+  isEnabled: boolean;
   hosts: string[];
   settings: {
     schema: {
@@ -2343,7 +2356,7 @@ unknown ID: `not_found`. `hosts` contains the configured host patterns;
 and values use short setting names. Write-only properties contain
 `writeOnly: true` in the schema and `{isSet: boolean}` in `values`.
 `settings.revisions` uses the same short names as `settings.values`, plus
-`enabled` and `hosts` for the top-level fields. If a form setting has one of
+`enabled` (for `isEnabled`) and `hosts` for the top-level fields. If a form setting has one of
 those names, it keeps the short name and the corresponding top-level field
 uses `plugin.enabled` or `plugin.hosts` instead. `settingKeys` still lists
 the full keys used by the general settings API.
@@ -2354,7 +2367,7 @@ the full keys used by the general settings API.
 
 | Field       | Type             | Meaning                                                                                                                  |
 | ----------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `enabled`   | boolean or null  | Enable or disable; `null` resets to the declared default.                                                                |
+| `isEnabled` | boolean or null  | Enable or disable; `null` resets to the declared default.                                                                |
 | `hosts`     | string[] or null | Replace approved host patterns; `null` resets to the default. A requested wildcard can be narrowed to a specific host.   |
 | `settings`  | object           | Map short names to schema-typed values, or `null` per key to reset.                                                      |
 | `revisions` | object           | Optional expected revisions for changed fields, keyed as in `settings.revisions` and given as nonnegative safe integers. |
@@ -2371,28 +2384,32 @@ or lifecycle changes.
 Example from `tests/api-plugins.test.ts` (fixture plugin setting names):
 
 ```json
-{ "enabled": null, "hosts": null, "settings": { "label": null, "count": null } }
+{
+  "isEnabled": null,
+  "hosts": null,
+  "settings": { "label": null, "count": null }
+}
 ```
 
 ```ts
 type Hat = {
   name: string;
   state: 'found' | 'loaded' | 'active' | 'failed';
-  active: boolean;
-  pendingRestart: boolean;
-  setup: boolean;
+  isActive: boolean;
+  isPendingRestart: boolean;
+  isSetup: boolean;
   errors: { phase: string; code: string; message: string; file?: string }[];
   mounts: { folder: string; prefix: string }[];
   ports: { claimed: number[]; actual: number[] };
   settings: string[];
 };
-type Hats = { hats: Hat[]; restartRequired: boolean };
+type Hats = { hats: Hat[]; isRestartRequired: boolean };
 ```
 
 #### `GET /api/v1/admin/hats`
 
 **Admin.** List the route extensions (hats) and whether any require restart.
-200 `Page & Hats`. `active` is the desired persisted flag; `state` is the current
+200 `Page & Hats`. `isActive` is the desired persisted flag; `state` is the current
 runtime state. `ports.claimed` lists the manifest ports, `ports.actual`
 the mapped ports, and `settings` the hat's declared keys. `errors` are
 diagnostics, not HTTP failures of this read.
@@ -2406,11 +2423,11 @@ registry changes.
 
 #### `PUT /api/v1/admin/hats/{name}/active`
 
-**Admin.** Set a hat's desired activation state. JSON `{active: boolean}`.
+**Admin.** Set a hat's desired activation state. JSON `{isActive: boolean}`.
 200 `{hat: Hat}`. Enabling a loaded hat opens necessary listeners and starts
 serving immediately. Enabling a newly found hat waits for restart;
-disabling a serving hat also waits for restart. Check `pendingRestart`
-and `state`, not just `active`. Returns `not_found`, `hat_failed`,
+disabling a serving hat also waits for restart. Check `isPendingRestart`
+and `state`, not just `isActive`. Returns `not_found`, `hat_failed`,
 `hat_reserved` for a setup hat, `hat_self` when disabling the calling hat,
 or `activation_failed` on listener bind failure. Emits `hats` on change
 or a recorded activation failure.
@@ -2418,7 +2435,7 @@ or a recorded activation failure.
 Example from `tests/api-hats.test.ts`:
 
 ```json
-{ "active": true }
+{ "isActive": true }
 ```
 
 #### `GET /api/v1/admin/log`
@@ -2616,8 +2633,8 @@ down, with a minimum of 2.
 | `reference.maxListItems`         | integer 1-10000                       | 100                                                                    | Maximum items returned per reference list.                                                 |
 | `reference.matchThreshold`       | number 0-1                            | 0.85                                                                   | Minimum fuzzy name similarity for matching external reference data to the library.         |
 | `reference.ignoredArticles`      | string[]                              | `["The", "El", "La", "Los", "Las", "Le", "Les", "Os", "As", "O", "A"]` | Leading words ignored during reference name matching, independent of catalog sort order.   |
-| `reference.radioAlbumSeeds`      | integer 1-10000                       | 5                                                                      | Number of album tracks used as seeds when generating album radio.                          |
-| `reference.radioSimilarArtists`  | integer 1-10000                       | 15                                                                     | Number of similar artists requested for the artist-radio candidate pool.                   |
+| `reference.radioAlbumSeeds`      | integer 1-10000                       | 5                                                                      | Number of album songs used as seeds when generating an album mix.                          |
+| `reference.radioSimilarArtists`  | integer 1-10000                       | 15                                                                     | Number of similar artists requested for the artist mix candidate pool.                     |
 | `reference.radioMinTopTracks`    | integer 1-10000                       | 20                                                                     | Minimum number of top-track candidates requested per artist in an artist mix.              |
 | `reference.radioArtistWeight`    | number 1-100                          | 3.5                                                                    | Extra weight for the seed artist's tracks in the mix.                                      |
 | `podcasts.refreshHours`          | number 0.001-8760                     | 24                                                                     | Automatic podcast feed refresh interval.                                                   |

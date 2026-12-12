@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import { apiFixture, error } from './helpers/api.ts';
-import type { Setting } from '../layers/melofon/types.ts';
+import type { settingPayload } from '../layers/melofon/admin-payloads.ts';
 import { createLookupRunner } from '../src/lookups/runner.ts';
 import { findHats } from '../src/layers.ts';
 import { createState } from '../src/state.ts';
@@ -25,6 +25,7 @@ import type { SongRow } from '../src/library.ts';
 
 const base = '/api/v1/admin/settings';
 type Fixture = Awaited<ReturnType<typeof apiFixture>>;
+type Setting = ReturnType<typeof settingPayload>;
 async function list(f: Fixture, credential: string): Promise<Setting[]> {
   const response = await f.get(base, credential);
   assertEquals(response.status, 200, await response.clone().text());
@@ -190,7 +191,7 @@ Deno.test('API settings: complete declaration inventory, schemas and owners incl
       core.value,
       core.source,
       core.revision,
-      core.writeOnly,
+      core.isWriteOnly,
     ], ['core', 'auth', 'integer', 10, 10, 'default', 0, false]);
     assertEquals(core.schema.minimum, 1);
     const sleeping = settings.find((s) => s.key === 'sleeping.message')!;
@@ -482,7 +483,7 @@ Deno.test('API settings: invalid stored values fall back without breaking the se
           setting.value,
           setting.default,
           setting.source,
-          setting.invalid,
+          setting.isInvalid,
           setting.revision,
         ], [fallback, fallback, 'stored', true, 1]);
         assertEquals(await item(f, credential, key), setting);
@@ -497,7 +498,7 @@ Deno.test('API settings: invalid stored values fall back without breaking the se
         10,
       );
       assertEquals(
-        settings.find((s) => s.key === 'auth.signInFailures')!.invalid,
+        settings.find((s) => s.key === 'auth.signInFailures')!.isInvalid,
         undefined,
       );
     }
@@ -512,7 +513,7 @@ Deno.test('API settings: invalid stored values fall back without breaking the se
     assertEquals([
       repaired.value,
       repaired.source,
-      repaired.invalid,
+      repaired.isInvalid,
       repaired.revision,
     ], [2000, 'stored', undefined, 2]);
     assertEquals(await item(f, credential, repaired.key), repaired);
@@ -635,7 +636,7 @@ Deno.test('API settings: write-only values never enter read responses, change re
       const settings = await list(f, credential);
       const value = settings.find((s) => s.key === 'fixture.secret')!;
       assertEquals(value.isSet, isSet);
-      assertEquals(value.writeOnly, true);
+      assertEquals(value.isWriteOnly, true);
       assert(!('value' in value));
       assert(!('default' in value));
       assertEquals(await item(f, credential, 'fixture.secret'), value);

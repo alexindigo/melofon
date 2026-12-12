@@ -250,6 +250,8 @@ export interface HatContext {
         version: string;
         startedAt: string;
         uptimeMs: number;
+        hats?: { active: string[]; failed: string[]; restartRequired: boolean };
+        warnings?: { code: string; message: string }[];
       }>;
       log(caller: string, query: LogQuery): Promise<LogPage>;
       logText(caller: string): Promise<string>;
@@ -462,7 +464,7 @@ export interface HatContext {
           mode?: 'quick' | 'full';
         },
       ): Promise<void>;
-      problems(libraryIds?: string[]): Promise<unknown>;
+      problems(libraryIds?: string[]): Promise<ScanProblems>;
       status(): Promise<ScanStatus>;
     };
     settings: {
@@ -804,6 +806,24 @@ export interface Plugin {
   };
   settingKeys: string[];
   discovery: 'startup';
+}
+export interface ScanProblems {
+  offset: number;
+  limit: number;
+  total: number;
+  truncated: boolean;
+  problems: {
+    runId: string;
+    libraryId: string;
+    path: string;
+    kind:
+      | 'folder_unreadable'
+      | 'root_unavailable'
+      | 'tags_unreadable'
+      | 'no_streams'
+      | 'fingerprint_failed';
+    message: string;
+  }[];
 }
 export interface PluginDetail extends Plugin {
   enabled: boolean;

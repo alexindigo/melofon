@@ -243,8 +243,8 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
         initial.state,
         initial.positionMs,
         initial.repeat,
-        initial.shuffle,
-        initial.consume,
+        initial.isShuffleEnabled,
+        initial.isConsumeEnabled,
         initial.current.entryId,
       ],
       ['paused', 4321, 'all', true, false, '9'],
@@ -253,7 +253,7 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
       initial.speakers.map((s: { id: string }) => s.id).sort(),
       speakerIds,
     );
-    assert(initial.speakers.every((s: { linked: boolean }) => s.linked));
+    assert(initial.speakers.every((s: { isLinked: boolean }) => s.isLinked));
     const queue = await server.own('/queue');
     assertEquals([queue.version, queue.count], [29, 2]);
     assertEquals(queue.items.map((item: { id: number }) => item.id), [4, 9]);
@@ -275,12 +275,12 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
     assertEquals(restoredHome.speakers, [{
       id: speakerIds[0],
       name: 'Room 0',
-      linked: true,
+      isLinked: true,
     }]);
     assertEquals(restoredKitchen.speakers, [{
       id: speakerIds[1],
       name: 'Room 1',
-      linked: true,
+      isLinked: true,
     }]);
     assertEquals([
       restoredHome.state,
@@ -369,12 +369,12 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
     assertEquals((await server.native('/players/1')).player.state, 'paused');
     await server.native('/players/1', 'PATCH', {
       repeat: 'single',
-      consume: true,
+      isConsumeEnabled: true,
     });
     await server.stop();
     server = await boot(`${dir}/db`);
     const modes = (await server.native('/players/1')).player;
-    assertEquals([modes.repeat, modes.consume, modes.state], [
+    assertEquals([modes.repeat, modes.isConsumeEnabled, modes.state], [
       'single',
       true,
       'paused',
@@ -891,7 +891,7 @@ Deno.test('volume cold HTTP: linked deltas, clipping and OwnTone master reach ab
       await server.native(`/speakers/${ids[i]}/volume`, 'PUT', { volume });
     }
     await server.native(`/players/1/speakers/${ids[2]}`, 'PATCH', {
-      linked: false,
+      isLinked: false,
     });
     await server.native('/players/1/queue/items', 'POST', {
       references: [{ kind: 'song', id: songId }],
@@ -938,7 +938,7 @@ Deno.test('volume cold HTTP: linked deltas, clipping and OwnTone master reach ab
     assertEquals(
       ids.map((id) =>
         restored.speakers.find((speaker: { id: string }) => speaker.id === id)
-          .linked
+          .isLinked
       ),
       [true, true, false],
     );

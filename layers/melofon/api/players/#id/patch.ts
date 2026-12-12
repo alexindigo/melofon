@@ -9,14 +9,14 @@ export default async function (request: HatRequest, context: HatContext) {
   const body = fields(context, [
     'name',
     'repeat',
-    'consume',
-    'shuffle',
+    'isConsumeEnabled',
+    'isShuffleEnabled',
     'crossfadeMs',
   ]);
   const name = optionalText(body, 'name');
   const repeat = body.repeat;
-  const consume = body.consume;
-  const shuffle = body.shuffle;
+  const consume = body.isConsumeEnabled;
+  const shuffle = body.isShuffleEnabled;
   const crossfadeMs = body.crossfadeMs;
   if (
     name === undefined && repeat === undefined && consume === undefined &&
@@ -24,7 +24,7 @@ export default async function (request: HatRequest, context: HatContext) {
   ) {
     invalidField(
       'body',
-      'Provide name, repeat, consume, shuffle or crossfadeMs',
+      'Provide name, repeat, isConsumeEnabled, isShuffleEnabled or crossfadeMs',
     );
   }
   if (
@@ -32,10 +32,10 @@ export default async function (request: HatRequest, context: HatContext) {
     repeat !== 'single'
   ) invalidField('repeat', 'repeat must be off, all or single');
   if (consume !== undefined && typeof consume !== 'boolean') {
-    invalidField('consume', 'consume must be a boolean');
+    invalidField('isConsumeEnabled', 'isConsumeEnabled must be a boolean');
   }
   if (shuffle !== undefined && typeof shuffle !== 'boolean') {
-    invalidField('shuffle', 'shuffle must be a boolean');
+    invalidField('isShuffleEnabled', 'isShuffleEnabled must be a boolean');
   }
   const player = await core(async () => {
     await context.app.players.patch(id, {

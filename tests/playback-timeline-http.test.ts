@@ -76,12 +76,12 @@ async function control(f: Awaited<ReturnType<typeof nativeHttpFixture>>) {
     async modes(repeat: string, consume: boolean) {
       const r = await f.fixture.json('/api/v1/players/1', 'PATCH', {
         repeat,
-        consume,
+        isConsumeEnabled: consume,
       }, credential);
       assertEquals(r.status, 200, await r.clone().text());
       const { player } = await r.json();
       assertEquals(player.repeat, repeat);
-      assertEquals(player.consume, consume);
+      assertEquals(player.isConsumeEnabled, consume);
     },
     async current() {
       const r = await f.fixture.get('/api/v1/players/1', credential);

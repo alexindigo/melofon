@@ -1,4 +1,5 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
+import { artworkDescriptorPayload } from '#melofon/artwork-facts.ts';
 import { fail } from '#melofon/errors.ts';
 import { artworkUrl } from '#melofon/artwork.ts';
 
@@ -38,7 +39,7 @@ export default async function (request: HatRequest, context: HatContext) {
   return {
     artwork: image.kind === 'image'
       ? {
-        ...image.descriptor,
+        ...artworkDescriptorPayload(image.descriptor),
         url: artworkUrl(
           ref,
           image.descriptor.version,

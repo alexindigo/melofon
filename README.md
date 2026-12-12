@@ -12,12 +12,22 @@ The WebSocket sends collection-named invalidations with `{ids, aspects}`;
 [Compatibility](API.md#compatibility) and [Events](API.md#events).
 Native API timestamps use Unix milliseconds (`...AtMs`); lyric timing
 uses `startMs`, `endMs`, and `offsetMs`, and podcast episodes use `durationMs`.
+Use `songIds` for lists of song IDs, `songCount` and similar names for
+totals on resources, `musicBrainzId` (with an entity prefix where needed),
+and `podcastId` for an episode's podcast. Resource flags use `isX` names.
+Native enum values use lowercase camelCase, such as `airplay`, `audioCodec`
+and `equals`. Older spellings are rejected on input. `protocol` is an open
+enum: accept unknown strings on read, but only send supported values.
 OpenSubsonic and OwnTone keep their existing formats.
 
 Where supported, filter native catalog requests with `libraryId` (one ID
 or a comma-separated list). `genre` is a filter, not a sort. Native album
 lists support `frequent` and `recent`; OpenSubsonic also retains its starring
 and rating sorts.
+For generated song mixes, use `GET /api/v1/songs/{id}/mix`,
+`GET /api/v1/albums/{id}/mix` or `GET /api/v1/artists/{id}/mix`.
+The old `/radio` suffix is not supported; `/api/v1/radio-stations` is for
+saved internet stations.
 
 Native JSON errors use `{code, message, details?}` with one HTTP status per
 code. Use `code` for branching and `details.field` to identify an invalid or
@@ -34,9 +44,9 @@ Wrong current password and admin self-reset return 403.
 
 Send `null` to clear a user's display name or email, or to reset a settings
 override (`{"key":"...","value":null}`). Plugin revision keys match the short
-form setting names. Top-level `enabled` and `hosts` use those same names unless
-a form setting takes the name, in which case use `plugin.enabled` or
-`plugin.hosts` for the top-level field.
+form setting names. The top-level fields `isEnabled` and `hosts` use the
+revision keys `enabled` and `hosts` unless a form setting takes the name,
+in which case use `plugin.enabled` or `plugin.hosts` for the top-level field.
 
 ## Development and testing
 
@@ -329,7 +339,7 @@ Signed-in clients send `POST /api/v1/players/{id}/{command}` for `play`, `pause`
 Native player summaries, details, now-playing rows and app playback reports
 use `starting`, `playing`, `paused` and `stopped`. A stop that keeps a resume
 bookmark still reports `stopped`; player details do not repeat state in `current`.
-`PATCH` that player with `{"repeat": "off"|"all"|"single", "consume": true|false, "crossfadeMs": 0}`
+`PATCH` that player with `{"repeat": "off"|"all"|"single", "isConsumeEnabled": true|false, "crossfadeMs": 0}`
 to change saved modes or crossfade, optionally alongside `name`; it returns
 the updated player. Starting without a speaker returns `no_target`. Players with
 disjoint AirPlay speakers play independently, including after a fresh restore.
@@ -353,7 +363,8 @@ song's position includes the head already heard in that overlap. Changes apply
 at the next uncommitted boundary, never to accepted audio. OwnTone has no new
 crossfade field or route.
 
-`PATCH /api/v1/players/{id}` accepts `{"shuffle":true}` or `{"shuffle":false}`.
+`PATCH /api/v1/players/{id}` accepts `{"isShuffleEnabled":true}` or
+`{"isShuffleEnabled":false}`.
 The server-wide `playback.shuffleMethod` setting applies to every player:
 
 - `melofon` (default): play each entry once per round, spreading artists and albums.
@@ -526,7 +537,7 @@ It does not save the discovered speaker's configuration or credentials.
 Normal speaker reads and OwnTone output lists omit ignored devices. Use
 `GET /api/v1/speakers?includeIgnored=true` (or the same query on a detail read)
 to see them. An ignored device without a current observation has only `id`,
-`ignored:true`, `adopted:false` and `discovered:false`; no stale endpoint is restored.
+`isIgnored:true`, `isAdopted:false` and `isDiscovered:false`; no stale endpoint is restored.
 `DELETE /api/v1/speakers/{id}/ignore` undoes ignore, including while offline.
 Fresh observations become visible again. Explicit adoption also replaces ignore.
 Writes use the usual cookie/Bearer authentication and Origin checks.
@@ -608,7 +619,7 @@ reads and notifications contain no password or pairing key.
 
 Any signed-in user can set a receiver password with
 `PUT /api/v1/speakers/{id}/password` and JSON `{ "password": "..." }`.
-It returns 200 `{ "password": { "passwordSet": true } }`. Clearing with
+It returns 200 `{ "password": { "isSet": true } }`. Clearing with
 `DELETE` on the same route returns 204 with no body.
 An empty password is distinct from clearing it; passwords must contain no NUL and
 fit the native bridge's 4096-byte UTF-8 limit. Replacement retires old credential
@@ -618,11 +629,11 @@ receiver's advertised requirement, not whether Melofon has a password saved.
 
 Any signed-in user can start PIN pairing without playing music:
 `POST /api/v1/speakers/{id}/pair` with no body or JSON `{}`, then wait for
-`state.pairing.state` to become `awaiting_pin` on the speaker read. Submit the
+`state.pairing.state` to become `awaitingPin` on the speaker read. Submit the
 four displayed digits with `POST /api/v1/speakers/{id}/pin` and `{ "pin": "1234" }`.
 Both commands return 202 with `{ "pairing": ... }`; acceptance is not completion.
-The states are `preparing`, `awaiting_pin`, `pairing`, `complete`, `failed` and
-`cancelled`. Only `complete` with `saved:true` reports an adopted key saved to
+The states are `preparing`, `awaitingPin`, `pairing`, `complete`, `failed` and
+`cancelled`. Only `complete` with `isSaved:true` reports an adopted key saved to
 disk. Temporary speakers keep the result in memory; adoption can save it later.
 
 Pair uses a control-only probe, does not select a speaker or start the player,
@@ -725,8 +736,11 @@ declaration; `GET` returns `{capabilities: ...}` (`null` before registration).
 Send an object with `name`, `platform`, optional `maxAudioBitrateKbps` and
 `maxTranscodingAudioBitrateKbps` ceilings, `directPlayProfiles`,
 `transcodingProfiles` and `codecProfiles`. The `audioBitrateKbps` limitation
-also takes values in kbps, as integer strings. Core trims
-names, normalizes profile tokens to lowercase and removes duplicate token
+also takes values in kbps, as integer strings. Codec profiles use `audioCodec`;
+limitations use `isRequired` and comparisons `equals`, `notEquals`,
+`lessThanEqual` or `greaterThanEqual`. The supported stream protocols are
+`http` and `hls`, in that exact case. Core trims names, normalizes other
+profile tokens to lowercase and removes duplicate token
 values. Other logins keep independent declarations, even with the same device
 name. Declarations survive restart and disappear with the login on sign-out,
 revocation, password change or observed idle expiry. They are not published in
@@ -1144,14 +1158,15 @@ The OwnTone output/player wire shape is unchanged.
 `GET /api/v1/speakers` and its detail route expose independent
 `state.preparation`, `state.connection` (`disconnected`, `connecting`,
 `connected`, `failed`) and `state.authentication` (`none`,
-`authentication_required`). The native helper's generic auth challenge does
+`authenticationRequired`). The native helper's generic auth challenge does
 not identify a bad password versus a pending PIN. A completed handshake clears
 that pending action. Session failures include a safe `state.error`.
 
 `abilities` is null until fresh supported receiver facts are available and
-becomes null again when they expire. AirPlay reports volume and source seek,
-PIN when receiver verification requires it, password input when the receiver
-advertises password protection, and the bridge input format `pcm`, not AAC or
+becomes null again when they expire. AirPlay reports `isVolumeSupported` and
+`isSeekSupported`, `isPinSupported` when receiver verification requires a PIN,
+`isPasswordSupported` when the receiver advertises password protection, and
+the bridge input format `pcm`, not AAC or
 the ALAC wire encoding. Set or clear passwords with the password route above.
 These facts do not imply connection or audio delivery. Clients refetch
 on `/api/v1/events` `speakers` invalidations, including fact expiry; OwnTone

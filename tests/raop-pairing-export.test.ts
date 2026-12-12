@@ -396,7 +396,7 @@ Deno.test({
       await consumerUntil(() =>
         t!.devices.describe('1').session?.pairing?.state === 'complete'
       );
-      assertEquals((await t!.read('1')).state.pairing.saved, true);
+      assertEquals((await t!.read('1')).state.pairing.isSaved, true);
       assert(await t!.credentials.get('1', 'pairing-key') === values[0]);
       assertEquals(probe.lib.symbols.probe_pairing_pending(), 0n);
       await close();

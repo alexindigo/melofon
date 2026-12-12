@@ -139,7 +139,7 @@ async function fixture(dir?: string) {
 Deno.test('speaker writes enforce login, Origin and core input validity for cookie/Bearer members', async () => {
   const t = await fixture();
   try {
-    const input = { protocol: 'AirPlay', address: '192.0.2.20' };
+    const input = { protocol: 'airplay', address: '192.0.2.20' };
     await error(
       await t.f.json('/api/v1/speakers', 'POST', input),
       401,
@@ -158,6 +158,15 @@ Deno.test('speaker writes enforce login, Origin and core input validity for cook
     );
     for (const body of [null, [], 'x']) {
       await error(await t.write('', 'POST', body), 400, 'not_json');
+    }
+    for (const protocol of ['AirPlay', 'airPlay', 'AIRPLAY', ' airplay ']) {
+      await error(
+        await t.write('', 'POST', { ...input, protocol }),
+        400,
+        'invalid_field',
+        'protocol',
+      );
+      assertEquals(await t.read(), []);
     }
     for (
       const body of [
@@ -193,8 +202,9 @@ Deno.test('speaker writes enforce login, Origin and core input validity for cook
         await t.f.json('/api/v1/speakers', 'POST', input, credential),
         201,
       );
-      assertEquals(row.adopted, true);
-      assertEquals(row.selected, false);
+      assertEquals(row.protocol, 'airplay');
+      assertEquals(row.isAdopted, true);
+      assertEquals(row.isSelected, false);
       assertEquals(row.volume, 25);
       assertEquals(row.state.preparation.state, 'failed');
     }
@@ -281,7 +291,7 @@ Deno.test('admin default speaker volume applies to new AirPlay speakers, not sav
       assertEquals(restored.volume, 0);
       const manual = await next.speaker(
         await next.write('', 'POST', {
-          protocol: 'AirPlay',
+          protocol: 'airplay',
           address: '192.0.2.13',
         }),
         201,
@@ -305,7 +315,7 @@ Deno.test('speaker HTTP address/adopt/strategy configuration is durable without 
       t.answer(receiver);
       const configured = await t.speaker(
         await t.write('', 'POST', {
-          protocol: 'AirPlay',
+          protocol: 'airplay',
           address: ' KITCHEN.local. ',
           name: 'My Kitchen',
           connectionStrategy: 'owntone',
@@ -315,8 +325,8 @@ Deno.test('speaker HTTP address/adopt/strategy configuration is durable without 
       configuredId = configured.id;
       assertEquals(configured.address, 'kitchen.local');
       assertEquals(configured.name, 'My Kitchen');
-      assertEquals(configured.adopted, true);
-      assertEquals(configured.selected, false);
+      assertEquals(configured.isAdopted, true);
+      assertEquals(configured.isSelected, false);
       assertEquals(configured.state.preparation.state, 'ready');
       assertEquals(
         t.effects().lookups > 0,
@@ -325,7 +335,7 @@ Deno.test('speaker HTTP address/adopt/strategy configuration is durable without 
       );
       const repeated = await t.speaker(
         await t.write('', 'POST', {
-          protocol: 'AirPlay',
+          protocol: 'airplay',
           address: 'kitchen.local',
         }),
         201,
@@ -344,8 +354,8 @@ Deno.test('speaker HTTP address/adopt/strategy configuration is durable without 
         name: '001122334466@Office._raop._tcp.local',
         address: '192.0.2.11',
       });
-      const temporary = (await t.read()).find((r: { adopted: boolean }) =>
-        !r.adopted
+      const temporary = (await t.read()).find((r: { isAdopted: boolean }) =>
+        !r.isAdopted
       );
       discoveredId = temporary.id;
       const edited = await t.speaker(
@@ -353,7 +363,7 @@ Deno.test('speaker HTTP address/adopt/strategy configuration is durable without 
           connectionStrategy: 'owntone',
         }),
       );
-      assertEquals(edited.adopted, false);
+      assertEquals(edited.isAdopted, false);
       assertEquals(
         await t.f.store.speakers.loadAdopted().then((rows) => rows.length),
         1,
@@ -382,8 +392,8 @@ Deno.test('speaker HTTP address/adopt/strategy configuration is durable without 
         const adopted = await t.speaker(
           await t.write(`/${discoveredId}/adopt`, 'POST', {}),
         );
-        assertEquals(adopted.adopted, true);
-        assertEquals(adopted.selected, false);
+        assertEquals(adopted.isAdopted, true);
+        assertEquals(adopted.isSelected, false);
       }
       assertEquals(t.effects().starts, 0);
     } finally {
@@ -394,8 +404,8 @@ Deno.test('speaker HTTP address/adopt/strategy configuration is durable without 
       const rows = await next.read();
       assertEquals(rows.length, 2);
       for (const row of rows) {
-        assertEquals(row.adopted, true);
-        assertEquals(row.selected, false);
+        assertEquals(row.isAdopted, true);
+        assertEquals(row.isSelected, false);
         assertEquals(row.state.preparation.state, 'unresolved');
       }
       assertEquals(
@@ -432,7 +442,7 @@ Deno.test('manual and mDNS receiver identity reconcile without transferring conf
       // Offline configuration has an address identity until a receiver is acquired.
       const manual = await t.speaker(
         await t.write('', 'POST', {
-          protocol: 'AirPlay',
+          protocol: 'airplay',
           address: receiver.address,
           name: 'Saved room',
         }),
@@ -442,7 +452,7 @@ Deno.test('manual and mDNS receiver identity reconcile without transferring conf
       t.answer(receiver);
       await t.speaker(
         await t.write('', 'POST', {
-          protocol: 'AirPlay',
+          protocol: 'airplay',
           address: receiver.address,
         }),
         201,
@@ -452,7 +462,7 @@ Deno.test('manual and mDNS receiver identity reconcile without transferring conf
       assertEquals((await t.read())[0].id, manualId);
       const alias = await t.speaker(
         await t.write('', 'POST', {
-          protocol: 'AirPlay',
+          protocol: 'airplay',
           address: 'kitchen.local',
         }),
         201,
@@ -478,7 +488,7 @@ Deno.test('manual and mDNS receiver identity reconcile without transferring conf
       next.answer(stranger);
       const refused = await next.speaker(
         await next.write('', 'POST', {
-          protocol: 'AirPlay',
+          protocol: 'airplay',
           address: '192.0.2.12',
         }),
         201,
@@ -489,9 +499,9 @@ Deno.test('manual and mDNS receiver identity reconcile without transferring conf
       const rows = await next.read();
       assertEquals(rows.length, 2);
       const other = rows.find((r: { id: string }) => r.id !== manualId);
-      assertEquals(other.adopted, false);
+      assertEquals(other.isAdopted, false);
       assertEquals(other.volume, 25);
-      assertEquals(other.selected, false);
+      assertEquals(other.isSelected, false);
       assertEquals(
         rows.find((r: { id: string }) => r.id === manualId).name,
         'Saved room',
@@ -521,7 +531,7 @@ Deno.test('a previously acquired alias must identify its current receiver before
     assertEquals(
       (await t.speaker(
         await t.write('', 'POST', {
-          protocol: 'AirPlay',
+          protocol: 'airplay',
           address: 'alias.local',
         }),
         201,
@@ -539,7 +549,7 @@ Deno.test('a previously acquired alias must identify its current receiver before
     t.answer(stranger);
     const fresh = await t.speaker(
       await t.write('', 'POST', {
-        protocol: 'AirPlay',
+        protocol: 'airplay',
         address: 'alias.local',
         name: 'Other room',
       }),
@@ -553,7 +563,7 @@ Deno.test('a previously acquired alias must identify its current receiver before
     );
     const rejected = await t.speaker(
       await t.write('', 'POST', {
-        protocol: 'AirPlay',
+        protocol: 'airplay',
         address: '192.0.2.12',
         name: 'Must not replace saved name',
       }),
@@ -582,11 +592,11 @@ Deno.test('speaker HTTP adoption reports a safe durability failure and remains r
       'persistence_failed',
     );
     assert(!JSON.stringify(failure).includes('private store fault'));
-    assertEquals((await t.read())[0].adopted, false);
+    assertEquals((await t.read())[0].isAdopted, false);
     assertEquals(await t.f.store.speakers.loadAdopted(), []);
     t.failSave(false);
     assertEquals(
-      (await t.speaker(await t.write(`/${id}/adopt`, 'POST', {}))).adopted,
+      (await t.speaker(await t.write(`/${id}/adopt`, 'POST', {}))).isAdopted,
       true,
     );
     assertEquals((await t.f.store.speakers.loadAdopted()).length, 1);
@@ -618,8 +628,8 @@ Deno.test('speaker HTTP forget is durable across queued preferences, discovery a
       assertEquals(t.persistence.savedOutput(id), undefined);
       t.announce();
       const row = (await t.read())[0];
-      assertEquals(row.adopted, false);
-      assertEquals(row.selected, false);
+      assertEquals(row.isAdopted, false);
+      assertEquals(row.isSelected, false);
       assertEquals(row.volume, 25);
       assertEquals(row.connectionStrategy, 'melofon');
       t.outputs.update(id, { selected: true, volume: 17 });
@@ -634,7 +644,7 @@ Deno.test('speaker HTTP forget is durable across queued preferences, discovery a
     try {
       assertEquals(await next.read(), []);
       next.announce();
-      assertEquals((await next.read())[0].adopted, false);
+      assertEquals((await next.read())[0].isAdopted, false);
     } finally {
       await next.close();
     }
@@ -747,7 +757,7 @@ Deno.test('forget fences an in-flight adoption and advertisements during its dur
     const deleted = await deleting;
     assertEquals(deleted.status, 204, await deleted.text());
     t.announce();
-    assertEquals((await t.read())[0].adopted, false);
+    assertEquals((await t.read())[0].isAdopted, false);
     await t.persistence.drain();
     assertEquals(t.persistence.savedOutput(id), undefined);
     assertEquals(await t.f.store.playback.loadOutputs(), []);
@@ -767,7 +777,7 @@ Deno.test('forget defeats a late address lookup even when the same receiver is r
     t.answer(reply.promise);
     const before = t.effects().lookups;
     const adding = t.write('', 'POST', {
-      protocol: 'AirPlay',
+      protocol: 'airplay',
       address: receiver.address,
       port: receiver.port,
     });
@@ -780,7 +790,7 @@ Deno.test('forget defeats a late address lookup even when the same receiver is r
     t.announce();
     reply.resolve(receiver);
     await error(await adding, 404, 'not_found');
-    assertEquals((await t.read())[0].adopted, false);
+    assertEquals((await t.read())[0].isAdopted, false);
     await t.persistence.drain();
     assertEquals(await t.f.store.playback.loadOutputs(), []);
   } finally {
@@ -859,7 +869,7 @@ Deno.test('an address alias resolving after forget cannot re-adopt the forgotten
     t.answer(reply.promise);
     const before = t.effects().lookups;
     const adding = t.write('', 'POST', {
-      protocol: 'AirPlay',
+      protocol: 'airplay',
       address: 'alias.local',
     });
     for (let i = 0; t.effects().lookups === before; i++) {
@@ -873,7 +883,7 @@ Deno.test('an address alias resolving after forget cannot re-adopt the forgotten
     await error(await adding, 404, 'not_found');
     const rows = await t.read();
     assertEquals(rows.length, 1);
-    assertEquals(rows[0].adopted, false);
+    assertEquals(rows[0].isAdopted, false);
     await t.persistence.drain();
     assertEquals(await t.f.store.playback.loadOutputs(), []);
   } finally {
@@ -892,8 +902,8 @@ Deno.test('speaker HTTP ignore survives advertisements and reopen without saving
       const ignored = await t.speaker(
         await t.write(`/${id}/ignore`, 'POST', {}),
       );
-      assertEquals(ignored.ignored, true);
-      assertEquals(ignored.adopted, false);
+      assertEquals(ignored.isIgnored, true);
+      assertEquals(ignored.isAdopted, false);
       assertEquals(await t.read(), []);
       await error(
         await t.f.get(`/api/v1/speakers/${id}`, t.credential),
@@ -904,7 +914,7 @@ Deno.test('speaker HTTP ignore survives advertisements and reopen without saving
       assertEquals(await t.read(), []);
       const visible = await t.read('?includeIgnored=true');
       assertEquals(visible.length, 1);
-      assertEquals(visible[0].ignored, true);
+      assertEquals(visible[0].isIgnored, true);
       assertEquals(visible[0].address, '192.0.2.99');
       const detail = await t.f.get(
         `/api/v1/speakers/${id}?includeIgnored=true`,
@@ -919,7 +929,7 @@ Deno.test('speaker HTTP ignore survives advertisements and reopen without saving
         txt: { ...receiver.txt, pw: 'true' },
       });
       assertEquals(await t.read(), []);
-      assertEquals((await t.read('?includeIgnored=true'))[0].ignored, true);
+      assertEquals((await t.read('?includeIgnored=true'))[0].isIgnored, true);
       const own = await fetch(
         `http://melofon.home:${t.f.extraPorts[0]}/api/outputs`,
       );
@@ -936,14 +946,14 @@ Deno.test('speaker HTTP ignore survives advertisements and reopen without saving
       assertEquals(await next.read(), []);
       assertEquals(await next.read('?includeIgnored=true'), [{
         id,
-        ignored: true,
-        adopted: false,
-        discovered: false,
+        isIgnored: true,
+        isAdopted: false,
+        isDiscovered: false,
       }]);
       next.announce();
       assertEquals(await next.read(), []);
       assertEquals(
-        (await next.read('?includeIgnored=true'))[0].discovered,
+        (await next.read('?includeIgnored=true'))[0].isDiscovered,
         true,
       );
       const response = await next.write(`/${id}/ignore`, 'DELETE', undefined);
@@ -951,8 +961,8 @@ Deno.test('speaker HTTP ignore survives advertisements and reopen without saving
       const row = (await next.read())[0];
       assertEquals(row.id, id);
       assertEquals(row.address, receiver.address);
-      assertEquals(row.adopted, false);
-      assertEquals(row.discovered, true);
+      assertEquals(row.isAdopted, false);
+      assertEquals(row.isDiscovered, true);
       assertEquals(await next.f.store.speakers.loadIgnored(), []);
       assertEquals(await next.f.store.playback.loadOutputs(), []);
     } finally {
@@ -1052,9 +1062,9 @@ Deno.test('ignored receivers cannot be selected through any OwnTone control and 
     t.withdraw();
     assertEquals(await t.read('?includeIgnored=true'), [{
       id,
-      ignored: true,
-      adopted: false,
-      discovered: false,
+      isIgnored: true,
+      isAdopted: false,
+      isDiscovered: false,
     }]);
     const removed = await t.write(`/${id}/ignore`, 'DELETE', undefined);
     assertEquals(removed.status, 204);
@@ -1062,7 +1072,7 @@ Deno.test('ignored receivers cannot be selected through any OwnTone control and 
     t.announce({ ...receiver, address: '192.0.2.80' });
     const row = (await t.read())[0];
     assertEquals(row.address, '192.0.2.80');
-    assertEquals(row.selected, false);
+    assertEquals(row.isSelected, false);
     assertEquals(t.effects().starts, 0);
     assertEquals(await t.f.store.playback.loadOutputs(), []);
   } finally {
@@ -1164,7 +1174,7 @@ Deno.test('explicit adoption replaces ignore durably and an in-flight adoption c
       'already_adopted',
     );
     release.resolve();
-    assertEquals((await t.speaker(await adopting)).adopted, true);
+    assertEquals((await t.speaker(await adopting)).isAdopted, true);
     assertEquals((await t.read()).length, 1);
     assertEquals(await t.f.store.speakers.loadIgnored(), []);
     assertEquals((await t.f.store.speakers.loadAdopted()).length, 1);
@@ -1182,7 +1192,7 @@ Deno.test('ignore defeats older address and alias lookups but permits a subseque
       t.announce();
       const id = (await t.read())[0].id;
       t.answer(reply.promise);
-      const adding = t.write('', 'POST', { protocol: 'AirPlay', address });
+      const adding = t.write('', 'POST', { protocol: 'airplay', address });
       for (let i = 0; t.effects().lookups === 0; i++) {
         assert(i < 100, 'address lookup starts');
         await t.read();
@@ -1196,14 +1206,14 @@ Deno.test('ignore defeats older address and alias lookups but permits a subseque
       t.answer(receiver);
       const adopted = await t.speaker(
         await t.write('', 'POST', {
-          protocol: 'AirPlay',
+          protocol: 'airplay',
           address,
         }),
         201,
       );
       assertEquals(adopted.id, id);
-      assertEquals(adopted.adopted, true);
-      assertEquals(adopted.selected, false);
+      assertEquals(adopted.isAdopted, true);
+      assertEquals(adopted.isSelected, false);
       assertEquals(await t.f.store.speakers.loadIgnored(), []);
       assertEquals((await t.read()).length, 1);
     } finally {

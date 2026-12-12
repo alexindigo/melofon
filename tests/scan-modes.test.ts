@@ -104,7 +104,7 @@ Deno.test('quick scan: sidecar changes and prior unavailable files keep full-sca
       (await f.getApi(`admin/scans/last/problems?libraryId=${a.id}`))
         .problems[0]
         .kind,
-      'tags_unreadable',
+      'tagsUnreadable',
     );
     await Deno.chmod(`${f.root}/A/song.mp3`, 0o600);
     await Deno.remove(`${f.root}/A/song.lrc`);

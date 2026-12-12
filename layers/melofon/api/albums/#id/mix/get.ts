@@ -1,6 +1,6 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
-import { radioResponse } from '#melofon/radio.ts';
+import { mixResponse } from '#melofon/mix.ts';
 
 export default function (request: HatRequest, context: HatContext) {
-  return radioResponse(request, context, 'song');
+  return mixResponse(request, context, 'album');
 }

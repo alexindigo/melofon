@@ -31,6 +31,13 @@ function linePayload({ start, end, cues, vocals, ...line }: LyricsLine) {
   };
 }
 
-export function lyricsPayload({ offset, lines, ...lyrics }: LyricsEntry) {
-  return { ...lyrics, offsetMs: offset, lines: lines.map(linePayload) };
+export function lyricsPayload(
+  { offset, lines, synced, ...lyrics }: LyricsEntry,
+) {
+  return {
+    ...lyrics,
+    isSynced: synced,
+    offsetMs: offset,
+    lines: lines.map(linePayload),
+  };
 }

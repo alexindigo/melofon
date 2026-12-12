@@ -190,10 +190,10 @@ async function boot(dir: string, receiver: FakeRaop) {
     });
     await native('/admin/scans', 'POST', { mode: 'full' });
     await eventually(async () =>
-      !(await native('/admin/scans/current')).scan.scanning
+      (await native('/admin/scans/current')).scan.isScanning === false
     );
     const speaker = (await native('/speakers', 'POST', {
-      protocol: 'AirPlay',
+      protocol: 'airplay',
       address: '127.0.0.1',
       port: receiver.port,
       name: 'HA receiver',

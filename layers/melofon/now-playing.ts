@@ -53,7 +53,7 @@ export function queueMediaPayload(row: Pick<PlayerQueueEntry, 'facts'>) {
           artistName: row.facts.artistName,
           durationMs: row.facts.durationMs,
           mode: row.facts.mode,
-          seekable: row.facts.seekable,
+          isSeekable: row.facts.seekable,
           streamTitle: row.facts.streamTitle,
         }),
       },

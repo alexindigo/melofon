@@ -2,6 +2,12 @@ import { fail, invalidField, unknownField } from './errors.ts';
 import type { PlaybackCapabilities } from './types.ts';
 
 const bitsPerKbps = 1000;
+const comparisons = {
+  equals: 'Equals',
+  notEquals: 'NotEquals',
+  lessThanEqual: 'LessThanEqual',
+  greaterThanEqual: 'GreaterThanEqual',
+} as const;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -17,14 +23,23 @@ function bitrateInBits(value: unknown, field: string): number {
 
 function coreLimitation(value: unknown): unknown {
   if (!isObject(value)) return value;
-  if (value.name === 'audioBitrate') invalidField('name', 'Invalid limitation');
-  if (value.name !== 'audioBitrateKbps') return value;
+  const { name, comparison, values, isRequired, ...rest } = value;
+  if (Object.hasOwn(rest, 'required')) unknownField('required');
+  if (name === 'audioBitrate') invalidField('name', 'Invalid limitation');
+  if (
+    typeof comparison !== 'string' || !Object.hasOwn(comparisons, comparison)
+  ) {
+    invalidField('comparison', 'Invalid comparison');
+  }
+  const isBitrate = name === 'audioBitrateKbps';
   return {
-    ...value,
-    name: 'audioBitrate',
-    values: Array.isArray(value.values)
-      ? value.values.map(bitrateLimitationInBits)
-      : value.values,
+    ...rest,
+    name: isBitrate ? 'audioBitrate' : name,
+    comparison: comparisons[comparison as keyof typeof comparisons],
+    values: isBitrate && Array.isArray(values)
+      ? values.map(bitrateLimitationInBits)
+      : values,
+    required: isRequired,
   };
 }
 
@@ -34,17 +49,49 @@ function bitrateLimitationInBits(value: unknown): string {
 }
 
 function coreCodecProfile(value: unknown): unknown {
-  return isObject(value) && Array.isArray(value.limitations)
-    ? { ...value, limitations: value.limitations.map(coreLimitation) }
-    : value;
+  if (!isObject(value)) return value;
+  if (value.type !== 'audioCodec') {
+    invalidField('type', 'Invalid codec profile type');
+  }
+  return {
+    ...value,
+    type: 'AudioCodec',
+    limitations: Array.isArray(value.limitations)
+      ? value.limitations.map(coreLimitation)
+      : value.limitations,
+  };
 }
 
-/** Translate only native bitrate fields; leave other validation to the core. */
+function assertNativeProtocol(value: unknown) {
+  if (value !== 'http' && value !== 'hls') {
+    invalidField('protocol', 'Invalid protocol');
+  }
+}
+
+function assertNativeProtocols(
+  { directPlayProfiles, transcodingProfiles }: Record<string, unknown>,
+) {
+  if (Array.isArray(directPlayProfiles)) {
+    for (const profile of directPlayProfiles) {
+      if (isObject(profile) && Array.isArray(profile.protocols)) {
+        profile.protocols.forEach(assertNativeProtocol);
+      }
+    }
+  }
+  if (Array.isArray(transcodingProfiles)) {
+    for (const profile of transcodingProfiles) {
+      if (isObject(profile)) assertNativeProtocol(profile.protocol);
+    }
+  }
+}
+
+/** Translate native units and enums; leave the rest of validation to the core. */
 export function capabilitiesInput(value: unknown, maxBytes: number): unknown {
   if (new TextEncoder().encode(JSON.stringify(value)).length > maxBytes) {
     fail(413, 'too_large', 'Playback capabilities are too large');
   }
   if (!isObject(value)) return value;
+  assertNativeProtocols(value);
   if (Object.hasOwn(value, 'maxAudioBitrate')) unknownField('maxAudioBitrate');
   if (Object.hasOwn(value, 'maxTranscodingAudioBitrate')) {
     unknownField('maxTranscodingAudioBitrate');
@@ -72,24 +119,26 @@ export function capabilitiesInput(value: unknown, maxBytes: number): unknown {
 type CodecProfile = NonNullable<PlaybackCapabilities['codecProfiles']>[number];
 type Limitation = NonNullable<CodecProfile['limitations']>[number];
 
-function nativeLimitation(limitation: Limitation): Limitation {
-  return limitation.name === 'audioBitrate'
-    ? {
-      ...limitation,
-      name: 'audioBitrateKbps',
-      values: limitation.values.map(bitrateLimitationInKbps),
-    }
-    : limitation;
+function nativeLimitation({ name, comparison, values, required }: Limitation) {
+  const isBitrate = name === 'audioBitrate';
+  return {
+    name: isBitrate ? 'audioBitrateKbps' : name,
+    comparison: comparison[0].toLowerCase() + comparison.slice(1),
+    values: isBitrate ? values.map(bitrateLimitationInKbps) : values,
+    isRequired: required,
+  };
 }
 
 function bitrateLimitationInKbps(value: string): string {
   return String(Number(value) / bitsPerKbps);
 }
 
-function nativeCodecProfile(profile: CodecProfile): CodecProfile {
-  return profile.limitations === undefined
-    ? profile
-    : { ...profile, limitations: profile.limitations.map(nativeLimitation) };
+function nativeCodecProfile({ limitations, ...profile }: CodecProfile) {
+  return {
+    ...profile,
+    type: 'audioCodec',
+    limitations: limitations?.map(nativeLimitation),
+  };
 }
 
 export function capabilitiesPayload(value: PlaybackCapabilities | null) {

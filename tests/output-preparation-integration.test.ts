@@ -295,7 +295,7 @@ Deno.test({
       );
       assertEquals(retry.status, 200, await retry.clone().text());
       const pending = (await retry.json()).speaker;
-      assertEquals(pending.adopted, false);
+      assertEquals(pending.isAdopted, false);
       assert(
         pending.state.connection !== 'connected',
         'retry acceptance does not claim a connected session',
@@ -860,7 +860,7 @@ Deno.test({
       const t = await setup();
       try {
         t.announce('up');
-        assertEquals((await t.read())[0].adopted, false);
+        assertEquals((await t.read())[0].isAdopted, false);
         await t.own('/outputs/set', 'PUT', { outputs: [id] });
         await t.own(`/outputs/${id}`, 'PUT', { volume: 37 });
         assertEquals((await t.queue()).count, 1);
@@ -873,7 +873,7 @@ Deno.test({
         const packets = fake.sessions[0].audioPackets;
         t.announce('down');
         let row = (await t.read())[0];
-        assertEquals([row.adopted, row.discovered, row.selected], [
+        assertEquals([row.isAdopted, row.isDiscovered, row.isSelected], [
           false,
           false,
           true,
@@ -881,7 +881,7 @@ Deno.test({
         await until(() => fake.sessions[0].audioPackets > packets + 30);
         t.announce('up');
         row = (await t.read())[0];
-        assertEquals([row.adopted, row.discovered, row.volume], [
+        assertEquals([row.isAdopted, row.isDiscovered, row.volume], [
           false,
           true,
           37,
@@ -900,7 +900,7 @@ Deno.test({
         assertEquals((await next.own('/queue')).count, 1);
         assertEquals((await next.own('/player')).state, 'pause');
         next.announce('up');
-        assertEquals((await next.read())[0].selected, false);
+        assertEquals((await next.read())[0].isSelected, false);
         await next.own('/outputs/set', 'PUT', { outputs: [id] });
         await next.own(`/outputs/${id}`, 'PUT', { volume: 43 });
         await next.play();
@@ -912,20 +912,20 @@ Deno.test({
           (await next.f.login('cookie')).credential,
         );
         assertEquals(adopt.status, 200, await adopt.clone().text());
-        assertEquals((await adopt.json()).speaker.adopted, true);
+        assertEquals((await adopt.json()).speaker.isAdopted, true);
       } finally {
         await next.close();
       }
       const adopted = await setup();
       try {
         const row = (await adopted.read())[0];
-        assertEquals([row.id, row.adopted, row.selected, row.volume], [
+        assertEquals([row.id, row.isAdopted, row.isSelected, row.volume], [
           id,
           true,
           true,
           43,
         ]);
-        assertEquals(row.discovered, false);
+        assertEquals(row.isDiscovered, false);
         assertEquals((await adopted.own('/queue')).count, 1);
         await adopted.audio(2);
         assertEquals((await adopted.f.store.speakers.loadAdopted()).length, 1);

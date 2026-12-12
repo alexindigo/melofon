@@ -168,11 +168,13 @@ async function read(
   assertEquals(response.headers.get('cache-control'), 'private, no-store');
   assertEquals(response.headers.get('etag'), null);
   const body = await response.json() as {
-    playlists: (Omit<PlaylistRow, 'owner' | 'ownerId' | 'changedAtMs'> & {
-      owner: { id: string; username: string };
-      artwork: null;
-      updatedAtMs: number;
-    })[];
+    playlists:
+      (Omit<PlaylistRow, 'owner' | 'ownerId' | 'changedAtMs' | 'public'> & {
+        isPublic: boolean;
+        owner: { id: string; username: string };
+        artwork: null;
+        updatedAtMs: number;
+      })[];
     total: number;
     offset: number;
     limit: number;
@@ -222,11 +224,18 @@ Deno.test('API song playlists: core own/public/admin visibility agrees with the 
           assert(legacy.some((p) => p.id === row.id));
           const detail = await f.playlists.get(username, row.id);
           assert(detail);
-          const { trackIds: _tracks, owner, ownerId, changedAtMs, ...summary } =
-            detail;
+          const {
+            trackIds: _tracks,
+            owner,
+            ownerId,
+            changedAtMs,
+            public: isPublic,
+            ...summary
+          } = detail;
           assertEquals(row, {
             ...summary,
             owner: { id: ownerId, username: owner },
+            isPublic,
             artwork: null,
             updatedAtMs: changedAtMs,
           });
@@ -236,9 +245,9 @@ Deno.test('API song playlists: core own/public/admin visibility agrees with the 
             'createdAtMs',
             'durationMs',
             'id',
+            'isPublic',
             'name',
             'owner',
-            'public',
             'songCount',
             'updatedAtMs',
           ]);

@@ -14,28 +14,28 @@ const declaration = {
   directPlayProfiles: [{
     containers: [' MP3 ', 'mp3'],
     audioCodecs: ['MP3'],
-    protocols: ['HTTP'],
+    protocols: ['http'],
     maxAudioChannels: 2,
   }],
   transcodingProfiles: [{
     container: 'MP3',
     audioCodec: 'MP3',
-    protocol: 'HTTP',
+    protocol: 'http',
     maxAudioChannels: 2,
   }],
   codecProfiles: [{
-    type: 'AudioCodec',
+    type: 'audioCodec',
     name: 'MP3',
     limitations: [{
       name: 'audioSamplerate',
-      comparison: 'LessThanEqual',
+      comparison: 'lessThanEqual',
       values: ['048000', '48000'],
-      required: true,
+      isRequired: true,
     }, {
       name: 'audioProfile',
-      comparison: 'NotEquals',
+      comparison: 'notEquals',
       values: ['HIGH'],
-      required: false,
+      isRequired: false,
     }],
   }],
 };
@@ -57,18 +57,18 @@ const normalized = {
     maxAudioChannels: 2,
   }],
   codecProfiles: [{
-    type: 'AudioCodec',
+    type: 'audioCodec',
     name: 'mp3',
     limitations: [{
       name: 'audioSamplerate',
-      comparison: 'LessThanEqual',
+      comparison: 'lessThanEqual',
       values: ['48000'],
-      required: true,
+      isRequired: true,
     }, {
       name: 'audioProfile',
-      comparison: 'NotEquals',
+      comparison: 'notEquals',
       values: ['high'],
-      required: false,
+      isRequired: false,
     }],
   }],
 };
@@ -232,44 +232,44 @@ Deno.test('API stream capabilities: invalid, oversized and unauthenticated write
       ...[
         {
           name: 'nonsense',
-          comparison: 'Equals',
+          comparison: 'equals',
           values: ['2'],
-          required: true,
+          isRequired: true,
         },
         {
           name: ['audioChannels'],
-          comparison: 'Equals',
+          comparison: 'equals',
           values: ['2'],
-          required: true,
+          isRequired: true,
         },
         {
           name: 'audioChannels',
           comparison: 'Unknown',
           values: ['2'],
-          required: true,
+          isRequired: true,
         },
         {
           name: 'audioChannels',
-          comparison: 'Equals',
+          comparison: 'equals',
           values: [],
-          required: true,
+          isRequired: true,
         },
         {
           name: 'audioChannels',
-          comparison: 'Equals',
+          comparison: 'equals',
           values: ['NaN'],
-          required: true,
+          isRequired: true,
         },
         {
           name: 'audioSamplerate',
-          comparison: 'Equals',
+          comparison: 'equals',
           values: ['48000'],
-          required: 'true',
+          isRequired: 'true',
         },
       ].map((lim) => ({
         ...declaration,
         codecProfiles: [{
-          type: 'AudioCodec',
+          type: 'audioCodec',
           name: 'mp3',
           limitations: [lim],
         }],
@@ -344,6 +344,56 @@ Deno.test('API stream capabilities: invalid, oversized and unauthenticated write
   }
 });
 
+Deno.test('API stream capabilities: HTTP rejects legacy enum casing without changing the declaration', async () => {
+  const f = await apiFixture();
+  try {
+    const { credential } = await f.login();
+    const accepted = await f.json(path, 'PUT', declaration, credential);
+    assertEquals(accepted.status, 200);
+    await accepted.body?.cancel();
+
+    const [direct] = declaration.directPlayProfiles;
+    const [transcode] = declaration.transcodingProfiles;
+    const [codec] = declaration.codecProfiles;
+    const limitation = {
+      name: 'audioChannels',
+      comparison: 'equals',
+      values: ['2'],
+      isRequired: true,
+    };
+    for (
+      const [change, field] of [
+        [
+          { directPlayProfiles: [{ ...direct, protocols: ['HTTP'] }] },
+          'protocol',
+        ],
+        [
+          { transcodingProfiles: [{ ...transcode, protocol: 'HLS' }] },
+          'protocol',
+        ],
+        [{ codecProfiles: [{ ...codec, type: 'AudioCodec' }] }, 'type'],
+        [{ codecProfiles: [{ ...codec, type: 'audioCODEC' }] }, 'type'],
+        [{
+          codecProfiles: [{
+            ...codec,
+            limitations: [{ ...limitation, comparison: 'Equals' }],
+          }],
+        }, 'comparison'],
+      ] as const
+    ) {
+      await error(
+        await f.json(path, 'PUT', { ...declaration, ...change }, credential),
+        400,
+        'invalid_field',
+        field,
+      );
+      assertEquals(await read(f, credential), { capabilities: normalized });
+    }
+  } finally {
+    await f.close();
+  }
+});
+
 Deno.test('stream capabilities core: validates without the hat and enforces session ownership and lifecycle', async () => {
   // The core and persisted sessions still use bits/s and their original keys.
   const {
@@ -355,6 +405,32 @@ Deno.test('stream capabilities core: validates without the hat and enforces sess
     ...inputRest,
     maxAudioBitrate: maxInput * 1000,
     maxTranscodingAudioBitrate: transcodeInput * 1000,
+    directPlayProfiles: [{
+      ...inputRest.directPlayProfiles[0],
+      protocols: ['HTTP'],
+    }],
+    transcodingProfiles: [{
+      ...inputRest.transcodingProfiles[0],
+      protocol: 'HTTP',
+    }],
+    codecProfiles: [{
+      type: 'AudioCodec',
+      name: 'MP3',
+      limitations: [
+        {
+          name: 'audioSamplerate',
+          comparison: 'LessThanEqual',
+          values: ['048000', '48000'],
+          required: true,
+        },
+        {
+          name: 'audioProfile',
+          comparison: 'NotEquals',
+          values: ['HIGH'],
+          required: false,
+        },
+      ],
+    }],
   };
   const {
     maxAudioBitrateKbps: maxOutput,
@@ -365,6 +441,24 @@ Deno.test('stream capabilities core: validates without the hat and enforces sess
     ...outputRest,
     maxAudioBitrate: maxOutput * 1000,
     maxTranscodingAudioBitrate: transcodeOutput * 1000,
+    codecProfiles: [{
+      type: 'AudioCodec',
+      name: 'mp3',
+      limitations: [
+        {
+          name: 'audioSamplerate',
+          comparison: 'LessThanEqual',
+          values: ['48000'],
+          required: true,
+        },
+        {
+          name: 'audioProfile',
+          comparison: 'NotEquals',
+          values: ['high'],
+          required: false,
+        },
+      ],
+    }],
   };
   const f = await authFixture();
   try {

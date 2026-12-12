@@ -1,16 +1,75 @@
-import type { HatRequest, SpeakerListEntry } from './types.ts';
+import type {
+  HatRequest,
+  SpeakerListEntry,
+  SpeakerPairingView,
+} from './types.ts';
 import { invalidField } from './errors.ts';
 import { nullableWireId } from './ids.ts';
 
 export function speakerPayload(speaker: SpeakerListEntry) {
-  if (!('playerId' in speaker)) return speaker;
-  const { preparation, ...state } = speaker.state;
+  const { ignored, adopted, discovered } = speaker;
+  const flags = {
+    isIgnored: ignored,
+    isAdopted: adopted,
+    isDiscovered: discovered,
+  };
+  if (!('playerId' in speaker)) return { id: speaker.id, ...flags };
+  const {
+    ignored: _ignored,
+    adopted: _adopted,
+    discovered: _discovered,
+    selected,
+    linked,
+    playerId,
+    protocol,
+    abilities,
+    state,
+    ...restSpeaker
+  } = speaker;
+  const { preparation, authentication, pairing, ...restState } = state;
   const { expiresAt, ...rest } = preparation;
   return {
-    ...speaker,
-    playerId: nullableWireId(speaker.playerId),
-    state: { ...state, preparation: { ...rest, expiresAtMs: expiresAt } },
+    ...restSpeaker,
+    ...flags,
+    protocol: protocol === 'AirPlay' ? 'airplay' : protocol,
+    isSelected: selected,
+    isLinked: linked,
+    playerId: nullableWireId(playerId),
+    abilities: abilities === null ? null : {
+      isVolumeSupported: abilities.volume,
+      isSeekSupported: abilities.seek,
+      isPinSupported: abilities.pin,
+      isPasswordSupported: abilities.password,
+      formats: abilities.formats,
+    },
+    state: {
+      ...restState,
+      authentication: authentication === 'authentication_required'
+        ? 'authenticationRequired'
+        : authentication,
+      pairing: pairing === undefined ? undefined : pairingPayload(pairing),
+      preparation: { ...rest, expiresAtMs: expiresAt },
+    },
   };
+}
+
+export function pairingPayload({ state, saved, ...rest }: SpeakerPairingView) {
+  return {
+    ...rest,
+    state: state === 'awaiting_pin' ? 'awaitingPin' : state,
+    isSaved: saved,
+  };
+}
+
+export function speakerRegistrationInput(body: Record<string, unknown>) {
+  const { protocol } = body;
+  if (protocol === 'airplay') return { ...body, protocol: 'AirPlay' };
+  if (
+    typeof protocol === 'string' && protocol.trim().toLowerCase() === 'airplay'
+  ) {
+    invalidField('protocol', 'Expected airplay');
+  }
+  return body;
 }
 
 export function speakerOptions(request: HatRequest) {

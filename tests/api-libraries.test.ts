@@ -82,7 +82,7 @@ async function fixture() {
   const idle = async () => {
     for (let n = 0; n < 500; n++) {
       const value = await status();
-      if (!value.scanning) return value;
+      if (!value.isScanning) return value;
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     throw new Error('scan did not finish');
@@ -168,12 +168,12 @@ Deno.test('write contract: a scan returns 202 while work is still in progress', 
     assertEquals(response.status, 202);
     const body = await response.json();
     assertEquals(Object.keys(body), ['scan']);
-    assertEquals(body.scan.scanning, true);
+    assertEquals(body.scan.isScanning, true);
     await hold.entered;
-    assertEquals((await f.status()).scanning, true);
+    assertEquals((await f.status()).isScanning, true);
     hold.release();
     const finished = await f.idle();
-    assertEquals(finished.scanning, false);
+    assertEquals(finished.isScanning, false);
     assertEquals(finished.lastError, null);
   } finally {
     hold?.release();
@@ -240,7 +240,7 @@ Deno.test('API libraries: canonical paths, every validation code and atomic disj
       (await (await f.get(`${base}/libraries/${a.id}`, f.credential)).json())
         .library;
     assertEquals(unchanged, a);
-    assertEquals(stats.songs, 0);
+    assertEquals(stats.songCount, 0);
     assertEquals(stats.lastScanMode, 'full');
     const storedStats = await f.store.scan.stats(a.id);
     assert(storedStats);
@@ -315,7 +315,7 @@ Deno.test('API libraries: mutation during an in-flight scan cannot publish remov
     const first = await f.add(`${f.root}/first`, 'First');
     await hold.entered;
     const running = await f.status();
-    assertEquals(running.scanning, true);
+    assertEquals(running.isScanning, true);
     assert(Number.isInteger(running.startedAtMs));
     assertEquals(running.startedAtMs, running.lastScanStartedAtMs);
     assertEquals('startedAt' in running, false);
@@ -578,7 +578,7 @@ Deno.test('API scans: status preserves fields, failures end with lastError and a
   try {
     await f.state.set('scan.progressIntervalMs', '60000');
     assertEquals(await f.status(), {
-      scanning: false,
+      isScanning: false,
       count: 0,
       folderCount: 0,
       lastScanEndedAtMs: null,
@@ -590,7 +590,7 @@ Deno.test('API scans: status preserves fields, failures end with lastError and a
     f.fail(true);
     await f.add(`${f.root}/music`);
     const failed = await f.idle();
-    assertEquals(failed.scanning, false);
+    assertEquals(failed.isScanning, false);
     assertEquals(failed.lastError, 'fixture scan failure');
     assertEquals(failed.lastScanEndedAtMs, null);
     assertEquals(
@@ -605,7 +605,7 @@ Deno.test('API scans: status preserves fields, failures end with lastError and a
     const response = await f.json(`${base}/scans`, 'POST', {}, f.credential);
     assertEquals(response.status, 202);
     const started = (await response.json()).scan;
-    assertEquals(started.scanning, true);
+    assertEquals(started.isScanning, true);
     assertEquals(started.lastError, null);
     const concurrent = await f.json(`${base}/scans`, 'POST', {}, f.credential);
     assertEquals(concurrent.status, 202);

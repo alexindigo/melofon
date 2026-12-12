@@ -12,15 +12,15 @@ Deno.test('API sessions: two devices, selective revoke, ownership, and sign out 
     for (const session of sessions) {
       assertEquals(Object.keys(session).sort(), [
         'createdAtMs',
-        'current',
         'deviceName',
         'id',
+        'isCurrent',
         'lastUsedAtMs',
         'userAgent',
       ]);
       unixMs(session.createdAtMs);
       unixMs(session.lastUsedAtMs);
-      assertEquals(session.current, session.id === a.body.me.session.id);
+      assertEquals(session.isCurrent, session.id === a.body.me.session.id);
       assertEquals(session.userAgent, 'Melofon API test');
     }
     let response = await f.json(

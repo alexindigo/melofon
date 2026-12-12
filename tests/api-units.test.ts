@@ -29,21 +29,22 @@ Deno.test('native stream options floor milliseconds to whole core seconds', () =
 });
 
 Deno.test('native capability mappers convert ceilings and only bitrate limitation values', () => {
-  const comparison = { comparison: 'Equals', required: true };
-  const other = { ...comparison, name: 'audioChannels', values: ['2'] };
-  const profile = { type: 'AudioCodec', name: 'mp3' };
+  const comparison = { comparison: 'equals', isRequired: true };
+  const coreComparison = { comparison: 'Equals', required: true };
+  const other = { name: 'audioChannels', values: ['2'] };
   const native = {
     name: 'Browser',
     platform: 'Linux',
     maxAudioBitrateKbps: 320,
     maxTranscodingAudioBitrateKbps: 192,
     codecProfiles: [{
-      ...profile,
+      type: 'audioCodec',
+      name: 'mp3',
       limitations: [{
         ...comparison,
         name: 'audioBitrateKbps',
         values: ['64', '160'],
-      }, other],
+      }, { ...comparison, ...other }],
     }],
   };
   const core = {
@@ -52,12 +53,13 @@ Deno.test('native capability mappers convert ceilings and only bitrate limitatio
     maxAudioBitrate: 320000,
     maxTranscodingAudioBitrate: 192000,
     codecProfiles: [{
-      ...profile,
+      type: 'AudioCodec',
+      name: 'mp3',
       limitations: [{
-        ...comparison,
+        ...coreComparison,
         name: 'audioBitrate',
         values: ['64000', '160000'],
-      }, other],
+      }, { ...coreComparison, ...other }],
     }],
   };
   assertEquals(capabilitiesInput(native, 65536), core);

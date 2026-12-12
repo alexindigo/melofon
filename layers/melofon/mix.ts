@@ -9,7 +9,7 @@ import { artistReference, browseArtwork } from './browse-payloads.ts';
 import { core, fail } from './errors.ts';
 
 /** Typed catalog mixes use the reference owner, separate from saved stations. */
-export async function radioResponse(
+export async function mixResponse(
   request: HatRequest,
   context: HatContext,
   type: 'song' | 'album' | 'artist',
@@ -55,7 +55,7 @@ export async function radioResponse(
       { type, folderId },
     );
   }
-  if (ids === null) fail(404, 'not_found', 'Radio seed not found');
+  if (ids === null) fail(404, 'not_found', 'Mix seed not found');
   const songs: SongRow[] = [];
   for (const id of ids) {
     const song = await context.app.library.getSong(id);

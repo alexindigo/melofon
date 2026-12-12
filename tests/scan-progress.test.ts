@@ -142,7 +142,7 @@ Deno.test('scan progress: live HTTP fields, throttled socket events, OwnTone upd
     await response.json();
     await gate.entered.promise;
     const during = (await f.getApi('admin/scans/current')).scan;
-    assertEquals(during.scanning, true);
+    assertEquals(during.isScanning, true);
     assertEquals(during.phase, 'reading');
     assertEquals(during.mode, 'full');
     assertEquals(during.scope, {});
@@ -307,10 +307,10 @@ Deno.test('scan statistics: whole-library published totals, null before scan, pa
     const files = (await f.store.catalog.scanFilesSnapshot()).filter((s) =>
       s.libraryId === a.id
     );
-    assertEquals(stats.songs, 2);
-    assertEquals(stats.files, 2);
-    assertEquals(stats.albums, 2);
-    assertEquals(stats.artists, 1);
+    assertEquals(stats.songCount, 2);
+    assertEquals(stats.fileCount, 2);
+    assertEquals(stats.albumCount, 2);
+    assertEquals(stats.artistCount, 1);
     assertEquals(stats.sizeBytes, files.reduce((n, s) => n + s.stat.size!, 0));
     assertEquals(
       stats.durationMs,
@@ -318,8 +318,8 @@ Deno.test('scan statistics: whole-library published totals, null before scan, pa
     );
     assert(stats.durationMs > 0);
     assert(stats.sizeBytes > 0);
-    assertEquals(stats.problems, 0);
-    assertEquals(stats.available, true);
+    assertEquals(stats.problemCount, 0);
+    assertEquals(stats.isAvailable, true);
     assertEquals(stats.lastScanMode, 'full');
     assert(Number.isInteger(stats.lastScanStartedAtMs));
     assert(Number.isInteger(stats.lastScanEndedAtMs));
@@ -327,15 +327,15 @@ Deno.test('scan statistics: whole-library published totals, null before scan, pa
     const bStats = (await library(b.id)).stats;
     await f.write('A', 'one/new.mp3', 'New');
     await f.scan({ folder: { libraryId: a.id, path: 'one' } });
-    assertEquals((await library(a.id)).stats.songs, 3);
+    assertEquals((await library(a.id)).stats.songCount, 3);
     assertEquals((await library(a.id)).stats.lastScanMode, 'quick');
     assertEquals((await library(b.id)).stats, bStats);
     await Deno.rename(`${f.root}/A`, `${f.root}/A-offline`);
     await f.scan({ libraries: [a.id] });
     const unavailable = (await library(a.id)).stats;
-    assertEquals(unavailable.songs, 3);
-    assertEquals(unavailable.available, false);
-    assertEquals(unavailable.problems, 1);
+    assertEquals(unavailable.songCount, 3);
+    assertEquals(unavailable.isAvailable, false);
+    assertEquals(unavailable.problemCount, 1);
     await f.close();
     f = await scanFixture({ storeDir: dir });
     assertEquals((await library(a.id)).stats, unavailable);

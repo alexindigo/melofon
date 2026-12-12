@@ -1,10 +1,13 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core } from '#melofon/errors.ts';
+import { pluginDetailPayload } from '#melofon/admin-payloads.ts';
 export default function (request: HatRequest, context: HatContext) {
   return core(async () => ({
-    plugin: await context.app.plugins.get(
-      context.state.user.id,
-      request.params.id,
+    plugin: pluginDetailPayload(
+      await context.app.plugins.get(
+        context.state.user.id,
+        request.params.id,
+      ),
     ),
   }));
 }

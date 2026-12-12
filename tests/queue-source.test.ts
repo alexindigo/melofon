@@ -222,7 +222,7 @@ Deno.test('typed queue: mixed catalog/station/URL rows project safely through re
         artistName: null,
         durationMs: null,
         mode: 'live',
-        seekable: false,
+        isSeekable: false,
         streamTitle: 'Artist - On air',
       });
       assert(!JSON.stringify(body).includes('private-query'));

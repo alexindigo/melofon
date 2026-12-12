@@ -201,7 +201,7 @@ Deno.test('API browse cache: scans and source add/edit/path/remove invalidate co
     assertNotEquals(next.etag, prior.etag);
     assertEquals(
       next.body.libraries.find((l: { name: string }) => l.name === 'Offline')
-        .available,
+        .isAvailable,
       true,
     );
     prior = next;

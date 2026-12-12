@@ -9,7 +9,8 @@ import { createPlugins } from '../src/plugins.ts';
 import { createSettings } from '../src/settings.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { createScan } from '../src/scan.ts';
-import type { Plugin, PluginDetail } from '../layers/melofon/types.ts';
+import type { Plugin } from '../layers/melofon/types.ts';
+import type { pluginDetailPayload } from '../layers/melofon/admin-payloads.ts';
 
 const base = '/api/v1/admin/plugins';
 const prefix = 'lookups.plugin.fixture';
@@ -163,7 +164,7 @@ async function get(
   f: Fixture,
   credential: string,
   id = 'fixture',
-): Promise<PluginDetail> {
+): Promise<ReturnType<typeof pluginDetailPayload>> {
   const response = await f.get(`${base}/${id}`, credential, {
     Origin: f.origin,
   });
@@ -177,7 +178,7 @@ async function changed(
   f: Fixture,
   credential: string,
   body: unknown,
-): Promise<PluginDetail> {
+): Promise<ReturnType<typeof pluginDetailPayload>> {
   const r = await patch(f, credential, body);
   assertEquals(r.status, 200, await r.clone().text());
   return (await r.json()).plugin;
@@ -223,7 +224,7 @@ Deno.test('API plugins: shipped, overridden and broken discovery, truthful state
       assertEquals(p.origin, 'builtin');
       assertEquals(p.state, 'ready');
       assertEquals(p.discovery, 'startup');
-      assertEquals((await get(f, credential, id)).enabled, true);
+      assertEquals((await get(f, credential, id)).isEnabled, true);
       assert(p.capabilities.length > 0);
       assert(p.network.requestedHosts.length > 0);
       assertEquals(p.network.approvedHosts, []);
@@ -270,7 +271,7 @@ Deno.test('API plugins: shipped, overridden and broken discovery, truthful state
       token: { isSet: false },
       optional: null,
     });
-    assertEquals(p.enabled, true);
+    assertEquals(p.isEnabled, true);
     assertEquals(p.hosts, []);
     assertEquals(
       p.settings.revisions,
@@ -316,7 +317,7 @@ Deno.test('API plugins: admin placement, core role checks, cookie/Bearer and inh
         await f.json(
           `${base}/fixture`,
           'PATCH',
-          { enabled: false },
+          { isEnabled: false },
           credential,
         ),
         status,
@@ -393,7 +394,7 @@ Deno.test('API plugins: admin placement, core role checks, cookie/Bearer and inh
       400,
       'not_json',
     );
-    assertEquals((await get(f, cookie.credential)).enabled, true);
+    assertEquals((await get(f, cookie.credential)).isEnabled, true);
     await f.auth.users.setRole(f.admin.id, user.user.id, 'admin');
     assertEquals((await f.plugins.list(user.user.id)).plugins.length, 5);
     await f.auth.users.setRole(f.admin.id, user.user.id, 'user');
@@ -417,8 +418,8 @@ Deno.test('API plugins: disable stops an active worker and its job waits; enable
       h.plugin.id === 'fixture'
     )!.generation;
     assert(generation);
-    const disabled = await changed(f, credential, { enabled: false });
-    assertEquals(disabled.enabled, false);
+    const disabled = await changed(f, credential, { isEnabled: false });
+    assertEquals(disabled.isEnabled, false);
     assertEquals(disabled.state, 'disabled');
     assertEquals(
       f.runner.hosts.find((h) => h.plugin.id === 'fixture')!.generation,
@@ -428,8 +429,8 @@ Deno.test('API plugins: disable stops an active worker and its job waits; enable
     assertEquals((await f.stats()).active, 0);
     f.block();
     held.resolve();
-    const enabled = await changed(f, credential, { enabled: true });
-    assertEquals(enabled.enabled, true);
+    const enabled = await changed(f, credential, { isEnabled: true });
+    assertEquals(enabled.isEnabled, true);
     assert(['starting', 'ready'].includes(enabled.state));
     await ready(f, credential);
     await eventually(async () => (await f.stats()).done === 1);
@@ -456,7 +457,7 @@ Deno.test('API plugins: requested-host subsets only, wildcard narrowing and imme
       ], ['fixture.test', '*.test']]
     ) {
       await failure(
-        await patch(f, credential, { enabled: false, hosts }),
+        await patch(f, credential, { isEnabled: false, hosts }),
         'host_not_requested',
       );
       assertEquals(await get(f, credential), before);
@@ -529,7 +530,7 @@ Deno.test('API plugins: one atomic a6 batch, shared revisions, stale conflict, v
     ) {
       await failure(
         await patch(f, credential, {
-          enabled: false,
+          isEnabled: false,
           hosts: ['fixture.test'],
           settings,
         }),
@@ -542,7 +543,7 @@ Deno.test('API plugins: one atomic a6 batch, shared revisions, stale conflict, v
     }
     assertEquals(f.settingNotifications.length, count);
     const first = await changed(f, credential, {
-      enabled: false,
+      isEnabled: false,
       hosts: ['fixture.test'],
       settings: { label: 'new', count: 5 },
       revisions: { enabled: 0, hosts: 0, label: 0, count: 0 },
@@ -579,7 +580,7 @@ Deno.test('API plugins: one atomic a6 batch, shared revisions, stale conflict, v
     }
     const conflict = await failure(
       await patch(f, credential, {
-        enabled: true,
+        isEnabled: true,
         settings: { label: 'stale' },
         revisions: { enabled: 0 },
       }),
@@ -617,11 +618,11 @@ Deno.test('API plugins: one atomic a6 batch, shared revisions, stale conflict, v
       'revision_conflict',
     );
     const reset = await changed(f, credential, {
-      enabled: null,
+      isEnabled: null,
       hosts: null,
       settings: { label: null, count: null },
     });
-    assertEquals(reset.enabled, true);
+    assertEquals(reset.isEnabled, true);
     assertEquals(reset.hosts, []);
     assertEquals(reset.settings.values.label, 'original');
     assertEquals(reset.settings.values.count, 2);
@@ -658,14 +659,14 @@ Deno.test('API plugins: form settings named enabled and hosts have independent r
       revisions: { enabled: 0, hosts: 0 },
     });
     const after = await changed(f, credential, {
-      enabled: false,
+      isEnabled: false,
       hosts: ['fixture.test'],
       revisions: {
         'plugin.enabled': form.settings.revisions['plugin.enabled'],
         'plugin.hosts': form.settings.revisions['plugin.hosts'],
       },
     });
-    assertEquals(after.enabled, false);
+    assertEquals(after.isEnabled, false);
     assertEquals(after.hosts, ['fixture.test']);
     assertEquals(after.settings.values, {
       enabled: 'new enabled',
@@ -677,7 +678,7 @@ Deno.test('API plugins: form settings named enabled and hosts have independent r
     assertEquals(after.settings.revisions['plugin.hosts'], 1);
     const conflict = await failure(
       await patch(f, credential, {
-        enabled: true,
+        isEnabled: true,
         settings: { hosts: 'stale' },
         revisions: { 'plugin.enabled': 0, hosts: 0 },
       }),
@@ -781,7 +782,7 @@ Deno.test('API plugins: real lifecycle and settings events reach admins only wit
       sockets.push(s);
       await s.ready();
     }
-    const disabled = await changed(f, admin.credential, { enabled: false });
+    const disabled = await changed(f, admin.credential, { isEnabled: false });
     assertEquals(disabled.state, 'disabled');
     await eventually(() =>
       [sockets[0], sockets[2]].every((s) =>
@@ -807,7 +808,7 @@ Deno.test('API plugins: real lifecycle and settings events reach admins only wit
     // Wait for the previous administrative send to drain before a new transition.
     await sleep(100);
     for (const s of sockets) s.frames.length = 0;
-    await changed(f, admin.credential, { enabled: true });
+    await changed(f, admin.credential, { isEnabled: true });
     await ready(f, admin.credential);
     await eventually(() =>
       sockets[0].frames.some((frame) =>

@@ -1,7 +1,9 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import { cp } from 'node:fs/promises';
 import { apiFixture, error } from './helpers/api.ts';
-import type { Hat } from '../layers/melofon/types.ts';
+import type { hatPayload } from '../layers/melofon/admin-payloads.ts';
+
+type Hat = ReturnType<typeof hatPayload>;
 
 const base = '/api/v1/admin/hats';
 
@@ -88,7 +90,7 @@ export default async (request, context) => {
         assertEquals(response.status, 200);
         return await response.json() as {
           hats: Hat[];
-          restartRequired: boolean;
+          isRestartRequired: boolean;
           offset: number;
           limit: number;
           total: number;
@@ -119,8 +121,8 @@ Deno.test('API hats: admin list exposes shipped and fixture lifecycle facts; eve
       const [method, path, body] of [
         ['GET', base, undefined],
         ['POST', `${base}/rescan`, {}],
-        ['PUT', `${base}/extra/active`, { active: true }],
-        ['PUT', `${base}/extra/active`, { active: false }],
+        ['PUT', `${base}/extra/active`, { isActive: true }],
+        ['PUT', `${base}/extra/active`, { isActive: false }],
       ] as const
     ) {
       await error(
@@ -131,27 +133,27 @@ Deno.test('API hats: admin list exposes shipped and fixture lifecycle facts; eve
       await error(await f.json(path, method, body), 401, 'unauthenticated');
     }
     const list = await f.list(admin.credential);
-    assertEquals(list.restartRequired, false);
+    assertEquals(list.isRestartRequired, false);
     for (const name of ['melofon', 'opensubsonic', 'owntone', 'share']) {
       const hat = list.hats.find((hat) => hat.name === name)!;
       assertEquals([
         hat.state,
-        hat.active,
-        hat.pendingRestart,
+        hat.isActive,
+        hat.isPendingRestart,
         hat.errors,
-        hat.setup,
+        hat.isSetup,
       ], ['active', true, false, [], false]);
     }
     const extra = list.hats.find((hat) => hat.name === 'extra')!;
     assertEquals(Object.keys(extra).sort(), [
-      'active',
       'errors',
+      'isActive',
+      'isPendingRestart',
+      'isSetup',
       'mounts',
       'name',
-      'pendingRestart',
       'ports',
       'settings',
-      'setup',
       'state',
     ]);
     assertEquals(extra.ports, { claimed: [12345], actual: [f.actual] });
@@ -175,7 +177,7 @@ Deno.test('API hats: admin list exposes shipped and fixture lifecycle facts; eve
       assert(hat.errors[0].file?.startsWith(`${f.root}/${name}`));
     }
     assertEquals(
-      list.hats.find((hat) => hat.name === 'setup-fixture')?.setup,
+      list.hats.find((hat) => hat.name === 'setup-fixture')?.isSetup,
       true,
     );
     const rescan = await f.json(`${base}/rescan`, 'POST', {}, admin.credential);
@@ -205,41 +207,41 @@ Deno.test('API hats: runtime activation opens a mapped port; deactivation keeps 
     let response = await f.json(
       `${base}/extra/active`,
       'PUT',
-      { active: true },
+      { isActive: true },
       admin.credential,
     );
     assertEquals(response.status, 200);
     let { hat } = await response.json();
-    assertEquals([hat.state, hat.active, hat.pendingRestart], [
+    assertEquals([hat.state, hat.isActive, hat.isPendingRestart], [
       'active',
       true,
       false,
     ]);
     response = await fetchExtra();
     assertEquals(await response.json(), { hat: 'extra' });
-    assertEquals((await f.list(admin.credential)).restartRequired, false);
+    assertEquals((await f.list(admin.credential)).isRestartRequired, false);
     response = await f.json(
       `${base}/extra/active`,
       'PUT',
-      { active: false },
+      { isActive: false },
       admin.credential,
     );
     assertEquals(response.status, 200);
     ({ hat } = await response.json());
-    assertEquals([hat.state, hat.active, hat.pendingRestart], [
+    assertEquals([hat.state, hat.isActive, hat.isPendingRestart], [
       'active',
       false,
       true,
     ]);
     response = await fetchExtra();
     assertEquals(await response.json(), { hat: 'extra' });
-    assertEquals((await f.list(admin.credential)).restartRequired, true);
+    assertEquals((await f.list(admin.credential)).isRestartRequired, true);
     assertEquals(f.notifications.slice(before), [['hats'], ['hats']]);
     await error(
       await f.json(
         `${base}/melofon/active`,
         'PUT',
-        { active: false },
+        { isActive: false },
         admin.credential,
       ),
       409,
@@ -247,14 +249,14 @@ Deno.test('API hats: runtime activation opens a mapped port; deactivation keeps 
     );
     await error(
       await f.json('/_melofon/api/v1/admin/hats/melofon/active', 'PUT', {
-        active: false,
+        isActive: false,
       }, admin.credential),
       409,
       'hat_self',
     );
     assertEquals(
       (await f.list(admin.credential)).hats.find((h) => h.name === 'melofon')
-        ?.active,
+        ?.isActive,
       true,
     );
   } finally {
@@ -286,17 +288,17 @@ Deno.test('API hats: rescan imports no code; found activation waits; failed/rese
     response = await f.json(
       `${base}/later/active`,
       'PUT',
-      { active: true },
+      { isActive: true },
       admin.credential,
     );
     assertEquals(response.status, 200);
     const { hat: later } = await response.json();
-    assertEquals([later.state, later.active, later.pendingRestart], [
+    assertEquals([later.state, later.isActive, later.isPendingRestart], [
       'found',
       true,
       true,
     ]);
-    assertEquals((await f.list(admin.credential)).restartRequired, true);
+    assertEquals((await f.list(admin.credential)).isRestartRequired, true);
     await assertRejects(() => Deno.stat(marker), Deno.errors.NotFound);
     response = await f.get('/later/probe');
     assertEquals(response.status, 404);
@@ -314,7 +316,7 @@ Deno.test('API hats: rescan imports no code; found activation waits; failed/rese
           await f.json(
             `${base}/${name}/active`,
             'PUT',
-            { active },
+            { isActive: active },
             admin.credential,
           ),
           status,
@@ -326,7 +328,7 @@ Deno.test('API hats: rescan imports no code; found activation waits; failed/rese
       await f.json(
         `${base}/extra/active`,
         'PUT',
-        { active: true },
+        { isActive: true },
         admin.credential,
       ),
       409,
@@ -335,7 +337,7 @@ Deno.test('API hats: rescan imports no code; found activation waits; failed/rese
     const extra = (await f.list(admin.credential)).hats.find((h) =>
       h.name === 'extra'
     )!;
-    assertEquals([extra.state, extra.active], ['loaded', false]);
+    assertEquals([extra.state, extra.isActive], ['loaded', false]);
     assertEquals(extra.errors[0].phase, 'activate');
     assertEquals(failed.message, extra.errors[0].message);
     assertEquals(
@@ -347,7 +349,7 @@ Deno.test('API hats: rescan imports no code; found activation waits; failed/rese
     response = await f.json(
       `${base}/extra/active`,
       'PUT',
-      { active: true },
+      { isActive: true },
       admin.credential,
     );
     assertEquals(response.status, 200);
@@ -368,7 +370,12 @@ Deno.test('API hats: repeated rescans replace discovery errors and retain load a
   try {
     const { credential } = await f.login('bearer');
     await error(
-      await f.json(`${base}/extra/active`, 'PUT', { active: true }, credential),
+      await f.json(
+        `${base}/extra/active`,
+        'PUT',
+        { isActive: true },
+        credential,
+      ),
       409,
       'activation_failed',
     );
@@ -385,9 +392,9 @@ Deno.test('API hats: repeated rescans replace discovery errors and retain load a
       assertEquals(response.status, 200);
       const body = await response.json() as {
         hats: Hat[];
-        restartRequired: boolean;
+        isRestartRequired: boolean;
       };
-      assertEquals(body.restartRequired, true);
+      assertEquals(body.isRestartRequired, true);
       assertEquals(await f.list(credential), {
         ...body,
         offset: 0,
@@ -408,7 +415,7 @@ Deno.test('API hats: repeated rescans replace discovery errors and retain load a
         'hat_changed',
       ]);
       assert(hat.errors[retained.length].message.includes('port'));
-      assertEquals(hat.pendingRestart, true);
+      assertEquals(hat.isPendingRestart, true);
     }
     assertEquals(await rescan(), first);
     assertEquals(await rescan(), first);
@@ -435,7 +442,7 @@ Deno.test('API hats: repeated rescans replace discovery errors and retain load a
         before.find((h) => h.name === hat.name)!.errors,
       );
       assertEquals(hat.errors.at(-1)?.code, 'hat_changed');
-      assertEquals(hat.pendingRestart, true);
+      assertEquals(hat.isPendingRestart, true);
     }
     assertEquals(await rescan(), restored);
   } finally {
@@ -452,7 +459,7 @@ Deno.test('API hats: active input and inherited JSON/Origin boundaries apply bef
     const path = `${base}/extra/active`;
     for (const active of [undefined, null, 'true', 1, [], {}]) {
       await error(
-        await f.json(path, 'PUT', { active }, bearer.credential),
+        await f.json(path, 'PUT', { isActive: active }, bearer.credential),
         400,
         'invalid_field',
       );
@@ -461,7 +468,7 @@ Deno.test('API hats: active input and inherited JSON/Origin boundaries apply bef
       await f.json(
         path,
         'PUT',
-        { active: true, extra: true },
+        { isActive: true, extra: true },
         bearer.credential,
       ),
       400,
@@ -509,7 +516,7 @@ Deno.test('API hats: active input and inherited JSON/Origin boundaries apply bef
       await f.json(
         path,
         'PUT',
-        { active: true, extra: 'x'.repeat(65536) },
+        { isActive: true, extra: 'x'.repeat(65536) },
         bearer.credential,
       ),
       413,
@@ -517,7 +524,7 @@ Deno.test('API hats: active input and inherited JSON/Origin boundaries apply bef
     );
     for (
       const [target, method, body] of [
-        [path, 'PUT', { active: true }],
+        [path, 'PUT', { isActive: true }],
         [`${base}/rescan`, 'POST', {}],
       ] as const
     ) {
@@ -538,13 +545,13 @@ Deno.test('API hats: active input and inherited JSON/Origin boundaries apply bef
     }
     assertEquals(
       (await f.list(bearer.credential)).hats.find((h) => h.name === 'extra')
-        ?.active,
+        ?.isActive,
       false,
     );
     const response = await f.json(
       path,
       'PUT',
-      { active: true },
+      { isActive: true },
       bearer.credential,
       null,
     );
@@ -566,7 +573,7 @@ Deno.test('API hats: core port checks fresh caller roles for every method and lo
     });
     const signed = await f.login('bearer', 'reader', 'password-reader');
     let response = await f.json(`${base}/service-probe/active`, 'PUT', {
-      active: true,
+      isActive: true,
     }, admin.credential);
     assertEquals(response.status, 200);
     await response.body?.cancel();
@@ -614,7 +621,7 @@ Deno.test('API hats: core port checks fresh caller roles for every method and lo
     await error(await f.get(base, signed.credential), 403, 'forbidden');
     assertEquals(
       (await f.list(admin.credential)).hats.find((h) => h.name === 'extra')
-        ?.active,
+        ?.isActive,
       false,
     );
   } finally {

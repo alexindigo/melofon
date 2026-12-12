@@ -107,7 +107,11 @@ function expectedNativeLyrics(entries: LyricsEntry[]) {
         value && typeof value === 'object' && !Array.isArray(value)
           ? Object.fromEntries(
             Object.entries(value).map(([key, entry]) => [
-              ['start', 'end', 'offset'].includes(key) ? `${key}Ms` : key,
+              key === 'synced'
+                ? 'isSynced'
+                : ['start', 'end', 'offset'].includes(key)
+                ? `${key}Ms`
+                : key,
               entry,
             ]),
           )

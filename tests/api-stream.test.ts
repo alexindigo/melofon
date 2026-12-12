@@ -254,26 +254,26 @@ Deno.test('API song stream: per-session negotiation, exact encoded facts and exp
     const limited = {
       ...direct,
       codecProfiles: [{
-        type: 'AudioCodec',
+        type: 'audioCodec',
         name: 'mp3',
         limitations: [
           {
             name: 'audioChannels',
-            comparison: 'Equals',
+            comparison: 'equals',
             values: ['1'],
-            required: true,
+            isRequired: true,
           },
           {
             name: 'audioSamplerate',
-            comparison: 'Equals',
+            comparison: 'equals',
             values: ['22050'],
-            required: true,
+            isRequired: true,
           },
           {
             name: 'audioBitrateKbps',
-            comparison: 'Equals',
+            comparison: 'equals',
             values: ['64'],
-            required: true,
+            isRequired: true,
           },
         ],
       }],

@@ -253,7 +253,7 @@ async function setup(
 async function storedPassword(response: Response) {
   assertEquals(response.status, 200);
   assertEquals(response.headers.get('cache-control'), 'private, no-store');
-  assertEquals(await response.json(), { password: { passwordSet: true } });
+  assertEquals(await response.json(), { password: { isSet: true } });
 }
 
 async function deletedPassword(response: Response) {

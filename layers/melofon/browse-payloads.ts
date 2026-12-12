@@ -93,7 +93,7 @@ export function podcastSummary(channel: PodcastChannel) {
 export function episodeSummary(episode: PodcastEpisode) {
   return {
     id: episode.id,
-    channelId: episode.channelId,
+    podcastId: episode.channelId,
     title: episode.title,
     description: episode.description,
     publishedAtMs: instantMs(episode.publishDate),
@@ -125,7 +125,7 @@ export function artistSummary(artist: ArtistGroupRow) {
 }
 
 export function librarySummary(library: Library) {
-  return { id: library.id, name: library.name, available: library.available };
+  return { id: library.id, name: library.name, isAvailable: library.available };
 }
 
 export function playlistSummary(playlist: PlaylistRow) {
@@ -134,7 +134,7 @@ export function playlistSummary(playlist: PlaylistRow) {
     name: playlist.name,
     comment: playlist.comment,
     owner: { id: playlist.ownerId, username: playlist.owner },
-    public: playlist.public,
+    isPublic: playlist.public,
     createdAtMs: playlist.createdAtMs,
     updatedAtMs: playlist.changedAtMs,
     songCount: playlist.songCount,
@@ -168,7 +168,7 @@ export function albumSummary(album: AlbumRow) {
       moods: metadata.moods,
       releaseDate: metadata.releaseDate,
       originalReleaseDate: metadata.originalReleaseDate,
-      compilation: metadata.compilation,
+      isCompilation: metadata.compilation,
       version: metadata.version,
       sortName: metadata.sortName,
       explicit: metadata.explicit,
@@ -205,9 +205,9 @@ function indexedMetadata(metadata: SongMetadata) {
     albumGain: metadata.albumGain,
     albumPeak: metadata.albumPeak,
     baseGain: metadata.baseGain,
-    recordingMbid: metadata.recordingMbid,
-    artistMbid: metadata.artistMbid,
-    albumArtistMbid: metadata.albumArtistMbid,
+    recordingMusicBrainzId: metadata.recordingMbid,
+    artistMusicBrainzId: metadata.artistMbid,
+    albumArtistMusicBrainzId: metadata.albumArtistMbid,
     isrc: metadata.isrc,
     genres: metadata.genres,
     moods: metadata.moods,
@@ -218,12 +218,12 @@ function indexedMetadata(metadata: SongMetadata) {
     bpm: metadata.bpm,
     explicit: metadata.explicit,
     discSubtitle: metadata.discSubtitle,
-    albumMbid: metadata.albumMbid,
+    albumMusicBrainzId: metadata.albumMbid,
     recordLabels: metadata.recordLabels,
     releaseTypes: metadata.releaseTypes,
     releaseDate: metadata.releaseDate,
     originalReleaseDate: metadata.originalReleaseDate,
-    compilation: metadata.compilation,
+    isCompilation: metadata.compilation,
     version: metadata.version,
     albumSortName: metadata.albumSortName,
   };

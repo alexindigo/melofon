@@ -89,7 +89,7 @@ test('A fans out a persisted natural fade while B stays gapless, through both fi
     await appendOther(f, 2);
     await f.server.call('/players/1', 'PATCH', {
       crossfadeMs: 100,
-      consume: true,
+      isConsumeEnabled: true,
     });
     const current = [1, 2].map((id) =>
       f.players.get(id).queueView().items[0].id
@@ -506,7 +506,7 @@ test('speculative failure never turns healthy A tail into a fade or disturbs B',
     await appendOther(f, 1);
     await f.server.call('/players/1', 'PATCH', {
       crossfadeMs: 100,
-      consume: true,
+      isConsumeEnabled: true,
     });
     const entries = f.players.get(1).queueView().items.map((e) => e.id);
     await start(f);

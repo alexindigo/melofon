@@ -215,7 +215,7 @@ test('invalid whole bodies and rejected auth/Origin never mutate settings or mod
       const response = await t.f.json('/api/v1/players/1', 'PATCH', {
         name: 'Should not rename',
         repeat: 'all',
-        consume: true,
+        isConsumeEnabled: true,
         crossfadeMs,
       }, t.credential);
       const error = await response.json();
@@ -225,7 +225,7 @@ test('invalid whole bodies and rejected auth/Origin never mutate settings or mod
       assertEquals([
         current.name,
         current.repeat,
-        current.consume,
+        current.isConsumeEnabled,
         current.crossfadeMs,
       ], ['Home', 'off', false, 0]);
     }

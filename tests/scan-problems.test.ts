@@ -66,10 +66,10 @@ Deno.test('scan problems: unreadable subtree keeps songs and stars, siblings con
     );
     for (
       const kind of [
-        'folder_unreadable',
-        'tags_unreadable',
-        'no_streams',
-        'fingerprint_failed',
+        'folderUnreadable',
+        'tagsUnreadable',
+        'noStreams',
+        'fingerprintFailed',
       ]
     ) {
       assert(
@@ -125,7 +125,7 @@ Deno.test('scan problems API caps results at 1000, validates query and protects 
       `admin/scans/last/problems?libraryId=${a.id}`,
     );
     assertEquals(result.problems.length, 1000);
-    assertEquals(result.truncated, true);
+    assertEquals(result.isTruncated, true);
     assertEquals(
       new Set(result.problems.map((p: { runId: string }) => p.runId)).size,
       1,
@@ -224,12 +224,12 @@ Deno.test('missing library: catalog and stars survive, availability warning and 
     assertEquals((await f.rest('getSong', { id: song.id })).song.title, 'Song');
     assertEquals((await f.rest('getStarred2')).starred2.song[0].id, song.id);
     assertEquals(
-      (await f.getApi('admin/libraries')).libraries[0].available,
+      (await f.getApi('admin/libraries')).libraries[0].isAvailable,
       false,
     );
     assertEquals(
       (await f.getApi('server')).server.warnings.filter((w: { code: string }) =>
-        w.code === 'library_unavailable'
+        w.code === 'libraryUnavailable'
       ).length,
       1,
     );
@@ -238,17 +238,17 @@ Deno.test('missing library: catalog and stars survive, availability warning and 
       (await f.getApi(`admin/scans/last/problems?libraryId=${a.id}`))
         .problems[0]
         .kind,
-      'root_unavailable',
+      'rootUnavailable',
     );
     await Deno.rename(`${f.root}/away`, `${f.root}/A`);
     await f.scan();
     assertEquals(
-      (await f.getApi('admin/libraries')).libraries[0].available,
+      (await f.getApi('admin/libraries')).libraries[0].isAvailable,
       true,
     );
     assertEquals(
       (await f.getApi('server')).server.warnings.filter((w: { code: string }) =>
-        w.code === 'library_unavailable'
+        w.code === 'libraryUnavailable'
       ),
       [],
     );
@@ -287,7 +287,7 @@ Deno.test('file read failures after tags preserve the old song and continue inde
     );
     assert(
       result.problems.some((p: { path: string; kind: string }) =>
-        p.path === 'one/a.mp3' && p.kind === 'tags_unreadable'
+        p.path === 'one/a.mp3' && p.kind === 'tagsUnreadable'
       ),
     );
   } finally {

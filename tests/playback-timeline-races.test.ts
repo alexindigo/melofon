@@ -86,7 +86,7 @@ test('failed speculative catalog decoder preserves A then pauses B under existin
   try {
     const c = await timelineControl(f);
     await c.add();
-    await c.modes({ consume: true });
+    await c.modes({ isConsumeEnabled: true });
     await c.command('play');
     const entries = f.playback.queueView().items;
     const a = f.playback.queueView().items[0].id;
@@ -331,7 +331,7 @@ for (
       await timelineUntil('future accepted', () => accepted.size >= 2);
       const generation = f.playback.playerView().generation;
       if (edit === 'move') await c.move(entries[1].id, 2);
-      if (edit === 'consume') await c.modes({ consume: true });
+      if (edit === 'consume') await c.modes({ isConsumeEnabled: true });
       if (edit === 'repeat') await c.modes({ repeat: 'single' });
       if (edit === 'clear') await c.remove();
       if (edit === 'unrelated-append') await c.add([f.songIds[2]]);

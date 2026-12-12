@@ -303,7 +303,7 @@ async function scan(server: Server, admin: string) {
       signal,
     );
     assertEquals(status.status, 200);
-    return !(await status.json()).scan.scanning;
+    return (await status.json()).scan.isScanning === false;
   }, 'HTTP-requested scan did not finish');
 }
 
@@ -551,7 +551,7 @@ Deno.test('API browse cold main: every route, personal isolation, WS publication
     }
     for (const credential of [alice, aliceBearer]) {
       for (const s of songs) {
-        for (const suffix of ['lyrics', 'playlists', 'radio']) {
+        for (const suffix of ['lyrics', 'playlists', 'mix']) {
           const path = `/songs/${s.id}/${suffix}`;
           const response = await server.get(path, credential, '*');
           assertEquals(response.status, 200, path);
@@ -563,10 +563,10 @@ Deno.test('API browse cold main: every route, personal isolation, WS publication
           const body = await response.json();
           publicFacts(body);
           assert(
-            Array.isArray(body[suffix === 'radio' ? 'songs' : suffix]),
+            Array.isArray(body[suffix === 'mix' ? 'songs' : suffix]),
             path,
           );
-          if (suffix === 'radio') {
+          if (suffix === 'mix') {
             assertEquals(
               new Set(body.songs.map((r: Song) => r.id)).size,
               body.songs.length,
@@ -586,10 +586,10 @@ Deno.test('API browse cold main: every route, personal isolation, WS publication
         }
       }
       for (const a of albums) {
-        await read(server, `/albums/${a.id}/radio`, credential, false);
+        await read(server, `/albums/${a.id}/mix`, credential, false);
       }
       for (const a of artists) {
-        for (const suffix of ['info', 'top-songs', 'radio']) {
+        for (const suffix of ['info', 'top-songs', 'mix']) {
           await read(server, `/artists/${a.id}/${suffix}`, credential, false);
         }
       }
@@ -653,8 +653,8 @@ Deno.test('API browse cold main: every route, personal isolation, WS publication
       assert(top.body.songs.every((s: Song) => s.albumId === selected.albumId));
       for (
         const path of [
-          `/artists/${artist.id}/radio`,
-          `/albums/${selected.albumId}/radio`,
+          `/artists/${artist.id}/mix`,
+          `/albums/${selected.albumId}/mix`,
         ]
       ) {
         const mix = (await read(server, path, credential, false)).body.songs;

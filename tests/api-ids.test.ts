@@ -22,7 +22,12 @@ Deno.test('nullable ID projection preserves null and projects a speaker owner', 
     adopted: false,
     discovered: false,
   } as const;
-  assertEquals(speakerPayload(ignored), ignored);
+  assertEquals(speakerPayload(ignored), {
+    id: 'a',
+    isIgnored: true,
+    isAdopted: false,
+    isDiscovered: false,
+  });
   const selected: SpeakerView = {
     id: 'a',
     name: 'Kitchen',
@@ -37,15 +42,27 @@ Deno.test('nullable ID projection preserves null and projects a speaker owner', 
     abilities: null,
     state: {
       connection: 'disconnected',
-      authentication: 'none',
+      authentication: 'authentication_required',
       preparation: { state: 'ready', targetRevision: 1, expiresAt: 1234 },
     },
   };
   assertEquals(speakerPayload(selected), {
-    ...selected,
+    id: 'a',
+    name: 'Kitchen',
+    protocol: 'airplay',
+    isAdopted: true,
+    isDiscovered: false,
+    isSelected: true,
     playerId: '2',
+    isLinked: true,
+    volume: 25,
+    connectionStrategy: 'melofon',
+    abilities: null,
+    isIgnored: undefined,
     state: {
-      ...selected.state,
+      connection: 'disconnected',
+      authentication: 'authenticationRequired',
+      pairing: undefined,
       preparation: { state: 'ready', targetRevision: 1, expiresAtMs: 1234 },
     },
   });

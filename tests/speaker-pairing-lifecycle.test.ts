@@ -134,7 +134,7 @@ for (const operation of ['pair', 'pin'] as const) {
         if (operation === 'pair') {
           assertEquals((await t.read('1')).state.pairing, {
             state: 'failed',
-            saved: false,
+            isSaved: false,
             error: {
               code: 'pairing_unavailable',
               message: 'Speaker pairing did not complete',
@@ -259,7 +259,7 @@ for (const scenario of ['demand', 'challenge', 'timer', 'send'] as const) {
           await sleep(450);
           assertEquals(
             (await t.read('1')).state.authentication,
-            'authentication_required',
+            'authenticationRequired',
           );
           assertEquals((await t.read('1')).state.connection, 'connecting');
           await status(await send(), 409);

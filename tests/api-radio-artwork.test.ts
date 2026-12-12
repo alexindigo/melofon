@@ -110,7 +110,7 @@ async function uploaded(response: Response) {
   assertEquals(response.status, 200, await response.clone().text());
   const body = await response.json();
   assert(body.artwork);
-  assertEquals(body.artwork.sourceKind, 'radio-upload');
+  assertEquals(body.artwork.sourceKind, 'radioUpload');
   assertEquals([body.artwork.width, body.artwork.height, body.artwork.mime], [
     7,
     3,
@@ -454,7 +454,7 @@ Deno.test('radio artwork HTTP: unavailable uploads fall back in lists, details a
     const response = await t.write('PUT', cookie, bytes);
     assertEquals(response.status, 200, await response.clone().text());
     const upload = (await response.json()).artwork;
-    assertEquals(upload.sourceKind, 'radio-upload');
+    assertEquals(upload.sourceKind, 'radioUpload');
     const payload = (await t.f.store.radio.artwork(t.station.id))!;
     const path = `${t.root}/data/radio-images/${JSON.parse(payload).file}`;
     for (const reason of ['missing', 'unreadable', 'too_large', 'incomplete']) {

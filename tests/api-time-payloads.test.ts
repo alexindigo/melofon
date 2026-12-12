@@ -40,19 +40,33 @@ Deno.test('admin payloads convert ISO timestamps and keep existing millisecond v
       lastScanStartedAt: iso,
       lastScanEndedAt: '2000-01-01T00:00:01Z',
     }),
-    { ...totals, lastScanStartedAtMs: ms, lastScanEndedAtMs: ms + 877 },
+    {
+      songCount: 1,
+      albumCount: 1,
+      artistCount: 1,
+      fileCount: 1,
+      sizeBytes: 1234,
+      durationMs: 123,
+      problemCount: 0,
+      isAvailable: true,
+      lastScanMode: 'full',
+      lastScanStartedAtMs: ms,
+      lastScanEndedAtMs: ms + 877,
+    },
   );
 
-  const scan = { scanning: true, count: 1, folderCount: 1, lastError: null };
+  const scan = { count: 1, folderCount: 1, lastError: null };
   assertEquals(
     scanPayload({
       ...scan,
+      scanning: true,
       startedAt: iso,
       lastScanMs: null,
       lastScanStartedMs: ms,
     }),
     {
       ...scan,
+      isScanning: true,
       startedAtMs: ms,
       lastScanEndedAtMs: null,
       lastScanStartedAtMs: ms,
@@ -61,11 +75,13 @@ Deno.test('admin payloads convert ISO timestamps and keep existing millisecond v
   assertEquals(
     scanPayload({
       ...scan,
+      scanning: true,
       lastScanMs: ms,
       lastScanStartedMs: null,
     }),
     {
       ...scan,
+      isScanning: true,
       startedAtMs: undefined,
       lastScanEndedAtMs: ms,
       lastScanStartedAtMs: null,
@@ -129,40 +145,56 @@ Deno.test('podcast payloads preserve missing instants and convert fractional sec
 
   const episode = {
     id: 'episode',
-    channelId: channel.id,
     title: null,
     description: null,
     status: 'new',
   } as const;
   assertEquals(
-    episodeSummary({ ...episode, publishDate: iso, duration: 1.2346 }),
+    episodeSummary({
+      ...episode,
+      channelId: channel.id,
+      publishDate: iso,
+      duration: 1.2346,
+    }),
     {
       ...episode,
+      podcastId: channel.id,
       publishedAtMs: ms,
       durationMs: 1235,
     },
   );
   assertEquals(
-    episodeSummary({ ...episode, publishDate: null, duration: null }),
+    episodeSummary({
+      ...episode,
+      channelId: channel.id,
+      publishDate: null,
+      duration: null,
+    }),
     {
       ...episode,
+      podcastId: channel.id,
       publishedAtMs: null,
       durationMs: null,
     },
   );
   assertEquals(
-    episodeSummary({ ...episode, publishDate: null, duration: 0 }).durationMs,
+    episodeSummary({
+      ...episode,
+      channelId: channel.id,
+      publishDate: null,
+      duration: 0,
+    }).durationMs,
     0,
   );
 });
 
 Deno.test('lyrics payload preserves milliseconds on lines, vocals and cues', () => {
-  const metadata = { language: 'en', synced: true };
   const cue = { text: 'Hi', byteStart: 0, byteEnd: 2 };
   const vocal = { agentId: 'lead', text: 'Hi' };
   assertEquals(
     lyricsPayload({
-      ...metadata,
+      language: 'en',
+      synced: true,
       offset: -25,
       lines: [{
         text: 'Hi',
@@ -178,7 +210,8 @@ Deno.test('lyrics payload preserves milliseconds on lines, vocals and cues', () 
       }],
     }),
     {
-      ...metadata,
+      language: 'en',
+      isSynced: true,
       offsetMs: -25,
       lines: [{
         text: 'Hi',
@@ -198,6 +231,6 @@ Deno.test('lyrics payload preserves milliseconds on lines, vocals and cues', () 
     JSON.stringify(
       lyricsPayload({ language: 'en', synced: false, lines: [{ text: 'Hi' }] }),
     ),
-    '{"language":"en","synced":false,"lines":[{"text":"Hi"}]}',
+    '{"language":"en","isSynced":false,"lines":[{"text":"Hi"}]}',
   );
 });

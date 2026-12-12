@@ -84,13 +84,13 @@ Deno.test('API lyrics: scanned embedded plain languages and duplicate variants b
       lyrics: [
         {
           language: 'eng',
-          synced: false,
+          isSynced: false,
           lines: [{ text: 'First' }, { text: 'Second' }],
         },
-        { language: 'rus', synced: false, lines: [{ text: 'Привет 🌍' }] },
+        { language: 'rus', isSynced: false, lines: [{ text: 'Привет 🌍' }] },
         {
           language: 'eng',
-          synced: false,
+          isSynced: false,
           lines: [{ text: 'Another version' }],
         },
       ],
@@ -119,7 +119,7 @@ Deno.test('API lyrics: enhanced local cues preserve language, signed offset, rep
       assertEquals(body, {
         lyrics: [{
           language: 'rus',
-          synced: true,
+          isSynced: true,
           offsetMs: -75,
           artist: 'Исполнитель',
           title: 'Песня',
@@ -214,7 +214,7 @@ Deno.test('API lyrics: scanned native SYLT exposes milliseconds and cues only fo
         assertEquals(await read(f, credential, song.id), {
           lyrics: [{
             language: 'rus',
-            synced,
+            isSynced: synced,
             lines: synced
               ? [
                 {
@@ -277,7 +277,7 @@ Deno.test('API lyrics: live sidecar priority, edits and deletion bypass catalog 
     };
     await expect([{
       language: 'xxx',
-      synced: false,
+      isSynced: false,
       lines: [{ text: 'Plain' }, { text: '' }, { text: 'Last' }],
     }]);
     await Deno.writeTextFile(
@@ -286,20 +286,20 @@ Deno.test('API lyrics: live sidecar priority, edits and deletion bypass catalog 
     );
     await expect([{
       language: 'eng',
-      synced: true,
+      isSynced: true,
       offsetMs: 125,
       lines: [{ startMs: 1250, text: 'Synced' }],
     }]);
     await Deno.writeTextFile(`${f.root}/Song.ELRC`, '[00:02.00]Enhanced wins');
     await expect([{
       language: 'xxx',
-      synced: true,
+      isSynced: true,
       lines: [{ startMs: 2000, text: 'Enhanced wins' }],
     }]);
     await Deno.writeTextFile(`${f.root}/Song.ELRC`, '[00:03.00]Edited');
     await expect([{
       language: 'xxx',
-      synced: true,
+      isSynced: true,
       lines: [{ startMs: 3000, text: 'Edited' }],
     }]);
     for (const ext of ['ELRC', 'LRC', 'TXT']) {
@@ -333,7 +333,7 @@ Deno.test('API lyrics: oversized embedded/sidecar and malformed sources fall thr
     };
     const fallback = [{
       language: 'xxx',
-      synced: false,
+      isSynced: false,
       lines: [{ text: 'fallback' }],
     }];
     await expect(fallback);
@@ -437,10 +437,14 @@ Deno.test('API lyrics: acquired plugin candidates persist while embedded and sid
         entries: lookupLyrics,
       });
       const expected = song.fileName === 'embedded'
-        ? { language: 'eng', synced: false, lines: [{ text: 'Embedded wins' }] }
+        ? {
+          language: 'eng',
+          isSynced: false,
+          lines: [{ text: 'Embedded wins' }],
+        }
         : {
           language: 'rus',
-          synced: true,
+          isSynced: true,
           lines: [{ startMs: 1000, text: 'Sidecar wins' }],
         };
       for (const credential of await credentials(f)) {

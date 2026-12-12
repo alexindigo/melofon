@@ -258,10 +258,10 @@ Deno.test('speaker HTTP session/auth views refetch on native speaker and OwnTone
     assertEquals(row.state.preparation.state, 'ready');
     assertEquals(row.state.connection, 'connecting');
     assertEquals(row.abilities, {
-      volume: true,
-      seek: true,
-      pin: true,
-      password: false,
+      isVolumeSupported: true,
+      isSeekSupported: true,
+      isPinSupported: true,
+      isPasswordSupported: false,
       formats: ['pcm'],
     });
     assertEquals(t.effects().writes, 0, 'connecting is not audio delivery');
@@ -274,7 +274,7 @@ Deno.test('speaker HTTP session/auth views refetch on native speaker and OwnTone
         )
       );
       assert(
-        !JSON.stringify(ws.frames).includes('authentication_required'),
+        !JSON.stringify(ws.frames).includes('authenticationRequired'),
         'events carry invalidations, not state',
       );
     }
@@ -282,7 +282,7 @@ Deno.test('speaker HTTP session/auth views refetch on native speaker and OwnTone
       sockets[2].frames.some((f) => (f.notify as string[])?.includes('outputs'))
     );
     row = await t.read(bearer.credential);
-    assertEquals(row.state.authentication, 'authentication_required');
+    assertEquals(row.state.authentication, 'authenticationRequired');
     assertEquals(row.state.connection, 'connecting');
     assertEquals((await t.own('/outputs/1')).needs_auth_key, true);
     t.events[0]('state', 'connected');
@@ -391,7 +391,7 @@ Deno.test('speaker HTTP retry validates auth and input and refreshes paused/stop
       const row = (await r.json()).speaker;
       assertEquals(row.state.preparation.state, 'ready');
       assertEquals(row.state.connection, 'disconnected');
-      assertEquals(row.adopted, false);
+      assertEquals(row.isAdopted, false);
       assertEquals(t.playback.playerView().state, state);
       assertEquals(t.effects().starts, effects.starts);
       assertEquals(t.effects().writes, effects.writes);
@@ -413,7 +413,7 @@ Deno.test('speaker abilities expire with preparation facts and expiry invalidate
     });
     await ws.ready();
     t.devices.observe('1', { ...service, ttlMs: 500 });
-    assertEquals((await t.read(credential)).abilities.pin, true);
+    assertEquals((await t.read(credential)).abilities.isPinSupported, true);
     await until(() =>
       ws!.frames.some((f) =>
         (f.events as Record<string, unknown>)?.speakers !== undefined
@@ -431,7 +431,7 @@ Deno.test('speaker abilities expire with preparation facts and expiry invalidate
     assertEquals(row.state.connection, 'disconnected');
     assertEquals(t.effects(), { starts: 0, writes: 0, lookups: 0 });
     t.devices.observe('1', service);
-    assertEquals((await t.read(credential)).abilities.pin, true);
+    assertEquals((await t.read(credential)).abilities.isPinSupported, true);
     t.outputs.register({ ...t.outputs.get('1')!, host: '192.0.2.11' });
     const moved = await t.read(credential);
     assertEquals(moved.abilities, null);

@@ -193,8 +193,8 @@ Deno.test('player PATCH leaves every field unchanged when shuffle is superseded'
     request = t.f.json(path, 'PATCH', {
       name: 'Study',
       repeat: 'all',
-      consume: true,
-      shuffle: true,
+      isConsumeEnabled: true,
+      isShuffleEnabled: true,
       crossfadeMs: 1000,
     }, credential);
     await Promise.race([
@@ -227,8 +227,8 @@ Deno.test('player PATCH leaves modes unchanged on a name conflict', async () => 
       await t.f.json(path, 'PATCH', {
         name: 'study',
         repeat: 'all',
-        consume: true,
-        shuffle: true,
+        isConsumeEnabled: true,
+        isShuffleEnabled: true,
         crossfadeMs: 1000,
       }, credential),
       409,
@@ -269,14 +269,26 @@ Deno.test('player PATCH applies and saves every field before invalidating each a
       return saveChanges(changes);
     };
     try {
+      const { consume, shuffle, ...otherFields } = fields;
+      const wireFields = {
+        ...otherFields,
+        isConsumeEnabled: consume,
+        isShuffleEnabled: shuffle,
+      };
       const { player } = await t.command(
         '/api/v1/players/1',
         'PATCH',
         credential,
-        fields,
+        wireFields,
         200,
       );
-      assertEquals(patchedFields(player), fields);
+      assertEquals({
+        name: player.name,
+        repeat: player.repeat,
+        crossfadeMs: player.crossfadeMs,
+        isConsumeEnabled: player.isConsumeEnabled,
+        isShuffleEnabled: player.isShuffleEnabled,
+      }, wireFields);
     } finally {
       unsubscribe();
     }
@@ -432,7 +444,7 @@ Deno.test('volume HTTP moves only linked members, clips and persists absolute le
           `${path}/speakers/${id}`,
           'PATCH',
           credential,
-          { linked },
+          { isLinked: linked },
           200,
         );
       const levels = async () => {
@@ -478,7 +490,7 @@ Deno.test('volume HTTP moves only linked members, clips and persists absolute le
       await link(ids[1], false);
       const detail = (await t.read(path, credential)).player;
       assertEquals(
-        detail.speakers.find((s: { id: string }) => s.id === ids[1]).linked,
+        detail.speakers.find((s: { id: string }) => s.id === ids[1]).isLinked,
         false,
       );
       assertEquals(
@@ -547,7 +559,7 @@ Deno.test('volume and linking HTTP validate bodies, ownership, authentication an
         {
           path: '/api/v1/players/1/speakers/owned',
           method: 'PATCH',
-          valid: { linked: false },
+          valid: { isLinked: false },
         },
       ];
       const before = [
@@ -568,7 +580,7 @@ Deno.test('volume and linking HTTP validate bodies, ownership, authentication an
           'origin',
         );
         const invalid = method === 'PATCH'
-          ? [{}, { linked: null }, { linked: 0 }, { linked: 'false' }]
+          ? [{}, { isLinked: null }, { isLinked: 0 }, { isLinked: 'false' }]
           : [
             {},
             ...[null, '40', true, -1, 101, 1.5, 1e100].map((volume) => ({
@@ -606,7 +618,7 @@ Deno.test('volume and linking HTTP validate bodies, ownership, authentication an
         );
         await error(
           await t.f.json(`/api/v1/players/${id}/speakers/owned`, 'PATCH', {
-            linked: false,
+            isLinked: false,
           }, credential),
           404,
           'not_found',
@@ -615,7 +627,7 @@ Deno.test('volume and linking HTTP validate bodies, ownership, authentication an
       for (const id of ['foreign', 'free', 'missing']) {
         await error(
           await t.f.json(`/api/v1/players/1/speakers/${id}`, 'PATCH', {
-            linked: false,
+            isLinked: false,
           }, credential),
           404,
           'not_found',
@@ -773,12 +785,12 @@ Deno.test('a second user socket sees HTTP volume keys and link invalidations and
       `${path}/speakers/socket-volume`,
       'PATCH',
       actor.credential,
-      { linked: false },
+      { isLinked: false },
       200,
     );
     await changed(false);
     assertEquals(
-      (await t.read(path, observer.credential)).player.speakers[0].linked,
+      (await t.read(path, observer.credential)).player.speakers[0].isLinked,
       false,
     );
     await t.command(
@@ -799,12 +811,12 @@ Deno.test('a second user socket sees HTTP volume keys and link invalidations and
       `${path}/speakers/socket-volume`,
       'PATCH',
       actor.credential,
-      { linked: true },
+      { isLinked: true },
       200,
     );
     await changed(false);
     assertEquals(
-      (await t.read(path, observer.credential)).player.speakers[0].linked,
+      (await t.read(path, observer.credential)).player.speakers[0].isLinked,
       true,
     );
   } finally {
@@ -872,9 +884,9 @@ Deno.test('queue copy HTTP replaces the other queue with new ids, bookmark and m
       state.current.entryId,
       state.positionMs,
       state.repeat,
-      state.consume,
+      state.isConsumeEnabled,
       state.state,
-      state.shuffle,
+      state.isShuffleEnabled,
     ], [
       copied.items[1].entryId,
       before.itemProgressMs,
@@ -1681,7 +1693,7 @@ Deno.test('queue edit HTTP removes current into its successor preserving play or
         state.positionMs,
         state.state,
         state.repeat,
-        state.consume,
+        state.isConsumeEnabled,
       ], [
         String(entries[1].id),
         0,
@@ -2073,17 +2085,22 @@ Deno.test('player PATCH accepts boolean shuffle with command provenance and reje
         path,
         'PATCH',
         credential,
-        { shuffle },
+        { isShuffleEnabled: shuffle },
         200,
       );
-      assertEquals(player.shuffle, shuffle);
+      assertEquals(player.isShuffleEnabled, shuffle);
       assertEquals(home.lastCommand()?.kind, 'shuffle');
       assertEquals(home.lastCommand()?.source.kind, 'http');
       assertEquals(home.lastCommand()?.source.via, 'melofon');
     }
     for (const shuffle of ['true', 1, null]) {
       await error(
-        await t.f.json(path, 'PATCH', { shuffle }, credential),
+        await t.f.json(
+          path,
+          'PATCH',
+          { isShuffleEnabled: shuffle },
+          credential,
+        ),
         400,
         'invalid_field',
       );
@@ -2655,7 +2672,7 @@ Deno.test('queue HTTP up next includes current across navigation pause stop exha
       path,
       'PATCH',
       credential,
-      { repeat: 'all', consume: true },
+      { repeat: 'all', isConsumeEnabled: true },
       200,
     );
     assertEquals(
@@ -2734,7 +2751,7 @@ Deno.test('queue HTTP encodes original web references and refreshed facts withou
       artistName: null,
       durationMs: null,
       mode: 'live',
-      seekable: false,
+      isSeekable: false,
       streamTitle: 'On air',
     });
     assert(!JSON.stringify(before).includes('private-source'));
@@ -2987,7 +3004,7 @@ Deno.test('players HTTP moves and releases adopted and temporary speakers, retai
     assertEquals(t.players.get(1).queueView(), queue);
     let speaker = (await t.read('/api/v1/speakers/one', a.credential)).speaker;
     assertEquals(speaker.playerId, String(kitchen.id));
-    assertEquals(speaker.linked, true);
+    assertEquals(speaker.isLinked, true);
     assertEquals(
       (await t.f.store.speakers.loadMemberships())[0].playerId,
       kitchen.id,
@@ -3613,10 +3630,10 @@ Deno.test('player modes HTTP validates the whole PATCH, persists modes per playe
         { repeat: true },
         { repeat: 'one' },
         { repeat: null },
-        { consume: 1 },
-        { consume: null },
-        { name: 'Changed', repeat: 'all', consume: 'yes' },
-        { repeat: 'all', shuffle: 'yes' },
+        { isConsumeEnabled: 1 },
+        { isConsumeEnabled: null },
+        { name: 'Changed', repeat: 'all', isConsumeEnabled: 'yes' },
+        { repeat: 'all', isShuffleEnabled: 'yes' },
         { repeat: 'all', unexpected: true },
       ]
     ) {
@@ -3630,7 +3647,7 @@ Deno.test('player modes HTTP validates the whole PATCH, persists modes per playe
       await t.f.json(
         path,
         'PATCH',
-        { name: 'Home', consume: true },
+        { name: 'Home', isConsumeEnabled: true },
         actor.credential,
       ),
       409,
@@ -3664,9 +3681,9 @@ Deno.test('player modes HTTP validates the whole PATCH, persists modes per playe
     const { player } = await t.command(path, 'PATCH', actor.credential, {
       name: 'Study',
       repeat: 'single',
-      consume: true,
+      isConsumeEnabled: true,
     }, 200);
-    assertEquals([player.name, player.repeat, player.consume], [
+    assertEquals([player.name, player.repeat, player.isConsumeEnabled], [
       'Study',
       'single',
       true,
@@ -3678,7 +3695,7 @@ Deno.test('player modes HTTP validates the whole PATCH, persists modes per playe
       )
     );
     const visible = (await t.read(path, observer.credential)).player;
-    assertEquals([visible.repeat, visible.consume], ['single', true]);
+    assertEquals([visible.repeat, visible.isConsumeEnabled], ['single', true]);
     await t.persistence.drain();
     const saved = await t.f.store.playback.loadPlayerState(kitchen.id);
     assertEquals([saved?.repeat, saved?.consume], ['single', true]);
@@ -3692,10 +3709,13 @@ Deno.test('player modes HTTP validates the whole PATCH, persists modes per playe
       path,
       'PATCH',
       observer.credential,
-      { consume: false },
+      { isConsumeEnabled: false },
       200,
     );
-    assertEquals((await t.read(path, actor.credential)).player.consume, false);
+    assertEquals(
+      (await t.read(path, actor.credential)).player.isConsumeEnabled,
+      false,
+    );
   } finally {
     if (ws && ws.readyState < WebSocket.CLOSING) ws.close();
     if (ws) await waitFor(() => ws!.readyState === WebSocket.CLOSED);

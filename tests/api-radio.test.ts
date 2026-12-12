@@ -121,7 +121,7 @@ function path(f: Fixture, kind: Kind, id?: string) {
       : kind === 'albums'
       ? f.song('seed').albumId
       : f.song('seed').artistId)
-  }/radio`;
+  }/mix`;
 }
 const ids = (body: { songs: { id: string }[] }) => body.songs.map((s) => s.id);
 async function read(f: Fixture, credential: string, url: string) {

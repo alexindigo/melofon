@@ -176,7 +176,9 @@ for (const sealed of [false, true]) {
       await levels([80, 80, 80]);
       await f.server.call('/players/2/volume', 'PUT', { volume: 60 });
       await levels([90, 80, 90]);
-      await f.server.call('/players/2/speakers/1', 'PATCH', { linked: false });
+      await f.server.call('/players/2/speakers/1', 'PATCH', {
+        isLinked: false,
+      });
       await f.server.call('/players/2/volume', 'PUT', { volume: 50 });
       await levels([90, 80, 80]);
       await f.persistence.drain();

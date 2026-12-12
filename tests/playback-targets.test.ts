@@ -477,7 +477,7 @@ Deno.test('later transport and auth failures pause only when no healthy peer rem
     const rows = (await response.json()).speakers;
     assert(
       rows.some((row: { state: { authentication: string } }) =>
-        row.state.authentication === 'authentication_required'
+        row.state.authentication === 'authenticationRequired'
       ),
     );
     assert(
@@ -607,7 +607,7 @@ Deno.test('store/server-service reopen keeps adopted selection and queue but res
     const { credential } = await t.f.login('cookie');
     const response = await t.f.get('/api/v1/speakers/1', credential);
     const row = (await response.json()).speaker;
-    assertEquals([row.adopted, row.discovered, row.selected], [
+    assertEquals([row.isAdopted, row.isDiscovered, row.isSelected], [
       true,
       false,
       true,

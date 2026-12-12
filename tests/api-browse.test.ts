@@ -33,7 +33,7 @@ Deno.test('API browse: regular cookie/Bearer library summaries omit admin paths'
         sources.map((source) => ({
           id: source.id,
           name: source.name,
-          available: source.name !== 'Offline',
+          isAvailable: source.name !== 'Offline',
         })),
       );
       assertEquals(body.libraries.length, 3);
@@ -76,9 +76,9 @@ Deno.test('API browse: song detail preserves indexed metadata and relative paths
       albumGain: null,
       albumPeak: null,
       baseGain: null,
-      recordingMbid: null,
-      artistMbid: null,
-      albumArtistMbid: null,
+      recordingMusicBrainzId: null,
+      artistMusicBrainzId: null,
+      albumArtistMusicBrainzId: null,
       isrc: ['USAAA1234567', 'USBBB1234567'],
       genres: ['Jazz', 'Fusion'],
       moods: ['Calm', 'Bright'],
@@ -89,12 +89,12 @@ Deno.test('API browse: song detail preserves indexed metadata and relative paths
       bpm: 123,
       explicit: null,
       discSubtitle: 'First disc',
-      albumMbid: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      albumMusicBrainzId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
       recordLabels: ['Label One', 'Label Two'],
       releaseTypes: [],
       releaseDate: '2024-02-03',
       originalReleaseDate: '1999-04',
-      compilation: true,
+      isCompilation: true,
       version: null,
       albumSortName: 'Album Sort',
     };

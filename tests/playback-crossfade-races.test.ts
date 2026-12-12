@@ -462,7 +462,7 @@ for (const repeat of ['off', 'single', 'all'] as const) {
       const c = await timelineControl(f);
       await c.add();
       const entries = f.playback.queueView().items;
-      await c.modes({ repeat, consume: true });
+      await c.modes({ repeat, isConsumeEnabled: true });
       await c.command('play');
       if (repeat === 'off') {
         await timelineUntil(
@@ -730,7 +730,7 @@ for (const cleanupRejects of [false, true]) {
     try {
       const c = await timelineControl(f);
       await c.add();
-      await c.modes({ consume: true });
+      await c.modes({ isConsumeEnabled: true });
       const entries = f.playback.queueView().items;
       await c.command('play');
       await timelineUntil('incoming failure is retained', () => failed);

@@ -59,7 +59,7 @@ export function sessionList(rows: Session[], currentId: string) {
     userAgent,
     createdAtMs: instantMs(createdAt),
     lastUsedAtMs: instantMs(lastUsedAt),
-    current: id === currentId,
+    isCurrent: id === currentId,
   }));
   return { sessions, ...onePage(sessions) };
 }

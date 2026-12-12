@@ -51,7 +51,7 @@ for (const strategy of ['melofon', 'owntone', 'audiostation'] as const) {
       }
       const c = await timelineControl(f);
       await c.add();
-      await c.modes({ consume: true });
+      await c.modes({ isConsumeEnabled: true });
       const first = f.playback.queueView().items[0].id;
       await c.command('play');
       await timelineUntil(
@@ -205,7 +205,7 @@ for (const action of ['release', 'cancel'] as const) {
     try {
       const c = await timelineControl(f);
       await c.add();
-      await c.modes({ consume: true });
+      await c.modes({ isConsumeEnabled: true });
       const ids = f.playback.queueView().items.map((entry) => entry.id);
       await c.command('play');
       await timelineUntil(

@@ -30,7 +30,7 @@ export function playerSummary(
 export function playerSpeakerPayload(
   { id, name, linked }: { id: string; name: string; linked?: boolean },
 ) {
-  return { id, name, linked: linked ?? true };
+  return { id, name, isLinked: linked ?? true };
 }
 
 export function queueEntryPayload(entry: PlayerQueueEntry, position: number) {
@@ -68,13 +68,16 @@ export function playerPayload(context: HatContext, id: number) {
     ...playerSummary(row, status),
     queueVersion: playback.queueView().version,
     repeat: status.repeat,
-    consume: status.consume,
-    shuffle: status.shuffle,
+    isConsumeEnabled: status.consume,
+    isShuffleEnabled: status.shuffle,
     crossfadeMs: status.crossfadeMs,
     volume: status.volume,
     positionMs: status.itemProgressMs,
     durationMs: status.itemLengthMs,
-    capabilities: status.capabilities,
+    capabilities: {
+      isLive: status.capabilities.live,
+      isSeekable: status.capabilities.seekable,
+    },
     current: current === null ? null : {
       entryId: String(current.entryId),
       ...currentPlaybackPayload(current),

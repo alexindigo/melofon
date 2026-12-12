@@ -117,7 +117,7 @@ Deno.test('discovery and every control save path stay temporary across HTTP read
     const t = await fixture(dir);
     try {
       t.announce('up');
-      assertEquals((await t.read())[0].adopted, false);
+      assertEquals((await t.read())[0].isAdopted, false);
       assertEquals((await t.own()).outputs[0].id, id);
       await t.own('/set', 'PUT', { outputs: [id] });
       await t.own(`/${id}/toggle`, 'PUT');
@@ -126,10 +126,10 @@ Deno.test('discovery and every control save path stay temporary across HTTP read
       t.announce('up');
       await t.persistence.drain();
       const row = (await t.read())[0];
-      assertEquals(row.selected, true);
+      assertEquals(row.isSelected, true);
       assertEquals(row.volume, 37);
       assertEquals(row.connectionStrategy, 'owntone');
-      assertEquals(row.adopted, false);
+      assertEquals(row.isAdopted, false);
       assertEquals(await t.f.store.playback.loadOutputs(), []);
       assertEquals(t.persistence.savedOutput(id), undefined);
     } finally {
@@ -140,7 +140,7 @@ Deno.test('discovery and every control save path stay temporary across HTTP read
       assertEquals(await next.read(), []);
       assertEquals((await next.own()).outputs, []);
       next.announce('up');
-      assertEquals((await next.read())[0].selected, false);
+      assertEquals((await next.read())[0].isSelected, false);
       assertEquals((await next.read())[0].volume, 25);
     } finally {
       await next.close();
@@ -168,20 +168,20 @@ Deno.test('adopted discovery withdrawal keeps configuration but no live readines
     const t = await fixture(dir);
     try {
       let row = (await t.read())[0];
-      assertEquals(row.adopted, true);
+      assertEquals(row.isAdopted, true);
       assertEquals(row.state.preparation.state, 'unresolved');
       t.announce('up');
       assertEquals((await t.read())[0].state.preparation.state, 'ready');
       t.announce('down');
       row = (await t.read())[0];
-      assertEquals(row.adopted, true);
-      assertEquals(row.discovered, false);
-      assertEquals(row.selected, true);
+      assertEquals(row.isAdopted, true);
+      assertEquals(row.isDiscovered, false);
+      assertEquals(row.isSelected, true);
       assertEquals(row.state.preparation.state, 'unresolved');
       assertEquals((await t.own()).outputs[0].volume, 43);
       t.announce('up');
       await t.f.state.set('airplay.mdns', 'off');
-      assertEquals((await t.read())[0].discovered, false);
+      assertEquals((await t.read())[0].isDiscovered, false);
       assertEquals((await t.read())[0].state.preparation.state, 'unresolved');
     } finally {
       await t.close();
@@ -189,8 +189,8 @@ Deno.test('adopted discovery withdrawal keeps configuration but no live readines
     const next = await fixture(dir);
     try {
       const row = (await next.read())[0];
-      assertEquals(row.adopted, true);
-      assertEquals(row.selected, true);
+      assertEquals(row.isAdopted, true);
+      assertEquals(row.isSelected, true);
       assertEquals(row.state.preparation.state, 'unresolved');
     } finally {
       await next.close();
@@ -243,8 +243,8 @@ Deno.test('manual and environment address configuration is adopted even offline;
         const view = (await t.read()).find((view: { id: string }) =>
           view.id === row.id
         );
-        assertEquals(view.adopted, true);
-        assertEquals(view.discovered, false);
+        assertEquals(view.isAdopted, true);
+        assertEquals(view.isDiscovered, false);
         assertEquals(view.state.preparation.state, 'failed');
       }
       await t.persistence.drain();
@@ -261,8 +261,8 @@ Deno.test('manual and environment address configuration is adopted even offline;
       assertEquals(rows.length, 3);
       for (const id of ids) {
         const row = rows.find((row: { id: string }) => row.id === id);
-        assertEquals(row.adopted, true);
-        assertEquals(row.discovered, false);
+        assertEquals(row.isAdopted, true);
+        assertEquals(row.isDiscovered, false);
         assertEquals(row.connectionStrategy, 'owntone');
         assertEquals(row.state.preparation.state, 'unresolved');
       }
@@ -301,12 +301,12 @@ for (const entry of ['discovery', 'address'] as const) {
           const row = (await t.read()).find((r: { id: string }) =>
             r.id === '88'
           );
-          assertEquals(row.discovered, true);
+          assertEquals(row.isDiscovered, true);
           assertEquals(row.state.preparation.state, 'ready');
           t.announce('down');
           assertEquals(
             (await t.read()).find((r: { id: string }) => r.id === '88')
-              .discovered,
+              .isDiscovered,
             false,
           );
           t.announce('up');
@@ -315,14 +315,14 @@ for (const entry of ['discovery', 'address'] as const) {
           const { credential } = await t.f.login('cookie');
           for (let i = 0; i < 2; i++) {
             const response = await t.f.json('/api/v1/speakers', 'POST', {
-              protocol: 'AirPlay',
+              protocol: 'airplay',
               address: '192.0.2.10',
             }, credential);
             assertEquals(response.status, 201);
             assertEquals((await response.json()).speaker.id, '88');
           }
           const invalid = await t.f.json('/api/v1/speakers', 'POST', {
-            protocol: 'AirPlay',
+            protocol: 'airplay',
             address: 'invalid_host.local',
           }, credential);
           assertEquals(invalid.status, 400);
@@ -333,8 +333,8 @@ for (const entry of ['discovery', 'address'] as const) {
           r.id === '77'
         );
         assertEquals(legacy.address, 'living_room.local');
-        assertEquals(legacy.adopted, true);
-        assertEquals(legacy.discovered, false);
+        assertEquals(legacy.isAdopted, true);
+        assertEquals(legacy.isDiscovered, false);
       } finally {
         await t.close();
       }

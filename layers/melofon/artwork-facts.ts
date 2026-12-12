@@ -1,5 +1,25 @@
-import type { ArtworkRef, HatContext } from './types.ts';
+import type { ArtworkDescriptor, ArtworkRef, HatContext } from './types.ts';
 import { artworkUrl } from './artwork.ts';
+
+const sourceKinds = {
+  'album-file': 'albumFile',
+  'album-candidate': 'albumCandidate',
+  'artist-photo': 'artistPhoto',
+  'radio-upload': 'radioUpload',
+  'radio-stream': 'radioStream',
+  'radio-name': 'radioName',
+} as const;
+
+export function artworkDescriptorPayload(
+  { sourceKind, ...descriptor }: ArtworkDescriptor,
+) {
+  return {
+    ...descriptor,
+    sourceKind: Object.hasOwn(sourceKinds, sourceKind)
+      ? sourceKinds[sourceKind as keyof typeof sourceKinds]
+      : sourceKind,
+  };
+}
 
 /** Core owns discovery, background computation and persistence. A hat only
  * projects currently available facts after authorized source resolution. */

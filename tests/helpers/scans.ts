@@ -72,7 +72,7 @@ export async function scanFixture(
   const idle = async () => {
     for (let n = 0; n < 1000; n++) {
       const { scan } = await get('admin/scans/current');
-      if (!scan.scanning) {
+      if (scan.isScanning === false) {
         assertEquals(scan.lastError, null);
         return scan;
       }

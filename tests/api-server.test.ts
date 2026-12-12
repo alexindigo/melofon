@@ -42,12 +42,12 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
     assert(status.uptimeMs >= basic.uptimeMs);
     assertEquals(status.hats.failed, ['bad']);
     assert(status.hats.active.includes('melofon'));
-    assertEquals(status.hats.restartRequired, false);
+    assertEquals(status.hats.isRestartRequired, false);
     assert(
-      status.warnings.some((w: { code: string }) => w.code === 'no_library'),
+      status.warnings.some((w: { code: string }) => w.code === 'noLibrary'),
     );
     assertEquals(
-      status.warnings.filter((w: { code: string }) => w.code === 'hat_failed')
+      status.warnings.filter((w: { code: string }) => w.code === 'hatFailed')
         .length,
       1,
     );
@@ -64,17 +64,17 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
     const deactivated = await f.json(
       '/api/v1/admin/hats/owntone/active',
       'PUT',
-      { active: false },
+      { isActive: false },
       admin,
     );
     assertEquals(deactivated.status, 200);
     await deactivated.text();
     const { server: after } = await (await f.get(base, admin)).json();
-    assert(after.hats.restartRequired);
+    assert(after.hats.isRestartRequired);
     assert(after.hats.active.includes('owntone'));
     assert(
       after.warnings.some((w: { code: string }) =>
-        w.code === 'restart_required'
+        w.code === 'restartRequired'
       ),
     );
     assertEquals(
@@ -169,7 +169,7 @@ Deno.test('API server: no-library, scanning, scan failure and log loss reflect c
       (await (await f.get(base, admin)).json()).server.warnings.map((
         w: { code: string },
       ) => w.code);
-    assert((await warnings()).includes('no_library'));
+    assert((await warnings()).includes('noLibrary'));
     const music = `${f.dir}/music`;
     await cp('tests/fixtures/library', music, { recursive: true });
     f.hold();
@@ -180,19 +180,19 @@ Deno.test('API server: no-library, scanning, scan failure and log loss reflect c
     }, admin);
     assertEquals(add.status, 201);
     await add.text();
-    assert(!(await warnings()).includes('no_library'));
+    assert(!(await warnings()).includes('noLibrary'));
     assert((await warnings()).includes('scanning'));
     f.release();
     await f.scan.start({ ifRunning: true });
-    assert((await warnings()).includes('scan_failed'));
+    assert((await warnings()).includes('scanFailed'));
     assert(!(await warnings()).includes('scanning'));
     f.failMedia(false);
     await f.scan.run();
-    assert(!(await warnings()).includes('scan_failed'));
+    assert(!(await warnings()).includes('scanFailed'));
     f.failSink(true);
     f.logger.event('fixture_info', {});
     f.failSink(false);
-    assert((await warnings()).includes('log_dropped'));
+    assert((await warnings()).includes('logDropped'));
   } finally {
     await f.close();
   }

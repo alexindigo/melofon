@@ -1,5 +1,6 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core, fail } from '#melofon/errors.ts';
+import { settingPayload } from '#melofon/admin-payloads.ts';
 export default async function (request: HatRequest, context: HatContext) {
   const settings = await core(() =>
     context.app.settings.describe(context.state.user.id)
@@ -10,5 +11,5 @@ export default async function (request: HatRequest, context: HatContext) {
       key: request.params.key,
     });
   }
-  return { setting: item };
+  return { setting: settingPayload(item) };
 }
