@@ -16,6 +16,7 @@ const collections = {
   me: ['me'],
   sessions: ['sessions'],
   preferences: ['preferences'],
+  savedQueue: ['saved-queue'],
 } as const;
 
 type Collection = typeof collections[keyof typeof collections][0];

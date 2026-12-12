@@ -229,6 +229,7 @@ resume tokens: reconnect and refetch, even if the new `bootId` matches.
 | `me`          | None            | Affected user       | That user's ID when account facts change.                                                                                |
 | `sessions`    | None            | Affected user       | Session IDs on login, revocation or detected expiry.                                                                     |
 | `preferences` | None            | Affected user       | Changed preference keys after a saved update.                                                                            |
+| `saved-queue` | None            | Affected user       | `"*"` after a saved client queue write. Refetch `/me/queue`.                                                             |
 
 ## Endpoint reference
 
@@ -365,7 +366,7 @@ preferences exceed `preferences.uiMaxBytes` (default 65536). Emits
 #### `GET /api/v1/me/queue`
 
 **Signed in.** Read the account's saved client queue (not a household
-player queue). 200 `{queue: SavedQueue | null}`.
+player queue). 200 `{queue: SavedQueue | null, version: number}`.
 
 ```ts
 type SavedQueue = {
@@ -379,17 +380,23 @@ type SavedQueue = {
 
 Missing media are filtered on read. If the current occurrence disappears,
 the next surviving one (or the last survivor) becomes current at position
-0. Nothing saved or no survivors returns `queue: null`.
+0. Nothing saved or no survivors returns `queue: null`. The version is 0
+before the first save and increases on each successful write, even if the
+queue is cleared and stays empty.
 
 #### `PUT /api/v1/me/queue`
 
 **Signed in.** Replace that saved queue. JSON
-`{songIds: string[], currentIndex?: number, positionMs?: number}`.
+`{songIds: string[], currentIndex?: number, positionMs?: number, expectedVersion?: number}`.
 Duplicates are kept; an empty array clears the queue. Index and position
 are nonnegative safe integers, defaulting to 0. For a nonempty array the
 index must select a supplied occurrence. `changedBy` is the session's
 device name. 200 same shape as GET, including its read-side filtering.
-Uses the separate saved-queue JSON byte cap; no version check or event.
+Uses the separate saved-queue JSON byte cap. If `expectedVersion` is supplied
+and no longer matches, returns 409 `queue_conflict` with `details.version`
+and leaves the queue unchanged. A successful save (including a clear or an
+OpenSubsonic save) advances the version and emits `saved-queue` only to the
+owner's sockets.
 
 #### `GET /api/v1/me/playback-capabilities`
 

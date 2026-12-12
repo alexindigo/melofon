@@ -1,4 +1,4 @@
-import { assert, assertEquals } from '@std/assert';
+import { assert, assertEquals, assertRejects } from '@std/assert';
 import { pathfinder } from '@pathfinder/pathfinder';
 import { openStore } from '../src/store/index.ts';
 import { rawSql } from '../src/store/testing.ts';
@@ -10,6 +10,7 @@ import { createLibrary } from '../src/library.ts';
 import { createAnnotation } from '../src/annotation.ts';
 import { createListens } from '../src/listens.ts';
 import { createClientQueue } from '../src/clientqueue.ts';
+import { QueueConflictError } from '../src/playback-errors.ts';
 import { createState } from '../src/state.ts';
 import { loadLayers } from '../src/layers.ts';
 import { facade } from '../src/facade.ts';
@@ -235,6 +236,43 @@ Deno.test('G1 either empty save clears both projections and deletes the saved ro
   }
 });
 
+Deno.test('saved queue revision survives clearing and reopening the store', async () => {
+  const t = await setup();
+  try {
+    const [{ id: userId }] = await rawSql(t.store).all<{ id: string }>(
+      "SELECT id FROM users WHERE name = 'admin'",
+    );
+    const trackIds = [t.songs[0].id];
+    const original = await t.store.clientQueue.saveByUserId(userId, {
+      trackIds,
+    });
+    await t.store.clientQueue.save('admin', { trackIds: [] });
+    await t.reopen();
+
+    const cleared = await t.store.clientQueue.getByUserId(userId);
+    assertEquals(cleared, { queue: null, version: original.version + 1 });
+    assertEquals(await rawSql(t.store).all('SELECT * FROM play_queues'), []);
+    await assertRejects(
+      () =>
+        t.store.clientQueue.saveByUserId(userId, {
+          trackIds,
+          expectedVersion: original.version,
+        }),
+      QueueConflictError,
+    );
+    assertEquals(await t.store.clientQueue.getByUserId(userId), cleared);
+
+    const restored = await t.store.clientQueue.saveByUserId(userId, {
+      trackIds,
+      expectedVersion: cleared.version,
+    });
+    assertEquals(restored.version, cleared.version + 1);
+    assertEquals(restored.queue?.trackIds, trackIds);
+  } finally {
+    await t.close();
+  }
+});
+
 Deno.test('G1 deleting earlier songs retains the same duplicate occurrence and its position', async () => {
   const t = await setup();
   try {
@@ -327,6 +365,7 @@ Deno.test('G1 legacy current-id schema migrates first occurrence, absent and nul
         ON CONFLICT (user_id) DO UPDATE SET current_id = excluded.current_id`);
       await t.reopen();
       await expectQueue(t.app, [a, b, a], index, position);
+      assertEquals((await t.store.clientQueue.getByUserId(userId)).version, 1);
       assertEquals(
         (await call(t.app, 'getPlayQueue')).playQueue.changed,
         '2026-01-02T03:04:05.000Z',

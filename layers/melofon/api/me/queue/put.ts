@@ -2,11 +2,18 @@ import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core, fail, invalidField } from '#melofon/errors.ts';
 import { fields } from '#melofon/input.ts';
 import { savedQueue } from '#melofon/queue.ts';
+import { expectedVersion } from '#melofon/queue-edit.ts';
 
 export const jsonMaxBytesSetting = 'melofon.queueJsonMaxBytes';
 
 export default async function (_request: HatRequest, context: HatContext) {
-  const body = fields(context, ['songIds', 'currentIndex', 'positionMs']);
+  const body = fields(context, [
+    'songIds',
+    'currentIndex',
+    'positionMs',
+    'expectedVersion',
+  ]);
+  const version = expectedVersion(body.expectedVersion);
   const songIds = body.songIds;
   if (!Array.isArray(songIds) || songIds.some((id) => typeof id !== 'string')) {
     invalidField('songIds', 'songIds must be an array of strings');
@@ -29,13 +36,14 @@ export default async function (_request: HatRequest, context: HatContext) {
       s,
     ) => s.id === context.state.sessionId);
   if (!session) fail(401, 'unauthenticated', 'Sign in required');
-  await core(() =>
+  const saved = await core(() =>
     context.app.clientQueue.saveByUserId(context.state.user.id, {
       trackIds: songIds,
       currentIndex,
       positionMs: body.positionMs as number | undefined,
       changedBy: session.deviceName,
+      expectedVersion: version,
     })
   );
-  return savedQueue(context);
+  return savedQueue(saved);
 }

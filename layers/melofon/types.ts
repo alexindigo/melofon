@@ -224,13 +224,14 @@ export interface HatContext {
       secure(request: Request): Promise<boolean>;
     };
     clientQueue: {
-      getByUserId(id: string): Promise<SavedQueue | null>;
+      getByUserId(id: string): Promise<SavedQueueSnapshot>;
       saveByUserId(id: string, queue: {
         trackIds: string[];
         currentIndex?: number;
         positionMs?: number;
         changedBy?: string;
-      }): Promise<void>;
+        expectedVersion?: number;
+      }): Promise<SavedQueueSnapshot>;
     };
     plugins: {
       list(caller: string): Promise<{ plugins: Plugin[] }>;
@@ -626,6 +627,11 @@ export interface SavedQueue {
   positionMs: number;
   changedAtMs: number;
   changedBy: string | null;
+}
+
+export interface SavedQueueSnapshot {
+  queue: SavedQueue | null;
+  version: number;
 }
 
 export type NowPlayingViewRow =

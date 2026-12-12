@@ -1,10 +1,8 @@
-import type { HatContext } from './types.ts';
+import type { SavedQueueSnapshot } from './types.ts';
 
-export async function savedQueue(context: HatContext) {
-  const queue = await context.app.clientQueue.getByUserId(
-    context.state.user.id,
-  );
+export function savedQueue({ queue, version }: SavedQueueSnapshot) {
   return {
+    version,
     queue: queue === null ? null : {
       songIds: queue.trackIds,
       currentIndex: queue.currentIndex,

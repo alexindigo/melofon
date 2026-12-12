@@ -94,7 +94,7 @@ async function setup(now?: () => number) {
         user: createUserService(f.store, f.cfg),
         annotation: createAnnotation(f.store),
         listens: createListens(f.store),
-        clientQueue: createClientQueue(f.store),
+        clientQueue: createClientQueue(f.store, f.notify),
         playlists: createPlaylists(f.store),
         outputs,
         playback,

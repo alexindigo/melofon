@@ -731,6 +731,9 @@ and refetch when `/api/v1/events` sends a `now-playing` invalidation.
 The native API identifies playlist owners, users reporting app playback, and
 known household playback commanders as `{id, username}`. Use the ID as the
 stable identity across renames. Saved queues follow the account ID, too.
+Read `/api/v1/me/queue` for the saved queue and its `version`. Pass that
+version as `expectedVersion` when replacing or clearing the queue to avoid
+overwriting a newer save. Refetch on the account-only `saved-queue` event.
 `/api/v1/me` session operations affect only the caller; admins revoke another
 account's sessions through `/api/v1/admin/users/{id}/sessions`.
 Core expires playing/starting reports after their projected end plus

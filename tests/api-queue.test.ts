@@ -12,8 +12,16 @@ import { createPlayback, type Playback } from '../src/playback.ts';
 import { createPlayer } from '../src/player.ts';
 import { createNowPlaying } from '../src/nowplaying.ts';
 import type { SongRow } from '../src/library.ts';
+import { savedQueue } from '../layers/melofon/queue.ts';
 
 const path = '/api/v1/me/queue';
+
+Deno.test('saved queue projection retains the version with no visible entries', () => {
+  assertEquals(savedQueue({ queue: null, version: 8 }), {
+    queue: null,
+    version: 8,
+  });
+});
 
 Deno.test('native mix adds an occurrence among upcoming entries and preserves their order', async () => {
   const player = createPlayer({ rng: { int: () => 0 }, monotonicNow: () => 0 });
@@ -146,7 +154,7 @@ async function fixture() {
         .filter((song) => song.title !== null).map((song) => song.id);
       assert(songIds.length >= 3);
       return {
-        clientQueue: createClientQueue(f.store),
+        clientQueue: createClientQueue(f.store, f.notify),
         libraries,
         library,
         annotation: createAnnotation(f.store),
@@ -154,7 +162,9 @@ async function fixture() {
       };
     },
   });
-  async function read(credential: string): Promise<{ queue: Queue | null }> {
+  async function read(
+    credential: string,
+  ): Promise<{ queue: Queue | null; version: number }> {
     const r = await f.get(path, credential);
     assertEquals(r.status, 200, await r.clone().text());
     return r.json();
@@ -162,7 +172,7 @@ async function fixture() {
   async function save(credential: string, body: unknown) {
     const r = await f.json(path, 'PUT', body, credential);
     assertEquals(r.status, 200, await r.clone().text());
-    return await r.json() as { queue: Queue | null };
+    return await r.json() as { queue: Queue | null; version: number };
   }
   async function rest(op: string, params: [string, string][] = []) {
     const query = new URLSearchParams([
@@ -192,7 +202,7 @@ async function fixture() {
   };
 }
 
-Deno.test('API saved queue: cookie and Bearer devices round-trip core values and clear without events', async () => {
+Deno.test('API saved queue: cookie and Bearer devices round-trip versioned values and clear', async () => {
   const f = await fixture();
   try {
     const cookie = await f.login(
@@ -202,17 +212,23 @@ Deno.test('API saved queue: cookie and Bearer devices round-trip core values and
       'Browser',
     );
     const bearer = await f.login('bearer', 'admin', 'password-admin', 'Phone');
-    const beforeEvents = [...f.notifications];
-    assertEquals(await f.read(cookie.credential), { queue: null });
+    assertEquals(await f.read(cookie.credential), { queue: null, version: 0 });
     const [a, b] = f.songIds;
+    let version = 0;
     for (
       const [login, device] of [[cookie, 'Browser'], [bearer, 'Phone']] as const
     ) {
-      const input = { songIds: [a, b, a], currentIndex: 2, positionMs: 42000 };
+      const input = {
+        songIds: [a, b, a],
+        currentIndex: 2,
+        positionMs: 42000,
+        expectedVersion: version,
+      };
       const before = Date.now();
       const result = await f.save(login.credential, input);
       assert(result.queue);
-      assertEquals(Object.keys(result), ['queue']);
+      assertEquals(Object.keys(result).sort(), ['queue', 'version']);
+      assertEquals(result.version, ++version);
       assertEquals(Object.keys(result.queue).sort(), [
         'changedBy',
         'currentIndex',
@@ -231,13 +247,27 @@ Deno.test('API saved queue: cookie and Bearer devices round-trip core values and
       assertEquals(await f.read(bearer.credential), result);
     }
     const defaults = await f.save(cookie.credential, { songIds: [b] });
+    assertEquals(defaults.version, 3);
     assertEquals(defaults.queue?.currentIndex, 0);
     assertEquals(defaults.queue?.positionMs, 0);
-    assertEquals(await f.save(bearer.credential, { songIds: [] }), {
-      queue: null,
+    assertEquals(
+      await f.save(bearer.credential, { songIds: [], expectedVersion: 3 }),
+      {
+        queue: null,
+        version: 4,
+      },
+    );
+    const conflicting = await f.json(path, 'PUT', {
+      songIds: [a],
+      expectedVersion: 0,
+    }, cookie.credential);
+    assertEquals(conflicting.status, 409);
+    assertEquals(await conflicting.json(), {
+      code: 'queue_conflict',
+      message: 'Queue version has changed',
+      details: { version: 4 },
     });
-    assertEquals(await f.read(cookie.credential), { queue: null });
-    assertEquals(f.notifications, beforeEvents);
+    assertEquals(await f.read(cookie.credential), { queue: null, version: 4 });
   } finally {
     await f.close();
   }
@@ -290,7 +320,7 @@ Deno.test('API saved queue: authentication, Origin and method guards apply throu
       null,
     );
     assertEquals(r.status, 200);
-    assertEquals(await r.json(), { queue: null });
+    assertEquals(await r.json(), { queue: null, version: 1 });
     assert(f.peers.every((peer) => peer !== '127.0.0.1' && peer !== '::1'));
   } finally {
     await f.close();
@@ -387,7 +417,7 @@ Deno.test('API saved queue: per-user isolation and bidirectional OpenSubsonic sh
       currentIndex: 2,
       positionMs: 1234,
     });
-    assertEquals(await f.read(b.credential), { queue: null });
+    assertEquals(await f.read(b.credential), { queue: null, version: 0 });
     const pq = (await f.rest('getPlayQueue')).playQueue;
     assertEquals(pq.entry.map((e: { id: string }) => e.id), [one, two, one]);
     assertEquals(pq.current, one);
@@ -403,7 +433,9 @@ Deno.test('API saved queue: per-user isolation and bidirectional OpenSubsonic sh
       ['current', two],
       ['position', '2500'],
     ]);
-    const fromRest = (await f.read(a.credential)).queue!;
+    const afterRest = await f.read(a.credential);
+    assertEquals(afterRest.version, saved.version + 1);
+    const fromRest = afterRest.queue!;
     assertEquals(fromRest.songIds, [three, two]);
     assertEquals(fromRest.currentIndex, 1);
     assertEquals(fromRest.positionMs, 2500);
@@ -419,7 +451,7 @@ Deno.test('API saved queue: per-user isolation and bidirectional OpenSubsonic sh
     assertEquals((await f.read(b.credential)).queue!.songIds, [three]);
     assertEquals((await f.read(b.credential)).queue!.positionMs, 77);
     await f.rest('savePlayQueue');
-    assertEquals(await f.read(a.credential), { queue: null });
+    assertEquals(await f.read(a.credential), { queue: null, version: 4 });
   } finally {
     await f.close();
   }
@@ -448,6 +480,7 @@ Deno.test('API saved queue: core removes unknown ids without pointer drift and p
     assertEquals(missingCurrent.queue?.positionMs, 0);
     assertEquals(await f.save(credential, { songIds: ['gone'] }), {
       queue: null,
+      version: 3,
     });
     await createClientQueue(f.store).save('admin', { trackIds: [a] });
     assertEquals((await f.read(credential)).queue?.changedBy, null);
@@ -502,7 +535,10 @@ Deno.test('API saved queue: 20,000 entries round-trip with an independently conf
       'too_large',
     );
     assertEquals(await f.read(credential), result);
-    assertEquals(await f.save(credential, { songIds: [] }), { queue: null });
+    assertEquals(await f.save(credential, { songIds: [] }), {
+      queue: null,
+      version: result.version + 1,
+    });
   } finally {
     await f.close();
   }

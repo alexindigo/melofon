@@ -53,7 +53,7 @@ async function setup() {
       return Promise.resolve({
         library,
         playback,
-        clientQueue: createClientQueue(f.store),
+        clientQueue: createClientQueue(f.store, f.notify),
       });
     },
   });

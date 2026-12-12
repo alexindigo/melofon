@@ -267,6 +267,13 @@ CREATE TABLE IF NOT EXISTS play_queues (
 -- M4.5: the saving client's name (the Subsonic `c` param), for the required
 -- PlayQueue.changedBy wire field. NULL on rows saved before M4.5.
 ALTER TABLE play_queues ADD COLUMN IF NOT EXISTS changed_by VARCHAR;
+-- Revisions outlive cleared queue rows. Initialize pre-versioning saves at 1.
+CREATE TABLE IF NOT EXISTS play_queue_versions (
+  user_id VARCHAR PRIMARY KEY,
+  version BIGINT NOT NULL
+);
+INSERT INTO play_queue_versions (user_id, version)
+  SELECT user_id, 1 FROM play_queues ON CONFLICT (user_id) DO NOTHING;
 -- M3: per-user playback-position bookmarks (keep-on-rescan).
 CREATE TABLE IF NOT EXISTS bookmarks (
   user_id VARCHAR NOT NULL,

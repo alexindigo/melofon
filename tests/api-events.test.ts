@@ -11,6 +11,7 @@ import { statusFixture } from './helpers/api-status.ts';
 import { createScan } from '../src/scan.ts';
 import { tagged } from './helpers/tagged.ts';
 import type { Invalidation } from '../layers/melofon/events.ts';
+import { createClientQueue } from '../src/clientqueue.ts';
 
 type Fixture = Awaited<ReturnType<typeof apiFixture>>;
 interface Frame {
@@ -299,6 +300,58 @@ Deno.test('events: authentication and Origin reject before 101; plain authentica
       'upgrade_required',
     );
   } finally {
+    await f.close();
+  }
+});
+
+Deno.test('events: saved queue invalidations reach only the owner, even when another account is an admin', async () => {
+  const f = await apiFixture({
+    services: (f) =>
+      Promise.resolve({
+        clientQueue: createClientQueue(f.store, f.notify),
+      }),
+  });
+  const sockets: ReturnType<typeof connect>[] = [];
+  try {
+    const admin = await f.login('bearer');
+    const owner = await member(f, 'alice');
+    const a = connect(f, owner.credential);
+    const b = connect(f, admin.credential);
+    sockets.push(a, b);
+    await Promise.all(sockets.map((socket) => socket.hello()));
+    const path = '/api/v1/me/queue';
+    const response = await f.json(path, 'PUT', {
+      songIds: [],
+      expectedVersion: 0,
+    }, owner.credential);
+    assertEquals(response.status, 200);
+    assertEquals(await response.json(), { queue: null, version: 1 });
+    await error(
+      await f.json(
+        path,
+        'PUT',
+        { songIds: [], expectedVersion: 0 },
+        owner.credential,
+      ),
+      409,
+      'queue_conflict',
+    );
+    // Both sockets must observe a subsequent public invalidation before we
+    // assert what they saw. This checks order rather than absence over time.
+    f.notify.emit(['players'], undefined, 'all');
+    await waitFor(() =>
+      sockets.every((s) => s.frames.some((frame) => frame.events?.players))
+    );
+    assertEquals(
+      a.frames.flatMap((frame) => frame.events?.['saved-queue'] ?? []),
+      [invalidation('*')],
+    );
+    assertEquals(
+      b.frames.flatMap((frame) => frame.events?.['saved-queue'] ?? []),
+      [],
+    );
+  } finally {
+    for (const socket of sockets) await socket.close();
     await f.close();
   }
 });
