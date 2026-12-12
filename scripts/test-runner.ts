@@ -221,20 +221,34 @@ async function prepare(directory: string, count: number, changesFile?: string) {
   }
 }
 
+// These tests observe the production timer being installed by the first owner
+// and cleared by the last. Run them in a separate Deno invocation without the
+// preload, whose lease would hide those transitions.
+const zeroOwnerFiles = new Set([
+  'tests/heartbeat.test.ts',
+  'tests/heartbeat-server.test.ts',
+  'tests/heartbeat-native.test.ts',
+]);
+
 async function runShard(directory: string, plan: Plan, index: number) {
   const started = performance.now();
   const files = plan.shards[index - 1];
   if (!files) throw new Error('Invalid shard index');
-  let result: Result = {
+  const totals = { passed: 0, failed: 0, ignored: 0 };
+  const result: Result = {
     success: true,
     seconds: 0,
-    summary: { passed: 0, failed: 0, ignored: 0 },
+    summary: totals,
     timings: {},
   };
-  if (files.length) {
+  for (const preload of [true, false]) {
+    const batch = files.filter((file) => zeroOwnerFiles.has(file) === !preload);
+    if (!batch.length) continue;
     const tmp = `${Deno.env.get('TMPDIR')}/shard-${index}`;
     await Deno.mkdir(tmp, { recursive: true });
-    console.log(`Shard ${index}/${plan.shards.length}: ${files.length} files`);
+    const label = preload ? 'Shard' : 'Zero-owner heartbeat batch in shard';
+    const batchName = `${label} ${index}/${plan.shards.length}`;
+    console.log(`${batchName}: ${batch.length} files`);
     const output = await new Deno.Command(Deno.execPath(), {
       args: [
         'test',
@@ -245,7 +259,8 @@ async function runShard(directory: string, plan: Plan, index: number) {
         // The rootless container remains the execution boundary.
         '--allow-all',
         '--node-modules-dir=auto',
-        ...files,
+        ...(preload ? ['--preload=./tests/helpers/test-heartbeat.ts'] : []),
+        ...batch,
       ],
       // Preparation builds the native graph. Never let clean-checkout or
       // inaccessible-worktree git metadata decide coverage in a prepared shard.
@@ -255,20 +270,21 @@ async function runShard(directory: string, plan: Plan, index: number) {
     }).output();
     const decoder = new TextDecoder();
     const stdout = decoder.decode(output.stdout);
-    console.log(
-      `\n--- Shard ${index}/${plan.shards.length} (exit ${output.code}) ---`,
-    );
+    console.log(`\n--- ${batchName} (exit ${output.code}) ---`);
     console.log(stdout);
     const stderr = decoder.decode(output.stderr);
     if (stderr) console.error(stderr);
     const summary = parseSummary(stdout);
-    if (!summary) console.error(`Shard ${index}: no final test summary`);
-    result = {
-      success: output.success && summary !== undefined && summary.failed === 0,
-      seconds: 0,
-      summary,
-      timings: parseFileTimes(stdout),
-    };
+    if (!summary) console.error(`${batchName}: no final test summary`);
+    if (!output.success || !summary || summary.failed !== 0) {
+      result.success = false;
+    }
+    if (summary) {
+      for (const key of ['passed', 'failed', 'ignored'] as const) {
+        totals[key] += summary[key];
+      }
+    }
+    Object.assign(result.timings, parseFileTimes(stdout));
   }
   result.seconds = (performance.now() - started) / 1000;
   await Deno.writeTextFile(

@@ -143,7 +143,7 @@ Deno.test('test runner: only the final summary counts, crashes lack a summary', 
   assertEquals(parseSummary('error: process crashed'), undefined);
 });
 
-Deno.test('test runner: prepared shards require native tests without ambient opt-in', async () => {
+Deno.test('test runner: prepared shards enable native tests and count both heartbeat modes', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'native-runner-' });
   try {
     const fixture = `${dir}/native.test.ts`;
@@ -155,7 +155,14 @@ Deno.test('test runner: prepared shards require native tests without ambient opt
     );
     await Deno.writeTextFile(
       `${dir}/plan.json`,
-      JSON.stringify({ shards: [[fixture]], started: Date.now() }),
+      JSON.stringify({
+        shards: [[
+          fixture,
+          'tests/test-heartbeat.test.ts',
+          'tests/heartbeat.test.ts',
+        ]],
+        started: Date.now(),
+      }),
     );
     const output = await new Deno.Command(Deno.execPath(), {
       args: [
@@ -178,7 +185,7 @@ Deno.test('test runner: prepared shards require native tests without ambient opt
       decoder.decode(output.stdout) + decoder.decode(output.stderr),
     );
     const result = JSON.parse(await Deno.readTextFile(`${dir}/shard-1.json`));
-    assertEquals(result.summary, { passed: 1, failed: 0, ignored: 0 });
+    assertEquals(result.summary, { passed: 6, failed: 0, ignored: 0 });
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
