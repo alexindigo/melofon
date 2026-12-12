@@ -134,6 +134,7 @@ Deno.test('scan progress: live HTTP fields, throttled socket events, OwnTone upd
     events.length = 0;
     frames.length = 0;
     hold = gate;
+    const requestedAtMs = Date.now();
     const response = await f.json('/api/v1/admin/scans', 'POST', {
       mode: 'full',
     }, f.cookie);
@@ -152,7 +153,10 @@ Deno.test('scan progress: live HTTP fields, throttled socket events, OwnTone upd
       during.librariesTotal,
       during.problems,
     ], [1, 1, 0, 1, 0]);
-    assert(/Z$/.test(during.startedAt));
+    assert(Number.isInteger(during.startedAtMs));
+    assert(
+      during.startedAtMs >= requestedAtMs && during.startedAtMs <= Date.now(),
+    );
     const { server } = await f.getApi('server');
     const own = server.listens.find((l: { hats: string[]; kind: string }) =>
       l.hats.includes('owntone') && l.kind === 'extra'
@@ -244,6 +248,7 @@ Deno.test('merged scan requests: exactly one full follow-up and exact disjoint f
     await r.json();
     await gate.entered.promise;
     const first = (await f.getApi('admin/scans/current')).scan;
+    assert(Number.isInteger(first.startedAtMs));
     for (const [path, mode] of [['one', 'quick'], ['two', 'full']]) {
       r = await f.json('/api/v1/admin/scans', 'POST', {
         mode,
@@ -251,7 +256,7 @@ Deno.test('merged scan requests: exactly one full follow-up and exact disjoint f
       }, f.bearer);
       assertEquals(r.status, 202);
       const scan = (await r.json()).scan;
-      assertEquals(scan.startedAt, first.startedAt);
+      assertEquals(scan.startedAtMs, first.startedAtMs);
       assertEquals(scan.scope, { libraries: [b.id] });
     }
     const queued = (await f.getApi('admin/scans/current')).scan.queued;
@@ -316,9 +321,9 @@ Deno.test('scan statistics: whole-library published totals, null before scan, pa
     assertEquals(stats.problems, 0);
     assertEquals(stats.available, true);
     assertEquals(stats.lastScanMode, 'full');
-    assert(
-      Date.parse(stats.lastScanEndedAt) >= Date.parse(stats.lastScanStartedAt),
-    );
+    assert(Number.isInteger(stats.lastScanStartedAtMs));
+    assert(Number.isInteger(stats.lastScanEndedAtMs));
+    assert(stats.lastScanEndedAtMs >= stats.lastScanStartedAtMs);
     const bStats = (await library(b.id)).stats;
     await f.write('A', 'one/new.mp3', 'New');
     await f.scan({ folder: { libraryId: a.id, path: 'one' } });

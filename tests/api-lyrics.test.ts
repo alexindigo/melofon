@@ -120,24 +120,24 @@ Deno.test('API lyrics: enhanced local cues preserve language, signed offset, rep
         lyrics: [{
           language: 'rus',
           synced: true,
-          offset: -75,
+          offsetMs: -75,
           artist: 'Исполнитель',
           title: 'Песня',
           lines: [
             {
-              start: 1000,
+              startMs: 1000,
               text: 'Привет 🌍',
               cues: [
                 {
-                  start: 1000,
-                  end: 1500,
+                  startMs: 1000,
+                  endMs: 1500,
                   text: 'Привет ',
                   byteStart: 0,
                   byteEnd: 12,
                 },
                 {
-                  start: 1500,
-                  end: 2000,
+                  startMs: 1500,
+                  endMs: 2000,
                   text: '🌍',
                   byteStart: 13,
                   byteEnd: 16,
@@ -145,32 +145,32 @@ Deno.test('API lyrics: enhanced local cues preserve language, signed offset, rep
               ],
             },
             {
-              start: 3000,
+              startMs: 3000,
               text: 'Привет 🌍',
               cues: [
                 {
-                  start: 3000,
-                  end: 3500,
+                  startMs: 3000,
+                  endMs: 3500,
                   text: 'Привет ',
                   byteStart: 0,
                   byteEnd: 12,
                 },
                 {
-                  start: 3500,
-                  end: 4000,
+                  startMs: 3500,
+                  endMs: 4000,
                   text: '🌍',
                   byteStart: 13,
                   byteEnd: 16,
                 },
               ],
             },
-            { start: 4000, text: '' },
+            { startMs: 4000, text: '' },
             {
-              start: 5000,
+              startMs: 5000,
               text: 'Start only',
               cues: [
-                { start: 5000, text: 'Start ', byteStart: 0, byteEnd: 5 },
-                { start: 5500, text: 'only', byteStart: 6, byteEnd: 9 },
+                { startMs: 5000, text: 'Start ', byteStart: 0, byteEnd: 5 },
+                { startMs: 5500, text: 'only', byteStart: 6, byteEnd: 9 },
               ],
             },
           ],
@@ -218,18 +218,23 @@ Deno.test('API lyrics: scanned native SYLT exposes milliseconds and cues only fo
             lines: synced
               ? [
                 {
-                  start: 1000,
+                  startMs: 1000,
                   text: 'Привет 🌍',
                   cues: [
-                    { start: 1000, text: 'Привет ', byteStart: 0, byteEnd: 12 },
-                    { start: 1500, text: '🌍', byteStart: 13, byteEnd: 16 },
+                    {
+                      startMs: 1000,
+                      text: 'Привет ',
+                      byteStart: 0,
+                      byteEnd: 12,
+                    },
+                    { startMs: 1500, text: '🌍', byteStart: 13, byteEnd: 16 },
                   ],
                 },
                 {
-                  start: 2000,
+                  startMs: 2000,
                   text: 'Second',
                   cues: [
-                    { start: 2000, text: 'Second', byteStart: 0, byteEnd: 5 },
+                    { startMs: 2000, text: 'Second', byteStart: 0, byteEnd: 5 },
                   ],
                 },
               ]
@@ -282,20 +287,20 @@ Deno.test('API lyrics: live sidecar priority, edits and deletion bypass catalog 
     await expect([{
       language: 'eng',
       synced: true,
-      offset: 125,
-      lines: [{ start: 1250, text: 'Synced' }],
+      offsetMs: 125,
+      lines: [{ startMs: 1250, text: 'Synced' }],
     }]);
     await Deno.writeTextFile(`${f.root}/Song.ELRC`, '[00:02.00]Enhanced wins');
     await expect([{
       language: 'xxx',
       synced: true,
-      lines: [{ start: 2000, text: 'Enhanced wins' }],
+      lines: [{ startMs: 2000, text: 'Enhanced wins' }],
     }]);
     await Deno.writeTextFile(`${f.root}/Song.ELRC`, '[00:03.00]Edited');
     await expect([{
       language: 'xxx',
       synced: true,
-      lines: [{ start: 3000, text: 'Edited' }],
+      lines: [{ startMs: 3000, text: 'Edited' }],
     }]);
     for (const ext of ['ELRC', 'LRC', 'TXT']) {
       await Deno.remove(`${f.root}/Song.${ext}`);
@@ -436,7 +441,7 @@ Deno.test('API lyrics: acquired plugin candidates persist while embedded and sid
         : {
           language: 'rus',
           synced: true,
-          lines: [{ start: 1000, text: 'Sidecar wins' }],
+          lines: [{ startMs: 1000, text: 'Sidecar wins' }],
         };
       for (const credential of await credentials(f)) {
         assertEquals(await read(f, credential, song.id), {

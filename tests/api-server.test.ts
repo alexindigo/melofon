@@ -1,6 +1,6 @@
 import { assert, assertEquals } from '@std/assert';
 import { cp } from 'node:fs/promises';
-import { error, iso } from './helpers/api.ts';
+import { error, unixMs } from './helpers/api.ts';
 import { statusFixture } from './helpers/api-status.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { startServer } from '../src/server.ts';
@@ -23,7 +23,7 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
     const { server: basic } = await response.json();
     assertEquals(Object.keys(basic).sort(), [
       'api',
-      'startedAt',
+      'startedAtMs',
       'uptimeMs',
       'version',
     ]);
@@ -31,14 +31,14 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
       basic.version,
       JSON.parse(await Deno.readTextFile('deno.json')).version,
     );
-    iso(basic.startedAt);
+    unixMs(basic.startedAtMs);
     assert(Number.isInteger(basic.uptimeMs) && basic.uptimeMs >= 0);
     const { server: status } =
       await (await f.get(base, admin, { Origin: f.origin }))
         .json();
     assertEquals(basic.api, { version: 1, features: [] });
     assertEquals(status.api, basic.api);
-    assertEquals(status.startedAt, basic.startedAt);
+    assertEquals(status.startedAtMs, basic.startedAtMs);
     assert(status.uptimeMs >= basic.uptimeMs);
     assertEquals(status.hats.failed, ['bad']);
     assert(status.hats.active.includes('melofon'));
@@ -90,7 +90,7 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
     const { server: stillBasic } = await (await f.get(base, reader)).json();
     assertEquals(Object.keys(stillBasic).sort(), [
       'api',
-      'startedAt',
+      'startedAtMs',
       'uptimeMs',
       'version',
     ]);

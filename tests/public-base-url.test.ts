@@ -585,7 +585,8 @@ Deno.test('base URL: cookie sign-in, sign-out and live prefix changes keep one s
         signed.cookie,
       );
       const { server: movedStatus } = await after.json();
-      assertEquals(movedStatus.startedAt, status.startedAt);
+      assert(Number.isInteger(status.startedAtMs));
+      assertEquals(movedStatus.startedAtMs, status.startedAtMs);
       assertEquals(movedStatus.listens, status.listens);
       assert(movedStatus.uptimeMs >= status.uptimeMs);
       await f.rest('/records', 'ping.view');

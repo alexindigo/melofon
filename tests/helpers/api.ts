@@ -358,6 +358,9 @@ export function cleared(response: Response) {
   assert(response.headers.get('set-cookie')?.includes('melofon_session=;'));
   assert(response.headers.get('set-cookie')?.includes('Max-Age=0'));
 }
-export function iso(value: string) {
-  assert(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value), value);
+export function unixMs(value: unknown) {
+  assert(
+    typeof value === 'number' && Number.isSafeInteger(value),
+    String(value),
+  );
 }

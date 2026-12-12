@@ -15,6 +15,7 @@ import type {
   VideoDetails,
 } from './types.ts';
 import { artworkFacts } from './artwork-facts.ts';
+import { instantMs } from './time.ts';
 
 /** Share one lazy-facts budget and source deduplication across the whole reply. */
 export function browseArtwork(context: HatContext) {
@@ -65,27 +66,41 @@ export function browseArtwork(context: HatContext) {
     },
     async podcast(channel: PodcastChannel) {
       return {
-        id: channel.id,
-        feedUrl: channel.feedUrl,
-        title: channel.title,
-        description: channel.description,
-        status: channel.status,
-        lastRefreshMs: channel.lastRefreshMs,
+        ...podcastSummary(channel),
         artwork: await artwork({ kind: 'podcast', id: channel.id }),
       };
     },
     async episode(episode: PodcastEpisode) {
       return {
-        id: episode.id,
-        channelId: episode.channelId,
-        title: episode.title,
-        description: episode.description,
-        publishDate: episode.publishDate,
-        duration: episode.duration,
-        status: episode.status,
+        ...episodeSummary(episode),
         artwork: await artwork({ kind: 'podcast', id: episode.channelId }),
       };
     },
+  };
+}
+
+export function podcastSummary(channel: PodcastChannel) {
+  return {
+    id: channel.id,
+    feedUrl: channel.feedUrl,
+    title: channel.title,
+    description: channel.description,
+    status: channel.status,
+    lastRefreshedAtMs: channel.lastRefreshMs,
+  };
+}
+
+export function episodeSummary(episode: PodcastEpisode) {
+  return {
+    id: episode.id,
+    channelId: episode.channelId,
+    title: episode.title,
+    description: episode.description,
+    publishedAtMs: instantMs(episode.publishDate),
+    durationMs: episode.duration === null
+      ? null
+      : Math.round(episode.duration * 1000),
+    status: episode.status,
   };
 }
 
@@ -121,7 +136,7 @@ export function playlistSummary(playlist: PlaylistRow) {
     owner: { id: playlist.ownerId, username: playlist.owner },
     public: playlist.public,
     createdAtMs: playlist.createdAtMs,
-    changedAtMs: playlist.changedAtMs,
+    updatedAtMs: playlist.changedAtMs,
     songCount: playlist.songCount,
     durationMs: playlist.durationMs,
   };

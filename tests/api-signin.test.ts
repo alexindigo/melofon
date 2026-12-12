@@ -1,5 +1,5 @@
 import { assert, assertEquals } from '@std/assert';
-import { apiFixture, cleared, error, iso } from './helpers/api.ts';
+import { apiFixture, cleared, error, unixMs } from './helpers/api.ts';
 
 Deno.test('API sign-in: directly received HTTPS sets Secure on issued and cleared cookies', async () => {
   const f = await apiFixture({ tls: true });
@@ -43,7 +43,7 @@ Deno.test('API sign-in: plain HTTP cookie authenticates me without exposing key 
     );
     assertEquals(signed.body.key, undefined);
     assertEquals(Object.keys(signed.body), ['me']);
-    iso(signed.body.me.lastLoginAt);
+    unixMs(signed.body.me.lastLoginAtMs);
     const response = await f.get('/api/v1/me', signed.credential);
     assertEquals(response.status, 200);
     const { me } = await response.json();
@@ -52,7 +52,7 @@ Deno.test('API sign-in: plain HTTP cookie authenticates me without exposing key 
       'displayName',
       'email',
       'id',
-      'lastLoginAt',
+      'lastLoginAtMs',
       'role',
       'session',
       'username',
@@ -68,7 +68,7 @@ Deno.test('API sign-in: plain HTTP cookie authenticates me without exposing key 
     const { sessions } = await listed.json();
     assertEquals(sessions.length, 1);
     assertEquals(sessions[0].id, me.session.id);
-    iso(sessions[0].createdAt);
+    unixMs(sessions[0].createdAtMs);
     assertEquals(f.peers.length, 1);
     assert(
       Deno.networkInterfaces().some((item) => item.address === f.peers[0]),

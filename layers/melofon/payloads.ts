@@ -1,6 +1,18 @@
 import type { HatContext, HatRequest, Session, User } from './types.ts';
 import { core, fail } from './errors.ts';
 import { onePage } from './list.ts';
+import { instantMs } from './time.ts';
+
+export function userPayload(
+  { createdAt, lastLoginAt, lastAccessAt, ...user }: User,
+) {
+  return {
+    ...user,
+    createdAtMs: instantMs(createdAt),
+    lastLoginAtMs: instantMs(lastLoginAt),
+    lastAccessAtMs: instantMs(lastAccessAt),
+  };
+}
 
 export function me(user: User, session: Pick<Session, 'id' | 'deviceName'>) {
   return {
@@ -9,7 +21,7 @@ export function me(user: User, session: Pick<Session, 'id' | 'deviceName'>) {
     displayName: user.displayName,
     email: user.email,
     role: user.role,
-    lastLoginAt: user.lastLoginAt,
+    lastLoginAtMs: instantMs(user.lastLoginAt),
     session: { id: session.id, deviceName: session.deviceName },
   };
 }
@@ -45,8 +57,8 @@ export function sessionList(rows: Session[], currentId: string) {
     id,
     deviceName,
     userAgent,
-    createdAt,
-    lastUsedAt,
+    createdAtMs: instantMs(createdAt),
+    lastUsedAtMs: instantMs(lastUsedAt),
     current: id === currentId,
   }));
   return { sessions, ...onePage(sessions) };

@@ -1,4 +1,5 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
+import { userPayload } from '#melofon/payloads.ts';
 import { core } from '#melofon/errors.ts';
 import { fields, text } from '#melofon/input.ts';
 export default function (request: HatRequest, context: HatContext) {
@@ -10,7 +11,7 @@ export default function (request: HatRequest, context: HatContext) {
       await context.app.users.setPassword(caller, target, {
         new: text(body, 'new'),
       });
-      return { user: await context.app.users.get(caller, target) };
+      return { user: userPayload(await context.app.users.get(caller, target)) };
     },
     'forbidden',
   );

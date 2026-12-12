@@ -1,5 +1,6 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { fail } from '#melofon/errors.ts';
+import { libraryStatsPayload } from '#melofon/admin-payloads.ts';
 export default async function (request: HatRequest, context: HatContext) {
   const library = (await context.app.libraries.list()).find((row) =>
     row.id === request.params.id
@@ -8,7 +9,7 @@ export default async function (request: HatRequest, context: HatContext) {
   return {
     library: {
       ...library,
-      stats: await context.app.libraries.stats(library.id),
+      stats: libraryStatsPayload(await context.app.libraries.stats(library.id)),
     },
   };
 }

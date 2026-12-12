@@ -1,6 +1,7 @@
 import type { HatContext, HatRequest, LogQuery } from '#melofon/types.ts';
 import { core, invalidField } from '#melofon/errors.ts';
 import { queryFields } from '#melofon/input.ts';
+import { logPayload } from '#melofon/admin-payloads.ts';
 export default async function (request: HatRequest, context: HatContext) {
   const params = queryFields(new URL(request._raw.url).searchParams, [
     'after',
@@ -41,5 +42,7 @@ export default async function (request: HatRequest, context: HatContext) {
     ...(level === null ? {} : { level: level as LogQuery['level'] }),
     ...(component === null ? {} : { component }),
   };
-  return core(() => context.app.server.log(context.state.user.id, query));
+  return core(async () =>
+    logPayload(await context.app.server.log(context.state.user.id, query))
+  );
 }

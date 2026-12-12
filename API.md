@@ -126,11 +126,10 @@ embedded status diagnostics are not always API error envelopes.
   not player queue entry IDs. Native user references are `UserRef`
   (`{id: string, username: string}`); use `id` for identity because usernames
   can change. Saved queues belong to the account ID and survive a rename.
-- Time values ending in `Ms` are milliseconds: durations/positions are
-  relative, timestamps such as `createdAtMs` are Unix times. Account and
-  session timestamps and saved-queue `changedAt` are ISO date-time
-  strings. Exceptions such as stream offset in seconds and bitrate units
-  are called out at the route.
+- Instants are Unix milliseconds in fields ending in `AtMs` (for example,
+  `createdAtMs`). Durations and positions ending in `Ms` are relative.
+  Calendar metadata such as `releaseDate` is not an instant. Stream offsets
+  in seconds are called out at the route.
 - Native JSON responses default to `Cache-Control: private, no-store`
   unless an endpoint sets a more specific policy.
 - **Catalog cache** below means a weak `ETag` and
@@ -233,14 +232,14 @@ type Me = {
   displayName: string;
   email: string | null;
   role: 'user' | 'admin';
-  lastLoginAt: string | null;
+  lastLoginAtMs: number | null;
   session: SessionLabel;
 };
 type SessionList = Page & {
   sessions: (SessionLabel & {
     userAgent: string;
-    createdAt: string;
-    lastUsedAt: string;
+    createdAtMs: number;
+    lastUsedAtMs: number;
     current: boolean;
   })[];
 };
@@ -363,7 +362,7 @@ type SavedQueue = {
   songIds: string[];
   currentIndex: number;
   positionMs: number;
-  changedAt: string;
+  updatedAtMs: number;
   changedBy: string | null;
 };
 ```
@@ -460,7 +459,7 @@ type ApiIdentity = { version: 1; features: string[] };
 type Server = {
   version: string;
   api: ApiIdentity;
-  startedAt: string;
+  startedAtMs: number;
   uptimeMs: number;
   // Admin only:
   listens?: {
@@ -474,7 +473,7 @@ type Server = {
 };
 ```
 
-`startedAt` is an ISO date-time. Warning codes are `no_library`,
+Warning codes are `no_library`,
 `library_unavailable`, `scanning`, `scan_failed`, `hat_failed`,
 `restart_required` and `log_dropped`. These are diagnostics in a 200
 response, not HTTP errors.
@@ -675,8 +674,8 @@ IndexEntry[]}`. Catalog cache.
 
 ```ts
 type LyricsCue = {
-  start: number;
-  end?: number;
+  startMs: number;
+  endMs?: number;
   text: string;
   byteStart: number;
   byteEnd: number;
@@ -684,7 +683,7 @@ type LyricsCue = {
 type Lyrics = {
   language: string;
   synced: boolean;
-  offset?: number;
+  offsetMs?: number;
   artist?: string;
   title?: string;
   kind?: 'main' | 'translation' | 'pronunciation';
@@ -694,14 +693,14 @@ type Lyrics = {
     name?: string;
   }[];
   lines: {
-    start?: number;
-    end?: number;
+    startMs?: number;
+    endMs?: number;
     text: string;
     cues?: LyricsCue[];
     vocals?: {
       agentId: string;
-      start?: number;
-      end?: number;
+      startMs?: number;
+      endMs?: number;
       text: string;
       cues: LyricsCue[];
     }[];
@@ -709,7 +708,7 @@ type Lyrics = {
 };
 ```
 
-Times and the signed `offset` are in milliseconds; cue byte indexes into
+Times and the signed `offsetMs` are in milliseconds; cue byte indexes into
 the line's or vocal's UTF-8 text are zero-based and inclusive. Structured
 or provider sources can include `kind`, vocal attribution and line end
 times. Embedded lyrics take
@@ -900,7 +899,7 @@ type Playlist = {
   owner: UserRef;
   public: boolean;
   createdAtMs: number;
-  changedAtMs: number;
+  updatedAtMs: number;
   songCount: number;
   durationMs: number;
   artwork: Artwork | null;
@@ -933,7 +932,7 @@ type Podcast = {
   title: string | null;
   description: string | null;
   status: 'new' | 'completed' | 'error';
-  lastRefreshMs: number | null;
+  lastRefreshedAtMs: number | null;
   artwork: Artwork | null;
 };
 type Episode = {
@@ -941,14 +940,13 @@ type Episode = {
   channelId: string;
   title: string | null;
   description: string | null;
-  publishDate: string | null;
-  duration: number | null;
+  publishedAtMs: number | null;
+  durationMs: number | null;
   status: 'new' | 'downloading' | 'completed' | 'error' | 'deleted' | 'skipped';
   artwork: Artwork | null;
 };
 ```
 
-Episode `duration` is in seconds and `publishDate` is an ISO date-time.
 Episodes use channel artwork.
 
 #### `GET /api/v1/podcasts/{id}`
@@ -1732,7 +1730,7 @@ type Speaker = {
       state: 'unresolved' | 'preparing' | 'ready' | 'failed';
       targetRevision: number;
       source?: string;
-      expiresAt?: number;
+      expiresAtMs?: number;
       error?: SpeakerError;
     };
     connection: 'disconnected' | 'connecting' | 'connected' | 'failed';
@@ -1753,7 +1751,7 @@ type SpeakerEntry = Speaker | SpeakerIgnoreMarker;
 `adopted` means saved configuration; `discovered` means currently
 observed by discovery. `playerId: null` means no player owns the speaker.
 Selection, preparation and connection are independent: a selected speaker
-can be offline, and `ready` does not imply connection or sound. `expiresAt`
+can be offline, and `ready` does not imply connection or sound. `expiresAtMs`
 is a Unix timestamp in milliseconds; `abilities` is `null` without fresh,
 supported receiver facts. AirPlay `formats` describes the bridge input
 (`"pcm"`), and `abilities.password` describes the receiver's requirement,
@@ -1977,9 +1975,9 @@ type User = {
   displayName: string;
   email: string | null;
   role: 'user' | 'admin';
-  createdAt: string;
-  lastLoginAt: string | null;
-  lastAccessAt: string | null;
+  createdAtMs: number;
+  lastLoginAtMs: number | null;
+  lastAccessAtMs: number | null;
 };
 ```
 
@@ -2071,8 +2069,8 @@ type LibraryStats = {
   sizeBytes: number;
   durationMs: number;
   problems: number;
-  lastScanStartedAt: string;
-  lastScanEndedAt: string;
+  lastScanStartedAtMs: number;
+  lastScanEndedAtMs: number;
   lastScanMode: 'quick' | 'full';
   available: boolean;
 };
@@ -2098,8 +2096,8 @@ and schedules a full background scan.
 #### `GET /api/v1/admin/libraries/{id}`
 
 **Admin.** Read one library by ID with its last committed scan stats.
-200 `{library: Library & {stats: LibraryStats | null}}`. Scan times in
-`stats` are ISO date-time strings. `stats` is `null` when none are saved;
+200 `{library: Library & {stats: LibraryStats | null}}`. `stats` is `null`
+when none are saved;
 a missing library returns `not_found`.
 
 #### `PATCH /api/v1/admin/libraries/{id}`
@@ -2134,8 +2132,8 @@ type Scan = {
   scanning: boolean;
   count: number;
   folderCount: number;
-  lastScanMs: number | null;
-  lastScanStartedMs: number | null;
+  lastScanEndedAtMs: number | null;
+  lastScanStartedAtMs: number | null;
   lastError: string | null;
   queued: { mode: ScanMode; scope: ScanSelection } | null;
   phase?: 'walking' | 'reading' | 'publishing';
@@ -2146,7 +2144,7 @@ type Scan = {
   filesSeen?: number;
   filesRead?: number;
   problems?: number;
-  startedAt?: string;
+  startedAtMs?: number;
   elapsedMs?: number;
 };
 ```
@@ -2184,8 +2182,8 @@ Example from `tests/api-libraries.test.ts`:
 Progress fields are absent before the first scan and can remain after a
 scan ends; read `scanning` to tell whether one is running. `count` is the
 file count from the last successful scan, `folderCount` the count of
-configured roots, and `lastScanMs` and `lastScanStartedMs` are Unix
-milliseconds. `startedAt` is an ISO date-time. A background failure is
+configured roots. `lastScanEndedAtMs` is from the last successful scan;
+`lastScanStartedAtMs` is from the latest scan. A background failure is
 reported in `lastError`, not as an HTTP error from this endpoint.
 
 #### `GET /api/v1/admin/scans/last/problems`
@@ -2434,7 +2432,7 @@ their shape:
 ```ts
 type LogRecord = {
   sequence: number;
-  time: string;
+  recordedAtMs: number;
   level: string;
   component: string;
   event: string;
@@ -2443,7 +2441,7 @@ type LogRecord = {
 };
 ```
 
-`time` is an ISO date-time. Example from `tests/api-log.test.ts`:
+Example from `tests/api-log.test.ts`:
 `GET /api/v1/admin/log?level=error&component=logging`.
 
 #### `GET /api/v1/admin/log/text`

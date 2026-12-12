@@ -1,5 +1,5 @@
 import { assert, assertEquals } from '@std/assert';
-import { apiFixture, error, iso } from './helpers/api.ts';
+import { apiFixture, error, unixMs } from './helpers/api.ts';
 import { createClientQueue } from '../src/clientqueue.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { createLibrary } from '../src/library.ts';
@@ -117,7 +117,7 @@ interface Queue {
   songIds: string[];
   currentIndex: number;
   positionMs: number;
-  changedAt: string;
+  updatedAtMs: number;
   changedBy: string | null;
 }
 
@@ -214,19 +214,19 @@ Deno.test('API saved queue: cookie and Bearer devices round-trip core values and
       assert(result.queue);
       assertEquals(Object.keys(result), ['queue']);
       assertEquals(Object.keys(result.queue).sort(), [
-        'changedAt',
         'changedBy',
         'currentIndex',
         'positionMs',
         'songIds',
+        'updatedAtMs',
       ]);
       assertEquals(result.queue.songIds, input.songIds);
       assertEquals(result.queue.currentIndex, 2);
       assertEquals(result.queue.positionMs, 42000);
       assertEquals(result.queue.changedBy, device);
-      iso(result.queue.changedAt);
-      assert(Date.parse(result.queue.changedAt) >= before);
-      assert(Date.parse(result.queue.changedAt) <= Date.now());
+      unixMs(result.queue.updatedAtMs);
+      assert(result.queue.updatedAtMs >= before);
+      assert(result.queue.updatedAtMs <= Date.now());
       assertEquals(await f.read(cookie.credential), result);
       assertEquals(await f.read(bearer.credential), result);
     }
@@ -392,7 +392,7 @@ Deno.test('API saved queue: per-user isolation and bidirectional OpenSubsonic sh
     assertEquals(pq.entry.map((e: { id: string }) => e.id), [one, two, one]);
     assertEquals(pq.current, one);
     assertEquals(pq.position, 1234);
-    assertEquals(pq.changed, saved.queue!.changedAt);
+    assertEquals(pq.changed, new Date(saved.queue!.updatedAtMs).toISOString());
     assertEquals(pq.changedBy, 'Device');
     const indexed = (await f.rest('getPlayQueueByIndex')).playQueueByIndex;
     assertEquals(indexed.currentIndex, 2);

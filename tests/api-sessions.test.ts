@@ -1,5 +1,5 @@
 import { assertEquals } from '@std/assert';
-import { apiFixture, cleared, error, iso } from './helpers/api.ts';
+import { apiFixture, cleared, error, unixMs } from './helpers/api.ts';
 
 Deno.test('API sessions: two devices, selective revoke, ownership, and sign out everywhere', async () => {
   const f = await apiFixture();
@@ -11,15 +11,15 @@ Deno.test('API sessions: two devices, selective revoke, ownership, and sign out 
     assertEquals(sessions.length, 2);
     for (const session of sessions) {
       assertEquals(Object.keys(session).sort(), [
-        'createdAt',
+        'createdAtMs',
         'current',
         'deviceName',
         'id',
-        'lastUsedAt',
+        'lastUsedAtMs',
         'userAgent',
       ]);
-      iso(session.createdAt);
-      iso(session.lastUsedAt);
+      unixMs(session.createdAtMs);
+      unixMs(session.lastUsedAtMs);
       assertEquals(session.current, session.id === a.body.me.session.id);
       assertEquals(session.userAgent, 'Melofon API test');
     }

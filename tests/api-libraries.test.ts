@@ -242,6 +242,18 @@ Deno.test('API libraries: canonical paths, every validation code and atomic disj
     assertEquals(unchanged, a);
     assertEquals(stats.songs, 0);
     assertEquals(stats.lastScanMode, 'full');
+    const storedStats = await f.store.scan.stats(a.id);
+    assert(storedStats);
+    assertEquals(
+      stats.lastScanStartedAtMs,
+      Date.parse(storedStats.lastScanStartedAt),
+    );
+    assertEquals(
+      stats.lastScanEndedAtMs,
+      Date.parse(storedStats.lastScanEndedAt),
+    );
+    assertEquals('lastScanStartedAt' in stats, false);
+    assertEquals('lastScanEndedAt' in stats, false);
     await Deno.symlink(a.path, `${f.root}/alias`);
     for (
       const [path, code] of [
@@ -304,11 +316,14 @@ Deno.test('API libraries: mutation during an in-flight scan cannot publish remov
     await hold.entered;
     const running = await f.status();
     assertEquals(running.scanning, true);
+    assert(Number.isInteger(running.startedAtMs));
+    assertEquals(running.startedAtMs, running.lastScanStartedAtMs);
+    assertEquals('startedAt' in running, false);
     const start = await f.json(`${base}/scans`, 'POST', {}, f.credential);
     assertEquals(start.status, 202);
     assertEquals(
-      (await start.json()).scan.lastScanStartedMs,
-      running.lastScanStartedMs,
+      (await start.json()).scan.lastScanStartedAtMs,
+      running.lastScanStartedAtMs,
     );
     await Deno.mkdir(`${f.root}/second`);
     await Deno.copyFile(
@@ -449,7 +464,9 @@ Deno.test('API libraries: add indexes songs, path edit keeps ids, removal and re
     assertEquals(initial.count, 4);
     assertEquals(initial.lastError, null);
     assertEquals(initial.folderCount, 1);
-    assert(initial.lastScanMs >= initial.lastScanStartedMs);
+    assert(Number.isInteger(initial.lastScanStartedAtMs));
+    assert(Number.isInteger(initial.lastScanEndedAtMs));
+    assert(initial.lastScanEndedAtMs >= initial.lastScanStartedAtMs);
     const artists = (await f.rest('getArtists')).artists.index.flatMap((
       i: { artist: { name: string }[] },
     ) => i.artist.map((a) => a.name));
@@ -465,8 +482,8 @@ Deno.test('API libraries: add indexes songs, path edit keeps ids, removal and re
     }, f.credential);
     assertEquals((await renamed.json()).library, { ...added, name: 'Renamed' });
     assertEquals(
-      (await f.status()).lastScanStartedMs,
-      initial.lastScanStartedMs,
+      (await f.status()).lastScanStartedAtMs,
+      initial.lastScanStartedAtMs,
     );
     assertEquals(f.notifications.slice(before), [['libraries'], ['library']]);
     await Deno.rename(`${f.root}/music`, `${f.root}/moved`);
@@ -564,8 +581,8 @@ Deno.test('API scans: status preserves fields, failures end with lastError and a
       scanning: false,
       count: 0,
       folderCount: 0,
-      lastScanMs: null,
-      lastScanStartedMs: null,
+      lastScanEndedAtMs: null,
+      lastScanStartedAtMs: null,
       lastError: null,
       queued: null,
     });
@@ -575,7 +592,7 @@ Deno.test('API scans: status preserves fields, failures end with lastError and a
     const failed = await f.idle();
     assertEquals(failed.scanning, false);
     assertEquals(failed.lastError, 'fixture scan failure');
-    assertEquals(failed.lastScanMs, null);
+    assertEquals(failed.lastScanEndedAtMs, null);
     assertEquals(
       f.notifications.filter((names) => names.includes('scan')).length,
       2,
@@ -593,8 +610,8 @@ Deno.test('API scans: status preserves fields, failures end with lastError and a
     const concurrent = await f.json(`${base}/scans`, 'POST', {}, f.credential);
     assertEquals(concurrent.status, 202);
     assertEquals(
-      (await concurrent.json()).scan.lastScanStartedMs,
-      started.lastScanStartedMs,
+      (await concurrent.json()).scan.lastScanStartedAtMs,
+      started.lastScanStartedAtMs,
     );
     assertEquals((await f.idle()).count, 4);
     assertEquals((await f.status()).lastError, null);

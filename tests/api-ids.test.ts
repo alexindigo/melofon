@@ -1,7 +1,7 @@
 import { assertEquals } from '@std/assert';
 import { decodeNumericId, nullableWireId } from '#melofon/ids.ts';
 import { speakerPayload } from '#melofon/speakers.ts';
-import type { SpeakerListEntry } from '#melofon/types.ts';
+import type { SpeakerView } from '#melofon/types.ts';
 
 Deno.test('numeric core IDs decode only from their exact string wire form', () => {
   assertEquals(decodeNumericId('2'), 2);
@@ -23,6 +23,30 @@ Deno.test('nullable ID projection preserves null and projects a speaker owner', 
     discovered: false,
   } as const;
   assertEquals(speakerPayload(ignored), ignored);
-  const selected = { id: 'a', playerId: 2 } as SpeakerListEntry;
-  assertEquals<unknown>(speakerPayload(selected), { id: 'a', playerId: '2' });
+  const selected: SpeakerView = {
+    id: 'a',
+    name: 'Kitchen',
+    protocol: 'AirPlay',
+    adopted: true,
+    discovered: false,
+    selected: true,
+    playerId: 2,
+    linked: true,
+    volume: 25,
+    connectionStrategy: 'melofon',
+    abilities: null,
+    state: {
+      connection: 'disconnected',
+      authentication: 'none',
+      preparation: { state: 'ready', targetRevision: 1, expiresAt: 1234 },
+    },
+  };
+  assertEquals(speakerPayload(selected), {
+    ...selected,
+    playerId: '2',
+    state: {
+      ...selected.state,
+      preparation: { state: 'ready', targetRevision: 1, expiresAtMs: 1234 },
+    },
+  });
 });

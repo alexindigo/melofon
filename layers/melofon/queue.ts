@@ -9,7 +9,7 @@ export async function savedQueue(context: HatContext) {
       songIds: queue.trackIds,
       currentIndex: queue.currentIndex,
       positionMs: queue.positionMs,
-      changedAt: new Date(queue.changedAtMs).toISOString(),
+      updatedAtMs: queue.changedAtMs,
       changedBy: queue.changedBy,
     },
   };

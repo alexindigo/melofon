@@ -10,6 +10,9 @@ Check `features` before sending new options.
 The WebSocket sends collection-named invalidations with `{ids, aspects}`;
 `ids: "*"` means refetch the whole collection. See
 [Compatibility](API.md#compatibility) and [Events](API.md#events).
+Native API timestamps use Unix milliseconds (`...AtMs`); lyric timing
+uses `startMs`, `endMs`, and `offsetMs`, and podcast episodes use `durationMs`.
+OpenSubsonic and OwnTone keep their existing formats.
 
 Where supported, filter native catalog requests with `libraryId` (one ID
 or a comma-separated list). `genre` is a filter, not a sort. Native album

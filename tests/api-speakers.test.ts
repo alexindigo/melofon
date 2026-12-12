@@ -1,7 +1,8 @@
 import { assert, assertEquals } from '@std/assert';
 import { apiFixture, error } from './helpers/api.ts';
 import { createOutputs, type Outputs } from '../src/player.ts';
-import { createSpeakers, type SpeakerView } from '../src/speakers.ts';
+import { createSpeakers } from '../src/speakers.ts';
+import type { speakerPayload } from '../layers/melofon/speakers.ts';
 import { createOutputAdmission } from '../src/output-admission.ts';
 import { createAirplayDevices } from '../src/boots/airplay-device.ts';
 import { createAirplayDiscovery } from '../src/boots/airplay-mdns.ts';
@@ -186,8 +187,12 @@ Deno.test('speaker HTTP reads project discovered facts and failures while OwnTon
     const { credential } = await t.f.login('bearer');
     t.announce('up');
     const before = t.effects();
-    const listed = (await t.read(credential)).speakers as SpeakerView[];
+    const { speakers: listed }: {
+      speakers: ReturnType<typeof speakerPayload>[];
+    } = await t.read(credential);
     assertEquals(listed.length, 1);
+    const expiresAt = t.admission.describe(id).expiresAt;
+    assert(Number.isInteger(expiresAt));
     assertEquals(listed[0], {
       id,
       name: 'Kitchen',
@@ -216,11 +221,10 @@ Deno.test('speaker HTTP reads project discovered facts and failures while OwnTon
           state: 'ready',
           targetRevision: 1,
           source: 'dns-sd',
-          expiresAt: listed[0].state.preparation.expiresAt,
+          expiresAtMs: expiresAt,
         },
       },
     });
-    assert(listed[0].state.preparation.expiresAt! > Date.now());
     assertEquals(await t.read(credential, `/api/v1/speakers/${id}`), {
       speaker: listed[0],
     });

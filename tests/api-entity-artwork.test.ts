@@ -239,6 +239,7 @@ Deno.test('API collections: page episodes within one channel and saved radio sta
   const t = await fixture();
   try {
     const { credential } = await t.f.login('bearer');
+    const refreshedAtMs = 1767312000123;
     await t.f.store.podcasts.saveFeed(t.channelId, {
       title: 'Show',
       description: null,
@@ -251,9 +252,16 @@ Deno.test('API collections: page episodes within one channel and saved radio sta
         enclosureUrl: 'https://unused.test/audio.mp3',
         contentType: 'audio/mpeg',
         enclosureLength: null,
-        duration: 60,
+        duration: 60.125,
       })),
-    }, Date.now());
+    }, refreshedAtMs);
+    const { body: { podcast } } = await read(
+      t,
+      `podcasts/${t.channelId}`,
+      credential,
+    );
+    assertEquals(podcast.lastRefreshedAtMs, refreshedAtMs);
+    assertEquals('lastRefreshMs' in podcast, false);
     const station = await t.radio.create({
       name: 'B',
       streamUrl: 'http://station.home/other',
@@ -271,6 +279,13 @@ Deno.test('API collections: page episodes within one channel and saved radio sta
         episodes.map((row: { title: string }) => row.title),
         offset === 1 ? ['Older'] : [],
       );
+      if (offset === 1) {
+        const [episode] = episodes;
+        assertEquals(episode.publishedAtMs, 1767225600000);
+        assertEquals(episode.durationMs, 60125);
+        assertEquals('publishDate' in episode, false);
+        assertEquals('duration' in episode, false);
+      }
 
       const { body: { radioStations, ...stationPage } } = await read(
         t,

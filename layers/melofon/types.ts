@@ -250,7 +250,7 @@ export interface HatContext {
         startedAt: string;
         uptimeMs: number;
       }>;
-      log(caller: string, query: LogQuery): Promise<unknown>;
+      log(caller: string, query: LogQuery): Promise<LogPage>;
       logText(caller: string): Promise<string>;
       clearLog(caller: string): Promise<void>;
     };
@@ -311,7 +311,7 @@ export interface HatContext {
       ): Promise<Response>;
     };
     libraries: {
-      stats(id: string): Promise<unknown>;
+      stats(id: string): Promise<LibraryStats | null>;
       list(): Promise<Library[]>;
       snapshot(): Promise<{ libraries: Library[]; revision: string }>;
       add(name: string, path: string, source?: Source): Promise<Library>;
@@ -826,6 +826,33 @@ export interface LogQuery {
   limit: number;
 }
 
+export interface LogPage {
+  records: {
+    sequence: number;
+    time: string;
+    level: string;
+    component: string;
+    event: string;
+    message: string;
+    fields: Record<string, unknown>;
+  }[];
+  next: number | null;
+}
+
+export interface LibraryStats {
+  songs: number;
+  albums: number;
+  artists: number;
+  files: number;
+  sizeBytes: number;
+  durationMs: number;
+  problems: number;
+  lastScanStartedAt: string;
+  lastScanEndedAt: string;
+  lastScanMode: 'quick' | 'full';
+  available: boolean;
+}
+
 export interface Library {
   id: string;
   name: string;
@@ -1059,7 +1086,20 @@ export interface LyricsEntry {
   offset?: number;
   artist?: string;
   title?: string;
-  lines: { start?: number; text: string; cues?: LyricsCue[] }[];
+  lines: LyricsLine[];
+}
+export interface LyricsText {
+  start?: number;
+  end?: number;
+  text: string;
+}
+export interface LyricsVocal extends LyricsText {
+  agentId: string;
+  cues: LyricsCue[];
+}
+export interface LyricsLine extends LyricsText {
+  cues?: LyricsCue[];
+  vocals?: LyricsVocal[];
 }
 export interface VideoDetails {
   audio: MediaTrack[];
@@ -1080,6 +1120,7 @@ export interface Source {
   via?: string;
 }
 export interface ScanStatus {
+  startedAt?: string;
   scanning: boolean;
   count: number;
   folderCount: number;

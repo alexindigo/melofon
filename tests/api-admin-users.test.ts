@@ -1,5 +1,5 @@
 import { assert, assertEquals } from '@std/assert';
-import { apiFixture, cleared, error, iso } from './helpers/api.ts';
+import { apiFixture, cleared, error, unixMs } from './helpers/api.ts';
 import { openStore } from '../src/store/index.ts';
 import { rawSql } from '../src/store/testing.ts';
 
@@ -75,7 +75,9 @@ Deno.test('API admin: create, read, rename, uniqueness, roles and last-admin inv
     const { user } = await created.json();
     assertEquals(typeof user.id, 'string');
     assertEquals(user.role, 'user');
-    iso(user.createdAt);
+    unixMs(user.createdAtMs);
+    assertEquals(user.lastLoginAtMs, null);
+    assertEquals(user.lastAccessAtMs, null);
     const signed = await f.login('bearer', 'reader', 'password-reader');
     assertEquals(signed.body.me.id, user.id);
     let response = await f.get(

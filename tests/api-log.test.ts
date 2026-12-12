@@ -1,6 +1,6 @@
 import { assert, assertEquals } from '@std/assert';
 import { statusFixture } from './helpers/api-status.ts';
-import { error, iso } from './helpers/api.ts';
+import { error, unixMs } from './helpers/api.ts';
 import { parseLogfmt } from './helpers/logging.ts';
 
 const base = '/api/v1/admin/log';
@@ -28,7 +28,7 @@ Deno.test('API log: ordered records, sequence paging, severity/component filters
     ]);
     assertEquals(all.next, null);
     for (const [i, record] of all.records.entries()) {
-      iso(record.time);
+      unixMs(record.recordedAtMs);
       assertEquals(record.sequence, all.records[0].sequence + i);
       assertEquals(record.fields.sequence, record.sequence);
     }

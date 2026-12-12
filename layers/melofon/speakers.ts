@@ -3,9 +3,14 @@ import { invalidField } from './errors.ts';
 import { nullableWireId } from './ids.ts';
 
 export function speakerPayload(speaker: SpeakerListEntry) {
-  return 'playerId' in speaker
-    ? { ...speaker, playerId: nullableWireId(speaker.playerId) }
-    : speaker;
+  if (!('playerId' in speaker)) return speaker;
+  const { preparation, ...state } = speaker.state;
+  const { expiresAt, ...rest } = preparation;
+  return {
+    ...speaker,
+    playerId: nullableWireId(speaker.playerId),
+    state: { ...state, preparation: { ...rest, expiresAtMs: expiresAt } },
+  };
 }
 
 export function speakerOptions(request: HatRequest) {

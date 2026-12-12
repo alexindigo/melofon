@@ -97,6 +97,35 @@ async function native(f: Pick<Fixture, 'get'>, id: string, auth: string[]) {
   }
   return values;
 }
+
+function expectedNativeLyrics(entries: LyricsEntry[]) {
+  // Fixture times use core names; native keeps the same values under Ms keys.
+  return JSON.parse(
+    JSON.stringify(
+      entries,
+      (_key, value) =>
+        value && typeof value === 'object' && !Array.isArray(value)
+          ? Object.fromEntries(
+            Object.entries(value).map(([key, entry]) => [
+              ['start', 'end', 'offset'].includes(key) ? `${key}Ms` : key,
+              entry,
+            ]),
+          )
+          : value,
+    ),
+  );
+}
+
+async function assertNativeLyrics(
+  f: Pick<Fixture, 'get'>,
+  id: string,
+  auth: string[],
+  entries: LyricsEntry[],
+) {
+  const expected = expectedNativeLyrics(entries);
+  assertEquals(await native(f, id, auth), [expected, expected]);
+}
+
 async function rest(
   f: Fixture,
   op: string,
@@ -142,7 +171,7 @@ Deno.test('API lyrics fallback: real scan notification acquires a whole plugin c
     await eventually(async () =>
       (await f.store.lookups.stats('lyrics-fixture')).done === 1
     );
-    assertEquals(await native(f, id, auth), [lookupLyrics, lookupLyrics]);
+    await assertNativeLyrics(f, id, auth, lookupLyrics);
     const [candidate] = await f.store.candidates.candidatesFor('song', id);
     assertEquals(candidate.source, 'lyrics-fixture');
     assertEquals(candidate.details.lyrics, {
@@ -192,10 +221,12 @@ Deno.test('API lyrics fallback: real scan notification acquires a whole plugin c
         }),
     });
     try {
-      assertEquals(await native(reopened, id, await credentials(reopened)), [
+      await assertNativeLyrics(
+        reopened,
+        id,
+        await credentials(reopened),
         lookupLyrics,
-        lookupLyrics,
-      ]);
+      );
     } finally {
       await reopened.close();
     }
@@ -219,8 +250,8 @@ Deno.test('API lyrics fallback: only the newest strong open source wins whole; d
       ['lyrics-fixture', 'second'],
       second,
     );
-    const expect = async (entries: LyricsEntry[]) =>
-      assertEquals(await native(f, id, auth), [entries, entries]);
+    const expect = (entries: LyricsEntry[]) =>
+      assertNativeLyrics(f, id, auth, entries);
     for (const confidence of ['medium', 'low']) {
       await f.state.set(
         'lookups.plugin.lyrics-fixture.settings.confidence',
@@ -324,7 +355,7 @@ for (const mode of ['partial', 'overlap', 'absent'] as const) {
       await eventually(async () =>
         (await f.store.lookups.stats('lyrics-fixture')).done === 1
       );
-      assertEquals(await native(f, id, auth), [entries, entries]);
+      await assertNativeLyrics(f, id, auth, entries);
       const reply = await rest(f, 'getLyricsBySongId', {
         id,
         enhanced: 'true',
@@ -374,7 +405,7 @@ for (const mode of ['partial', 'overlap', 'absent'] as const) {
         (await f.store.candidates.candidatesFor('song', id))[0].details.lyrics,
         { origin: 'https://provenance.invalid/song', entries },
       );
-      assertEquals(await native(f, id, auth), [entries, entries]);
+      await assertNativeLyrics(f, id, auth, entries);
     } finally {
       await f.close();
     }
@@ -594,7 +625,7 @@ Deno.test('API lyrics: enhanced lookup tracks, exact line ends and overlapping v
       xml.indexOf('<cueLine index="0" agentId="lead"') <
         xml.indexOf('<cueLine index="0" agentId="echo"'),
     );
-    assertEquals(await native(f, id, await credentials(f)), [entries, entries]);
+    await assertNativeLyrics(f, id, await credentials(f), entries);
     const title = f.songs[0].title;
     assert(title);
     const legacy = await rest(f, 'getLyrics', { title });
