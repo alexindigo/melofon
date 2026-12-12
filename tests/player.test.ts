@@ -307,10 +307,12 @@ Deno.test('engine clock facts follow every activation path, not status reads or 
   mono = 10;
   at(1000, 1000);
   assertEquals(player.status().itemProgressMs, 10);
+  assertEquals(player.status().positionAtMs, 2000);
   player.play(); // no-op must not reset the anchor
   at(1000, 1000);
   player.pause();
   at(1000);
+  assertEquals(player.status().positionAtMs, null);
   wall = 3000;
   mono = 20;
   player.pause(); // no-op

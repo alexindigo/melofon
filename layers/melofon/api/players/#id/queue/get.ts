@@ -30,6 +30,7 @@ export default async function (request: HatRequest, context: HatContext) {
       context.app.players.get(id).queuePageView({ view, offset, limit }),
     )
   );
+  const prefix = await context.app.publicAddress.prefix();
   return Response.json({
     ...page,
     currentEntryId: nullableWireId(page.currentEntryId),
@@ -37,7 +38,7 @@ export default async function (request: HatRequest, context: HatContext) {
     offset,
     limit,
     items: page.items.map((entry, index) =>
-      queueEntryPayload(entry, page.startIndex + offset + index)
+      queueEntryPayload(entry, page.startIndex + offset + index, prefix)
     ),
   }, { headers: { 'Cache-Control': 'no-store' } });
 }

@@ -168,10 +168,14 @@ for (const prefix of ['', '/music']) {
       assertEquals(await player.evaluate('document.cookie'), '');
       await observer.evaluate('observe()');
       await observer.poll(`frames.some(f => f.type === 'hello')`);
+      const audioUrl = await player.evaluate<string>(
+        `json('/songs/${song.id}', 'GET').then(body => body.song.streamUrl)`,
+      );
+      assertEquals(audioUrl, `${prefix}/api/v1/songs/${song.id}/stream`);
 
       // No abilities: the actual <audio src> receives the MP3 fallback.
       await player.evaluate(
-        `audio.src = api + '/songs/${song.id}/stream'; audio.play()`,
+        `audio.src = ${JSON.stringify(audioUrl)}; audio.play()`,
       );
       await player.poll('audio.currentTime > 0.25 && audio.readyState >= 2');
       await player.evaluate(
@@ -182,9 +186,13 @@ for (const prefix of ['', '/music']) {
         nowPlaying: {
           user: { id: string; username: string };
           client: string;
-          song: { id: string };
+          song: { id: string; streamUrl: string; hlsUrl: string | null };
           positionMs: number;
+          positionAtMs: number;
+          reportedAtMs: number;
+          state: string;
         }[];
+        observedAtMs: number;
       }>(`json('/now-playing', 'GET')`);
       assertEquals(row.nowPlaying.length, 1);
       assertEquals(row.nowPlaying[0].user, {
@@ -193,7 +201,12 @@ for (const prefix of ['', '/music']) {
       });
       assertEquals(row.nowPlaying[0].client, 'Chromium');
       assertEquals(row.nowPlaying[0].song.id, song.id);
+      assertEquals(row.nowPlaying[0].song.streamUrl, audioUrl);
+      assertEquals(row.nowPlaying[0].song.hlsUrl, null);
       assert(row.nowPlaying[0].positionMs >= 250);
+      assertEquals(row.nowPlaying[0].state, 'playing');
+      assert(row.nowPlaying[0].positionAtMs >= row.nowPlaying[0].reportedAtMs);
+      assert(row.nowPlaying[0].positionAtMs <= row.observedAtMs);
       assertEquals(
         await observer.evaluate(
           `frames.find(f => f.events?.['now-playing']).events['now-playing']`,
@@ -207,7 +220,7 @@ for (const prefix of ['', '/music']) {
         directPlayProfiles: [{containers:['mp3'],audioCodecs:['mp3'],protocols:['http']}]
       })`);
       await player.evaluate(
-        `audio.src = api + '/songs/${song.id}/stream?startMs=0'; audio.play()`,
+        `audio.src = streamAt(${JSON.stringify(audioUrl)}, 0); audio.play()`,
       );
       await player.poll('audio.currentTime > 0.25 && audio.readyState >= 2');
       await player.evaluate('audio.pause()');
@@ -320,7 +333,9 @@ for (const prefix of ['', '/music']) {
       );
       for (
         const url of [
-          `http://melofon.home${prefix}/api/v1/songs/${song.id}/stream?startMs=1000`,
+          await player.evaluate<string>(
+            `streamAt(${JSON.stringify(audioUrl)}, 1000)`,
+          ),
           resources.hls,
           resources.caption,
           `http://melofon.home${segment}`,
@@ -336,7 +351,7 @@ for (const prefix of ['', '/music']) {
         );
       }
       await player.evaluate(
-        `audio.src = api + '/songs/${song.id}/stream?startMs=2000'; audio.load()`,
+        `audio.src = streamAt(${JSON.stringify(audioUrl)}, 2000); audio.load()`,
       );
       await player.poll('audio.error !== null');
       console.log(JSON.stringify({

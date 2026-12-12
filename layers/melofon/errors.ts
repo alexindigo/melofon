@@ -68,6 +68,7 @@ const statuses = {
 
 type ErrorCode = keyof typeof statuses;
 type ErrorDetails = {
+  entryId?: string;
   field?: string;
   key?: string;
   limit?: number;
@@ -131,6 +132,7 @@ const mappings: Record<string, Record<string, Mapping>> = {
     invalid_reference: { code: 'invalid_reference', field: 'references' },
     missing_reference: 'missing_reference',
     missing_entry: 'missing_entry',
+    missing_add_anchor: { code: 'not_found', field: 'where.afterEntry' },
     queue_limit: 'queue_limit',
     queue_conflict: 'queue_conflict',
   },
@@ -234,6 +236,10 @@ function coreDetails(
   defaultField?: string,
 ): ErrorDetails | undefined {
   const details: ErrorDetails = {};
+  if (
+    error.name === 'PlaybackError' && 'anchorEntryId' in error &&
+    typeof error.anchorEntryId === 'number'
+  ) details.entryId = String(error.anchorEntryId);
   if (
     code === 'queue_limit' && 'limit' in error &&
     typeof error.limit === 'number'

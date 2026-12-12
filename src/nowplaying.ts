@@ -50,7 +50,7 @@ export interface NowPlaying {
     durationMs: number | null,
   ): Promise<boolean>;
   clearByStreamId(streamId: string): Promise<boolean>;
-  list(): Promise<NowPlayingRow[]>;
+  list(): Promise<(NowPlayingRow & { positionAtMs: number })[]>;
   /** Remove expired reports without recording listens; true only after a removal commits. */
   expire(): Promise<boolean>;
 }
@@ -156,6 +156,7 @@ export function createNowPlaying(store: Store, options: {
       const at = now();
       return (await store.nowPlaying.list(await expiry(at))).map((row) => ({
         ...row,
+        positionAtMs: at,
         positionMs: Math.trunc(
           Math.min(
             row.durationMs ?? Infinity,

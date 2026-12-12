@@ -410,8 +410,10 @@ Saved entries retain song/station/URL references, not collection references.
 `where` defaults to `"end"`; `"mix"` mixes into upcoming entries, `"next"`
 inserts after the current entry (at the
 head without one), and `{"position":0}` inserts at a zero-based position,
-clamped to the end. Optional `clear:true` clears first, so positions apply to
-the new queue. Optional `startPlaying:true` starts the first added entry;
+clamped to the end. `{"afterEntry":"..."}` inserts after that occurrence's
+`entryId`; a missing anchor returns 404 `not_found`. Optional `clear:true`
+clears first, so positions apply to the new queue and no anchor survives.
+Optional `startPlaying:true` starts the first added entry;
 otherwise the current entry, spot and play/pause stay unchanged unless cleared.
 The 201 response contains `version`, `count` and added `items` in the queue-read
 shape. Core resolves and prepares the batch before mutation; unavailable media,
@@ -672,6 +674,9 @@ receiver, which does not implement cryptographic fruit pairing.
 
 Song, album, artist, playlist, station and podcast reads expose `artwork` with a
 versioned local `url`, original dimensions, `thumbHash` and `dominantColor`.
+Song and video responses also return `streamUrl` and `hlsUrl` (`null` for
+audio-only songs). Treat returned media URLs as opaque; do not build them
+from IDs, even for playback.
 Missing ordinary artwork is `null`. Facts are lazy: a cache miss returns null
 hash/colour fields while computing them; the next read includes the saved facts.
 
@@ -738,6 +743,8 @@ When sending a stopped report to `POST /api/v1/me/playback`, set
 and records only eligible listens.
 Signed-in clients can read the household view at `GET /api/v1/now-playing`
 and refetch when `/api/v1/events` sends a `now-playing` invalidation.
+Each returned `positionMs` has a `positionAtMs` Unix millisecond anchor.
+Animate only playing positions from that anchor, not from the last report time.
 The native API identifies playlist owners, users reporting app playback, and
 known household playback commanders as `{id, username}`. Use the ID as the
 stable identity across renames. Saved queues follow the account ID, too.

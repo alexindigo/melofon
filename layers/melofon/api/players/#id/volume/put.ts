@@ -12,6 +12,6 @@ export default function (request: HatRequest, context: HatContext) {
       { volume: value },
       source(request, context),
     );
-    return { player: playerPayload(context, id) };
+    return { player: await playerPayload(context, id) };
   });
 }

@@ -39,6 +39,7 @@ import { type CommandHandle, createCommandLane } from './command-authority.ts';
 import { crossfadeFrames, validateCrossfadeMs } from './playback-mix.ts';
 import {
   PlaybackError,
+  QueueAddAnchorError,
   QueueConflictError,
   QueueLimitError,
 } from './playback-errors.ts';
@@ -192,7 +193,9 @@ function activationCandidates(
 
 export interface QueueAddOptions {
   /** Core resolves destinations against the queue at the mutation boundary. */
-  where?: 'end' | 'mix' | 'next' | { position: number };
+  where?: 'end' | 'mix' | 'next' | { position: number } | {
+    afterEntry: number;
+  };
   /** Start the first added occurrence; legacy play/from options stay unchanged. */
   startPlaying?: boolean;
   expectedVersion?: number;
@@ -214,7 +217,7 @@ export interface QueueCopySnapshot {
 
 export interface QueueCopyOptions {
   mode: 'replace' | 'add';
-  where?: Exclude<QueueAddOptions['where'], 'mix'>;
+  where?: 'end' | 'next' | { position: number };
   startPlaying?: boolean;
   expectedVersion?: number;
 }
@@ -623,6 +626,7 @@ export function createPlayback(deps: {
       commander: commander && { ...commander },
       speakers: selectedSpeakers(),
       positionMs: status.itemProgressMs,
+      positionAtMs: status.positionAtMs,
       startedAtMs: status.clock.startedAtMs,
       reportedAtMs: status.clock.reportedAtMs,
       state: status.state === 'play' ? 'playing' : 'paused',
@@ -1326,6 +1330,19 @@ export function createPlayback(deps: {
       return row ? [row] : [];
     },
   });
+  function addAnchorPosition(
+    opts: QueueAddOptions,
+    items: readonly QueueEntry[],
+  ) {
+    const where = opts.where;
+    if (typeof where !== 'object' || !('afterEntry' in where)) return;
+    const index = opts.clear
+      ? -1
+      : items.findIndex((entry) => entry.id === where.afterEntry);
+    if (index < 0) throw new QueueAddAnchorError(where.afterEntry);
+    return index + 1;
+  }
+
   const commitAdd = (
     media: QueueMedia[],
     opts: QueueAddOptions = {},
@@ -1341,11 +1358,12 @@ export function createPlayback(deps: {
     const currentIndex = future.findIndex((entry) =>
       entry.id === player.status().current?.id
     );
+    const anchorPosition = addAnchorPosition(opts, future);
     const position = opts.where === 'next'
       ? currentIndex + 1
-      : typeof opts.where === 'object'
+      : typeof opts.where === 'object' && 'position' in opts.where
       ? opts.where.position
-      : opts.position;
+      : anchorPosition ?? opts.position;
     const at = Math.min(
       Math.max(0, Math.trunc(position ?? future.length)),
       future.length,
@@ -1374,6 +1392,7 @@ export function createPlayback(deps: {
     ) => {
       checkVersion(opts.expectedVersion);
       checkSize(media.length, opts, limit);
+      addAnchorPosition(opts, player.queue().items);
       const added = addition.commit(prepareNew(media));
       if (added === null) {
         throw new PlaybackError(
@@ -1462,6 +1481,7 @@ export function createPlayback(deps: {
     operations.runImmediate((operation) => {
       requireOpen();
       checkVersion(opts.expectedVersion);
+      addAnchorPosition(opts, player.queue().items);
       const replacedStart = commands.capture();
       const controller = new AbortController();
       const abort = () => controller.abort();

@@ -637,6 +637,7 @@ export interface SavedQueueSnapshot {
 export type NowPlayingViewRow =
   & {
     positionMs: number | null;
+    positionAtMs: number | null;
     startedAtMs: number | null;
     reportedAtMs: number;
     state: Exclude<PlaybackState, 'stopped'>;
@@ -700,7 +701,9 @@ export interface PlayerPlayback {
   queueAddReferences(
     references: PlayerQueueReference[],
     options: {
-      where?: 'end' | 'mix' | 'next' | { position: number };
+      where?: 'end' | 'mix' | 'next' | { position: number } | {
+        afterEntry: number;
+      };
       clear?: boolean;
       startPlaying?: boolean;
       expectedVersion?: number;
@@ -748,6 +751,7 @@ export interface PlayerPlayback {
     crossfadeMs: number;
     itemLengthMs: number;
     itemProgressMs: number;
+    positionAtMs: number | null;
     playbackRate: number;
     capabilities: { live: boolean; seekable: boolean };
   };

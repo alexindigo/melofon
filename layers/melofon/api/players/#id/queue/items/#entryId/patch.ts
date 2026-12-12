@@ -20,6 +20,7 @@ export default function (request: HatRequest, context: HatContext) {
       version,
       source(request, context),
     );
-    return { entry: queueEntryPayload(entry, position) };
+    const prefix = await context.app.publicAddress.prefix();
+    return { entry: queueEntryPayload(entry, position, prefix) };
   });
 }

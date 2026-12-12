@@ -145,6 +145,7 @@ export interface PlayerStatus {
   current: QueueEntry | null;
   itemLengthMs: number;
   itemProgressMs: number;
+  positionAtMs: number | null;
   /** Observed source progress, not playback intent. Zero during sink buffering. */
   playbackRate: number;
   /** Retained engine clock facts, absent when stopped. A restored run's
@@ -1122,6 +1123,18 @@ export function createPlayer(options: {
       : Math.min(progress, length ?? 0);
   };
 
+  function positionSample() {
+    return {
+      itemProgressMs: state === 'stop' ? 0 : progressMs(),
+      // With a sink the position is the last observation, not a projection.
+      positionAtMs: state !== 'play'
+        ? null
+        : sinkRequired && clock !== null
+        ? clock.reportedAtMs
+        : now(),
+    };
+  }
+
   // Play from the current index (or the queue head), resetting the clock.
   const startAt = (index: number) => {
     discontinuity();
@@ -1439,7 +1452,7 @@ export function createPlayer(options: {
         crossfadeMs,
         current: entry,
         itemLengthMs: entry === null ? 0 : queueDuration(entry) ?? 0,
-        itemProgressMs: state === 'stop' ? 0 : progressMs(),
+        ...positionSample(),
         playbackRate: state !== 'play' ? 0 : sinkRequired ? playbackRate : 1,
         clock: clock === null ? null : { ...clock },
         generation,

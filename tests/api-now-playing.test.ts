@@ -1,6 +1,10 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import type { Invalidation } from '../layers/melofon/events.ts';
 import { apiFixture, error } from './helpers/api.ts';
+import {
+  assertPositionAnchors,
+  assertSamePlaybackRows,
+} from './helpers/position-anchors.ts';
 import { restored } from './helpers/prepared.ts';
 import { openStore } from '../src/store/index.ts';
 import { seedFirstUser } from '../src/users.ts';
@@ -195,6 +199,7 @@ async function setup(now?: () => number) {
     assertEquals(response.headers.get('cache-control'), 'private, no-store');
     const body = await response.json();
     assert(Number.isSafeInteger(body.observedAtMs));
+    assertPositionAnchors(body.nowPlaying, body.observedAtMs);
     const text = JSON.stringify(body);
     for (
       const privateValue of [
@@ -295,11 +300,24 @@ Deno.test('household now-playing: scheduled expiry notifies before observer read
     await t.changed();
     const before = (await t.read()).nowPlaying;
     assertEquals(before.length, 3);
+    clock += 10;
+    const sample = await t.read();
+    const playing = sample.nowPlaying.find((r: { client: string }) =>
+      r.client === 'Phone'
+    );
+    const paused = sample.nowPlaying.find((r: { client: string }) =>
+      r.client === 'Tablet'
+    );
+    assertEquals(playing.positionMs, duration - 80);
+    assertEquals(playing.positionAtMs, clock);
+    assertEquals(playing.reportedAtMs, clock - 10);
+    assertEquals(paused.positionMs, duration - 100);
+    assertEquals(paused.positionAtMs, sample.observedAtMs);
     const phoneId = before.find((r: { client: string }) =>
       r.client === 'Phone'
     ).appPlayerId;
     t.clear();
-    clock += 109; // planned end in 50 ms + 60 ms grace; paused idle is 120 ms
+    clock += 99; // planned end in 50 ms + 60 ms grace; paused idle is 120 ms
     assertEquals(await t.playback.expireReports(), false);
     await t.drain();
     for (const o of t.observers) {
@@ -419,7 +437,7 @@ Deno.test('household now-playing: Subsonic reports invalidate every native membe
     assertEquals(paused.state, 'paused');
     assertEquals(paused.positionMs, Math.min(100, t.songs[1].durationMs!));
     assertEquals(paused.playbackRate, 1.5);
-    assertEquals(
+    assertSamePlaybackRows(
       (await t.read(t.observers[1], '/_melofon/api/v1/now-playing')).nowPlaying,
       [paused],
     );
@@ -531,7 +549,7 @@ Deno.test('household now-playing: OwnTone commands, selected speakers and comman
     await t.own('/api/player/pause');
     await t.changed();
     const paused = (await t.read()).nowPlaying[0];
-    assertEquals((await t.read()).nowPlaying[0], paused);
+    assertSamePlaybackRows([(await t.read()).nowPlaying[0]], [paused]);
     t.clear();
     t.outputs.register({
       id: 'living',
@@ -603,7 +621,7 @@ Deno.test('household now-playing: legacy scrobbles and competing reported stops 
       time: String(clock),
     });
     assertEquals((await t.rest('getSong', { id: song.id })).song.playCount, 1);
-    assertEquals(
+    assertSamePlaybackRows(
       (await t.read()).nowPlaying,
       [server],
       'submission never reports playback',
@@ -629,7 +647,7 @@ Deno.test('household now-playing: legacy scrobbles and competing reported stops 
     ]);
     await t.changed();
     for (const o of t.observers) {
-      assertEquals((await t.read(o)).nowPlaying, [server]);
+      assertSamePlaybackRows((await t.read(o)).nowPlaying, [server]);
     }
     assertEquals((await t.rest('getSong', { id: song.id })).song.playCount, 2);
     const expected = [
@@ -667,7 +685,7 @@ Deno.test('household now-playing: legacy scrobbles and competing reported stops 
       ),
       expected,
     );
-    assertEquals(
+    assertSamePlaybackRows(
       (await t.read()).nowPlaying,
       [server],
       'engine stays independent',
@@ -744,7 +762,7 @@ Deno.test('household now-playing: native sessions separate same-name devices and
       r.state === 'starting'
     )!.playerId;
     for (const observer of t.observers) {
-      assertEquals((await t.read(observer)).nowPlaying, before);
+      assertSamePlaybackRows((await t.read(observer)).nowPlaying, before);
     }
     for (const login of [a, b, c]) {
       assert(!JSON.stringify(before).includes(login.body.me.session.id));
@@ -776,7 +794,7 @@ Deno.test('household now-playing: native sessions separate same-name devices and
         !o.socket.frames.some((f) => f.events?.['now-playing'])
       ),
     );
-    assertEquals((await t.read()).nowPlaying, before);
+    assertSamePlaybackRows((await t.read()).nowPlaying, before);
     clock += 1000;
     assertEquals(
       await send({ run: 2, state: 'paused', positionMs: 200 }),
@@ -799,7 +817,7 @@ Deno.test('household now-playing: native sessions separate same-name devices and
       false,
     );
     assertEquals(await send({ sequence: 101, state: 'starting' }), false);
-    assertEquals((await t.read()).nowPlaying, current);
+    assertSamePlaybackRows((await t.read()).nowPlaying, current);
     assertEquals(
       await send({ run: 2, sequence: 2, state: 'paused', positionMs: 250 }),
       true,

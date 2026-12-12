@@ -1,6 +1,10 @@
 import { assert, assertEquals } from '@std/assert';
 import type { Invalidation } from '../layers/melofon/events.ts';
 import { apiFixture, error } from './helpers/api.ts';
+import {
+  assertPositionAnchors,
+  assertSamePlaybackRows,
+} from './helpers/position-anchors.ts';
 import { authFixture } from './helpers/authentication.ts';
 import { restored } from './helpers/prepared.ts';
 import { createLibraries } from '../src/libraries.ts';
@@ -476,9 +480,13 @@ Deno.test('API song stream: read/HEAD/range/EOF/abort preserve playback, listens
           frames.some((frame) => frame.events?.['now-playing'])
         );
       }
-      const before =
-        (await (await t.f.get('/api/v1/now-playing', t.cookie)).json())
-          .nowPlaying;
+      const readPlayback = async function readPlayback(credential: string) {
+        const body = await (await t.f.get('/api/v1/now-playing', credential))
+          .json();
+        assertPositionAnchors(body.nowPlaying, body.observedAtMs);
+        return body.nowPlaying;
+      };
+      const before = await readPlayback(t.cookie);
       frames.length = 0;
       await t.register(t.cookie);
       const range = await t.f.get(t.route(), t.cookie, { Range: 'bytes=0-31' });
@@ -522,11 +530,7 @@ Deno.test('API song stream: read/HEAD/range/EOF/abort preserve playback, listens
         ) => name !== 'libraries'),
         [],
       );
-      assertEquals(
-        (await (await t.f.get('/api/v1/now-playing', t.bearer)).json())
-          .nowPlaying,
-        before,
-      );
+      assertSamePlaybackRows(await readPlayback(t.bearer), before);
       assertEquals(
         (await createListens(t.f.store).facts('admin', { songs: [t.song.id] }))
           .songs[t.song.id].playCount,

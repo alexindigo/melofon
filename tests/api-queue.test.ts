@@ -125,6 +125,7 @@ interface Queue {
   songIds: string[];
   currentIndex: number;
   positionMs: number;
+  positionAtMs: number;
   updatedAtMs: number;
   changedBy: string | null;
 }
@@ -232,6 +233,7 @@ Deno.test('API saved queue: cookie and Bearer devices round-trip versioned value
       assertEquals(Object.keys(result.queue).sort(), [
         'changedBy',
         'currentIndex',
+        'positionAtMs',
         'positionMs',
         'songIds',
         'updatedAtMs',
@@ -241,6 +243,7 @@ Deno.test('API saved queue: cookie and Bearer devices round-trip versioned value
       assertEquals(result.queue.positionMs, 42000);
       assertEquals(result.queue.changedBy, device);
       unixMs(result.queue.updatedAtMs);
+      assertEquals(result.queue.positionAtMs, result.queue.updatedAtMs);
       assert(result.queue.updatedAtMs >= before);
       assert(result.queue.updatedAtMs <= Date.now());
       assertEquals(await f.read(cookie.credential), result);

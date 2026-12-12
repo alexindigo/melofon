@@ -7,6 +7,7 @@ export function savedQueue({ queue, version }: SavedQueueSnapshot) {
       songIds: queue.trackIds,
       currentIndex: queue.currentIndex,
       positionMs: queue.positionMs,
+      positionAtMs: queue.changedAtMs,
       updatedAtMs: queue.changedAtMs,
       changedBy: queue.changedBy,
     },

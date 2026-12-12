@@ -71,11 +71,12 @@ export default async function (request: HatRequest, context: HatContext) {
     const positions = new Map(
       queue.items.map((entry, index) => [entry.id, index]),
     );
+    const prefix = await context.app.publicAddress.prefix();
     return Response.json({
       version: queue.version,
       count: added.length,
       items: added.map((entry) =>
-        queueEntryPayload(entry, positions.get(entry.id)!)
+        queueEntryPayload(entry, positions.get(entry.id)!, prefix)
       ),
     }, { status: 201, headers: { 'Cache-Control': 'no-store' } });
   });

@@ -44,10 +44,21 @@
       positionMs: Math.floor(media.currentTime * 1000),
     });
   }
+  function streamAt(link, startMs) {
+    const url = new URL(link, location.origin);
+    url.searchParams.set('startMs', startMs);
+    return url.href;
+  }
   async function prepareVideo(id) {
+    const detail = await json(`/videos/${id}`, 'GET');
     const parent = new URL(`${api}/videos/${id}/playback`, location.origin);
     const facts = await (await fetch(parent)).json();
-    const hls = new URL(facts.hls, parent);
+    const hls = new URL(detail.video.hlsUrl, parent);
+    if (hls.href !== new URL(facts.hls, parent).href) {
+      throw new Error(
+        'Video detail and playback discovery disagree on the HLS link',
+      );
+    }
     hls.searchParams.set('audioTrack', facts.audioTracks[1].index);
     // A master and its child must both be followed by the native HLS player.
     hls.searchParams.append('bitRateKbps', '300@160x90');

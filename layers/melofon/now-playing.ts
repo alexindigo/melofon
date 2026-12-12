@@ -3,9 +3,13 @@ import { songDetail } from './browse-payloads.ts';
 import { playbackState } from './playback-state.ts';
 
 /** Reuse catalog labels, explicitly selecting household-safe display facts. */
-export function nowPlayingPayload(row: NowPlayingViewRow) {
+export function nowPlayingPayload(
+  row: NowPlayingViewRow,
+  prefix: string,
+  observedAtMs: number,
+) {
   return {
-    ...currentPlaybackPayload(row),
+    ...currentPlaybackPayload(row, prefix, observedAtMs),
     state: playbackState({
       state: row.state,
       stoppedAtBookmark: row.kind === 'server'
@@ -16,7 +20,11 @@ export function nowPlayingPayload(row: NowPlayingViewRow) {
 }
 
 /** Player detail already has a state at the top level. */
-export function currentPlaybackPayload(row: NowPlayingViewRow) {
+export function currentPlaybackPayload(
+  row: NowPlayingViewRow,
+  prefix: string,
+  observedAtMs: number,
+) {
   return {
     ...(row.kind === 'app'
       ? {
@@ -33,8 +41,11 @@ export function currentPlaybackPayload(row: NowPlayingViewRow) {
         commander: row.commander,
         speakers: row.speakers.map(({ id, name }) => ({ id, name })),
       }),
-    ...queueMediaPayload(row),
+    ...queueMediaPayload(row, prefix),
     positionMs: row.positionMs,
+    positionAtMs: row.state === 'paused'
+      ? observedAtMs
+      : row.positionAtMs ?? observedAtMs,
     startedAtMs: row.startedAtMs,
     reportedAtMs: row.reportedAtMs,
     playbackRate: row.playbackRate,
@@ -42,8 +53,13 @@ export function currentPlaybackPayload(row: NowPlayingViewRow) {
 }
 
 /** Queue and current rows share safe display facts, never resolved source URLs. */
-export function queueMediaPayload(row: Pick<PlayerQueueEntry, 'facts'>) {
-  const song = row.facts.kind === 'song' ? songDetail(row.facts.song) : null;
+export function queueMediaPayload(
+  row: Pick<PlayerQueueEntry, 'facts'>,
+  prefix: string,
+) {
+  const song = row.facts.kind === 'song'
+    ? songDetail(row.facts.song, prefix)
+    : null;
   return song === null
     ? {
       media: {
@@ -71,6 +87,8 @@ export function queueMediaPayload(row: Pick<PlayerQueueEntry, 'facts'>) {
         artistLabel: song.artistLabel,
         durationMs: song.durationMs,
         isVideo: song.isVideo,
+        streamUrl: song.streamUrl,
+        hlsUrl: song.hlsUrl,
       },
     };
 }

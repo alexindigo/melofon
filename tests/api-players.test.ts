@@ -26,6 +26,7 @@ import { createPlayback } from '../src/playback.ts';
 import { createPlayer } from '../src/player.ts';
 
 async function setup(beforePrepare?: () => Promise<void>) {
+  const wall = Date.now();
   const dir = await restored('api-players', async (dir) => {
     const store = await openStore(dir);
     try {
@@ -77,7 +78,7 @@ async function setup(beforePrepare?: () => Promise<void>) {
         outputs,
         reports,
         notify: f.notify!,
-        clock: { monotonicNow: () => 0 },
+        clock: { now: () => wall, monotonicNow: () => 0 },
         maxResumeAgeMs: 300000,
         capacity: createPlaybackCapacity({ protocol: 'AirPlay' }),
         playback: {
@@ -173,6 +174,16 @@ async function setup(beforePrepare?: () => Promise<void>) {
   };
 }
 
+function assertUnchangedStoppedPlayer(
+  actual: { positionAtMs: number; state: string },
+  before: { positionAtMs: number; state: string },
+) {
+  assertEquals(actual.state, 'stopped');
+  assert(Number.isSafeInteger(actual.positionAtMs));
+  assert(actual.positionAtMs >= before.positionAtMs);
+  assertEquals(actual, { ...before, positionAtMs: actual.positionAtMs });
+}
+
 Deno.test('player PATCH leaves every field unchanged when shuffle is superseded', async () => {
   const t = await setup();
   const entered = Promise.withResolvers<void>();
@@ -207,7 +218,10 @@ Deno.test('player PATCH leaves every field unchanged when shuffle is superseded'
     await t.players.get(1).stop();
     release.resolve();
     await error(await request, 409, 'playback_cancelled');
-    assertEquals((await t.read(path, credential)).player, before);
+    assertUnchangedStoppedPlayer(
+      (await t.read(path, credential)).player,
+      before,
+    );
   } finally {
     release.resolve();
     t.f.state.getTyped = getTyped;
@@ -234,7 +248,10 @@ Deno.test('player PATCH leaves modes unchanged on a name conflict', async () => 
       409,
       'name_conflict',
     );
-    assertEquals((await t.read(path, credential)).player, before);
+    assertUnchangedStoppedPlayer(
+      (await t.read(path, credential)).player,
+      before,
+    );
   } finally {
     await t.close();
   }
@@ -2168,6 +2185,68 @@ Deno.test('queue add HTTP resolves end, next and positions on the server and sta
     const noCurrent = await add({ references: refs(0), where: 'next' });
     assertEquals(noCurrent.items[0].position, 0);
     assertEquals(home.playerView().state, 'stop');
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('queue add HTTP inserts after the named occurrence and honors the queue version', async () => {
+  const t = await setup();
+  try {
+    const { credential } = await t.f.login(
+      'bearer',
+      'member',
+      'password-member',
+    );
+    const path = '/api/v1/players/1/queue/items';
+    const first = { kind: 'song', id: t.songs[0].id };
+    const second = { kind: 'song', id: t.songs[1].id };
+    const initial = await t.command(path, 'POST', credential, {
+      references: [first, first, first],
+    }, 201);
+    const [head, anchor, tail] = initial.items;
+    const body = {
+      references: [second, first],
+      where: { afterEntry: anchor.entryId },
+      expectedVersion: initial.version,
+    };
+    const added = await t.command(path, 'POST', credential, body, 201);
+    assertEquals(
+      added.items.map((entry: { position: number }) => entry.position),
+      [2, 3],
+    );
+    const home = t.players.get(1);
+    const queue = home.queueView();
+    assertEquals(queue.items.map(({ id }) => String(id)), [
+      head.entryId,
+      anchor.entryId,
+      added.items[0].entryId,
+      added.items[1].entryId,
+      tail.entryId,
+    ]);
+    assertEquals(added.version, queue.version);
+    const stale = await t.command(path, 'POST', credential, body, 409);
+    assertEquals(stale.code, 'queue_conflict');
+    assertEquals(stale.details, { version: queue.version });
+    for (
+      const [afterEntry, clear] of [['99999', false], ['unknown', false], [
+        anchor.entryId,
+        true,
+      ]]
+    ) {
+      const missing = await t.command(path, 'POST', credential, {
+        ...body,
+        where: { afterEntry },
+        expectedVersion: queue.version,
+        clear,
+      }, 404);
+      assertEquals(missing.code, 'not_found');
+      assertEquals(missing.details, {
+        field: 'where.afterEntry',
+        entryId: afterEntry,
+      });
+      assertEquals(home.queueView(), queue);
+    }
   } finally {
     await t.close();
   }

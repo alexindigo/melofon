@@ -4,7 +4,7 @@ import { playerId, playerPayload } from '#melofon/players.ts';
 
 export default async function (request: HatRequest, context: HatContext) {
   const id = playerId(request.params.id);
-  const player = await core(() => Promise.resolve(playerPayload(context, id)));
+  const player = await core(() => playerPayload(context, id));
   return Response.json({ player }, {
     headers: { 'Cache-Control': 'no-store' },
   });

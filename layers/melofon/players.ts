@@ -33,14 +33,18 @@ export function playerSpeakerPayload(
   return { id, name, isLinked: linked ?? true };
 }
 
-export function queueEntryPayload(entry: PlayerQueueEntry, position: number) {
+export function queueEntryPayload(
+  entry: PlayerQueueEntry,
+  position: number,
+  prefix: string,
+) {
   return {
     entryId: String(entry.id),
     position,
     reference: entry.reference.kind === 'url'
       ? { kind: 'url', url: entry.reference.url }
       : { kind: entry.reference.kind, id: entry.reference.id },
-    ...queueMediaPayload(entry),
+    ...queueMediaPayload(entry, prefix),
   };
 }
 
@@ -59,20 +63,25 @@ export async function playerCommand(
 }
 
 /** Encode only household-safe facts, never source paths or private provenance. */
-export function playerPayload(context: HatContext, id: number) {
+export async function playerPayload(context: HatContext, id: number) {
   const playback = context.app.players.get(id);
   const row = context.app.players.list().find((row) => row.id === id)!;
   const status = playback.playerView();
   const current = playback.serverNowPlayingView();
+  const queueVersion = playback.queueView().version;
+  const speakers = context.app.players.members(id).map(playerSpeakerPayload);
+  const prefix = await context.app.publicAddress.prefix();
+  const observedAtMs = Date.now();
   return {
     ...playerSummary(row, status),
-    queueVersion: playback.queueView().version,
+    queueVersion,
     repeat: status.repeat,
     isConsumeEnabled: status.consume,
     isShuffleEnabled: status.shuffle,
     crossfadeMs: status.crossfadeMs,
     volume: status.volume,
     positionMs: status.itemProgressMs,
+    positionAtMs: status.positionAtMs ?? observedAtMs,
     durationMs: status.itemLengthMs,
     capabilities: {
       isLive: status.capabilities.live,
@@ -80,8 +89,8 @@ export function playerPayload(context: HatContext, id: number) {
     },
     current: current === null ? null : {
       entryId: String(current.entryId),
-      ...currentPlaybackPayload(current),
+      ...currentPlaybackPayload(current, prefix, observedAtMs),
     },
-    speakers: context.app.players.members(id).map(playerSpeakerPayload),
+    speakers,
   };
 }

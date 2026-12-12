@@ -24,6 +24,7 @@ export interface ReportPlaying {
 
 interface NowPlayingFacts {
   positionMs: number | null;
+  positionAtMs: number | null;
   startedAtMs: number | null;
   reportedAtMs: number;
   state: 'starting' | 'playing' | 'paused';
@@ -200,6 +201,7 @@ export function createPlaybackReports(deps: {
             client: row.client,
             ...catalogMedia(song),
             positionMs: row.positionMs,
+            positionAtMs: row.positionAtMs,
             startedAtMs: row.startedAtMs,
             reportedAtMs: row.reportedAtMs,
             state: row.state,

@@ -6,12 +6,15 @@ export default async function (_request: HatRequest, context: HatContext) {
   // Positions are already extrapolated by core. Keep their observation clock
   // separate from the retained start/report anchors; clients must not advance
   // a returned position from the original report time a second time.
-  const nowPlaying = (await context.app.playback.nowPlayingView()).map(
-    nowPlayingPayload,
-  );
+  const rows = await context.app.playback.nowPlayingView();
+  const prefix = await context.app.publicAddress.prefix();
+  const observedAtMs = Date.now();
+  const nowPlaying = rows.map(function serialize(row) {
+    return nowPlayingPayload(row, prefix, observedAtMs);
+  });
   return Response.json({
     nowPlaying,
     ...onePage(nowPlaying),
-    observedAtMs: Date.now(),
+    observedAtMs,
   }, { headers: { 'Cache-Control': 'no-store' } });
 }

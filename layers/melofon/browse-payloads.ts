@@ -15,15 +15,20 @@ import type {
   VideoDetails,
 } from './types.ts';
 import { artworkFacts } from './artwork-facts.ts';
+import { songMediaUrls } from './media-urls.ts';
 import { instantMs } from './time.ts';
 
 /** Share one lazy-facts budget and source deduplication across the whole reply. */
 export function browseArtwork(context: HatContext) {
   const artwork = artworkFacts(context);
+  let prefix: Promise<string> | undefined;
+  function mediaPrefix() {
+    return prefix ??= context.app.publicAddress.prefix();
+  }
   return {
     async song(song: SongRow) {
       return {
-        ...songDetail(song),
+        ...songDetail(song, await mediaPrefix()),
         artwork: await artwork({ kind: 'song', id: song.id }),
       };
     },
@@ -43,7 +48,7 @@ export function browseArtwork(context: HatContext) {
     },
     async video(song: SongRow, details: VideoDetails | null) {
       return {
-        ...videoDetail(song, details),
+        ...videoDetail(song, details, await mediaPrefix()),
         artwork: await artwork({ kind: 'song', id: song.id }),
       };
     },
@@ -229,7 +234,7 @@ function indexedMetadata(metadata: SongMetadata) {
   };
 }
 
-export function songDetail(song: SongRow) {
+export function songDetail(song: SongRow, prefix: string) {
   return {
     id: song.id,
     libraryId: song.libraryId,
@@ -253,6 +258,7 @@ export function songDetail(song: SongRow) {
     year: song.year,
     firstSeenMs: song.firstSeenMs,
     isVideo: song.isVideo,
+    ...songMediaUrls(song.id, song.isVideo, prefix),
     suffix: song.suffix,
     contentType: song.contentType,
     metadata: song.metadata === undefined
@@ -271,9 +277,13 @@ function mediaTrack(track: MediaTrack) {
   };
 }
 
-export function videoDetail(song: SongRow, details: VideoDetails | null) {
+export function videoDetail(
+  song: SongRow,
+  details: VideoDetails | null,
+  prefix: string,
+) {
   return {
-    ...songDetail(song),
+    ...songDetail(song, prefix),
     details: videoFacts(details),
   };
 }

@@ -407,13 +407,15 @@ player queue). 200 `{queue: SavedQueue | null, version: number}`.
 type SavedQueue = {
   songIds: string[];
   currentIndex: number;
+  positionAtMs: number;
   positionMs: number;
   updatedAtMs: number;
   changedBy: string | null;
 };
 ```
 
-Missing media are filtered on read. If the current occurrence disappears,
+`positionAtMs` is the saved bookmark's update time (`updatedAtMs`); the
+bookmark does not advance. Missing media are filtered on read. If the current occurrence disappears,
 the next surviving one (or the last survivor) becomes current at position
 0. Nothing saved or no survivors returns `queue: null`. The version is 0
 before the first save and increases on each successful write, even if the
@@ -605,6 +607,8 @@ type Song = {
   year: number | null;
   firstSeenMs: number | null;
   isVideo: boolean;
+  streamUrl: string;
+  hlsUrl: string | null;
   suffix: string;
   contentType: string;
   metadata: SongMetadata | null;
@@ -685,7 +689,12 @@ type Artist = {
 
 `Song.path` is relative to the library root or `null`; absolute paths
 are not exposed. `size` is in bytes. Display `label` when the tagged
-name is absent. Artwork dimensions are in pixels; `thumbHash` is base64
+name is absent. Song and video payloads (including playback song summaries)
+return `streamUrl` and `hlsUrl`; `hlsUrl` is null for audio-only songs.
+Treat all returned media URLs as opaque (stream, HLS, captions and artwork).
+Resolve them relative to the response URL and use them as returned, including
+any path prefix or query. Never construct a media URL from an ID or a route
+template. Artwork dimensions are in pixels; `thumbHash` is base64
 and `dominantColor` is a hex color. These optional facts may become
 available after the image URL first appears. Use the returned `url`.
 The `various` and `unknown` artist groups have null names and artwork.
@@ -1293,6 +1302,7 @@ type PlayerDetails = PlayerSummary & {
   crossfadeMs: number;
   volume: number;
   positionMs: number;
+  positionAtMs: number;
   durationMs: number;
   capabilities: { isLive: boolean; isSeekable: boolean };
   current: (Omit<ServerNowPlaying, 'state'> & { entryId: string }) | null;
@@ -1303,7 +1313,10 @@ type PlayerDetails = PlayerSummary & {
 `ServerNowPlaying` is defined under the household now-playing read below.
 Playback state is on the player, not repeated inside `current`. `durationMs`
 is 0 when unknown or there is no current occurrence. A stopped player can
-retain a current occurrence and its resume position. `isShuffleEnabled` is the player's
+retain a current occurrence and its resume position. `positionAtMs` is the
+Unix millisecond instant when `positionMs` was true. For a paused or stopped
+player it is the response time; while playing it is the core sample time
+(the last observed progress for a player with a sink). `isShuffleEnabled` is the player's
 saved on/off flag (default `false`),
 separate from the server-wide shuffle method in [Settings](#settings).
 
@@ -1495,6 +1508,8 @@ type PlaybackMedia =
       artistLabel: string;
       durationMs: number | null;
       isVideo: boolean;
+      streamUrl: string;
+      hlsUrl: string | null;
     };
   }
   | {
@@ -1564,13 +1579,13 @@ With `random`, the list shows the queue, not the sequence of random picks.
 **Signed in.** Expand references in supplied order, retaining duplicates,
 and insert the resulting occurrences using the requested placement.
 
-| Field             | Type                                               | Meaning                                                                                                                                 |
-| ----------------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `references`      | nonempty array of references                       | See below; all references are resolved before committing the batch.                                                                     |
-| `where`           | `"end"`, `"next"`, `"mix"` or `{position: number}` | Defaults to `"end"`. `"next"` inserts after current or at index 0 if none. A position is a nonnegative safe integer clamped to the end. |
-| `clear`           | boolean                                            | Defaults to false. When true, clear the destination queue first; placement is then in an empty queue.                                   |
-| `startPlaying`    | boolean                                            | Defaults to false. When true, start at the first added occurrence. Otherwise an insertion without clear preserves the current playback. |
-| `expectedVersion` | nonnegative safe integer                           | Optional destination queue version. A mismatch at the time of the edit returns 409 `queue_conflict` with the current `details.version`. |
+| Field             | Type                                                                       | Meaning                                                                                                                                                                                               |
+| ----------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `references`      | nonempty array of references                                               | See below; all references are resolved before committing the batch.                                                                                                                                   |
+| `where`           | `"end"`, `"next"`, `"mix"`, `{position: number}` or `{afterEntry: string}` | Defaults to `"end"`. `"next"` inserts after current or at index 0 if none. A position is a nonnegative safe integer clamped to the end. `afterEntry` inserts after that queue occurrence's `entryId`. |
+| `clear`           | boolean                                                                    | Defaults to false. When true, clear the destination queue first; placement is then in an empty queue.                                                                                                 |
+| `startPlaying`    | boolean                                                                    | Defaults to false. When true, start at the first added occurrence. Otherwise an insertion without clear preserves the current playback.                                                               |
+| `expectedVersion` | nonnegative safe integer                                                   | Optional destination queue version. A mismatch at the time of the edit returns 409 `queue_conflict` with the current `details.version`.                                                               |
 
 `"mix"` inserts the batch among entries after the current one (or anywhere
 if there is no current item), preserving the relative order of existing
@@ -1578,7 +1593,9 @@ entries. It uses Melofon's mix when shuffle is off; with `random` shuffle
 it appends instead. `"end"` reshuffles the upcoming entries and the batch
 together if `playback.reshuffleOnAdd` applies. Otherwise it appends,
 reordering only the batch with `melofon` shuffle on. Explicit positions
-and `"next"` do not trigger a reshuffle on add.
+and `"next"` do not trigger a reshuffle on add; neither does `afterEntry`.
+If the entry is not in the destination queue (including with `clear: true`),
+`afterEntry` returns 404 `not_found` with `details: {field: "where.afterEntry", entryId: string}`.
 
 | Reference object                                    | Expansion                                                                                                               |
 | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -1684,6 +1701,7 @@ Emits `queue` and `players` (`state`, `options`) on the destination.
 ```ts
 type NowPlayingClock = {
   positionMs: number | null;
+  positionAtMs: number;
   startedAtMs: number | null;
   reportedAtMs: number;
   state: PlaybackState;
@@ -1709,11 +1727,12 @@ Server rows describe household players with current items, including stopped
 players with a bookmark; `commander`
 identifies the last attributed user when known. App rows use the client label
 (session device name for a native report), not a session ID. `appPlayerId`
-is the household view's app identity, not a player control ID. The
-position has already been advanced to the time of this read. If animating
-it, advance from `observedAtMs`, not `startedAtMs` or `reportedAtMs`,
-using `playbackRate` while playing (0 is possible on server rows). Refetch
-on `now-playing`; paused and starting app rows do not advance locally.
+is the household view's app identity, not a player control ID.
+`observedAtMs` is the response time, not a playback anchor. Animate from
+each row's `positionAtMs`, not `startedAtMs` or `reportedAtMs`, using
+`playbackRate` while playing (0 is possible on server rows). App positions
+are projected to their sample time; paused and stopped rows use response
+time. Refetch on `now-playing`; paused and starting app rows do not advance locally.
 
 #### `POST /api/v1/me/playback`
 

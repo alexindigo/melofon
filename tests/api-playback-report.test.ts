@@ -1,6 +1,10 @@
 import { assert, assertEquals } from '@std/assert';
 import type { Invalidation } from '../layers/melofon/events.ts';
 import { apiFixture, error } from './helpers/api.ts';
+import {
+  assertPositionAnchors,
+  assertSamePlaybackRows,
+} from './helpers/position-anchors.ts';
 import { authFixture } from './helpers/authentication.ts';
 import { restored } from './helpers/prepared.ts';
 import { createLibraries } from '../src/libraries.ts';
@@ -126,6 +130,7 @@ async function setup() {
     const r = await f.get('/api/v1/now-playing', credential);
     assertEquals(r.status, 200);
     const body = await r.json();
+    assertPositionAnchors(body.nowPlaying, body.observedAtMs);
     const text = JSON.stringify(body);
     for (
       const value of [
@@ -146,6 +151,7 @@ async function setup() {
       appPlayerId: string;
       state: string;
       positionMs: number;
+      positionAtMs: number;
       playbackRate: number;
       song: { id: string };
     }[];
@@ -181,7 +187,9 @@ async function setup() {
     }
     await drain();
     const rows = await read(observers[0].credential);
-    for (const o of observers) assertEquals(await read(o.credential), rows);
+    for (const o of observers) {
+      assertSamePlaybackRows(await read(o.credential), rows);
+    }
     clear();
     return rows;
   };
@@ -321,7 +329,7 @@ Deno.test('API playback reports: cookie and Bearer progress reaches every househ
         !o.frames.some((frame) => frame.events?.['now-playing'])
       ),
     );
-    assertEquals(await t.read(a.credential), current);
+    assertSamePlaybackRows(await t.read(a.credential), current);
     t.clear();
     const stop = {
       run: 2,
@@ -500,7 +508,7 @@ Deno.test('API playback reports: invalid input auth and Origin preserve live rep
         !o.frames.some((frame) => frame.events?.['now-playing'])
       ),
     );
-    assertEquals(await t.read(a.credential), before);
+    assertSamePlaybackRows(await t.read(a.credential), before);
     assertEquals(await rawSql(f.store).all('SELECT * FROM listens'), []);
     t.clear();
     // Bearer devices need no Origin; their identity still comes only from auth.
@@ -522,9 +530,9 @@ Deno.test('API playback reports: invalid input auth and Origin preserve live rep
     );
     assertEquals(revoke.status, 204);
     await revoke.body?.cancel();
-    assertEquals(await t.changed(), before);
+    assertSamePlaybackRows(await t.changed(), before);
     await error(await t.post(b.credential, { run: 2 }), 401, 'unauthenticated');
-    assertEquals(await t.read(a.credential), before);
+    assertSamePlaybackRows(await t.read(a.credential), before);
     assertEquals(await rawSql(f.store).all('SELECT * FROM listens'), []);
   } finally {
     await t.close();

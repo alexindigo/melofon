@@ -132,6 +132,8 @@ Deno.test('API browse: song detail preserves indexed metadata and relative paths
         year: 2024,
         firstSeenMs: song.firstSeenMs,
         isVideo: false,
+        streamUrl: `${base}/songs/${song.id}/stream`,
+        hlsUrl: null,
         suffix: 'mp3',
         contentType: 'audio/mpeg',
         metadata: expectedMetadata,

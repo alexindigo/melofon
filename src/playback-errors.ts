@@ -9,11 +9,18 @@ export class PlaybackError extends Error {
       | 'missing_reference'
       | 'queue_limit'
       | 'queue_conflict'
+      | 'missing_add_anchor'
       | 'missing_entry',
     message: string,
   ) {
     super(message);
     this.name = 'PlaybackError';
+  }
+}
+
+export class QueueAddAnchorError extends PlaybackError {
+  constructor(readonly anchorEntryId: number) {
+    super('missing_add_anchor', 'Queue entry not found');
   }
 }
 

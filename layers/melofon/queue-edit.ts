@@ -26,6 +26,26 @@ export function queueDestination(
 
 /** Mix is an add-media destination, not a queue-copy destination. */
 export function addQueueDestination(value: unknown) {
+  if (value && typeof value === 'object' && 'afterEntry' in value) {
+    const unknown = Object.keys(value).find((key) =>
+      key !== 'afterEntry' && key !== 'position'
+    );
+    if (unknown !== undefined) {
+      unknownField(unknown, 'Unknown destination field');
+    }
+    if (
+      'position' in value || typeof value.afterEntry !== 'string' ||
+      !value.afterEntry
+    ) invalidField('where', 'Invalid queue destination');
+    const id = decodeNumericId(value.afterEntry);
+    if (id === undefined) {
+      fail(404, 'not_found', 'Queue entry not found', {
+        field: 'where.afterEntry',
+        entryId: value.afterEntry,
+      });
+    }
+    return { afterEntry: id };
+  }
   return value === 'mix' ? 'mix' : queueDestination(value);
 }
 

@@ -1,6 +1,11 @@
 // Phase A's composition proof: no injected app bag or prebuilt database. State
 // enters through the shipped HTTP hats; main.ts owns scanning and persistence.
-import { assert, assertEquals, assertNotEquals } from '@std/assert';
+import {
+  assert,
+  assertEquals,
+  assertMatch,
+  assertNotEquals,
+} from '@std/assert';
 import type { Invalidation } from '../layers/melofon/events.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { tagged } from './helpers/tagged.ts';
@@ -197,7 +202,13 @@ function publicFacts(value: unknown) {
     for (const [key, item] of Object.entries(value)) {
       assert(!forbidden.has(key), `private/internal field ${key}`);
       if (typeof item === 'string') {
-        assert(!item.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(item), item);
+        if (key === 'streamUrl') {
+          assertMatch(item, /^\/api\/v1\/songs\/[^/?#]+\/stream$/);
+        } else if (key === 'hlsUrl') {
+          assertMatch(item, /^\/api\/v1\/videos\/[^/?#]+\/hls\.m3u8$/);
+        } else {
+          assert(!item.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(item), item);
+        }
       }
       publicFacts(item);
     }
