@@ -111,6 +111,36 @@ async function listensCount(db: Store): Promise<number> {
   return Number(rows[0].n);
 }
 
+Deno.test('now-playing projects a report committed during the read to the post-read clock', async () => {
+  const { db, songIds, close } = await setup();
+  let clock = 1_000;
+  const now = () => clock;
+  const writer = createNowPlaying(db, { now });
+  const reader = createNowPlaying({
+    ...db,
+    nowPlaying: {
+      ...db.nowPlaying,
+      async list(expiry) {
+        clock = 2_000;
+        await writer.set('admin', 'Phone', songIds[0].id, 'stream', 500, 5_000);
+        const rows = await db.nowPlaying.list(expiry);
+        clock = 3_000;
+        return rows;
+      },
+    },
+  }, { now });
+  try {
+    assertEquals(
+      (await reader.list()).map((
+        { reportedAtMs, positionAtMs, positionMs },
+      ) => [reportedAtMs, positionAtMs, positionMs]),
+      [[2_000, 3_000, 1_500]],
+    );
+  } finally {
+    await close();
+  }
+});
+
 Deno.test('scrobble submission=false lists the song in getNowPlaying', async () => {
   const { app, db, songIds, close } = await setup();
   try {

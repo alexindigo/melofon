@@ -153,8 +153,9 @@ export function createNowPlaying(store: Store, options: {
       return (await store.nowPlaying.expire(await expiry(now()))) > 0;
     },
     async list() {
+      const rows = await store.nowPlaying.list(await expiry(now()));
       const at = now();
-      return (await store.nowPlaying.list(await expiry(at))).map((row) => ({
+      return rows.map((row) => ({
         ...row,
         positionAtMs: at,
         positionMs: Math.trunc(
