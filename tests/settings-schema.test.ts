@@ -84,6 +84,22 @@ Deno.test('settings schema: arrays trim comma separators and validate scalar ite
   );
 });
 
+Deno.test('settings schema: rejects defaults that cannot round-trip storage', () => {
+  for (const value of [['a,b'], [' a '], ['']]) {
+    assertThrows(
+      () =>
+        parseSettingsSchema({
+          type: 'array',
+          items: { type: 'string' },
+          default: value,
+        }),
+      SettingsValidationError,
+      undefined,
+      JSON.stringify(value),
+    );
+  }
+});
+
 Deno.test('settings schema: rejects unknown keywords, malformed constraints and invalid defaults', () => {
   for (
     const declaration of [

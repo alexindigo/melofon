@@ -164,7 +164,8 @@ export function parseSettingsSchema(raw: unknown): SettingsSchema {
     for (const value of input.enum) validate(withoutEnum, value);
   }
   if ('default' in input) {
-    validate(schema, input.default);
+    // A reset announces the default using the same encoding as stored values.
+    encodeSetting(schema, input.default);
   }
   return schema;
 }
