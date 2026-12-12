@@ -247,7 +247,63 @@ export function testBatches(files: string[]) {
   ].filter((batch) => batch.files.length > 0);
 }
 
-async function runTestTask(paths: string[]) {
+// Deno 2.9 test flags that accept a required value in a separate argument.
+// Optional values generally require '=', except for --lock.
+const separateTestOptionValues = new Set([
+  '-c',
+  '--cert',
+  '--conditions',
+  '--config',
+  '--coverage-threshold',
+  '--ext',
+  '--filter',
+  '--import-map',
+  '--inspect-publish-uid',
+  '--junit-path',
+  '--location',
+  '--log-level',
+  '--min-dep-age',
+  '--node-modules-linker',
+  '--preload',
+  '--related',
+  '--repeats',
+  '--reporter',
+  '--require',
+  '--retry',
+  '--seed',
+  '--shard',
+]);
+
+export function splitTestArgs(args: string[]) {
+  const options: string[] = [];
+  const files: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--') {
+      // Deno passes everything after '--' to the test modules.
+      options.push(...args.slice(i));
+      break;
+    }
+    if (!arg.startsWith('-')) {
+      files.push(arg);
+      continue;
+    }
+    options.push(arg);
+    const next = args[i + 1];
+    if (
+      next !== undefined &&
+      (separateTestOptionValues.has(arg) ||
+        (arg === '--lock' && !next.startsWith('-')))
+    ) {
+      options.push(next);
+      i++;
+    }
+  }
+  return { options, files };
+}
+
+async function runTestTask(args: string[]) {
+  const { options, files: paths } = splitTestArgs(args);
   // Optional file arguments narrow the task to a subset of tests/*.ts.
   const files = paths.length
     ? paths.map((path) => path.replace(/^\.\//, ''))
@@ -272,6 +328,7 @@ async function runTestTask(paths: string[]) {
         '--node-modules-dir=auto',
         ...batch.preload,
         ...batch.files,
+        ...options,
       ],
     }).spawn().status;
     if (!status.success && !Deno.exitCode) Deno.exitCode = status.code;

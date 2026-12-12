@@ -7,9 +7,29 @@ import {
   prepareCache,
   selectFiles,
   shardFiles,
+  splitTestArgs,
   testBatches,
   verifyCache,
 } from '../scripts/test-runner.ts';
+
+Deno.test('test runner: splits test options and their values from file arguments', () => {
+  const file = 'tests/heartbeat.test.ts';
+  const other = './tests/test-heartbeat.test.ts';
+  const mixed = ['--parallel', '--filter', file, '--reporter=dot'];
+  for (
+    const [args, options, files] of [
+      [['--filter=x'], ['--filter=x'], []],
+      [['--filter', 'x'], ['--filter', 'x'], []],
+      [[file, other], [], [file, other]],
+      [[other, ...mixed, file], mixed, [other, file]],
+      [[file, '--lock'], ['--lock'], [file]],
+      [['--lock', 'custom.lock', file], ['--lock', 'custom.lock'], [file]],
+      [[file, '--', '--fixture', 'arg'], ['--', '--fixture', 'arg'], [file]],
+    ]
+  ) {
+    assertEquals(splitTestArgs(args), { options, files }, JSON.stringify(args));
+  }
+});
 
 Deno.test('test runner: preloads the heartbeat except in zero-owner batches', () => {
   const zeroOwner = 'tests/heartbeat.test.ts';
