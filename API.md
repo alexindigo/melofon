@@ -484,6 +484,8 @@ response, not HTTP errors.
 Catalog list routes use offset paging where noted. `total` counts matches
 before paging; `offset` and `limit` echo the effective values. An offset
 beyond the end returns an empty list, not an error.
+An explicit `limit` above the configured maximum returns 400
+`invalid_field`; the server does not cap it.
 
 | Query parameter | Meaning where supported                                                                                                                                          |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1451,11 +1453,11 @@ type QueueItem = PlaybackMedia & {
 
 **Signed in.** Read a page of one player's current queue snapshot.
 
-| Query    | Type                     | Meaning                                                                                                                                             |
-| -------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `view`   | `"upNext"` or `"all"`    | Default `"upNext"`, beginning with the current item or the queue head if none. `"all"` begins at the head.                                          |
-| `offset` | nonnegative safe integer | Default 0; relative to the chosen view.                                                                                                             |
-| `limit`  | positive safe integer    | Default 50. Above the configured maximum (default 500) gives 400 `invalid_field`. See `melofon.queuePageRecords` and `melofon.queueMaxPageRecords`. |
+| Query    | Type                     | Meaning                                                                                                                                                                                          |
+| -------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `view`   | `"upNext"` or `"all"`    | Default `"upNext"`, beginning with the current item or the queue head if none. `"all"` begins at the head.                                                                                       |
+| `offset` | nonnegative safe integer | Default 0; relative to the chosen view.                                                                                                                                                          |
+| `limit`  | positive safe integer    | Default 50. An explicit value above the configured maximum (default 500) returns 400 `invalid_field` rather than being capped. See `melofon.queuePageRecords` and `melofon.queueMaxPageRecords`. |
 
 200 with `Cache-Control: private, no-store`:
 
@@ -2690,8 +2692,10 @@ approval is always limited to hosts the plugin requested.
    load `GET /api/v1/players/{id}` and `GET /api/v1/players/{id}/queue`.
    If an invalidation arrives during a read, schedule another read.
 2. Refetch player state on `players` with `state`, `options` or `volume`
-   in `aspects`, or on `speakers` or `queue`. On `queue`, refetch the queue
-   too: a move emits only `queue` but changes the player's `queueVersion`.
+   in `aspects`, or on `speakers` or `queue`. Refetch the queue on `queue`
+   invalidations. For `view=upNext`, also refetch on `players` with the
+   `state` aspect: navigation can move the start of this view without
+   changing the player's `queueVersion` or emitting a `queue` invalidation.
    Match player IDs as strings, and refetch on `ids: "*"`. Refetch the
    list on `players` with the `list` aspect to track the default or detect
    removals. Frames do not include updated resource bodies.
