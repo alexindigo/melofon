@@ -226,6 +226,8 @@ export interface PlaybackOptionsPatch {
   crossfadeMs?: number;
 }
 
+type QueueMoveResult = { entry: QueueEntry; position: number };
+
 export interface Playback {
   reportPlaying(report: ReportPlaying): Promise<void>;
   reportStopped(opts: { streamId: string }): Promise<void>;
@@ -298,7 +300,7 @@ export interface Playback {
     position: number,
     expectedVersion?: number,
     source?: CommandSource,
-  ): void | Promise<void>;
+  ): QueueMoveResult | Promise<QueueMoveResult>;
   queueCopyView(): QueueCopySnapshot;
   /** Source-side receipt only: does not cancel or change playback/queue. */
   queueCopied(targetId: number, source?: CommandSource): void;
@@ -1298,15 +1300,14 @@ export function createPlayback(deps: {
       throw new QueueConflictError(player.queue().version);
     }
   };
-  const requireEntry = (entryId: number) => {
-    const index = player.queue().items.findIndex((entry) =>
-      entry.id === entryId
-    );
-    if (index < 0) {
+  function requireEntry(entryId: number): QueueMoveResult {
+    const { items } = player.queue();
+    const position = items.findIndex((entry) => entry.id === entryId);
+    if (position < 0) {
       throw new PlaybackError('missing_entry', 'Queue entry not found');
     }
-    return index;
-  };
+    return { entry: items[position], position };
+  }
   // The position tick: writes only while the engine plays ("on while play,
   // off otherwise"), so a restored play needs no extra wiring. SIGKILL
   // loses at most ~1 s of position.
@@ -2405,7 +2406,7 @@ export function createPlayback(deps: {
     queueRemove(entryId, expectedVersion, source) {
       requireOpen();
       checkVersion(expectedVersion);
-      const index = requireEntry(entryId);
+      const { position: index } = requireEntry(entryId);
       const view = player.status();
       const current = view.current?.id === entryId;
       const future = player.queue().items.filter((entry) =>
@@ -2455,6 +2456,8 @@ export function createPlayback(deps: {
         cancelStart(pendingStart);
       }
       player.queueMove(entryId, position);
+      // Reanchor readiness can outlive this queue version.
+      const moved = structuredClone(requireEntry(entryId));
       record(
         'queueMove',
         `entryId=${entryId} position=${position}`,
@@ -2465,7 +2468,7 @@ export function createPlayback(deps: {
       );
       flushQueue();
       emit(['queue']);
-      return afterMutation(undefined);
+      return afterMutation(moved);
     },
     queueClear(source, expectedVersion) {
       requireOpen();

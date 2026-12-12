@@ -176,6 +176,21 @@ for (const shuffle of ['melofon', 'random'] as const) {
   }
 }
 
+test('queue move returns the occurrence at its actual position even for a clamped no-op', async () => {
+  const f = await core();
+  try {
+    const before = f.playback.queueView();
+    const entry = before.items[2];
+    assertEquals(await f.playback.queueMove(entry.id, 99), {
+      entry,
+      position: 2,
+    });
+    assertEquals(f.playback.queueView(), before);
+  } finally {
+    await f.close();
+  }
+});
+
 test('Melofon repeat-all discards an edited preview and publishes the exact prepared round', async () => {
   const f = await core({ shuffle: 'melofon', repeat: 'all', startAt: 2 });
   try {

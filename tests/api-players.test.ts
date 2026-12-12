@@ -1576,6 +1576,77 @@ Deno.test('queue edit HTTP moves permanent occurrences without interrupting curr
   }
 });
 
+Deno.test('queue move HTTP returns its committed entry after a concurrent clear', async () => {
+  const t = await setup();
+  const home = t.players.get(1);
+  const captured = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  const detach = home.attachSink({
+    cutoff: () => null,
+    async reanchor(mapping, capture) {
+      capture({
+        ...mapping,
+        nextEpoch: mapping.epoch + 1n,
+        admittedNs: 99n,
+        progress: {
+          ...mapping,
+          capturedNs: 99n,
+          sourceFrames: 0n,
+          status: 'scheduled',
+          error: 'none',
+        },
+      });
+      captured.resolve();
+      await ready.promise;
+    },
+  });
+  try {
+    const { credential } = await t.f.login('bearer');
+    await t.addSpeaker('move-clear-target');
+    await t.players.join(1, 'move-clear-target');
+    const entries = await home.queueAdd([t.songs[0], t.songs[1], t.songs[0]], {
+      play: true,
+    });
+    const primary = home.openSource(
+      entries[0].id,
+      home.playerView().generation,
+    );
+    assert(primary && home.bindSource(primary, 1n, 1n));
+    const next = await home.prepareNextSource(primary);
+    assert(next && home.admitSource(next));
+    assert(home.bindSource(next.source, 1n, 1n));
+    assert(home.sourceAccepted(next.source, 353n));
+    assert(home.reportSourceOutcome(next.source, 'eof'));
+    assert(home.sealSource(next.source, 353n));
+
+    const queue = '/api/v1/players/1/queue';
+    const moved = t.f.json(`${queue}/items/${entries[1].id}`, 'PATCH', {
+      position: 99,
+    }, credential);
+    await Promise.race([
+      captured.promise,
+      moved.then(function unexpectedResponse(response) {
+        throw new Error(`PATCH returned ${response.status} before reanchor`);
+      }),
+    ]);
+    assertEquals(home.queueView().items[2].id, entries[1].id);
+    await t.command(queue, 'DELETE', credential);
+    assertEquals(home.queueView().items, []);
+    ready.resolve();
+
+    const response = await moved;
+    assertEquals(response.status, 200, await response.clone().text());
+    const { entry } = await response.json();
+    assertEquals(entry.entryId, String(entries[1].id));
+    assertEquals(entry.position, 2);
+    assertEquals(entry.reference, entries[1].reference);
+  } finally {
+    ready.resolve();
+    detach();
+    await t.close();
+  }
+});
+
 Deno.test('queue edit HTTP removes current into its successor preserving play or pause and stops at the end', async () => {
   const t = await setup();
   try {

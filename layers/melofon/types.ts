@@ -656,6 +656,8 @@ export interface PlayerRow {
   isDefault: boolean;
 }
 
+type PlayerQueueMoveResult = { entry: PlayerQueueEntry; position: number };
+
 export interface PlayerPlayback {
   queueRemove(
     entryId: number,
@@ -667,7 +669,7 @@ export interface PlayerPlayback {
     position: number,
     expectedVersion?: number,
     source?: Source,
-  ): void | Promise<void>;
+  ): PlayerQueueMoveResult | Promise<PlayerQueueMoveResult>;
   queueClear(source?: Source, expectedVersion?: number): void;
   queueAddReferences(
     references: PlayerQueueReference[],
