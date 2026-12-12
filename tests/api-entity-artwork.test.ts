@@ -235,6 +235,59 @@ async function image(t: Fixture, art: Art, key: string) {
   return { bytes, pixels };
 }
 
+Deno.test('API collections: page episodes within one channel and saved radio stations', async () => {
+  const t = await fixture();
+  try {
+    const { credential } = await t.f.login('bearer');
+    await t.f.store.podcasts.saveFeed(t.channelId, {
+      title: 'Show',
+      description: null,
+      imageUrl: null,
+      episodes: ['Older', 'Newer'].map((title, i) => ({
+        guid: title,
+        title,
+        description: null,
+        publishDate: `2026-01-0${i + 1}T00:00:00.000Z`,
+        enclosureUrl: 'https://unused.test/audio.mp3',
+        contentType: 'audio/mpeg',
+        enclosureLength: null,
+        duration: 60,
+      })),
+    }, Date.now());
+    const station = await t.radio.create({
+      name: 'B',
+      streamUrl: 'http://station.home/other',
+      homePageUrl: null,
+    });
+    assert(!('invalid' in station));
+    for (const offset of [1, 9]) {
+      const { body: { episodes, ...episodePage } } = await read(
+        t,
+        `podcasts/${t.channelId}/episodes?offset=${offset}&limit=1`,
+        credential,
+      );
+      assertEquals(episodePage, { offset, limit: 1, total: 3 });
+      assertEquals(
+        episodes.map((row: { title: string }) => row.title),
+        offset === 1 ? ['Older'] : [],
+      );
+
+      const { body: { radioStations, ...stationPage } } = await read(
+        t,
+        `radio-stations?offset=${offset}&limit=1`,
+        credential,
+      );
+      assertEquals(stationPage, { offset, limit: 1, total: 2 });
+      assertEquals(
+        radioStations.map((row: { id: string }) => row.id),
+        offset === 1 ? [station.id] : [],
+      );
+    }
+  } finally {
+    await t.close();
+  }
+});
+
 Deno.test('phase C artwork matrix: six native kinds, core-computed list facts, versioned HTTP 200/304 and station name pixels', async () => {
   const t = await fixture();
   try {

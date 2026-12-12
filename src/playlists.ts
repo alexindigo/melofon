@@ -2,6 +2,7 @@
 // The store keeps occurrences and resolves visible indices atomically.
 import type { Store } from './store/index.ts';
 import type { Notify } from './notify.ts';
+import type { PageWindow } from './store/paging.ts';
 import type {
   PlaylistPage,
   PlaylistPageOptions,
@@ -25,6 +26,11 @@ export interface Playlists {
     forUsername?: string,
   ): Promise<PlaylistRow[] | null | 'forbidden'>;
   get(username: string, id: string): Promise<PlaylistWithTracks | null>;
+  summary(username: string, id: string): Promise<PlaylistRow | null>;
+  page(username: string, pageWindow: PageWindow): Promise<PlaylistPage | null>;
+  songPage(username: string, id: string, pageWindow: PageWindow): ReturnType<
+    Store['playlists']['songPage']
+  >;
   create(
     username: string,
     name: string,
@@ -54,14 +60,21 @@ export function createPlaylists(store: Store, notify?: Notify): Playlists {
       notify!.emit(['library'], { playlists: [id] }, { userId: owner });
     }
   }
-  async function get(username: string, id: string) {
+  async function visibleRow<T extends PlaylistRow>(
+    username: string,
+    id: string,
+    find: (id: string) => Promise<T | null>,
+  ): Promise<T | null> {
     const user = await store.users.profile(username);
     if (user === null) return null;
-    const row = await store.playlists.find(id);
+    const row = await find(id);
     return row &&
         (row.owner === username || row.public || user.role === 'admin')
       ? row
       : null;
+  }
+  function get(username: string, id: string) {
+    return visibleRow(username, id, store.playlists.find);
   }
   async function writable(username: string, id: string) {
     const row = await get(username, id);
@@ -97,6 +110,23 @@ export function createPlaylists(store: Store, notify?: Notify): Playlists {
       );
     },
     get,
+    summary: (username, id) =>
+      visibleRow(username, id, store.playlists.summary),
+    async page(username, pageWindow) {
+      const user = await store.users.profile(username);
+      return user && store.playlists.page(
+        pageWindow,
+        user.role === 'admin' ? undefined : username,
+      );
+    },
+    async songPage(username, id, pageWindow) {
+      const user = await store.users.profile(username);
+      return user && store.playlists.songPage(
+        id,
+        pageWindow,
+        user.role === 'admin' ? undefined : username,
+      );
+    },
     async create(username, name, trackIds, public_) {
       const result = await store.playlists.create(
         username,

@@ -468,7 +468,9 @@ Deno.test('API artist reference: unknown and scoped-out artists are 404; placeho
       for (const id of ['unknown', 'various']) {
         assertEquals(
           await read(f, credential, path(f, resource, id)),
-          resource === 'info' ? { info: emptyInfo } : { songs: [], limit: 50 },
+          resource === 'info'
+            ? { info: emptyInfo }
+            : { songs: [], offset: 0, limit: 50, total: 0 },
         );
         await error(
           await f.get(

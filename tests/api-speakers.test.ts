@@ -157,7 +157,12 @@ Deno.test('speaker HTTP reads require a login and allow cookie/Bearer for regula
       for (const mode of ['cookie', 'bearer'] as const) {
         const login = await t.f.login(mode, username, `password-${username}`);
         for (const path of paths) {
-          assertEquals(await t.read(login.credential, path), { speakers: [] });
+          assertEquals(await t.read(login.credential, path), {
+            speakers: [],
+            offset: 0,
+            limit: 0,
+            total: 0,
+          });
           await error(
             await t.f.get(`${path}/missing`, login.credential),
             404,
@@ -268,7 +273,12 @@ Deno.test('speaker HTTP reads project discovered facts and failures while OwnTon
     assertEquals((await (await t.own()).json()).outputs[0].has_password, true);
     assert(!('source' in failed));
     t.announce('down');
-    assertEquals(await t.read(credential), { speakers: [] });
+    assertEquals(await t.read(credential), {
+      speakers: [],
+      offset: 0,
+      limit: 0,
+      total: 0,
+    });
     await error(
       await t.f.get(`/api/v1/speakers/${id}`, credential),
       404,

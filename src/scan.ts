@@ -813,7 +813,13 @@ export interface ScanService {
   request(scope?: ScanRequest): Promise<void>;
   problems(
     libraryId?: string,
-  ): Promise<{ problems: ScanProblem[]; truncated: boolean }>;
+  ): Promise<{
+    problems: ScanProblem[];
+    offset: number;
+    limit: number;
+    total: number;
+    truncated: boolean;
+  }>;
   status(): Promise<ScanStatus>;
   /** Background entry point, sharing run's single-flight and logging failures. */
   start(

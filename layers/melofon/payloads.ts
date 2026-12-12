@@ -1,5 +1,6 @@
 import type { HatContext, HatRequest, Session, User } from './types.ts';
 import { core, fail } from './errors.ts';
+import { onePage } from './list.ts';
 
 export function me(user: User, session: Pick<Session, 'id' | 'deviceName'>) {
   return {
@@ -37,17 +38,16 @@ export async function cookie(
   const path = await context.app.publicAddress.prefix() || '/';
   return `melofon_session=${key}; HttpOnly; SameSite=Strict; Path=${path}; Max-Age=${maxAge}${secure}`;
 }
-export function sessionList(sessions: Session[], currentId: string) {
-  return {
-    sessions: sessions.map((
-      { id, deviceName, userAgent, createdAt, lastUsedAt },
-    ) => ({
-      id,
-      deviceName,
-      userAgent,
-      createdAt,
-      lastUsedAt,
-      current: id === currentId,
-    })),
-  };
+export function sessionList(rows: Session[], currentId: string) {
+  const sessions = rows.map((
+    { id, deviceName, userAgent, createdAt, lastUsedAt },
+  ) => ({
+    id,
+    deviceName,
+    userAgent,
+    createdAt,
+    lastUsedAt,
+    current: id === currentId,
+  }));
+  return { sessions, ...onePage(sessions) };
 }

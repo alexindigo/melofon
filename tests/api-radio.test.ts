@@ -133,7 +133,9 @@ async function read(f: Fixture, credential: string, url: string) {
   assertEquals(response.headers.get('cache-control'), 'private, no-store');
   assertEquals(response.headers.get('etag'), null);
   const body = await response.json();
-  assertEquals(Object.keys(body).sort(), ['limit', 'songs']);
+  assertEquals(Object.keys(body).sort(), ['limit', 'offset', 'songs', 'total']);
+  assertEquals(body.offset, 0);
+  assertEquals(body.total, body.songs.length);
   assertEquals(new Set(ids(body)).size, body.songs.length);
   assert(!JSON.stringify(body).includes(f.root));
   for (const row of body.songs) {
@@ -438,12 +440,16 @@ Deno.test('API radio: unknown, wrong-kind and scoped-out seeds are 404; known em
         assertEquals(await read(f, credential, path(f, kind, emptySeed)), {
           songs: [],
           limit: 50,
+          offset: 0,
+          total: 0,
         });
       }
       for (const id of ['unknown', 'various']) {
         assertEquals(await read(f, credential, path(f, 'artists', id)), {
           songs: [],
           limit: 50,
+          offset: 0,
+          total: 0,
         });
         await error(
           await f.get(

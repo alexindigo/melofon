@@ -81,6 +81,7 @@ export function createRadio(store: Store, options: {
   }
   return {
     list: () => store.radio.list(),
+    page: store.radio.page,
     get: (id: string) => store.radio.get(id),
     artworkMaxBytes: () => setting('maxArtworkBytes'),
     cover(id: string, maxBytes: number) {

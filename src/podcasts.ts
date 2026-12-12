@@ -13,6 +13,7 @@ import { createPodcastFiles } from './podcast-files.ts';
 import { imageHeader } from './image-header.ts';
 import { declareImageDownload, imageExtension } from './images.ts';
 import type { PodcastEpisode } from './store/podcasts.ts';
+import type { PageWindow } from './store/paging.ts';
 import type { Notify } from './notify.ts';
 
 export interface PodcastClock {
@@ -441,6 +442,10 @@ export async function createPodcasts(
     channels: store.podcasts.channels,
     episodes: async (id: string) =>
       (await store.podcasts.episodes(id)).map(view),
+    async episodePage(id: string, pageWindow: PageWindow) {
+      const page = await store.podcasts.episodePage(id, pageWindow);
+      return page && { rows: page.rows.map(view), total: page.total };
+    },
     async newest(count: number) {
       if (!Number.isSafeInteger(count) || count < 0) {
         throw new Error('Invalid episode count');

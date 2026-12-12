@@ -1,4 +1,5 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
+import { type PageWindow, pageWindowSql } from './paging.ts';
 
 export interface StationInput {
   name: string;
@@ -16,6 +17,8 @@ const SELECT = `SELECT id, name, stream_url AS "streamUrl",
   home_page_url AS "homePageUrl", epoch_ms(created_at)::DOUBLE AS "createdAtMs",
   epoch_ms(updated_at)::DOUBLE AS "updatedAtMs" FROM radio_stations`;
 
+const ORDER = 'ORDER BY lower(name), name, id';
+
 async function get(q: Queries, id: string): Promise<StationRow | null> {
   return (await q.all<StationRow>(`${SELECT} WHERE id = ${esc(id)}`))[0] ??
     null;
@@ -24,9 +27,17 @@ async function get(q: Queries, id: string): Promise<StationRow | null> {
 export function createRadioStore(engine: Engine) {
   return {
     list: (): Promise<StationRow[]> =>
-      engine.exclusive((q) =>
-        q.all<StationRow>(`${SELECT} ORDER BY lower(name), name, id`)
-      ),
+      engine.exclusive((q) => q.all<StationRow>(`${SELECT} ${ORDER}`)),
+    page: (pageWindow: PageWindow) =>
+      engine.exclusive(async (q) => {
+        const [{ total }] = await q.all<{ total: bigint }>(
+          'SELECT COUNT(*) AS total FROM radio_stations',
+        );
+        const rows = await q.all<StationRow>(
+          `${SELECT} ${ORDER} ${pageWindowSql(pageWindow)}`,
+        );
+        return { rows, total: Number(total) };
+      }),
     get: (id: string) => engine.exclusive((q) => get(q, id)),
     create(input: StationInput): Promise<StationRow> {
       return atomic(engine, async (q) => {

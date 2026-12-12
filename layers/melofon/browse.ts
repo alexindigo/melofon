@@ -100,17 +100,28 @@ async function browsePaging(
   context: HatContext,
   category = '',
 ) {
+  const paging = await offsetLimit(params, context, category);
+  const order = await context.app.library.order();
+  return {
+    ignoredArticles: order.ignoredArticles,
+    articleRevision: order.revision,
+    folderId: browseLibrary(params),
+    ...paging,
+  };
+}
+
+export async function offsetLimit(
+  params: URLSearchParams,
+  context: HatContext,
+  category = '',
+) {
   const max = Number(
     await context.app.state.getTyped('melofon.browseMaxPageRecords'),
   );
   const defaultLimit = Number(
     await context.app.state.getTyped('melofon.browsePageRecords'),
   );
-  const order = await context.app.library.order();
   return {
-    ignoredArticles: order.ignoredArticles,
-    articleRevision: order.revision,
-    folderId: browseLibrary(params),
     offset: browseInteger(
       params,
       category ? `${category}Offset` : 'offset',
@@ -125,6 +136,10 @@ async function browsePaging(
       max,
     ),
   };
+}
+
+export function listPageQuery(request: HatRequest, context: HatContext) {
+  return offsetLimit(browseQuery(request, ['offset', 'limit']), context);
 }
 
 export async function searchPageQuery(

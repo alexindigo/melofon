@@ -91,6 +91,68 @@ async function fixture() {
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
+
+Deno.test('API playlists: page visible playlists and ordered song occurrences', async () => {
+  const f = await fixture();
+  try {
+    const { credential } = await f.login('bearer', 'bob', 'password-bob');
+    for (
+      const [offset, expected] of [[1, [f.privateOther.id]], [9, []]] as const
+    ) {
+      const response = await f.get(
+        `/api/v1/playlists?offset=${offset}&limit=1`,
+        credential,
+      );
+      assertEquals(response.status, 200, await response.clone().text());
+      const { playlists, ...page } = await response.json();
+      assertEquals({ ids: ids(playlists), ...page }, {
+        ids: expected,
+        offset,
+        limit: 1,
+        total: 3,
+      });
+    }
+
+    const list = await f.playlists.create('bob', 'Ordered', [
+      f.two.id,
+      'missing',
+      f.one.id,
+      f.one.id,
+      f.two.id,
+    ]);
+    const path = `/api/v1/playlists/${list.id}`;
+    const detail = await f.get(path, credential);
+    assertEquals(detail.status, 200, await detail.clone().text());
+    const { playlist } = await detail.json();
+    assertEquals(playlist.songCount, 4);
+    assert(!('trackIds' in playlist));
+    for (
+      const [offset, expected] of [[1, [f.one.id, f.one.id]], [9, []]] as const
+    ) {
+      const response = await f.get(
+        `${path}/songs?offset=${offset}&limit=2`,
+        credential,
+      );
+      assertEquals(response.status, 200, await response.clone().text());
+      assertEquals(response.headers.get('cache-control'), 'private, no-store');
+      const { songs, ...page } = await response.json();
+      assertEquals({ ids: ids(songs), ...page }, {
+        ids: expected,
+        offset,
+        limit: 2,
+        total: 4,
+      });
+    }
+    await error(
+      await f.get(`/api/v1/playlists/${f.own.id}/songs`, credential),
+      404,
+      'not_found',
+    );
+  } finally {
+    await f.close();
+  }
+});
+
 async function read(
   f: Fixture,
   credential: string,

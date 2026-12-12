@@ -2828,6 +2828,9 @@ Deno.test('players HTTP lifecycle is shared by cookie and Bearer users on non-lo
         : '/_melofon/api/v1/players';
       assertEquals(await t.read(base, credential), {
         players: [{ id: '1', name: 'Home', isDefault: true }],
+        offset: 0,
+        limit: 1,
+        total: 1,
       });
       const created = await t.command(base, 'POST', credential, {
         name: ' Kitchen ',

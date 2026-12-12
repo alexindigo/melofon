@@ -2,6 +2,8 @@
 import type { PathfinderRequest } from '@pathfinder/pathfinder';
 
 export type HatRequest = PathfinderRequest<Record<string, string>>;
+type PageWindow = { offset: number; limit: number };
+type PageRows<T> = { rows: T[]; total: number };
 export type ArtworkRef = {
   kind: 'song' | 'album' | 'artist' | 'playlist' | 'podcast' | 'radio';
   id: string;
@@ -158,7 +160,7 @@ export interface HatContext {
       ): Promise<SpeakerView>;
     };
     radio: {
-      list(): Promise<StationRow[]>;
+      page(pageWindow: PageWindow): Promise<PageRows<StationRow>>;
       get(id: string): Promise<StationRow | null>;
       artworkMaxBytes(): Promise<number>;
       putArtwork(id: string, bytes: Uint8Array): Promise<
@@ -168,7 +170,10 @@ export interface HatContext {
     };
     podcasts: {
       channels(): Promise<PodcastChannel[]>;
-      episodes(id: string): Promise<PodcastEpisode[]>;
+      episodePage(
+        id: string,
+        pageWindow: PageWindow,
+      ): Promise<PageRows<PodcastEpisode> | null>;
       episode(id: string): Promise<PodcastEpisode | null>;
     };
     hatData: {
@@ -326,16 +331,21 @@ export interface HatContext {
       }>;
     };
     playlists: {
-      visible(username: string): Promise<PlaylistRow[] | null | 'forbidden'>;
-      get(
+      page(
+        username: string,
+        pageWindow: PageWindow,
+      ): Promise<PageRows<PlaylistRow> | null>;
+      summary(username: string, id: string): Promise<PlaylistRow | null>;
+      songPage(
         username: string,
         id: string,
-      ): Promise<(PlaylistRow & { trackIds: string[] }) | null>;
+        pageWindow: PageWindow,
+      ): Promise<PageRows<SongRow> | null>;
       containingSong(
         username: string,
         songId: string,
         options: PlaylistPageOptions,
-      ): Promise<{ rows: PlaylistRow[]; total: number } | null>;
+      ): Promise<PageRows<PlaylistRow> | null>;
     };
     reference: {
       radio(
@@ -933,7 +943,9 @@ export interface ArtistPageOptions {
   offset: number;
   limit: number;
 }
-export type GenrePageOptions = ArtistPageOptions;
+export type GenrePageOptions =
+  & Omit<ArtistPageOptions, 'offset' | 'limit'>
+  & Partial<Pick<ArtistPageOptions, 'offset' | 'limit'>>;
 export interface SearchPageOptions {
   articleRevision?: number;
   ignoredArticles?: string[];

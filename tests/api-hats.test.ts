@@ -89,6 +89,9 @@ export default async (request, context) => {
         return await response.json() as {
           hats: Hat[];
           restartRequired: boolean;
+          offset: number;
+          limit: number;
+          total: number;
         };
       },
       async close() {
@@ -177,7 +180,13 @@ Deno.test('API hats: admin list exposes shipped and fixture lifecycle facts; eve
     );
     const rescan = await f.json(`${base}/rescan`, 'POST', {}, admin.credential);
     assertEquals(rescan.status, 200);
-    assertEquals(await rescan.json(), list);
+    const { offset, limit, total, ...snapshot } = list;
+    assertEquals({ offset, limit, total }, {
+      offset: 0,
+      limit: list.hats.length,
+      total: list.hats.length,
+    });
+    assertEquals(await rescan.json(), snapshot);
   } finally {
     await f.close();
   }
@@ -379,7 +388,12 @@ Deno.test('API hats: repeated rescans replace discovery errors and retain load a
         restartRequired: boolean;
       };
       assertEquals(body.restartRequired, true);
-      assertEquals(await f.list(credential), body);
+      assertEquals(await f.list(credential), {
+        ...body,
+        offset: 0,
+        limit: body.hats.length,
+        total: body.hats.length,
+      });
       return body.hats.filter((h) => names.includes(h.name));
     };
     const first = await rescan();

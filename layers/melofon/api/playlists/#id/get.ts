@@ -5,15 +5,12 @@ import { fail } from '#melofon/errors.ts';
 
 export default async function (request: HatRequest, context: HatContext) {
   browseQuery(request, []);
-  const row = await context.app.playlists.get(
+  const row = await context.app.playlists.summary(
     context.state.user.username,
     request.params.id,
   );
   if (!row) fail(404, 'not_found', 'Playlist not found');
   return Response.json({
-    playlist: {
-      ...await browseArtwork(context).playlist(row),
-      trackIds: row.trackIds,
-    },
+    playlist: await browseArtwork(context).playlist(row),
   }, { headers: { 'Cache-Control': 'private, no-store' } });
 }

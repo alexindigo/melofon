@@ -24,7 +24,9 @@ export default async function (request: HatRequest, context: HatContext) {
   }
   return Response.json({
     songs: await Promise.all(songs.map(browseArtwork(context).song)),
+    offset: 0,
     limit,
+    total: songs.length,
   }, {
     headers: { 'Cache-Control': 'private, no-store' },
   });

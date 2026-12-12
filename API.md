@@ -236,7 +236,7 @@ type Me = {
   lastLoginAt: string | null;
   session: SessionLabel;
 };
-type SessionList = {
+type SessionList = Page & {
   sessions: (SessionLabel & {
     userAgent: string;
     createdAt: string;
@@ -499,6 +499,16 @@ Browse parameters use decimal digits for integers and literal `true` or
 return `invalid_field`. The same paging defaults and validation apply to
 prefixed parameters such as `songOffset` and `songLimit`.
 
+Collection reads return `{<plural>, offset, limit, total}`. For paged
+collections, `total` counts all matching rows before paging. An offset at or
+past the end returns an empty array with the requested window and unchanged
+`total`. Small collections return everything in one page: `offset` is 0 and
+`limit` and `total` both equal the returned count (including 0 when empty).
+Generated song lists (radio mixes and artist top songs) take `limit` but no
+`offset`: they return `offset: 0` and `total` equal to the number of songs
+returned, not the number of candidates. The capped scan problem list has its
+own limit. The log uses a cursor and the player queue uses its own window.
+
 ```ts
 type Page = { total: number; offset: number; limit: number };
 type IndexEntry = { key: string; label: string; offset: number; count: number };
@@ -622,7 +632,7 @@ Index entries use uppercase initials (or `#`) or the keys `various` and
 #### `GET /api/v1/libraries`
 
 **Signed in.** List configured sources without filesystem paths. 200
-`{libraries: {id: string, name: string, available: boolean}[]}`. Offline
+`Page & {libraries: {id: string, name: string, available: boolean}[]}`. Offline
 sources can still have indexed catalog entries. Catalog cache.
 
 #### `GET /api/v1/search`
@@ -736,8 +746,8 @@ Example from `tests/api-song-playlists.test.ts` for a page past the end:
 #### `GET /api/v1/songs/{id}/radio`
 
 **Signed in.** Generate a mix from a song seed, excluding the seed song.
-Accepts `library` and `limit` (no offset). 200 `{songs: Song[], limit:
-number}`; a valid seed with no eligible suggestions gives an empty list.
+Accepts `library` and `limit` (no offset). 200 `Page & {songs: Song[]}`;
+a valid seed with no eligible suggestions gives an empty list.
 A missing, wrong-kind or out-of-scope seed gives `not_found`. The mix
 can depend on the caller's history. `Cache-Control: private, no-store`.
 
@@ -830,7 +840,7 @@ Example for a reserved group from `tests/api-artist-reference.test.ts`:
 
 **Signed in.** List top tracks matched to local songs, taking the
 caller's listening history into account. Accepts `library` and `limit`
-(no offset). 200 `{songs: Song[], limit: number}`. Known reserved groups
+(no offset). 200 `Page & {songs: Song[]}`. Known reserved groups
 have no top songs; unknown or out-of-scope group gives `not_found`.
 `Cache-Control: private, no-store`.
 
@@ -871,10 +881,10 @@ Example `songs` page at the roots from `tests/api-folders.test.ts`:
 
 #### `GET /api/v1/playlists`
 
-**Signed in.** List visible playlists, without paging. A user sees their
-own and public playlists; an admin can also see private playlists owned by
-other users. 200 `{playlists: Playlist[]}`. `Cache-Control: private,
-no-store`. If the playlist listing is unavailable, returns 404
+**Signed in.** Page through visible playlists by name, then ID. A user sees
+their own and public playlists; an admin can also see private playlists owned
+by other users. Accepts `offset` and `limit`. 200 `Page & {playlists: Playlist[]}`.
+`Cache-Control: private, no-store`. If the playlist listing is unavailable, returns 404
 `not_found`.
 
 ```ts
@@ -894,16 +904,22 @@ type Playlist = {
 
 #### `GET /api/v1/playlists/{id}`
 
-**Signed in.** Read a visible playlist and its track IDs. 200
-`{playlist: Playlist & {trackIds: string[]}}`. The order and duplicate
-occurrences are preserved; missing catalog tracks are omitted. Unknown
-and invisible playlists give `not_found`. `Cache-Control: private,
+**Signed in.** Read a visible playlist's metadata. 200 `{playlist: Playlist}`.
+Unknown and invisible playlists give `not_found`. `Cache-Control: private,
+no-store`. Read its tracks from the songs collection below.
+
+#### `GET /api/v1/playlists/{id}/songs`
+
+**Signed in.** Page through a visible playlist's songs. Accepts `offset` and
+`limit`. 200 `Page & {songs: Song[]}`. Playlist order and duplicate occurrences
+are preserved; missing catalog tracks are omitted before counting and paging.
+Unknown and invisible playlists give `not_found`. `Cache-Control: private,
 no-store`.
 
 #### `GET /api/v1/podcasts`
 
-**Signed in.** List podcast channels without paging. 200
-`{podcasts: Podcast[]}`. Catalog cache.
+**Signed in.** List podcast channels in one page. 200
+`Page & {podcasts: Podcast[]}`. Catalog cache.
 
 ```ts
 type Podcast = {
@@ -937,8 +953,9 @@ channel gives `not_found`. Catalog cache.
 
 #### `GET /api/v1/podcasts/{id}/episodes`
 
-**Signed in.** List a channel's episodes without paging. 200
-`{episodes: Episode[]}`; unknown channel gives `not_found`. Catalog cache.
+**Signed in.** Page through a channel's episodes, newest publish date first
+(undated episodes last, IDs break ties). Accepts `offset` and `limit`. 200
+`Page & {episodes: Episode[]}`; unknown channel gives `not_found`. Catalog cache.
 
 #### `GET /api/v1/podcast-episodes/{id}`
 
@@ -947,8 +964,9 @@ channel gives `not_found`. Catalog cache.
 
 #### `GET /api/v1/radio-stations`
 
-**Signed in.** List saved internet radio stations, not catalog mixes.
-200 `{radioStations: RadioStation[]}`, without paging. Catalog cache.
+**Signed in.** Page through saved internet radio stations, not catalog mixes.
+Sorted by case-insensitive name, then exact name, then ID. Accepts `offset`
+and `limit`. 200 `Page & {radioStations: RadioStation[]}`. Catalog cache.
 
 ```ts
 type RadioStation = {
@@ -1219,13 +1237,18 @@ separate from the server-wide shuffle method in [Settings](#settings).
 
 #### `GET /api/v1/players`
 
-**Signed in.** List household players. 200 `{players: PlayerSummary[]}`;
+**Signed in.** List household players. 200 `Page & {players: PlayerSummary[]}`;
 `Cache-Control: private, no-store`.
 
 Example from `tests/api-players.test.ts`:
 
 ```json
-{ "players": [{ "id": 1, "name": "Home", "isDefault": true }] }
+{
+  "players": [{ "id": "1", "name": "Home", "isDefault": true }],
+  "offset": 0,
+  "limit": 1,
+  "total": 1
+}
 ```
 
 #### `POST /api/v1/players`
@@ -1581,7 +1604,7 @@ Emits `queue` and `players` (`state`, `options`) on the destination.
 #### `GET /api/v1/now-playing`
 
 **Signed in.** Read household playback, not just the caller's devices.
-200 `{nowPlaying: (ServerNowPlaying | AppNowPlaying)[], observedAtMs: number}`,
+200 `Page & {nowPlaying: (ServerNowPlaying | AppNowPlaying)[], observedAtMs: number}`,
 `Cache-Control: private, no-store`.
 
 ```ts
@@ -1738,7 +1761,7 @@ PIN prompt from a password challenge.
 **Signed in.** List registered speakers. Optional `includeIgnored` is
 `true` or `false` (default `false`); any other value gives `invalid_field`.
 With `true`, include ignored speakers as full rows when present and as
-identity-only markers otherwise. 200 `{speakers: SpeakerEntry[]}` with
+identity-only markers otherwise. 200 `Page & {speakers: SpeakerEntry[]}` with
 `Cache-Control: private, no-store`. Reads do not refresh discovery or start a
 connection.
 
@@ -1753,7 +1776,10 @@ Example from `tests/speaker-management.test.ts` (substitute the speaker ID):
       "adopted": false,
       "discovered": false
     }
-  ]
+  ],
+  "offset": 0,
+  "limit": 1,
+  "total": 1
 }
 ```
 
@@ -1954,7 +1980,7 @@ type User = {
 
 #### `GET /api/v1/admin/users`
 
-**Admin.** List accounts, ordered by username then ID. 200 `{users: User[]}`.
+**Admin.** List accounts, ordered by username then ID. 200 `Page & {users: User[]}`.
 No passwords, session keys or session objects are included.
 
 #### `POST /api/v1/admin/users`
@@ -2050,7 +2076,7 @@ type LibraryStats = {
 #### `GET /api/v1/admin/libraries`
 
 **Admin.** List configured library roots, ordered by name. 200
-`{libraries: Library[]}`. Unlike the signed-in catalog listing, this
+`Page & {libraries: Library[]}`. Unlike the signed-in catalog listing, this
 includes server filesystem paths and scan availability.
 
 #### `POST /api/v1/admin/libraries`
@@ -2162,9 +2188,10 @@ reported in `lastError`, not as an HTTP error from this endpoint.
 **Admin.** Read problems from the latest committed scan of each library.
 Optional `library` query parameter filters to one library ID. Empty or
 repeated values give `invalid_field`, unknown query keys give `unknown_field`,
-and an unknown library gives `not_found`. 200 `{problems: ScanProblem[], truncated: boolean}`.
+and an unknown library gives `not_found`. 200 `Page & {problems: ScanProblem[], truncated: boolean}`.
 Ordered by library ID, path, then kind; capped by `scan.problemListLimit`
-(default 1000), with `truncated: true` if additional problems exist.
+(default 1000). `offset` is 0, `limit` is the cap, and `total` counts all
+matching problems; `truncated` is true when `total` exceeds `limit`.
 The HTTP layer passes through the core problem records without type-checking
 their shape:
 
@@ -2210,7 +2237,7 @@ and report `isSet` instead. An unwritten key starts at revision 0.
 #### `GET /api/v1/admin/settings`
 
 **Admin.** List declared settings, including unset keys. 200
-`{settings: Setting[]}`, sorted by owner then key. Includes installed,
+`Page & {settings: Setting[]}`, sorted by owner then key. Includes installed,
 loaded owners' declarations even when their routes or workers are inactive.
 See [Settings](#settings) for built-in keys.
 
@@ -2292,7 +2319,7 @@ type PluginDetail = Plugin & {
 #### `GET /api/v1/admin/plugins`
 
 **Admin.** List lookup plugins and their lifecycle state. 200
-`{plugins: Plugin[]}`. Discovery happens at startup, not on this read.
+`Page & {plugins: Plugin[]}`. Discovery happens at startup, not on this read.
 
 #### `GET /api/v1/admin/plugins/{id}`
 
@@ -2351,7 +2378,7 @@ type Hats = { hats: Hat[]; restartRequired: boolean };
 #### `GET /api/v1/admin/hats`
 
 **Admin.** List the route extensions (hats) and whether any require restart.
-200 `Hats`. `active` is the desired persisted flag; `state` is the current
+200 `Page & Hats`. `active` is the desired persisted flag; `state` is the current
 runtime state. `ports.claimed` lists the manifest ports, `ports.actual`
 the mapped ports, and `settings` the hat's declared keys. `errors` are
 diagnostics, not HTTP failures of this read.

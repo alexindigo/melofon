@@ -195,6 +195,9 @@ Deno.test('scan availability and latest per-library problems persist across stor
     await createScan(store).run({ libraries: [a.id] });
     assertEquals(await createScan(store).problems(a.id), {
       problems: [],
+      offset: 0,
+      limit: 1000,
+      total: 0,
       truncated: false,
     });
   } finally {

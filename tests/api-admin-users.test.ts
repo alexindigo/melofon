@@ -94,8 +94,9 @@ Deno.test('API admin: create, read, rename, uniqueness, roles and last-admin inv
     assertEquals(me.username, 'Renamed');
     assertEquals(me.role, 'admin');
     response = await f.get('/api/v1/admin/users', signed.credential);
-    const { users } = await response.json();
-    assertEquals(users.length, 2);
+    assertEquals(response.status, 200);
+    const { users, ...page } = await response.json();
+    assertEquals(page, { offset: 0, limit: 2, total: 2 });
     assertEquals(
       users.map((u: { id: string }) => u.id).sort(),
       [f.admin.id, user.id].sort(),

@@ -120,19 +120,28 @@ export function createScanStore(engine: Engine) {
     },
     problems(libraryId: string | undefined, limit: number) {
       return engine.exclusive(async (q) => {
-        const rows = await q.all<ScanProblem>(
-          `SELECT p.run_id AS "runId", p.library_id AS "libraryId", p.path, p.kind, p.message
-          FROM scan_problems p JOIN libraries l ON l.id = p.library_id
+        const from =
+          `FROM scan_problems p JOIN libraries l ON l.id = p.library_id
           ${
             libraryId === undefined
               ? ''
               : `WHERE p.library_id = ${esc(libraryId)}`
-          }
-          ORDER BY p.library_id, p.path, p.kind LIMIT ${Math.trunc(limit) + 1}`,
+          }`;
+        const [count] = await q.all<{ total: bigint }>(
+          `SELECT COUNT(*) AS total ${from}`,
+        );
+        const total = Number(count.total);
+        const rows = await q.all<ScanProblem>(
+          `SELECT p.run_id AS "runId", p.library_id AS "libraryId", p.path, p.kind, p.message
+          ${from}
+          ORDER BY p.library_id, p.path, p.kind LIMIT ${Math.trunc(limit)}`,
         );
         return {
-          problems: rows.slice(0, limit),
-          truncated: rows.length > limit,
+          problems: rows,
+          offset: 0,
+          limit,
+          total,
+          truncated: total > limit,
         };
       });
     },

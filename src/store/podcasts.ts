@@ -1,4 +1,5 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
+import { type PageWindow, pageWindowSql } from './paging.ts';
 
 export type PodcastStatus =
   | 'new'
@@ -143,6 +144,18 @@ export function createPodcastsStore(engine: Engine) {
           `${EPISODE} WHERE channel_id=${esc(channelId)}${ORDER}`,
         )
       ),
+    episodePage: (channelId: string, pageWindow: PageWindow) =>
+      engine.exclusive(async (q) => {
+        if (!await channel(q, channelId)) return null;
+        const where = `WHERE channel_id=${esc(channelId)}`;
+        const [{ total }] = await q.all<{ total: bigint }>(
+          `SELECT COUNT(*) AS total FROM podcast_episodes ${where}`,
+        );
+        const rows = await q.all<PodcastEpisode>(
+          `${EPISODE} ${where}${ORDER} ${pageWindowSql(pageWindow)}`,
+        );
+        return { rows, total: Number(total) };
+      }),
     newest: (count: number) =>
       engine.exclusive((q) =>
         q.all<PodcastEpisode>(

@@ -1,6 +1,8 @@
 import { type Engine, esc, type Queries } from './engine.ts';
 import { requireUserId } from './users.ts';
 import { sortKeySql } from './catalog-sql.ts';
+import { catalogSongRows } from './catalog.ts';
+import { type PageWindow, pageWindowSql } from './paging.ts';
 
 export interface PlaylistPageOptions {
   offset: number;
@@ -76,6 +78,26 @@ const PLAYLIST_SELECT = `
   JOIN users u ON u.id = p.user_id
   LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
   LEFT JOIN files f ON f.id = pt.track_id`;
+
+const PLAYLIST_GROUP = `GROUP BY p.id, p.name, p.comment, u.id, u.name,
+  p.public, p.created_at, p.changed_at`;
+
+async function visiblePlaylists(
+  q: Queries,
+  username: string | undefined,
+  includePublic: boolean,
+): Promise<string> {
+  if (username === undefined) return 'true';
+  const id = await requireUserId(q, username);
+  return `(p.user_id = ${esc(id)}${includePublic ? ' OR p.public' : ''})`;
+}
+
+async function playlistSummary(q: Queries, id: string) {
+  const [row] = await q.all<PlaylistSqlRow>(
+    `${PLAYLIST_SELECT} WHERE p.id = ${esc(id)} ${PLAYLIST_GROUP}`,
+  );
+  return row ? playlistOf(row) : null;
+}
 
 async function trackIdsOf(q: Queries, playlistId: string): Promise<string[]> {
   const rows = await q.all<{ track_id: string }>(
@@ -164,32 +186,50 @@ export function createPlaylistsStore(engine: Engine) {
     },
     list(username?: string, includePublic = false): Promise<PlaylistRow[]> {
       return engine.exclusive(async (q) => {
-        const userId_ = username === undefined
-          ? null
-          : await requireUserId(q, username);
+        const where = await visiblePlaylists(q, username, includePublic);
         const rows = await q.all<PlaylistSqlRow>(
-          `${PLAYLIST_SELECT}
-         WHERE ${
-            userId_ === null
-              ? 'true'
-              : `(p.user_id = ${esc(userId_)}${
-                includePublic ? ' OR p.public' : ''
-              })`
-          }
-         GROUP BY p.id, p.name, p.comment, u.id, u.name, p.public, p.created_at, p.changed_at
-         ORDER BY p.name, p.id`,
+          `${PLAYLIST_SELECT} WHERE ${where} ${PLAYLIST_GROUP} ORDER BY p.name, p.id`,
         );
         return rows.map(playlistOf);
       });
     },
+    page(pageWindow: PageWindow, username?: string): Promise<PlaylistPage> {
+      return engine.exclusive(async (q) => {
+        const where = await visiblePlaylists(q, username, true);
+        const [{ total }] = await q.all<{ total: bigint }>(
+          `SELECT COUNT(*) AS total FROM playlists p WHERE ${where}`,
+        );
+        const rows = await q.all<PlaylistSqlRow>(
+          `${PLAYLIST_SELECT} WHERE ${where} ${PLAYLIST_GROUP}
+           ORDER BY p.name, p.id ${pageWindowSql(pageWindow)}`,
+        );
+        return { rows: rows.map(playlistOf), total: Number(total) };
+      });
+    },
+    summary: (id: string) => engine.exclusive((q) => playlistSummary(q, id)),
+    songPage(id: string, pageWindow: PageWindow, username?: string) {
+      return engine.exclusive(async (q) => {
+        const where = await visiblePlaylists(q, username, true);
+        const [playlist] = await q.all<{ id: string }>(
+          `SELECT p.id FROM playlists p WHERE p.id = ${esc(id)} AND ${where}`,
+        );
+        if (!playlist) return null;
+        const tracks = `playlist_tracks pt ON pt.track_id = f.id
+          WHERE pt.playlist_id = ${esc(id)}`;
+        const [{ total }] = await q.all<{ total: bigint }>(
+          `SELECT COUNT(*) AS total FROM files f JOIN ${tracks}`,
+        );
+        const rows = await catalogSongRows(
+          q,
+          `JOIN ${tracks} ORDER BY pt.position ${pageWindowSql(pageWindow)}`,
+        );
+        return { rows, total: Number(total) };
+      });
+    },
     find(id: string): Promise<PlaylistWithTracks | null> {
       return engine.exclusive(async (q) => {
-        const [row] = await q.all<PlaylistSqlRow>(`${PLAYLIST_SELECT}
-          WHERE p.id = ${esc(id)}
-          GROUP BY p.id, p.name, p.comment, u.id, u.name, p.public, p.created_at, p.changed_at`);
-        return row
-          ? { ...playlistOf(row), trackIds: await trackIdsOf(q, id) }
-          : null;
+        const row = await playlistSummary(q, id);
+        return row && { ...row, trackIds: await trackIdsOf(q, id) };
       });
     },
     get(username: string, id: string): Promise<PlaylistWithTracks | null> {

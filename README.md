@@ -635,7 +635,10 @@ hash/colour fields while computing them; the next read includes the saved facts.
 
 Read-only lists/details are available at `/api/v1/playlists`,
 `/api/v1/radio-stations` and `/api/v1/podcasts` (append `/{id}` for details).
-Playlist reads follow core visibility and remain private/no-store. Podcast
+Collections use `{<plural>, offset, limit, total}`. Alongside catalog browse,
+playlists, playlist tracks (`/api/v1/playlists/{id}/songs`), podcast episodes,
+and radio stations accept `offset` and `limit`. Small collections return one
+page. Playlist reads follow core visibility and remain private/no-store. Podcast
 episodes at `/api/v1/podcasts/{id}/episodes` and
 `/api/v1/podcast-episodes/{id}` use their channel's artwork. These projections
 expose no server file paths. Cookie and Bearer credentials both work for the

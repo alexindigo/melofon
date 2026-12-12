@@ -20,7 +20,13 @@ Deno.test('API browse: regular cookie/Bearer library summaries omit admin paths'
       });
       assertEquals(response.status, 200);
       const body = await response.json();
-      assertEquals(Object.keys(body), ['libraries']);
+      assertEquals(Object.keys(body).sort(), [
+        'libraries',
+        'limit',
+        'offset',
+        'total',
+      ]);
+      assertEquals([body.offset, body.limit, body.total], [0, 3, 3]);
       const sources = await f.store.catalog.listLibraries();
       assertEquals(
         body.libraries,
