@@ -1,6 +1,7 @@
 // Semantic catalog reads for reference matching; normalization/scoring is core's.
 import { type Engine, esc } from './engine.ts';
 import { requireUserId } from './users.ts';
+import { type LibraryFilter, libraryPredicate } from './catalog-sql.ts';
 
 export interface MatchArtist {
   id: string;
@@ -30,7 +31,7 @@ export function createReferenceMatcherStore(engine: Engine) {
       artistId: string,
       count: number,
       username: string,
-      folderId?: string,
+      folderId?: LibraryFilter,
       exclude?: string,
     ): Promise<string[]> {
       if (!Number.isSafeInteger(count) || count < 0) {
@@ -51,7 +52,11 @@ export function createReferenceMatcherStore(engine: Engine) {
         JOIN album_plays ap ON ap.album_id = f.album_id
         LEFT JOIN song_plays sp ON sp.track_id = f.id
         WHERE ${present} AND f.artist_id = ${esc(artistId)}
-          ${folderId === undefined ? '' : `AND f.library_id = ${esc(folderId)}`}
+          ${
+          folderId === undefined
+            ? ''
+            : `AND ${libraryPredicate('f.library_id', folderId)}`
+        }
           ${exclude === undefined ? '' : `AND f.id <> ${esc(exclude)}`}
         ORDER BY (sp.n IS NOT NULL) DESC, sp.n DESC NULLS LAST,
           sp.latest DESC NULLS LAST, ap.n DESC, f.album_id,
@@ -59,7 +64,7 @@ export function createReferenceMatcherStore(engine: Engine) {
           .map((row) => row.id);
       });
     },
-    artists(folderId?: string): Promise<MatchArtist[]> {
+    artists(folderId?: LibraryFilter): Promise<MatchArtist[]> {
       return engine.exclusive((q) =>
         q.all<MatchArtist>(`
         SELECT ar.id, ar.name, ar.musicbrainz_id AS mbid FROM artists ar
@@ -68,7 +73,9 @@ export function createReferenceMatcherStore(engine: Engine) {
           LEFT JOIN albums al ON al.id = f.album_id
            WHERE ${present} AND (f.artist_id = ar.id OR al.album_artist_id = ar.id)
              ${
-          folderId === undefined ? '' : `AND f.library_id = ${esc(folderId)}`
+          folderId === undefined
+            ? ''
+            : `AND ${libraryPredicate('f.library_id', folderId)}`
         })
         ORDER BY ar.id`)
       );
@@ -77,7 +84,7 @@ export function createReferenceMatcherStore(engine: Engine) {
       recordingMbid?: string;
       isrc?: string;
       artistIds?: string[];
-      folderId?: string;
+      folderId?: LibraryFilter;
     }): Promise<MatchTrack[]> {
       const conditions: string[] = [];
       if (query.recordingMbid) {
@@ -103,26 +110,30 @@ export function createReferenceMatcherStore(engine: Engine) {
           ${
           query.folderId === undefined
             ? ''
-            : `AND f.library_id = ${esc(query.folderId)}`
+            : `AND ${libraryPredicate('f.library_id', query.folderId)}`
         }
         ORDER BY f.id`)
       );
     },
     /** Shared presence/library admission, including radio seeds before sampling. */
-    eligibleTracks(ids: string[], folderId?: string): Promise<string[]> {
+    eligibleTracks(ids: string[], folderId?: LibraryFilter): Promise<string[]> {
       if (!ids.length) return Promise.resolve([]);
       return engine.exclusive(async (q) =>
         (await q.all<{ id: string }>(`
         SELECT f.id FROM files f LEFT JOIN file_identity fi ON fi.id = f.id
         WHERE ${present} AND f.id IN (${ids.map(esc).join(', ')})
-          ${folderId === undefined ? '' : `AND f.library_id = ${esc(folderId)}`}
+          ${
+          folderId === undefined
+            ? ''
+            : `AND ${libraryPredicate('f.library_id', folderId)}`
+        }
         ORDER BY f.id`)).map((row) => row.id)
       );
     },
     genreTracks(
       seedId: string,
       count: number,
-      folderId?: string,
+      folderId?: LibraryFilter,
     ): Promise<string[]> {
       if (!Number.isSafeInteger(count) || count < 0) {
         return Promise.reject(new RangeError('Invalid reference count'));
@@ -131,7 +142,11 @@ export function createReferenceMatcherStore(engine: Engine) {
         (await q.all<{ id: string }>(`
         SELECT f.id FROM files f LEFT JOIN file_identity fi ON fi.id = f.id
         WHERE ${present} AND f.id <> ${esc(seedId)}
-          ${folderId === undefined ? '' : `AND f.library_id = ${esc(folderId)}`}
+          ${
+          folderId === undefined
+            ? ''
+            : `AND ${libraryPredicate('f.library_id', folderId)}`
+        }
           AND EXISTS (
           SELECT 1 FROM files seed LEFT JOIN file_identity si ON si.id = seed.id
           WHERE seed.id = ${esc(seedId)} AND COALESCE(si.present, true)

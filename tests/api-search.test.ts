@@ -212,7 +212,7 @@ Deno.test('API search: matching, empty query, absent matches and library-scoped 
         'password-listener',
       );
       for (const library of [undefined, ...f.libraries]) {
-        const scope = library ? `&library=${library.id}` : '';
+        const scope = library ? `&libraryId=${library.id}` : '';
         for (
           const query of [
             '',
@@ -289,7 +289,7 @@ Deno.test('API search: validators cover query, scope and each category page and 
           '?albumLimit=1',
           '?songOffset=1',
           '?songLimit=1',
-          `?library=${music.id}`,
+          `?libraryId=${music.id}`,
         ]
       ) {
         const response = await f.get(base + query, credential);
@@ -376,8 +376,8 @@ Deno.test('API search: strict per-category paging, library validation, authentic
       const query of [
         '?unknown=1',
         '?query=a&query=b',
-        '?library=a&library=b',
-        '?library=',
+        '?libraryId=a&libraryId=b',
+        '?libraryId=',
         '?offset=1',
         '?limit=1',
         '?sort=name',
@@ -401,7 +401,7 @@ Deno.test('API search: strict per-category paging, library validation, authentic
       );
     }
     await error(
-      await f.get(base + '?library=missing', credential, {
+      await f.get(base + '?libraryId=missing', credential, {
         'If-None-Match': '*',
       }),
       404,

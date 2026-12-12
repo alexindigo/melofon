@@ -11,6 +11,11 @@ The WebSocket sends collection-named invalidations with `{ids, aspects}`;
 `ids: "*"` means refetch the whole collection. See
 [Compatibility](API.md#compatibility) and [Events](API.md#events).
 
+Where supported, filter native catalog requests with `libraryId` (one ID
+or a comma-separated list). `genre` is a filter, not a sort. Native album
+lists support `frequent` and `recent`; OpenSubsonic also retains its starring
+and rating sorts.
+
 Native JSON errors use `{code, message, details?}` with one HTTP status per
 code. Use `code` for branching and `details.field` to identify an invalid or
 unknown input field. Malformed resource IDs in paths return 404 `not_found`.

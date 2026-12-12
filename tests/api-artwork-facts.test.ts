@@ -240,7 +240,7 @@ Deno.test('API core artwork: scan computes before any browse request; lists, det
     assertEquals(search.albums.albums[0].artwork.thumbHash, red.hash);
     const folder = (await read(
       t.f,
-      `folders?library=${t.song.libraryId}&path=Artist%2FAlbum`,
+      `folders?libraryId=${t.song.libraryId}&path=Artist%2FAlbum`,
       bearer,
     )).body;
     assertEquals(folder.songs.songs[0].artwork.thumbHash, red.hash);

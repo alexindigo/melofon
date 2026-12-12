@@ -242,7 +242,7 @@ Deno.test('API artist reference: library presence is resolved before similar cou
       const scoped = await read(
         f,
         credential,
-        path(f) + `?library=${f.music}&limit=1`,
+        path(f) + `?libraryId=${f.music}&limit=1`,
       );
       assertEquals(
         scoped.info.similarArtists.map((a: { name: string }) => a.name),
@@ -252,7 +252,7 @@ Deno.test('API artist reference: library presence is resolved before similar cou
       const expanded = await read(
         f,
         credential,
-        path(f) + `?library=${f.music}&includeNotPresent=true`,
+        path(f) + `?libraryId=${f.music}&includeNotPresent=true`,
       );
       assertEquals(expanded.info.similarArtists[0], {
         present: false,
@@ -265,7 +265,7 @@ Deno.test('API artist reference: library presence is resolved before similar cou
         musicBrainzId: mbid,
       });
       assertEquals(
-        (await read(f, credential, path(f) + `?library=${f.second}&limit=1`))
+        (await read(f, credential, path(f) + `?libraryId=${f.second}&limit=1`))
           .info.similarArtists[0].name,
         'Far',
       );
@@ -273,7 +273,7 @@ Deno.test('API artist reference: library presence is resolved before similar cou
       const guest = await read(
         f,
         credential,
-        path(f, 'info', f.song('g').artistId!) + `?library=${f.music}`,
+        path(f, 'info', f.song('g').artistId!) + `?libraryId=${f.music}`,
       );
       assertEquals(Object.keys(guest), ['info']);
     }
@@ -314,7 +314,7 @@ Deno.test('API artist top songs: requesting user played-album pool and library e
           await read(
             f,
             alice,
-            path(f, 'top-songs') + `?library=${f.music}&limit=2`,
+            path(f, 'top-songs') + `?libraryId=${f.music}&limit=2`,
           ),
         ),
         [f.song('a').id, f.song('c').id],
@@ -324,7 +324,7 @@ Deno.test('API artist top songs: requesting user played-album pool and library e
           await read(
             f,
             bob,
-            path(f, 'top-songs') + `?library=${f.music}&limit=1`,
+            path(f, 'top-songs') + `?libraryId=${f.music}&limit=1`,
           ),
         ),
         [],
@@ -417,7 +417,7 @@ Deno.test('API artist top songs: provider matching filters before ranking and tr
       const scoped = await read(
         f,
         credential,
-        path(f, 'top-songs') + `?library=${f.music}&limit=1`,
+        path(f, 'top-songs') + `?libraryId=${f.music}&limit=1`,
       );
       assertEquals(
         ids(scoped),
@@ -427,7 +427,7 @@ Deno.test('API artist top songs: provider matching filters before ranking and tr
       const two = await read(
         f,
         credential,
-        path(f, 'top-songs') + `?library=${f.music}&limit=2`,
+        path(f, 'top-songs') + `?libraryId=${f.music}&limit=2`,
       );
       assertEquals(ids(two), [expected, f.song('b').id]);
       assert(
@@ -453,13 +453,13 @@ Deno.test('API artist reference: unknown and scoped-out artists are 404; placeho
         );
       }
       await error(
-        await f.get(path(f, resource) + `?library=${f.empty}`, credential),
+        await f.get(path(f, resource) + `?libraryId=${f.empty}`, credential),
         404,
         'not_found',
       );
       await error(
         await f.get(
-          path(f, resource, f.song('g').artistId!) + `?library=${f.second}`,
+          path(f, resource, f.song('g').artistId!) + `?libraryId=${f.second}`,
           credential,
         ),
         404,
@@ -474,7 +474,7 @@ Deno.test('API artist reference: unknown and scoped-out artists are 404; placeho
         );
         await error(
           await f.get(
-            path(f, resource, id) + `?library=${f.second}`,
+            path(f, resource, id) + `?libraryId=${f.second}`,
             credential,
           ),
           404,
@@ -524,8 +524,8 @@ Deno.test('API artist reference: strict query, shared limits, authentication pre
         for (
           const query of [
             '?unknown=1',
-            '?library=',
-            '?library=a&library=b',
+            '?libraryId=',
+            '?libraryId=a&libraryId=b',
             '?limit=0',
             '?limit=501',
             '?limit=1e2',
@@ -544,7 +544,7 @@ Deno.test('API artist reference: strict query, shared limits, authentication pre
           );
         }
         await error(
-          await f.get(url + '?library=missing', credential),
+          await f.get(url + '?libraryId=missing', credential),
           404,
           'not_found',
         );

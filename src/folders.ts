@@ -2,6 +2,7 @@ import type { Store } from './store/index.ts';
 import type { FolderPageOptions } from './store/folders.ts';
 import { LibraryError } from './library-errors.ts';
 import { isFolderPath } from './folder-path.ts';
+import { libraryIds } from './store/catalog-sql.ts';
 export type {
   FolderPageOptions,
   FolderPages,
@@ -16,7 +17,9 @@ export function createFolders(store: Store) {
       const path = options.path ?? '';
       if (
         !isFolderPath(path) ||
-        (options.libraryId === undefined && path !== '')
+        (path !== '' &&
+          (options.libraryId === undefined ||
+            libraryIds(options.libraryId).length !== 1))
       ) {
         throw new LibraryError('invalid_field', 'Invalid folder path', 'path');
       }

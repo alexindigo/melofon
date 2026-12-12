@@ -487,7 +487,7 @@ beyond the end returns an empty list, not an error.
 
 | Query parameter | Meaning where supported                                                                                                                                          |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `library`       | Nonempty source ID from `/api/v1/libraries`; omit to search all sources. Unknown source IDs return `not_found`.                                                  |
+| `libraryId`     | One source ID from `/api/v1/libraries` or a comma-separated list of IDs. Omit to search all sources. Unknown source IDs return `not_found`.                      |
 | `offset`        | Nonnegative safe integer, default 0.                                                                                                                             |
 | `limit`         | Integer 1 through `melofon.browseMaxPageRecords` (default 500). The default page size is `melofon.browsePageRecords` (default 50), capped at the maximum.        |
 | `natural`       | `true` sorts digit runs by numeric value in name comparisons (e.g. `Track 2` before `Track 10`). Default `false`.                                                |
@@ -495,8 +495,10 @@ beyond the end returns an empty list, not an error.
 | `index`         | `true` on a name sort adds `ignoredArticles: string[]` and `index: IndexEntry[]` for the entire filtered collection, not just the current page. Default `false`. |
 
 Browse parameters use decimal digits for integers and literal `true` or
-`false` for booleans. Unknown, repeated or invalid browse parameters
-return `invalid_field`. The same paging defaults and validation apply to
+`false` for booleans. Unknown query keys return `unknown_field`; repeated
+or invalid parameters return `invalid_field`. For `libraryId`, use one
+parameter with no empty list elements; duplicate IDs are ignored. The
+same paging defaults and validation apply to
 prefixed parameters such as `songOffset` and `songLimit`.
 
 Collection reads return `{<plural>, offset, limit, total}`. For paged
@@ -639,7 +641,7 @@ sources can still have indexed catalog entries. Catalog cache.
 
 **Signed in.** Search artists, albums and songs together. `query` is a
 search string; empty or omitted lists without a search term. Accepts
-`library`, `natural`, `sortTags` and independent paging through
+`libraryId`, `natural`, `sortTags` and independent paging through
 `artistOffset`, `artistLimit`, `albumOffset`, `albumLimit`, `songOffset`,
 `songLimit`. 200 `{artists: Page & {artists: Artist[]}, albums: Page &
 {albums: Album[]}, songs: Page & {songs: Song[]}}`. No matches gives an
@@ -647,15 +649,15 @@ empty list for that category. Catalog cache.
 
 #### `GET /api/v1/songs`
 
-**Signed in.** Browse the song catalog. Accepts `library`, `offset`,
+**Signed in.** Browse the song catalog. Accepts `libraryId`, `offset`,
 `limit`, `natural`, `sortTags`, `index`, and:
 
-| Query parameter      | Meaning                                                                                                                                                                    |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sort`               | `name` (default), `artist`, `year`, `newest`, `genre`, or `random`. Prefix with `-` to reverse the primary sort, except `random`. `index=true` requires `name` or `-name`. |
-| `seed`               | Nonempty string required for `sort=random` and rejected for all other sorts. Reuse the seed and filters for subsequent pages of the same random order.                     |
-| `genre`              | Nonempty genre name to filter by; required for `sort=genre`.                                                                                                               |
-| `fromYear`, `toYear` | Inclusive lower and upper year bounds, each a nonnegative safe integer. If both are provided, `fromYear` must not exceed `toYear`.                                         |
+| Query parameter      | Meaning                                                                                                                                                           |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sort`               | `name` (default), `artist`, `year`, `newest`, or `random`. Prefix with `-` to reverse the primary sort, except `random`. `index=true` requires `name` or `-name`. |
+| `seed`               | Nonempty string required for `sort=random` and rejected for all other sorts. Reuse the seed and filters for subsequent pages of the same random order.            |
+| `genre`              | Nonempty genre name to filter by, independent of sort.                                                                                                            |
+| `fromYear`, `toYear` | Inclusive lower and upper year bounds, each a nonnegative safe integer. If both are provided, `fromYear` must not exceed `toYear`.                                |
 
 200 `Page & {songs: Song[], ignoredArticles?: string[], index?:
 IndexEntry[]}`. Catalog cache.
@@ -746,7 +748,7 @@ Example from `tests/api-song-playlists.test.ts` for a page past the end:
 #### `GET /api/v1/songs/{id}/radio`
 
 **Signed in.** Generate a mix from a song seed, excluding the seed song.
-Accepts `library` and `limit` (no offset). 200 `Page & {songs: Song[]}`;
+Accepts `libraryId` and `limit` (no offset). 200 `Page & {songs: Song[]}`;
 a valid seed with no eligible suggestions gives an empty list.
 A missing, wrong-kind or out-of-scope seed gives `not_found`. The mix
 can depend on the caller's history. `Cache-Control: private, no-store`.
@@ -754,8 +756,7 @@ can depend on the caller's history. `Cache-Control: private, no-store`.
 #### `GET /api/v1/albums`
 
 **Signed in.** Browse albums. Accepts the song collection's query
-parameters and also permits personal sorts: `starred` (starred albums),
-`highest` (highest rated), `frequent` (most played), `recent` (recently
+parameters and also permits personal sorts: `frequent` (most played), `recent` (recently
 played). Personal sorts use the calling account, reject the `-` prefix,
 and use `Cache-Control: private, no-store` without an ETag. Other sorts
 use the catalog cache. 200 `Page & {albums: Album[], ignoredArticles?:
@@ -769,7 +770,7 @@ Example response from `tests/api-albums.test.ts` for an offset past the end:
 
 #### `GET /api/v1/albums/{id}`
 
-**Signed in.** Read an album and its ordered track list. Optional `library`
+**Signed in.** Read an album and its ordered track list. Optional `libraryId`
 restricts the result to that source. 200 `{album: Album & {songs: Song[]}}`
 with no track paging. Absent or out-of-scope album gives `not_found`.
 Catalog cache.
@@ -782,7 +783,7 @@ identify an album, not a song.
 
 #### `GET /api/v1/artists`
 
-**Signed in.** Browse album artist groups. Accepts `library`, `offset`,
+**Signed in.** Browse album artist groups. Accepts `libraryId`, `offset`,
 `limit`, `natural`, `sortTags`, `index`, and `sort=name` (default) or
 `sort=-name`. 200 `Page & {artists: Artist[], ignoredArticles?:
 string[], index?: IndexEntry[]}`. Catalog cache.
@@ -790,7 +791,7 @@ string[], index?: IndexEntry[]}`. Catalog cache.
 #### `GET /api/v1/artists/{id}`
 
 **Signed in.** Read an artist or a reserved group (`various` or
-`unknown`). Accepts `library` for a scoped view. 200 `{artist: Artist}`;
+`unknown`). Accepts `libraryId` for a scoped view. 200 `{artist: Artist}`;
 unknown or out-of-scope group gives `not_found`. Catalog cache.
 
 #### `GET /api/v1/artists/{id}/albums`
@@ -803,7 +804,7 @@ out-of-scope group gives `not_found`. Catalog cache.
 #### `GET /api/v1/artists/{id}/info`
 
 **Signed in.** Read reference metadata and similar artists. Accepts
-`library`, `limit` (no offset), and `includeNotPresent` (literal
+`libraryId`, `limit` (no offset), and `includeNotPresent` (literal
 `true` or `false`, default `false`). Local matches must be present in
 the library scope. External matches have no catalog ID.
 
@@ -839,7 +840,7 @@ Example for a reserved group from `tests/api-artist-reference.test.ts`:
 #### `GET /api/v1/artists/{id}/top-songs`
 
 **Signed in.** List top tracks matched to local songs, taking the
-caller's listening history into account. Accepts `library` and `limit`
+caller's listening history into account. Accepts `libraryId` and `limit`
 (no offset). 200 `Page & {songs: Song[]}`. Known reserved groups
 have no top songs; unknown or out-of-scope group gives `not_found`.
 `Cache-Control: private, no-store`.
@@ -853,16 +854,18 @@ and `unknown` groups return empty mixes.
 #### `GET /api/v1/genres`
 
 **Signed in.** List primary genres and their counts (song and album
-filters can also match secondary tags). Accepts `library`, `offset`,
+filters can also match secondary tags). Accepts `libraryId`, `offset`,
 `limit`, `natural`, and `sort=name` (the only sort, default). 200
 `Page & {genres: {name: string, songCount: number, albumCount: number}[]}`.
 Catalog cache.
 
 #### `GET /api/v1/folders`
 
-**Signed in.** Browse the indexed file tree. Without `library`, list
-library roots (`folder: null`, no songs). With `library`, `path` defaults
-to `""` for its root. A nonempty `path` requires `library`; use the returned
+**Signed in.** Browse the indexed file tree. Without `libraryId`, list all
+library roots. With several IDs, list just the selected roots. In both
+cases, `folder` is `null`, there are no songs, and a nonempty `path` gives
+400 `invalid_field` with `details.field: "path"`. With one ID, `path`
+defaults to `""` for its root. Use the returned
 slash-separated relative path as a URL-encoded query value. Absolute paths,
 `.` and `..` segments, empty segments, backslashes and control characters
 are invalid. An unknown source or unindexed folder gives `not_found`.
@@ -1040,7 +1043,7 @@ served with revalidation instead.
 
 #### `GET /api/v1/statistics`
 
-**Signed in.** Read live catalog totals, optionally scoped by `library`.
+**Signed in.** Read live catalog totals, optionally scoped by `libraryId`.
 200 `{statistics: {songCount: number, videoCount: number, durationMs:
 number, albumCount: number, artistCount: number, browseArtistCount:
 number}}`. `videoCount` is included in `songCount`. `artistCount`
@@ -1104,7 +1107,7 @@ without starting an encoder. No response body.
 
 #### `GET /api/v1/videos`
 
-**Signed in.** Browse catalog videos. Accepts `library`, `offset`,
+**Signed in.** Browse catalog videos. Accepts `libraryId`, `offset`,
 `limit`, `natural`, and `sort=name` (default and only sort). 200
 `Page & {videos: Song[]}`; entries share the IDs of their song records.
 Catalog cache.
@@ -1118,7 +1121,7 @@ Example from `tests/api-videos.test.ts`:
 #### `GET /api/v1/videos/{id}`
 
 **Signed in.** Read an indexed video and its audio, subtitle and caption
-facts. Optional `library` restricts the lookup. 200
+facts. Optional `libraryId` restricts the lookup. 200
 `{video: Song & {details: VideoDetails | null}}`; a missing, non-video
 or out-of-scope ID gives `not_found`. Catalog cache.
 
@@ -2121,7 +2124,7 @@ and schedules a follow-up if a scan is running.
 ```ts
 type ScanScope = {
   libraries?: string[];
-  folder?: { library: string; path: string };
+  folder?: { libraryId: string; path: string };
 };
 type ScanSelection = ScanScope & { scopes?: ScanScope[] };
 type ScanMode = 'quick' | 'full';
@@ -2150,11 +2153,11 @@ type Scan = {
 
 **Admin.** Start or enqueue a background scan. Send JSON:
 
-| Field       | Type                              | Meaning                                                                          |
-| ----------- | --------------------------------- | -------------------------------------------------------------------------------- |
-| `mode`      | `"quick"` or `"full"`             | Defaults to `"quick"`; quick can reuse unchanged file metadata, full rereads it. |
-| `libraries` | nonempty string[]                 | Scan the listed library IDs, deduplicated. Cannot be combined with `folder`.     |
-| `folder`    | `{library: string, path: string}` | Scan a subdirectory relative to library root; `""` selects the root.             |
+| Field       | Type                                | Meaning                                                                          |
+| ----------- | ----------------------------------- | -------------------------------------------------------------------------------- |
+| `mode`      | `"quick"` or `"full"`               | Defaults to `"quick"`; quick can reuse unchanged file metadata, full rereads it. |
+| `libraries` | nonempty string[]                   | Scan the listed library IDs, deduplicated. Cannot be combined with `folder`.     |
+| `folder`    | `{libraryId: string, path: string}` | Scan a subdirectory relative to library root; `""` selects the root.             |
 
 With neither scope field, scan all configured roots. Folder paths are
 canonicalized within the library, must name a directory, and cannot target
@@ -2186,8 +2189,8 @@ reported in `lastError`, not as an HTTP error from this endpoint.
 #### `GET /api/v1/admin/scans/last/problems`
 
 **Admin.** Read problems from the latest committed scan of each library.
-Optional `library` query parameter filters to one library ID. Empty or
-repeated values give `invalid_field`, unknown query keys give `unknown_field`,
+Optional `libraryId` query parameter accepts one ID or a comma-separated list.
+Empty elements or repeated query parameters give `invalid_field`, unknown query keys give `unknown_field`,
 and an unknown library gives `not_found`. 200 `Page & {problems: ScanProblem[], truncated: boolean}`.
 Ordered by library ID, path, then kind; capped by `scan.problemListLimit`
 (default 1000). `offset` is 0, `limit` is the cap, and `total` counts all
@@ -2660,7 +2663,7 @@ approval is always limited to hosts the plugin requested.
 
 ### Browse and play an album on a player
 
-1. Browse `GET /api/v1/albums` (optionally scoped with `library`) and
+1. Browse `GET /api/v1/albums` (optionally scoped with `libraryId`) and
    carry the album's `id` to `GET /api/v1/albums/{id}` to preview its tracks.
 2. Call `GET /api/v1/players` and use the selected player's `id` (look
    for `isDefault` if no player was chosen). The player needs a usable

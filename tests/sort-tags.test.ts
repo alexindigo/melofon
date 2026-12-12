@@ -326,7 +326,7 @@ Deno.test('sort tags: artist votes count files and real credit roles, resolve ti
     // A scoped quick scan still aggregates the preserved files' stored facts.
     await f.scan({
       folder: {
-        library: (await f.store.catalog.listLibraries())[0].id,
+        libraryId: (await f.store.catalog.listLibraries())[0].id,
         path: 'a',
       },
     });

@@ -143,7 +143,7 @@ Deno.test('API statistics: live global and scoped facts count shared credits onc
         ] as const
       ) {
         const selected =
-          (await read(f, credential, `${statistics}?library=${library.id}`))
+          (await read(f, credential, `${statistics}?libraryId=${library.id}`))
             .statistics;
         assertEquals(selected, {
           ...counts,
@@ -154,17 +154,17 @@ Deno.test('API statistics: live global and scoped facts count shared credits onc
         const songs = await read(
           f,
           credential,
-          `/api/v1/songs?library=${library.id}`,
+          `/api/v1/songs?libraryId=${library.id}`,
         );
         const albums = await read(
           f,
           credential,
-          `/api/v1/albums?library=${library.id}`,
+          `/api/v1/albums?libraryId=${library.id}`,
         );
         const artists = await read(
           f,
           credential,
-          `/api/v1/artists?library=${library.id}`,
+          `/api/v1/artists?libraryId=${library.id}`,
         );
         assertEquals(selected.songCount, songs.total);
         assertEquals(
@@ -240,7 +240,7 @@ Deno.test('API genres: primary-genre counts scope before paging; filters also ma
         const scoped = await read(
           f,
           credential,
-          `${genres}?library=${library.id}`,
+          `${genres}?libraryId=${library.id}`,
         );
         const wanted = library.name === 'Music'
           ? [{ name: 'Jazz', songCount: 3, albumCount: 2 }, expected[2]]
@@ -254,7 +254,7 @@ Deno.test('API genres: primary-genre counts scope before paging; filters also ma
           limit: 50,
         });
         for (const genre of scoped.genres) {
-          const query = `library=${library.id}&genre=${
+          const query = `libraryId=${library.id}&genre=${
             encodeURIComponent(genre.name)
           }`;
           assertEquals(
@@ -301,10 +301,10 @@ Deno.test('API catalog statistics: conditional genre/statistic reads use canonic
       for (
         const path of [
           genres,
-          `${genres}?library=${library}`,
+          `${genres}?libraryId=${library}`,
           `${genres}?limit=1`,
           statistics,
-          `${statistics}?library=${library}`,
+          `${statistics}?libraryId=${library}`,
         ]
       ) {
         const first = await f.get(path, credential);
@@ -355,8 +355,8 @@ Deno.test('API catalog statistics: removal changes live aggregates and validator
     const paths = [
       statistics,
       genres,
-      `${statistics}?library=${second.id}`,
-      `${genres}?library=${second.id}`,
+      `${statistics}?libraryId=${second.id}`,
+      `${genres}?libraryId=${second.id}`,
     ];
     const previous = new Map<string, string>();
     for (const path of paths) {
@@ -442,7 +442,9 @@ Deno.test('API catalog statistics: strict queries, missing scopes, auth preceden
         401,
         'unauthenticated',
       );
-      for (const query of ['library=', 'library=x&library=y', 'unknown=1']) {
+      for (
+        const query of ['libraryId=', 'libraryId=x&libraryId=y', 'unknown=1']
+      ) {
         await error(
           await f.get(`${path}?${query}`, credential),
           400,
@@ -450,7 +452,7 @@ Deno.test('API catalog statistics: strict queries, missing scopes, auth preceden
         );
       }
       await error(
-        await f.get(`${path}?library=missing`, credential, {
+        await f.get(`${path}?libraryId=missing`, credential, {
           'If-None-Match': '*',
         }),
         404,
@@ -526,9 +528,9 @@ Deno.test('API catalog statistics: empty global and selected-library views have 
     });
     for (const use of ['cookie', 'bearer'] as const) {
       const { credential } = await f.login(use);
-      for (const query of ['', 'library=empty&']) {
+      for (const query of ['', 'libraryId=empty&']) {
         const response = await f.get(
-          `${statistics}${query ? '?library=empty' : ''}`,
+          `${statistics}${query ? '?libraryId=empty' : ''}`,
           credential,
         );
         assertEquals(response.status, 200);

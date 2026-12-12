@@ -4,7 +4,7 @@ import { catalogResponse } from '#melofon/cache.ts';
 import { core } from '#melofon/errors.ts';
 
 export default async function (request: HatRequest, context: HatContext) {
-  const library = browseLibrary(browseQuery(request, ['library']));
+  const library = browseLibrary(browseQuery(request, ['libraryId']));
   const snapshot = await core(() => context.app.library.statistics(library));
   const stats = snapshot.statistics;
   return catalogResponse(

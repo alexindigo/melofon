@@ -320,7 +320,7 @@ Deno.test('OwnTone core folders: absolute paths, independent directories, bounde
       );
       const response = await f.get(
         `/api/v1/folders?${new URLSearchParams({
-          library: music.id,
+          libraryId: music.id,
           path: 'Shared',
           songLimit: '1',
           songOffset: '1',
@@ -395,7 +395,7 @@ Deno.test('Core folder addresses: native and OwnTone listings contain only opena
       const native = async (relative: string, offset = 0, limit = 50) => {
         const response = await f.get(
           `/api/v1/folders?${new URLSearchParams({
-            library: music.id,
+            libraryId: music.id,
             path: relative,
             folderOffset: String(offset),
             folderLimit: String(limit),
@@ -434,7 +434,7 @@ Deno.test('Core folder addresses: native and OwnTone listings contain only opena
       for (const relative of rejected) {
         const response = await f.get(
           `/api/v1/folders?${new URLSearchParams({
-            library: music.id,
+            libraryId: music.id,
             path: relative,
           })}`,
           credential,

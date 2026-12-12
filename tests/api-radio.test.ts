@@ -176,7 +176,7 @@ Deno.test('API radio: song genre pool is scoped before sampling, excludes absent
         new Set(ids(await read(f, credential, path(f, 'songs')))),
         new Set(['n', 'c', 'f'].map((s) => f.song(s).id)),
       );
-      const url = path(f, 'songs') + `?library=${f.music}`;
+      const url = path(f, 'songs') + `?libraryId=${f.music}`;
       assertEquals(ids(await read(f, credential, url)), [f.song('n').id]);
       assertEquals(ids(await read(f, credential, url + '&limit=1')), [
         f.song('n').id,
@@ -214,7 +214,7 @@ Deno.test('API radio: provider matching drops missing, absent, out-of-library, s
           await read(
             f,
             credential,
-            path(f, 'songs') + `?library=${f.music}&limit=1`,
+            path(f, 'songs') + `?libraryId=${f.music}&limit=1`,
           ),
         ),
         [f.song('n').id],
@@ -249,7 +249,7 @@ Deno.test('API radio: artist weighted pool uses caller played albums and scopes 
     for (const use of ['cookie', 'bearer'] as const) {
       const alice = (await f.login(use, 'alice', 'password-alice')).credential;
       const bob = (await f.login(use, 'bob', 'password-bob')).credential;
-      const url = path(f, 'artists') + `?library=${f.music}`;
+      const url = path(f, 'artists') + `?libraryId=${f.music}`;
       assertEquals(
         new Set(ids(await read(f, alice, url))),
         new Set(['seed', 'a', 'n'].map((s) => f.song(s).id)),
@@ -259,7 +259,7 @@ Deno.test('API radio: artist weighted pool uses caller played albums and scopes 
       assertEquals(
         new Set(
           ids(
-            await read(f, alice, path(f, 'artists') + `?library=${f.second}`),
+            await read(f, alice, path(f, 'artists') + `?libraryId=${f.second}`),
           ),
         ),
         new Set(['c', 'f'].map((s) => f.song(s).id)),
@@ -283,7 +283,7 @@ Deno.test('API radio: song artist top-up excludes seed before the top-track cap 
     for (const use of ['cookie', 'bearer'] as const) {
       const alice = (await f.login(use, 'alice', 'password-alice')).credential;
       const bob = (await f.login(use, 'bob', 'password-bob')).credential;
-      const url = path(f, 'songs') + `?library=${f.music}&limit=1`;
+      const url = path(f, 'songs') + `?libraryId=${f.music}&limit=1`;
       assertEquals(ids(await read(f, alice, url)), [f.song('a').id]);
       assertEquals(ids(await read(f, bob, url)), []);
       assertEquals(ids(await read(f, bob, path(f, 'songs') + '?limit=1')), [
@@ -312,7 +312,7 @@ Deno.test('API radio: album seeds are admitted before sampling and preserve per-
             await read(
               f,
               credential,
-              path(f, 'albums') + `?library=${f.music}`,
+              path(f, 'albums') + `?libraryId=${f.music}`,
             ),
           ),
         ),
@@ -322,7 +322,7 @@ Deno.test('API radio: album seeds are admitted before sampling and preserve per-
         (await read(
           f,
           credential,
-          path(f, 'albums') + `?library=${f.music}&limit=1`,
+          path(f, 'albums') + `?libraryId=${f.music}&limit=1`,
         )).songs.length,
         1,
       );
@@ -337,7 +337,7 @@ Deno.test('API radio: album seeds are admitted before sampling and preserve per-
         await read(
           f,
           credential,
-          path(f, 'albums') + `?library=${f.music}&limit=1`,
+          path(f, 'albums') + `?libraryId=${f.music}&limit=1`,
         ),
       ),
       [f.song('n').id],
@@ -428,7 +428,7 @@ Deno.test('API radio: unknown, wrong-kind and scoped-out seeds are 404; known em
           );
         }
         await error(
-          await f.get(path(f, kind) + `?library=${f.empty}`, credential),
+          await f.get(path(f, kind) + `?libraryId=${f.empty}`, credential),
           404,
           'not_found',
         );
@@ -453,7 +453,7 @@ Deno.test('API radio: unknown, wrong-kind and scoped-out seeds are 404; known em
         });
         await error(
           await f.get(
-            path(f, 'artists', id) + `?library=${f.second}`,
+            path(f, 'artists', id) + `?libraryId=${f.second}`,
             credential,
           ),
           404,
@@ -504,8 +504,8 @@ Deno.test('API radio: strict queries, live shared limits, auth precedence and un
           '?limit=1e2',
           '?limit=9007199254740992',
           '?limit=1&limit=2',
-          '?library=',
-          '?library=a&library=b',
+          '?libraryId=',
+          '?libraryId=a&libraryId=b',
         ]
       ) {
         await error(
@@ -517,7 +517,7 @@ Deno.test('API radio: strict queries, live shared limits, auth precedence and un
         );
       }
       await error(
-        await f.get(url + '?library=missing', cookie),
+        await f.get(url + '?libraryId=missing', cookie),
         404,
         'not_found',
       );

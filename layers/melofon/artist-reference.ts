@@ -9,7 +9,7 @@ export async function artistReferenceQuery(
   info = false,
 ) {
   const params = browseQuery(request, [
-    'library',
+    'libraryId',
     'limit',
     ...(info ? ['includeNotPresent'] : []),
   ]);

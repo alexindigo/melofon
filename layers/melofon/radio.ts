@@ -1,5 +1,10 @@
 import type { HatContext, HatRequest, SongRow } from './types.ts';
-import { browseInteger, browseLibrary, browseQuery } from './browse.ts';
+import {
+  browseInteger,
+  browseLibrary,
+  browseQuery,
+  matchesLibrary,
+} from './browse.ts';
 import { artistReference, browseArtwork } from './browse-payloads.ts';
 import { core, fail } from './errors.ts';
 
@@ -9,7 +14,7 @@ export async function radioResponse(
   context: HatContext,
   type: 'song' | 'album' | 'artist',
 ) {
-  const params = browseQuery(request, ['library', 'limit']);
+  const params = browseQuery(request, ['libraryId', 'limit']);
   const folderId = browseLibrary(params);
   const max = Number(
     await context.app.state.getTyped('melofon.browseMaxPageRecords'),
@@ -19,11 +24,11 @@ export async function radioResponse(
     Number(await context.app.state.getTyped('melofon.browsePageRecords')),
   );
   const limit = browseInteger(params, 'limit', fallback, 1, max);
-  if (
-    folderId !== undefined &&
-    !(await context.app.libraries.list()).some((l) => l.id === folderId)
-  ) {
-    fail(404, 'not_found', 'Library not found');
+  if (folderId !== undefined) {
+    const libraries = await context.app.libraries.list();
+    if (!folderId.every((id) => libraries.some((l) => l.id === id))) {
+      fail(404, 'not_found', 'Library not found');
+    }
   }
   let ids: string[] | null;
   if (type === 'artist') {
@@ -54,7 +59,7 @@ export async function radioResponse(
   const songs: SongRow[] = [];
   for (const id of ids) {
     const song = await context.app.library.getSong(id);
-    if (song && (folderId === undefined || song.libraryId === folderId)) {
+    if (song && matchesLibrary(song.libraryId, folderId)) {
       songs.push(song);
     }
   }

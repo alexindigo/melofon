@@ -360,7 +360,7 @@ Deno.test('API lyrics: known empty, unknown song, auth precedence, strict querie
           '?unknown=1',
           '?enhanced=true',
           '?language=eng',
-          '?library=x',
+          '?libraryId=x',
           '?offset=0',
           '?x=1&x=2',
         ]

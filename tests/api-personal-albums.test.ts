@@ -10,7 +10,7 @@ import { scanLibrary } from '../src/scan.ts';
 import { rawSql } from '../src/store/testing.ts';
 
 const base = '/api/v1/albums';
-const modes = ['starred', 'highest', 'recent', 'frequent'] as const;
+const modes = ['recent', 'frequent'] as const;
 type Row = Record<string, unknown> & { id: string; name: string | null };
 const ids = (rows: { id: string }[]) => rows.map((row) => row.id);
 const sql = (value: string) => `'${value.replaceAll("'", "''")}'`;
@@ -172,8 +172,6 @@ Deno.test('API personal albums: two users select different bounded lists with un
   try {
     const tied = [f.b, f.c].sort((a, b) => a.id < b.id ? -1 : 1);
     const expected = {
-      starred: [f.c, f.b, f.a],
-      highest: [f.a, ...tied],
       recent: [f.b, f.c, f.a],
       frequent: [f.a, ...tied],
     };
@@ -252,21 +250,21 @@ Deno.test('API personal albums: library and genre/year eligibility compose befor
         const music = await read(
           f,
           credential,
-          `sort=${mode}&library=${f.music}&genre=Jazz&fromYear=2000&toYear=2000&limit=1&offset=9`,
+          `sort=${mode}&libraryId=${f.music}&genre=Jazz&fromYear=2000&toYear=2000&limit=1&offset=9`,
         );
         assertEquals(music.albums, []);
         assertEquals(music.total, 2);
         const second = await read(
           f,
           credential,
-          `sort=${mode}&library=${f.second}`,
+          `sort=${mode}&libraryId=${f.second}`,
         );
         assertEquals(ids(second.albums), [f.c.id]);
         assertEquals(second.total, 1);
         const none = await read(
           f,
           credential,
-          `sort=${mode}&library=${f.empty}&offset=10`,
+          `sort=${mode}&libraryId=${f.empty}&offset=10`,
         );
         assertEquals(none.total, 0);
         assertEquals(none.albums, []);
@@ -281,7 +279,7 @@ Deno.test('API personal albums: library and genre/year eligibility compose befor
         const all = await read(
           f,
           credential,
-          `sort=${mode}&library=${f.music}`,
+          `sort=${mode}&libraryId=${f.music}`,
         );
         const alpha = all.albums.find((row) => row.id === f.a.id)!;
         assertEquals(alpha.songCount, 2);
@@ -301,19 +299,6 @@ Deno.test('API personal albums: history changes are immediately visible despite 
       const common = await f.get(base, credential);
       const tag = common.headers.get('etag')!;
       await common.json();
-      await f.annotation.unstar('alice', f.a.id);
-      assertEquals(
-        ids((await read(f, credential, 'sort=starred', tag)).albums),
-        [f.c.id, f.b.id],
-      );
-      await f.annotation.star('alice', f.a.id);
-      assertEquals(
-        ids((await read(f, credential, 'sort=starred', tag)).albums),
-        [f.a.id, f.c.id, f.b.id],
-      );
-      await f.annotation.setRating('alice', f.a.id, 0);
-      assertEquals((await read(f, credential, 'sort=highest', tag)).total, 2);
-      await f.annotation.setRating('alice', f.a.id, 5);
       const before = await read(f, credential, 'sort=recent', tag);
       await f.play('alice', f.d.id, 9000);
       const after = await read(f, credential, 'sort=recent', tag);
@@ -352,7 +337,7 @@ Deno.test('API personal albums: strict native auth/query rules and empty caller 
           'unauthenticated',
         );
         await error(
-          await f.get(`${base}?sort=${mode}&library=missing`, credential, {
+          await f.get(`${base}?sort=${mode}&libraryId=missing`, credential, {
             'If-None-Match': '*',
           }),
           404,
@@ -379,7 +364,7 @@ Deno.test('API personal albums: strict native auth/query rules and empty caller 
         );
       }
       await error(
-        await f.get(`${base}?sort=starred`, credential, {
+        await f.get(`${base}?sort=recent`, credential, {
           Authorization: 'Bearer invalid',
           Cookie: credential,
         }),
@@ -410,40 +395,39 @@ Deno.test('Personal starred albums: sequence membership, millisecond/date ties, 
         WHERE target_id = ${sql(row.id)} AND action = 'star'
           AND epoch_ms(occurred_at) = 9000`);
     }
-    for (const use of ['cookie', 'bearer'] as const) {
-      const { credential } = await f.login(use, 'alice', 'password-alice');
-      const native = await read(f, credential, 'sort=starred');
-      assertEquals(ids(native.albums), ids(ordered));
-      assertEquals(native.total, 2);
-      for (const op of ['getAlbumList', 'getAlbumList2']) {
-        const key = op === 'getAlbumList' ? 'albumList' : 'albumList2';
-        const rest = async (extra = '') => {
-          const response = await f.get(
-            `/rest/${op}?u=alice&p=password-alice&v=1.16.1&c=a09&f=json&type=starred${extra}`,
-          );
-          assertEquals(response.status, 200);
-          const body = (await response.json())['subsonic-response'];
-          assertEquals(body.status, 'ok');
-          return body[key].album as Row[];
-        };
-        const rows = await rest();
-        assertEquals(ids(rows), ids(ordered));
-        assertEquals(ids(await rest('&offset=1&size=1')), [ordered[1].id]);
-        assertEquals(await rest('&offset=9'), []);
-        assertEquals(await rest('&size=0'), []);
-        assertEquals(await rest('&musicFolderId=missing'), []);
-        const alpha = rows.find((row) => row.id === f.a.id)!;
-        assertEquals(alpha.starred, new Date(9000).toISOString());
-        assertEquals(alpha.userRating, 5);
-        assertEquals(alpha.averageRating, 5);
-        assertEquals(alpha.playCount, 3);
-        assertEquals(alpha.played, new Date(3000).toISOString());
-      }
+    for (const op of ['getAlbumList', 'getAlbumList2']) {
+      const key = op === 'getAlbumList' ? 'albumList' : 'albumList2';
+      const rest = async (extra = '') => {
+        const response = await f.get(
+          `/rest/${op}?u=alice&p=password-alice&v=1.16.1&c=a09&f=json&type=starred${extra}`,
+        );
+        assertEquals(response.status, 200);
+        const body = (await response.json())['subsonic-response'];
+        assertEquals(body.status, 'ok');
+        return body[key].album as Row[];
+      };
+      const rows = await rest();
+      assertEquals(ids(rows), ids(ordered));
+      assertEquals(ids(await rest('&offset=1&size=1')), [ordered[1].id]);
+      assertEquals(await rest('&offset=9'), []);
+      assertEquals(await rest('&size=0'), []);
+      assertEquals(await rest('&musicFolderId=missing'), []);
+      const alpha = rows.find((row) => row.id === f.a.id)!;
+      assertEquals(alpha.starred, new Date(9000).toISOString());
+      assertEquals(alpha.userRating, 5);
+      assertEquals(alpha.averageRating, 5);
+      assertEquals(alpha.playCount, 3);
+      assertEquals(alpha.played, new Date(3000).toISOString());
     }
     // A real source removal retains history, but neither selection lists or counts it.
     await createLibraries(f.store).remove(f.music);
-    const { credential } = await f.login('bearer', 'alice', 'password-alice');
-    assertEquals((await read(f, credential, 'sort=starred')).total, 0);
+    const response = await f.get(
+      '/rest/getAlbumList2?u=alice&p=password-alice&v=1.16.1&c=a09&f=json&type=starred',
+    );
+    assertEquals(response.status, 200);
+    const body = (await response.json())['subsonic-response'];
+    assertEquals(body.status, 'ok');
+    assertEquals(body.albumList2.album, []);
     assert(
       (await f.store.annotations.facts('alice', [f.a.id]))[f.a.id].starred,
     );

@@ -104,7 +104,7 @@ for (const entity of ['artists', 'albums', 'songs', 'genres'] as const) {
           assertEquals(response.status, 200, await response.clone().text());
           return { response, body: await response.json() };
         };
-        for (const scope of ['', `&library=${music.id}`]) {
+        for (const scope of ['', `&libraryId=${music.id}`]) {
           const { body: normal } = await read(`${path}?sort=name${scope}`);
           const off = await read(`${path}?sort=name&natural=false${scope}`);
           assertEquals(off.body, normal);
@@ -176,7 +176,7 @@ for (const entity of ['artists', 'albums', 'songs', 'genres'] as const) {
             assertEquals(search.body[entity][entity].map(identity), wanted);
           }
           if (entity === 'albums' || entity === 'songs') {
-            for (const sort of ['artist', 'year', 'genre&genre=Fixture']) {
+            for (const sort of ['artist', 'year', 'name&genre=Fixture']) {
               assertEquals(
                 (await read(`${path}?sort=${sort}&natural=true${scope}`))
                   .body[entity].map(identity),

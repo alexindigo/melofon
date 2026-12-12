@@ -1,5 +1,6 @@
 import type { State } from './state.ts';
 import type { Store } from './store/index.ts';
+import type { LibraryFilter } from './store/catalog-sql.ts';
 import type { MatchArtist, MatchTrack } from './store/reference-matcher.ts';
 import type { ExternalArtist, ExternalTrack } from './reference-types.ts';
 
@@ -68,7 +69,7 @@ export function createReferenceMatcher(store: Store, state: State) {
       'A',
     ],
   });
-  const resolver = async (folderId?: string) => {
+  const resolver = async (folderId?: LibraryFilter) => {
     const artists = await store.referenceMatcher.artists(folderId);
     const articles =
       (await state.getTyped('reference.ignoredArticles') as string[]).map(
@@ -93,7 +94,7 @@ export function createReferenceMatcher(store: Store, state: State) {
   return {
     async artists(
       input: ExternalArtist[],
-      folderId?: string,
+      folderId?: LibraryFilter,
     ): Promise<MatchedArtist[]> {
       const resolve = await resolver(folderId);
       return input.map((artist) => {
@@ -108,7 +109,7 @@ export function createReferenceMatcher(store: Store, state: State) {
       count: number,
       user: string,
       exclude?: string,
-      folderId?: string,
+      folderId?: LibraryFilter,
     ): Promise<string[]> {
       if (!Number.isSafeInteger(count) || count < 0) {
         throw new RangeError('Invalid reference count');

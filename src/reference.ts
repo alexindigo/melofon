@@ -1,4 +1,5 @@
 import type { Store } from './store/index.ts';
+import type { LibraryFilter } from './store/catalog-sql.ts';
 import type { State } from './state.ts';
 import {
   type ReferenceName,
@@ -16,7 +17,7 @@ export interface ReferenceProvider {
 export interface RadioOptions {
   /** Omit only for legacy callers that resolve song, then album, then artist. */
   type?: 'song' | 'album' | 'artist';
-  folderId?: string;
+  folderId?: LibraryFilter;
 }
 /** Reference policy owns settings and selection; the lookup runner alone owns
  * Workers and persistent job intake. Neither reads nor refreshes await a Worker. */
@@ -92,7 +93,7 @@ export function createReference(options: {
     count: number,
     user: string,
     exclude?: string,
-    folderId?: string,
+    folderId?: LibraryFilter,
   ) => {
     const similar = await service.similarArtists(
       artistId,
@@ -197,7 +198,7 @@ export function createReference(options: {
       trackId: string,
       count: number,
       user: string,
-      folderId?: string,
+      folderId?: LibraryFilter,
     ): Promise<string[]> {
       validCount(count);
       const values = await service.get('track', trackId, ['track.similar']);
@@ -215,7 +216,7 @@ export function createReference(options: {
       artistId: string,
       count: number,
       user: string,
-      folderId?: string,
+      folderId?: LibraryFilter,
       exclude?: string,
     ): Promise<string[]> {
       validCount(count);
@@ -308,7 +309,7 @@ export function createReference(options: {
       artistId: string,
       count: number,
       presentOnly = false,
-      folderId?: string,
+      folderId?: LibraryFilter,
     ) {
       if (!Number.isSafeInteger(count) || count < 0) {
         throw new RangeError('Invalid reference count');

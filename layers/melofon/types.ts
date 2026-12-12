@@ -352,7 +352,7 @@ export interface HatContext {
         id: string,
         count: number,
         username: string,
-        options?: { type?: 'song' | 'album' | 'artist'; folderId?: string },
+        options?: { type?: 'song' | 'album' | 'artist'; folderId?: string[] },
       ): Promise<string[] | null>;
       get(
         type: 'artist',
@@ -368,13 +368,13 @@ export interface HatContext {
         id: string,
         count: number,
         username: string,
-        folderId?: string,
+        folderId?: string[],
       ): Promise<string[]>;
       similarArtists(
         id: string,
         count: number,
         presentOnly?: boolean,
-        folderId?: string,
+        folderId?: string[],
       ): Promise<(
         { present: true; id: string } | {
           present: false;
@@ -391,7 +391,7 @@ export interface HatContext {
         revision: string;
       }>;
       order(): Promise<{ ignoredArticles: string[]; revision: number }>;
-      getArtistSnapshot(ref: ArtistGroupRef, folderId?: string): Promise<{
+      getArtistSnapshot(ref: ArtistGroupRef, folderId?: string[]): Promise<{
         artist: ArtistGroupRow | null;
         revision: string;
       }>;
@@ -408,7 +408,7 @@ export interface HatContext {
         total: number;
         revision: string;
       }>;
-      getAlbumSnapshot(id: string, folderId?: string): Promise<{
+      getAlbumSnapshot(id: string, folderId?: string[]): Promise<{
         detail: { album: AlbumRow; songs: SongRow[] } | null;
         revision: string;
       }>;
@@ -428,7 +428,7 @@ export interface HatContext {
         total: number;
         revision: string;
       }>;
-      getVideoSnapshot(id: string, folderId?: string): Promise<{
+      getVideoSnapshot(id: string, folderId?: string[]): Promise<{
         detail: { song: SongRow; details: VideoDetails | null } | null;
         revision: string;
       }>;
@@ -447,7 +447,7 @@ export interface HatContext {
         total: number;
         revision: string;
       }>;
-      statistics(folderId?: string): Promise<{
+      statistics(folderId?: string[]): Promise<{
         statistics: CatalogStatistics;
         revision: string;
       }>;
@@ -457,11 +457,11 @@ export interface HatContext {
       request(
         scope?: {
           libraries?: string[];
-          folder?: { library: string; path: string };
+          folder?: { libraryId: string; path: string };
           mode?: 'quick' | 'full';
         },
       ): Promise<void>;
-      problems(libraryId?: string): Promise<unknown>;
+      problems(libraryIds?: string[]): Promise<unknown>;
       status(): Promise<ScanStatus>;
     };
     settings: {
@@ -871,11 +871,11 @@ export interface BrowsePageOptions {
   sortTags?: boolean;
   descending?: boolean;
   index?: boolean;
-  sort: 'name' | 'artist' | 'year' | 'newest' | 'genre' | 'random';
+  sort: 'name' | 'artist' | 'year' | 'newest' | 'random';
   seed?: string;
   offset: number;
   limit: number;
-  folderId?: string;
+  folderId?: string[];
   genre?: string;
   fromYear?: number;
   toYear?: number;
@@ -905,7 +905,7 @@ export interface PlaylistRow {
 }
 export interface FolderPageOptions {
   articleRevision?: number;
-  libraryId?: string;
+  libraryId?: string[];
   path?: string;
   ignoredArticles?: string[];
   folders: { offset: number; limit: number };
@@ -914,8 +914,6 @@ export interface FolderPageOptions {
 export interface AlbumPageOptions extends Omit<BrowsePageOptions, 'sort'> {
   sort:
     | BrowsePageOptions['sort']
-    | 'starred'
-    | 'highest'
     | 'frequent'
     | 'recent';
   username?: string;
@@ -939,7 +937,7 @@ export interface ArtistPageOptions {
   sortTags?: boolean;
   descending?: boolean;
   index?: boolean;
-  folderId?: string;
+  folderId?: string[];
   offset: number;
   limit: number;
 }
@@ -951,7 +949,7 @@ export interface SearchPageOptions {
   ignoredArticles?: string[];
   natural?: boolean;
   sortTags?: boolean;
-  folderId?: string;
+  folderId?: string[];
   artists: { offset: number; limit: number };
   albums: { offset: number; limit: number };
   songs: { offset: number; limit: number };

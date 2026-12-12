@@ -234,7 +234,7 @@ Deno.test('API random: library, genre and inclusive year eligibility precede ran
       );
       for (const collection of ['albums', 'songs'] as const) {
         const query =
-          `${randomQuery()}&library=${music.id}&genre=Jazz&fromYear=2000&toYear=2020`;
+          `${randomQuery()}&libraryId=${music.id}&genre=Jazz&fromYear=2000&toYear=2020`;
         const all = await read(f, collection, credential, query);
         const expected = collection === 'albums'
           ? eligibleAlbums
@@ -276,7 +276,7 @@ Deno.test('API random: library, genre and inclusive year eligibility precede ran
         });
         for (
           const suffix of [
-            `library=${empty.id}`,
+            `libraryId=${empty.id}`,
             'genre=Missing',
             'fromYear=9999',
           ]
@@ -417,7 +417,7 @@ Deno.test('API random: strict seed vocabulary, authentication and source validat
           );
         }
         await error(
-          await f.get(`${path}${randomQuery()}&library=missing`, credential, {
+          await f.get(`${path}${randomQuery()}&libraryId=missing`, credential, {
             'If-None-Match': '*',
           }),
           404,

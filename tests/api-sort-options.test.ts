@@ -128,7 +128,7 @@ for (const entity of ['artists', 'albums', 'songs'] as const) {
             etag: response.headers.get('etag')!,
           };
         };
-        for (const scope of ['', `&library=${music}`]) {
+        for (const scope of ['', `&libraryId=${music}`]) {
           const normal = await read(`${path}?sort=name${scope}`);
           const policy = (await createLibrary(f.store).order()).ignoredArticles;
           const off = await read(`${path}?sort=name&sortTags=false${scope}`);
@@ -310,12 +310,12 @@ for (const entity of ['artists', 'albums', 'songs'] as const) {
             const names = await read(
               `${path}?sort=-name&natural=true&sortTags=true${scope}`,
             );
-            for (const sort of ['-genre&genre=Fixture', '-artist']) {
+            for (const sort of ['-name&genre=Fixture', '-artist']) {
               const result = await read(
                 `${path}?sort=${sort}&natural=true&sortTags=true${scope}`,
               );
               // Album artists are the one common Member, so name subkeys decide.
-              if (entity === 'albums' || sort.startsWith('-genre')) {
+              if (entity === 'albums' || sort.startsWith('-name')) {
                 assertEquals(result.body[entity], names.body[entity]);
               } else {assertEquals(result.body[entity].map(label), [
                   'Я 10',
@@ -331,7 +331,7 @@ for (const entity of ['artists', 'albums', 'songs'] as const) {
           }
         }
         const emptyPage = await read(
-          `${path}?index=true&library=${empty}&offset=100`,
+          `${path}?index=true&libraryId=${empty}&offset=100`,
         );
         assertEquals(emptyPage.body, {
           [entity]: [],
@@ -343,7 +343,7 @@ for (const entity of ['artists', 'albums', 'songs'] as const) {
           limit: 50,
         });
         const missing = await f.get(
-          `${path}?index=true&library=missing`,
+          `${path}?index=true&libraryId=missing`,
           credential,
           { 'If-None-Match': '*' },
         );

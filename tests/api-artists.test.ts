@@ -203,7 +203,7 @@ Deno.test('API artists: library-scoped counts equal bounded album memberships an
         'password-listener',
       );
       for (const library of [undefined, ...f.libraries]) {
-        const query = library ? `?library=${library.id}` : '';
+        const query = library ? `?libraryId=${library.id}` : '';
         const all = await read(f, credential, base + query);
         const name = library?.name ?? 'All';
         assertEquals(
@@ -321,7 +321,7 @@ Deno.test('API artists: track-only performers are reached from songs and album d
           limit: 50,
         });
         assertEquals(
-          (await read(f, credential, `${path}?library=${song.libraryId}`))
+          (await read(f, credential, `${path}?libraryId=${song.libraryId}`))
             .artist,
           detail,
         );
@@ -329,7 +329,7 @@ Deno.test('API artists: track-only performers are reached from songs and album d
           const wrong = name === 'Performer' ? second : music;
           for (const suffix of ['', '/albums']) {
             await error(
-              await f.get(`${path}${suffix}?library=${wrong.id}`, credential),
+              await f.get(`${path}${suffix}?libraryId=${wrong.id}`, credential),
               404,
               'not_found',
             );
@@ -351,9 +351,9 @@ Deno.test('API artists: canonical resource/query validators revalidate all membe
       base,
       `${base}?limit=1`,
       `${base}?offset=1`,
-      `${base}?library=${music.id}`,
+      `${base}?libraryId=${music.id}`,
       `${base}/${beta.id}`,
-      `${base}/${beta.id}?library=${music.id}`,
+      `${base}/${beta.id}?libraryId=${music.id}`,
       `${base}/${beta.id}/albums`,
       `${base}/${beta.id}/albums?limit=1`,
       `${base}/various`,
@@ -478,7 +478,11 @@ Deno.test('API artists: strict queries, absent scopes/resources, auth precedence
       );
       for (const path of paths) {
         for (
-          const query of ['?unknown=1', '?library=', '?library=a&library=b']
+          const query of [
+            '?unknown=1',
+            '?libraryId=',
+            '?libraryId=a&libraryId=b',
+          ]
         ) {
           await error(
             await f.get(path + query, credential, { 'If-None-Match': '*' }),
@@ -487,7 +491,7 @@ Deno.test('API artists: strict queries, absent scopes/resources, auth precedence
           );
         }
         await error(
-          await f.get(`${path}?library=missing`, credential, {
+          await f.get(`${path}?libraryId=missing`, credential, {
             'If-None-Match': '*',
           }),
           404,

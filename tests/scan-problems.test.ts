@@ -61,7 +61,9 @@ Deno.test('scan problems: unreadable subtree keeps songs and stars, siblings con
     );
     await f.write('A', 'sibling/new.mp3', 'New sibling');
     await f.scan();
-    const result = await f.getApi(`admin/scans/last/problems?library=${a.id}`);
+    const result = await f.getApi(
+      `admin/scans/last/problems?libraryId=${a.id}`,
+    );
     for (
       const kind of [
         'folder_unreadable',
@@ -96,7 +98,7 @@ Deno.test('scan problems: unreadable subtree keeps songs and stars, siblings con
     await Deno.remove(`${f.root}/A/empty.mp4`);
     await f.scan();
     assertEquals(
-      (await f.getApi(`admin/scans/last/problems?library=${a.id}`)).problems,
+      (await f.getApi(`admin/scans/last/problems?libraryId=${a.id}`)).problems,
       [],
     );
   } finally {
@@ -119,7 +121,9 @@ Deno.test('scan problems API caps results at 1000, validates query and protects 
       await Deno.chmod(path, 0);
     }
     await f.scan();
-    const result = await f.getApi(`admin/scans/last/problems?library=${a.id}`);
+    const result = await f.getApi(
+      `admin/scans/last/problems?libraryId=${a.id}`,
+    );
     assertEquals(result.problems.length, 1000);
     assertEquals(result.truncated, true);
     assertEquals(
@@ -133,16 +137,16 @@ Deno.test('scan problems API caps results at 1000, validates query and protects 
     );
     for (
       const query of [
-        '?library=missing',
-        '?library=',
+        '?libraryId=missing',
+        '?libraryId=',
         '?extra=x',
-        '?library=x&library=y',
+        '?libraryId=x&libraryId=y',
       ]
     ) {
       await error(
         await f.get(`/api/v1/admin/scans/last/problems${query}`, f.bearer),
-        query === '?library=missing' ? 404 : 400,
-        query === '?library=missing'
+        query === '?libraryId=missing' ? 404 : 400,
+        query === '?libraryId=missing'
           ? 'not_found'
           : query === '?extra=x'
           ? 'unknown_field'
@@ -231,7 +235,8 @@ Deno.test('missing library: catalog and stars survive, availability warning and 
     );
     assert(f.notifications.slice(before).some((n) => n.includes('libraries')));
     assertEquals(
-      (await f.getApi(`admin/scans/last/problems?library=${a.id}`)).problems[0]
+      (await f.getApi(`admin/scans/last/problems?libraryId=${a.id}`))
+        .problems[0]
         .kind,
       'root_unavailable',
     );
@@ -277,7 +282,9 @@ Deno.test('file read failures after tags preserve the old song and continue inde
       ['Kept', 'Sibling'],
     );
     assertEquals((await f.rest('getStarred2')).starred2.song[0].id, song.id);
-    const result = await f.getApi(`admin/scans/last/problems?library=${a.id}`);
+    const result = await f.getApi(
+      `admin/scans/last/problems?libraryId=${a.id}`,
+    );
     assert(
       result.problems.some((p: { path: string; kind: string }) =>
         p.path === 'one/a.mp3' && p.kind === 'tags_unreadable'

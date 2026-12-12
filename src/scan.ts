@@ -44,6 +44,7 @@ import {
   validateScanScope,
 } from './scan-scope.ts';
 import type { ScanMode, ScanProblem, ScanProblemKind } from './store/scan.ts';
+import type { LibraryFilter } from './store/catalog-sql.ts';
 import { LibraryError } from './library-errors.ts';
 import { createOperationScope } from './operations.ts';
 import {
@@ -812,7 +813,7 @@ export interface ScanService {
   run(scope?: ScanRequest): Promise<ScanCounts>;
   request(scope?: ScanRequest): Promise<void>;
   problems(
-    libraryId?: string,
+    libraryId?: LibraryFilter,
   ): Promise<{
     problems: ScanProblem[];
     offset: number;
@@ -994,12 +995,6 @@ export function createScan(
     },
     problems(libraryId) {
       return operations.run(async ({ signal }) => {
-        if (
-          libraryId !== undefined &&
-          !(await store.catalog.listLibraries()).some((l) => l.id === libraryId)
-        ) {
-          throw new LibraryError('not_found', 'Library not found');
-        }
         signal.throwIfAborted();
         const limit = await state.getTyped('scan.problemListLimit') as number;
         signal.throwIfAborted();

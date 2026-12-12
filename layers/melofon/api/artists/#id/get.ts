@@ -5,7 +5,7 @@ import { catalogResponse } from '#melofon/cache.ts';
 import { core, fail } from '#melofon/errors.ts';
 
 export default async function (request: HatRequest, context: HatContext) {
-  const folderId = browseLibrary(browseQuery(request, ['library']));
+  const folderId = browseLibrary(browseQuery(request, ['libraryId']));
   const { artist, revision } = await core(() =>
     context.app.library.getArtistSnapshot(
       artistReference(request.params.id),

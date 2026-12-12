@@ -35,10 +35,19 @@ export function browseInteger(
   return value;
 }
 
-export function browseLibrary(params: URLSearchParams): string | undefined {
-  const library = params.get('library');
-  if (library === '') invalidField('library', 'Invalid library');
-  return library ?? undefined;
+export function browseLibrary(params: URLSearchParams): string[] | undefined {
+  const raw = params.get('libraryId');
+  if (raw === null) return undefined;
+  const ids = raw.split(',');
+  if (ids.includes('')) invalidField('libraryId', 'Invalid library ID');
+  return [...new Set(ids)].sort();
+}
+
+export function matchesLibrary(
+  id: string | null,
+  filter?: readonly string[],
+): boolean {
+  return filter === undefined || (id !== null && filter.includes(id));
 }
 
 function booleanOption(params: URLSearchParams, key: string) {
@@ -148,7 +157,7 @@ export async function searchPageQuery(
 ) {
   const params = browseQuery(request, [
     'query',
-    'library',
+    'libraryId',
     'artistOffset',
     'artistLimit',
     'albumOffset',
@@ -183,7 +192,7 @@ export async function folderPageQuery(
   context: HatContext,
 ) {
   const params = browseQuery(request, [
-    'library',
+    'libraryId',
     'path',
     'folderOffset',
     'folderLimit',
@@ -213,7 +222,7 @@ export async function namePageQuery(
   extended = false,
 ): Promise<ArtistPageOptions> {
   const params = browseQuery(request, [
-    'library',
+    'libraryId',
     'offset',
     'limit',
     'sort',
@@ -249,7 +258,7 @@ export async function playlistPageQuery(
 }
 
 export function personalAlbumSort(sort: string): boolean {
-  return ['starred', 'highest', 'frequent', 'recent'].includes(sort);
+  return ['frequent', 'recent'].includes(sort);
 }
 
 export function browsePageQuery(
@@ -267,7 +276,7 @@ export async function browsePageQuery(
   collection?: 'albums',
 ): Promise<AlbumPageOptions> {
   const params = browseQuery(request, [
-    'library',
+    'libraryId',
     'offset',
     'limit',
     'sort',
@@ -284,7 +293,7 @@ export async function browsePageQuery(
   const personal = collection === 'albums' && personalAlbumSort(sort);
   if (
     (!personal &&
-      !['name', 'artist', 'year', 'newest', 'genre', 'random'].includes(
+      !['name', 'artist', 'year', 'newest', 'random'].includes(
         sort,
       )) ||
     (rawSort.startsWith('-') && (personal || sort === 'random'))
@@ -298,9 +307,7 @@ export async function browsePageQuery(
     invalidField('seed', 'Seed is required only for random sort');
   }
   const genre = params.get('genre') ?? undefined;
-  if (genre === '' || (sort === 'genre' && genre === undefined)) {
-    invalidField('genre', 'Genre is required');
-  }
+  if (genre === '') invalidField('genre', 'Invalid genre');
   const fromYear = params.has('fromYear')
     ? browseInteger(params, 'fromYear', 0, 0)
     : undefined;

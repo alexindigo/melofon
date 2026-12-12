@@ -227,7 +227,7 @@ Deno.test('API albums: artist, year, newest and genre eligibility precede bounde
       const genre = await read(
         f,
         credential,
-        '?sort=genre&genre=Jazz&limit=1&offset=1',
+        '?sort=artist&genre=Jazz&limit=1&offset=1',
       );
       const jazz = same.filter((a) =>
         a.id === multi.id || a.metadata!.genres.includes('Jazz')
@@ -237,7 +237,7 @@ Deno.test('API albums: artist, year, newest and genre eligibility precede bounde
       const filtered = await read(
         f,
         credential,
-        `?library=${second.id}&genre=Jazz&fromYear=2010&toYear=2030&limit=1&offset=1`,
+        `?libraryId=${second.id}&genre=Jazz&fromYear=2010&toYear=2030&limit=1&offset=1`,
       );
       assertEquals(filtered.total, 2);
       assertEquals(ids(filtered.albums), [later.id]);
@@ -261,14 +261,14 @@ Deno.test('API albums: opening scoped albums agrees with counts, safe metadata a
         'password-listener',
       );
       for (const library of f.libraries) {
-        const page = await read(f, credential, `?library=${library.id}`);
+        const page = await read(f, credential, `?libraryId=${library.id}`);
         assertEquals(
           page.total,
           library.name === 'Music' ? 5 : library.name === 'Second' ? 2 : 0,
         );
         for (const summary of page.albums) {
           const response = await f.get(
-            `${base}/${summary.id}?library=${library.id}`,
+            `${base}/${summary.id}?libraryId=${library.id}`,
             credential,
             { Origin: 'http://foreign.home' },
           );
@@ -370,9 +370,9 @@ Deno.test('API albums: query-specific conditional reads authenticate and revalid
           '?genre=Jazz',
           '?fromYear=2010',
           '?toYear=2010',
-          `?library=${second.id}`,
+          `?libraryId=${second.id}`,
           `/${album.id}`,
-          `/${album.id}?library=${second.id}`,
+          `/${album.id}?libraryId=${second.id}`,
         ]
       ) {
         const response = await f.get(`${base}${query}`, credential);
@@ -480,7 +480,7 @@ Deno.test('API albums: strict query validation, missing resources and explicit a
         const query of [
           '?unknown=1',
           '?limit=1&limit=2',
-          '?library=a&library=b',
+          '?libraryId=a&libraryId=b',
           '?sort=name&sort=year',
           '?limit=0',
           '?limit=501',
@@ -494,11 +494,13 @@ Deno.test('API albums: strict query validation, missing resources and explicit a
           '?sort=unsupported',
           '?sort=name%20DESC',
           '?genre=',
-          '?sort=genre',
+          '?sort=genre&genre=Jazz',
+          '?sort=starred',
+          '?sort=highest',
           '?fromYear=-1',
           '?toYear=1.1',
           '?fromYear=2024&toYear=2000',
-          '?library=',
+          '?libraryId=',
         ]
       ) {
         await error(
@@ -511,8 +513,8 @@ Deno.test('API albums: strict query validation, missing resources and explicit a
         const query of [
           '?limit=1',
           '?unknown=1',
-          '?library=',
-          '?library=a&library=b',
+          '?libraryId=',
+          '?libraryId=a&libraryId=b',
         ]
       ) {
         await error(
@@ -520,15 +522,15 @@ Deno.test('API albums: strict query validation, missing resources and explicit a
             'If-None-Match': '*',
           }),
           400,
-          query.startsWith('?library=') ? 'invalid_field' : 'unknown_field',
+          query.startsWith('?libraryId=') ? 'invalid_field' : 'unknown_field',
         );
       }
       for (
         const path of [
           `${base}/missing`,
-          `${base}?library=missing`,
-          `${base}/${album.id}?library=missing`,
-          `${base}/${album.id}?library=${second.id}`,
+          `${base}?libraryId=missing`,
+          `${base}/${album.id}?libraryId=missing`,
+          `${base}/${album.id}?libraryId=${second.id}`,
         ]
       ) {
         await error(

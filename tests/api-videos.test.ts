@@ -179,7 +179,7 @@ Deno.test('API videos: bounded folded-name/id pages contain only videos and shar
         const page = await read(
           f,
           credential,
-          `${base}?library=${library.id}&limit=1`,
+          `${base}?libraryId=${library.id}&limit=1`,
         );
         assertEquals([page.total, ids(page.videos)], [
           eligible.length,
@@ -188,7 +188,7 @@ Deno.test('API videos: bounded folded-name/id pages contain only videos and shar
         const end = await read(
           f,
           credential,
-          `${base}?library=${library.id}&offset=100`,
+          `${base}?libraryId=${library.id}&offset=100`,
         );
         assertEquals([end.total, end.videos], [eligible.length, []]);
       }
@@ -296,13 +296,13 @@ Deno.test('API videos: scanned audio/subtitle metadata and caption keys survive 
         await read(
           f,
           credential,
-          `${base}/${video.id}?library=${video.libraryId}`,
+          `${base}/${video.id}?libraryId=${video.libraryId}`,
         ),
         body,
       );
       const second = f.libraries.find((l) => l.name === 'Second')!;
       await error(
-        await f.get(`${base}/${video.id}?library=${second.id}`, credential),
+        await f.get(`${base}/${video.id}?libraryId=${second.id}`, credential),
         404,
         'not_found',
       );
@@ -345,7 +345,7 @@ Deno.test('API videos: conditional pages/details use indexed revisions and refre
       base,
       `${base}?limit=1`,
       `${base}?offset=1`,
-      `${base}?library=${video.libraryId}`,
+      `${base}?libraryId=${video.libraryId}`,
       `${base}/${video.id}`,
     ];
     const tags = new Map<string, string>();
@@ -449,7 +449,7 @@ Deno.test('API videos: auth, strict scoped name paging, methods and live bounds 
           '?limit=-1',
           '?offset=1.5',
           '?offset=9007199254740992',
-          '?library=',
+          '?libraryId=',
           '?sort=random',
           '?sort=-name',
           '?genre=Jazz',
@@ -464,7 +464,9 @@ Deno.test('API videos: auth, strict scoped name paging, methods and live bounds 
             : 'invalid_field',
         );
       }
-      for (const query of ['?offset=0', '?library=', '?library=x&library=x']) {
+      for (
+        const query of ['?offset=0', '?libraryId=', '?libraryId=x&libraryId=x']
+      ) {
         await error(
           await f.get(`${base}/${video.id}${query}`, credential),
           400,
@@ -473,7 +475,7 @@ Deno.test('API videos: auth, strict scoped name paging, methods and live bounds 
       }
       for (const path of [base, `${base}/${video.id}`]) {
         await error(
-          await f.get(`${path}?library=missing`, credential, {
+          await f.get(`${path}?libraryId=missing`, credential, {
             'If-None-Match': '*',
           }),
           404,

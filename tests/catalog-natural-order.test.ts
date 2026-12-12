@@ -140,7 +140,7 @@ Deno.test('natural catalog: shared keys precede every bounded read and preserve 
       (await t.domain.listArtists(undefined, opts)).map((r) => r.sortKey),
       ['episode 2', 'episode 02', 'episode 10'],
     );
-    for (const sort of ['name', 'artist', 'year', 'genre'] as const) {
+    for (const sort of ['name', 'artist', 'year'] as const) {
       const query = { ...opts, sort };
       assertEquals(ids((await t.domain.albumsPage(query)).rows), wanted);
       assertEquals(ids((await t.domain.songsPage(query)).rows), wanted);

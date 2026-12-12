@@ -3,7 +3,7 @@ import { LibraryError } from './library-errors.ts';
 
 export interface ScanScope {
   libraries?: string[];
-  folder?: { library: string; path: string };
+  folder?: { libraryId: string; path: string };
 }
 /** A union is needed when queued folder requests are disjoint. Never widen it. */
 export type ScanSelection = ScanScope & { scopes?: ScanScope[] };
@@ -18,13 +18,13 @@ export function mergeScanScopes(
     .sort();
   const folders = scopes.flatMap((s) => s.folder ? [s.folder] : [])
     .filter((f, i, all) =>
-      !libraries.includes(f.library) &&
+      !libraries.includes(f.libraryId) &&
       !all.some((p, j) =>
-        p.library === f.library && withinScanPath(f.path, p.path) &&
+        p.libraryId === f.libraryId && withinScanPath(f.path, p.path) &&
         (p.path !== f.path || j < i)
       )
     ).sort((x, y) =>
-      x.library.localeCompare(y.library) || x.path.localeCompare(y.path)
+      x.libraryId.localeCompare(y.libraryId) || x.path.localeCompare(y.path)
     );
   const union: ScanScope[] = [
     ...(libraries.length ? [{ libraries }] : []),
@@ -44,7 +44,9 @@ export function scanTargets(scope: ScanSelection, sources: { id: string }[]) {
       return [{ library: source.id, path: '' }];
     }
     return scopes.flatMap((s) =>
-      s.folder?.library === source.id ? [s.folder] : []
+      s.folder?.libraryId === source.id
+        ? [{ library: source.id, path: s.folder.path }]
+        : []
     );
   });
 }
@@ -101,10 +103,10 @@ export async function validateScanScope(
     const folder = input.folder;
     if (
       !folder || typeof folder !== 'object' || Array.isArray(folder) ||
-      Object.keys(folder).some((k) => !['library', 'path'].includes(k)) ||
+      Object.keys(folder).some((k) => !['libraryId', 'path'].includes(k)) ||
       typeof folder.path !== 'string' || folder.path.includes('\0')
     ) return invalid();
-    const source = exists(folder.library);
+    const source = exists(folder.libraryId);
     const outside = () => {
       throw new LibraryError(
         'path_outside_library',
@@ -129,7 +131,7 @@ export async function validateScanScope(
         return invalid();
       }
       if (!(await Deno.stat(actual)).isDirectory) return invalid();
-      return { folder: { library: source.id, path: canonical } };
+      return { folder: { libraryId: source.id, path: canonical } };
     } catch (error) {
       if (error instanceof LibraryError) throw error;
       if (error instanceof Deno.errors.NotFound) {
@@ -137,7 +139,7 @@ export async function validateScanScope(
       }
       // An unreadable existing folder is a valid scope: the scan records it.
       if (error instanceof Deno.errors.PermissionDenied) {
-        return { folder: { library: source.id, path: rel } };
+        return { folder: { libraryId: source.id, path: rel } };
       }
       return invalid();
     }

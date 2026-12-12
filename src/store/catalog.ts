@@ -3,7 +3,10 @@ import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { userIdForName } from './users.ts';
 import {
   artistAlbumFolderFilter,
+  type LibraryFilter,
+  libraryPredicate,
   naturalKeySql,
+  requireLibraries,
   sortKeySql,
 } from './catalog-sql.ts';
 import { isAlbumFolderHint } from '../albums.ts';
@@ -98,7 +101,7 @@ export interface GenreRow {
 export interface GenrePageOptions {
   ignoredArticles?: string[];
   natural?: boolean;
-  folderId?: string;
+  folderId?: LibraryFilter;
   offset: number;
   limit: number;
 }
@@ -142,7 +145,7 @@ interface SongSearchOptions {
 
 export interface RandomSongOptions {
   size: number;
-  folderId?: string;
+  folderId?: LibraryFilter;
   genre?: string;
   fromYear?: number;
   toYear?: number;
@@ -185,19 +188,19 @@ export interface AlbumPageOptions extends NamePageOptions {
   seed?: string;
   offset: number;
   limit: number;
-  folderId?: string;
+  folderId?: LibraryFilter;
   genre?: string;
   fromYear?: number;
   toYear?: number;
 }
 
 export interface SongPageOptions extends NamePageOptions {
-  sort: 'name' | 'artist' | 'year' | 'newest' | 'genre' | 'random';
+  sort: 'name' | 'artist' | 'year' | 'newest' | 'random';
   /** Required for random pages; independent of connection/process RNG state. */
   seed?: string;
   offset: number;
   limit: number;
-  folderId?: string;
+  folderId?: LibraryFilter;
   genre?: string;
   fromYear?: number;
   toYear?: number;
@@ -216,13 +219,13 @@ export interface ArtistGroupRow {
   albumCount: number;
 }
 export interface ArtistPageOptions extends NamePageOptions {
-  folderId?: string;
+  folderId?: LibraryFilter;
   offset: number;
   limit: number;
 }
 
 export interface SearchPageOptions extends NameSortOptions {
-  folderId?: string;
+  folderId?: LibraryFilter;
   artists: { offset: number; limit: number };
   albums: { offset: number; limit: number };
   songs: { offset: number; limit: number };
@@ -242,7 +245,7 @@ export interface CatalogReads {
     total: number;
     revision: string;
   }>;
-  getArtistSnapshot(ref: ArtistGroupRef, folderId?: string): Promise<{
+  getArtistSnapshot(ref: ArtistGroupRef, folderId?: LibraryFilter): Promise<{
     artist: ArtistGroupRow | null;
     revision: string;
   }>;
@@ -308,7 +311,7 @@ export interface CatalogReads {
     total: number;
     revision: string;
   }>;
-  getAlbumSnapshot(id: string, folderId?: string): Promise<{
+  getAlbumSnapshot(id: string, folderId?: LibraryFilter): Promise<{
     detail: { album: AlbumRow; songs: SongRow[] } | null;
     revision: string;
   }>;
@@ -350,7 +353,7 @@ export interface CatalogReads {
     total: number;
     revision: string;
   }>;
-  getVideoSnapshot(id: string, folderId?: string): Promise<{
+  getVideoSnapshot(id: string, folderId?: LibraryFilter): Promise<{
     detail: { song: SongRow; details: VideoDetails | null } | null;
     revision: string;
   }>;
@@ -368,7 +371,7 @@ export interface CatalogReads {
     total: number;
     revision: string;
   }>;
-  statistics(folderId?: string): Promise<{
+  statistics(folderId?: LibraryFilter): Promise<{
     statistics: CatalogStatistics;
     revision: string;
   }>;
@@ -543,7 +546,7 @@ type SongFilter = Omit<RandomSongOptions, 'size'>;
 function songPredicates(opts: SongFilter): string[] {
   const predicates: string[] = [];
   if (opts.folderId !== undefined) {
-    predicates.push(`f.library_id = ${esc(opts.folderId)}`);
+    predicates.push(libraryPredicate('f.library_id', opts.folderId));
   }
   if (opts.genre !== undefined) {
     const genre = esc(opts.genre);
@@ -712,10 +715,10 @@ async function withArtistRoles(
 
 // Both root groups and details use the same scoped album population. Details
 // additionally admit a performer present only on tracks, with zero memberships.
-function artistGroups(folderId?: string, trackOnly = false): string {
+function artistGroups(folderId?: LibraryFilter, trackOnly = false): string {
   const scope = folderId === undefined
     ? ''
-    : `AND f.library_id = ${esc(folderId)}`;
+    : `AND ${libraryPredicate('f.library_id', folderId)}`;
   return `WITH eligible_albums AS (
     SELECT al.* FROM albums al WHERE EXISTS (
       SELECT 1 FROM files f WHERE f.album_id = al.id ${scope})
@@ -760,7 +763,7 @@ function genreOf(row: GenreSqlRow): GenreRow {
 }
 
 // Match the same primary-genre eligibility used by song/album browse filters.
-function genreSelect(folderId?: string): string {
+function genreSelect(folderId?: LibraryFilter): string {
   return `SELECT f.genre, COUNT(*) AS song_count,
     COUNT(DISTINCT f.album_id) AS album_count FROM files f
     WHERE ${
@@ -771,7 +774,7 @@ function genreSelect(folderId?: string): string {
 
 // Keep native totals/pages and legacy search on one matching contract. ILIKE
 // intentionally retains the existing search3 pattern semantics (not FTS).
-function searchPredicates(query: string, folderId?: string) {
+function searchPredicates(query: string, folderId?: LibraryFilter) {
   const like = `'%' || ${esc(query)} || '%'`;
   return {
     artist: `ar.name ILIKE ${like}`,
@@ -898,17 +901,11 @@ function catalogReads(q: Queries): Omit<CatalogReads, 'artistFolder'> {
     return { rows, total: Number(count[0].total) };
   }
 
-  async function requireLibrary(folderId?: string) {
-    if (folderId === undefined) return;
-    const rows = await q.all(
-      `SELECT id FROM libraries WHERE id = ${esc(folderId)}`,
-    );
-    if (rows.length === 0) {
-      throw new LibraryError('not_found', 'Library not found');
-    }
+  function requireLibrary(folderId?: LibraryFilter) {
+    return requireLibraries(q, folderId);
   }
 
-  async function albumDetail(id: string, folderId?: string) {
+  async function albumDetail(id: string, folderId?: LibraryFilter) {
     const albumRes = await q.all(
       `${albumSelect({ folderId })} HAVING al.id = ${esc(id)}`,
     );
@@ -916,7 +913,9 @@ function catalogReads(q: Queries): Omit<CatalogReads, 'artistFolder'> {
     if (!albumRow) return null;
     const songRes = await q.all(
       `${SONG_SELECT} WHERE f.album_id = ${esc(id)}${
-        folderId === undefined ? '' : ` AND f.library_id = ${esc(folderId)}`
+        folderId === undefined
+          ? ''
+          : ` AND ${libraryPredicate('f.library_id', folderId)}`
       } ORDER BY f.disc, f.track, f.path, f.id`,
     );
     return {
@@ -925,7 +924,7 @@ function catalogReads(q: Queries): Omit<CatalogReads, 'artistFolder'> {
     };
   }
 
-  async function artistGroup(ref: ArtistGroupRef, folderId?: string) {
+  async function artistGroup(ref: ArtistGroupRef, folderId?: LibraryFilter) {
     const rows = await q.all<ArtistGroupSqlRow>(
       `SELECT * FROM (${artistGroups(folderId, true)}) groups
         WHERE ${artistGroupPredicate(ref)}`,
@@ -1400,7 +1399,9 @@ function catalogReads(q: Queries): Omit<CatalogReads, 'artistFolder'> {
       await requireLibrary(folderId);
       const rows = await q.all<SongSqlRow>(
         `${SONG_SELECT} WHERE f.id = ${esc(id)} AND f.is_video${
-          folderId === undefined ? '' : ` AND f.library_id = ${esc(folderId)}`
+          folderId === undefined
+            ? ''
+            : ` AND ${libraryPredicate('f.library_id', folderId)}`
         }`,
       );
       return {

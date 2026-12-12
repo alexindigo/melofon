@@ -400,7 +400,7 @@ Deno.test('API song playlists: auth, strict paging, caller spoofing and missing 
         '?sort=-name',
         '?sort=name&sort=name',
         '?username=admin',
-        '?library=anything',
+        '?libraryId=anything',
         '?unknown=1',
       ]
     ) {
@@ -409,7 +409,7 @@ Deno.test('API song playlists: auth, strict paging, caller spoofing and missing 
           'If-None-Match': '*',
         }),
         400,
-        /^\?(username|library|unknown)=/.test(query)
+        /^\?(username|libraryId|unknown)=/.test(query)
           ? 'unknown_field'
           : 'invalid_field',
       );

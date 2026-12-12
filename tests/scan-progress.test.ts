@@ -247,7 +247,7 @@ Deno.test('merged scan requests: exactly one full follow-up and exact disjoint f
     for (const [path, mode] of [['one', 'quick'], ['two', 'full']]) {
       r = await f.json('/api/v1/admin/scans', 'POST', {
         mode,
-        folder: { library: a.id, path },
+        folder: { libraryId: a.id, path },
       }, f.bearer);
       assertEquals(r.status, 202);
       const scan = (await r.json()).scan;
@@ -259,8 +259,8 @@ Deno.test('merged scan requests: exactly one full follow-up and exact disjoint f
       mode: 'full',
       scope: {
         scopes: [
-          { folder: { library: a.id, path: 'one' } },
-          { folder: { library: a.id, path: 'two' } },
+          { folder: { libraryId: a.id, path: 'one' } },
+          { folder: { libraryId: a.id, path: 'two' } },
         ],
       },
     });
@@ -321,7 +321,7 @@ Deno.test('scan statistics: whole-library published totals, null before scan, pa
     );
     const bStats = (await library(b.id)).stats;
     await f.write('A', 'one/new.mp3', 'New');
-    await f.scan({ folder: { library: a.id, path: 'one' } });
+    await f.scan({ folder: { libraryId: a.id, path: 'one' } });
     assertEquals((await library(a.id)).stats.songs, 3);
     assertEquals((await library(a.id)).stats.lastScanMode, 'quick');
     assertEquals((await library(b.id)).stats, bStats);

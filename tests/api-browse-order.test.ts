@@ -156,7 +156,7 @@ for (const entity of ['artists', 'albums', 'songs', 'genres'] as const) {
         if (articles !== defaults) await change(f, admin, [...articles]);
         for (const credential of clients) {
           for (const path of paths) {
-            for (const scope of ['', `library=${library}&`]) {
+            for (const scope of ['', `libraryId=${library}&`]) {
               const all = await read(f, `${path}?${scope}limit=50`, credential);
               assertEquals(all.body[entity].map(label), expected);
               assertEquals(all.body.total, names.length);
@@ -243,7 +243,7 @@ Deno.test('browse articles: admin HTTP edit → public WS → changed native val
       '/api/v1/songs',
       '/api/v1/genres',
       '/api/v1/search',
-      `/api/v1/folders?library=${library}`,
+      `/api/v1/folders?libraryId=${library}`,
     ];
     for (const mode of ['cookie', 'bearer'] as const) {
       const credential =

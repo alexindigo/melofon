@@ -126,7 +126,7 @@ for (const entity of ['artists', 'albums', 'songs', 'genres'] as const) {
           return await response.json();
         };
         for (const path of paths) {
-          for (const scope of ['', `library=${library.id}`]) {
+          for (const scope of ['', `libraryId=${library.id}`]) {
             const query = scope ? `?${scope}&` : '?';
             const all = await read(path + query + 'sort=name');
             assertEquals(all.total, names.length);
@@ -149,12 +149,12 @@ for (const entity of ['artists', 'albums', 'songs', 'genres'] as const) {
             }
             assertEquals(joined, all[entity]);
             // Artist/year modes also sort by name within this fixture's ties;
-            // genre mode is a genre-filtered name page, not a different key.
+            // The genre filter keeps the requested name order.
             if (
               path === `/api/v1/${entity}` &&
               (entity === 'albums' || entity === 'songs')
             ) {
-              for (const sort of ['artist', 'year', 'genre&genre=Fixture']) {
+              for (const sort of ['artist', 'year', 'name&genre=Fixture']) {
                 assertEquals(
                   (await read(`${path}${query}sort=${sort}`))[entity].map(
                     identity,

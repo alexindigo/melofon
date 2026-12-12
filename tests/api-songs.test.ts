@@ -194,10 +194,18 @@ Deno.test('API songs: library, genre and inclusive year predicates compose befor
         ids([alpha, ...years, year2010, later, unknown]),
       );
       assertEquals(
-        ids((await read(f, credential, '?sort=genre&genre=Jazz')).songs),
-        ids([later, ...same]),
+        ids((await read(f, credential, '?sort=year&genre=Jazz')).songs),
+        ids([...years, year2010, later]),
       );
-      const query = `?library=${music.id}&genre=Jazz&fromYear=2000&toYear=2010`;
+      const query =
+        `?libraryId=${music.id}&genre=Jazz&fromYear=2000&toYear=2010`;
+      const combined = await read(
+        f,
+        credential,
+        `?libraryId=${second.id},${music.id},${second.id}&sort=year&genre=Jazz&fromYear=2000&toYear=2010`,
+      );
+      assertEquals(combined.total, 3);
+      assertEquals(ids(combined.songs), ids([...years, year2010]));
       const page = await read(f, credential, `${query}&offset=1&limit=1`);
       assertEquals(page.total, 2);
       assertEquals(ids(page.songs), [eligible[1].id]);
@@ -213,7 +221,7 @@ Deno.test('API songs: library, genre and inclusive year predicates compose befor
         (await read(f, credential, '?fromYear=2000&toYear=2000')).total,
         3,
       );
-      const scoped = await read(f, credential, `?library=${second.id}`);
+      const scoped = await read(f, credential, `?libraryId=${second.id}`);
       assertEquals(scoped.total, 1);
       assertEquals(
         ids(scoped.songs),
@@ -223,8 +231,8 @@ Deno.test('API songs: library, genre and inclusive year predicates compose befor
         const query of [
           '?genre=Nope',
           "?genre=Jazz'%20OR%201=1--",
-          `?library=${second.id}&fromYear=2020`,
-          `?library=${f.libraries.find((l) => l.name === 'Empty')!.id}`,
+          `?libraryId=${second.id}&fromYear=2020`,
+          `?libraryId=${f.libraries.find((l) => l.name === 'Empty')!.id}`,
         ]
       ) {
         assertEquals((await read(f, credential, query)).total, 0);
@@ -325,7 +333,7 @@ Deno.test('API songs: canonical query-specific validators revalidate filtered ro
           '?genre=Jazz',
           '?fromYear=2000',
           '?toYear=2010',
-          `?library=${music.id}`,
+          `?libraryId=${music.id}`,
         ]
       ) {
         const response = await f.get(base + query, credential);
@@ -433,7 +441,7 @@ Deno.test('API songs: strict queries, missing libraries, auth precedence and liv
           '?unknown=1',
           '?offset=1&offset=2',
           '?limit=1&limit=2',
-          '?library=a&library=b',
+          '?libraryId=a&libraryId=b',
           '?genre=Jazz&genre=Rock',
           '?fromYear=2000&fromYear=2001',
           '?toYear=2000&toYear=2001',
@@ -454,7 +462,7 @@ Deno.test('API songs: strict queries, missing libraries, auth precedence and liv
           '?fromYear=-1',
           '?toYear=1.1',
           '?fromYear=2024&toYear=2000',
-          '?library=',
+          '?libraryId=',
         ]
       ) {
         await error(
@@ -464,7 +472,7 @@ Deno.test('API songs: strict queries, missing libraries, auth precedence and liv
         );
       }
       await error(
-        await f.get(`${base}?library=missing`, credential, {
+        await f.get(`${base}?libraryId=missing`, credential, {
           'If-None-Match': '*',
         }),
         404,
@@ -512,7 +520,7 @@ Deno.test('API songs: an empty catalog keeps exact out-of-range totals and legac
     );
     const jazz = await library.songsByGenre('Jazz', { size: 2, offset: 1 });
     const page = await library.songsPage({
-      sort: 'genre',
+      sort: 'name',
       genre: 'Jazz',
       limit: 2,
       offset: 1,

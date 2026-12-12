@@ -1,4 +1,9 @@
 import { type Engine, esc, type Queries } from './engine.ts';
+import {
+  type LibraryFilter,
+  libraryPredicate,
+  requireLibraries,
+} from './catalog-sql.ts';
 
 export type ScanProblemKind =
   | 'folder_unreadable'
@@ -118,14 +123,15 @@ export function createScanStore(engine: Engine) {
         return row ? JSON.parse(row.stats) : null;
       });
     },
-    problems(libraryId: string | undefined, limit: number) {
+    problems(libraryId: LibraryFilter | undefined, limit: number) {
       return engine.exclusive(async (q) => {
+        await requireLibraries(q, libraryId);
         const from =
           `FROM scan_problems p JOIN libraries l ON l.id = p.library_id
           ${
             libraryId === undefined
               ? ''
-              : `WHERE p.library_id = ${esc(libraryId)}`
+              : `WHERE ${libraryPredicate('p.library_id', libraryId)}`
           }`;
         const [count] = await q.all<{ total: bigint }>(
           `SELECT COUNT(*) AS total ${from}`,

@@ -16,7 +16,7 @@ type Body = {
 };
 function query(library?: string, path = '', extra = '') {
   const params = new URLSearchParams({ path });
-  if (library !== undefined) params.set('library', library);
+  if (library !== undefined) params.set('libraryId', library);
   return `${base}?${params}${extra}`;
 }
 async function fixture() {
@@ -118,6 +118,22 @@ Deno.test('API folders: roots, real nested directories and immediate songs navig
       assertEquals(roots.songs, { songs: [], total: 0, offset: 0, limit: 50 });
       assertEquals(roots.folders.folders.map((r) => r.path), ['', '', '', '']);
       const music = f.id('Music🚀');
+      const selected = [f.id('Second'), music].join(',');
+      const selectedRoots = await read(query(selected));
+      assertEquals(selectedRoots.folder, null);
+      assertEquals(selectedRoots.songs, roots.songs);
+      assertEquals(selectedRoots.folders, {
+        ...roots.folders,
+        folders: roots.folders.folders.filter((row) =>
+          row.libraryId === music || row.libraryId === f.id('Second')
+        ),
+        total: 2,
+      });
+      const ambiguous = await f.get(query(selected, 'Shared'), credential);
+      assertEquals(ambiguous.status, 400);
+      const problem = await ambiguous.json();
+      assertEquals(problem.code, 'invalid_field');
+      assertEquals(problem.details.field, 'path');
       const top = await read(query(music));
       assertEquals(top.folder, { libraryId: music, path: '', name: 'Music🚀' });
       assertEquals(top.folders.folders.map((r) => r.name), [
@@ -403,8 +419,8 @@ Deno.test('API folders: strict path/query validation, authentication and live pa
       for (
         const suffix of [
           '?unknown=1',
-          '?library=',
-          '?library=x&library=y',
+          '?libraryId=',
+          '?libraryId=x&libraryId=y',
           '?path=a&path=b',
           '?folderLimit=0',
           '?songLimit=501',

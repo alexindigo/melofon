@@ -65,7 +65,7 @@ Deno.test('folder scans: changed tags and multipart album use retained facts acr
     await f.rest('star', { albumId: one.albumId });
     await f.write('A', 'Album/CD1/a.mp3', 'Changed', 1);
     await f.write('A', 'Other/c.mp3', 'Do not read');
-    await f.scan({ folder: { library: a.id, path: 'Album/CD1' } });
+    await f.scan({ folder: { libraryId: a.id, path: 'Album/CD1' } });
     const album = (await f.rest('getAlbum', { id: one.albumId })).album;
     assertEquals(album.songCount, 2);
     assertEquals(album.song.map((s: { title: string }) => s.title).sort(), [
@@ -103,26 +103,26 @@ Deno.test('scan scope API validates ids, mutually exclusive scope and canonical 
         [{ libraries: 'A' }, 400, 'invalid_field'],
         [{ libraries: [] }, 400, 'invalid_field'],
         [
-          { libraries: [a.id], folder: { library: a.id, path: 'one' } },
+          { libraries: [a.id], folder: { libraryId: a.id, path: 'one' } },
           400,
           'invalid_field',
         ],
         [
-          { folder: { library: a.id, path: '../outside' } },
+          { folder: { libraryId: a.id, path: '../outside' } },
           400,
           'path_outside_library',
         ],
         [
-          { folder: { library: a.id, path: '/absolute' } },
+          { folder: { libraryId: a.id, path: '/absolute' } },
           400,
           'path_outside_library',
         ],
         [
-          { folder: { library: a.id, path: 'link' } },
+          { folder: { libraryId: a.id, path: 'link' } },
           400,
           'path_outside_library',
         ],
-        [{ folder: { library: a.id, path: 'missing' } }, 404, 'not_found'],
+        [{ folder: { libraryId: a.id, path: 'missing' } }, 404, 'not_found'],
       ] as const
     ) {
       await error(

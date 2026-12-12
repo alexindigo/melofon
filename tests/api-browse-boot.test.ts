@@ -486,7 +486,7 @@ Deno.test('API browse cold main: every route, personal isolation, WS publication
           '/videos',
           '/folders',
         ]
-      ) common.add(`${path}?library=${library}`);
+      ) common.add(`${path}?libraryId=${library}`);
     }
     for (const entity of ['artists', 'albums', 'songs']) {
       common.add(
@@ -494,10 +494,10 @@ Deno.test('API browse cold main: every route, personal isolation, WS publication
       );
     }
     for (const entity of ['albums', 'songs']) {
-      for (const sort of ['artist', '-year', 'newest', '-genre', 'random']) {
+      for (const sort of ['artist', '-year', 'newest', 'random']) {
         common.add(
           `/${entity}?sort=${sort}${
-            sort === '-genre'
+            sort === '-year'
               ? '&genre=Jazz'
               : sort === 'random'
               ? '&seed=cold-main'
@@ -506,7 +506,7 @@ Deno.test('API browse cold main: every route, personal isolation, WS publication
         );
       }
       common.add(
-        `/${entity}?library=${
+        `/${entity}?libraryId=${
           sourceIds[0]
         }&genre=Jazz&fromYear=2024&toYear=2024&limit=1&offset=99`,
       );
@@ -525,7 +525,10 @@ Deno.test('API browse cold main: every route, personal isolation, WS publication
     const pending = sourceIds.map((library) => ({ library, path: '' }));
     while (pending.length) {
       const { library, path } = pending.shift()!;
-      const route = `/folders?${new URLSearchParams({ library, path })}`;
+      const route = `/folders?${new URLSearchParams({
+        libraryId: library,
+        path,
+      })}`;
       common.add(route);
       const { body } = await read(server, route, alice);
       for (const folder of body.folders.folders) {
@@ -625,7 +628,7 @@ Deno.test('API browse cold main: every route, personal isolation, WS publication
         other,
       ]] as const
     ) {
-      for (const sort of ['starred', 'highest', 'recent', 'frequent']) {
+      for (const sort of ['recent', 'frequent']) {
         const path = `/albums?sort=${sort}`;
         const res = await server.get(
           path,
@@ -730,7 +733,7 @@ Deno.test('API browse cold main: every route, personal isolation, WS publication
         other,
       ]] as const
     ) {
-      for (const sort of ['starred', 'highest', 'recent', 'frequent']) {
+      for (const sort of ['recent', 'frequent']) {
         assertEquals(
           (await read(server, `/albums?sort=${sort}`, credential, false)).body
             .albums.map((a: Album) => a.id),
@@ -781,13 +784,13 @@ Deno.test('API browse cold main: every route, personal isolation, WS publication
     for (const credential of [alice, aliceBearer]) {
       assertEquals((await read(server, '/songs', credential)).body.total, 4);
       assertEquals(
-        (await read(server, '/albums?sort=starred', credential, false)).body
+        (await read(server, '/albums?sort=recent', credential, false)).body
           .albums[0].id,
         song.albumId,
       );
     }
     assertEquals(
-      (await read(server, '/albums?sort=starred', bob, false)).body.total,
+      (await read(server, '/albums?sort=recent', bob, false)).body.total,
       0,
     );
     assertEquals(

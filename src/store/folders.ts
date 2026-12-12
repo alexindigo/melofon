@@ -3,7 +3,13 @@
 import { type Engine, esc } from './engine.ts';
 import { catalogRevision } from './catalog-revision.ts';
 import { catalogSongRows, type SongRow } from './catalog.ts';
-import { sortKeySql } from './catalog-sql.ts';
+import {
+  type LibraryFilter,
+  libraryIds,
+  libraryPredicate,
+  requireLibraries,
+  sortKeySql,
+} from './catalog-sql.ts';
 import { LibraryError } from '../library-errors.ts';
 import { invalidFolderPathPattern } from '../folder-path.ts';
 
@@ -13,7 +19,7 @@ export interface FolderRow {
   name: string;
 }
 export interface FolderPageOptions {
-  libraryId?: string;
+  libraryId?: LibraryFilter;
   path?: string;
   ignoredArticles?: string[];
   folders: { offset: number; limit: number };
@@ -41,18 +47,27 @@ export function createFoldersStore(engine: Engine) {
             LIMIT ${opts.folders.limit} OFFSET ${opts.folders.offset}`);
           return { rows, total: Number(count.total) };
         };
-        if (opts.libraryId === undefined) {
+        const ids = opts.libraryId === undefined
+          ? []
+          : libraryIds(opts.libraryId);
+        if (ids.length !== 1) {
+          await requireLibraries(q, opts.libraryId);
           return {
             folder: null,
             folders: await page(
-              `SELECT id AS "libraryId", '' AS path, name FROM libraries`,
+              `SELECT id AS "libraryId", '' AS path, name FROM libraries${
+                opts.libraryId === undefined
+                  ? ''
+                  : ` WHERE ${libraryPredicate('id', opts.libraryId)}`
+              }`,
             ),
             songs: { rows: [], total: 0 },
             revision: await catalogRevision(q),
           };
         }
+        const [libraryId] = ids;
         const [library] = await q.all<{ name: string; path: string }>(
-          `SELECT name, path FROM libraries WHERE id = ${esc(opts.libraryId)}`,
+          `SELECT name, path FROM libraries WHERE id = ${esc(libraryId)}`,
         );
         if (!library) throw new LibraryError('not_found', 'Library not found');
         const path = opts.path ?? '';
@@ -66,7 +81,7 @@ export function createFoldersStore(engine: Engine) {
         const relative = `substring(f.path, ${Array.from(root).length + 1})`;
         const ancestry = `regexp_replace(${relative}, '[^/]*$', '_')`;
         const indexed = `SELECT f.id, ${relative} AS rel FROM files f
-          WHERE f.library_id = ${esc(opts.libraryId)} AND starts_with(f.path, ${
+          WHERE f.library_id = ${esc(libraryId)} AND starts_with(f.path, ${
           esc(root)
         })
           AND ${relative} <> ''
@@ -87,7 +102,7 @@ export function createFoldersStore(engine: Engine) {
           }
         }
         const folders = await page(
-          `SELECT DISTINCT ${esc(opts.libraryId)} AS "libraryId",
+          `SELECT DISTINCT ${esc(libraryId)} AS "libraryId",
           ${esc(prefix)} || split_part(child, '/', 1) AS path,
           split_part(child, '/', 1) AS name
           FROM (${descendants}) descendants WHERE contains(child, '/')`,
@@ -107,7 +122,7 @@ export function createFoldersStore(engine: Engine) {
         );
         return {
           folder: {
-            libraryId: opts.libraryId,
+            libraryId,
             path,
             name: path === '' ? library.name : path.split('/').pop()!,
           },

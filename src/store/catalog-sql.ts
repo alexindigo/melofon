@@ -1,4 +1,29 @@
-import { esc } from './engine.ts';
+import { LibraryError } from '../library-errors.ts';
+import { esc, type Queries } from './engine.ts';
+
+export type LibraryFilter = string | readonly string[];
+
+export function libraryIds(filter: LibraryFilter): readonly string[] {
+  return typeof filter === 'string' ? [filter] : filter;
+}
+
+export function libraryPredicate(
+  column: string,
+  filter: LibraryFilter,
+): string {
+  const ids = libraryIds(filter);
+  return ids.length ? `${column} IN (${ids.map(esc).join(', ')})` : 'FALSE';
+}
+
+export async function requireLibraries(q: Queries, filter?: LibraryFilter) {
+  if (filter === undefined) return;
+  const rows = await q.all(
+    `SELECT id FROM libraries WHERE ${libraryPredicate('id', filter)}`,
+  );
+  if (rows.length !== new Set(libraryIds(filter)).size) {
+    throw new LibraryError('not_found', 'Library not found');
+  }
+}
 
 // Generic sorting policy: the caller supplies articles, core owns the key.
 // Unoptioned callers retain binary ordering; [] folds without stripping.
@@ -50,28 +75,30 @@ export function naturalKeySql(text: string): string {
 // expression holding the id. Core services outside this module (favourites)
 // scope through the same predicates.
 export const folderMembership = {
-  song: (idSql: string, folderId: string): string =>
+  song: (idSql: string, folderId: LibraryFilter): string =>
     `EXISTS (
        SELECT 1 FROM files ff
-       WHERE ff.id = ${idSql} AND ff.library_id = ${esc(folderId)}
+       WHERE ff.id = ${idSql} AND ${libraryPredicate('ff.library_id', folderId)}
      )`,
-  album: (idSql: string, folderId: string): string =>
+  album: (idSql: string, folderId: LibraryFilter): string =>
     `EXISTS (
        SELECT 1 FROM files ff
-       WHERE ff.album_id = ${idSql} AND ff.library_id = ${esc(folderId)}
+       WHERE ff.album_id = ${idSql} AND ${
+      libraryPredicate('ff.library_id', folderId)
+    }
      )`,
-  artist: (idSql: string, folderId: string): string =>
+  artist: (idSql: string, folderId: LibraryFilter): string =>
     `EXISTS (
        SELECT 1 FROM albums af JOIN files ff ON ff.album_id = af.id
        WHERE af.album_artist_id = ${idSql}
-         AND ff.library_id = ${esc(folderId)}
+         AND ${libraryPredicate('ff.library_id', folderId)}
      )`,
 };
 
 // Artist rows joined to their albums (`al`), limited to albums with a file in
 // this source: the artist appears when it has one, and its album count covers
 // only that source's albums (Navidrome's per-library artist stats).
-export function artistAlbumFolderFilter(folderId?: string): string {
+export function artistAlbumFolderFilter(folderId?: LibraryFilter): string {
   return folderId === undefined
     ? ''
     : ` AND ${folderMembership.album('al.id', folderId)}`;

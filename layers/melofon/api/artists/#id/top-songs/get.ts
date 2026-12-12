@@ -1,5 +1,6 @@
 import type { HatContext, HatRequest, SongRow } from '#melofon/types.ts';
 import { artistReferenceQuery } from '#melofon/artist-reference.ts';
+import { matchesLibrary } from '#melofon/browse.ts';
 import { browseArtwork } from '#melofon/browse-payloads.ts';
 
 export default async function (request: HatRequest, context: HatContext) {
@@ -18,7 +19,7 @@ export default async function (request: HatRequest, context: HatContext) {
   const songs: SongRow[] = [];
   for (const id of ids) {
     const song = await context.app.library.getSong(id);
-    if (song && (folderId === undefined || song.libraryId === folderId)) {
+    if (song && matchesLibrary(song.libraryId, folderId)) {
       songs.push(song);
     }
   }

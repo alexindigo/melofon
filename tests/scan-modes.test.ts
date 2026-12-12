@@ -101,7 +101,8 @@ Deno.test('quick scan: sidecar changes and prior unavailable files keep full-sca
     await f.scan();
     assertEquals((await f.rest('getSong', { id: song.id })).song.title, 'One');
     assertEquals(
-      (await f.getApi(`admin/scans/last/problems?library=${a.id}`)).problems[0]
+      (await f.getApi(`admin/scans/last/problems?libraryId=${a.id}`))
+        .problems[0]
         .kind,
       'tags_unreadable',
     );
