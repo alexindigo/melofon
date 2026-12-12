@@ -1,6 +1,7 @@
 import type {
   HatContext,
   HatRequest,
+  PlayerPlayback,
   PlayerQueueEntry,
   PlayerRow,
 } from './types.ts';
@@ -8,7 +9,8 @@ import { core, fail } from './errors.ts';
 import { fields } from './input.ts';
 import { decodeNumericId } from './ids.ts';
 import { source } from './libraries.ts';
-import { nowPlayingPayload, queueMediaPayload } from './now-playing.ts';
+import { currentPlaybackPayload, queueMediaPayload } from './now-playing.ts';
+import { playbackState } from './playback-state.ts';
 
 export function playerId(raw: string): number {
   const id = decodeNumericId(raw);
@@ -18,8 +20,11 @@ export function playerId(raw: string): number {
   return id;
 }
 
-export function playerSummary({ id, name, isDefault }: PlayerRow) {
-  return { id: String(id), name, isDefault };
+export function playerSummary(
+  { id, name, isDefault }: PlayerRow,
+  status: ReturnType<PlayerPlayback['playerView']>,
+) {
+  return { id: String(id), name, isDefault, state: playbackState(status) };
 }
 
 export function playerSpeakerPayload(
@@ -60,9 +65,8 @@ export function playerPayload(context: HatContext, id: number) {
   const status = playback.playerView();
   const current = playback.serverNowPlayingView();
   return {
-    ...playerSummary(row),
+    ...playerSummary(row, status),
     queueVersion: playback.queueView().version,
-    state: status.state,
     repeat: status.repeat,
     consume: status.consume,
     shuffle: status.shuffle,
@@ -73,7 +77,7 @@ export function playerPayload(context: HatContext, id: number) {
     capabilities: status.capabilities,
     current: current === null ? null : {
       entryId: String(current.entryId),
-      ...nowPlayingPayload(current),
+      ...currentPlaybackPayload(current),
     },
     speakers: context.app.players.members(id).map(playerSpeakerPayload),
   };

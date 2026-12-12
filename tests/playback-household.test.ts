@@ -292,7 +292,7 @@ Deno.test('household aggregate reads each engine and app once over HTTP and surv
     engines[0].stop();
     const stopped = await read();
     assertEquals(stopped.map((row) => row.kind), ['server']);
-    assertEquals(stopped[0].state, 'paused');
+    assertEquals(stopped[0].state, 'stopped');
     assert(subscriptions === 1 && unsubscribes === 0);
   } finally {
     await Promise.all(engines.map((engine) => engine.close()));

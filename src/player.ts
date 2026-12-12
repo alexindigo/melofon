@@ -132,6 +132,8 @@ export type SourceOutcome = 'eof' | 'transport-error' | 'decode-error';
 
 export interface PlayerStatus {
   state: PlayerState;
+  /** Stop retained a resumable position without changing the engine state. */
+  stoppedAtBookmark?: true;
   crossfadeMs: number;
   repeat: RepeatMode;
   consume: boolean;
@@ -396,7 +398,7 @@ export interface Player {
    * the queue item at that 0-based index (OwnTone playback_from_position),
    * clamped into range; omitted → current (or queue head after stop). */
   play(fromPosition?: number): void;
-  pause(): void;
+  pause(intent?: 'pause' | 'stop'): void;
   /** Terminal reset for exhaustion. The public stop command preserves via pause. */
   stop(): void;
   toggle(): void;
@@ -650,6 +652,7 @@ export function createPlayer(options: {
   let version = 0;
   let nextId = 1;
   let state: PlayerState = 'stop';
+  let stoppedAtBookmark = false;
   let repeat: RepeatMode = 'off';
   let consume = false;
   let shuffle = false;
@@ -1126,6 +1129,7 @@ export function createPlayer(options: {
     baseProgressMs = 0;
     startedAt = monotonicNow();
     state = 'play';
+    stoppedAtBookmark = false;
     anchor(true);
   };
 
@@ -1155,14 +1159,17 @@ export function createPlayer(options: {
       discontinuity();
       startedAt = monotonicNow();
       state = 'play';
+      stoppedAtBookmark = false;
       anchor();
       return;
     }
     if (state === 'stop') startNewAt(currentIndex ?? 0, currentEntry()?.id);
   };
 
-  const doPause = () => {
-    if (state !== 'play') return;
+  const doPause = (intent: 'pause' | 'stop' = 'pause') => {
+    if (state === 'stop') return;
+    stoppedAtBookmark = intent === 'stop';
+    if (state === 'pause') return;
     baseProgressMs = progressMs();
     discontinuity();
     state = 'pause';
@@ -1172,6 +1179,7 @@ export function createPlayer(options: {
   const doStop = () => {
     discontinuity();
     state = 'stop';
+    stoppedAtBookmark = false;
     currentIndex = null;
     baseProgressMs = 0;
     clock = null;
@@ -1423,6 +1431,7 @@ export function createPlayer(options: {
       const entry = state === 'stop' ? null : currentEntry();
       return {
         state,
+        ...(stoppedAtBookmark && { stoppedAtBookmark: true as const }),
         repeat,
         consume,
         shuffle,
@@ -1594,9 +1603,8 @@ export function createPlayer(options: {
       doPlay(fromPosition);
     },
 
-    pause() {
-      if (state !== 'play') return;
-      doPause();
+    pause(intent) {
+      doPause(intent);
     },
 
     stop() {
@@ -1669,8 +1677,9 @@ export function createPlayer(options: {
     restart() {
       if (currentIndex === null) return;
       const paused = state === 'pause';
+      const intent = stoppedAtBookmark ? 'stop' : 'pause';
       startAt(currentIndex);
-      if (paused) doPause();
+      if (paused) doPause(intent);
     },
 
     setShuffle,
@@ -1719,6 +1728,7 @@ export function createPlayer(options: {
       baseProgressMs = Math.min(Math.max(0, Math.round(target)), length);
       startedAt = monotonicNow();
       state = 'play'; // OwnTone starts playback after a seek
+      stoppedAtBookmark = false;
       anchor(restart);
       return true;
     },
@@ -1786,13 +1796,14 @@ export function createPlayer(options: {
       if (at < 0) return;
       const previous = currentEntry()?.id;
       const paused = state === 'pause';
+      const intent = stoppedAtBookmark ? 'stop' : 'pause';
       items = items.filter((entry) => entry.id !== entryId);
       version++;
       if (previous === entryId) {
         if (at >= items.length) doStop();
         else {
           startNewAt(at, previous);
-          if (paused) doPause();
+          if (paused) doPause(intent);
         }
       } else if (currentIndex !== null && at < currentIndex) currentIndex--;
       forgetOccurrence(entryId);
@@ -1880,6 +1891,7 @@ export function createPlayer(options: {
         if (index <= savedCursor) historyCursor++;
       }
       const index = snapshot.currentIndex;
+      stoppedAtBookmark = false;
       if (snapshot.state === 'stop' || index === null || items.length === 0) {
         // Stopped (or nothing to point at): queue restored, playback not.
         state = 'stop';

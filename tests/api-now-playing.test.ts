@@ -572,7 +572,7 @@ Deno.test('household now-playing: OwnTone commands, selected speakers and comman
     for (const observer of t.observers) {
       const rows = (await t.read(observer)).nowPlaying;
       assertEquals(rows.length, 1);
-      assertEquals(rows[0].state, 'paused');
+      assertEquals(rows[0].state, 'stopped');
     }
   } finally {
     await t.close();

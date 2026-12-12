@@ -235,7 +235,7 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
     }
 
     server = await boot(`${dir}/db`);
-    const home = { id: '1', name: 'Home', isDefault: true };
+    const home = { id: '1', name: 'Home', isDefault: true, state: 'paused' };
     assertEquals((await server.native('/players')).players, [home]);
     const initial = (await server.native('/players/1')).player;
     assertEquals(
@@ -247,7 +247,7 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
         initial.consume,
         initial.current.entryId,
       ],
-      ['pause', 4321, 'all', true, false, '9'],
+      ['paused', 4321, 'all', true, false, '9'],
     );
     assertEquals(
       initial.speakers.map((s: { id: string }) => s.id).sort(),
@@ -286,7 +286,7 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
       restoredHome.state,
       restoredHome.positionMs,
       restoredHome.current.entryId,
-    ], ['pause', 4321, '9']);
+    ], ['paused', 4321, '9']);
     assertEquals(
       await server.own('/queue'),
       queue,
@@ -306,10 +306,10 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
     await until(() =>
       receivers[0].sessions.some((s) => s.audioPayloads.length >= 8)
     );
-    assertEquals((await server.native('/players/1')).player.state, 'play');
+    assertEquals((await server.native('/players/1')).player.state, 'playing');
     assertEquals(
       (await server.native(`/players/${kitchen.id}`)).player.state,
-      'stop',
+      'stopped',
     );
     assertEquals(
       receivers[1].sessions.length,
@@ -328,10 +328,10 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
       'Home audio decodes at its receiver',
     );
     await server.own('/player/pause', 'PUT');
-    assertEquals((await server.native('/players/1')).player.state, 'pause');
+    assertEquals((await server.native('/players/1')).player.state, 'paused');
     assertEquals(
       (await server.native(`/players/${kitchen.id}`)).player.state,
-      'stop',
+      'stopped',
     );
     // Native commands reach the same physical consumer, not just an engine DTO.
     await server.native('/players/1/stop', 'POST', {});
@@ -363,10 +363,10 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
     await server.native('/players/1/restart', 'POST', {});
     const restarted = (await server.native('/players/1')).player;
     assertEquals(restarted.current.entryId, stopped.current.entryId);
-    assertEquals(restarted.state, 'play');
+    assertEquals(restarted.state, 'playing');
     assert(restarted.positionMs < 3000);
     await server.native('/players/1/pause', 'POST', {});
-    assertEquals((await server.native('/players/1')).player.state, 'pause');
+    assertEquals((await server.native('/players/1')).player.state, 'paused');
     await server.native('/players/1', 'PATCH', {
       repeat: 'single',
       consume: true,
@@ -377,7 +377,7 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
     assertEquals([modes.repeat, modes.consume, modes.state], [
       'single',
       true,
-      'pause',
+      'paused',
     ]);
     // Core expands a native collection and starts its first new occurrence all
     // the way through production composition to decoded receiver audio.
@@ -391,7 +391,7 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
     assert(added.count > 0);
     const addedState = (await server.native('/players/1')).player;
     assertEquals(addedState.current.entryId, added.items[0].entryId);
-    assertEquals(addedState.state, 'play');
+    assertEquals(addedState.state, 'playing');
     await until(() =>
       receivers[0].sessions.slice(sessionsBeforeAdd).some((s) =>
         s.audioPayloads.length >= 8
@@ -422,7 +422,7 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
     const afterRemove = (await server.native('/players/1')).player;
     assertEquals([afterRemove.current.entryId, afterRemove.state], [
       nextId,
-      'play',
+      'playing',
     ]);
     await until(() =>
       addedSession.flushes > priorFlushes &&
@@ -452,7 +452,7 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
         await server.native('/players/1/queue?view=all'),
         sourceQueue,
       );
-      assertEquals((await server.native('/players/1')).player.state, 'play');
+      assertEquals((await server.native('/players/1')).player.state, 'playing');
     }
     const kitchenQueue = await server.native(
       `/players/${kitchen.id}/queue?view=all`,
@@ -465,7 +465,7 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
     );
     assertEquals(
       (await server.native(`/players/${kitchen.id}`)).player.state,
-      'pause',
+      'paused',
     );
     await until(() =>
       successorSession.audioPayloads.length >= copyPayloads + 8
@@ -488,7 +488,7 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
     );
     assertEquals(
       (await server.native(`/players/${kitchen.id}`)).player.state,
-      'pause',
+      'paused',
     );
     const kitchenSessions = receivers[1].sessions.length;
     // Stream storage may still be releasing, but admission is per player.
@@ -521,10 +521,10 @@ Deno.test('players cold HTTP: v0.2.0 upgrade, Kitchen membership survives restar
         copiedAudio.audioPayloads.slice(0, 8),
       ).some((sample) => sample !== 0),
     );
-    assertEquals((await server.native('/players/1')).player.state, 'pause');
+    assertEquals((await server.native('/players/1')).player.state, 'stopped');
     assertEquals(
       (await server.native(`/players/${kitchen.id}`)).player.state,
-      'play',
+      'playing',
     );
   } finally {
     await server?.stop();
@@ -683,7 +683,7 @@ Deno.test('controls cold HTTP: edit up next, resume stopped bookmark after resta
     await server.native(`${home}/stop`, 'POST', {});
     const stopped = (await server.native(home)).player;
     assertEquals([stopped.state, stopped.current.entryId], [
-      'pause',
+      'stopped',
       currentId,
     ]);
     assert(stopped.positionMs >= 7000);
@@ -699,7 +699,7 @@ Deno.test('controls cold HTTP: edit up next, resume stopped bookmark after resta
       restored.current.entryId,
       restored.positionMs,
     ], [
-      'pause',
+      'paused',
       currentId,
       stopped.positionMs,
     ]);
@@ -721,7 +721,10 @@ Deno.test('controls cold HTTP: edit up next, resume stopped bookmark after resta
       ),
     );
     const playing = (await server.native(home)).player;
-    assertEquals([playing.state, playing.current.entryId], ['play', currentId]);
+    assertEquals([playing.state, playing.current.entryId], [
+      'playing',
+      currentId,
+    ]);
     assert(playing.positionMs >= stopped.positionMs);
     assert(
       playing.positionMs <=
@@ -746,8 +749,8 @@ Deno.test('controls cold HTTP: edit up next, resume stopped bookmark after resta
         ).flat(),
       );
       assertEquals(await server.native(`${home}/queue?view=all`), edited);
-      assertEquals((await server.native(home)).player.state, 'play');
-      assertEquals((await server.native(destination)).player.state, 'pause');
+      assertEquals((await server.native(home)).player.state, 'playing');
+      assertEquals((await server.native(destination)).player.state, 'paused');
       await until(() => resumed.audioPayloads.length >= packets + 8);
       assertEquals([
         receivers[0].sessions.length,
@@ -795,7 +798,7 @@ Deno.test('controls cold HTTP: edit up next, resume stopped bookmark after resta
         decodeReceiverAudio(session.sdp, session.audioPayloads.slice(0, 8))
           .some((sample) => sample !== 0),
       );
-      assertEquals((await server.native(paths[i])).player.state, 'play');
+      assertEquals((await server.native(paths[i])).player.state, 'playing');
     }
     for (const path of paths) await server.native(`${path}/stop`, 'POST', {});
     await until(() =>

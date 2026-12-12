@@ -40,7 +40,7 @@ test('both fresh resumable players restore independent nonzero scheduled origins
     });
     for (const id of [1, 2]) {
       const { player } = await f.server.call(`/players/${id}`);
-      assertEquals(player.state, 'play');
+      assertEquals(player.state, 'playing');
       assertEquals(
         player.positionMs,
         id * 100,
@@ -95,7 +95,7 @@ test('clear/delete/recreate and default changes never retarget B existing stream
     await f.server.call(`/players/${created.id}/play`, 'POST', {});
     const current = (await f.server.call('/players/2')).player;
     assertEquals(current.current.entryId, peer.current.entryId);
-    assertEquals(current.state, 'play');
+    assertEquals(current.state, 'playing');
     assertEquals(f.receivers[2].sessions.length, 1);
     assertEquals([session.flushes, session.teardowns, session.closedAtMs], [
       0,
@@ -145,7 +145,7 @@ test('last-speaker loss pauses A at its independently scheduled bookmark without
     await f.server.call('/players/1/speakers/1', 'DELETE');
     const after = receiver.nowMs();
     const { player } = await f.server.call('/players/1');
-    assertEquals(player.state, 'pause');
+    assertEquals(player.state, 'paused');
     await f.persistence.drain();
     assertEquals(
       (await f.server.f.store.playback.loadPlayerState(1))!.positionMs,
@@ -168,7 +168,7 @@ test('last-speaker loss pauses A at its independently scheduled bookmark without
       player.positionMs >= low && player.positionMs <= high,
       `bookmark ${player.positionMs} agrees with wire schedule ${low}..${high}`,
     );
-    assertEquals((await f.server.call('/players/2')).player.state, 'play');
+    assertEquals((await f.server.call('/players/2')).player.state, 'playing');
     await until(() => f.players.get(2).playerView().state === 'stop');
     const trace = f.traces.find((t) => t.ports.has(f.receivers[2].port))!;
     exact(

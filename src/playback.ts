@@ -626,6 +626,7 @@ export function createPlayback(deps: {
       startedAtMs: status.clock.startedAtMs,
       reportedAtMs: status.clock.reportedAtMs,
       state: status.state === 'play' ? 'playing' : 'paused',
+      ...(status.stoppedAtBookmark && { stoppedAtBookmark: true as const }),
       playbackRate: status.playbackRate,
     };
   };
@@ -1100,7 +1101,7 @@ export function createPlayback(deps: {
       }
     }
     cutting = cutoff ? mapping : undefined;
-    player.pause();
+    player.pause(intent);
     cutting = undefined;
     if (!cutoff || !mapping) return;
     generation = player.status().generation;
@@ -1975,7 +1976,7 @@ export function createPlayback(deps: {
         ) {
           // Matching sink completion terminates an unknown-length catalog
           // source, but never grants natural advancement or consumes it.
-          player.pause();
+          player.pause('stop');
           record(
             'stop',
             undefined,

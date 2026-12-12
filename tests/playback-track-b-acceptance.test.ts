@@ -324,7 +324,7 @@ test('Stop saves actual native cutoffs and a cold graph restores independent exa
         Number(cutoff.progress.sourceFrames) * 1000 / 44100,
       );
       const { player } = await f.server.call(`/players/${id}`);
-      assertEquals([player.state, player.positionMs], ['pause', expected]);
+      assertEquals([player.state, player.positionMs], ['stopped', expected]);
       bookmarks.push(expected);
     }
     await f.persistence.drain();
@@ -338,7 +338,7 @@ test('Stop saves actual native cutoffs and a cold graph restores independent exa
     for (const id of [1, 2]) {
       const { player } = await f.server.call(`/players/${id}`);
       assertEquals([player.state, player.positionMs, player.crossfadeMs], [
-        'pause',
+        'paused',
         bookmarks[id - 1],
         id === 1 ? 100 : 0,
       ]);
@@ -522,7 +522,7 @@ test('speculative failure never turns healthy A tail into a fade or disturbs B',
     );
     assertEquals((await f.server.call('/players/1')).player.positionMs, 0);
     for (const i of [0, 1]) complete(f, i, f.waves[0].subarray(44));
-    assertEquals((await f.server.call('/players/2')).player.state, 'play');
+    assertEquals((await f.server.call('/players/2')).player.state, 'playing');
     await until(() => f.players.get(2).playerView().state === 'stop');
     complete(f, 2, f.waves[1].subarray(44));
     assertEquals(f.receivers[2].sessions.length, 1);

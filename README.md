@@ -326,6 +326,9 @@ Signed-in clients send `POST /api/v1/players/{id}/{command}` for `play`, `pause`
 /api/v1/players/{id}/seek` with exactly one integer millisecond field:
 `{"positionMs": 30000}` (absolute, nonnegative) or `{"seekMs": -10000}`
 (relative). Commands return 204; read `GET /api/v1/players/{id}` for state.
+Native player summaries, details, now-playing rows and app playback reports
+use `starting`, `playing`, `paused` and `stopped`. A stop that keeps a resume
+bookmark still reports `stopped`; player details do not repeat state in `current`.
 `PATCH` that player with `{"repeat": "off"|"all"|"single", "consume": true|false, "crossfadeMs": 0}`
 to change saved modes or crossfade, optionally alongside `name`; it returns
 the updated player. Starting without a speaker returns `no_target`. Players with

@@ -30,6 +30,7 @@ Deno.test('API cache: sign-in and authenticated JSON are private and not stored'
       Promise.resolve({
         players: {
           list: () => [{ id: 1, name: 'Home', isDefault: true }],
+          get: () => ({ playerView: () => ({ state: 'stop' }) }),
         },
       }),
   });

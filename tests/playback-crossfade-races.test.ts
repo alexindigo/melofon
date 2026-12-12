@@ -250,7 +250,7 @@ for (const phase of ['before', 'during', 'after'] as const) {
           assertEquals(admission.progress.sourceFrames, heldFrames);
         }
         if (action === 'clear') {
-          assertEquals((await c.current()).state, 'stop');
+          assertEquals((await c.current()).state, 'stopped');
           await c.add([f.songIds[2]]);
           index = 2;
           await c.command('play');

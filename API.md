@@ -1216,11 +1216,16 @@ to follow these resources; playback writes can also invalidate `now-playing`
 when they change the current item, clock or commander.
 
 ```ts
-type PlayerSummary = { id: string; name: string; isDefault: boolean };
+type PlaybackState = 'starting' | 'playing' | 'paused' | 'stopped';
+type PlayerSummary = {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  state: PlaybackState;
+};
 type PlayerSpeaker = { id: string; name: string; linked: boolean };
 type PlayerDetails = PlayerSummary & {
   queueVersion: number;
-  state: 'play' | 'pause' | 'stop';
   repeat: 'off' | 'all' | 'single';
   consume: boolean;
   shuffle: boolean;
@@ -1229,14 +1234,16 @@ type PlayerDetails = PlayerSummary & {
   positionMs: number;
   durationMs: number;
   capabilities: { live: boolean; seekable: boolean };
-  current: (ServerNowPlaying & { entryId: string }) | null;
+  current: (Omit<ServerNowPlaying, 'state'> & { entryId: string }) | null;
   speakers: PlayerSpeaker[];
 };
 ```
 
 `ServerNowPlaying` is defined under the household now-playing read below.
-`durationMs` is 0 when unknown or stopped; a stopped player has no current
-occurrence. `shuffle` is the player's saved on/off flag (default `false`),
+Playback state is on the player, not repeated inside `current`. `durationMs`
+is 0 when unknown or there is no current occurrence. A stopped player can
+retain a current occurrence and its resume position. `shuffle` is the player's
+saved on/off flag (default `false`),
 separate from the server-wide shuffle method in [Settings](#settings).
 
 #### `GET /api/v1/players`
@@ -1248,7 +1255,9 @@ Example from `tests/api-players.test.ts`:
 
 ```json
 {
-  "players": [{ "id": "1", "name": "Home", "isDefault": true }],
+  "players": [
+    { "id": "1", "name": "Home", "isDefault": true, "state": "stopped" }
+  ],
   "offset": 0,
   "limit": 1,
   "total": 1
@@ -1325,7 +1334,7 @@ Emits `players` (`state`).
 #### `POST /api/v1/players/{id}/stop`
 
 **Signed in.** No body or JSON `{}`. Release playback while keeping the bookmark
-and speaker membership. A retained current item reports state `"pause"`,
+and speaker membership. With a retained current item the player reports `"stopped"`,
 so the next play can resume it. Emits `players` (`state`).
 
 #### `POST /api/v1/players/{id}/next`
@@ -1616,7 +1625,7 @@ type NowPlayingClock = {
   positionMs: number | null;
   startedAtMs: number | null;
   reportedAtMs: number;
-  state: 'starting' | 'playing' | 'paused';
+  state: PlaybackState;
   playbackRate: number;
 };
 type ServerNowPlaying = PlaybackMedia & NowPlayingClock & {
@@ -1635,7 +1644,8 @@ type AppNowPlaying = PlaybackMedia & NowPlayingClock & {
 };
 ```
 
-Server rows describe household players with current items; `commander`
+Server rows describe household players with current items, including stopped
+players with a bookmark; `commander`
 identifies the last attributed user when known. App rows use the client label
 (session device name for a native report), not a session ID. `appPlayerId`
 is the household view's app identity, not a player control ID. The

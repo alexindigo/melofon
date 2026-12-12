@@ -74,7 +74,7 @@ for (const restore of [false, true]) {
       );
       for (const id of [1, 2]) {
         const { player } = await f.server.call(`/players/${id}`);
-        assertEquals(player.state, 'play');
+        assertEquals(player.state, 'playing');
         assert(player.current.song.id);
         assert(player.positionMs >= 0);
         assert(player.positionMs <= player.durationMs);
@@ -197,7 +197,7 @@ test('A pause/seek/Stop/next/EOF/failure/volume/default commands cannot disturb 
       await f.server.call(path, method, body);
       const current = (await f.server.call('/players/2')).player;
       assertEquals(current.current.entryId, peer.current.entryId);
-      assertEquals(current.state, 'play');
+      assertEquals(current.state, 'playing');
       assert(current.positionMs >= peer.positionMs);
       assertEquals(f.receivers[2].sessions.length, 1);
       assertEquals([session.flushes, session.teardowns, session.closedAtMs], [
@@ -209,11 +209,11 @@ test('A pause/seek/Stop/next/EOF/failure/volume/default commands cannot disturb 
       peer = current;
     }
     await until(() => f.players.get(1).playerView().state === 'stop');
-    assertEquals((await f.server.call('/players/2')).player.state, 'play');
+    assertEquals((await f.server.call('/players/2')).player.state, 'playing');
     f.failSources.add('A.wav');
     await f.server.call('/players/1/play', 'POST', {});
     await until(() => f.players.get(1).playerView().state === 'pause');
-    assertEquals((await f.server.call('/players/2')).player.state, 'play');
+    assertEquals((await f.server.call('/players/2')).player.state, 'playing');
     await until(() => f.players.get(2).playerView().state === 'stop');
     const trace = f.traces.find((t) => t.ports.has(f.receivers[2].port))!;
     exact(

@@ -300,7 +300,7 @@ test(failedFree, async () => {
     )!;
     const receiver = f.receivers[Number(failed) - 1],
       sessions = receiver.sessions.length;
-    assertEquals((await f.server.call('/players/1')).player.state, 'pause');
+    assertEquals((await f.server.call('/players/1')).player.state, 'stopped');
     await assertRejects(
       () => f.boots.get(1)!.close(),
       AggregateError,
@@ -321,7 +321,7 @@ test(failedFree, async () => {
       0,
       null,
     ]);
-    assertEquals((await f.server.call('/players/2')).player.state, 'play');
+    assertEquals((await f.server.call('/players/2')).player.state, 'playing');
     await until(() => f.players.get(2).playerView().state === 'stop');
     exact(
       b.audio.scheduledRealAudio(session, f.receivers[2].nowMs()),

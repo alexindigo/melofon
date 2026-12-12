@@ -238,7 +238,7 @@ for (const repeat of ['off', 'all', 'single'] as const) {
           );
         } else if (repeat === 'off') {
           await until(() => f.playback.playerView().state === 'stop');
-          assertEquals((await c.current()).state, 'stop');
+          assertEquals((await c.current()).state, 'stopped');
           assertEquals(f.playback.queueView().items.length, consume ? 0 : 2);
         }
         const completed = repeat === 'single' ? 1 : 2;
@@ -284,7 +284,7 @@ for (const repeat of ['off', 'all', 'single'] as const) {
         await c.modes(repeat, consume);
         await c.command('play');
         await until(() => f.playback.playerView().state === 'stop');
-        assertEquals((await c.current()).state, 'stop');
+        assertEquals((await c.current()).state, 'stopped');
         assertEquals(
           opened.map((source) => source.entryId),
           entries.map((entry) => entry.id),
@@ -372,13 +372,13 @@ test('manual next, previous and restart remain separate under repeat-single and 
     await c.command('pause');
     await c.command('restart');
     const paused = await c.current();
-    assertEquals(paused.state, 'pause');
+    assertEquals(paused.state, 'paused');
     assertEquals(paused.current.entryId, String(entries[1].id));
     assertEquals(paused.positionMs, 0);
     await c.command('next');
     assertEquals(
       (await c.current()).state,
-      'stop',
+      'stopped',
       'manual next never wraps or repeats',
     );
     assertEquals(
@@ -553,7 +553,7 @@ for (const command of ['seek', 'restart', 'stop', 'next'] as const) {
       assertEquals(f.playback.playerView().generation, generation);
       assertEquals(
         (await c.current()).state,
-        command === 'stop' ? 'pause' : 'play',
+        command === 'stop' ? 'stopped' : 'playing',
       );
       assertEquals((await c.current()).current.entryId, before.current.entryId);
       await libraryProof();
@@ -706,7 +706,7 @@ test('held failure successor acquisition is joined and cannot override a newer S
     await until(() => settled);
     await f.playback.close();
     assertEquals(f.playback.playerView().generation, generation);
-    assertEquals((await c.current()).state, 'pause');
+    assertEquals((await c.current()).state, 'stopped');
     assertEquals((await c.current()).current.entryId, String(entryId));
     assertEquals(opened.map((source) => source.entryId), [entryId]);
     await libraryProof();

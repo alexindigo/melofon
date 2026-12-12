@@ -1,5 +1,6 @@
 // Structural ports only: hats never import core or its store.
 import type { PathfinderRequest } from '@pathfinder/pathfinder';
+import type { PlaybackState } from './playback-state.ts';
 
 export type HatRequest = PathfinderRequest<Record<string, string>>;
 type PageWindow = { offset: number; limit: number };
@@ -549,7 +550,7 @@ export interface SessionPlaybackReport {
   run: number;
   /** Nonnegative increasing counter within the run; reuse on retry. */
   sequence: number;
-  state: 'starting' | 'playing' | 'paused' | 'stopped';
+  state: PlaybackState;
   positionMs: number;
   playbackRate: number;
   ignoreScrobble: boolean;
@@ -624,7 +625,7 @@ export type NowPlayingViewRow =
     positionMs: number | null;
     startedAtMs: number | null;
     reportedAtMs: number;
-    state: 'starting' | 'playing' | 'paused';
+    state: Exclude<PlaybackState, 'stopped'>;
     playbackRate: number;
   }
   & (
@@ -655,6 +656,7 @@ export type NowPlayingViewRow =
       playerId: number;
       playerName: string;
       label: string;
+      stoppedAtBookmark?: true;
       commander: { id: string; username: string } | null;
       speakers: { id: string; name: string }[];
     }
@@ -724,6 +726,7 @@ export interface PlayerPlayback {
   setVolume(options: { volume: number }, source?: Source): Promise<void>;
   playerView(): {
     state: 'play' | 'pause' | 'stop';
+    stoppedAtBookmark?: true;
     repeat: 'off' | 'all' | 'single';
     consume: boolean;
     shuffle: boolean;

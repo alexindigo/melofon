@@ -1,8 +1,22 @@
 import type { NowPlayingViewRow, PlayerQueueEntry } from './types.ts';
 import { songDetail } from './browse-payloads.ts';
+import { playbackState } from './playback-state.ts';
 
 /** Reuse catalog labels, explicitly selecting household-safe display facts. */
 export function nowPlayingPayload(row: NowPlayingViewRow) {
+  return {
+    ...currentPlaybackPayload(row),
+    state: playbackState({
+      state: row.state,
+      stoppedAtBookmark: row.kind === 'server'
+        ? row.stoppedAtBookmark
+        : undefined,
+    }),
+  };
+}
+
+/** Player detail already has a state at the top level. */
+export function currentPlaybackPayload(row: NowPlayingViewRow) {
   return {
     ...(row.kind === 'app'
       ? {
@@ -23,7 +37,6 @@ export function nowPlayingPayload(row: NowPlayingViewRow) {
     positionMs: row.positionMs,
     startedAtMs: row.startedAtMs,
     reportedAtMs: row.reportedAtMs,
-    state: row.state,
     playbackRate: row.playbackRate,
   };
 }

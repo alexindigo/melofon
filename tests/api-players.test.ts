@@ -880,7 +880,7 @@ Deno.test('queue copy HTTP replaces the other queue with new ids, bookmark and m
       before.itemProgressMs,
       'single',
       true,
-      'pause',
+      'paused',
       true,
     ]);
     assertEquals(target.playerView().volume, 31);
@@ -954,7 +954,7 @@ Deno.test('queue copy HTTP replace preserves destination play or pause, starts o
       const state =
         (await t.read(`/api/v1/players/${kitchen.id}`, credential)).player;
       assertEquals([state.state, state.positionMs, state.current.song.id], [
-        startPlaying || !paused ? 'play' : 'pause',
+        startPlaying || !paused ? 'playing' : 'paused',
         200,
         t.songs[1].id,
       ]);
@@ -1075,7 +1075,7 @@ Deno.test('queue copy HTTP adds the whole ordered queue at end, next or position
       addedState.state,
       addedState.current.media.kind,
       addedState.positionMs,
-    ], ['play', 'web', 0]);
+    ], ['playing', 'web', 0]);
     assertEquals(
       target.playerView().current!.id,
       target.queueView().items[2].id,
@@ -1682,7 +1682,13 @@ Deno.test('queue edit HTTP removes current into its successor preserving play or
         state.state,
         state.repeat,
         state.consume,
-      ], [String(entries[1].id), 0, paused ? 'pause' : 'play', 'single', true]);
+      ], [
+        String(entries[1].id),
+        0,
+        paused ? 'paused' : 'playing',
+        'single',
+        true,
+      ]);
       if (lease) assert(lease.signal.aborted);
       await t.command(
         `${path}/queue/items/${entries[1].id}`,
@@ -2827,7 +2833,7 @@ Deno.test('players HTTP lifecycle is shared by cookie and Bearer users on non-lo
         ? '/api/v1/players'
         : '/_melofon/api/v1/players';
       assertEquals(await t.read(base, credential), {
-        players: [{ id: '1', name: 'Home', isDefault: true }],
+        players: [{ id: '1', name: 'Home', isDefault: true, state: 'stopped' }],
         offset: 0,
         limit: 1,
         total: 1,
@@ -2837,10 +2843,10 @@ Deno.test('players HTTP lifecycle is shared by cookie and Bearer users on non-lo
       }, 201);
       const id = created.player.id;
       assertEquals(created, {
-        player: { id, name: 'Kitchen', isDefault: false },
+        player: { id, name: 'Kitchen', isDefault: false, state: 'stopped' },
       });
       const initial = (await t.read(`${base}/${id}`, credential)).player;
-      assertEquals(initial.state, 'stop');
+      assertEquals(initial.state, 'stopped');
       assertEquals(initial.current, null);
       assertEquals(initial.speakers, []);
       const renamed = await t.command(`${base}/${id}`, 'PATCH', credential, {
@@ -2971,7 +2977,7 @@ Deno.test('players HTTP moves and releases adopted and temporary speakers, retai
     await t.command(path(kitchen.id, 'one'), 'PUT', b.credential, {}, 200);
     await t.command(path(kitchen.id, 'one'), 'PUT', b.credential, {}, 200);
     const home = (await t.read('/api/v1/players/1', a.credential)).player;
-    assertEquals(home.state, 'pause');
+    assertEquals(home.state, 'paused');
     assertEquals(home.positionMs, 100);
     assertEquals(home.current.entryId, String(queue.items[0].id));
     assertEquals(home.current.commander, {
@@ -3323,7 +3329,7 @@ Deno.test('player commands HTTP preserve per-player bookmarks, previous/restart 
       const command = (name: string, body: unknown = {}) =>
         t.command(`${path}/${name}`, 'POST', credential, body);
       await command('play');
-      assertEquals((await state()).state, 'play');
+      assertEquals((await state()).state, 'playing');
       assertEquals((await state()).current.entryId, String(entries[0].id));
       await command('seek', { positionMs: 100 });
       assertEquals((await state()).positionMs, 100);
@@ -3333,12 +3339,12 @@ Deno.test('player commands HTTP preserve per-player bookmarks, previous/restart 
       assertEquals((await state()).positionMs, 75);
       await command('pause');
       assertEquals([(await state()).state, (await state()).positionMs], [
-        'pause',
+        'paused',
         75,
       ]);
       await command('restart');
       assertEquals([(await state()).state, (await state()).positionMs], [
-        'pause',
+        'paused',
         0,
       ]);
       await command('play');
@@ -3349,7 +3355,7 @@ Deno.test('player commands HTTP preserve per-player bookmarks, previous/restart 
       await command('restart');
       assertEquals((await state()).current.entryId, String(entries[1].id));
       assertEquals([(await state()).state, (await state()).positionMs], [
-        'play',
+        'playing',
         0,
       ]);
       await command('previous');
@@ -3360,15 +3366,29 @@ Deno.test('player commands HTTP preserve per-player bookmarks, previous/restart 
       assertEquals((await state()).positionMs, 0);
       await command('seek', { positionMs: 100 });
       await command('stop');
-      assertEquals([(await state()).state, (await state()).positionMs], [
-        'pause',
+      const stopped = await state();
+      assertEquals([stopped.state, stopped.positionMs], ['stopped', 100]);
+      assertEquals(stopped.current.entryId, String(entries[0].id));
+      assert(!('state' in stopped.current));
+      assertEquals(stopped.speakers[0].id, `speaker-${id}`);
+      const { players } = await t.read(`${base}/players`, credential);
+      assertEquals(
+        players.find((row: { id: string }) => row.id === String(id))?.state,
+        'stopped',
+      );
+      const { nowPlaying } = await t.read(`${base}/now-playing`, credential);
+      const row = nowPlaying.find((row: { playerId?: string }) =>
+        row.playerId === String(id)
+      );
+      assert(row);
+      assertEquals([row.state, row.positionMs, row.song.id], [
+        'stopped',
         100,
+        t.songs[0].id,
       ]);
-      assertEquals((await state()).current.entryId, String(entries[0].id));
-      assertEquals((await state()).speakers[0].id, `speaker-${id}`);
       await command('play');
       assertEquals([(await state()).state, (await state()).positionMs], [
-        'play',
+        'playing',
         100,
       ]);
       assertEquals((await state()).current.commander, {
@@ -3397,11 +3417,11 @@ Deno.test('write contract: transport returns 204 and state is read from player d
     await t.addSpeaker('transport');
     await t.players.join(1, 'transport');
     await t.players.get(1).queueAdd(t.songs, { play: true });
-    assertEquals((await t.read(path, credential)).player.state, 'play');
+    assertEquals((await t.read(path, credential)).player.state, 'playing');
     const response = await t.f.json(`${path}/pause`, 'POST', {}, credential);
     assertEquals(response.status, 204);
     assertEquals(response.body, null);
-    assertEquals((await t.read(path, credential)).player.state, 'pause');
+    assertEquals((await t.read(path, credential)).player.state, 'paused');
   } finally {
     await t.close();
   }
@@ -3429,7 +3449,7 @@ Deno.test('write contract: zero-argument commands accept no body or a JSON objec
       await t.players.get(1).queueAdd(t.songs, { play: true, clear: true });
       const pause = await send(`${player}/pause`, 'POST');
       assertEquals(pause.status, 204, await pause.clone().text());
-      assertEquals((await t.read(player, credential)).player.state, 'pause');
+      assertEquals((await t.read(player, credential)).player.state, 'paused');
       await t.command(`${player}/speakers/empty-body`, 'DELETE', credential);
     }
 
@@ -3750,7 +3770,7 @@ Deno.test('player command HTTP returns no_target then commands disjoint AirPlay 
     );
     assertEquals(
       (await t.read(`/api/v1/players/${kitchen.id}`, credential)).player.state,
-      'play',
+      'playing',
     );
   } finally {
     await t.close();

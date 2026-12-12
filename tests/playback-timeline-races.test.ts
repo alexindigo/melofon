@@ -337,7 +337,7 @@ for (
       if (edit === 'unrelated-append') await c.add([f.songIds[2]]);
       if (edit === 'clear') {
         assertEquals(f.playback.queueView().items, []);
-        assertEquals((await c.current()).state, 'stop');
+        assertEquals((await c.current()).state, 'stopped');
       } else {
         assertEquals(
           f.playback.playerView().generation === generation,

@@ -6,7 +6,8 @@ import { playerSummary } from '#melofon/players.ts';
 export default async function (_request: unknown, context: HatContext) {
   const name = text(fields(context, ['name']), 'name');
   const player = await core(() => context.app.players.create(name));
-  return Response.json({ player: playerSummary(player) }, {
+  const status = context.app.players.get(player.id).playerView();
+  return Response.json({ player: playerSummary(player, status) }, {
     status: 201,
     headers: { 'Cache-Control': 'no-store' },
   });

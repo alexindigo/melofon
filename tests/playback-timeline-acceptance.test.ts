@@ -87,7 +87,7 @@ for (const strategy of ['melofon', 'owntone', 'audiostation'] as const) {
         exact(replay.pcm.subarray(0, expected.length), expected);
       }
       assertEquals(f.playback.queueView().items, [], 'each item consumed');
-      assertEquals((await c.current()).state, 'stop');
+      assertEquals((await c.current()).state, 'stopped');
       await timelineLibraryProof();
     } finally {
       await f.close();

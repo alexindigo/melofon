@@ -47,6 +47,7 @@ export type NowPlayingViewRow =
       playerId: number;
       playerName: string;
       label: string;
+      stoppedAtBookmark?: true;
       /** External commands replace attribution; internal transitions retain it. */
       commander: { id: string; username: string } | null;
       /** Selected targets, not evidence of audible output. */
