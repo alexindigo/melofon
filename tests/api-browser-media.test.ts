@@ -312,7 +312,12 @@ for (const prefix of ['', '/music']) {
         line.includes('/hls/segments/') && line.includes(' 200 cookie=1')
       )!.split(' ')[1];
       // Revoke through the real session route, then bypass all buffered media.
-      await player.evaluate(`json('/me/sessions/${session}', 'DELETE')`);
+      assertEquals(
+        await player.evaluate(
+          `fetch(api + '/me/sessions/${session}', {method:'DELETE'}).then(r => r.status)`,
+        ),
+        204,
+      );
       for (
         const url of [
           `http://melofon.home${prefix}/api/v1/songs/${song.id}/stream?offset=1`,

@@ -27,7 +27,7 @@
       deviceName: 'Chromium',
       use: 'cookie',
     });
-    return result.session.id;
+    return result.me.session.id;
   }
   function observe() {
     window.events = new WebSocket(
