@@ -150,6 +150,7 @@ async function dnsReceiver(port: number) {
 const quietState: State = {
   declare() {},
   getTyped(key) {
+    if (key === 'airplay.mdns') return Promise.resolve(false);
     return this.get(key).then((value) => value ?? undefined);
   },
   getWithRevision(key) {
@@ -462,7 +463,13 @@ Deno.test({
               | undefined;
             activeBrowse = createAirplayDiscovery({
               outputs,
-              state: { ...quietState, get: () => Promise.resolve('on') },
+              state: {
+                ...quietState,
+                getTyped: (key) =>
+                  key === 'airplay.mdns'
+                    ? Promise.resolve(true)
+                    : quietState.getTyped(key),
+              },
               devices,
               createBrowser: (callback) => {
                 announce = callback;

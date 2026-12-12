@@ -585,6 +585,16 @@ Deno.test('API scans: status preserves fields, failures end with lastError and a
       lastScanStartedAtMs: null,
       lastError: null,
       queued: null,
+      phase: null,
+      mode: null,
+      scope: null,
+      librariesDone: null,
+      librariesTotal: null,
+      filesSeen: null,
+      filesRead: null,
+      problems: null,
+      startedAtMs: null,
+      elapsedMs: null,
     });
     await cp('tests/fixtures/library', `${f.root}/music`, { recursive: true });
     f.fail(true);

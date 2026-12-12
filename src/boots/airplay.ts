@@ -18,6 +18,7 @@ import { crossfadeFrames, type CrossfadeRecord } from '../playback-mix.ts';
 import type { TimelineSource } from '../playback-timeline.ts';
 import type { PlaybackCapacity } from '../playback-capacity.ts';
 import type { State } from '../state.ts';
+import { parseSetting, type SettingsSchema } from '../settings-schema.ts';
 import {
   CONNECTION_STRATEGIES,
   type ConnectionStrategy,
@@ -59,14 +60,18 @@ export interface AirplayBootDeps {
 }
 export const AIRPLAY_RETRY_KEY = 'airplay.retry';
 const DEFAULT_SECONDS = [0, 2, 5, 10, 20, 30, 60];
+const retrySchema: SettingsSchema = {
+  type: 'array',
+  items: { type: 'number', minimum: 0, maximum: 60 },
+  storage: 'clampedNumberList',
+  default: DEFAULT_SECONDS,
+  description: 'Retry delays in seconds; an empty list disables retry',
+};
 export function parseRetryBackoff(raw: string | null): number[] | null {
-  if (raw?.trim().toLowerCase() === 'off') return null;
-  const seconds = raw === null || raw.trim() === ''
+  const seconds = raw === null
     ? DEFAULT_SECONDS
-    : raw.split(',').map((v) =>
-      Math.min(60, Math.max(0, Number(v.trim()) || 0))
-    );
-  return seconds.map((v) => v * 1000);
+    : parseSetting(retrySchema, raw) as number[];
+  return seconds.length ? seconds.map((v) => v * 1000) : null;
 }
 const HOLD_MS = 10_000;
 const DEBUG = ['1', 'true'].includes(Deno.env.get('MELOFON_RAOP_DEBUG') ?? '');
@@ -196,12 +201,7 @@ export function createAirplayBoot(
     },
   });
   const capacityCurrent = () => deps.capacity?.authority() ?? (() => true);
-  // Keep the existing permissive off/list parser (including clamping) at its owner.
-  deps.state?.declare(AIRPLAY_RETRY_KEY, {
-    type: 'string',
-    default: DEFAULT_SECONDS.join(','),
-    description: 'Retry delays in seconds, or off; delays are clamped to 0–60',
-  });
+  deps.state?.declare(AIRPLAY_RETRY_KEY, retrySchema);
   const log = deps.log ?? scopedLog('airplay');
   deps.state?.declare('airplay.pairingSeconds', {
     type: 'number',

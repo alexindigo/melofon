@@ -63,7 +63,11 @@ Deno.test('native capability mappers convert ceilings and only bitrate limitatio
     }],
   };
   assertEquals(capabilitiesInput(native, 65536), core);
-  assertEquals(capabilitiesPayload(core), native);
+  assertEquals(capabilitiesPayload(core), {
+    ...native,
+    directPlayProfiles: [],
+    transcodingProfiles: [],
+  });
   assertEquals(capabilitiesPayload(null), null);
   assertThrows(() =>
     capabilitiesInput({ maxAudioBitrateKbps: 9007199254741 }, 65536)

@@ -5,7 +5,11 @@ import { lookupLyrics, lyricsLookupPlugin } from './helpers/lyrics-lookup.ts';
 import { eventually } from './helpers/lookup.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { createLibrary, type SongRow } from '../src/library.ts';
-import { createLyrics, type LyricsEntry } from '../src/lyrics.ts';
+import {
+  createLyrics,
+  type LyricsCue,
+  type LyricsEntry,
+} from '../src/lyrics.ts';
 import { createScan, scanLibrary } from '../src/scan.ts';
 import { createLookupRunner } from '../src/lookups/runner.ts';
 
@@ -98,26 +102,43 @@ async function native(f: Pick<Fixture, 'get'>, id: string, auth: string[]) {
   return values;
 }
 
+function expectedNativeCue(cue: LyricsCue) {
+  return {
+    text: cue.text,
+    startMs: cue.start,
+    endMs: cue.end ?? null,
+    byteStart: cue.byteStart,
+    byteEnd: cue.byteEnd,
+  };
+}
+
 function expectedNativeLyrics(entries: LyricsEntry[]) {
-  // Fixture times use core names; native keeps the same values under Ms keys.
-  return JSON.parse(
-    JSON.stringify(
-      entries,
-      (_key, value) =>
-        value && typeof value === 'object' && !Array.isArray(value)
-          ? Object.fromEntries(
-            Object.entries(value).map(([key, entry]) => [
-              key === 'synced'
-                ? 'isSynced'
-                : ['start', 'end', 'offset'].includes(key)
-                ? `${key}Ms`
-                : key,
-              entry,
-            ]),
-          )
-          : value,
-    ),
-  );
+  return entries.map((entry) => ({
+    language: entry.language,
+    isSynced: entry.synced,
+    offsetMs: entry.offset ?? null,
+    artist: entry.artist ?? null,
+    title: entry.title ?? null,
+    kind: entry.kind ?? null,
+    agents: entry.agents?.map((agent) => ({
+      id: agent.id,
+      role: agent.role,
+      name: agent.name ?? null,
+    })) ?? null,
+    lines: entry.lines.map((line) => ({
+      text: line.text,
+      startMs: line.start ?? null,
+      endMs: line.end ?? null,
+      cues: line.cues?.map(expectedNativeCue) ?? null,
+      vocals: line.vocals?.map((vocal) => ({
+        agentId: vocal.agentId,
+        text: vocal.text,
+        startMs: vocal.start ?? null,
+        endMs: vocal.end ?? null,
+        cues: vocal.cues.map(expectedNativeCue),
+      })) ?? null,
+    })),
+  }));
 }
 
 async function assertNativeLyrics(

@@ -12,7 +12,7 @@ export default async function (request: HatRequest, context: HatContext) {
     url: null,
     similarArtists: [],
   } as {
-    biography: { text: string; language?: string } | null;
+    biography: { text: string; language: string | null } | null;
     musicBrainzId: string | null;
     url: string | null;
     similarArtists: unknown[];
@@ -23,7 +23,11 @@ export default async function (request: HatRequest, context: HatContext) {
       'artist.url',
       'artist.id.mbid',
     ]);
-    info.biography = values['artist.biography'] ?? null;
+    const biography = values['artist.biography'];
+    info.biography = biography == null ? null : {
+      text: biography.text,
+      language: biography.language ?? null,
+    };
     info.musicBrainzId = artist.musicBrainzId ?? values['artist.id.mbid'] ??
       null;
     info.url = values['artist.url']?.url ?? null;

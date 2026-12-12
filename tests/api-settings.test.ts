@@ -22,6 +22,15 @@ import { createPlayer } from '../src/player.ts';
 import { createPlayback, type Playback } from '../src/playback.ts';
 import type { NowPlaying } from '../src/nowplaying.ts';
 import type { SongRow } from '../src/library.ts';
+import { createAirplayBoot } from '../src/boots/airplay.ts';
+import { createAirplayDiscovery } from '../src/boots/airplay-mdns.ts';
+import { createMedia } from '../src/media.ts';
+import { createNotify } from '../src/notify.ts';
+import { createOutputs } from '../src/player.ts';
+import {
+  createTestAirplayDevices,
+  recordingSpawn,
+} from './helpers/airplay-devices.ts';
 
 const base = '/api/v1/admin/settings';
 type Fixture = Awaited<ReturnType<typeof apiFixture>>;
@@ -137,6 +146,92 @@ Deno.test('API settings lists shuffle defaults and changing the method reaches a
     assertEquals(player.successorPlan('natural').randomUpcoming?.length, 8);
   } finally {
     await playback?.close();
+    await f.close();
+  }
+});
+
+Deno.test('API settings round-trip AirPlay, JSONP and plugin lists as typed JSON', async () => {
+  const resources: { close(): void | Promise<void> }[] = [];
+  const f = await apiFixture({
+    async services({ store, state, dir }) {
+      const notify = createNotify();
+      const outputs = createOutputs({ notify });
+      const devices = createTestAirplayDevices(
+        outputs,
+        recordingSpawn(() => {
+          throw new Error('No transport is needed for settings');
+        }),
+      );
+      const playback = createPlayback({
+        player: createPlayer(),
+        nowPlaying: {} as NowPlaying,
+        library: createLibrary(store),
+        cfg: {},
+      });
+      resources.push(
+        playback,
+        createAirplayBoot({
+          outputs,
+          playback,
+          media: createMedia(),
+          notify,
+          devices,
+          state,
+        }),
+        createAirplayDiscovery({
+          outputs,
+          devices,
+          state,
+          createBrowser: () => ({ resolve() {}, close() {} }),
+        }),
+        await createLookupRunner({ store, state, dataDir: dir }),
+      );
+      return {};
+    },
+  });
+  try {
+    const { credential } = await f.login();
+    for (
+      const [key, type, legacy, values] of [
+        ['airplay.mdns', 'boolean', 'off', [false, true]],
+        ['opensubsonic.jsonp', 'boolean', 'on', [true, false]],
+        ['airplay.retry', 'array', '0,2.5,60', [[0, 2.5, 60], []]],
+        ['lookups.plugin.itunes-covers.hosts', 'array', 'itunes.apple.com', [
+          [],
+          ['itunes.apple.com'],
+        ]],
+      ] as const
+    ) {
+      const initial = await item(f, credential, key);
+      assertEquals(initial.schema.type, type);
+      assert(!Object.hasOwn(initial.schema, 'storage'));
+      await settingError(
+        await change(f, credential, [{
+          key,
+          revision: initial.revision,
+          value: legacy,
+        }]),
+        400,
+        'invalid_field',
+        key,
+      );
+      let revision = initial.revision;
+      for (const value of values) {
+        const response = await change(f, credential, [{
+          key,
+          revision,
+          value,
+        }]);
+        assertEquals(response.status, 200, await response.clone().text());
+        const updated = await item(f, credential, key);
+        assertEquals(updated.value, value);
+        assertEquals((await response.json()).settings[0], updated);
+        revision = updated.revision;
+      }
+    }
+    assertEquals(await f.state.get('airplay.retry'), 'off');
+  } finally {
+    for (const resource of resources.reverse()) await resource.close();
     await f.close();
   }
 });
@@ -499,7 +594,7 @@ Deno.test('API settings: invalid stored values fall back without breaking the se
       );
       assertEquals(
         settings.find((s) => s.key === 'auth.signInFailures')!.isInvalid,
-        undefined,
+        false,
       );
     }
     const { credential } = await f.login('bearer');
@@ -515,7 +610,7 @@ Deno.test('API settings: invalid stored values fall back without breaking the se
       repaired.source,
       repaired.isInvalid,
       repaired.revision,
-    ], [2000, 'stored', undefined, 2]);
+    ], [2000, 'stored', false, 2]);
     assertEquals(await item(f, credential, repaired.key), repaired);
   } finally {
     await f.close();
@@ -637,8 +732,9 @@ Deno.test('API settings: write-only values never enter read responses, change re
       const value = settings.find((s) => s.key === 'fixture.secret')!;
       assertEquals(value.isSet, isSet);
       assertEquals(value.isWriteOnly, true);
-      assert(!('value' in value));
-      assert(!('default' in value));
+      assertEquals(value.value, null);
+      assertEquals(value.default, null);
+      assertEquals(value.isInvalid, false);
       assertEquals(await item(f, credential, 'fixture.secret'), value);
       const config = await (await f.request('/_/config', {}, true)).json();
       assertEquals(config.config['fixture.secret'], { isSet });

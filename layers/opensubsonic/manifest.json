@@ -8,9 +8,9 @@
       "default": 500
     },
     "opensubsonic.jsonp": {
-      "type": "string",
-      "enum": ["on", "off"],
-      "default": "off",
+      "type": "boolean",
+      "storage": "onOff",
+      "default": false,
       "description": "Enable JSONP responses"
     }
   }

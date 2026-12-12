@@ -319,7 +319,7 @@ Deno.test('speaker HTTP session/auth views refetch on native speaker and OwnTone
     t.events[1]('state', 'connected');
     row = await t.read(bearer.credential);
     assertEquals(row.state.connection, 'connected');
-    assertEquals(row.state.error, undefined);
+    assertEquals(row.state.error, null);
     await t.own('/player/pause', 'PUT');
     row = await t.read(bearer.credential);
     assertEquals(row.state.connection, 'disconnected');

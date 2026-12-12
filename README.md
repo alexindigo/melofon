@@ -285,8 +285,17 @@ All other core `/_/` admin routes (config, libraries, outputs, last-command)
 are loopback-only: call them from inside the server's container or VM. Requests
 carrying a forwarded header never count as loopback.
 Settings for LAN clients are at `/api/v1/admin/settings`, signed in as admin.
+Use JSON `true` and `false` for switches and JSON arrays for lists, not
+`"on"`/`"off"` or comma-separated strings. Send `null` as a setting change's
+`value` to reset it to its default. See [Settings](API.md#settings).
 `airplay.defaultSpeakerVolume` sets the starting level for new AirPlay
 speakers (integer 0-100, default 25).
+
+Native v1 JSON responses include their documented fields even when a value
+is unavailable: for example, cookie sign-in returns `key: null`, and browse
+lists return `index: null` when no index is requested. Flags are always
+`true` or `false`. Optional request fields can still be omitted.
+
 `MELOFON_LISTEN` unset → Deno.serve default. Never commit `.env`, `.envrc`,
 or anything under `data/` — keep deployment secrets out of source control.
 

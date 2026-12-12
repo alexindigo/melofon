@@ -67,9 +67,9 @@ export function createAirplayDiscovery(
 } {
   const { outputs, state } = deps;
   state.declare(MDNS_KEY, {
-    type: 'string',
-    enum: ['on', 'off'],
-    default: 'on',
+    type: 'boolean',
+    storage: 'onOff',
+    default: true,
     description: 'Discover AirPlay outputs on the local network',
   });
   const log = deps.log ?? scopedLog('airplay-discovery');
@@ -239,7 +239,7 @@ export function createAirplayDiscovery(
 
   releases.add('browser', stop);
   const starting = state.getTyped(MDNS_KEY).then((value) => {
-    if (value !== 'off') start();
+    if (value !== false) start();
   });
   releases.add('initial setting', () => starting, 1);
   void starting.catch((error) => log.event('discovery_failed', { error }));

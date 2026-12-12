@@ -4,12 +4,49 @@ import {
   pluginDetailPayload,
   scanProblemsPayload,
   serverPayload,
+  settingPayload,
 } from '../layers/melofon/admin-payloads.ts';
 import {
   pairingPayload,
   speakerRegistrationInput,
 } from '../layers/melofon/speakers.ts';
 import type { PluginDetail } from '../layers/melofon/types.ts';
+
+Deno.test('native settings keep false values and redact write-only values', () => {
+  const setting = {
+    key: 'test.flag',
+    owner: 'core',
+    category: 'test',
+    schema: { type: 'boolean' },
+    source: 'default' as const,
+    revision: 0,
+  };
+  assertEquals(settingPayload({ ...setting, writeOnly: false, value: false }), {
+    ...setting,
+    default: null,
+    value: false,
+    isWriteOnly: false,
+    isInvalid: false,
+    isSet: false,
+  });
+  assertEquals(
+    settingPayload({
+      ...setting,
+      writeOnly: true,
+      default: 'hidden default',
+      value: 'hidden stored value',
+      isSet: true,
+    }),
+    {
+      ...setting,
+      default: null,
+      value: null,
+      isWriteOnly: true,
+      isInvalid: false,
+      isSet: true,
+    },
+  );
+});
 
 Deno.test('native diagnostics names leave messages and paging unchanged', () => {
   assertEquals(
@@ -52,6 +89,7 @@ Deno.test('native diagnostics names leave messages and paging unchanged', () => 
     version: 'test',
     startedAtMs: 1767225600000,
     uptimeMs: 7,
+    listens: null,
     hats: { active: ['melofon'], failed: [], isRestartRequired: false },
     warnings: [{ code: 'noLibrary', message: 'Add music' }],
   });
@@ -66,7 +104,7 @@ Deno.test('native plugin enabled flag does not rename plugin-defined settings', 
     discovery: 'startup',
     capabilities: [],
     hosts: [],
-    network: { requestedHosts: [], approvedHosts: [] },
+    network: { requestedHosts: [{ host: 'fixture.test' }], approvedHosts: [] },
     settingKeys: [],
     settings: {
       schema: { type: 'object', properties: {} },
@@ -76,6 +114,16 @@ Deno.test('native plugin enabled flag does not rename plugin-defined settings', 
   };
   assertEquals(pluginDetailPayload({ ...plugin, enabled: false }), {
     ...plugin,
+    version: null,
+    error: null,
+    network: {
+      requestedHosts: [{
+        host: 'fixture.test',
+        reason: null,
+        ratePerMinute: null,
+      }],
+      approvedHosts: [],
+    },
     isEnabled: false,
   });
   assertEquals(pluginChangeInput({}), {});
@@ -99,5 +147,6 @@ Deno.test('native speaker registration and pairing use one wire spelling', () =>
   assertEquals(pairingPayload({ state: 'awaiting_pin', saved: false }), {
     state: 'awaitingPin',
     isSaved: false,
+    error: null,
   });
 });

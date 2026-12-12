@@ -267,7 +267,7 @@ function mediaTrack(track: MediaTrack) {
     codec: track.codec,
     language: track.language,
     title: track.title,
-    ...(track.channels === undefined ? {} : { channels: track.channels }),
+    channels: track.channels ?? null,
   };
 }
 
@@ -288,7 +288,7 @@ export function videoFacts(details: VideoDetails | null) {
       key: caption.key,
       name: caption.name,
       format: caption.format,
-      ...(caption.stream === undefined ? {} : { stream: caption.stream }),
+      stream: caption.stream ?? null,
     })),
   };
 }

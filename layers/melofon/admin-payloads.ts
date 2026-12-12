@@ -4,8 +4,11 @@ import type {
   Library,
   LibraryStats,
   LogPage,
+  Plugin,
   PluginDetail,
   ScanProblems,
+  ScanScope,
+  ScanSelection,
   ScanStatus,
   Setting,
 } from './types.ts';
@@ -33,8 +36,28 @@ export function scanProblemsPayload(
   };
 }
 
+export function pluginPayload<T extends Plugin>(
+  { version, error, network, ...plugin }: T,
+) {
+  return {
+    ...plugin,
+    version: version ?? null,
+    error: error ?? null,
+    network: {
+      approvedHosts: network.approvedHosts,
+      requestedHosts: network.requestedHosts.map((
+        { host, reason, ratePerMinute },
+      ) => ({
+        host,
+        reason: reason ?? null,
+        ratePerMinute: ratePerMinute ?? null,
+      })),
+    },
+  };
+}
+
 export function pluginDetailPayload({ enabled, ...plugin }: PluginDetail) {
-  return { ...plugin, isEnabled: enabled };
+  return { ...pluginPayload(plugin), isEnabled: enabled };
 }
 
 export function pluginChangeInput(body: Record<string, unknown>) {
@@ -54,28 +77,23 @@ const warningCodes = new Map([
 ]);
 
 export function serverPayload(
-  { startedAt, hats, warnings, ...server }: Awaited<
+  { startedAt, listens, hats, warnings, ...server }: Awaited<
     ReturnType<HatContext['app']['server']['get']>
   >,
 ) {
   return withApiIdentity({
     ...server,
     startedAtMs: instantMs(startedAt),
-    ...(hats &&
-      {
-        hats: {
-          active: hats.active,
-          failed: hats.failed,
-          isRestartRequired: hats.restartRequired,
-        },
-      }),
-    ...(warnings &&
-      {
-        warnings: warnings.map(({ code, message }) => ({
-          code: warningCodes.get(code) ?? code,
-          message,
-        })),
-      }),
+    listens: listens ?? null,
+    hats: hats == null ? null : {
+      active: hats.active,
+      failed: hats.failed,
+      isRestartRequired: hats.restartRequired,
+    },
+    warnings: warnings?.map(({ code, message }) => ({
+      code: warningCodes.get(code) ?? code,
+      message,
+    })) ?? null,
   });
 }
 
@@ -105,15 +123,39 @@ export function libraryStatsPayload(stats: LibraryStats | null) {
   };
 }
 
-export function scanPayload(
-  { lastScanMs, lastScanStartedMs, startedAt, scanning, ...scan }: ScanStatus,
-) {
+function scanScopePayload({ libraries, folder }: ScanScope) {
+  return { libraries: libraries ?? null, folder: folder ?? null };
+}
+
+function scanSelectionPayload(selection: ScanSelection) {
   return {
-    ...scan,
-    isScanning: scanning,
-    lastScanEndedAtMs: lastScanMs,
-    lastScanStartedAtMs: lastScanStartedMs,
-    startedAtMs: startedAt === undefined ? undefined : instantMs(startedAt),
+    ...scanScopePayload(selection),
+    scopes: selection.scopes?.map(scanScopePayload) ?? null,
+  };
+}
+
+export function scanPayload(scan: ScanStatus) {
+  return {
+    isScanning: scan.scanning,
+    count: scan.count,
+    folderCount: scan.folderCount,
+    lastScanEndedAtMs: scan.lastScanMs,
+    lastScanStartedAtMs: scan.lastScanStartedMs,
+    lastError: scan.lastError,
+    queued: scan.queued == null ? null : {
+      mode: scan.queued.mode,
+      scope: scanSelectionPayload(scan.queued.scope),
+    },
+    phase: scan.phase ?? null,
+    mode: scan.mode ?? null,
+    scope: scan.scope === undefined ? null : scanSelectionPayload(scan.scope),
+    librariesDone: scan.librariesDone ?? null,
+    librariesTotal: scan.librariesTotal ?? null,
+    filesSeen: scan.filesSeen ?? null,
+    filesRead: scan.filesRead ?? null,
+    problems: scan.problems ?? null,
+    startedAtMs: instantMs(scan.startedAt ?? null),
+    elapsedMs: scan.elapsedMs ?? null,
   };
 }
 
@@ -121,12 +163,18 @@ export function libraryPayload({ available, ...library }: Library) {
   return { ...library, isAvailable: available };
 }
 
-export function hatPayload({ active, pendingRestart, setup, ...hat }: Hat) {
+export function hatPayload(
+  { active, pendingRestart, setup, errors, ...hat }: Hat,
+) {
   return {
     ...hat,
     isActive: active,
     isPendingRestart: pendingRestart,
     isSetup: setup,
+    errors: errors.map(({ file, ...error }) => ({
+      ...error,
+      file: file ?? null,
+    })),
   };
 }
 
@@ -136,8 +184,17 @@ export function hatsPayload(
   return { hats: hats.map(hatPayload), isRestartRequired: restartRequired };
 }
 
-export function settingPayload({ writeOnly, invalid, ...setting }: Setting) {
-  return { ...setting, isWriteOnly: writeOnly, isInvalid: invalid };
+export function settingPayload(
+  { writeOnly, invalid, isSet, default: fallback, value, ...setting }: Setting,
+) {
+  return {
+    ...setting,
+    default: writeOnly ? null : fallback ?? null,
+    value: writeOnly ? null : value ?? null,
+    isWriteOnly: writeOnly,
+    isInvalid: !writeOnly && invalid === true,
+    isSet: writeOnly && isSet === true,
+  };
 }
 
 export function logPayload({ records, next }: LogPage) {

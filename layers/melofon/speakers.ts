@@ -9,7 +9,7 @@ import { nullableWireId } from './ids.ts';
 export function speakerPayload(speaker: SpeakerListEntry) {
   const { ignored, adopted, discovered } = speaker;
   const flags = {
-    isIgnored: ignored,
+    isIgnored: ignored === true,
     isAdopted: adopted,
     isDiscovered: discovered,
   };
@@ -22,16 +22,22 @@ export function speakerPayload(speaker: SpeakerListEntry) {
     linked,
     playerId,
     protocol,
+    address,
+    port,
+    model,
     abilities,
     state,
     ...restSpeaker
   } = speaker;
-  const { preparation, authentication, pairing, ...restState } = state;
-  const { expiresAt, ...rest } = preparation;
+  const { preparation, authentication, pairing, error, ...restState } = state;
+  const { expiresAt, source, error: preparationError, ...rest } = preparation;
   return {
     ...restSpeaker,
     ...flags,
     protocol: protocol === 'AirPlay' ? 'airplay' : protocol,
+    address: address ?? null,
+    port: port ?? null,
+    model: model ?? null,
     isSelected: selected,
     isLinked: linked,
     playerId: nullableWireId(playerId),
@@ -47,17 +53,23 @@ export function speakerPayload(speaker: SpeakerListEntry) {
       authentication: authentication === 'authentication_required'
         ? 'authenticationRequired'
         : authentication,
-      pairing: pairing === undefined ? undefined : pairingPayload(pairing),
-      preparation: { ...rest, expiresAtMs: expiresAt },
+      error: error ?? null,
+      pairing: pairing === undefined ? null : pairingPayload(pairing),
+      preparation: {
+        ...rest,
+        source: source ?? null,
+        expiresAtMs: expiresAt ?? null,
+        error: preparationError ?? null,
+      },
     },
   };
 }
 
-export function pairingPayload({ state, saved, ...rest }: SpeakerPairingView) {
+export function pairingPayload({ state, saved, error }: SpeakerPairingView) {
   return {
-    ...rest,
     state: state === 'awaiting_pin' ? 'awaitingPin' : state,
     isSaved: saved,
+    error: error ?? null,
   };
 }
 

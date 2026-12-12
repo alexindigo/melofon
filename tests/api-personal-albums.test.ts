@@ -184,6 +184,8 @@ Deno.test('API personal albums: two users select different bounded lists with un
         const all = await read(f, alice.credential, `sort=${mode}`);
         assertEquals(Object.keys(all).sort(), [
           'albums',
+          'ignoredArticles',
+          'index',
           'limit',
           'offset',
           'total',

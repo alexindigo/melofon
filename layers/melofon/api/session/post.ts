@@ -26,7 +26,7 @@ export default async function (request: HatRequest, context: HatContext) {
   );
   const payload = {
     me: me(user, result.session),
-    ...(use === 'bearer' ? { key: result.key } : {}),
+    key: use === 'bearer' ? result.key : null,
   };
   return Response.json(payload, {
     status: 201,

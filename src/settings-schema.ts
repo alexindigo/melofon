@@ -14,6 +14,8 @@ export interface SettingsSchema {
   title?: string;
   description?: string;
   writeOnly?: boolean;
+  /** Compatibility with the owner's existing app.state string encoding. */
+  storage?: 'onOff' | 'clampedNumberList';
 }
 
 export class SettingsValidationError extends Error {
@@ -39,6 +41,7 @@ const KEYWORDS = new Set([
   'title',
   'description',
   'writeOnly',
+  'storage',
 ]);
 const TYPES = new Set(['string', 'integer', 'number', 'boolean', 'array']);
 const equal = (a: unknown, b: unknown) =>
@@ -105,6 +108,9 @@ export function parseSettingsSchema(raw: unknown): SettingsSchema {
   if ('writeOnly' in input && typeof input.writeOnly !== 'boolean') {
     invalid('writeOnly must be a boolean');
   }
+  if ('storage' in input) {
+    validateStorage(input);
+  }
   for (const key of ['minimum', 'maximum']) {
     if (!(key in input)) continue;
     if (
@@ -163,6 +169,28 @@ export function parseSettingsSchema(raw: unknown): SettingsSchema {
   return schema;
 }
 
+function validateStorage(input: Record<string, unknown>) {
+  if (input.storage === 'onOff' && input.type === 'boolean') return;
+  if (input.storage === 'clampedNumberList' && input.type === 'array') {
+    const items = parseSettingsSchema(input.items);
+    if (
+      items.type === 'number' && items.minimum !== undefined &&
+      items.maximum !== undefined && Array.isArray(input.default)
+    ) return;
+  }
+  invalid('storage encoding does not match the schema');
+}
+
+function parseClampedNumberList(schema: SettingsSchema, raw: string) {
+  const text = raw.trim();
+  if (text.toLowerCase() === 'off') return [];
+  if (text === '') return structuredClone(schema.default);
+  const { minimum, maximum } = schema.items!;
+  return text.split(',').map((item) =>
+    Math.min(maximum!, Math.max(minimum!, Number(item.trim()) || 0))
+  );
+}
+
 /** Parse the app.state string wire/storage encoding, then enforce its schema. */
 export function parseSetting(
   schema: SettingsSchema,
@@ -175,10 +203,15 @@ export function parseSetting(
     }
     value = Number(raw);
   } else if (schema.type === 'boolean') {
-    if (raw !== 'true' && raw !== 'false') invalid('must be true or false');
-    value = raw === 'true';
+    const [yes, no] = schema.storage === 'onOff'
+      ? ['on', 'off']
+      : ['true', 'false'];
+    if (raw !== yes && raw !== no) invalid(`must be ${yes} or ${no}`);
+    value = raw === yes;
   } else if (schema.type === 'array') {
-    value = raw.trim() === ''
+    value = schema.storage === 'clampedNumberList'
+      ? parseClampedNumberList(schema, raw)
+      : raw.trim() === ''
       ? []
       : raw.split(',').map((item) => parseSetting(schema.items!, item.trim()));
   }
@@ -189,6 +222,13 @@ export function parseSetting(
 /** Typed JSON enters the existing string encoding only after schema validation. */
 export function encodeSetting(schema: SettingsSchema, value: unknown): string {
   validate(schema, value);
+  if (schema.storage === 'onOff') return value ? 'on' : 'off';
+  if (
+    schema.storage === 'clampedNumberList' && Array.isArray(value) &&
+    !value.length
+  ) {
+    return 'off';
+  }
   const raw = Array.isArray(value) ? value.join(',') : String(value);
   // The legacy comma-separated encoding cannot represent commas or trimmed
   // whitespace inside string items. Refuse loss rather than silently changing data.

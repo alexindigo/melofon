@@ -145,7 +145,7 @@ Deno.test('scan progress: live HTTP fields, throttled socket events, OwnTone upd
     assertEquals(during.isScanning, true);
     assertEquals(during.phase, 'reading');
     assertEquals(during.mode, 'full');
-    assertEquals(during.scope, {});
+    assertEquals(during.scope, { libraries: null, folder: null, scopes: null });
     assertEquals([
       during.filesSeen,
       during.filesRead,
@@ -257,15 +257,21 @@ Deno.test('merged scan requests: exactly one full follow-up and exact disjoint f
       assertEquals(r.status, 202);
       const scan = (await r.json()).scan;
       assertEquals(scan.startedAtMs, first.startedAtMs);
-      assertEquals(scan.scope, { libraries: [b.id] });
+      assertEquals(scan.scope, {
+        libraries: [b.id],
+        folder: null,
+        scopes: null,
+      });
     }
     const queued = (await f.getApi('admin/scans/current')).scan.queued;
     assertEquals(queued, {
       mode: 'full',
       scope: {
+        libraries: null,
+        folder: null,
         scopes: [
-          { folder: { libraryId: a.id, path: 'one' } },
-          { folder: { libraryId: a.id, path: 'two' } },
+          { libraries: null, folder: { libraryId: a.id, path: 'one' } },
+          { libraries: null, folder: { libraryId: a.id, path: 'two' } },
         ],
       },
     });

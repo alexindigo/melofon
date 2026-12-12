@@ -11,10 +11,12 @@ const sourceKinds = {
 } as const;
 
 export function artworkDescriptorPayload(
-  { sourceKind, ...descriptor }: ArtworkDescriptor,
+  { sourceKind, thumbHash, dominantColor, ...descriptor }: ArtworkDescriptor,
 ) {
   return {
     ...descriptor,
+    thumbHash: thumbHash ?? null,
+    dominantColor: dominantColor ?? null,
     sourceKind: Object.hasOwn(sourceKinds, sourceKind)
       ? sourceKinds[sourceKind as keyof typeof sourceKinds]
       : sourceKind,

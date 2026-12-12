@@ -269,10 +269,21 @@ Deno.test('API videos: scanned audio/subtitle metadata and caption keys survive 
         codec: 'subrip',
         language: 'eng',
         title: 'Embedded',
+        channels: null,
       }],
       captions: [
-        { key: 'sidecar:z-clip.en.srt', name: 'en', format: 'srt' },
-        { key: 'sidecar:z-clip.fr.vtt', name: 'fr', format: 'vtt' },
+        {
+          key: 'sidecar:z-clip.en.srt',
+          name: 'en',
+          format: 'srt',
+          stream: null,
+        },
+        {
+          key: 'sidecar:z-clip.fr.vtt',
+          name: 'fr',
+          format: 'vtt',
+          stream: null,
+        },
         { key: 'stream:3', name: 'Embedded', format: 'srt', stream: 3 },
       ],
     };

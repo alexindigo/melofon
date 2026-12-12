@@ -23,9 +23,17 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
     const { server: basic } = await response.json();
     assertEquals(Object.keys(basic).sort(), [
       'api',
+      'hats',
+      'listens',
       'startedAtMs',
       'uptimeMs',
       'version',
+      'warnings',
+    ]);
+    assertEquals([basic.hats, basic.listens, basic.warnings], [
+      null,
+      null,
+      null,
     ]);
     assertEquals(
       basic.version,
@@ -85,14 +93,15 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
     const readerId =
       (await f.store.users.credentials({ username: 'reader' }))!.user.id;
     await f.auth.users.update(f.admin.id, readerId, { role: 'admin' });
-    assert('listens' in (await (await f.get(base, reader)).json()).server);
+    assert(
+      Array.isArray((await (await f.get(base, reader)).json()).server.listens),
+    );
     await f.auth.users.update(f.admin.id, readerId, { role: 'user' });
     const { server: stillBasic } = await (await f.get(base, reader)).json();
-    assertEquals(Object.keys(stillBasic).sort(), [
-      'api',
-      'startedAtMs',
-      'uptimeMs',
-      'version',
+    assertEquals([stillBasic.hats, stillBasic.listens, stillBasic.warnings], [
+      null,
+      null,
+      null,
     ]);
   } finally {
     await f.close();

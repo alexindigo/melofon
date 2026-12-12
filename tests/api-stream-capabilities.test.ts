@@ -75,6 +75,8 @@ const normalized = {
 const empty = {
   name: 'Other',
   platform: 'App',
+  maxAudioBitrateKbps: null,
+  maxTranscodingAudioBitrateKbps: null,
   directPlayProfiles: [],
   transcodingProfiles: [],
   codecProfiles: [],

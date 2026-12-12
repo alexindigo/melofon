@@ -56,16 +56,49 @@ Deno.test('admin payloads convert ISO timestamps and keep existing millisecond v
   );
 
   const scan = { count: 1, folderCount: 1, lastError: null };
+  const emptyProgress = {
+    phase: null,
+    mode: null,
+    scope: null,
+    librariesDone: null,
+    librariesTotal: null,
+    filesSeen: null,
+    filesRead: null,
+    problems: null,
+    startedAtMs: null,
+    elapsedMs: null,
+    queued: null,
+  };
   assertEquals(
     scanPayload({
       ...scan,
       scanning: true,
       startedAt: iso,
+      filesSeen: 0,
+      scope: { libraries: ['music'] },
+      queued: {
+        mode: 'full',
+        scope: { scopes: [{ folder: { libraryId: 'music', path: '' } }] },
+      },
       lastScanMs: null,
       lastScanStartedMs: ms,
     }),
     {
       ...scan,
+      ...emptyProgress,
+      filesSeen: 0,
+      scope: { libraries: ['music'], folder: null, scopes: null },
+      queued: {
+        mode: 'full',
+        scope: {
+          libraries: null,
+          folder: null,
+          scopes: [{
+            libraries: null,
+            folder: { libraryId: 'music', path: '' },
+          }],
+        },
+      },
       isScanning: true,
       startedAtMs: ms,
       lastScanEndedAtMs: null,
@@ -75,14 +108,15 @@ Deno.test('admin payloads convert ISO timestamps and keep existing millisecond v
   assertEquals(
     scanPayload({
       ...scan,
-      scanning: true,
+      scanning: false,
+      queued: null,
       lastScanMs: ms,
       lastScanStartedMs: null,
     }),
     {
       ...scan,
-      isScanning: true,
-      startedAtMs: undefined,
+      ...emptyProgress,
+      isScanning: false,
       lastScanEndedAtMs: ms,
       lastScanStartedAtMs: null,
     },
@@ -196,6 +230,7 @@ Deno.test('lyrics payload preserves milliseconds on lines, vocals and cues', () 
       language: 'en',
       synced: true,
       offset: -25,
+      agents: [{ id: 'lead', role: 'main' }],
       lines: [{
         text: 'Hi',
         start: 0,
@@ -213,6 +248,10 @@ Deno.test('lyrics payload preserves milliseconds on lines, vocals and cues', () 
       language: 'en',
       isSynced: true,
       offsetMs: -25,
+      artist: null,
+      title: null,
+      kind: null,
+      agents: [{ id: 'lead', role: 'main', name: null }],
       lines: [{
         text: 'Hi',
         startMs: 0,
@@ -222,15 +261,28 @@ Deno.test('lyrics payload preserves milliseconds on lines, vocals and cues', () 
           ...vocal,
           startMs: 50,
           endMs: 700,
-          cues: [{ ...cue, startMs: 50, endMs: undefined }],
+          cues: [{ ...cue, startMs: 50, endMs: null }],
         }],
       }],
     },
   );
   assertEquals(
-    JSON.stringify(
-      lyricsPayload({ language: 'en', synced: false, lines: [{ text: 'Hi' }] }),
-    ),
-    '{"language":"en","isSynced":false,"lines":[{"text":"Hi"}]}',
+    lyricsPayload({ language: 'en', synced: false, lines: [{ text: 'Hi' }] }),
+    {
+      language: 'en',
+      isSynced: false,
+      offsetMs: null,
+      artist: null,
+      title: null,
+      kind: null,
+      agents: null,
+      lines: [{
+        text: 'Hi',
+        startMs: null,
+        endMs: null,
+        cues: null,
+        vocals: null,
+      }],
+    },
   );
 });

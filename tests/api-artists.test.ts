@@ -104,6 +104,8 @@ Deno.test('API artists: album-artist root pages include each present factual pla
       const all = await read(f, credential);
       assertEquals(Object.keys(all).sort(), [
         'artists',
+        'ignoredArticles',
+        'index',
         'limit',
         'offset',
         'total',
@@ -128,6 +130,8 @@ Deno.test('API artists: album-artist root pages include each present factual pla
       assertEquals(rows, all.artists);
       assertEquals(await read(f, credential, `${base}?offset=100`), {
         artists: [],
+        ignoredArticles: null,
+        index: null,
         total: 5,
         offset: 100,
         limit: 50,
@@ -316,6 +320,8 @@ Deno.test('API artists: track-only performers are reached from songs and album d
         assertEquals(detail.albumCount, 0);
         assertEquals(await read(f, credential, `${path}/albums?offset=20`), {
           albums: [],
+          ignoredArticles: null,
+          index: null,
           total: 0,
           offset: 20,
           limit: 50,
@@ -568,6 +574,8 @@ Deno.test('API artists: empty catalogs have no placeholders and legacy artist re
       assertEquals(response.status, 200);
       assertEquals(await response.json(), {
         artists: [],
+        ignoredArticles: null,
+        index: null,
         total: 0,
         offset: 100,
         limit: 2,

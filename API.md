@@ -73,8 +73,14 @@ response includes `Retry-After` in seconds when the retry interval is known.
   read player detail and follow events for state.
 
 Single JSON resources are wrapped under their name, such as `{player}`,
-`{user}` or `{server}`. Sign-in returns `{me, key?}`; only Bearer sign-in
-includes `key`.
+`{user}` or `{server}`. Sign-in returns `{me, key}`; `key` is non-null only
+for bearer sign-in.
+
+Missing response values are `null`; flags are booleans. The speaker ignore
+marker is a separate identity-only variant, not a full speaker with empty
+fields. Optional fields on requests are unchanged: profile and admin user
+patches, preference revisions, saved queue and playback capability inputs,
+queue edits and transfers, library edits, and setting change revisions.
 
 ### Errors
 
@@ -260,8 +266,8 @@ type SessionList = Page & {
 | `deviceName` | string                   | Label for this device, default `""`. `User-Agent` is also stored if sent. |
 | `use`        | `"cookie"` or `"bearer"` | Defaults to `"cookie"`.                                                   |
 
-201 `{me: Me, key?: string}`. The device label is in `me.session`.
-Cookie mode sets `Set-Cookie` and omits `key`; Bearer mode returns `key`
+201 `{me: Me, key: string | null}`. The device label is in `me.session`.
+Cookie mode sets `Set-Cookie` and returns `key: null`; bearer mode returns the key
 only on this response and does not set a cookie. Wrong username and
 wrong password both return 401 `invalid_credentials`. By default, after ten
 failures the next attempt returns `too_many_attempts` with a 60-second
@@ -394,13 +400,15 @@ Uses the separate saved-queue JSON byte cap; no version check or event.
 
 **Signed in.** Replace the current session's audio declaration. Send the
 object below directly, without a `capabilities` wrapper. 200
-`{capabilities: Capabilities}` with normalized values. Omitted profile
+`{capabilities: Capabilities}` with normalized values. `Capabilities` has
+the same fields as `CapabilitiesInput` below, but all fields are present:
+missing bitrate and channel limits return as `null`, and omitted profile
 lists and `limitations` return as `[]`. No event. This affects audio
 negotiation, not household players or video HLS.
 
 ```ts
 type StreamProtocol = 'http' | 'hls';
-type Capabilities = {
+type CapabilitiesInput = {
   name: string;
   platform: string;
   maxAudioBitrateKbps?: number;
@@ -469,15 +477,17 @@ type Server = {
   api: ApiIdentity;
   startedAtMs: number;
   uptimeMs: number;
-  // Admin only:
-  listens?: {
+  // Null for non-admins:
+  listens: {
     hostname: string;
     port: number;
     kind: 'default' | 'extra';
     hats: string[];
-  }[];
-  hats?: { active: string[]; failed: string[]; isRestartRequired: boolean };
-  warnings?: { code: string; message: string }[];
+  }[] | null;
+  hats:
+    | { active: string[]; failed: string[]; isRestartRequired: boolean }
+    | null;
+  warnings: { code: string; message: string }[] | null;
 };
 ```
 
@@ -494,14 +504,14 @@ beyond the end returns an empty list, not an error.
 An explicit `limit` above the configured maximum returns 400
 `invalid_field`; the server does not cap it.
 
-| Query parameter | Meaning where supported                                                                                                                                          |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `libraryId`     | One source ID from `/api/v1/libraries` or a comma-separated list of IDs. Omit to search all sources. Unknown source IDs return `not_found`.                      |
-| `offset`        | Nonnegative safe integer, default 0.                                                                                                                             |
-| `limit`         | Integer 1 through `melofon.browseMaxPageRecords` (default 500). The default page size is `melofon.browsePageRecords` (default 50), capped at the maximum.        |
-| `natural`       | `true` sorts digit runs by numeric value in name comparisons (e.g. `Track 2` before `Track 10`). Default `false`.                                                |
-| `sortTags`      | `true` uses available sort tags for name comparisons rather than display names. Default `false`; does not change returned labels.                                |
-| `index`         | `true` on a name sort adds `ignoredArticles: string[]` and `index: IndexEntry[]` for the entire filtered collection, not just the current page. Default `false`. |
+| Query parameter | Meaning where supported                                                                                                                                                        |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `libraryId`     | One source ID from `/api/v1/libraries` or a comma-separated list of IDs. Omit to search all sources. Unknown source IDs return `not_found`.                                    |
+| `offset`        | Nonnegative safe integer, default 0.                                                                                                                                           |
+| `limit`         | Integer 1 through `melofon.browseMaxPageRecords` (default 500). The default page size is `melofon.browsePageRecords` (default 50), capped at the maximum.                      |
+| `natural`       | `true` sorts digit runs by numeric value in name comparisons (e.g. `Track 2` before `Track 10`). Default `false`.                                                              |
+| `sortTags`      | `true` uses available sort tags for name comparisons rather than display names. Default `false`; does not change returned labels.                                              |
+| `index`         | `true` on a name sort returns `ignoredArticles` and `index` for the entire filtered collection, not just the current page. With `false` (the default), both fields are `null`. |
 
 Browse parameters use decimal digits for integers and literal `true` or
 `false` for booleans. Unknown query keys return `unknown_field`; repeated
@@ -668,8 +678,8 @@ empty list for that category. Catalog cache.
 | `genre`              | Nonempty genre name to filter by, independent of sort.                                                                                                            |
 | `fromYear`, `toYear` | Inclusive lower and upper year bounds, each a nonnegative safe integer. If both are provided, `fromYear` must not exceed `toYear`.                                |
 
-200 `Page & {songs: Song[], ignoredArticles?: string[], index?:
-IndexEntry[]}`. Catalog cache.
+200 `Page & {songs: Song[], ignoredArticles: string[] | null, index:
+IndexEntry[] | null}`. Catalog cache.
 
 #### `GET /api/v1/songs/{id}`
 
@@ -683,7 +693,7 @@ IndexEntry[]}`. Catalog cache.
 ```ts
 type LyricsCue = {
   startMs: number;
-  endMs?: number;
+  endMs: number | null;
   text: string;
   byteStart: number;
   byteEnd: number;
@@ -691,27 +701,27 @@ type LyricsCue = {
 type Lyrics = {
   language: string;
   isSynced: boolean;
-  offsetMs?: number;
-  artist?: string;
-  title?: string;
-  kind?: 'main' | 'translation' | 'pronunciation';
-  agents?: {
+  offsetMs: number | null;
+  artist: string | null;
+  title: string | null;
+  kind: 'main' | 'translation' | 'pronunciation' | null;
+  agents: {
     id: string;
     role: 'main' | 'voice' | 'bg' | 'group';
-    name?: string;
-  }[];
+    name: string | null;
+  }[] | null;
   lines: {
-    startMs?: number;
-    endMs?: number;
+    startMs: number | null;
+    endMs: number | null;
     text: string;
-    cues?: LyricsCue[];
-    vocals?: {
+    cues: LyricsCue[] | null;
+    vocals: {
       agentId: string;
-      startMs?: number;
-      endMs?: number;
+      startMs: number | null;
+      endMs: number | null;
       text: string;
       cues: LyricsCue[];
-    }[];
+    }[] | null;
   }[];
 };
 ```
@@ -770,8 +780,8 @@ internet radio uses `/api/v1/radio-stations`.
 parameters and also permits personal sorts: `frequent` (most played), `recent` (recently
 played). Personal sorts use the calling account, reject the `-` prefix,
 and use `Cache-Control: private, no-store` without an ETag. Other sorts
-use the catalog cache. 200 `Page & {albums: Album[], ignoredArticles?:
-string[], index?: IndexEntry[]}`.
+use the catalog cache. 200 `Page & {albums: Album[], ignoredArticles:
+string[] | null, index: IndexEntry[] | null}`.
 
 Example response from `tests/api-albums.test.ts` for an offset past the end:
 
@@ -796,8 +806,8 @@ identify an album, not a song.
 
 **Signed in.** Browse album artist groups. Accepts `libraryId`, `offset`,
 `limit`, `natural`, `sortTags`, `index`, and `sort=name` (default) or
-`sort=-name`. 200 `Page & {artists: Artist[], ignoredArticles?:
-string[], index?: IndexEntry[]}`. Catalog cache.
+`sort=-name`. 200 `Page & {artists: Artist[], ignoredArticles:
+string[] | null, index: IndexEntry[] | null}`. Catalog cache.
 
 #### `GET /api/v1/artists/{id}`
 
@@ -809,7 +819,7 @@ unknown or out-of-scope group gives `not_found`. Catalog cache.
 
 **Signed in.** List albums for an artist or reserved group. Same query
 parameters as `GET /api/v1/artists`. 200 `Page & {albums: Album[],
-ignoredArticles?: string[], index?: IndexEntry[]}`. Unknown or
+ignoredArticles: string[] | null, index: IndexEntry[] | null}`. Unknown or
 out-of-scope group gives `not_found`. Catalog cache.
 
 #### `GET /api/v1/artists/{id}/info`
@@ -821,7 +831,7 @@ the library scope. External matches have no catalog ID.
 
 ```ts
 type ArtistInfo = {
-  biography: { text: string; language?: string } | null;
+  biography: { text: string; language: string | null } | null;
   musicBrainzId: string | null;
   url: string | null;
   similarArtists: (
@@ -1009,12 +1019,10 @@ malformed, unsupported or oversized-in-pixels image returns
 station gives `not_found`. 200 `{artwork: UploadedArtwork | null}`:
 
 ```ts
-type UploadedArtwork = Omit<Artwork, 'thumbHash' | 'dominantColor'> & {
+type UploadedArtwork = Artwork & {
   sourceHash: string;
   sourceKind: string;
   mime: string;
-  thumbHash?: string | null;
-  dominantColor?: string | null;
 };
 ```
 
@@ -1143,13 +1151,13 @@ type MediaTrack = {
   codec: string | null;
   language: string | null;
   title: string | null;
-  channels?: number;
+  channels: number | null;
 };
 type Caption = {
   key: string;
   name: string;
   format: 'srt' | 'vtt';
-  stream?: number;
+  stream: number | null;
 };
 type VideoDetails = {
   audio: MediaTrack[];
@@ -1723,15 +1731,15 @@ type SpeakerPairing = {
     | 'failed'
     | 'cancelled';
   isSaved: boolean;
-  error?: SpeakerError;
+  error: SpeakerError | null;
 };
 type Speaker = {
   id: string;
   name: string;
   protocol: string;
-  address?: string;
-  port?: number;
-  model?: string;
+  address: string | null;
+  port: number | null;
+  model: string | null;
   isSelected: boolean;
   playerId: string | null;
   isLinked: boolean;
@@ -1751,14 +1759,14 @@ type Speaker = {
     preparation: {
       state: 'unresolved' | 'preparing' | 'ready' | 'failed';
       targetRevision: number;
-      source?: string;
-      expiresAtMs?: number;
-      error?: SpeakerError;
+      source: string | null;
+      expiresAtMs: number | null;
+      error: SpeakerError | null;
     };
     connection: 'disconnected' | 'connecting' | 'connected' | 'failed';
     authentication: 'none' | 'authenticationRequired';
-    error?: SpeakerError;
-    pairing?: SpeakerPairing;
+    error: SpeakerError | null;
+    pairing: SpeakerPairing | null;
   };
 };
 type SpeakerIgnoreMarker = {
@@ -2147,10 +2155,10 @@ and schedules a follow-up if a scan is running.
 
 ```ts
 type ScanScope = {
-  libraries?: string[];
-  folder?: { libraryId: string; path: string };
+  libraries: string[] | null;
+  folder: { libraryId: string; path: string } | null;
 };
-type ScanSelection = ScanScope & { scopes?: ScanScope[] };
+type ScanSelection = ScanScope & { scopes: ScanScope[] | null };
 type ScanMode = 'quick' | 'full';
 type Scan = {
   isScanning: boolean;
@@ -2160,16 +2168,16 @@ type Scan = {
   lastScanStartedAtMs: number | null;
   lastError: string | null;
   queued: { mode: ScanMode; scope: ScanSelection } | null;
-  phase?: 'walking' | 'reading' | 'publishing';
-  mode?: ScanMode;
-  scope?: ScanSelection;
-  librariesDone?: number;
-  librariesTotal?: number;
-  filesSeen?: number;
-  filesRead?: number;
-  problems?: number;
-  startedAtMs?: number;
-  elapsedMs?: number;
+  phase: 'walking' | 'reading' | 'publishing' | null;
+  mode: ScanMode | null;
+  scope: ScanSelection | null;
+  librariesDone: number | null;
+  librariesTotal: number | null;
+  filesSeen: number | null;
+  filesRead: number | null;
+  problems: number | null;
+  startedAtMs: number | null;
+  elapsedMs: number | null;
 };
 ```
 
@@ -2203,7 +2211,7 @@ Example from `tests/api-libraries.test.ts`:
 #### `GET /api/v1/admin/scans/current`
 
 **Admin.** Read scan progress and the pending selection. 200 `{scan: Scan}`.
-Progress fields are absent before the first scan and can remain after a
+Progress fields are `null` before the first scan and can retain their values after a
 scan ends; read `isScanning` to tell whether one is running. `count` is the
 file count from the last successful scan, `folderCount` the count of
 configured roots. `lastScanEndedAtMs` is from the last successful scan;
@@ -2246,10 +2254,10 @@ type Setting = {
   source: 'stored' | 'default';
   revision: number;
   isWriteOnly: boolean;
-  default?: JSONValue;
-  value?: JSONValue;
-  isInvalid?: true;
-  isSet?: boolean;
+  default: JSONValue;
+  value: JSONValue;
+  isInvalid: boolean;
+  isSet: boolean;
 };
 ```
 
@@ -2258,8 +2266,10 @@ first part of the key before the dot. The schema gives the accepted
 type and constraints. Regular settings include `default` and `value`
 (`null` if unset with no default). Invalid stored values are marked
 `isInvalid: true` with `source: "stored"`, but the displayed value falls
-back to the default. Write-only settings omit both `default` and `value`
-and report `isSet` instead. An unwritten key starts at revision 0.
+back to the default. For write-only settings, `default` and `value` are
+always `null` (the secret is never returned), `isInvalid` is `false`, and
+`isSet` indicates whether a secret is stored. For regular settings `isSet`
+is `false`. An unwritten key starts at revision 0.
 
 #### `GET /api/v1/admin/settings`
 
@@ -2306,7 +2316,7 @@ Example from `tests/api-log.test.ts`:
 type Plugin = {
   id: string;
   name: string;
-  version?: string;
+  version: string | null;
   origin: 'builtin' | 'override';
   state:
     | 'discovered'
@@ -2315,7 +2325,7 @@ type Plugin = {
     | 'ready'
     | 'failed'
     | 'stopping';
-  error?: string;
+  error: string | null;
   capabilities: {
     id: string;
     accepts: string;
@@ -2323,7 +2333,11 @@ type Plugin = {
     requires: string[];
   }[];
   network: {
-    requestedHosts: { host: string; reason?: string; ratePerMinute?: number }[];
+    requestedHosts: {
+      host: string;
+      reason: string | null;
+      ratePerMinute: number | null;
+    }[];
     approvedHosts: string[];
   };
   settingKeys: string[];
@@ -2398,7 +2412,12 @@ type Hat = {
   isActive: boolean;
   isPendingRestart: boolean;
   isSetup: boolean;
-  errors: { phase: string; code: string; message: string; file?: string }[];
+  errors: {
+    phase: string;
+    code: string;
+    message: string;
+    file: string | null;
+  }[];
   mounts: { folder: string; prefix: string }[];
   ports: { claimed: number[]; actual: number[] };
   settings: string[];
@@ -2558,35 +2577,35 @@ down, with a minimum of 2.
 
 ### Players, speakers and web audio
 
-| Key                                  | Type and limits                                      | Default               | Meaning                                                                                                                                              |
-| ------------------------------------ | ---------------------------------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `playback.queueLimit`                | integer 1-9007199254740990                           | 8192                  | Maximum entries per server player queue; an over-limit addition is rejected in full.                                                                 |
-| `playback.shuffleMethod`             | `"melofon"`, `"preshuffle"` or `"random"`            | `"melofon"`           | Server-wide shuffle method. A change reapplies shuffle on players that have it on.                                                                   |
-| `playback.reshuffleOnAdd`            | boolean                                              | `false`               | Reshuffle the upcoming queue with a newly appended batch when `melofon` or `preshuffle` is active. Does not affect `"mix"`.                          |
-| `playback.sessionGraceMinutes`       | number >= 0                                          | 30                    | Grace period after the projected end of a playing or starting client report.                                                                         |
-| `playback.pausedSessionMinutes`      | number >= 0                                          | 30                    | Time after the last paused report before it expires.                                                                                                 |
-| `playback.sessionSweepSeconds`       | number 0.01-3600                                     | 1                     | How often the server sweeps expired client playback reports.                                                                                         |
-| `playback.source.prepareBytes`       | integer 2048-16777216                                | 1048576               | Byte budget for inspecting a web source before adding it to a queue.                                                                                 |
-| `playback.source.prepareTimeoutMs`   | integer 1-60000                                      | 2000                  | Time budget in ms for that preflight.                                                                                                                |
-| `playback.source.retryBackoffMs`     | integer[]; each 0-600000                             | `[1000, 2000, 5000]`  | Delay per web-source playback retry in ms; `[]` disables retries.                                                                                    |
-| `playback.source.retryResetAudioMs`  | integer 1-3600000                                    | 30000                 | Audio delivery in ms within one attempt before the retry budget replenishes.                                                                         |
-| `speakers.preparationSeconds`        | number 0.01-60                                       | 5                     | Maximum wait to prepare selected speakers before playback.                                                                                           |
-| `airplay.mdns`                       | string: `"on"` or `"off"`                            | `"on"`                | Discover AirPlay speakers on the local network. Turning discovery off does not disable explicit preparation.                                         |
-| `airplay.retry`                      | string: comma-separated seconds or `"off"`           | `"0,2,5,10,20,30,60"` | AirPlay retry schedule. Delays are clamped to 0-60; unparseable entries become 0 and an empty string uses the defaults. `"off"` is case-insensitive. |
-| `airplay.pairingSeconds`             | number 0.01-600                                      | 120                   | Maximum lifetime of an explicit speaker pairing operation.                                                                                           |
-| `airplay.defaultSpeakerVolume`       | integer 0-100                                        | 25                    | Starting volume for AirPlay speakers without a saved level.                                                                                          |
-| `airplay.connectionStrategy.default` | string: `"melofon"`, `"owntone"` or `"audiostation"` | `"melofon"`           | Connection strategy assigned to new AirPlay outputs.                                                                                                 |
-| `radio.resolveTimeoutSeconds`        | number 0.001-600                                     | 10                    | Time budget for one attempt to resolve a radio source.                                                                                               |
-| `radio.playlistMaxBytes`             | integer 1-1048576                                    | 65536                 | Byte cap per radio playlist document.                                                                                                                |
-| `radio.playlistMaxDepth`             | integer 1-32                                         | 4                     | Maximum radio playlist nesting depth.                                                                                                                |
-| `radio.playlistMaxDocuments`         | integer 1-1024                                       | 16                    | Maximum playlist documents in a radio resolution traversal.                                                                                          |
-| `radio.playlistMaxEntries`           | integer 1-8192                                       | 128                   | Maximum playlist entries in a radio resolution traversal.                                                                                            |
-| `radio.playlistProbeBytes`           | integer 16-65536                                     | 512                   | Bytes to inspect when distinguishing an unlabelled playlist from audio.                                                                              |
-| `radio.sourceRequestsPerMinute`      | number 1-600000                                      | 600                   | Per-host radio source request rate.                                                                                                                  |
-| `radio.maxArtworkBytes`              | integer >= 1                                         | 20971520              | Radio artwork byte cap for uploads and downloads.                                                                                                    |
-| `radio.maxArtworkPixels`             | integer >= 1                                         | 64000000              | Radio artwork pixel cap.                                                                                                                             |
-| `radio.artworkTimeoutMs`             | integer >= 1                                         | 10000                 | Timeout for a radio artwork download in ms.                                                                                                          |
-| `radio.artworkRequestsPerMinute`     | integer >= 1                                         | 60                    | Per-host request rate for radio artwork downloads.                                                                                                   |
+| Key                                  | Type and limits                                      | Default                     | Meaning                                                                                                                     |
+| ------------------------------------ | ---------------------------------------------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `playback.queueLimit`                | integer 1-9007199254740990                           | 8192                        | Maximum entries per server player queue; an over-limit addition is rejected in full.                                        |
+| `playback.shuffleMethod`             | `"melofon"`, `"preshuffle"` or `"random"`            | `"melofon"`                 | Server-wide shuffle method. A change reapplies shuffle on players that have it on.                                          |
+| `playback.reshuffleOnAdd`            | boolean                                              | `false`                     | Reshuffle the upcoming queue with a newly appended batch when `melofon` or `preshuffle` is active. Does not affect `"mix"`. |
+| `playback.sessionGraceMinutes`       | number >= 0                                          | 30                          | Grace period after the projected end of a playing or starting client report.                                                |
+| `playback.pausedSessionMinutes`      | number >= 0                                          | 30                          | Time after the last paused report before it expires.                                                                        |
+| `playback.sessionSweepSeconds`       | number 0.01-3600                                     | 1                           | How often the server sweeps expired client playback reports.                                                                |
+| `playback.source.prepareBytes`       | integer 2048-16777216                                | 1048576                     | Byte budget for inspecting a web source before adding it to a queue.                                                        |
+| `playback.source.prepareTimeoutMs`   | integer 1-60000                                      | 2000                        | Time budget in ms for that preflight.                                                                                       |
+| `playback.source.retryBackoffMs`     | integer[]; each 0-600000                             | `[1000, 2000, 5000]`        | Delay per web-source playback retry in ms; `[]` disables retries.                                                           |
+| `playback.source.retryResetAudioMs`  | integer 1-3600000                                    | 30000                       | Audio delivery in ms within one attempt before the retry budget replenishes.                                                |
+| `speakers.preparationSeconds`        | number 0.01-60                                       | 5                           | Maximum wait to prepare selected speakers before playback.                                                                  |
+| `airplay.mdns`                       | boolean                                              | `true`                      | Discover AirPlay speakers on the local network. Turning discovery off does not disable explicit preparation.                |
+| `airplay.retry`                      | number[]; each 0-60                                  | `[0, 2, 5, 10, 20, 30, 60]` | AirPlay retry delays in seconds; `[]` disables retries.                                                                     |
+| `airplay.pairingSeconds`             | number 0.01-600                                      | 120                         | Maximum lifetime of an explicit speaker pairing operation.                                                                  |
+| `airplay.defaultSpeakerVolume`       | integer 0-100                                        | 25                          | Starting volume for AirPlay speakers without a saved level.                                                                 |
+| `airplay.connectionStrategy.default` | string: `"melofon"`, `"owntone"` or `"audiostation"` | `"melofon"`                 | Connection strategy assigned to new AirPlay outputs.                                                                        |
+| `radio.resolveTimeoutSeconds`        | number 0.001-600                                     | 10                          | Time budget for one attempt to resolve a radio source.                                                                      |
+| `radio.playlistMaxBytes`             | integer 1-1048576                                    | 65536                       | Byte cap per radio playlist document.                                                                                       |
+| `radio.playlistMaxDepth`             | integer 1-32                                         | 4                           | Maximum radio playlist nesting depth.                                                                                       |
+| `radio.playlistMaxDocuments`         | integer 1-1024                                       | 16                          | Maximum playlist documents in a radio resolution traversal.                                                                 |
+| `radio.playlistMaxEntries`           | integer 1-8192                                       | 128                         | Maximum playlist entries in a radio resolution traversal.                                                                   |
+| `radio.playlistProbeBytes`           | integer 16-65536                                     | 512                         | Bytes to inspect when distinguishing an unlabelled playlist from audio.                                                     |
+| `radio.sourceRequestsPerMinute`      | number 1-600000                                      | 600                         | Per-host radio source request rate.                                                                                         |
+| `radio.maxArtworkBytes`              | integer >= 1                                         | 20971520                    | Radio artwork byte cap for uploads and downloads.                                                                           |
+| `radio.maxArtworkPixels`             | integer >= 1                                         | 64000000                    | Radio artwork pixel cap.                                                                                                    |
+| `radio.artworkTimeoutMs`             | integer >= 1                                         | 10000                       | Timeout for a radio artwork download in ms.                                                                                 |
+| `radio.artworkRequestsPerMinute`     | integer >= 1                                         | 60                          | Per-host request rate for radio artwork downloads.                                                                          |
 
 ### Audio encoding and video HLS
 
@@ -2649,7 +2668,7 @@ down, with a minimum of 2.
 | `sharing.downloadableByDefault`  | boolean                               | `false`                                                                | Whether newly created shares allow downloads.                                              |
 | `sharing.maxConcurrentStreams`   | integer >= 1                          | 4                                                                      | Maximum simultaneous media streams per share.                                              |
 | `opensubsonic.similarSongsMax`   | integer 1-10000                       | 500                                                                    | OpenSubsonic similar songs count cap.                                                      |
-| `opensubsonic.jsonp`             | string: `"on"` or `"off"`             | `"off"`                                                                | Enable OpenSubsonic JSONP responses.                                                       |
+| `opensubsonic.jsonp`             | boolean                               | `false`                                                                | Enable OpenSubsonic JSONP responses.                                                       |
 
 ### Plugin-specific settings
 

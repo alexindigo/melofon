@@ -83,7 +83,7 @@ export function indexPayload(
   index: CatalogIndexEntry[] | undefined,
   ignoredArticles: string[] = [],
 ) {
-  if (index === undefined) return {};
+  if (index === undefined) return { ignoredArticles: null, index: null };
   return {
     ignoredArticles,
     index: index.map((entry) => {

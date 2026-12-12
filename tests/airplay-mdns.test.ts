@@ -13,6 +13,11 @@ import type { MdnsService } from '../src/mdns.ts';
 import { createNotify } from '../src/notify.ts';
 import { createOutputs } from '../src/player.ts';
 import type { State } from '../src/state.ts';
+import {
+  parseSetting,
+  parseSettingsSchema,
+  type SettingsSchema,
+} from '../src/settings-schema.ts';
 import { createAirplayDevices } from '../src/boots/airplay-device.ts';
 import { recordingSpawn } from './helpers/airplay-devices.ts';
 
@@ -23,10 +28,19 @@ function fakeState(initial: Record<string, string> = {}): State & {
   change(key: string, value: string): void;
 } {
   const store = new Map(Object.entries(initial));
+  const schemas = new Map<string, SettingsSchema>();
   const listeners = new Set<(key: string, value: string) => void>();
   return {
-    declare() {},
-    getTyped: (key) => Promise.resolve(store.get(key)),
+    declare(key, schema) {
+      schemas.set(key, parseSettingsSchema(schema));
+    },
+    getTyped(key) {
+      const schema = schemas.get(key)!;
+      const raw = store.get(key);
+      return Promise.resolve(
+        raw === undefined ? schema.default : parseSetting(schema, raw),
+      );
+    },
     getWithRevision: (key) =>
       Promise.resolve({ value: store.get(key) ?? null, revision: 0 }),
     get: (key) => Promise.resolve(store.get(key) ?? null),
@@ -406,7 +420,7 @@ Deno.test('manual registration wins the host; discovery does not duplicate', asy
 
 Deno.test('discovery close joins its initial settings read without starting a late browser', async () => {
   const state = fakeState();
-  let finish!: (value: string) => void;
+  let finish!: (value: boolean) => void;
   state.getTyped = () => new Promise((resolve) => finish = resolve);
   const { discovery, browsers } = setup({}, {}, state);
   let settled = false;
@@ -417,7 +431,7 @@ Deno.test('discovery close joins its initial settings read without starting a la
   assertEquals(settled, false);
   state.change('airplay.mdns', 'on');
   assertEquals(browsers.length, 0);
-  finish('on');
+  finish(true);
   await observed;
   assertEquals(browsers.length, 0);
 });

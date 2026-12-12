@@ -69,14 +69,15 @@ Deno.test('write contract: create returns 201 with a named resource', async () =
   }
 });
 
-Deno.test('write contract: login returns 201 with me and a key only in bearer mode', async () => {
+Deno.test('write contract: login returns 201 with me and a nullable key', async () => {
   const f = await apiFixture();
   try {
     const cookie = await f.login('cookie');
-    assertEquals(Object.keys(cookie.body), ['me']);
+    assertEquals(Object.keys(cookie.body).sort(), ['key', 'me']);
+    assertEquals(cookie.body.key, null);
     assertEquals(
       await (await f.get('/api/v1/me', cookie.credential)).json(),
-      cookie.body,
+      { me: cookie.body.me },
     );
     const bearer = await f.login('bearer');
     assertEquals(Object.keys(bearer.body).sort(), ['key', 'me']);

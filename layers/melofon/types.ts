@@ -250,6 +250,12 @@ export interface HatContext {
         version: string;
         startedAt: string;
         uptimeMs: number;
+        listens?: {
+          hostname: string;
+          port: number;
+          kind: 'default' | 'extra';
+          hats: string[];
+        }[];
         hats?: { active: string[]; failed: string[]; restartRequired: boolean };
         warnings?: { code: string; message: string }[];
       }>;
@@ -1106,6 +1112,12 @@ export interface LyricsCue {
 export interface LyricsEntry {
   language: string;
   synced: boolean;
+  kind?: 'main' | 'translation' | 'pronunciation';
+  agents?: {
+    id: string;
+    role: 'main' | 'voice' | 'bg' | 'group';
+    name?: string;
+  }[];
   offset?: number;
   artist?: string;
   title?: string;
@@ -1142,6 +1154,11 @@ export interface Source {
   userId?: string;
   via?: string;
 }
+export interface ScanScope {
+  libraries?: string[];
+  folder?: { libraryId: string; path: string };
+}
+export type ScanSelection = ScanScope & { scopes?: ScanScope[] };
 export interface ScanStatus {
   startedAt?: string;
   scanning: boolean;
@@ -1150,4 +1167,14 @@ export interface ScanStatus {
   lastScanMs: number | null;
   lastScanStartedMs: number | null;
   lastError: string | null;
+  queued: { mode: 'quick' | 'full'; scope: ScanSelection } | null;
+  phase?: 'walking' | 'reading' | 'publishing';
+  mode?: 'quick' | 'full';
+  scope?: ScanSelection;
+  librariesDone?: number;
+  librariesTotal?: number;
+  filesSeen?: number;
+  filesRead?: number;
+  problems?: number;
+  elapsedMs?: number;
 }

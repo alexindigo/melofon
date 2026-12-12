@@ -25,7 +25,7 @@ export interface SettingDescription {
   key: string;
   owner: SettingsOwner;
   category: string;
-  schema: Omit<SettingsSchema, 'default' | 'writeOnly'>;
+  schema: Omit<SettingsSchema, 'default' | 'writeOnly' | 'storage'>;
   default?: SettingValue | null;
   value?: SettingValue | null;
   source: 'stored' | 'default';
@@ -116,9 +116,12 @@ export function createState(
   };
   function describe(row: StoredSetting): SettingDescription {
     const { schema: declared, owner } = declarations.get(row.key)!;
-    const { default: fallback, writeOnly: secret, ...schema } = structuredClone(
-      declared,
-    );
+    const {
+      default: fallback,
+      writeOnly: secret,
+      storage: _storage,
+      ...schema
+    } = structuredClone(declared);
     const writeOnly = secret === true || row.writeOnly;
     let value = fallback ?? null;
     let invalid = false;
@@ -151,7 +154,9 @@ export function createState(
     for (const [index, change] of changes.entries()) {
       const schema = declarations.get(change.key)?.schema;
       const value = change.value ??
-        (schema?.default === undefined ? '' : String(schema.default));
+        (schema?.default === undefined
+          ? ''
+          : encodeSetting(schema, schema.default));
       emit(change.key, rows[index].writeOnly ? '' : value);
     }
     if (changes.length) {

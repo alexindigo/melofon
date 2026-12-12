@@ -41,8 +41,8 @@ Deno.test('API sign-in: plain HTTP cookie authenticates me without exposing key 
     assert(
       !JSON.stringify(signed.body).includes(signed.credential.split('=')[1]),
     );
-    assertEquals(signed.body.key, undefined);
-    assertEquals(Object.keys(signed.body), ['me']);
+    assertEquals(signed.body.key, null);
+    assertEquals(Object.keys(signed.body).sort(), ['key', 'me']);
     unixMs(signed.body.me.lastLoginAtMs);
     const response = await f.get('/api/v1/me', signed.credential);
     assertEquals(response.status, 200);
@@ -110,7 +110,9 @@ Deno.test('API sign-in: bearer returned once, default cookie mode, logout revoke
     });
     assertEquals(defaultMode.status, 201);
     assert(defaultMode.headers.has('set-cookie'));
-    assertEquals(Object.keys(await defaultMode.json()), ['me']);
+    const body = await defaultMode.json();
+    assertEquals(Object.keys(body).sort(), ['key', 'me']);
+    assertEquals(body.key, null);
   } finally {
     await f.close();
   }

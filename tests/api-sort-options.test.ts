@@ -133,7 +133,10 @@ for (const entity of ['artists', 'albums', 'songs'] as const) {
           const policy = (await createLibrary(f.store).order()).ignoredArticles;
           const off = await read(`${path}?sort=name&sortTags=false${scope}`);
           assertEquals(off.body, normal.body);
-          assert(!('index' in normal.body));
+          assertEquals([normal.body.index, normal.body.ignoredArticles], [
+            null,
+            null,
+          ]);
           const rows = normal.body[entity] as Row[];
           const find = (name: string) => rows.find((r) => label(r) === name)!;
           const pair = ['Beta', 'Delta'].map(find).sort((a, b) =>
@@ -255,7 +258,8 @@ for (const entity of ['artists', 'albums', 'songs'] as const) {
               { 'If-None-Match': all.etag },
             );
             assertEquals(cross.status, 200);
-            assert(!('index' in await cross.json()));
+            const body = await cross.json();
+            assertEquals([body.index, body.ignoredArticles], [null, null]);
             if (entity === 'albums') {
               const artist = (await f.store.catalog.listArtists())[0];
               const membership = await read(

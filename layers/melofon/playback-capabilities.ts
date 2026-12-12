@@ -137,7 +137,7 @@ function nativeCodecProfile({ limitations, ...profile }: CodecProfile) {
   return {
     ...profile,
     type: 'audioCodec',
-    limitations: limitations?.map(nativeLimitation),
+    limitations: limitations?.map(nativeLimitation) ?? [],
   };
 }
 
@@ -146,19 +146,25 @@ export function capabilitiesPayload(value: PlaybackCapabilities | null) {
   const {
     maxAudioBitrate,
     maxTranscodingAudioBitrate,
+    directPlayProfiles,
+    transcodingProfiles,
     codecProfiles,
     ...rest
   } = value;
   return {
     ...rest,
-    ...(maxAudioBitrate === undefined
-      ? {}
-      : { maxAudioBitrateKbps: maxAudioBitrate / bitsPerKbps }),
-    ...(maxTranscodingAudioBitrate === undefined ? {} : {
-      maxTranscodingAudioBitrateKbps: maxTranscodingAudioBitrate / bitsPerKbps,
-    }),
-    ...(codecProfiles === undefined
-      ? {}
-      : { codecProfiles: codecProfiles.map(nativeCodecProfile) }),
+    maxAudioBitrateKbps: maxAudioBitrate === undefined
+      ? null
+      : maxAudioBitrate / bitsPerKbps,
+    maxTranscodingAudioBitrateKbps: maxTranscodingAudioBitrate === undefined
+      ? null
+      : maxTranscodingAudioBitrate / bitsPerKbps,
+    directPlayProfiles: directPlayProfiles?.map(withChannelLimit) ?? [],
+    transcodingProfiles: transcodingProfiles?.map(withChannelLimit) ?? [],
+    codecProfiles: codecProfiles?.map(nativeCodecProfile) ?? [],
   };
+}
+
+function withChannelLimit<T extends { maxAudioChannels?: number }>(profile: T) {
+  return { ...profile, maxAudioChannels: profile.maxAudioChannels ?? null };
 }

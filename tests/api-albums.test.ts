@@ -149,6 +149,8 @@ Deno.test('API albums: bounded name pages have exact totals, stable ID ties and 
       const all = await read(f, credential);
       assertEquals(Object.keys(all).sort(), [
         'albums',
+        'ignoredArticles',
+        'index',
         'limit',
         'offset',
         'total',
@@ -244,7 +246,14 @@ Deno.test('API albums: artist, year, newest and genre eligibility precede bounde
       assertEquals((await read(f, credential, '?fromYear=2030')).total, 1);
       assertEquals((await read(f, credential, '?toYear=1990')).total, 1);
       const missing = await read(f, credential, '?genre=Nope&offset=100');
-      assertEquals(missing, { albums: [], total: 0, limit: 50, offset: 100 });
+      assertEquals(missing, {
+        albums: [],
+        ignoredArticles: null,
+        index: null,
+        total: 0,
+        limit: 50,
+        offset: 100,
+      });
     }
   } finally {
     await f.close();
@@ -568,6 +577,8 @@ Deno.test('API albums: empty catalog and existing core list/detail signatures re
       assertEquals(response.status, 200);
       assertEquals(await response.json(), {
         albums: [],
+        ignoredArticles: null,
+        index: null,
         total: 0,
         offset: 100,
         limit: 2,

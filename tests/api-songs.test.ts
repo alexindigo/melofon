@@ -117,6 +117,8 @@ Deno.test('API songs: bounded pages partition stable title/ID order and match sa
       );
       const all = await read(f, credential);
       assertEquals(Object.keys(all).sort(), [
+        'ignoredArticles',
+        'index',
         'limit',
         'offset',
         'songs',
@@ -211,6 +213,8 @@ Deno.test('API songs: library, genre and inclusive year predicates compose befor
       assertEquals(ids(page.songs), [eligible[1].id]);
       assertEquals(await read(f, credential, `${query}&offset=100&limit=1`), {
         songs: [],
+        ignoredArticles: null,
+        index: null,
         total: 2,
         offset: 100,
         limit: 1,
@@ -503,6 +507,8 @@ Deno.test('API songs: an empty catalog keeps exact out-of-range totals and legac
       assertEquals(response.status, 200);
       assertEquals(await response.json(), {
         songs: [],
+        ignoredArticles: null,
+        index: null,
         total: 0,
         offset: 100,
         limit: 2,

@@ -207,6 +207,7 @@ Deno.test('speaker HTTP reads project discovered facts and failures while OwnTon
       connectionStrategy: 'melofon',
       isAdopted: false,
       isDiscovered: true,
+      isIgnored: false,
       abilities: {
         isVolumeSupported: true,
         isSeekSupported: true,
@@ -217,11 +218,14 @@ Deno.test('speaker HTTP reads project discovered facts and failures while OwnTon
       state: {
         connection: 'disconnected',
         authentication: 'none',
+        error: null,
+        pairing: null,
         preparation: {
           state: 'ready',
           targetRevision: 1,
           source: 'dns-sd',
           expiresAtMs: expiresAt,
+          error: null,
         },
       },
     });
@@ -275,7 +279,8 @@ Deno.test('speaker HTTP reads project discovered facts and failures while OwnTon
     assertEquals(failed.state, 'failed');
     assertEquals(failed.error.code, 'unsupported');
     assertEquals((await (await t.own()).json()).outputs[0].has_password, true);
-    assert(!('source' in failed));
+    assertEquals(failed.source, null);
+    assertEquals(failed.expiresAtMs, null);
     t.announce('down');
     assertEquals(await t.read(credential), {
       speakers: [],
@@ -316,6 +321,9 @@ Deno.test('speaker HTTP reads track preparation without granting sessions or inf
     assertEquals(initial.state.preparation, {
       state: 'unresolved',
       targetRevision: 1,
+      source: null,
+      expiresAtMs: null,
+      error: null,
     });
     assertEquals(initial.isSelected, true);
     const pending = t.devices.registerAddress({

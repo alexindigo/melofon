@@ -114,7 +114,8 @@ for (const collection of ['albums', 'songs'] as const) {
         const all = await read(f, collection, credential);
         assertEquals(
           Object.keys(all).sort(),
-          [collection, 'limit', 'offset', 'total'].sort(),
+          [collection, 'ignoredArticles', 'index', 'limit', 'offset', 'total']
+            .sort(),
         );
         assertEquals([all.total, all.offset, all.limit], [
           f[collection].length,
@@ -270,6 +271,8 @@ Deno.test('API random: library, genre and inclusive year eligibility precede ran
         );
         assertEquals(past, {
           [collection]: [],
+          ignoredArticles: null,
+          index: null,
           total: expected.length,
           offset: 99,
           limit: 1,
@@ -290,6 +293,8 @@ Deno.test('API random: library, genre and inclusive year eligibility precede ran
             ),
             {
               [collection]: [],
+              ignoredArticles: null,
+              index: null,
               total: 0,
               offset: 99,
               limit: 50,
