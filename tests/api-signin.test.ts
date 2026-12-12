@@ -53,10 +53,12 @@ Deno.test('API sign-in: plain HTTP cookie authenticates me without exposing key 
       'email',
       'id',
       'lastLoginAtMs',
+      'rights',
       'role',
       'session',
       'username',
     ]);
+    assert(me.rights.includes('admin.users'));
     assertEquals(me.session, {
       id: signed.body.me.session.id,
       deviceName: 'Device',

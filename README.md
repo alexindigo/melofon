@@ -38,6 +38,9 @@ for `PUT` and `PATCH`, 202 for commands that continue in the background,
 and 204 with no body for `DELETE` and transport commands. Single JSON
 resources use named envelopes. Sign-in returns 201 `{me, key?}`; only
 Bearer sign-in includes `key`. See [Conventions](API.md#conventions).
+`Me` and admin `User` report the account's
+[rights](API.md#account-rights). Gate role-restricted UI on known rights, not
+on `role`; ignore unknown rights. Existing permissions are unchanged.
 See [Errors](API.md#errors) for codes and details.
 HTTP 401 means not signed in (including rejected sign-in credentials).
 Wrong current password and admin self-reset return 403.

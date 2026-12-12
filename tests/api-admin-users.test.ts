@@ -75,11 +75,13 @@ Deno.test('API admin: create, read, rename, uniqueness, roles and last-admin inv
     const { user } = await created.json();
     assertEquals(typeof user.id, 'string');
     assertEquals(user.role, 'user');
+    assertEquals(user.rights, []);
     unixMs(user.createdAtMs);
     assertEquals(user.lastLoginAtMs, null);
     assertEquals(user.lastAccessAtMs, null);
     const signed = await f.login('bearer', 'reader', 'password-reader');
     assertEquals(signed.body.me.id, user.id);
+    assertEquals(signed.body.me.rights, []);
     let response = await f.get(
       `/api/v1/admin/users/${user.id}`,
       admin.credential,
@@ -90,11 +92,14 @@ Deno.test('API admin: create, read, rename, uniqueness, roles and last-admin inv
       role: 'admin',
     }, admin.credential);
     assertEquals(response.status, 200);
-    assertEquals((await response.json()).user.username, 'Renamed');
+    const { user: promoted } = await response.json();
+    assertEquals(promoted.username, 'Renamed');
+    assert(promoted.rights.includes('admin.users'));
     response = await f.get('/api/v1/me', signed.credential);
     let { me } = await response.json();
     assertEquals(me.username, 'Renamed');
     assertEquals(me.role, 'admin');
+    assertEquals(me.rights, promoted.rights);
     response = await f.get('/api/v1/admin/users', signed.credential);
     assertEquals(response.status, 200);
     const { users, ...page } = await response.json();
@@ -142,6 +147,7 @@ Deno.test('API admin: create, read, rename, uniqueness, roles and last-admin inv
     ({ me } = await response.json());
     assertEquals(me.displayName, 'Changed');
     assertEquals(me.email, null);
+    assertEquals(me.rights, []);
     await error(
       await f.json('/api/v1/me', 'PATCH', { role: 'admin' }, signed.credential),
       400,

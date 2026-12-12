@@ -3,11 +3,29 @@ import { core, fail } from './errors.ts';
 import { onePage } from './list.ts';
 import { instantMs } from './time.ts';
 
+// Report the native API's existing role checks; this does not authorize requests.
+export function rightsForRole(role: User['role']): string[] {
+  if (role !== 'admin') return [];
+  return [
+    'admin.events',
+    'admin.hats',
+    'admin.libraries',
+    'admin.log',
+    'admin.plugins',
+    'admin.privatePlaylists',
+    'admin.scans',
+    'admin.serverDiagnostics',
+    'admin.settings',
+    'admin.users',
+  ];
+}
+
 export function userPayload(
   { createdAt, lastLoginAt, lastAccessAt, ...user }: User,
 ) {
   return {
     ...user,
+    rights: rightsForRole(user.role),
     createdAtMs: instantMs(createdAt),
     lastLoginAtMs: instantMs(lastLoginAt),
     lastAccessAtMs: instantMs(lastAccessAt),
@@ -21,6 +39,7 @@ export function me(user: User, session: Pick<Session, 'id' | 'deviceName'>) {
     displayName: user.displayName,
     email: user.email,
     role: user.role,
+    rights: rightsForRole(user.role),
     lastLoginAtMs: instantMs(user.lastLoginAt),
     session: { id: session.id, deviceName: session.deviceName },
   };

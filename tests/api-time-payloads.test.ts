@@ -153,6 +153,7 @@ Deno.test('user payload exposes millisecond instants and preserves null activity
     }),
     {
       ...user,
+      rights: [],
       createdAtMs: ms,
       lastLoginAtMs: null,
       lastAccessAtMs: ms,

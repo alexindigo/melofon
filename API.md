@@ -243,6 +243,7 @@ type Me = {
   displayName: string;
   email: string | null;
   role: 'user' | 'admin';
+  rights: string[];
   lastLoginAtMs: number | null;
   session: SessionLabel;
 };
@@ -255,6 +256,32 @@ type SessionList = Page & {
   })[];
 };
 ```
+
+##### Account rights
+
+`Me.rights` and `User.rights` list the depicted account's role-gated
+capabilities in the native API. The set is open and unordered. Ignore unknown
+rights and gate UI for these capabilities on the presence of the specific
+right, not on `role`. The server still checks authorization on each request.
+
+| Right                     | Capability                                        |
+| ------------------------- | ------------------------------------------------- |
+| `admin.events`            | Receive admin-only changes on `/api/v1/events`.   |
+| `admin.hats`              | Inspect, rescan and configure hats.               |
+| `admin.libraries`         | Inspect and configure library sources.            |
+| `admin.log`               | Read and clear the server log.                    |
+| `admin.plugins`           | Inspect and configure plugins.                    |
+| `admin.privatePlaylists`  | Read other accounts' private playlists.           |
+| `admin.scans`             | Start scans and inspect scan status and problems. |
+| `admin.serverDiagnostics` | Read the diagnostics fields of `/api/v1/server`.  |
+| `admin.settings`          | Inspect and change server settings.               |
+| `admin.users`             | Inspect and manage accounts and their sessions.   |
+
+Today admins have all of these rights and ordinary users have `[]`. This does
+not remove any access for signed-in users. For example, either role can still
+configure players and speakers, including the default player and speaker
+passwords, and change radio artwork. Actions available to either role do not
+need an entry in `rights`.
 
 #### `POST /api/v1/session`
 
@@ -2014,6 +2041,7 @@ type User = {
   displayName: string;
   email: string | null;
   role: 'user' | 'admin';
+  rights: string[];
   createdAtMs: number;
   lastLoginAtMs: number | null;
   lastAccessAtMs: number | null;
