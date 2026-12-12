@@ -270,9 +270,9 @@ Deno.test('API song stream: per-session negotiation, exact encoded facts and exp
             required: true,
           },
           {
-            name: 'audioBitrate',
+            name: 'audioBitrateKbps',
             comparison: 'Equals',
-            values: ['64000'],
+            values: ['64'],
             required: true,
           },
         ],
@@ -301,23 +301,26 @@ Deno.test('API song stream: per-session negotiation, exact encoded facts and exp
     assertEquals((await t.media.describeAudio(path))!.audioSamplerate, 44100);
     await t.register(t.cookie, {
       ...direct,
-      maxAudioBitrate: 32000,
-      maxTranscodingAudioBitrate: 32000,
+      maxAudioBitrateKbps: 32,
+      maxTranscodingAudioBitrateKbps: 32,
     });
     const override = await t.f.get(
-      t.route(t.video!.id, '?format=mp3&maxBitRate=64'),
+      t.route(t.video!.id, '?format=mp3&maxBitRateKbps=64'),
       t.cookie,
     );
     await Deno.writeFile(path, new Uint8Array(await override.arrayBuffer()));
     assertEquals((await t.media.describeAudio(path))!.audioBitrate, 64000);
     const aac = await t.f.get(
-      t.route(t.song.id, '?format=aac&maxBitRate=64'),
+      t.route(t.song.id, '?format=aac&maxBitRateKbps=64'),
       t.cookie,
     );
     await Deno.writeFile(path, new Uint8Array(await aac.arrayBuffer()));
     assertEquals((await t.media.probe(path)).audioCodec, 'aac');
     await t.register(t.cookie);
-    const cap = await t.f.get(t.route(t.song.id, '?maxBitRate=64'), t.cookie);
+    const cap = await t.f.get(
+      t.route(t.song.id, '?maxBitRateKbps=64'),
+      t.cookie,
+    );
     await Deno.writeFile(path, new Uint8Array(await cap.arrayBuffer()));
     assertEquals((await t.media.describeAudio(path))!.audioBitrate, 64000);
     const before = t.counts().started;
@@ -336,12 +339,12 @@ Deno.test('API song stream: per-session negotiation, exact encoded facts and exp
   }
 });
 
-Deno.test('API song stream: decoded offset landmark, transcode range semantics and EOF', async () => {
+Deno.test('API song stream: decoded start landmark, transcode range semantics and EOF', async () => {
   const t = await setup(6);
   try {
     for (const credential of [t.cookie, t.bearer]) {
       const r = await t.f.get(
-        t.route(t.song.id, '?offset=2&format=mp3'),
+        t.route(t.song.id, '?startMs=2417&format=mp3'),
         credential,
         { Range: 'bytes=10-20' },
       );
@@ -353,9 +356,9 @@ Deno.test('API song stream: decoded offset landmark, transcode range semantics a
       await decoded(t, r, 'mp3', 2);
     }
     const before = t.counts().started;
-    for (const offset of [6, 7]) {
+    for (const startMs of [6000, 7000]) {
       const r = await t.f.get(
-        t.route(t.song.id, `?offset=${offset}`),
+        t.route(t.song.id, `?startMs=${startMs}`),
         t.cookie,
       );
       assertEquals(r.status, 200);
@@ -364,7 +367,10 @@ Deno.test('API song stream: decoded offset landmark, transcode range semantics a
     }
     assertEquals(t.counts().started, before);
     await t.register(t.cookie);
-    const original = await t.f.get(t.route(t.song.id, '?offset=7'), t.cookie);
+    const original = await t.f.get(
+      t.route(t.song.id, '?startMs=7000'),
+      t.cookie,
+    );
     assertEquals(
       new Uint8Array(await original.arrayBuffer()),
       await Deno.readFile(t.song.path),
@@ -384,14 +390,16 @@ Deno.test('API song stream: native errors reject invalid/auth/unsupported reques
         '?format=raw',
         '?format=MP3',
         '?format=',
-        '?offset=-1',
-        '?offset=1.5',
-        '?offset=Infinity',
-        '?offset=9007199254740992',
-        '?maxBitRate=0',
-        '?maxBitRate=NaN',
-        '?maxBitRate=',
-        '?offset=1&offset=2',
+        '?startMs=-1',
+        '?startMs=1.5',
+        '?startMs=Infinity',
+        '?startMs=9007199254740992',
+        '?maxBitRateKbps=0',
+        '?maxBitRateKbps=NaN',
+        '?maxBitRateKbps=',
+        '?startMs=1&startMs=2',
+        '?offset=1',
+        '?maxBitRate=64',
         '?abilities={}',
         '?unknown=1',
       ]
@@ -399,7 +407,7 @@ Deno.test('API song stream: native errors reject invalid/auth/unsupported reques
       await error(
         await t.f.get(t.route(t.song.id, query), t.cookie),
         400,
-        /^\?(abilities|unknown)=/.test(query)
+        /^\?(abilities|unknown|offset|maxBitRate)=/.test(query)
           ? 'unknown_field'
           : 'invalid_field',
       );
@@ -477,7 +485,7 @@ Deno.test('API song stream: read/HEAD/range/EOF/abort preserve playback, listens
       assertEquals(range.status, 206);
       await range.arrayBuffer();
       const eof = await t.f.get(
-        t.route(t.song.id, '?format=mp3&offset=120'),
+        t.route(t.song.id, '?format=mp3&startMs=120000'),
         t.cookie,
       );
       await eof.arrayBuffer();

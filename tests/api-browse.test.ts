@@ -67,7 +67,7 @@ Deno.test('API browse: song detail preserves indexed metadata and relative paths
     const song = f.songs.find((song) => song.title === 'Tagged Song')!;
     const details = (await createMedia().describeAudio(song.path))!;
     const expectedMetadata = {
-      bitRate: details.audioBitrate! / 1000,
+      bitRateKbps: details.audioBitrate! / 1000,
       bitDepth: details.audioBitdepth ?? null,
       sampleRate: details.audioSamplerate,
       channels: details.audioChannels,
@@ -127,7 +127,7 @@ Deno.test('API browse: song detail preserves indexed metadata and relative paths
         track: 3,
         disc: 1,
         durationMs: song.durationMs,
-        size: (await Deno.stat(song.path)).size,
+        sizeBytes: (await Deno.stat(song.path)).size,
         genre: 'Jazz',
         year: 2024,
         firstSeenMs: song.firstSeenMs,

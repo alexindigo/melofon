@@ -50,8 +50,8 @@
     const hls = new URL(facts.hls, parent);
     hls.searchParams.set('audioTrack', facts.audioTracks[1].index);
     // A master and its child must both be followed by the native HLS player.
-    hls.searchParams.append('bitRate', '300@160x90');
-    hls.searchParams.append('bitRate', '600@320x180');
+    hls.searchParams.append('bitRateKbps', '300@160x90');
+    hls.searchParams.append('bitRateKbps', '600@320x180');
     const masterResponse = await fetch(hls);
     if (!masterResponse.ok) throw new Error(`HLS: ${masterResponse.status}`);
     const master = await masterResponse.text();

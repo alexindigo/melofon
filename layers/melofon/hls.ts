@@ -19,17 +19,17 @@ function renditionInteger(raw: string, minimum: number, field: string): number {
 export function hlsOptions(request: HatRequest, master = true): HlsOptions[] {
   const params = queryFields(
     new URL(request._raw.url).searchParams,
-    ['bitRate', 'size', 'audioTrack'],
-    master ? 'bitRate' : undefined,
+    ['bitRateKbps', 'size', 'audioTrack'],
+    master ? 'bitRateKbps' : undefined,
   );
   const track = params.get('audioTrack');
   const audioTrack = track === null
     ? undefined
     : renditionInteger(track, 0, 'audioTrack');
-  const rungs = params.getAll('bitRate');
+  const rungs = params.getAll('bitRateKbps');
   return (rungs.length ? rungs : [undefined]).map((raw) => {
     if (raw !== undefined && !/^\d+(?:@\d+x\d+)?$/.test(raw)) {
-      invalidField('bitRate', 'Invalid HLS rendition');
+      invalidField('bitRateKbps', 'Invalid HLS rendition');
     }
     const [rate, embeddedSize] = raw?.split('@') ?? [];
     if (embeddedSize !== undefined && params.has('size')) {
@@ -39,7 +39,7 @@ export function hlsOptions(request: HatRequest, master = true): HlsOptions[] {
     let dimensions: Pick<HlsOptions, 'width' | 'height' | 'dimensionField'> =
       {};
     if (size != null) {
-      const field = embeddedSize === undefined ? 'size' : 'bitRate';
+      const field = embeddedSize === undefined ? 'size' : 'bitRateKbps';
       if (!/^\d+x\d+$/.test(size)) {
         invalidField(field, 'Invalid HLS size');
       }
@@ -49,12 +49,16 @@ export function hlsOptions(request: HatRequest, master = true): HlsOptions[] {
       if (width % 2 || height % 2) {
         invalidField(field, 'HLS dimensions must be even');
       }
-      dimensions = { width, height, dimensionField: field };
+      dimensions = {
+        width,
+        height,
+        dimensionField: embeddedSize === undefined ? 'size' : 'bitRate',
+      };
     }
     return {
       ...(rate === undefined
         ? {}
-        : { kbps: renditionInteger(rate, 1, 'bitRate') }),
+        : { kbps: renditionInteger(rate, 1, 'bitRateKbps') }),
       ...dimensions,
       ...(audioTrack === undefined ? {} : { audioTrack }),
     };
@@ -65,7 +69,7 @@ export function hlsQuery(option: HlsOptions): string {
   const params = new URLSearchParams();
   if (option.kbps !== undefined) {
     params.set(
-      'bitRate',
+      'bitRateKbps',
       `${option.kbps}${
         option.width === undefined ? '' : `@${option.width}x${option.height}`
       }`,

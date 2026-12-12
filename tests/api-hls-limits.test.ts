@@ -44,6 +44,9 @@ for (const hat of ['native', 'opensubsonic']) {
           }?id=${video.id}&segmentIndex=0&u=listener&p=password-listener&v=1.16.1&c=limits&f=json`;
       const read = (query: string, child = false, post = false) => {
         const path = route(child);
+        if (hat === 'native') {
+          query = query.replaceAll('bitRate=', 'bitRateKbps=');
+        }
         const full = `${path}${path.includes('?') ? '&' : '?'}${query}`;
         if (!post) {
           return f.get(full, hat === 'native' ? credential : undefined);
@@ -112,7 +115,7 @@ for (const hat of ['native', 'opensubsonic']) {
           await read('bitRate=100@320x180'),
           400,
           'invalid_field',
-          'bitRate',
+          'bitRateKbps',
         );
       }
       // Source dimensions apply independently of the configured ceiling.
@@ -128,7 +131,7 @@ for (const hat of ['native', 'opensubsonic']) {
           await read('bitRate=100@322x180', true),
           400,
           'invalid_field',
-          'bitRate',
+          'bitRateKbps',
         );
       }
       for (const query of ['size=322x180', 'size=320x182', 'bitRate=401']) {

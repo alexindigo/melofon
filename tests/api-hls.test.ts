@@ -130,7 +130,7 @@ async function setup() {
     );
     assert(
       [...child.searchParams.keys()].every((key) =>
-        ['bitRate', 'size', 'audioTrack'].includes(key)
+        ['bitRateKbps', 'size', 'audioTrack'].includes(key)
       ),
     );
     assert(!uri.includes(cookie) && !uri.includes(bearer));
@@ -266,7 +266,7 @@ Deno.test('API HLS: authenticated relative mount chains, real rungs, EVENT reloa
       for (const forced of ['', '/_melofon']) {
         for (const credential of [t.cookie, t.bearer]) {
           const url = new URL(
-            `${prefix}${forced}${t.route(video.id)}?bitRate=100@160x90`,
+            `${prefix}${forced}${t.route(video.id)}?bitRateKbps=100@160x90`,
             t.f.origin,
           );
           const initial = await t.playlist(url, credential);
@@ -280,7 +280,7 @@ Deno.test('API HLS: authenticated relative mount chains, real rungs, EVENT reloa
             [160, 90],
             prefix === '' && forced === '',
           );
-          url.search = '?bitRate=100@160x90&bitRate=400@320x180';
+          url.search = '?bitRateKbps=100@160x90&bitRateKbps=400@320x180';
           let master = await t.playlist(url, credential);
           const variants = uris(master).map((uri) => t.resolve(uri, url));
           assertEquals(variants.length, 2);
@@ -288,7 +288,7 @@ Deno.test('API HLS: authenticated relative mount chains, real rungs, EVENT reloa
           const bandwidths = [];
           for (const [index, variant] of variants.entries()) {
             assertEquals(variant.pathname, url.pathname);
-            assertEquals(variant.searchParams.getAll('bitRate'), [
+            assertEquals(variant.searchParams.getAll('bitRateKbps'), [
               index ? '400@320x180' : '100@160x90',
             ]);
             const text = await t.complete(variant, credential);
@@ -335,7 +335,7 @@ Deno.test('API HLS: every child authenticates, revocation and native validation 
       );
       for (const forced of ['', '/_melofon']) {
         const playlist = new URL(
-          `${prefix}${forced}${t.route()}?bitRate=100@160x120&bitRate=200@160x120`,
+          `${prefix}${forced}${t.route()}?bitRateKbps=100@160x120&bitRateKbps=200@160x120`,
           t.f.origin,
         );
         const master = await t.playlist(playlist, t.cookie);
@@ -400,16 +400,16 @@ Deno.test('API HLS: every child authenticates, revocation and native validation 
     }
     for (
       const query of [
-        'bitRate=',
-        'bitRate=0',
-        'bitRate=-1',
-        'bitRate=1.2',
-        'bitRate=9007199254740992',
-        'bitRate=100@161x90',
+        'bitRateKbps=',
+        'bitRateKbps=0',
+        'bitRateKbps=-1',
+        'bitRateKbps=1.2',
+        'bitRateKbps=9007199254740992',
+        'bitRateKbps=100@161x90',
         'size=1x2',
         'size=4x9007199254740992',
         'size=bad',
-        'bitRate=100@160x90&size=160x90',
+        'bitRateKbps=100@160x90&size=160x90',
         'size=2x2&size=4x4',
         'audioTrack=-1',
         'audioTrack=0',
@@ -418,12 +418,15 @@ Deno.test('API HLS: every child authenticates, revocation and native validation 
         'token=secret',
         'u=listener',
         'offset=1',
+        'bitRate=100',
       ]
     ) {
       await error(
         await t.f.get(`${t.route()}?${query}`, t.cookie),
         400,
-        /^(token|u|offset)=/.test(query) ? 'unknown_field' : 'invalid_field',
+        /^(token|u|offset|bitRate)=/.test(query)
+          ? 'unknown_field'
+          : 'invalid_field',
       );
     }
     const segmentPath = t.route().replace('hls.m3u8', 'hls/segments/');
@@ -435,7 +438,10 @@ Deno.test('API HLS: every child authenticates, revocation and native validation 
       );
     }
     await error(
-      await t.f.get(`${segmentPath}0.ts?bitRate=100&bitRate=200`, t.cookie),
+      await t.f.get(
+        `${segmentPath}0.ts?bitRateKbps=100&bitRateKbps=200`,
+        t.cookie,
+      ),
       400,
       'invalid_field',
     );
@@ -579,8 +585,8 @@ Deno.test('API HLS: discovered stream indices select distinct decoded audio thro
         const parent = new URL(playback.hls, discovery);
         parent.searchParams.set('audioTrack', String(track.index));
         if (encode) {
-          parent.searchParams.append('bitRate', '100@160x90');
-          parent.searchParams.append('bitRate', '200@320x180');
+          parent.searchParams.append('bitRateKbps', '100@160x90');
+          parent.searchParams.append('bitRateKbps', '200@320x180');
         }
         const initial = await t.playlist(parent, t.cookie);
         const variant = encode ? t.resolve(uris(initial)[0], parent) : parent;

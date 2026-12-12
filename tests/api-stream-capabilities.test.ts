@@ -9,8 +9,8 @@ const path = '/api/v1/me/playback-capabilities';
 const declaration = {
   name: ' Browser ',
   platform: ' Linux ',
-  maxAudioBitrate: 320000,
-  maxTranscodingAudioBitrate: 192000,
+  maxAudioBitrateKbps: 320,
+  maxTranscodingAudioBitrateKbps: 192,
   directPlayProfiles: [{
     containers: [' MP3 ', 'mp3'],
     audioCodecs: ['MP3'],
@@ -42,8 +42,8 @@ const declaration = {
 const normalized = {
   name: 'Browser',
   platform: 'Linux',
-  maxAudioBitrate: 320000,
-  maxTranscodingAudioBitrate: 192000,
+  maxAudioBitrateKbps: 320,
+  maxTranscodingAudioBitrateKbps: 192,
   directPlayProfiles: [{
     containers: ['mp3'],
     audioCodecs: ['mp3'],
@@ -192,9 +192,16 @@ Deno.test('API stream capabilities: invalid, oversized and unauthenticated write
       { ...declaration, sessionId: a.body.me.session.id },
       { ...declaration, name: '' },
       { ...declaration, platform: false },
-      ...[-1, 0, 1.5, '320000', Number.MAX_SAFE_INTEGER + 1].map((
-        maxAudioBitrate,
-      ) => ({ ...declaration, maxAudioBitrate })),
+      ...[
+        -1,
+        0,
+        1.5,
+        '320',
+        Number.MAX_SAFE_INTEGER,
+        Number.MAX_SAFE_INTEGER + 1,
+      ].map((
+        maxAudioBitrateKbps,
+      ) => ({ ...declaration, maxAudioBitrateKbps })),
       { ...declaration, directPlayProfiles: null },
       {
         ...declaration,
@@ -338,6 +345,27 @@ Deno.test('API stream capabilities: invalid, oversized and unauthenticated write
 });
 
 Deno.test('stream capabilities core: validates without the hat and enforces session ownership and lifecycle', async () => {
+  // The core and persisted sessions still use bits/s and their original keys.
+  const {
+    maxAudioBitrateKbps: maxInput,
+    maxTranscodingAudioBitrateKbps: transcodeInput,
+    ...inputRest
+  } = declaration;
+  const declarationInBits = {
+    ...inputRest,
+    maxAudioBitrate: maxInput * 1000,
+    maxTranscodingAudioBitrate: transcodeInput * 1000,
+  };
+  const {
+    maxAudioBitrateKbps: maxOutput,
+    maxTranscodingAudioBitrateKbps: transcodeOutput,
+    ...outputRest
+  } = normalized;
+  const normalizedInBits = {
+    ...outputRest,
+    maxAudioBitrate: maxOutput * 1000,
+    maxTranscodingAudioBitrate: transcodeOutput * 1000,
+  };
   const f = await authFixture();
   try {
     const member = await f.auth.users.create(f.admin.id, {
@@ -350,17 +378,24 @@ Deno.test('stream capabilities core: validates without the hat and enforces sess
     const sessions = f.auth.sessions;
     const write = (input: unknown) =>
       sessions.replacePlaybackCapabilities(member.id, a.session.id, input);
-    assertEquals(await write(declaration), normalized);
+    assertEquals(await write(declarationInBits), normalizedInBits);
     for (
-      const input of [null, [], { ...declaration, maxAudioBitrate: Infinity }, {
-        ...declaration,
+      const input of [null, [], {
+        ...declarationInBits,
+        maxAudioBitrate: Infinity,
+      }, {
+        ...declarationInBits,
         userId: member.id,
       }]
     ) {
       await assertRejects(() => write(input), CapabilityError);
     }
     await f.state.set('stream.capabilitiesMaxBytes', '100');
-    await assertRejects(() => write(declaration), CapabilityError, 'too large');
+    await assertRejects(
+      () => write(declarationInBits),
+      CapabilityError,
+      'too large',
+    );
     await assertRejects(
       () => write({ name: 'Other', platform: 'App' }),
       CapabilityError,
@@ -369,7 +404,7 @@ Deno.test('stream capabilities core: validates without the hat and enforces sess
     await f.state.set('stream.capabilitiesMaxBytes', '65536');
     assertEquals(
       await sessions.playbackCapabilities(member.id, a.session.id),
-      normalized,
+      normalizedInBits,
     );
     await assertRejects(
       () => sessions.playbackCapabilities(f.admin.id, a.session.id),
@@ -381,7 +416,7 @@ Deno.test('stream capabilities core: validates without the hat and enforces sess
         sessions.replacePlaybackCapabilities(
           f.admin.id,
           a.session.id,
-          declaration,
+          declarationInBits,
         ),
       UserError,
       'forbidden',
@@ -389,13 +424,13 @@ Deno.test('stream capabilities core: validates without the hat and enforces sess
     await sessions.replacePlaybackCapabilities(
       member.id,
       b.session.id,
-      declaration,
+      declarationInBits,
     );
     await sessions.revoke(member.id, a.session.id);
-    await assertRejects(() => write(declaration), UserError, 'not_found');
+    await assertRejects(() => write(declarationInBits), UserError, 'not_found');
     assertEquals(
       await sessions.playbackCapabilities(member.id, b.session.id),
-      normalized,
+      normalizedInBits,
     );
     await sessions.revokeAll(member.id);
     await assertRejects(
@@ -407,7 +442,7 @@ Deno.test('stream capabilities core: validates without the hat and enforces sess
     await sessions.replacePlaybackCapabilities(
       member.id,
       c.session.id,
-      declaration,
+      declarationInBits,
     );
     await f.auth.users.setPassword(member.id, member.id, {
       current: 'password-alice',
@@ -422,7 +457,7 @@ Deno.test('stream capabilities core: validates without the hat and enforces sess
     await sessions.replacePlaybackCapabilities(
       member.id,
       d.session.id,
-      declaration,
+      declarationInBits,
     );
     await f.state.set('auth.sessionIdleDays', '1');
     f.advance(86400001);

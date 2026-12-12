@@ -134,7 +134,7 @@ const mappings: Record<string, Record<string, Mapping>> = {
     queue_limit: 'queue_limit',
     queue_conflict: 'queue_conflict',
   },
-  HlsError: { invalid_field: { code: 'invalid_field', field: 'bitRate' } },
+  HlsError: { invalid_field: { code: 'invalid_field', field: 'bitRateKbps' } },
   SecretError: {
     secret_missing: 'secret_missing',
     secret_unavailable: 'secret_unavailable',
@@ -260,7 +260,11 @@ function coreDetails(
     : 'field' in error && typeof error.field === 'string'
     ? error.field
     : defaultField && (details.key ?? defaultField);
-  if (field !== undefined) details.field = field;
+  if (field !== undefined) {
+    details.field = error.name === 'HlsError' && field === 'bitRate'
+      ? 'bitRateKbps'
+      : field;
+  }
   return Object.keys(details).length ? details : undefined;
 }
 

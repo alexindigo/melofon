@@ -399,8 +399,8 @@ type Protocol = 'http' | 'hls';
 type Capabilities = {
   name: string;
   platform: string;
-  maxAudioBitrate?: number;
-  maxTranscodingAudioBitrate?: number;
+  maxAudioBitrateKbps?: number;
+  maxTranscodingAudioBitrateKbps?: number;
   directPlayProfiles?: {
     containers: string[];
     audioCodecs: string[];
@@ -422,7 +422,7 @@ type Capabilities = {
 type Limitation = {
   name:
     | 'audioChannels'
-    | 'audioBitrate'
+    | 'audioBitrateKbps'
     | 'audioProfile'
     | 'audioSamplerate'
     | 'audioBitdepth';
@@ -434,11 +434,12 @@ type Limitation = {
 
 `name` and `platform` at the root must be nonblank. Tokens are trimmed,
 lowercased and checked against `^[a-z0-9][a-z0-9._+-]*$`; token lists
-deduplicate. All numeric limits are positive safe integers (bitrates in
-bits/s). Limitation values are nonempty lists of integer strings, except
+deduplicate. All numeric limits are positive safe integers. The bitrate ceilings
+and `audioBitrateKbps` limitation values use kbps (at most 9007199254740).
+Limitation values are nonempty lists of integer strings, except
 `audioProfile`, which takes tokens and only equality comparisons. Invalid
 values give `invalid_field`; unknown keys give `unknown_field`.
-Both input and normalized JSON must fit `stream.capabilitiesMaxBytes`
+Both input and normalized storage JSON must fit `stream.capabilitiesMaxBytes`
 (default 65536), or the route returns `too_large` (413).
 
 Example from `tests/api-stream-capabilities.test.ts`:
@@ -540,7 +541,7 @@ type Song = {
   track: number | null;
   disc: number | null;
   durationMs: number | null;
-  size: number | null;
+  sizeBytes: number | null;
   genre: string | null;
   year: number | null;
   firstSeenMs: number | null;
@@ -551,7 +552,7 @@ type Song = {
   artwork: Artwork | null;
 };
 type SongMetadata = {
-  bitRate: number | null;
+  bitRateKbps: number | null;
   bitDepth: number | null;
   sampleRate: number | null;
   channels: number | null;
@@ -1073,11 +1074,11 @@ return audio only; podcast episode IDs are not song IDs. The server uses
 the calling session's `/api/v1/me/playback-capabilities` declaration.
 Without one it tries MP3 transcoding, not arbitrary original bytes.
 
-| Query parameter | Meaning                                                                                                                                                             |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `format`        | `mp3`, `aac`, `opus`, or `ogg`. Forces the selected encoder, replacing the declared play/transcode and codec preferences for this request.                          |
-| `maxBitRate`    | Integer 1-9007199254740 in kbps. Replaces the session's bitrate ceilings for this request; encoder limits still apply. Does not select a different codec by itself. |
-| `offset`        | Integer 0-9007199254740 in seconds, default 0. Seeks a transcode; original files ignore it.                                                                         |
+| Query parameter  | Meaning                                                                                                                                                                 |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `format`         | `mp3`, `aac`, `opus`, or `ogg`. Forces the selected encoder, replacing the declared play/transcode and codec preferences for this request.                              |
+| `maxBitRateKbps` | Integer 1-9007199254740 in kbps. Replaces the session's bitrate ceilings for this request; encoder limits still apply. Does not select a different codec by itself.     |
+| `startMs`        | Nonnegative safe integer in milliseconds, default 0. Start precision is 1 second: the server rounds down to whole seconds. Seeks a transcode; original files ignore it. |
 
 Unknown query keys give `unknown_field`; repeated or malformed parameters
 give `invalid_field`.
@@ -1096,7 +1097,7 @@ an ETag or estimated length. At or beyond a known duration a transcode
 returns an empty 200 with `Content-Length: 0`. Reading the stream does
 not report playback or record a listen.
 
-Example query from `tests/api-stream.test.ts`: `?format=aac&maxBitRate=64`.
+Example query from `tests/api-stream.test.ts`: `?format=aac&maxBitRateKbps=64`.
 
 #### `HEAD /api/v1/songs/{id}/stream`
 
@@ -1176,12 +1177,12 @@ not use the session audio declaration.
 
 | Query parameter | Meaning                                                                                                                                                                                   |
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bitRate`       | Positive safe integer video kbps, optionally suffixed with exact dimensions as `kbps@WIDTHxHEIGHT`. Repeat for a master playlist. Omit for the server-selected rendition.                 |
+| `bitRateKbps`   | Positive safe integer video kbps, optionally suffixed with exact dimensions as `kbps@WIDTHxHEIGHT`. Repeat for a master playlist. Omit for the server-selected rendition.                 |
 | `size`          | Exact `WIDTHxHEIGHT`, as an alternative to attaching dimensions to a bitrate. Both dimensions must be even safe integers of at least 2 and no larger than the source or the server limit. |
 | `audioTrack`    | Nonnegative safe integer demuxer stream index from the video audio facts. Omit for the server's default selection. The selected audio is multiplexed into each rendition.                 |
 
 Unknown query keys give `unknown_field`. Repeated parameters (other than
-master `bitRate`), unknown audio tracks, conflicting dimensions and requests
+master `bitRateKbps`), unknown audio tracks, conflicting dimensions and requests
 outside admission limits give `invalid_field`. Settings `media.hls.maxRenditions`,
 `media.hls.maxDimension` and `media.hls.maxKbps` default to 8, 4096
 and 100000 respectively. Unknown and non-video IDs give `not_found`;
@@ -1194,13 +1195,13 @@ Resolve returned child links relative to their containing playlist; each
 child needs its own authentication. Links do not contain credentials.
 
 Example query from `tests/api-hls.test.ts`:
-`?bitRate=100@160x90&bitRate=400@320x180`.
+`?bitRateKbps=100@160x90&bitRateKbps=400@320x180`.
 
 #### `GET /api/v1/videos/{id}/hls/segments/{index}.ts`
 
 **Signed in.** Fetch a zero-based segment by nonnegative safe integer
 index. Follow the segment URL from the media playlist, keeping its
-rendition query: `bitRate`, `size`, `audioTrack` as above, but no
+rendition query: `bitRateKbps`, `size`, `audioTrack` as above, but no
 repetitions. 200 `video/MP2T` bytes, `Cache-Control: no-store`. Invalid
 rendition parameters give `invalid_field`; malformed indexes, unknown
 segments or unknown videos give `not_found`. Media preparation failure can give

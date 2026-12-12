@@ -2,12 +2,16 @@ import type { HatRequest } from './types.ts';
 import { invalidField } from './errors.ts';
 import { queryFields } from './input.ts';
 
-/** Wire units are seconds and kbps, not the declaration's bits/s. */
 export function streamOptions(request: HatRequest) {
-  const params = queryFields(new URL(request._raw.url).searchParams, [
+  return parseStreamOptions(new URL(request._raw.url).searchParams);
+}
+
+/** Convert the native millisecond seek to the core's whole seconds. */
+export function parseStreamOptions(query: URLSearchParams) {
+  const params = queryFields(query, [
     'format',
-    'maxBitRate',
-    'offset',
+    'maxBitRateKbps',
+    'startMs',
   ]);
   const format = params.get('format') ?? undefined;
   if (format !== undefined && !['mp3', 'aac', 'opus', 'ogg'].includes(format)) {
@@ -25,9 +29,10 @@ export function streamOptions(request: HatRequest) {
     }
     return value;
   };
+  const startMs = integer('startMs', 0, Number.MAX_SAFE_INTEGER);
   return {
     format,
-    maxBitRateKbps: integer('maxBitRate', 1, 9007199254740),
-    timeOffset: integer('offset', 0, 9007199254740),
+    maxBitRateKbps: integer('maxBitRateKbps', 1, 9007199254740),
+    timeOffset: startMs === undefined ? undefined : Math.floor(startMs / 1000),
   };
 }

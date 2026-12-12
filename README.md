@@ -719,14 +719,16 @@ without deleting them; retained app-player identities survive expiry.
 
 `PUT /api/v1/me/playback-capabilities` replaces the current login's audio
 declaration; `GET` returns `{capabilities: ...}` (`null` before registration).
-Send an object with `name`, `platform`, optional bitrate ceilings in bits/s,
-`directPlayProfiles`, `transcodingProfiles` and `codecProfiles`. Core trims
+Send an object with `name`, `platform`, optional `maxAudioBitrateKbps` and
+`maxTranscodingAudioBitrateKbps` ceilings, `directPlayProfiles`,
+`transcodingProfiles` and `codecProfiles`. The `audioBitrateKbps` limitation
+also takes values in kbps, as integer strings. Core trims
 names, normalizes profile tokens to lowercase and removes duplicate token
 values. Other logins keep independent declarations, even with the same device
 name. Declarations survive restart and disappear with the login on sign-out,
 revocation, password change or observed idle expiry. They are not published in
 household events. `stream.capabilitiesMaxBytes` (default 65536) limits both the
-submitted and normalized JSON's UTF-8 bytes; invalid or oversized replacements
+submitted and normalized storage JSON's UTF-8 bytes; invalid or oversized replacements
 leave the previous declaration intact. This records client-declared abilities,
 not evidence of a connected speaker or a guarantee that a profile is supported.
 
@@ -739,8 +741,9 @@ encodes MP3; an unavailable encoder or incompatible declaration returns a native
 `incompatible_media` error (422), never arbitrary original bytes. Catalog video
 ids on this route deliver audio only. Podcast ids are not song ids.
 
-Optional query parameters are `format=mp3|aac|opus|ogg`, `maxBitRate` (positive
-integer kbps), and `offset` (nonnegative integer seconds). Unknown, repeated or
+Optional query parameters are `format=mp3|aac|opus|ogg`, `maxBitRateKbps` (positive
+integer kbps), and `startMs` (nonnegative integer milliseconds, rounded down to
+whole seconds for 1-second precision). Unknown, repeated or
 malformed parameters fail with 400. An explicit format replaces registered
 profile/codec preferences and forces that encoder; an unavailable encoder fails
 with 422. An explicit bitrate ceiling replaces registered bitrate ceilings,
@@ -749,8 +752,8 @@ the cap uses only declared profiles (MP3 when undeclared), never inventing a
 different codec to satisfy it. Registration itself is unchanged.
 
 Allowed originals retain byte ranges, ETag and conditional requests. Transcodes
-have `Accept-Ranges: none`, no ETag or estimated length; `offset` seeks encoded
-audio and at/past EOF returns an empty 200. Original bytes ignore `offset`.
+have `Accept-Ranges: none`, no ETag or estimated length; `startMs` seeks encoded
+audio and at/past EOF returns an empty 200. Original bytes ignore `startMs`.
 HEAD never starts an encoder. Media reads, EOF and disconnects never update
 now playing or record listens. Browser media uses same-origin cookies; this
 route does not mint casting URLs.
@@ -759,11 +762,11 @@ route does not mint casting URLs.
 
 `GET /api/v1/videos/{id}/hls.m3u8` returns an authenticated H.264/AAC HLS
 playlist. With no rendition request, compatible sources are remuxed. Optional
-`bitRate` is a positive safe integer in kbps, optionally followed by exact even
+`bitRateKbps` is a positive safe integer in kbps, optionally followed by exact even
 dimensions (`1000@640x360`); repeating it returns a master playlist. Alternatively
 use `size=640x360`. `audioTrack` is a nonnegative demuxer stream index from the
 video's indexed audio facts. Unknown/repeated parameters (except master
-`bitRate`), conflicting sizes, invalid dimensions and unknown audio tracks fail
+`bitRateKbps`), conflicting sizes, invalid dimensions and unknown audio tracks fail
 with 400; audio-only and unknown ids return 404.
 
 Core admits a complete HLS ladder before encoding any rung, for both native

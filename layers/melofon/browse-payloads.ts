@@ -196,7 +196,7 @@ function relativeSongPath(song: SongRow): string | null {
 // Explicit projection also keeps future internal metadata out of the wire DTO.
 function indexedMetadata(metadata: SongMetadata) {
   return {
-    bitRate: metadata.bitRate,
+    bitRateKbps: metadata.bitRate,
     bitDepth: metadata.bitDepth,
     sampleRate: metadata.sampleRate,
     channels: metadata.channels,
@@ -248,7 +248,7 @@ export function songDetail(song: SongRow) {
     track: song.track,
     disc: song.disc,
     durationMs: song.durationMs,
-    size: song.size,
+    sizeBytes: song.size,
     genre: song.genre,
     year: song.year,
     firstSeenMs: song.firstSeenMs,

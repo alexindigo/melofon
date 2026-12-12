@@ -207,7 +207,7 @@ for (const prefix of ['', '/music']) {
         directPlayProfiles: [{containers:['mp3'],audioCodecs:['mp3'],protocols:['http']}]
       })`);
       await player.evaluate(
-        `audio.src = api + '/songs/${song.id}/stream?offset=0'; audio.play()`,
+        `audio.src = api + '/songs/${song.id}/stream?startMs=0'; audio.play()`,
       );
       await player.poll('audio.currentTime > 0.25 && audio.readyState >= 2');
       await player.evaluate('audio.pause()');
@@ -320,7 +320,7 @@ for (const prefix of ['', '/music']) {
       );
       for (
         const url of [
-          `http://melofon.home${prefix}/api/v1/songs/${song.id}/stream?offset=1`,
+          `http://melofon.home${prefix}/api/v1/songs/${song.id}/stream?startMs=1000`,
           resources.hls,
           resources.caption,
           `http://melofon.home${segment}`,
@@ -336,7 +336,7 @@ for (const prefix of ['', '/music']) {
         );
       }
       await player.evaluate(
-        `audio.src = api + '/songs/${song.id}/stream?offset=2'; audio.load()`,
+        `audio.src = api + '/songs/${song.id}/stream?startMs=2000'; audio.load()`,
       );
       await player.poll('audio.error !== null');
       console.log(JSON.stringify({
