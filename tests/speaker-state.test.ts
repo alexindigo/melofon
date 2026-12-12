@@ -274,7 +274,9 @@ Deno.test('speaker HTTP session/auth views refetch on native speaker and OwnTone
         )
       );
       assert(
-        !JSON.stringify(ws.frames).includes('authenticationRequired'),
+        !/authenticationRequired|authentication_required/.test(
+          JSON.stringify(ws.frames),
+        ),
         'events carry invalidations, not state',
       );
     }
