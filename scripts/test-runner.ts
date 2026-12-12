@@ -177,21 +177,25 @@ type Result = {
   timings: Record<string, number>;
 };
 
+async function testFiles(): Promise<string[]> {
+  const files: string[] = [];
+  for await (const entry of Deno.readDir('tests')) {
+    if (entry.isFile && entry.name.endsWith('.ts')) {
+      files.push(`tests/${entry.name}`);
+    }
+  }
+  return files.sort();
+}
+
 async function prepare(directory: string, count: number, changesFile?: string) {
   await command(Deno.execPath(), ['task', 'check']);
   await command(Deno.execPath(), ['check', 'scripts/test-runner.ts']);
   if (Deno.args.includes('--check-only')) return;
   await buildNative();
-  const files: string[] = [];
-  for await (const entry of Deno.readDir('tests')) {
-    // The browser job runs this file separately; still check and cache it.
-    if (
-      entry.isFile && entry.name.endsWith('.ts') &&
-      entry.name !== 'api-browser-media.test.ts'
-    ) {
-      files.push(`tests/${entry.name}`);
-    }
-  }
+  // The browser job runs this file separately; still check and cache it.
+  const files = (await testFiles()).filter((file) =>
+    file !== 'tests/api-browser-media.test.ts'
+  );
   const changes = changesFile
     ? (await Deno.readTextFile(changesFile)).split('\0').filter(Boolean)
     : undefined;
@@ -221,20 +225,135 @@ async function prepare(directory: string, count: number, changesFile?: string) {
   }
 }
 
+// These tests observe the production timer being installed by the first owner
+// and cleared by the last. Run them in a separate Deno invocation without the
+// preload, whose lease would hide those transitions.
+const zeroOwnerFiles = new Set([
+  'tests/heartbeat.test.ts',
+  'tests/heartbeat-server.test.ts',
+  'tests/heartbeat-native.test.ts',
+]);
+
+export function testBatches(files: string[]) {
+  return [
+    {
+      preload: ['--preload=./tests/helpers/test-heartbeat.ts'],
+      files: files.filter((file) => !zeroOwnerFiles.has(file)),
+    },
+    {
+      preload: [],
+      files: files.filter((file) => zeroOwnerFiles.has(file)),
+    },
+  ].filter((batch) => batch.files.length > 0);
+}
+
+// Deno 2.9 test flags that accept a required value in a separate argument.
+// Optional values generally require '=', except for --lock.
+const separateTestOptionValues = new Set([
+  '-c',
+  '--cert',
+  '--conditions',
+  '--config',
+  '--coverage-threshold',
+  '--ext',
+  '--filter',
+  '--import-map',
+  '--inspect-publish-uid',
+  '--junit-path',
+  '--location',
+  '--log-level',
+  '--min-dep-age',
+  '--node-modules-linker',
+  '--preload',
+  '--related',
+  '--repeats',
+  '--reporter',
+  '--require',
+  '--retry',
+  '--seed',
+  '--shard',
+]);
+
+export function splitTestArgs(args: string[]) {
+  const options: string[] = [];
+  const files: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--') {
+      // Deno passes everything after '--' to the test modules.
+      options.push(...args.slice(i));
+      break;
+    }
+    if (!arg.startsWith('-')) {
+      files.push(arg);
+      continue;
+    }
+    options.push(arg);
+    const next = args[i + 1];
+    if (
+      next !== undefined &&
+      (separateTestOptionValues.has(arg) ||
+        (arg === '--lock' && !next.startsWith('-')))
+    ) {
+      options.push(next);
+      i++;
+    }
+  }
+  return { options, files };
+}
+
+async function runTestTask(args: string[]) {
+  const { options, files: paths } = splitTestArgs(args);
+  // Optional file arguments narrow the task to a subset of tests/*.ts.
+  const files = paths.length
+    ? paths.map((path) => path.replace(/^\.\//, ''))
+    : await testFiles();
+  for (const file of files) {
+    if (!/^tests\/[^/]+\.ts$/.test(file)) {
+      throw new Error(`Expected a top-level test file: ${file}`);
+    }
+  }
+  for (const batch of testBatches(files)) {
+    const status = await new Deno.Command(Deno.execPath(), {
+      args: [
+        'test',
+        '--env',
+        '--allow-net',
+        '--allow-env',
+        '--allow-read',
+        '--allow-write',
+        '--allow-ffi',
+        '--allow-sys',
+        '--allow-run',
+        '--node-modules-dir=auto',
+        ...batch.preload,
+        ...batch.files,
+        ...options,
+      ],
+    }).spawn().status;
+    if (!status.success && !Deno.exitCode) Deno.exitCode = status.code;
+  }
+}
+
 async function runShard(directory: string, plan: Plan, index: number) {
   const started = performance.now();
   const files = plan.shards[index - 1];
   if (!files) throw new Error('Invalid shard index');
-  let result: Result = {
+  const totals = { passed: 0, failed: 0, ignored: 0 };
+  const result: Result = {
     success: true,
     seconds: 0,
-    summary: { passed: 0, failed: 0, ignored: 0 },
+    summary: totals,
     timings: {},
   };
-  if (files.length) {
+  for (const batch of testBatches(files)) {
     const tmp = `${Deno.env.get('TMPDIR')}/shard-${index}`;
     await Deno.mkdir(tmp, { recursive: true });
-    console.log(`Shard ${index}/${plan.shards.length}: ${files.length} files`);
+    const label = batch.preload.length
+      ? 'Shard'
+      : 'Zero-owner heartbeat batch in shard';
+    const batchName = `${label} ${index}/${plan.shards.length}`;
+    console.log(`${batchName}: ${batch.files.length} files`);
     const output = await new Deno.Command(Deno.execPath(), {
       args: [
         'test',
@@ -245,7 +364,8 @@ async function runShard(directory: string, plan: Plan, index: number) {
         // The rootless container remains the execution boundary.
         '--allow-all',
         '--node-modules-dir=auto',
-        ...files,
+        ...batch.preload,
+        ...batch.files,
       ],
       // Preparation builds the native graph. Never let clean-checkout or
       // inaccessible-worktree git metadata decide coverage in a prepared shard.
@@ -255,20 +375,21 @@ async function runShard(directory: string, plan: Plan, index: number) {
     }).output();
     const decoder = new TextDecoder();
     const stdout = decoder.decode(output.stdout);
-    console.log(
-      `\n--- Shard ${index}/${plan.shards.length} (exit ${output.code}) ---`,
-    );
+    console.log(`\n--- ${batchName} (exit ${output.code}) ---`);
     console.log(stdout);
     const stderr = decoder.decode(output.stderr);
     if (stderr) console.error(stderr);
     const summary = parseSummary(stdout);
-    if (!summary) console.error(`Shard ${index}: no final test summary`);
-    result = {
-      success: output.success && summary !== undefined && summary.failed === 0,
-      seconds: 0,
-      summary,
-      timings: parseFileTimes(stdout),
-    };
+    if (!summary) console.error(`${batchName}: no final test summary`);
+    if (!output.success || !summary || summary.failed !== 0) {
+      result.success = false;
+    }
+    if (summary) {
+      for (const key of ['passed', 'failed', 'ignored'] as const) {
+        totals[key] += summary[key];
+      }
+    }
+    Object.assign(result.timings, parseFileTimes(stdout));
   }
   result.seconds = (performance.now() - started) / 1000;
   await Deno.writeTextFile(
@@ -328,7 +449,9 @@ async function summarize(directory: string, plan: Plan, only?: number) {
 }
 
 async function main() {
-  const [mode, directory, ...args] = Deno.args;
+  const [mode, ...rest] = Deno.args;
+  if (mode === 'task') return await runTestTask(rest);
+  const [directory, ...args] = rest;
   if (!directory) throw new Error('A run directory is required');
   if (mode === 'prepare') {
     const count = Number(args[0]);

@@ -81,6 +81,10 @@ scripts/test
 Formatting, lint and type checks run first. The native RAOP helper is built
 incrementally and its probes run once. Test groups then run in parallel, each
 in a separate **1-CPU, 2-GiB container**, with no swap and a 512-process limit.
+Test processes hold the runtime heartbeat so native async work can wake an idle
+Deno event loop even before a store opens. The three heartbeat ownership test
+files run without the preload so they can observe the first owner installing
+the timer and the last owner clearing it.
 The default group count is the host CPU count, capped at eight. Groups are
 balanced using committed file timings. Expect roughly 15-20 minutes for an
 eight-group run; the first image build/downloads and smaller machines take longer.

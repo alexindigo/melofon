@@ -7,8 +7,45 @@ import {
   prepareCache,
   selectFiles,
   shardFiles,
+  splitTestArgs,
+  testBatches,
   verifyCache,
 } from '../scripts/test-runner.ts';
+
+Deno.test('test runner: splits test options and their values from file arguments', () => {
+  const file = 'tests/heartbeat.test.ts';
+  const other = './tests/test-heartbeat.test.ts';
+  const mixed = ['--parallel', '--filter', file, '--reporter=dot'];
+  for (
+    const [args, options, files] of [
+      [['--filter=x'], ['--filter=x'], []],
+      [['--filter', 'x'], ['--filter', 'x'], []],
+      [[file, other], [], [file, other]],
+      [[other, ...mixed, file], mixed, [other, file]],
+      [[file, '--lock'], ['--lock'], [file]],
+      [['--lock', 'custom.lock', file], ['--lock', 'custom.lock'], [file]],
+      [[file, '--', '--fixture', 'arg'], ['--', '--fixture', 'arg'], [file]],
+    ]
+  ) {
+    assertEquals(splitTestArgs(args), { options, files }, JSON.stringify(args));
+  }
+});
+
+Deno.test('test runner: preloads the heartbeat except in zero-owner batches', () => {
+  const zeroOwner = 'tests/heartbeat.test.ts';
+  const ordinary = 'tests/test-heartbeat.test.ts';
+  const batches = testBatches([zeroOwner, ordinary]);
+  assertEquals(batches, [
+    {
+      preload: ['--preload=./tests/helpers/test-heartbeat.ts'],
+      files: [ordinary],
+    },
+    { preload: [], files: [zeroOwner] },
+  ]);
+  assertEquals(testBatches([ordinary]), [batches[0]]);
+  assertEquals(testBatches([zeroOwner]), [batches[1]]);
+  assertEquals(testBatches([]), []);
+});
 
 Deno.test('test runner: shards are stable, disjoint and exhaustive', () => {
   const files = ['tests/c.ts', 'tests/a.ts', 'tests/b.ts'];
@@ -143,7 +180,7 @@ Deno.test('test runner: only the final summary counts, crashes lack a summary', 
   assertEquals(parseSummary('error: process crashed'), undefined);
 });
 
-Deno.test('test runner: prepared shards require native tests without ambient opt-in', async () => {
+Deno.test('test runner: prepared shards enable native tests and count both heartbeat modes', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'native-runner-' });
   try {
     const fixture = `${dir}/native.test.ts`;
@@ -155,7 +192,14 @@ Deno.test('test runner: prepared shards require native tests without ambient opt
     );
     await Deno.writeTextFile(
       `${dir}/plan.json`,
-      JSON.stringify({ shards: [[fixture]], started: Date.now() }),
+      JSON.stringify({
+        shards: [[
+          fixture,
+          'tests/test-heartbeat.test.ts',
+          'tests/heartbeat.test.ts',
+        ]],
+        started: Date.now(),
+      }),
     );
     const output = await new Deno.Command(Deno.execPath(), {
       args: [
@@ -178,7 +222,7 @@ Deno.test('test runner: prepared shards require native tests without ambient opt
       decoder.decode(output.stdout) + decoder.decode(output.stderr),
     );
     const result = JSON.parse(await Deno.readTextFile(`${dir}/shard-1.json`));
-    assertEquals(result.summary, { passed: 1, failed: 0, ignored: 0 });
+    assertEquals(result.summary, { passed: 6, failed: 0, ignored: 0 });
   } finally {
     await Deno.remove(dir, { recursive: true });
   }

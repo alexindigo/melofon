@@ -16,6 +16,7 @@ trap '"$engine" network rm "$network" >/dev/null' EXIT
   -v "$PWD:/app" -w /app -e "TMPDIR=/app/$run_dir" \
   -e NO_COLOR=1 -e MELOFON_BROWSER_TESTS=1 --entrypoint deno "$image" \
   test --frozen --cached-only --env --allow-all --node-modules-dir=auto \
+  --preload=./tests/helpers/test-heartbeat.ts \
   tests/api-browser-media.test.ts 2>&1 | tee "$run_dir/browser.log"
 
 # Deno exits zero with ignored tests; this job requires both cases to run.
