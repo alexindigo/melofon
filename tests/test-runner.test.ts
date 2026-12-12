@@ -7,8 +7,25 @@ import {
   prepareCache,
   selectFiles,
   shardFiles,
+  testBatches,
   verifyCache,
 } from '../scripts/test-runner.ts';
+
+Deno.test('test runner: preloads the heartbeat except in zero-owner batches', () => {
+  const zeroOwner = 'tests/heartbeat.test.ts';
+  const ordinary = 'tests/test-heartbeat.test.ts';
+  const batches = testBatches([zeroOwner, ordinary]);
+  assertEquals(batches, [
+    {
+      preload: ['--preload=./tests/helpers/test-heartbeat.ts'],
+      files: [ordinary],
+    },
+    { preload: [], files: [zeroOwner] },
+  ]);
+  assertEquals(testBatches([ordinary]), [batches[0]]);
+  assertEquals(testBatches([zeroOwner]), [batches[1]]);
+  assertEquals(testBatches([]), []);
+});
 
 Deno.test('test runner: shards are stable, disjoint and exhaustive', () => {
   const files = ['tests/c.ts', 'tests/a.ts', 'tests/b.ts'];
