@@ -3439,6 +3439,16 @@ Deno.test('write contract: transport returns 204 and state is read from player d
     assertEquals(response.status, 204);
     assertEquals(response.body, null);
     assertEquals((await t.read(path, credential)).player.state, 'paused');
+    assertEquals(
+      (await t.f.json(`${path}/stop`, 'POST', {}, credential)).status,
+      204,
+    );
+    assertEquals((await t.read(path, credential)).player.state, 'stopped');
+    assertEquals(
+      (await t.f.json(`${path}/pause`, 'POST', {}, credential)).status,
+      204,
+    );
+    assertEquals((await t.read(path, credential)).player.state, 'stopped');
   } finally {
     await t.close();
   }

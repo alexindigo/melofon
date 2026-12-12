@@ -110,6 +110,24 @@ Deno.test('play/pause/toggle/stop transitions; stop clears current', () => {
   assertEquals(player.status().current?.id, 1);
 });
 
+Deno.test('pause preserves a bookmark stop until playback resumes', () => {
+  const player = createPlayer();
+  player.queueAdd([song()]);
+  player.play();
+  player.pause();
+  assertEquals(player.status().stoppedAtBookmark, undefined);
+
+  player.pause('stop');
+  const stopped = player.status();
+  assertEquals(stopped.stoppedAtBookmark, true);
+  player.pause();
+  assertEquals(player.status(), stopped);
+
+  player.play();
+  player.pause();
+  assertEquals(player.status().stoppedAtBookmark, undefined);
+});
+
 Deno.test('progress is wall-clock while playing and clamped at the length', async () => {
   const player = createPlayer();
   player.queueAdd([song(50)]);

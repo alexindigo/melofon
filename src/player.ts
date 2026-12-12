@@ -1168,7 +1168,7 @@ export function createPlayer(options: {
 
   const doPause = (intent: 'pause' | 'stop' = 'pause') => {
     if (state === 'stop') return;
-    stoppedAtBookmark = intent === 'stop';
+    if (intent === 'stop') stoppedAtBookmark = true;
     if (state === 'pause') return;
     baseProgressMs = progressMs();
     discontinuity();
