@@ -204,7 +204,6 @@ Deno.test('speaker HTTP reads project discovered facts and failures while OwnTon
       playerId: null,
       isLinked: true,
       volume: 25,
-      connectionStrategy: 'melofon',
       isAdopted: false,
       isDiscovered: true,
       isIgnored: false,
@@ -217,9 +216,7 @@ Deno.test('speaker HTTP reads project discovered facts and failures while OwnTon
       },
       state: {
         connection: 'disconnected',
-        authentication: 'none',
         error: null,
-        pairing: null,
         preparation: {
           state: 'ready',
           targetRevision: 1,
@@ -227,6 +224,11 @@ Deno.test('speaker HTTP reads project discovered facts and failures while OwnTon
           expiresAtMs: expiresAt,
           error: null,
         },
+      },
+      airplay: {
+        connectionStrategy: 'melofon',
+        authentication: 'none',
+        pairing: null,
       },
     });
     assertEquals(await t.read(credential, `/api/v1/speakers/${id}`), {
@@ -261,7 +263,7 @@ Deno.test('speaker HTTP reads project discovered facts and failures while OwnTon
     const protectedSpeaker = (await t.read(credential)).speakers[0];
     assertEquals(protectedSpeaker.state.preparation.state, 'ready');
     assertEquals(protectedSpeaker.abilities.isPasswordSupported, true);
-    assertEquals(protectedSpeaker.state.authentication, 'none');
+    assertEquals(protectedSpeaker.airplay.authentication, 'none');
     assertEquals((await (await t.own()).json()).outputs[0].has_password, true);
     assertEquals(t.effects(), before, 'password facts cannot grant sessions');
     t.expire();
@@ -342,7 +344,7 @@ Deno.test('speaker HTTP reads track preparation without granting sessions or inf
     await pending;
     const ready = (await t.read(credential, path)).speaker;
     assertEquals(ready.state.preparation.state, 'ready');
-    assertEquals(ready.connectionStrategy, 'owntone');
+    assertEquals(ready.airplay.connectionStrategy, 'owntone');
     t.admission.invalidate('manual-speaker');
     const retry = t.devices.registerAddress({
       name: 'Manual',

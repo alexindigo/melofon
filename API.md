@@ -1299,6 +1299,7 @@ type PlayerDetails = PlayerSummary & {
   repeat: 'off' | 'all' | 'single';
   isConsumeEnabled: boolean;
   isShuffleEnabled: boolean;
+  shuffleMethod: 'melofon' | 'preshuffle' | 'random';
   crossfadeMs: number;
   volume: number;
   positionMs: number;
@@ -1317,8 +1318,9 @@ retain a current occurrence and its resume position. `positionAtMs` is the
 Unix millisecond instant when `positionMs` was true. For a paused or stopped
 player it is the response time; while playing it is the core sample time
 (the last observed progress for a player with a sink). `isShuffleEnabled` is the player's
-saved on/off flag (default `false`),
-separate from the server-wide shuffle method in [Settings](#settings).
+saved on/off flag (default `false`). `shuffleMethod` is the effective server-wide
+method, readable by every signed-in user even when shuffle is off. It is
+read-only here; admins change it in [Settings](#settings).
 
 #### `GET /api/v1/players`
 
@@ -1496,6 +1498,7 @@ stream URL nor private source paths are returned.
 ```ts
 type PlaybackMedia =
   | {
+    kind: 'song';
     song: {
       id: string;
       title: string | null;
@@ -1513,8 +1516,8 @@ type PlaybackMedia =
     };
   }
   | {
+    kind: 'station' | 'url';
     media: {
-      kind: 'web';
       title: string | null;
       artistName: string | null;
       durationMs: number | null;
@@ -1606,6 +1609,7 @@ If the entry is not in the destination queue (including with `clear: true`),
 | `{kind: "folder", libraryId: string, path: string}` | Recursively expand a canonical library-relative folder path (`""` for the root); songs before subfolders at each level. |
 | `{kind: "station", id: string}`                     | One radio station.                                                                                                      |
 | `{kind: "url", url: string}`                        | One absolute HTTP(S) URL without user info.                                                                             |
+| `{kind: "episode", id: string}`                     | Reserved, not accepted yet. Returns 400 `invalid_field` (`details.field: "references"`).                                |
 
 201 `{version: number, count: number, items: QueueItem[]}` with
 `Cache-Control: private, no-store`; only the added occurrences are returned, in
@@ -1708,7 +1712,7 @@ type NowPlayingClock = {
   playbackRate: number;
 };
 type ServerNowPlaying = PlaybackMedia & NowPlayingClock & {
-  kind: 'server';
+  playbackSource: 'server';
   label: string;
   playerId: string;
   playerName: string;
@@ -1716,13 +1720,14 @@ type ServerNowPlaying = PlaybackMedia & NowPlayingClock & {
   speakers: { id: string; name: string }[];
 };
 type AppNowPlaying = PlaybackMedia & NowPlayingClock & {
-  kind: 'app';
+  playbackSource: 'app';
   user: UserRef;
   client: string;
   appPlayerId: string;
 };
 ```
 
+`playbackSource` distinguishes server players from apps; `kind` identifies the media.
 Server rows describe household players with current items, including stopped
 players with a bookmark; `commander`
 identifies the last attributed user when known. App rows use the client label
@@ -1805,7 +1810,6 @@ type Speaker = {
   playerId: string | null;
   isLinked: boolean;
   volume: number;
-  connectionStrategy: ConnectionStrategy;
   isAdopted: boolean;
   isDiscovered: boolean;
   isIgnored: boolean;
@@ -1825,10 +1829,13 @@ type Speaker = {
       error: SpeakerError | null;
     };
     connection: 'disconnected' | 'connecting' | 'connected' | 'failed';
-    authentication: 'none' | 'authenticationRequired';
     error: SpeakerError | null;
-    pairing: SpeakerPairing | null;
   };
+  airplay: {
+    connectionStrategy: ConnectionStrategy;
+    authentication: 'none' | 'passwordRequired' | 'pinRequired';
+    pairing: SpeakerPairing | null;
+  } | null;
 };
 type SpeakerIgnoreMarker = {
   id: string;
@@ -1849,8 +1856,10 @@ is a Unix timestamp in milliseconds; `abilities` is `null` without fresh,
 supported receiver facts. AirPlay `formats` describes the bridge input
 (`"pcm"`), and `abilities.isPasswordSupported` describes the receiver's requirement,
 not whether a password is stored. Errors nested in `state` are diagnostics,
-not HTTP errors. `authenticationRequired` alone does not distinguish a
-PIN prompt from a password challenge.
+not HTTP errors. `airplay` is `null` for other protocols. For AirPlay, explicit
+PIN pairing and playback challenges without advertised password protection are
+reported as `pinRequired`; playback challenges on receivers advertising password
+protection are reported as `passwordRequired`. `none` means no pending challenge.
 
 #### `GET /api/v1/speakers`
 
@@ -2025,11 +2034,12 @@ Invalidates `speakers` as state changes.
 
 #### `POST /api/v1/speakers/{id}/pair`
 
-**Signed in.** No body or JSON `{}`. Begin a control-only AirPlay PIN pairing
+**Signed in.** Pair applies to protocols that require pairing (currently AirPlay).
+No body or JSON `{}`. Begin a control-only AirPlay PIN pairing
 operation without selecting the speaker or starting playback. Core rejects
 any body key with `unknown_field`. 202 `{pairing: SpeakerPairing}`,
 `Cache-Control: private, no-store`. Refetch the speaker
-on `speakers` invalidations and wait for `state.pairing.state` to be
+on `speakers` invalidations and wait for `airplay.pairing.state` to be
 `"awaitingPin"` before submitting the PIN. `airplay.pairingSeconds`
 bounds the operation (default 120 seconds); Pause, Stop, changes to
 membership or endpoint, and forget can cancel it. In-use speakers can give
@@ -2038,7 +2048,8 @@ that cannot be prepared for PIN pairing `pairing_unavailable`.
 
 #### `POST /api/v1/speakers/{id}/pin`
 
-**Signed in.** Submit the displayed PIN as JSON `{pin: string}` with
+**Signed in.** PIN submission applies to protocols that prompt for a PIN
+(currently AirPlay). Submit the displayed PIN as JSON `{pin: string}` with
 exactly four ASCII digits, keeping leading zeroes. Core rejects extra body
 keys with `unknown_field` and a missing or invalid PIN with `invalid_field`.
 Use an explicit pairing

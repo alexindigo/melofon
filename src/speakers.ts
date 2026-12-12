@@ -51,7 +51,7 @@ export interface SpeakerAbilities {
 
 export interface SpeakerSessionView {
   connection: 'disconnected' | 'connecting' | 'connected' | 'failed';
-  authentication: 'none' | 'authentication_required';
+  authentication: 'none' | 'password_required' | 'pin_required';
   error?: { code: string; message: string };
   pairing?: SpeakerPairingView;
 }

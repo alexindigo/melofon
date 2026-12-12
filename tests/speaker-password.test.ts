@@ -301,15 +301,16 @@ Deno.test({
       await t.play();
       await until(() =>
         t!.devices.describe('1').session?.authentication ===
-          'authentication_required'
+          'password_required'
       );
+      assertEquals((await t.read()).airplay.authentication, 'passwordRequired');
       assertEquals(fake.sessions[0].audioPackets, 0);
       assert(!fake.sessions[0].acceptedRequests.includes('RECORD'));
       assertEquals((await t.own('/player')).state, 'pause');
       visible.push(JSON.stringify(await t.read()));
       await storedPassword(await t.write(password));
       await audio(1); // No new Play: only the existing intent may recover.
-      assertEquals((await t.read()).state.authentication, 'none');
+      assertEquals((await t.read()).airplay.authentication, 'none');
       assertEquals((await t.own('/outputs')).outputs[0].has_password, true);
       assertEquals(await t.f.store.speakers.loadAdopted(), []);
       assertEquals(
@@ -374,7 +375,7 @@ Deno.test({
         );
         await until(() =>
           t!.devices.describe('1').session?.authentication ===
-            'authentication_required'
+            'password_required'
         );
         assertEquals(fake.sessions[3].audioPackets, 0);
         assertEquals((await t.own('/outputs')).outputs[0].has_password, true);

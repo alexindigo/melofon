@@ -428,6 +428,7 @@ export async function createPlayers(deps: {
     previous: (...args) => current().previous(...args),
     restart: (...args) => current().restart(...args),
     setShuffle: (...args) => current().setShuffle(...args),
+    shuffleMethod: () => current().shuffleMethod(),
     setConsume: (...args) => current().setConsume(...args),
     setRepeat: (...args) => current().setRepeat(...args),
     setCrossfade: (...args) => current().setCrossfade(...args),

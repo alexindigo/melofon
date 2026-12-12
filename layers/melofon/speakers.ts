@@ -25,6 +25,7 @@ export function speakerPayload(speaker: SpeakerListEntry) {
     address,
     port,
     model,
+    connectionStrategy,
     abilities,
     state,
     ...restSpeaker
@@ -50,11 +51,7 @@ export function speakerPayload(speaker: SpeakerListEntry) {
     },
     state: {
       ...restState,
-      authentication: authentication === 'authentication_required'
-        ? 'authenticationRequired'
-        : authentication,
       error: error ?? null,
-      pairing: pairing === undefined ? null : pairingPayload(pairing),
       preparation: {
         ...rest,
         source: source ?? null,
@@ -62,6 +59,17 @@ export function speakerPayload(speaker: SpeakerListEntry) {
         error: preparationError ?? null,
       },
     },
+    airplay: protocol === 'AirPlay'
+      ? {
+        connectionStrategy,
+        authentication: authentication === 'password_required'
+          ? 'passwordRequired'
+          : authentication === 'pin_required'
+          ? 'pinRequired'
+          : 'none',
+        pairing: pairing === undefined ? null : pairingPayload(pairing),
+      }
+      : null,
   };
 }
 

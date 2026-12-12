@@ -453,7 +453,7 @@ for (const mode of ['explicit', 'playback'] as const) {
         await f.players.get(f.other).play();
         await until(() =>
           f.devices.describe('s').session?.authentication ===
-            'authentication_required'
+            'pin_required'
         );
         assertEquals(
           (await f.boots.get(f.other)!.submitPin('s', '1234')).state,

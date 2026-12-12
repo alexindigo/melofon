@@ -2,6 +2,8 @@ import { assertEquals, assertThrows } from '@std/assert';
 import { artworkUrl } from '../layers/melofon/artwork.ts';
 import { songMediaUrls } from '../layers/melofon/media-urls.ts';
 import { addQueueDestination } from '../layers/melofon/queue-edit.ts';
+import { reference } from '../layers/melofon/api/players/%23id/queue/items/post.ts';
+import { queueMediaPayload } from '../layers/melofon/now-playing.ts';
 
 Deno.test('native media URLs encode opaque ids and keep the public prefix', () => {
   assertEquals(songMediaUrls('one/two?#', true, '/music'), {
@@ -24,4 +26,46 @@ Deno.test('queue add parses afterEntry without accepting two destinations', () =
   assertThrows(function mixedDestination() {
     addQueueDestination({ afterEntry: '42', position: 0 });
   });
+});
+
+Deno.test('episode is reserved without relaxing supported reference validation', () => {
+  assertEquals(reference({ kind: 'station', id: 'one' }), {
+    kind: 'station',
+    id: 'one',
+  });
+  assertThrows(function reservedEpisode() {
+    reference({ kind: 'episode', id: 'future-episode' });
+  });
+  assertThrows(function unexpectedReferenceField() {
+    reference({ kind: 'station', id: 'one', path: '' });
+  });
+});
+
+Deno.test('web playback media kind follows the leaf reference, not the transport mode', () => {
+  const facts = {
+    kind: 'web',
+    title: 'Live',
+    artistName: null,
+    durationMs: null,
+    mode: 'live',
+    seekable: false,
+    streamTitle: 'On air',
+  } as const;
+  const refs = [{ kind: 'station', id: 'radio' }, {
+    kind: 'url',
+    url: 'http://radio.home/live',
+  }] as const;
+  for (const reference of refs) {
+    assertEquals(queueMediaPayload({ id: 1, reference, facts }, ''), {
+      kind: reference.kind,
+      media: {
+        title: 'Live',
+        artistName: null,
+        durationMs: null,
+        mode: 'live',
+        isSeekable: false,
+        streamTitle: 'On air',
+      },
+    });
+  }
 });

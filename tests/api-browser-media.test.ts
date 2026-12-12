@@ -186,6 +186,8 @@ for (const prefix of ['', '/music']) {
         nowPlaying: {
           user: { id: string; username: string };
           client: string;
+          playbackSource: string;
+          kind: string;
           song: { id: string; streamUrl: string; hlsUrl: string | null };
           positionMs: number;
           positionAtMs: number;
@@ -200,6 +202,10 @@ for (const prefix of ['', '/music']) {
         username: 'listener',
       });
       assertEquals(row.nowPlaying[0].client, 'Chromium');
+      assertEquals([row.nowPlaying[0].playbackSource, row.nowPlaying[0].kind], [
+        'app',
+        'song',
+      ]);
       assertEquals(row.nowPlaying[0].song.id, song.id);
       assertEquals(row.nowPlaying[0].song.streamUrl, audioUrl);
       assertEquals(row.nowPlaying[0].song.hlsUrl, null);

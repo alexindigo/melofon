@@ -1,4 +1,4 @@
-import { assertEquals } from '@std/assert';
+import { assert, assertEquals } from '@std/assert';
 import { decodeNumericId, nullableWireId } from '#melofon/ids.ts';
 import { speakerPayload } from '#melofon/speakers.ts';
 import type { SpeakerView } from '#melofon/types.ts';
@@ -42,7 +42,7 @@ Deno.test('nullable ID projection preserves null and projects a speaker owner', 
     abilities: null,
     state: {
       connection: 'disconnected',
-      authentication: 'authentication_required',
+      authentication: 'pin_required',
       preparation: { state: 'ready', targetRevision: 1, expiresAt: 1234 },
     },
   };
@@ -56,7 +56,6 @@ Deno.test('nullable ID projection preserves null and projects a speaker owner', 
     playerId: '2',
     isLinked: true,
     volume: 25,
-    connectionStrategy: 'melofon',
     abilities: null,
     isIgnored: false,
     address: null,
@@ -64,8 +63,6 @@ Deno.test('nullable ID projection preserves null and projects a speaker owner', 
     model: null,
     state: {
       connection: 'disconnected',
-      authentication: 'authenticationRequired',
-      pairing: null,
       error: null,
       preparation: {
         state: 'ready',
@@ -75,5 +72,22 @@ Deno.test('nullable ID projection preserves null and projects a speaker owner', 
         error: null,
       },
     },
+    airplay: {
+      connectionStrategy: 'melofon',
+      authentication: 'pinRequired',
+      pairing: null,
+    },
   });
+  const unknownProtocol = speakerPayload({
+    ...selected,
+    protocol: 'anotherProtocol',
+  });
+  assert('airplay' in unknownProtocol);
+  assertEquals(unknownProtocol.airplay, null);
+  const passwordProtected = speakerPayload({
+    ...selected,
+    state: { ...selected.state, authentication: 'password_required' },
+  });
+  assert('airplay' in passwordProtected);
+  assertEquals(passwordProtected.airplay?.authentication, 'passwordRequired');
 });

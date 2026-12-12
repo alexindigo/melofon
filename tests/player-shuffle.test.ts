@@ -27,6 +27,7 @@ function songs(...names: string[]): SongRow[] {
 function setup(method: ShuffleSettings['method'] = 'melofon') {
   let time = 0;
   const player = createPlayer({
+    now: () => time,
     monotonicNow: () => time,
     rng: seeded(121),
     shuffleSettings: { method, reshuffleOnAdd: false },

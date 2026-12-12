@@ -342,7 +342,7 @@ Deno.test('speaker HTTP address/adopt/strategy configuration is durable without 
       );
       assertEquals(repeated.id, configuredId);
       assertEquals(repeated.name, 'My Kitchen');
-      assertEquals(repeated.connectionStrategy, 'owntone');
+      assertEquals(repeated.airplay.connectionStrategy, 'owntone');
       await t.speaker(
         await t.write(`/${configuredId}`, 'PATCH', {
           connectionStrategy: 'melofon',
@@ -410,12 +410,12 @@ Deno.test('speaker HTTP address/adopt/strategy configuration is durable without 
       }
       assertEquals(
         rows.find((r: { id: string }) => r.id === configuredId)
-          .connectionStrategy,
+          .airplay.connectionStrategy,
         'melofon',
       );
       assertEquals(
         rows.find((r: { id: string }) => r.id === discoveredId)
-          .connectionStrategy,
+          .airplay.connectionStrategy,
         'owntone',
       );
       const own = await fetch(
@@ -631,7 +631,7 @@ Deno.test('speaker HTTP forget is durable across queued preferences, discovery a
       assertEquals(row.isAdopted, false);
       assertEquals(row.isSelected, false);
       assertEquals(row.volume, 25);
-      assertEquals(row.connectionStrategy, 'melofon');
+      assertEquals(row.airplay.connectionStrategy, 'melofon');
       t.outputs.update(id, { selected: true, volume: 17 });
       await t.persistence.drain();
       assertEquals(await t.f.store.speakers.loadAdopted(), []);

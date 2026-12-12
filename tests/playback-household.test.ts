@@ -241,7 +241,7 @@ Deno.test('household aggregate reads each engine and app once over HTTP and surv
       const response = await f.get('/api/v1/now-playing', observer.credential);
       assertEquals(response.status, 200);
       const rows = (await response.json()).nowPlaying as {
-        kind: string;
+        playbackSource: string;
         state: string;
         playerId: string;
         playerName: string;
@@ -255,7 +255,11 @@ Deno.test('household aggregate reads each engine and app once over HTTP and surv
       return rows;
     };
     const rows = await read();
-    assertEquals(rows.map((row) => row.kind), ['server', 'server', 'app']);
+    assertEquals(rows.map((row) => row.playbackSource), [
+      'server',
+      'server',
+      'app',
+    ]);
     assertEquals(
       rows.slice(0, 2).map((row) => [row.playerId, row.playerName]),
       [
@@ -272,7 +276,7 @@ Deno.test('household aggregate reads each engine and app once over HTTP and surv
     await removed.close();
     assertEquals(unsubscribes, 0);
     const remaining = await read();
-    assertEquals(remaining.map((row) => row.kind), ['server', 'app']);
+    assertEquals(remaining.map((row) => row.playbackSource), ['server', 'app']);
     assertEquals([remaining[0].playerId, remaining[0].playerName], [
       '2',
       'Kitchen',
@@ -287,11 +291,11 @@ Deno.test('household aggregate reads each engine and app once over HTTP and surv
     await revoked.body?.cancel();
     await sessionExpired;
     assertEquals(expiries, 1, 'one cleanup sweep for the ended session');
-    assertEquals((await read()).map((row) => row.kind), ['server']);
+    assertEquals((await read()).map((row) => row.playbackSource), ['server']);
     assertEquals(await rawSql(f.store).all('SELECT * FROM listens'), []);
     engines[0].stop();
     const stopped = await read();
-    assertEquals(stopped.map((row) => row.kind), ['server']);
+    assertEquals(stopped.map((row) => row.playbackSource), ['server']);
     assertEquals(stopped[0].state, 'stopped');
     assert(subscriptions === 1 && unsubscribes === 0);
   } finally {

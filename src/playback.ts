@@ -380,6 +380,7 @@ export interface Playback {
   restore(snapshot: RestoreSnapshot): void | Promise<void>;
 
   playerView(): PlayerStatus;
+  shuffleMethod(): Promise<ShuffleSettings['method']>;
   queueView(): { version: number; items: QueueEntry[] };
   /** One synchronous snapshot; offsets are relative to the selected view. */
   queuePageView(options: {
@@ -1696,6 +1697,11 @@ export function createPlayback(deps: {
   function configuredShuffleMethod(value: unknown): ShuffleSettings['method'] {
     return value === 'preshuffle' || value === 'random' ? value : 'melofon';
   }
+  async function shuffleMethod(): Promise<ShuffleSettings['method']> {
+    if (settings.method !== undefined) return settings.method;
+    const value = await deps.state?.getTyped('playback.shuffleMethod');
+    return settings.method ?? configuredShuffleMethod(value);
+  }
   function applyShuffleSettings() {
     player.configureShuffle({
       method: settings.method ?? 'melofon',
@@ -2808,6 +2814,7 @@ export function createPlayback(deps: {
 
     checkpoint: flushState,
     playerView: () => player.status(),
+    shuffleMethod,
     queueView: () => player.queue(),
     queuePageView: ({ view, offset, limit }) => {
       const { version, items } = player.queue();

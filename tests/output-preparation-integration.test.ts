@@ -875,7 +875,7 @@ Deno.test({
         await t.audio(0);
         const connected = (await t.read())[0];
         assertEquals(connected.state.connection, 'connected');
-        assertEquals(connected.state.authentication, 'none');
+        assertEquals(connected.airplay.authentication, 'none');
         assertEquals(connected.abilities.formats, ['pcm']);
         const packets = fake.sessions[0].audioPackets;
         t.announce('down');

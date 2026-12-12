@@ -26,6 +26,30 @@ const media: QueueMedia = {
     streamUrl: null,
   },
 };
+Deno.test('reading effective shuffle method does not change the player', async () => {
+  const player = createPlayer();
+  let configured: string | undefined = 'preshuffle';
+  const playback = createPlayback({
+    player,
+    nowPlaying: emptyReports(),
+    library: { getSong: () => Promise.resolve(null) },
+    cfg: {},
+    state: {
+      declare() {},
+      getTyped: () => Promise.resolve(configured),
+    },
+  });
+  try {
+    const before = player.status();
+    assertEquals(await playback.shuffleMethod(), 'preshuffle');
+    configured = undefined;
+    assertEquals(await playback.shuffleMethod(), 'melofon');
+    assertEquals(player.status(), before);
+  } finally {
+    await playback.close();
+  }
+});
+
 function emptyReports(): NowPlaying {
   return {
     set: () => Promise.resolve(),

@@ -110,12 +110,12 @@ test('A fans out a persisted natural fade while B stays gapless, through both fi
       }),
       { accepted: true },
     );
-    const rows: { kind: string; appPlayerId?: string }[] =
+    const rows: { playbackSource: string; appPlayerId?: string }[] =
       (await f.server.call('/now-playing')).nowPlaying;
-    assertEquals(rows.filter((r) => r.kind === 'server').length, 2);
-    assertEquals(rows.filter((r) => r.kind === 'app').length, 1);
+    assertEquals(rows.filter((r) => r.playbackSource === 'server').length, 2);
+    assertEquals(rows.filter((r) => r.playbackSource === 'app').length, 1);
     assert(
-      rows.filter((r) => r.kind === 'server').every((r) =>
+      rows.filter((r) => r.playbackSource === 'server').every((r) =>
         r.appPlayerId === undefined
       ),
     );

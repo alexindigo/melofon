@@ -390,13 +390,14 @@ Deno.test({
       await consumerUntil(() => writes >= 2);
       assert(probe.lib.symbols.probe_pairing_pending() > 0n);
       assertEquals(await store.loadCredential('1', 'pairing-key'), null);
-      assertEquals((await t!.read('1')).state.pairing.state, 'pairing');
+      assertEquals((await t!.read('1')).airplay.pairing.state, 'pairing');
+      assertEquals((await t!.read('1')).airplay.authentication, 'pinRequired');
       releaseSave();
       store.saveCredential = save;
       await consumerUntil(() =>
         t!.devices.describe('1').session?.pairing?.state === 'complete'
       );
-      assertEquals((await t!.read('1')).state.pairing.isSaved, true);
+      assertEquals((await t!.read('1')).airplay.pairing.isSaved, true);
       assert(await t!.credentials.get('1', 'pairing-key') === values[0]);
       assertEquals(probe.lib.symbols.probe_pairing_pending(), 0n);
       await close();
@@ -417,7 +418,7 @@ Deno.test({
       releaseVerify();
       await consumerUntil(() =>
         t!.devices.describe('1').session?.authentication ===
-          'authentication_required'
+          'pin_required'
       );
       // Fake's empty verification response is deliberately invalid. The native
       // tombstone must delete durable state, never resurrect the stale key.
@@ -625,12 +626,12 @@ Deno.test({
         rejected = true;
       }
       assert(rejected);
-      assertEquals((await t!.read('1')).state.pairing.state, 'pairing');
+      assertEquals((await t!.read('1')).airplay.pairing.state, 'pairing');
       store.saveCredential = save;
       await receipt(d);
       d.event('state', 'stopped');
       d.event('credential', 'saved');
-      assertEquals((await t!.read('1')).state.pairing.state, 'complete');
+      assertEquals((await t!.read('1')).airplay.pairing.state, 'complete');
       // Every late producer loses its original lifetime, including same-id rediscovery.
       for (
         const action of [
@@ -693,7 +694,7 @@ Deno.test({
       const last = drivers.at(-1)!;
       await consumerUntil(() => last.closed);
       assertEquals(
-        (await t!.read('1')).state.pairing.error.code,
+        (await t!.read('1')).airplay.pairing.error.code,
         'pairing_timeout',
       );
       await code(await t!.write('1', 'pin', 'POST', { pin: '8642' }), 409);
@@ -872,7 +873,7 @@ Deno.test({
       await t.play('1');
       await consumerUntil(() =>
         t!.devices.describe('1').session?.authentication ===
-          'authentication_required'
+          'pin_required'
       );
       const d = drivers[0];
       const pin = await t.ownResponse('/outputs/1', 'PUT', { pin: '9753' });
@@ -895,7 +896,7 @@ Deno.test({
       await consumerUntil(() =>
         drivers.at(-1)!.keyed === false &&
         t!.devices.describe('1').session?.authentication ===
-          'authentication_required'
+          'pin_required'
       );
       const late = drivers.at(-1)!;
       const pendingPin = await t.write('1', 'pin', 'POST', { pin: '9753' });

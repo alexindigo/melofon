@@ -28,13 +28,13 @@ export function currentPlaybackPayload(
   return {
     ...(row.kind === 'app'
       ? {
-        kind: row.kind,
+        playbackSource: row.kind,
         user: { id: row.userId, username: row.username },
         client: row.client,
         appPlayerId: String(row.appPlayerId),
       }
       : {
-        kind: row.kind,
+        playbackSource: row.kind,
         label: row.label,
         playerId: String(row.playerId),
         playerName: row.playerName,
@@ -54,27 +54,13 @@ export function currentPlaybackPayload(
 
 /** Queue and current rows share safe display facts, never resolved source URLs. */
 export function queueMediaPayload(
-  row: Pick<PlayerQueueEntry, 'facts'>,
+  row: PlayerQueueEntry | NowPlayingViewRow,
   prefix: string,
 ) {
-  const song = row.facts.kind === 'song'
-    ? songDetail(row.facts.song, prefix)
-    : null;
-  return song === null
-    ? {
-      media: {
-        kind: 'web',
-        ...(row.facts.kind === 'web' && {
-          title: row.facts.title,
-          artistName: row.facts.artistName,
-          durationMs: row.facts.durationMs,
-          mode: row.facts.mode,
-          isSeekable: row.facts.seekable,
-          streamTitle: row.facts.streamTitle,
-        }),
-      },
-    }
-    : {
+  if (row.facts.kind === 'song') {
+    const song = songDetail(row.facts.song, prefix);
+    return {
+      kind: 'song' as const,
       song: {
         id: song.id,
         title: song.title,
@@ -91,4 +77,17 @@ export function queueMediaPayload(
         hlsUrl: song.hlsUrl,
       },
     };
+  }
+  if (!('reference' in row)) throw new Error('Missing web media reference');
+  return {
+    kind: row.reference.kind,
+    media: {
+      title: row.facts.title,
+      artistName: row.facts.artistName,
+      durationMs: row.facts.durationMs,
+      mode: row.facts.mode,
+      isSeekable: row.facts.seekable,
+      streamTitle: row.facts.streamTitle,
+    },
+  };
 }

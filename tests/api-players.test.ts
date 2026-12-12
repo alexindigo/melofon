@@ -1102,9 +1102,9 @@ Deno.test('queue copy HTTP adds the whole ordered queue at end, next or position
       (await t.read(`/api/v1/players/${kitchen.id}`, credential)).player;
     assertEquals([
       addedState.state,
-      addedState.current.media.kind,
+      addedState.current.kind,
       addedState.positionMs,
-    ], ['playing', 'web', 0]);
+    ], ['playing', 'url', 0]);
     assertEquals(
       target.playerView().current!.id,
       target.queueView().items[2].id,
@@ -2128,6 +2128,62 @@ Deno.test('player PATCH accepts boolean shuffle with command provenance and reje
   }
 });
 
+Deno.test('a regular user reads the effective method even with shuffle off', async () => {
+  const t = await setup();
+  try {
+    const { credential } = await t.f.login(
+      'bearer',
+      'member',
+      'password-member',
+    );
+    const path = '/api/v1/players/1';
+    const initial = (await t.read(path, credential)).player;
+    assertEquals([initial.isShuffleEnabled, initial.shuffleMethod], [
+      false,
+      'melofon',
+    ]);
+    const admin = await t.f.login('bearer');
+    await t.command('/api/v1/admin/settings', 'PATCH', admin.credential, {
+      changes: [{
+        key: 'playback.shuffleMethod',
+        revision: 0,
+        value: 'random',
+      }],
+    }, 200);
+    const updated = (await t.read(path, credential)).player;
+    assertEquals([updated.isShuffleEnabled, updated.shuffleMethod], [
+      false,
+      'random',
+    ]);
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('reserved episode reference fails without changing the queue', async () => {
+  const t = await setup();
+  try {
+    const { credential } = await t.f.login('bearer');
+    const path = '/api/v1/players/1/queue';
+    const before = await t.read(path, credential);
+    const response = await t.f.json(`${path}/items`, 'POST', {
+      references: [
+        { kind: 'song', id: t.songs[0].id },
+        { kind: 'episode', id: 'future-episode' },
+      ],
+    }, credential);
+    assertEquals(response.status, 400);
+    assertEquals(await response.json(), {
+      code: 'invalid_field',
+      message: 'Episode queue references are not supported yet',
+      details: { field: 'references' },
+    });
+    assertEquals(await t.read(path, credential), before);
+  } finally {
+    await t.close();
+  }
+});
+
 Deno.test('queue add HTTP resolves end, next and positions on the server and starts the first added song', async () => {
   const t = await setup();
   try {
@@ -2824,8 +2880,11 @@ Deno.test('queue HTTP encodes original web references and refreshed facts withou
         { kind: 'url', url: 'http://entered.home/radio' },
       ],
     );
+    assertEquals(before.items.map((item: { kind: string }) => item.kind), [
+      'station',
+      'url',
+    ]);
     assertEquals(before.items[0].media, {
-      kind: 'web',
       title: 'Radio',
       artistName: null,
       durationMs: null,
@@ -3341,12 +3400,16 @@ Deno.test('household HTTP identifies each server player while OpenSubsonic retai
     const before = await t.read('/api/v1/now-playing', credential);
     const rows = before.nowPlaying;
     assertEquals(
-      rows.filter((r: { kind: string }) => r.kind === 'server').map((
+      rows.filter((r: { playbackSource: string }) =>
+        r.playbackSource === 'server'
+      ).map((
         r: { playerId: string; playerName: string },
       ) => [r.playerId, r.playerName]),
       [['1', 'Home'], [String(kitchen.id), 'Kitchen']],
     );
-    const app = rows.find((r: { kind: string }) => r.kind === 'app');
+    const app = rows.find((r: { playbackSource: string }) =>
+      r.playbackSource === 'app'
+    );
     assertEquals(typeof app.appPlayerId, 'string');
     const appPlayerId = Number(app.appPlayerId);
     assert(appPlayerId > 0);

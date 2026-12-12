@@ -65,6 +65,7 @@ export async function playerCommand(
 /** Encode only household-safe facts, never source paths or private provenance. */
 export async function playerPayload(context: HatContext, id: number) {
   const playback = context.app.players.get(id);
+  const shuffleMethod = await playback.shuffleMethod();
   const row = context.app.players.list().find((row) => row.id === id)!;
   const status = playback.playerView();
   const current = playback.serverNowPlayingView();
@@ -78,6 +79,7 @@ export async function playerPayload(context: HatContext, id: number) {
     repeat: status.repeat,
     isConsumeEnabled: status.consume,
     isShuffleEnabled: status.shuffle,
+    shuffleMethod,
     crossfadeMs: status.crossfadeMs,
     volume: status.volume,
     positionMs: status.itemProgressMs,

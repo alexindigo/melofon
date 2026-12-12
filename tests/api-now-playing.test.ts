@@ -406,7 +406,7 @@ Deno.test('household now-playing: Subsonic reports invalidate every native membe
       const { nowPlaying } = await t.read(observer);
       assertEquals(nowPlaying.length, 1);
       const row = nowPlaying[0];
-      assertEquals(row.kind, 'app');
+      assertEquals([row.playbackSource, row.kind], ['app', 'song']);
       assertEquals(row.user, { id: t.f.admin.id, username: 'admin' });
       assertEquals(row.client, 'Phone');
       assert(
@@ -487,7 +487,11 @@ Deno.test('native playlist owner and now-playing user retain their ID after a re
       const { nowPlaying } = await t.read(admin);
       assertEquals(nowPlaying.length, 1);
       const [row] = nowPlaying;
-      assertEquals([row.kind, row.song.id], ['app', songId]);
+      assertEquals([row.playbackSource, row.kind, row.song.id], [
+        'app',
+        'song',
+        songId,
+      ]);
       assert(!('username' in row));
       return [(await detail.json()).playlist.owner, row.user];
     };
@@ -525,7 +529,7 @@ Deno.test('household now-playing: OwnTone commands, selected speakers and comman
     await t.changed();
     for (const observer of t.observers) {
       const row = (await t.read(observer)).nowPlaying[0];
-      assertEquals(row.kind, 'server');
+      assertEquals([row.playbackSource, row.kind], ['server', 'song']);
       assertEquals(row.label, 'melofon');
       assertEquals(row.commander, null);
       assertEquals(row.speakers, [{ id: 'living', name: 'Living room' }]);

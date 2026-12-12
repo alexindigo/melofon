@@ -601,7 +601,7 @@ export interface SpeakerView {
   } | null;
   state: {
     connection: 'disconnected' | 'connecting' | 'connected' | 'failed';
-    authentication: 'none' | 'authentication_required';
+    authentication: 'none' | 'password_required' | 'pin_required';
     pairing?: SpeakerPairingView;
     error?: { code: string; message: string };
     preparation: {
@@ -738,6 +738,7 @@ export interface PlayerPlayback {
   ): void | Promise<void>;
   setConsume(on: boolean, source?: Source): void | Promise<void>;
   setShuffle(on: boolean, source?: Source): void | Promise<void>;
+  shuffleMethod(): Promise<'melofon' | 'preshuffle' | 'random'>;
   setCrossfade(ms: number, source?: Source): void | Promise<void>;
   validateCrossfade(ms: unknown): number;
   setVolume(options: { volume: number }, source?: Source): Promise<void>;

@@ -9,11 +9,17 @@ import { source } from '#melofon/libraries.ts';
 import { playerId, queueEntryPayload } from '#melofon/players.ts';
 import { addQueueDestination, expectedVersion } from '#melofon/queue-edit.ts';
 
-function reference(value: unknown): PlayerQueueReference {
+export function reference(value: unknown): PlayerQueueReference {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     invalidField('references', 'Invalid queue reference');
   }
   const row = value as Record<string, unknown>;
+  if (row.kind === 'episode') {
+    invalidField(
+      'references',
+      'Episode queue references are not supported yet',
+    );
+  }
   const keys = row.kind === 'url'
     ? ['kind', 'url']
     : row.kind === 'folder'

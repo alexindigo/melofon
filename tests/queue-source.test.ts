@@ -212,12 +212,12 @@ Deno.test('typed queue: mixed catalog/station/URL rows project safely through re
       const response = await t.f.get('/api/v1/now-playing', login.credential);
       assertEquals(response.status, 200);
       const body = await response.json();
-      const remote = body.nowPlaying.find((row: { kind: string }) =>
-        row.kind === 'server'
+      const remote = body.nowPlaying.find((row: { playbackSource: string }) =>
+        row.playbackSource === 'server'
       );
       assert(!('song' in remote));
+      assertEquals(remote.kind, index === 1 ? 'station' : 'url');
       assertEquals(remote.media, {
-        kind: 'web',
         title: 'Station name',
         artistName: null,
         durationMs: null,
@@ -227,7 +227,9 @@ Deno.test('typed queue: mixed catalog/station/URL rows project safely through re
       });
       assert(!JSON.stringify(body).includes('private-query'));
       assertEquals(
-        body.nowPlaying.find((row: { kind: string }) => row.kind === 'app').song
+        body.nowPlaying.find((row: { playbackSource: string }) =>
+          row.playbackSource === 'app'
+        ).song
           .id,
         t.songs[1].id,
       );

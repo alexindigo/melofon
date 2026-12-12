@@ -114,7 +114,7 @@ for (const operation of ['pair', 'pin'] as const) {
           await t.play('1');
           await until(() =>
             t!.devices.describe('1').session?.authentication ===
-              'authentication_required'
+              'pin_required'
           );
         }
         const get = t.f.state.getTyped;
@@ -132,7 +132,7 @@ for (const operation of ['pair', 'pin'] as const) {
         );
         await failed.text();
         if (operation === 'pair') {
-          assertEquals((await t.read('1')).state.pairing, {
+          assertEquals((await t.read('1')).airplay.pairing, {
             state: 'failed',
             isSaved: false,
             error: {
@@ -212,7 +212,7 @@ for (const scenario of ['demand', 'challenge', 'timer', 'send'] as const) {
         await t.play('1');
         await until(() =>
           t!.devices.describe('1').session?.authentication ===
-            'authentication_required'
+            'pin_required'
         );
         assert(fake.sessions.some((s) => s.requests.length > 0));
         const get = t.f.state.getTyped;
@@ -258,8 +258,8 @@ for (const scenario of ['demand', 'challenge', 'timer', 'send'] as const) {
           const before = calls;
           await sleep(450);
           assertEquals(
-            (await t.read('1')).state.authentication,
-            'authenticationRequired',
+            (await t.read('1')).airplay.authentication,
+            'pinRequired',
           );
           assertEquals((await t.read('1')).state.connection, 'connecting');
           await status(await send(), 409);
@@ -404,7 +404,7 @@ Deno.test({
       await t.play('1');
       await until(() =>
         t!.devices.describe('1').session?.authentication ===
-          'authentication_required'
+          'pin_required'
       );
       const get = t.f.state.getTyped;
       let failures = 1;

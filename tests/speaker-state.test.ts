@@ -274,9 +274,10 @@ Deno.test('speaker HTTP session/auth views refetch on native speaker and OwnTone
         )
       );
       assert(
-        !/authenticationRequired|authentication_required/.test(
-          JSON.stringify(ws.frames),
-        ),
+        !/authenticationRequired|authentication_required|passwordRequired|pinRequired|"airplay"/
+          .test(
+            JSON.stringify(ws.frames),
+          ),
         'events carry invalidations, not state',
       );
     }
@@ -284,14 +285,14 @@ Deno.test('speaker HTTP session/auth views refetch on native speaker and OwnTone
       sockets[2].frames.some((f) => (f.notify as string[])?.includes('outputs'))
     );
     row = await t.read(bearer.credential);
-    assertEquals(row.state.authentication, 'authenticationRequired');
+    assertEquals(row.airplay.authentication, 'pinRequired');
     assertEquals(row.state.connection, 'connecting');
     assertEquals((await t.own('/outputs/1')).needs_auth_key, true);
     t.events[0]('state', 'connected');
     await until(() => t.effects().writes > 0);
     row = await t.read(cookie.credential);
     assertEquals(row.state.connection, 'connected');
-    assertEquals(row.state.authentication, 'none');
+    assertEquals(row.airplay.authentication, 'none');
     assertEquals((await t.own('/outputs/1')).needs_auth_key, false);
     t.events[0]('state', 'failed');
     row = await t.read(bearer.credential);
@@ -325,7 +326,7 @@ Deno.test('speaker HTTP session/auth views refetch on native speaker and OwnTone
     await t.own('/player/pause', 'PUT');
     row = await t.read(bearer.credential);
     assertEquals(row.state.connection, 'disconnected');
-    assertEquals(row.state.authentication, 'none');
+    assertEquals(row.airplay.authentication, 'none');
     t.events[1]('state', 'password');
     t.events[1]('state', 'connected');
     assertEquals(

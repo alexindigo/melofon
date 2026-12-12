@@ -31,7 +31,11 @@ import {
   RAOP_MD_ARTWORK,
 } from './airplay-profile.ts';
 import { outputAuthority, outputPlayerId } from '../player-outputs.ts';
-import { SpeakerError, type SpeakerPairingView } from '../speakers.ts';
+import {
+  SpeakerError,
+  type SpeakerPairingView,
+  type SpeakerSessionView,
+} from '../speakers.ts';
 export { airplayOutputId } from './airplay-profile.ts';
 export type { AirplayTransport, HelperEventFn } from './airplay-profile.ts';
 export interface AirplayBootDeps {
@@ -108,7 +112,7 @@ interface Runtime {
   activationCurrent?: () => boolean;
   session: number;
   connected: boolean;
-  authenticationRequired: boolean;
+  authentication: SpeakerSessionView['authentication'];
   pin?: RuntimePin;
   entry: number | null;
   playbackGeneration: number;
@@ -302,7 +306,7 @@ export function createAirplayBoot(
       connection: 'disconnected',
       authentication:
         work.view.state === 'awaiting_pin' || work.view.state === 'pairing'
-          ? 'authentication_required'
+          ? 'pin_required'
           : 'none',
       pairing: structuredClone(work.view),
     });
@@ -821,9 +825,7 @@ export function createAirplayBoot(
     if (reason !== 'failed' && reason !== 'content') {
       devices.sessionChanged(id, {
         connection: 'disconnected',
-        authentication: r.authenticationRequired
-          ? 'authentication_required'
-          : 'none',
+        authentication: r.authentication,
       }, r.authority);
     }
     if (!t) {
@@ -988,7 +990,7 @@ export function createAirplayBoot(
           // demand. Its admitted activation must survive through auth/resume.
           activated !== undefined && lease?.intent === intentEpoch &&
             leasedGeneration(id) === e.generation &&
-            (activated.authenticationRequired ||
+            (activated.authentication !== 'none' ||
               resuming.get(id)?.runtime === activated)) &&
         (activated
           ? runtimes.get(id) === activated && activated.session === session
@@ -1011,9 +1013,8 @@ export function createAirplayBoot(
         if (preparing.get(id) !== work || !current()) return;
         view = playback.playerView();
         const coverEntry = view.current;
-        const wanted = prepared.ok
-          ? devices.protocol.facts(id)?.wantedMetadata ?? 0
-          : 0;
+        const profile = prepared.ok ? devices.protocol.facts(id) : null;
+        const wanted = profile?.wantedMetadata ?? 0;
         const ref = coverEntry?.reference;
         const image = deps.artwork && (wanted & RAOP_MD_ARTWORK) && ref &&
             ref.kind !== 'url'
@@ -1056,7 +1057,7 @@ export function createAirplayBoot(
           activationCurrent: current,
           session,
           connected: false,
-          authenticationRequired: false,
+          authentication: 'none',
           // Retain queue identity for same-entry seeks before CONNECTED is
           // polled. Entry changes during the handshake still absorb the latest
           // item when the connecting generation starts its first pump.
@@ -1143,14 +1144,18 @@ export function createAirplayBoot(
               } else if (event === 'state' && value === 'password') {
                 releasePin(r);
                 r.connected = false;
-                r.authenticationRequired = true;
+                // The helper reports both challenges as `password`. Use the
+                // prepared receiver facts for this attachment, not live DNS-SD.
+                r.authentication = profile?.hasPassword
+                  ? 'password_required'
+                  : 'pin_required';
                 // The stream owns input independently of this control session.
                 // Healthy peers continue while this attachment authenticates;
                 // capacity remains retained through eventual stream free.
                 outputs.update(id, { needsAuthKey: true }, ownedSource);
                 devices.sessionChanged(id, {
                   connection: 'connecting',
-                  authentication: 'authentication_required',
+                  authentication: r.authentication,
                 });
                 pauseWithoutPeer();
               } else if (event === 'state' && value === 'connected') {
@@ -1164,7 +1169,7 @@ export function createAirplayBoot(
                 if (outputs.get(id)?.needsAuthKey) {
                   outputs.update(id, { needsAuthKey: false }, ownedSource);
                 }
-                r.authenticationRequired = false;
+                r.authentication = 'none';
                 const latest = playback.playerView();
                 if (
                   latest.state === 'pause' && lease?.intent === intentEpoch &&
@@ -1206,7 +1211,7 @@ export function createAirplayBoot(
     // bounded native auth handshake can complete. Explicit Pause/Stop revokes
     // the lease and follows the normal retirement policy.
     if (
-      (r.authenticationRequired || resuming.has(id)) && intent === 'play' &&
+      (r.authentication !== 'none' || resuming.has(id)) && intent === 'play' &&
       (resuming.has(id) ||
         lease?.intent === intentEpoch &&
           leasedGeneration(id) === epoch(id).generation)
@@ -1598,7 +1603,7 @@ export function createAirplayBoot(
           // The same private receipt/recycle owner handles its result.
           const runtime = runtimes.get(id);
           if (
-            runtime?.authenticationRequired && runtime.transport &&
+            runtime && runtime.authentication !== 'none' && runtime.transport &&
             !runtime.pin && intent === 'play' && outputs.get(id)?.selected
           ) {
             const demand = intentEpoch, generation = epoch(id).generation;
@@ -1610,7 +1615,8 @@ export function createAirplayBoot(
                 !closed && runtime.authority() && runtime.pin === attempt &&
                 runtimes.get(id) === runtime &&
                 runtime.transport === transport &&
-                runtime.session === session && runtime.authenticationRequired &&
+                runtime.session === session &&
+                runtime.authentication !== 'none' &&
                 intent === 'play' && outputs.get(id)?.selected === true &&
                 intentEpoch === demand && epoch(id).generation === generation,
             };

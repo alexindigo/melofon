@@ -385,7 +385,9 @@ crossfade field or route.
 
 `PATCH /api/v1/players/{id}` accepts `{"isShuffleEnabled":true}` or
 `{"isShuffleEnabled":false}`.
-The server-wide `playback.shuffleMethod` setting applies to every player:
+The server-wide `playback.shuffleMethod` setting applies to every player. Any
+signed-in user can read its effective value as `shuffleMethod` on
+`GET /api/v1/players/{id}`, even when shuffle is off:
 
 - `melofon` (default): play each entry once per round, spreading artists and albums.
 - `preshuffle`: scramble the upcoming entries once, then play the queue in order.
@@ -406,6 +408,9 @@ root), or `url` with an HTTP(S) `url`. Artists expand their albums in catalog
 order; folders include indexed descendants, songs first then subfolders in
 name order. Playlists use the caller's existing visibility, keeping duplicates.
 Saved entries retain song/station/URL references, not collection references.
+`episode` is reserved and returns 400 `invalid_field` if submitted. Queue items
+and now-playing media carry `kind` (`song`, `station`, or `url`); now-playing
+rows use `playbackSource` to distinguish `server` from `app`.
 
 `where` defaults to `"end"`; `"mix"` mixes into upcoming entries, `"next"`
 inserts after the current entry (at the
@@ -649,9 +654,10 @@ sessions and can recover an existing play intent after saving. It never override
 Pause, Stop, deselection or forgetting. `has_password` in OwnTone remains the
 receiver's advertised requirement, not whether Melofon has a password saved.
 
+Pairing routes apply to protocols that need pairing (currently AirPlay).
 Any signed-in user can start PIN pairing without playing music:
 `POST /api/v1/speakers/{id}/pair` with no body or JSON `{}`, then wait for
-`state.pairing.state` to become `awaitingPin` on the speaker read. Submit the
+`airplay.pairing.state` to become `awaitingPin` on the speaker read. Submit the
 four displayed digits with `POST /api/v1/speakers/{id}/pin` and `{ "pin": "1234" }`.
 Both commands return 202 with `{ "pairing": ... }`; acceptance is not completion.
 The states are `preparing`, `awaitingPin`, `pairing`, `complete`, `failed` and
@@ -1190,10 +1196,11 @@ The OwnTone output/player wire shape is unchanged.
 
 `GET /api/v1/speakers` and its detail route expose independent
 `state.preparation`, `state.connection` (`disconnected`, `connecting`,
-`connected`, `failed`) and `state.authentication` (`none`,
-`authenticationRequired`). The native helper's generic auth challenge does
-not identify a bad password versus a pending PIN. A completed handshake clears
-that pending action. Session failures include a safe `state.error`.
+`connected`, `failed`). AirPlay exposes its connection strategy, pairing state
+and pending authentication under `airplay`. `airplay.authentication` is `none`,
+`passwordRequired` for a playback challenge on a receiver advertising password
+protection, or `pinRequired` for a pairing or playback PIN challenge. A completed
+handshake clears the pending action. Session failures include a safe `state.error`.
 
 `abilities` is null until fresh supported receiver facts are available and
 becomes null again when they expire. AirPlay reports `isVolumeSupported` and

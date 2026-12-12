@@ -128,7 +128,7 @@ Deno.test('discovery and every control save path stay temporary across HTTP read
       const row = (await t.read())[0];
       assertEquals(row.isSelected, true);
       assertEquals(row.volume, 37);
-      assertEquals(row.connectionStrategy, 'owntone');
+      assertEquals(row.airplay.connectionStrategy, 'owntone');
       assertEquals(row.isAdopted, false);
       assertEquals(await t.f.store.playback.loadOutputs(), []);
       assertEquals(t.persistence.savedOutput(id), undefined);
@@ -263,7 +263,7 @@ Deno.test('manual and environment address configuration is adopted even offline;
         const row = rows.find((row: { id: string }) => row.id === id);
         assertEquals(row.isAdopted, true);
         assertEquals(row.isDiscovered, false);
-        assertEquals(row.connectionStrategy, 'owntone');
+        assertEquals(row.airplay.connectionStrategy, 'owntone');
         assertEquals(row.state.preparation.state, 'unresolved');
       }
     } finally {

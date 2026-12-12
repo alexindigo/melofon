@@ -476,8 +476,8 @@ Deno.test('later transport and auth failures pause only when no healthy peer rem
     const response = await t.f.get('/api/v1/speakers', credential);
     const rows = (await response.json()).speakers;
     assert(
-      rows.some((row: { state: { authentication: string } }) =>
-        row.state.authentication === 'authenticationRequired'
+      rows.some((row: { airplay: { authentication: string } }) =>
+        row.airplay.authentication === 'pinRequired'
       ),
     );
     assert(
