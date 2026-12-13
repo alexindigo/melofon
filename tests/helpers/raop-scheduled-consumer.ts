@@ -72,6 +72,27 @@ export interface ScheduledAudio {
   lastPresentationAtMs: number | null;
 }
 
+/** First rendered range at or after a wire RTP timestamp. Range timestamps are
+ * extended past the 32-bit wrap; compare in serial (mod 2^32) order. */
+export function rangeFrom(
+  audio: Pick<ScheduledAudio, 'ranges'>,
+  rtptime: number,
+): ScheduledRange | undefined {
+  return audio.ranges.find((range) =>
+    ((range.timestamp - rtptime) % 2 ** 32 + 2 ** 32) % 2 ** 32 < 2 ** 31
+  );
+}
+
+/** Receiver-clock instant by which audio the sender had presented at
+ * `snapshotMs` must have rendered: the replay may place it up to its reported
+ * clock uncertainty later. */
+export function clockSettledAt(
+  audio: Pick<ScheduledAudio, 'clockUncertaintyMs'>,
+  snapshotMs: number,
+): number {
+  return snapshotMs + (audio.clockUncertaintyMs ?? 0);
+}
+
 type Datagram = Extract<RaopWireEvent, { data: Uint8Array }>;
 type Queued = {
   epoch: number;

@@ -7,7 +7,10 @@ import {
   timelinePcm,
   timelineUntil,
 } from './helpers/timeline-proof.ts';
-import { renderScheduledAudio } from './helpers/raop-scheduled-consumer.ts';
+import {
+  rangeFrom,
+  renderScheduledAudio,
+} from './helpers/raop-scheduled-consumer.ts';
 import { icyBlock } from './helpers/http-radio.ts';
 
 type Session = Awaited<
@@ -92,13 +95,14 @@ function test(name: string, fn: () => Promise<void>) {
   });
 }
 
-test('HTTP, OwnTone, WS and RTSP follow exact scheduled natural markers', async () => {
+async function naturalMarkers(timingReplyDelayMs: number) {
   const parts = [timelinePcm(4410 + 137), timelinePcm(44100 + 19, 2)];
   const f = await nativeHttpFixture({
     pcm: parts[0],
     additionalPcm: [parts[1]],
     titles: ['Marker A', 'Marker B'],
     metadata: true,
+    receiver: { timingReplyDelayMs },
   });
   let socket: WebSocket | undefined;
   try {
@@ -148,8 +152,19 @@ test('HTTP, OwnTone, WS and RTSP follow exact scheduled natural markers', async 
       b = messages.find((m) => m.value.includes('Marker B'))!;
     assertEquals(target(a), anchor(session));
     assertEquals(target(b), (anchor(session) + parts[0].length / 4) % 2 ** 32);
+    // The sender publishes B when its clock reaches B. The replay maps that
+    // through its measured clock and may place B up to clockUncertaintyMs
+    // after the marker arrived, so wait for B to play before bounding it.
+    await timelineUntil(
+      'B presented by the receiver replay',
+      () =>
+        rangeFrom(
+          renderScheduledAudio(session, f.receiver.nowMs()),
+          target(b),
+        ) !== undefined,
+    );
     const replay = renderScheduledAudio(session, f.receiver.nowMs());
-    const bStart = replay.ranges.find((range) => range.timestamp >= target(b));
+    const bStart = rangeFrom(replay, target(b));
     assert(bStart && replay.clockUncertaintyMs !== null);
     assert(b.atMs >= bStart.atMs - replay.clockUncertaintyMs);
     assert(events.some((e) => e.type === 'changed' && e.events));
@@ -159,8 +174,13 @@ test('HTTP, OwnTone, WS and RTSP follow exact scheduled natural markers', async 
     );
     await assertStartup(session, 'Marker A');
     assertEquals(f.audio.realAudio(session), concatenate(parts));
+    // At stop the sender has presented every frame; the replay may place the
+    // last ones up to its clock uncertainty later.
     assertEquals(
-      f.audio.scheduledRealAudio(session, f.receiver.nowMs()),
+      await f.audio.scheduledRealAudio(session, {
+        settle: 'clockUncertainty',
+        nowMs: f.receiver.nowMs,
+      }),
       concatenate(parts),
     );
     await timelineLibraryProof();
@@ -168,7 +188,16 @@ test('HTTP, OwnTone, WS and RTSP follow exact scheduled natural markers', async 
     socket?.close();
     await f.close();
   }
-});
+}
+
+// A late-observed timing reply (a starved receiver) moves the replay's clock
+// mapping later, within the uncertainty it reports.
+for (const delay of [0, 200]) {
+  test(
+    `HTTP, OwnTone, WS and RTSP follow exact scheduled natural markers (timing reply delay ${delay} ms)`,
+    () => naturalMarkers(delay),
+  );
+}
 
 test('seek discards future metadata and binds commanded origin to a fresh RTP marker', async () => {
   const parts = [timelinePcm(88200 + 137), timelinePcm(44100, 2)];
