@@ -1,6 +1,13 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import { pathfinder } from '@pathfinder/pathfinder';
-import { createLookupNetwork } from '../src/lookups/net.ts';
+import {
+  type AddressOutcomes,
+  attemptAddresses,
+  createLookupNetwork,
+  preConnectFailure,
+  requestFirstReachable,
+} from '../src/lookups/net.ts';
+import { pinnedRequest } from '../src/net-transport.ts';
 import { createLookupRunner } from '../src/lookups/runner.ts';
 import { openStore } from '../src/store/index.ts';
 import { rawSql } from '../src/store/testing.ts';
@@ -20,8 +27,10 @@ import { pictured } from './helpers/pictured.ts';
 // complete body, exercise different native fetch phases (no mocked timers).
 function fixture(
   handler: (conn: Deno.TcpConn, path: string, hit: number) => Promise<void>,
+  hostname = '127.0.0.1',
+  port = 0,
 ) {
-  const listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
+  const listener = Deno.listen({ hostname, port });
   const connections = new Set<Deno.TcpConn>();
   const tasks: Promise<void>[] = [];
   const hits: { path: string; at: number }[] = [];
@@ -58,6 +67,7 @@ function fixture(
   })();
   return {
     origin: `http://127.0.0.1:${(listener.addr as Deno.NetAddr).port}`,
+    port: (listener.addr as Deno.NetAddr).port,
     hits,
     async close() {
       closing = true;
@@ -331,6 +341,238 @@ Deno.test('connection failures retry, while HTTP errors and policy failures do n
       '/large',
     ]);
   });
+});
+
+Deno.test('preConnectFailure accepts only errors raised before a server was reached', () => {
+  const coded = (code: string) => Object.assign(new Error(code), { code });
+  for (
+    const code of [
+      'ENETUNREACH',
+      'EHOSTUNREACH',
+      'EADDRNOTAVAIL',
+      'EAFNOSUPPORT',
+      'ECONNREFUSED',
+    ]
+  ) assert(preConnectFailure(coded(code)), code);
+  for (const code of ['ECONNRESET', 'ETIMEDOUT', 'EPIPE']) {
+    assert(!preConnectFailure(coded(code)), code);
+  }
+  assert(!preConnectFailure(new Error('Lookup response timed out')));
+  assert(!preConnectFailure(undefined));
+  assert(!preConnectFailure(null));
+});
+Deno.test('attemptAddresses rotates past the last address, untried first, unreachable last', () => {
+  const all = ['a', 'b', 'c', 'd'];
+  assertEquals(attemptAddresses(all, new Map()), all);
+  assertEquals(attemptAddresses(all, new Map([['a', 'reached']]), 'a'), [
+    'b',
+    'c',
+    'd',
+    'a',
+  ]);
+  assertEquals(
+    attemptAddresses(
+      all,
+      new Map([['a', 'reached'], ['b', 'unreachable'], ['c', 'reached']]),
+      'c',
+    ),
+    ['d', 'a', 'c', 'b'],
+  );
+  // Resolver answers may change between attempts.
+  assertEquals(attemptAddresses(['x', 'y'], new Map(), 'gone'), ['x', 'y']);
+});
+Deno.test('requestFirstReachable moves past unreachable addresses and stops at the first that reaches a server', async () => {
+  const coded = (code: string) => Object.assign(new Error(code), { code });
+  const signal = new AbortController().signal;
+  const tried: string[] = [];
+  const outcomes: AddressOutcomes = new Map();
+  assertEquals(
+    await requestFirstReachable(
+      ['v6', 'v4', 'other'],
+      outcomes,
+      signal,
+      (a) => {
+        tried.push(a);
+        return a === 'v6'
+          ? Promise.reject(coded('ENETUNREACH'))
+          : Promise.resolve(a);
+      },
+    ),
+    'v4',
+  );
+  assertEquals(tried, ['v6', 'v4']);
+  assertEquals([...outcomes], [['v6', 'unreachable'], ['v4', 'reached']]);
+
+  tried.length = 0;
+  outcomes.clear();
+  await assertRejects(
+    () =>
+      requestFirstReachable(['a', 'b', 'c'], outcomes, signal, (a) => {
+        tried.push(a);
+        return Promise.reject(
+          a === 'a' ? coded('ECONNREFUSED') : coded('ECONNRESET'),
+        );
+      }),
+    Error,
+    'ECONNRESET',
+  );
+  assertEquals(tried, ['a', 'b']);
+  assertEquals(outcomes.get('b'), 'reached');
+
+  outcomes.clear();
+  await assertRejects(
+    () =>
+      requestFirstReachable(
+        ['a', 'b'],
+        outcomes,
+        signal,
+        (a) =>
+          Promise.reject(coded(a === 'a' ? 'ECONNREFUSED' : 'EHOSTUNREACH')),
+      ),
+    Error,
+    'EHOSTUNREACH',
+  );
+
+  const aborted = new AbortController();
+  aborted.abort();
+  tried.length = 0;
+  await assertRejects(
+    () =>
+      requestFirstReachable(['a', 'b'], new Map(), aborted.signal, (a) => {
+        tried.push(a);
+        return Promise.reject(coded('ECONNREFUSED'));
+      }),
+    Error,
+    'ECONNREFUSED',
+  );
+  assertEquals(tried, ['a']);
+});
+
+const unreachableV6 = '2001:db8::1';
+// The route to an IPv6 address depends on the machine running the tests, so
+// the unreachable address fails the way a host without IPv6 fails it.
+const withUnreachableV6: typeof pinnedRequest = (url, address, ...rest) =>
+  address === unreachableV6
+    ? Promise.reject(
+      Object.assign(new Error(`connect ENETUNREACH ${address}`), {
+        code: 'ENETUNREACH',
+      }),
+    )
+    : pinnedRequest(url, address, ...rest);
+async function addressCase(
+  addresses: (port: number) => string[],
+  handler: Parameters<typeof fixture>[0],
+  run: (s: {
+    state: ReturnType<typeof createState>;
+    network: ReturnType<typeof createLookupNetwork>;
+    server: Awaited<ReturnType<typeof fixture>>;
+    tried: string[];
+  }) => Promise<void>,
+) {
+  const dir = await Deno.makeTempDir();
+  const store = await openStore(`${dir}/data`);
+  const state = createState(store);
+  const server = await fixture(handler);
+  const tried: string[] = [];
+  const network = createLookupNetwork({
+    // A named endpoint host: node:http connects to a numeric URL host directly
+    // and would bypass the resolved address the request is pinned to.
+    fixtures: { 'fixture.test': `http://fixture.invalid:${server.port}` },
+    resolve: () => Promise.resolve(addresses(server.port)),
+    request: (url, address, ...rest) => {
+      tried.push(address);
+      return withUnreachableV6(url, address, ...rest);
+    },
+    state,
+  });
+  try {
+    await state.set('lookups.requestTimeoutSeconds', '0.2');
+    await state.set('lookups.bodyIdleSeconds', '0.05');
+    await state.set('lookups.requestAttempts', '2');
+    await run({ state, network, server, tried });
+  } finally {
+    await server.close();
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+}
+Deno.test('a retry after a stalled address skips an unreachable address and reaches the next working one', async () => {
+  let working: Awaited<ReturnType<typeof fixture>> | undefined;
+  try {
+    await addressCase(
+      () => ['127.0.0.1', unreachableV6, '127.0.0.2'],
+      stall,
+      async ({ network, server, tried }) => {
+        working = await fixture(
+          (conn) => answer(conn),
+          '127.0.0.2',
+          server.port,
+        );
+        const result = await network.fetch(
+          authority(),
+          'https://fixture.test/',
+          {},
+          limits,
+        );
+        assertEquals(await result.text(), 'ok');
+        assertEquals(tried, ['127.0.0.1', unreachableV6, '127.0.0.2']);
+        assertEquals(server.hits.length, 1);
+        assertEquals(working.hits.length, 1);
+      },
+    );
+  } finally {
+    await working?.close();
+  }
+});
+Deno.test('only unreachable addresses fail the request with the unreachable error, not a timeout', async () => {
+  // 127.0.0.3 on the fixture port refuses for real: nothing listens there.
+  await addressCase(
+    () => ['127.0.0.3', unreachableV6],
+    (conn) => answer(conn),
+    async ({ network, server, tried }) => {
+      await assertRejects(
+        () => network.fetch(authority(), 'https://fixture.test/', {}, limits),
+        Error,
+        'ENETUNREACH',
+      );
+      assertEquals(tried.slice(0, 2), ['127.0.0.3', unreachableV6]);
+      assertEquals(server.hits.length, 0);
+    },
+  );
+});
+Deno.test('attempt count is unchanged for a server that answers with an error or drops the connection', async () => {
+  await addressCase(
+    () => ['127.0.0.1', unreachableV6],
+    async (conn, path) => {
+      if (path === '/drop') return; // EOF before headers.
+      await write(
+        conn,
+        'HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n',
+      );
+    },
+    async ({ network, state, server }) => {
+      await state.set('lookups.requestAttempts', '3');
+      assertEquals(
+        (await network.fetch(
+          authority(),
+          'https://fixture.test/http',
+          {},
+          limits,
+        )).status,
+        503,
+      );
+      assertEquals(server.hits.map((h) => h.path), ['/http']);
+      await assertRejects(() =>
+        network.fetch(authority(), 'https://fixture.test/drop', {}, limits)
+      );
+      assertEquals(server.hits.map((h) => h.path), [
+        '/http',
+        '/drop',
+        '/drop',
+        '/drop',
+      ]);
+    },
+  );
 });
 
 for (const fail of [false, true]) {

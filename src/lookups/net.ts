@@ -60,6 +60,69 @@ export function delay(ms: number, signal: AbortSignal): Promise<void> {
     if (signal.aborted) abort();
   });
 }
+/** Connect errors raised before any server was reached. */
+const PRE_CONNECT_CODES = new Set([
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'EADDRNOTAVAIL',
+  'EAFNOSUPPORT',
+  'ECONNREFUSED',
+]);
+export function preConnectFailure(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && PRE_CONNECT_CODES.has(code);
+}
+/** What a request learned about each address: reached a server or not. */
+export type AddressOutcomes = Map<string, 'reached' | 'unreachable'>;
+/**
+ * Addresses for one attempt, rotated to start after the last address used:
+ * untried first, then those that reached a server, then unreachable ones.
+ */
+export function attemptAddresses(
+  addresses: string[],
+  outcomes: ReadonlyMap<string, 'reached' | 'unreachable'>,
+  lastUsed?: string,
+): string[] {
+  const start = lastUsed === undefined ? 0 : addresses.indexOf(lastUsed) + 1;
+  const rotated = addresses.map((_, i) =>
+    addresses[(start + i) % addresses.length]
+  );
+  const rank = (address: string) => {
+    const outcome = outcomes.get(address);
+    return outcome === undefined ? 0 : outcome === 'reached' ? 1 : 2;
+  };
+  return rotated
+    .map((address, i) => ({ address, i }))
+    .sort((a, b) => rank(a.address) - rank(b.address) || a.i - b.i)
+    .map(({ address }) => address);
+}
+/**
+ * One attempt: an address that fails before connecting does not use up the
+ * attempt; the next address is tried. Out of addresses, the last error wins.
+ */
+export async function requestFirstReachable<T>(
+  addresses: string[],
+  outcomes: AddressOutcomes,
+  signal: AbortSignal,
+  send: (address: string) => Promise<T>,
+): Promise<T> {
+  let last: unknown = new Error('No address to connect to');
+  for (const address of addresses) {
+    try {
+      const result = await send(address);
+      outcomes.set(address, 'reached');
+      return result;
+    } catch (error) {
+      if (signal.aborted || !preConnectFailure(error)) {
+        outcomes.set(address, 'reached');
+        throw error;
+      }
+      outcomes.set(address, 'unreachable');
+      last = error;
+    }
+  }
+  throw last;
+}
 export interface NetworkAuthority {
   plugin: string;
   /** Operator-approved hosts; also the trust context for plugin requests. */
@@ -288,6 +351,10 @@ export function createLookupNetwork(options: {
       );
       for (let redirects = 0; redirects <= maxRedirects; redirects++) {
         const host = url.hostname;
+        // Per hop: which resolved addresses reached a server, and where the
+        // previous attempt connected, so a retry moves on to the next one.
+        const outcomes: AddressOutcomes = new Map();
+        let lastAddress: string | undefined;
         for (let attempt = 1; attempt <= budget.attempts; attempt++) {
           let status: string | number = 'error';
           const request = new AbortController();
@@ -389,16 +456,24 @@ export function createLookupNetwork(options: {
             }
             signal.throwIfAborted();
             transportFailure = true;
-            transport = await (options.request ?? pinnedRequest)(
-              target,
-              addresses[(attempt - 1) % addresses.length],
-              {
-                ...init,
-                headers,
-              },
+            transport = await requestFirstReachable(
+              attemptAddresses(addresses, outcomes, lastAddress),
+              outcomes,
               requestSignal,
-              options.ca,
-              stream?.bufferBytes,
+              (address) => {
+                lastAddress = address;
+                return (options.request ?? pinnedRequest)(
+                  target,
+                  address,
+                  {
+                    ...init,
+                    headers,
+                  },
+                  requestSignal,
+                  options.ca,
+                  stream?.bufferBytes,
+                );
+              },
             );
             const ownedTransport = transport;
             releases.add('transport', () => ownedTransport.close(), 3);
