@@ -8,9 +8,39 @@ import type {
 import type { FakeRaopSession } from './fake-raop.ts';
 import { decodeReceiverAudio } from './raop-audio-consumer.ts';
 import {
+  clockSettledAt,
   parseRtpInfo,
   renderScheduledAudio,
 } from './raop-scheduled-consumer.ts';
+
+type ScheduledSession = Parameters<typeof renderScheduledAudio>[0];
+/** Opt-in for scheduledRealAudio: judge at the receiver clock's settled
+ * instant rather than at an exact snapshot. */
+export type SettleOnClock = {
+  settle: 'clockUncertainty';
+  nowMs: () => number;
+};
+
+/** Waits until the receiver clock has passed `clockSettledAt` for the instant
+ * of the call and returns the receiver time to judge at. */
+async function settledInstant(
+  session: ScheduledSession,
+  { nowMs }: SettleOnClock,
+  timeoutMs = 20000,
+): Promise<number> {
+  const snapshotMs = nowMs(), deadline = performance.now() + timeoutMs;
+  for (;;) {
+    const now = nowMs();
+    if (now >= clockSettledAt(renderScheduledAudio(session, now), snapshotMs)) {
+      return now;
+    }
+    assert(
+      performance.now() < deadline,
+      `timed out: receiver clock settled past ${snapshotMs} ms`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
 
 export function traceTimelineAudio(factory: () => AirplayTimelineStream) {
   const epochs: {
@@ -18,6 +48,108 @@ export function traceTimelineAudio(factory: () => AirplayTimelineStream) {
     ranges: AirplayRangeSnapshot[];
     completedThrough: bigint;
   }[] = [];
+  /** The receiver's audio as scheduled through `throughMs` on its clock, with
+   * every completed real frame required to have rendered. Opt-in `settle`:
+   * the replay maps sender time through its measured clock and may place audio
+   * up to its reported clockUncertaintyMs later, so wait until the receiver's
+   * clock has passed the snapshot instant plus that uncertainty, then judge. */
+  function scheduledRealAudio(
+    session: ScheduledSession,
+    throughMs: number,
+    firstEpoch?: number,
+    completedOnly?: boolean,
+  ): Uint8Array;
+  function scheduledRealAudio(
+    session: ScheduledSession,
+    settle: SettleOnClock,
+    firstEpoch?: number,
+    completedOnly?: boolean,
+  ): Promise<Uint8Array>;
+  function scheduledRealAudio(
+    session: ScheduledSession,
+    throughMs: number | SettleOnClock,
+    firstEpoch = 0,
+    completedOnly = false,
+  ): Uint8Array | Promise<Uint8Array> {
+    if (typeof throughMs !== 'number') {
+      return settledInstant(session, throughMs).then((settledMs) =>
+        scheduledRealAudio(session, settledMs, firstEpoch, completedOnly)
+      );
+    }
+    const replay = renderScheduledAudio(session, throughMs);
+    assertEquals(replay.issues, []);
+    const anchors = session.wire.flatMap((e) =>
+      e.kind === 'record' || e.kind === 'flush'
+        ? [Number(/rtptime=(\d+)/.exec(e.rtpInfo)![1])]
+        : []
+    );
+    const pieces: Uint8Array[] = [];
+    for (const [i, epoch] of epochs.entries()) {
+      const scheduled = replay.ranges.filter((r) =>
+        r.epoch === firstEpoch + i + 1
+      ).map((r) => ({
+        ...r,
+        offset: (r.timestamp - anchors[firstEpoch + i] + 2 ** 32) % 2 ** 32,
+      }));
+      for (const original of epoch.ranges) {
+        const range = completedOnly
+          ? {
+            ...original,
+            frames: original.transportStart + original.frames >
+                epoch.completedThrough
+              ? epoch.completedThrough - original.transportStart
+              : original.frames,
+          }
+          : original;
+        if (range.frames <= 0n) break;
+        const start = Number(range.transportStart),
+          end = start + Number(range.frames);
+        let real = start;
+        for (const r of scheduled) {
+          const low = Math.max(start, r.offset),
+            high = Math.min(end, r.offset + r.frames);
+          if (high <= low) continue;
+          const part = r.pcm.subarray(
+            (low - r.offset) * 4,
+            (high - r.offset) * 4,
+          );
+          if (range.kind === 'real') {
+            assertEquals(
+              low,
+              real,
+              'scheduled real-source coverage has no missing prefix or hole',
+            );
+            real = high;
+            pieces.push(part);
+          } else {assertEquals(
+              part,
+              new Uint8Array(part.length),
+              `scheduled ${range.kind} is zero`,
+            );}
+        }
+        if (range.kind === 'real') {
+          assertEquals(
+            real,
+            end,
+            `every real frame renders before transition: receiver snapshot at ${throughMs} ms; ` +
+              `epoch ${epoch.id} native real range [${start}, ${end}), ` +
+              `scheduled through ${real}; pending ${replay.pendingFrames} frames, ` +
+              `discarded ${
+                replay.discarded.reduce((n, r) => n + r.frames, 0)
+              } frames`,
+          );
+        }
+      }
+    }
+    const result = new Uint8Array(pieces.reduce((n, p) => n + p.length, 0));
+    let at = 0;
+    for (const piece of pieces) {
+      result.set(piece, at);
+      at += piece.length;
+    }
+    return result;
+  }
+
   return {
     epochs,
     stream() {
@@ -173,84 +305,6 @@ export function traceTimelineAudio(factory: () => AirplayTimelineStream) {
       }
       return result;
     },
-    scheduledRealAudio(
-      session: Parameters<typeof renderScheduledAudio>[0],
-      throughMs: number,
-      firstEpoch = 0,
-      completedOnly = false,
-    ) {
-      const replay = renderScheduledAudio(session, throughMs);
-      assertEquals(replay.issues, []);
-      const anchors = session.wire.flatMap((e) =>
-        e.kind === 'record' || e.kind === 'flush'
-          ? [Number(/rtptime=(\d+)/.exec(e.rtpInfo)![1])]
-          : []
-      );
-      const pieces: Uint8Array[] = [];
-      for (const [i, epoch] of epochs.entries()) {
-        const scheduled = replay.ranges.filter((r) =>
-          r.epoch === firstEpoch + i + 1
-        ).map((r) => ({
-          ...r,
-          offset: (r.timestamp - anchors[firstEpoch + i] + 2 ** 32) % 2 ** 32,
-        }));
-        for (const original of epoch.ranges) {
-          const range = completedOnly
-            ? {
-              ...original,
-              frames: original.transportStart + original.frames >
-                  epoch.completedThrough
-                ? epoch.completedThrough - original.transportStart
-                : original.frames,
-            }
-            : original;
-          if (range.frames <= 0n) break;
-          const start = Number(range.transportStart),
-            end = start + Number(range.frames);
-          let real = start;
-          for (const r of scheduled) {
-            const low = Math.max(start, r.offset),
-              high = Math.min(end, r.offset + r.frames);
-            if (high <= low) continue;
-            const part = r.pcm.subarray(
-              (low - r.offset) * 4,
-              (high - r.offset) * 4,
-            );
-            if (range.kind === 'real') {
-              assertEquals(
-                low,
-                real,
-                'scheduled real-source coverage has no missing prefix or hole',
-              );
-              real = high;
-              pieces.push(part);
-            } else {assertEquals(
-                part,
-                new Uint8Array(part.length),
-                `scheduled ${range.kind} is zero`,
-              );}
-          }
-          if (range.kind === 'real') {
-            assertEquals(
-              real,
-              end,
-              `every real frame renders before transition: receiver snapshot at ${throughMs} ms; ` +
-                `epoch ${epoch.id} native real range [${start}, ${end}), ` +
-                `scheduled through ${real}; pending ${replay.pendingFrames} frames, ` +
-                `discarded ${
-                  replay.discarded.reduce((n, r) => n + r.frames, 0)
-                } frames`,
-            );
-          }
-        }
-      }
-      const result = new Uint8Array(pieces.reduce((n, p) => n + p.length, 0));
-      let at = 0;
-      for (const piece of pieces) {
-        result.set(piece, at);
-        at += piece.length;
-      }
-      return result;
-    },
+    scheduledRealAudio,
   };
 }

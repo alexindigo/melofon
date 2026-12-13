@@ -3,7 +3,11 @@ import { createFfiSpawn } from '../src/boots/raop-ffi.ts';
 import { profileFromService } from '../src/boots/airplay-profile.ts';
 import { type FakeRaopSession, startFakeRaop } from './helpers/fake-raop.ts';
 import { decodeReceiverAudio, pcmAt } from './helpers/raop-audio-consumer.ts';
-import { renderScheduledAudio } from './helpers/raop-scheduled-consumer.ts';
+import {
+  clockSettledAt,
+  rangeFrom,
+  renderScheduledAudio,
+} from './helpers/raop-scheduled-consumer.ts';
 
 const SDP = 'a=rtpmap:96 AppleLossless\r\n' +
   'a=fmtp:96 352 0 16 40 10 14 2 255 0 0 44100\r\n';
@@ -164,6 +168,28 @@ Deno.test('scheduled receiver: known ALAC and wire clocks render only when due',
     [65536, FIRST + BLOCK, SSRC],
   ]);
   assertEquals(full.ranges[0].atMs, START);
+});
+
+Deno.test('scheduled receiver: rangeFrom finds a wire RTP time across the 32-bit wrap', () => {
+  const capture = fixture();
+  const second = (FIRST + BLOCK) >>> 0;
+  assert(second < FIRST, 'the fixture straddles the wrap');
+  const middle = renderScheduledAudio(capture, START + BLOCK * 1000 / 44100);
+  assertEquals(rangeFrom(middle, FIRST), middle.ranges[0]);
+  assertEquals(rangeFrom(middle, second), undefined, 'not presented yet');
+  const full = renderScheduledAudio(capture, START + 704 * 1000 / 44100);
+  assertEquals(rangeFrom(full, FIRST), full.ranges[0]);
+  assertEquals(rangeFrom(full, FIRST + 1), full.ranges[1]);
+  assertEquals(rangeFrom(full, second), full.ranges[1]);
+  assertEquals(rangeFrom(full, (FIRST + 704) >>> 0), undefined);
+});
+
+Deno.test('scheduled receiver: clockSettledAt adds the reported clock uncertainty', () => {
+  const capture = fixture();
+  const full = renderScheduledAudio(capture, START + 704 * 1000 / 44100);
+  assertEquals(full.clockUncertaintyMs, 1);
+  assertEquals(clockSettledAt(full, 5000), 5001);
+  assertEquals(clockSettledAt({ clockUncertaintyMs: null }, 5000), 5000);
 });
 
 for (const refresh of ['sync', 'timing'] as const) {
