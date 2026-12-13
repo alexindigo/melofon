@@ -640,10 +640,10 @@ for (const rejectCleanup of [false, true]) {
         assert(messages(error).includes('acceptance close receipt failed'));
       } else await closing;
       assertEquals([settled, storeClosed], [true, true]);
-      assert(
-        f.receivers.every((r) =>
-          r.sessions.every((s) => s.closedAtMs !== null)
-        ),
+      // Each fake peer records EOF in its own reader task, after native close
+      // has shut the socket; settled shutdown proves only the local release.
+      await until(() =>
+        f.receivers.every((r) => r.sessions.every((s) => s.closedAtMs !== null))
       );
       assert(
         f.traces.every((t) =>

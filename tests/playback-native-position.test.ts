@@ -14,6 +14,12 @@ import { createOutputs } from '../src/player.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import { renderScheduledAudio } from './helpers/raop-scheduled-consumer.ts';
 import { nativeHttpFixture } from './helpers/playback-native-http.ts';
+import {
+  assertExactPcm,
+  evidenceText,
+  nativeTerminal,
+  scheduledCoverage,
+} from './helpers/terminal-audio-proof.ts';
 
 const sleep = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(
@@ -806,21 +812,23 @@ test('cold HTTP natural stop waits for scheduled final PCM after late acquisitio
       'natural terminal outcome',
       () => f.playback.playerView().state === 'stop',
     );
-    const replay = renderScheduledAudio(
-      f.receiver.sessions[0],
-      f.receiver.nowMs(),
-    );
+    const throughMs = f.receiver.nowMs();
+    const replay = renderScheduledAudio(f.receiver.sessions[0], throughMs);
+    const evidence = evidenceText({
+      native: nativeTerminal(f.completions, f.audio.epochs),
+      receiver: scheduledCoverage(replay, throughMs),
+    });
     assertEquals(replay.issues, []);
     assert(
       replay.pcm.length >= bytes.length,
       `scheduled ${replay.pcm.length / 4} of ${
         bytes.length / 4
-      } real frames before stop`,
+      } real frames before stop ${evidence}`,
     );
-    assertEquals(
+    assertExactPcm(
       replay.pcm.subarray(0, bytes.length),
       bytes,
-      'every real source frame is scheduled before natural stop can flush',
+      `every real source frame is scheduled before natural stop can flush ${evidence}`,
     );
     assertEquals(
       replay.pcm.subarray(bytes.length),

@@ -10,6 +10,11 @@ import {
 import { crossfadeReference } from './helpers/crossfade-proof.ts';
 import { exact } from './helpers/concurrent-playback.ts';
 import {
+  assertExactPcm,
+  evidenceText,
+  scheduledCoverage,
+} from './helpers/terminal-audio-proof.ts';
+import {
   concatenate,
   timelineControl,
   timelineLibraryProof,
@@ -793,10 +798,12 @@ test('ready outgoing samples play while their decoder is stalled', async () => {
       () => blocked,
     );
     const available = buffered;
+    let reached: Awaited<ReturnType<typeof f.native.progress>> = null;
     await timelineUntil(
       'all already-decoded B samples reach their scheduled consumer',
       async () => {
         const progress = await f.native.progress(f.native.epoch, 2n);
+        reached = progress;
         return !!progress && progress.sourceFrames + 4410n >= available;
       },
     );
@@ -804,15 +811,25 @@ test('ready outgoing samples play while their decoder is stalled', async () => {
       parts[0],
       parts[1].subarray(0, Number(available) * 4),
     ], 4410).pcm;
-    const replay = renderScheduledAudio(
-      f.receiver.sessions[0],
-      f.receiver.nowMs(),
-    );
+    const throughMs = f.receiver.nowMs();
+    const replay = renderScheduledAudio(f.receiver.sessions[0], throughMs);
+    // Player-side readings at the receiver snapshot, for a failure message.
+    const epoch = f.native.epoch;
+    const player = {
+      epoch,
+      available,
+      expectedFrames: expected.length / 4,
+      reached,
+      outgoing: await f.native.progress(epoch, 1n),
+      incoming: await f.native.progress(epoch, 2n),
+    };
     assertEquals(replay.issues, []);
-    assertEquals(
+    assertExactPcm(
       replay.pcm.subarray(0, expected.length),
       expected,
-      'retaining a fade tail does not cause an early underrun',
+      `retaining a fade tail does not cause an early underrun ${
+        evidenceText({ player, receiver: scheduledCoverage(replay, throughMs) })
+      }`,
     );
     assert(
       (await c.current()).positionMs >=
@@ -823,9 +840,10 @@ test('ready outgoing samples play while their decoder is stalled', async () => {
       'resumed decoder and final tail drain',
       () => f.playback.playerView().state === 'stop',
     );
-    assertEquals(
+    assertExactPcm(
       f.audio.scheduledRealAudio(f.receiver.sessions[0], f.receiver.nowMs()),
       crossfadeReference(parts, 4410).pcm,
+      'resumed decoder plays the complete crossfaded stream',
     );
   } finally {
     held.resolve();

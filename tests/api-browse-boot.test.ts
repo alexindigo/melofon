@@ -75,25 +75,41 @@ async function boot(data: string) {
   const stop = async () => {
     if (stopped) return;
     stopped = true;
+    const signaledAt = performance.now();
+    let exitedAt: number | undefined;
+    const exited = child.status.then((status) => {
+      exitedAt = performance.now();
+      return status;
+    });
+    let signaled = true;
     try {
       child.kill('SIGTERM');
     } catch {
       // An early child exit is checked by status below.
+      signaled = false;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const status = await Promise.race([
-      child.status,
+      exited,
       new Promise<null>((resolve) => {
         timer = setTimeout(() => resolve(null), 10_000);
       }),
     ]);
     clearTimeout(timer);
-    if (status === null) {
-      child.kill('SIGKILL');
-      await child.status;
-    }
+    if (status === null) child.kill('SIGKILL');
+    const final = await exited;
     const output = (await logs).join('\n');
-    assert(status?.success, `main did not shut down cleanly:\n${output}`);
+    const exit = {
+      code: final.code,
+      signal: final.signal,
+      sigtermDelivered: signaled,
+      graceExpired: status === null,
+      exitedAfterMs: Math.round(exitedAt! - signaledAt),
+    };
+    assert(
+      status?.success,
+      `main did not shut down cleanly ${JSON.stringify(exit)}:\n${output}`,
+    );
   };
   const origin = `http://melofon.home:${port}`;
   const http = createTestHttp(origin);

@@ -4,6 +4,9 @@ import { gateSuccessorHeads } from './helpers/crossfade-readiness.ts';
 import {
   assertExactPcm,
   captureStopSnapshot,
+  evidenceText,
+  nativeTerminal,
+  scheduledCoverage,
 } from './helpers/terminal-audio-proof.ts';
 
 Deno.test('both outgoing appends require their own ready successor head', async () => {
@@ -91,4 +94,122 @@ Deno.test('exact PCM reports length before data, then the first differing frame'
     Error,
     'PCM: first differing stereo frame 2',
   );
+});
+
+Deno.test('scheduled coverage reports the last presented range, queue and clock', () => {
+  const discarded = Array.from({ length: 10 }, (_, i) => ({
+    reason: 'late',
+    epoch: 0,
+    timestamp: i * 352,
+    frames: 352,
+  }));
+  const coverage = scheduledCoverage({
+    pcm: new Uint8Array(704 * 4),
+    ranges: [0, 352].map((timestamp) => ({
+      epoch: 0,
+      sequence: timestamp / 352,
+      ssrc: 1,
+      timestamp,
+      frames: 352,
+      atMs: timestamp / 44.1,
+      endMs: (timestamp + 352) / 44.1,
+      pcm: new Uint8Array(352 * 4),
+    })),
+    discarded,
+    pendingFrames: 17,
+    duplicates: 1,
+    issues: [],
+    clockUncertaintyMs: 0.5,
+    lastPresentationAtMs: 16,
+  }, 20);
+  assertEquals(coverage, {
+    throughMs: 20,
+    presentedFrames: 704,
+    ranges: 2,
+    lastRange: {
+      epoch: 0,
+      timestamp: 352,
+      frames: 352,
+      atMs: 352 / 44.1,
+      endMs: 704 / 44.1,
+    },
+    lastPresentationAtMs: 16,
+    pendingFrames: 17,
+    discarded: discarded.slice(0, 8),
+    discardedRanges: 10,
+    duplicates: 1,
+    clockUncertaintyMs: 0.5,
+    issues: [],
+  });
+  assertEquals(
+    evidenceText({ frames: 44100n, nested: [1n] }),
+    '{"frames":"44100","nested":["1"]}',
+  );
+});
+
+Deno.test('native terminal reports completions and the last traced ranges', () => {
+  const attachment = {
+    attachment: 1n,
+    session: 1n,
+    outcome: 'complete' as const,
+    excluded: false,
+    error: 'none' as const,
+    coverageStart: 0n,
+    submittedFrames: 44453n,
+    scheduledFrames: 44453n,
+  };
+  const completion = {
+    epoch: 1n,
+    source: 1n,
+    target: 1n,
+    revision: 1n,
+    streamId: 1n,
+    inputEnd: 44453n,
+    status: 'complete' as const,
+    error: 'none' as const,
+    transportEnd: 44453n,
+    capturedNs: 5n,
+    required: 1n,
+    attachments: [attachment],
+  };
+  const ranges = Array.from({ length: 10 }, (_, i) => ({
+    streamId: 1n,
+    epoch: 1n,
+    index: BigInt(i),
+    kind: 'real' as const,
+    source: 1n,
+    segment: 0n,
+    sourceOffset: BigInt(i * 352),
+    transportStart: BigInt(i * 352),
+    frames: 352n,
+  }));
+  const terminal = nativeTerminal(
+    Array.from({ length: 5 }, (_, i) => ({ ...completion, source: BigInt(i) })),
+    [{ id: 1n, completedThrough: 3520n, ranges }],
+  );
+  assertEquals(terminal.completions.map((c) => c.source), [1n, 2n, 3n, 4n]);
+  assertEquals(terminal.completions[0], {
+    epoch: 1n,
+    source: 1n,
+    status: 'complete',
+    inputEnd: 44453n,
+    transportEnd: 44453n,
+    required: 1n,
+    attachments: [{
+      outcome: 'complete',
+      coverageStart: 0n,
+      submittedFrames: 44453n,
+      scheduledFrames: 44453n,
+    }],
+  });
+  assertEquals(terminal.epochs, [{
+    id: 1n,
+    completedThrough: 3520n,
+    ranges: ranges.slice(2).map((r) => ({
+      kind: 'real',
+      source: 1n,
+      transportStart: r.transportStart,
+      frames: 352n,
+    })),
+  }]);
 });
