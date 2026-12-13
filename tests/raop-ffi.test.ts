@@ -233,6 +233,12 @@ Deno.test({
         `the close abandoned the parked write (took ${elapsed}ms)`,
       );
       await closing; // native cleanup still proven
+      // Release finishes once TEARDOWN is written, without awaiting a reply;
+      // the fake peer parses it in its own reader task afterwards.
+      await until(
+        'peer parsed TEARDOWN',
+        () => (fake.sessions[0]?.teardowns ?? 0) > 0,
+      );
       assertEquals(
         fake.sessions[0]?.teardowns,
         1,
