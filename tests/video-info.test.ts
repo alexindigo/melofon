@@ -13,6 +13,7 @@ import { createAnnotation } from '../src/annotation.ts';
 import { createListens } from '../src/listens.ts';
 import { createState } from '../src/state.ts';
 import { loadLayers } from '../src/layers.ts';
+import { createHatData } from '../src/hat-data.ts';
 import { facade } from '../src/facade.ts';
 
 const CLIP =
@@ -180,6 +181,7 @@ Deno.test('video facts and captions survive scan, upgrade and HTTP JSON/XML cons
     core,
     await loadLayers({
       app: {
+        hatData: createHatData(store, cfg),
         cfg,
         libraries,
         library,

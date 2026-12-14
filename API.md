@@ -785,6 +785,24 @@ precedence over live sidecars, which take precedence over provider
 fallbacks. A known song without lyrics returns `[]` in `lyrics`; an
 unknown song returns `not_found`. `Cache-Control: private, no-store`.
 
+All selected variants are returned, including variants sharing a language or
+words but having different timing. When no lyrics are embedded, managed
+`<stem>.lyrics-<exact-variant-hash>.lrc`/`.txt` sidecars form one collection;
+otherwise loose `.elrc`, `.lrc`, then `.txt` precedence is unchanged. Rich local
+lyrics metadata is trusted only when its canonical payload agrees with the
+visible fallback text.
+
+Candidate acceptance is currently a core-only contract, not an HTTP endpoint:
+`decisions.accept(candidateId, {lyricsEntries: [0, 2]})` selects distinct zero-based
+indexes in proposal order. Omitting the selection selects the whole proposal.
+Exact duplicate entries are saved once, keeping the first selected occurrence;
+language spelling, timing and every rich field remain part of variant identity.
+Repeated indexes are invalid even when their entries are identical. A subset or
+deduplicated selection gets an immutable candidate with `selectedFrom` provenance;
+the original proposal and its multiplicity-sensitive hash remain unchanged.
+Publication accepts the selected candidate only after exact native and sidecar
+readback. One remaining variant uses the legacy single-sidecar name.
+
 Example from `tests/api-lyrics.test.ts`:
 
 ```json
@@ -1018,7 +1036,9 @@ type Episode = {
 };
 ```
 
-Episodes use channel artwork.
+Episodes use channel artwork. Episode status describes the latest download
+attempt. A previously downloaded copy remains playable while its replacement
+is downloading or has failed; explicit deletion removes that copy.
 
 #### `GET /api/v1/podcasts/{id}`
 
@@ -2344,6 +2364,13 @@ always `null` (the secret is never returned), `isInvalid` is `false`, and
 `isSet` indicates whether a secret is stored. For regular settings `isSet`
 is `false`. An unwritten key starts at revision 0.
 
+A scalar string schema with `reference: "user"` stores a stable user ID;
+non-null writes must name an existing user. `seed: "firstAdmin"` initializes
+an unwritten key once an admin exists, ordered by creation time then ID.
+It has no static default. A reset (`null`) disables the selection and is
+retained across restarts. A missing selected account grants no account access
+and does not select a replacement.
+
 #### `GET /api/v1/admin/settings`
 
 **Admin.** List declared settings, including unset keys. 200
@@ -2743,6 +2770,13 @@ down, with a minimum of 2.
 | `opensubsonic.similarSongsMax`   | integer 1-10000                       | 500                                                                    | OpenSubsonic similar songs count cap.                                                      |
 | `opensubsonic.jsonp`             | boolean                               | `false`                                                                | Enable OpenSubsonic JSONP responses.                                                       |
 
+### OwnTone account
+
+`owntone.user` is a scalar string user reference with no static default. Its
+first-admin seed is stored only when the key has never been written. Set an
+existing user ID to select that account, or reset to `null` to disable access.
+Neither a reset nor a stale ID is reseeded on restart.
+
 ### Plugin-specific settings
 
 Every discovered plugin declares the two common keys below; `<id>` is the
@@ -2871,6 +2905,12 @@ and [catalog sync and selection](README.md#opensubsonic-catalog-sync-and-selecti
 
 The [OwnTone JSON API](https://owntone.github.io/owntone-server/json-api/)
 is separate from `/api/v1` and controls the household default player.
+`owntone.user` selects the account for playlist browsing, search and queue
+expansion by stable user ID. It initially selects the first admin and resolves
+the current username on each use, preserving selection across renames and
+restarts. An administrator can change it through the settings API. Listing
+remains own-only; lookup keeps existing playlist visibility. Reset or a missing
+account gives empty lists and not-found lookups, without falling back.
 On the OwnTone listener, use root paths such as `/api/player`; the
 default HTTP port is 3689, and `/api/config` reports the mapped notify
 WebSocket port (3688 by default). See the README on

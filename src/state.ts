@@ -40,6 +40,8 @@ export interface State {
   declare(key: string, schema: unknown, owner?: SettingsOwner): void;
   get(key: string): Promise<string | null>;
   getTyped(key: string): Promise<SettingValue | undefined>;
+  /** Resolve a declared stable account selection; reset or missing targets return null. */
+  userReference(key: string): Promise<{ id: string; username: string } | null>;
   getWithRevision(key: string): Promise<StateValue>;
   /** Upsert + notify listeners. */
   set(
@@ -186,13 +188,15 @@ export function createState(
       if (schema.writeOnly && schema.default !== undefined) {
         register([String(schema.default)]);
       }
-      const ready = store.state.markDeclared(key, schema.writeOnly).then(
-        async () => {
-          if (schema.writeOnly) {
-            register([(await store.state.get(key)) ?? undefined]);
-          }
-        },
-      );
+      const ready = store.state.markDeclared(key, schema.writeOnly, schema)
+        .then(
+          async (seeded) => {
+            if (schema.writeOnly) {
+              register([(await store.state.get(key)) ?? undefined]);
+            }
+            if (seeded) announce([seeded], [seeded]);
+          },
+        );
       // Persistence failures remain observable on subsequent operations, not unhandled tasks.
       void ready.catch(() => {});
       declarations.set(key, { schema, owner, ready });
@@ -287,6 +291,7 @@ export function createState(
           value,
           revision: item.revision,
           writeOnly: declaration.schema.writeOnly === true,
+          reference: declaration.schema.reference,
         };
       });
       await ready();
@@ -307,6 +312,16 @@ export function createState(
     },
     get: store.state.get,
     getWithRevision: store.state.getWithRevision,
+    async userReference(key) {
+      const declaration = declarations.get(key);
+      if (declaration?.schema.reference !== 'user') {
+        throw new SettingsValidationError(
+          `${key}: not a declared user reference`,
+        );
+      }
+      await declaration.ready;
+      return store.state.userReference(key);
+    },
     async getTyped(key) {
       const declaration = declarations.get(key);
       await declaration?.ready;
@@ -330,6 +345,7 @@ export function createState(
         ...options,
         declared: declaration !== undefined,
         writeOnly: secret,
+        reference: declaration?.schema.reference,
       });
       emit(key, secret ? '' : value);
       notify?.emit(['settings'], { settings: [key] }, 'admins');
@@ -350,6 +366,7 @@ export function createState(
           value,
           declaration !== undefined,
           secret,
+          declaration?.schema.reference,
         )
       ) return false;
       emit(key, secret ? '' : value);

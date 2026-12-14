@@ -1,10 +1,8 @@
 // layers/owntone/payloads.ts — OwnTone wire shapes and the id boundary.
-// Storage ids are 32-hex content hashes; the OwnTone wire wants integer
-// library ids (its route regexes are [[:digit:]]+). The hat maps at the
-// boundary with a stable hash-derived int31 — the same formula as
-// OpenSubsonic's folderWireId. Queue item `id` is a queue-local int;
+// Core ids remain strings; persisted, per-kind allocations own wire identity.
+// The historical hash is only a preferred number. Queue `id` is queue-local;
 // `track_id` on the item is the library (wire) id.
-import { legacyInteger } from './numbers.ts';
+import { legacyInteger, wireInteger } from './numbers.ts';
 import type {
   AlbumRow,
   ArtistRow,
@@ -13,12 +11,38 @@ import type {
   HatRequest,
   OutputRow,
   PlaylistRow,
+  PlaylistWithTracks,
   QueueEntryRow,
   SongRow,
 } from './types.ts';
 
-export function wireInt(hash: string): number {
-  return Number(BigInt(`0x${hash.slice(0, 8)}`) & 0x7fffffffn);
+const MAX_WIRE_ID = 0x7fffffff;
+
+export function preferredWireInt(hash: string): number {
+  return Number(BigInt(`0x${hash.slice(0, 8)}`) & BigInt(MAX_WIRE_ID));
+}
+
+/** Resolve the selected stable account at use time, including after a rename. */
+export async function actingAccountId(
+  app: HatContext['app'],
+): Promise<string | null> {
+  return (await app.state.userReference('owntone.user'))?.id ?? null;
+}
+
+export interface PlaylistScope {
+  userId: string | null;
+  rows: PlaylistRow[];
+}
+
+/** One operation's account and complete own-only namespace, never a live cache. */
+export async function createPlaylistScope(
+  app: HatContext['app'],
+): Promise<PlaylistScope> {
+  const userId = await actingAccountId(app);
+  return {
+    userId,
+    rows: userId === null ? [] : await app.playlists.listOwnedBy(userId),
+  };
 }
 
 /** OwnTone's master is the loudest selected output, not the saved player
@@ -51,7 +75,126 @@ export function sourceFrom(request: HatRequest): CommandSourceRow {
   };
 }
 
-const ALL = 9007199254740991; // Largest exactly representable safe integer.
+type WireKind = 'track' | 'album' | 'artist' | 'playlist';
+type WireLookup = (
+  kind: WireKind,
+  projected?: string[],
+) => Promise<Record<string, number>>;
+
+/** Request-local preparation only. Include retained facts before publishing any
+ * member of a response, so collision allocation does not depend on map order. */
+export function prepareWireIds(
+  app: HatContext['app'],
+  projected: {
+    songs?: SongRow[];
+    albums?: AlbumRow[];
+    artists?: { id: string }[];
+    playlists?: PlaylistRow[];
+    playlistScope?: PlaylistScope;
+  } = {},
+): WireLookup {
+  const songs = projected.songs ?? [];
+  const albums = projected.albums ?? [];
+  const extra: Record<WireKind, string[]> = {
+    track: songs.map((song) => song.id),
+    album: [
+      ...albums.map((album) => album.id),
+      ...songs.flatMap((song) => song.albumId === null ? [] : [song.albumId]),
+    ],
+    artist: [
+      ...(projected.artists ?? []).map((artist) => artist.id),
+      ...albums.map((album) => albumArtistLabel(album).id),
+    ],
+    playlist: (projected.playlists ?? []).map((playlist) => playlist.id),
+  };
+  const pending = new Map<WireKind, Promise<Record<string, number>>>();
+  return async (kind, ids = []) => {
+    if (!pending.has(kind)) {
+      pending.set(
+        kind,
+        wireIds(app, kind, [...extra[kind], ...ids], projected.playlistScope),
+      );
+    }
+    let result = await pending.get(kind)!;
+    if (ids.some((id) => !Object.hasOwn(result, id))) {
+      // An explicitly projected reference can be absent from the browse snapshot.
+      const next = wireIds(
+        app,
+        kind,
+        [...Object.keys(result), ...ids],
+        projected.playlistScope,
+      );
+      pending.set(kind, next);
+      result = await next;
+    }
+    return result;
+  };
+}
+
+/** Walk the complete catalog, independently of the response's page/filter. */
+async function catalogRows<T>(
+  page: (offset: number, size: number) => Promise<T[]>,
+): Promise<T[]> {
+  const rows: T[] = [];
+  const size = 1000;
+  for (;;) {
+    const batch = await page(rows.length, size);
+    rows.push(...batch);
+    if (batch.length < size) return rows;
+  }
+}
+
+function namespaceRows(
+  app: HatContext['app'],
+  kind: WireKind,
+  playlistScope?: PlaylistScope,
+) {
+  switch (kind) {
+    case 'track':
+      return catalogRows((offset, size) =>
+        app.library.listSongs({ offset, size })
+      );
+    case 'album':
+      return catalogRows((offset, size) =>
+        app.library.listAlbums({ sort: 'name', offset, size })
+      );
+    case 'artist':
+      return browseArtists(app);
+    case 'playlist': {
+      if (!playlistScope) throw new Error('playlist scope is required');
+      return Promise.resolve(playlistScope.rows);
+    }
+  }
+}
+
+/** Explicit forward facts can outlive browse rows (notably retained queue songs).
+ * They get permanent identities, but never grant reverse lookup visibility. */
+async function wireIds(
+  app: HatContext['app'],
+  kind: WireKind,
+  projected: string[] = [],
+  playlistScope?: PlaylistScope,
+): Promise<Record<string, number>> {
+  const rows = await namespaceRows(app, kind, playlistScope);
+  const ids = [...new Set([...rows.map((row) => row.id), ...projected])];
+  return app.hatData.integerIds(
+    kind,
+    ids.map((id) => ({ id, preferred: preferredWireInt(id) })),
+    MAX_WIRE_ID,
+  );
+}
+
+async function coreIdByWire(
+  app: HatContext['app'],
+  kind: WireKind,
+  wire: string,
+  playlistScope?: PlaylistScope,
+): Promise<string | null> {
+  const n = wireInteger(wire, MAX_WIRE_ID);
+  if (n === null) return null;
+  const ids = await wireIds(app, kind, [], playlistScope);
+  return Object.keys(ids).find((id) => ids[id] === n) ?? null;
+}
 
 // SHA-256(`melofon-placeholder-artist\n${kind}`), first 32 hex characters.
 const PLACEHOLDER_IDS = {
@@ -112,33 +255,22 @@ export function albumArtistLabel(
   return { id: album.artistId!, name: album.artistName! };
 }
 
-/** Wire int → album row (null when unknown or not digits). The catalog has
- * no by-wire-int index: list and match, like OpenSubsonic's folderIdParam. */
+/** Allocations name identity; the domain owner decides current existence. */
 export async function findAlbumByWire(
   app: HatContext['app'],
   wire: string,
 ): Promise<AlbumRow | null> {
-  if (!/^\d+$/.test(wire)) return null;
-  const n = Number(wire);
-  const albums = await app.library.listAlbums({
-    sort: 'name',
-    size: ALL,
-    offset: 0,
-  });
-  return albums.find((a) => wireInt(a.id) === n) ?? null;
+  const id = await coreIdByWire(app, 'album', wire);
+  return id === null ? null : (await app.library.getAlbum(id))?.album ?? null;
 }
 
-/** Wire int → song row (null when unknown or not digits). listSongs with a
- * ceiling size is the catalog walk — stable path order, so wire→song
- * resolution is deterministic. */
+/** Resolve only committed allocations, then recheck current catalog existence. */
 export async function findSongByWire(
   app: HatContext['app'],
   wire: string,
 ): Promise<SongRow | null> {
-  if (!/^\d+$/.test(wire)) return null;
-  const n = Number(wire);
-  const songs = await app.library.listSongs({ offset: 0, size: ALL });
-  return songs.find((s) => wireInt(s.id) === n) ?? null;
+  const id = await coreIdByWire(app, 'track', wire);
+  return id === null ? null : app.library.getSong(id);
 }
 
 /** Wire int → artist row (null when unknown or not digits). */
@@ -146,22 +278,25 @@ export async function findArtistByWire(
   app: HatContext['app'],
   wire: string,
 ): Promise<ArtistRow | null> {
-  if (!/^\d+$/.test(wire)) return null;
-  const n = Number(wire);
-  const artists = await browseArtists(app);
-  return artists.find((a) => wireInt(a.id) === n) ?? null;
+  const id = await coreIdByWire(app, 'artist', wire);
+  if (id === null) return null;
+  if (PLACEHOLDER_KINDS.some((kind) => PLACEHOLDER_IDS[kind] === id)) {
+    return (await browseArtists(app)).find((artist) => artist.id === id) ??
+      null;
+  }
+  return app.library.getArtist(id);
 }
 
-/** Wire int → playlist row for the seeded user (null when unknown, not
- * digits, or no user configured). */
+/** Wire int to playlist for the selected account, or null without access. */
 export async function findPlaylistByWire(
   app: HatContext['app'],
   wire: string,
-): Promise<PlaylistRow | null> {
-  if (!/^\d+$/.test(wire) || app.cfg.user === undefined) return null;
-  const n = Number(wire);
-  const playlists = await app.playlists.list(app.cfg.user);
-  return playlists.find((p) => wireInt(p.id) === n) ?? null;
+  scope: PlaylistScope,
+): Promise<PlaylistWithTracks | null> {
+  const { userId } = scope;
+  if (userId === null) return null;
+  const id = await coreIdByWire(app, 'playlist', wire, scope);
+  return id === null ? null : app.playlists.getOwnedBy(userId, id);
 }
 
 /** Album artist for payload building, cached per request (one getAlbum per
@@ -181,29 +316,87 @@ export function albumArtistResolver(app: HatContext['app']) {
   };
 }
 
-export function albumPayload(album: AlbumRow) {
+export async function albumPayload(
+  app: HatContext['app'],
+  album: AlbumRow,
+  ids: WireLookup = prepareWireIds(app),
+) {
   const artist = albumArtistLabel(album);
+  const [albums, artists] = await Promise.all([
+    ids('album', [album.id]),
+    ids('artist', [artist.id]),
+  ]);
   return {
-    id: String(wireInt(album.id)),
+    id: String(albums[album.id]),
     name: albumLabel(album),
     name_sort: albumLabel(album), // the catalog keeps no sort names
     artist: artist.name,
-    artist_id: String(wireInt(artist.id)),
+    artist_id: String(artists[artist.id]),
     track_count: album.songCount,
     length_ms: album.durationMs,
-    uri: `library:album:${wireInt(album.id)}`,
-    artwork_url: `./artwork/group/${wireInt(album.id)}`,
+    uri: `library:album:${albums[album.id]}`,
+    artwork_url: `./artwork/group/${albums[album.id]}`,
   };
 }
 
-export function trackPayload(
+export function albumPayloads(
+  app: HatContext['app'],
+  albums: AlbumRow[],
+) {
+  const ids = prepareWireIds(app, { albums });
+  return Promise.all(albums.map((album) => albumPayload(app, album, ids)));
+}
+
+export async function trackPayloads(app: HatContext['app'], songs: SongRow[]) {
+  const resolveArtist = albumArtistResolver(app);
+  const artists = await Promise.all(
+    songs.map((song) => resolveArtist(song.albumId)),
+  );
+  const ids = prepareWireIds(app, {
+    songs,
+    artists: artists.filter(
+      (artist): artist is { id: string; name: string } => artist !== null,
+    ),
+  });
+  return Promise.all(
+    songs.map((song, index) => trackPayload(app, song, artists[index], ids)),
+  );
+}
+
+export function artistPayloads(
+  app: HatContext['app'],
+  artists: ArtistRow[],
+) {
+  const ids = prepareWireIds(app, { artists });
+  return Promise.all(artists.map((artist) => artistPayload(app, artist, ids)));
+}
+
+export function playlistPayloads(
+  app: HatContext['app'],
+  playlists: PlaylistRow[],
+  scope: PlaylistScope,
+) {
+  const ids = prepareWireIds(app, { playlists, playlistScope: scope });
+  return Promise.all(
+    playlists.map((playlist) => playlistPayload(app, playlist, scope, ids)),
+  );
+}
+
+export async function trackPayload(
+  app: HatContext['app'],
   song: SongRow,
   albumArtist: { id: string; name: string } | null,
+  ids: WireLookup = prepareWireIds(app),
 ) {
+  const [tracks, albums, artists] = await Promise.all([
+    ids('track', [song.id]),
+    ids('album', song.albumId === null ? [] : [song.albumId]),
+    ids('artist', albumArtist === null ? [] : [albumArtist.id]),
+  ]);
   const artist = song.artistName ??
     (song.albumId === null ? '' : placeholderArtist('unknown', 0).name);
   return {
-    id: wireInt(song.id),
+    id: tracks[song.id],
     title: song.title ?? `[${song.fileName.replaceAll('_', ' ')}]`,
     artist,
     artist_sort: artist,
@@ -211,11 +404,11 @@ export function trackPayload(
       album: song.albumName ?? `[${song.albumFolderName}]`,
       album_sort: song.albumName ?? `[${song.albumFolderName}]`,
     }),
-    ...(song.albumId !== null && { album_id: String(wireInt(song.albumId)) }),
+    ...(song.albumId !== null && { album_id: String(albums[song.albumId]) }),
     album_artist: albumArtist?.name ?? artist,
     album_artist_sort: albumArtist?.name ?? artist,
     ...(albumArtist !== null && {
-      album_artist_id: String(wireInt(albumArtist.id)),
+      album_artist_id: String(artists[albumArtist.id]),
     }),
     ...(song.genre !== null && { genre: song.genre }),
     year: song.year ?? 0,
@@ -225,15 +418,51 @@ export function trackPayload(
     media_kind: song.isVideo ? 'musicvideo' : 'music',
     data_kind: 'file',
     path: song.path,
-    uri: `library:track:${wireInt(song.id)}`,
-    artwork_url: `./artwork/item/${wireInt(song.id)}`,
+    uri: `library:track:${tracks[song.id]}`,
+    artwork_url: `./artwork/item/${tracks[song.id]}`,
   };
 }
 
-export function queueItemPayload(
+export async function queueItemsPayload(
+  app: HatContext['app'],
+  entries: QueueEntryRow[],
+  positions?: Map<number, number>,
+) {
+  const resolveArtist = albumArtistResolver(app);
+  const artists = await Promise.all(
+    entries.map((entry) =>
+      entry.facts.kind === 'song'
+        ? resolveArtist(entry.facts.song.albumId)
+        : null
+    ),
+  );
+  const ids = prepareWireIds(app, {
+    songs: entries.flatMap((entry) =>
+      entry.facts.kind === 'song' ? [entry.facts.song] : []
+    ),
+    artists: artists.filter(
+      (artist): artist is { id: string; name: string } => artist !== null,
+    ),
+  });
+  return Promise.all(
+    entries.map((entry, index) =>
+      queueItemPayload(
+        app,
+        entry,
+        positions?.get(entry.id) ?? index,
+        artists[index],
+        ids,
+      )
+    ),
+  );
+}
+
+export async function queueItemPayload(
+  app: HatContext['app'],
   entry: QueueEntryRow,
   position: number,
   albumArtist: { id: string; name: string } | null,
+  ids: WireLookup = prepareWireIds(app),
 ) {
   if (entry.facts.kind === 'web') {
     const facts = entry.facts;
@@ -279,13 +508,14 @@ export function queueItemPayload(
     };
   }
   const song = entry.facts.song;
+  const track = await trackPayload(app, song, albumArtist, ids);
   return {
     // trackPayload first: its `id` is the library wire id — the queue item's
     // own `id` is queue-local and must win.
-    ...trackPayload(song, albumArtist),
+    ...track,
     id: entry.id,
     position,
-    track_id: wireInt(song.id),
+    track_id: track.id,
   };
 }
 
@@ -311,19 +541,24 @@ export function outputPayload(output: OutputRow) {
 export async function artistPayload(
   app: HatContext['app'],
   artist: ArtistRow,
+  ids: WireLookup = prepareWireIds(app),
 ) {
   const albums = await artistAlbums(app, artist.id);
+  const [artists, albumIds] = await Promise.all([
+    ids('artist', [artist.id]),
+    ids('album', albums.map((album) => album.id)),
+  ]);
   return {
-    id: String(wireInt(artist.id)),
+    id: String(artists[artist.id]),
     name: artist.name,
     name_sort: artist.name, // the catalog keeps no sort names
     album_count: artist.albumCount,
     track_count: albums.reduce((n, a) => n + a.songCount, 0),
     length_ms: albums.reduce((n, a) => n + a.durationMs, 0),
-    uri: `library:artist:${wireInt(artist.id)}`,
+    uri: `library:artist:${artists[artist.id]}`,
     // Artist tile: the first album's cover stands in (omitted with no albums).
     ...(albums.length > 0 && {
-      artwork_url: `./artwork/group/${wireInt(albums[0].id)}`,
+      artwork_url: `./artwork/group/${albumIds[albums[0].id]}`,
     }),
   };
 }
@@ -331,9 +566,15 @@ export async function artistPayload(
 /** OwnTone playlist object (plain only — no smart playlists, no folders).
  * `id` is a number like theirs; `path` carries the name (Melofon playlists
  * have no file path). */
-export function playlistPayload(playlist: PlaylistRow) {
+export async function playlistPayload(
+  app: HatContext['app'],
+  playlist: PlaylistRow,
+  scope: PlaylistScope,
+  lookup: WireLookup = prepareWireIds(app, { playlistScope: scope }),
+) {
+  const ids = await lookup('playlist', [playlist.id]);
   return {
-    id: wireInt(playlist.id),
+    id: ids[playlist.id],
     name: playlist.name,
     path: playlist.name,
     parent_id: 0,
@@ -343,7 +584,7 @@ export function playlistPayload(playlist: PlaylistRow) {
     folder: false,
     item_count: playlist.songCount,
     stream_count: 0,
-    uri: `library:playlist:${wireInt(playlist.id)}`,
+    uri: `library:playlist:${ids[playlist.id]}`,
   };
 }
 

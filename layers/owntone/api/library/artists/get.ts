@@ -1,7 +1,7 @@
 // layers/owntone/api/library/artists/get.ts — GET /api/library/artists
 // (paged artist objects; album artists only, like OwnTone).
 import {
-  artistPayload,
+  artistPayloads,
   browseArtists,
   paged,
   pagingParams,
@@ -12,8 +12,6 @@ export default async (request: HatRequest, context: HatContext) => {
   const paging = pagingParams(request.query);
   if (paging instanceof Response) return paging;
   const artists = await browseArtists(context.app);
-  const items = await Promise.all(
-    artists.map((a) => artistPayload(context.app, a)),
-  );
+  const items = await artistPayloads(context.app, artists);
   return paged(items, paging.offset, paging.limit);
 };

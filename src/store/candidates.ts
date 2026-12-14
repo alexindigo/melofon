@@ -1,5 +1,6 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { enqueueLookups } from './lookups.ts';
+import { isDeepStrictEqual } from 'node:util';
 
 export type EntityType = 'album' | 'song' | 'artist';
 export type CandidateState = 'open' | 'accepted' | 'rejected' | 'edited';
@@ -76,35 +77,44 @@ async function add(q: Queries, list: CandidateInput[]): Promise<Candidate[]> {
   return added;
 }
 
+async function acceptInSlot(q: Queries, id: string): Promise<void> {
+  const candidate = (await read(q, `WHERE id = ${esc(id)}`))[0];
+  if (
+    !candidate || !(
+      (candidate.entityType === 'album' || candidate.entityType === 'artist') &&
+        candidate.kind === 'cover' ||
+      candidate.entityType === 'song' && candidate.kind === 'lyrics'
+    )
+  ) throw new Error('Unifiable candidate not found');
+  await enqueueLookups(q, [{
+    plugin: 'core.unify',
+    entityType: candidate.entityType,
+    entityId: candidate.entityId,
+    factsHash: candidate.id,
+    mode: 'all',
+  }]);
+  // Lyrics are confirmed only after publication. In particular an unsupported
+  // native write must leave the choice open while its job reports failure.
+  await q.run(
+    `UPDATE candidates SET state = ${
+      esc(candidate.kind === 'lyrics' ? 'open' : 'accepted')
+    }, decided_at = ${
+      candidate.kind === 'lyrics' ? 'NULL' : 'now()'
+    } WHERE id = ${esc(id)}`,
+  );
+}
+
+function sameLyricsCandidate(current: Candidate, expected: Candidate): boolean {
+  return current.entityType === 'song' && current.kind === 'lyrics' &&
+    current.entityId === expected.entityId &&
+    current.libraryId === expected.libraryId &&
+    current.imageHash === expected.imageHash &&
+    isDeepStrictEqual(current.details.lyrics, expected.details.lyrics);
+}
+
 export function createCandidatesStore(engine: Engine) {
   const accept = (id: string): Promise<void> =>
-    atomic(engine, async (q) => {
-      const candidate = (await read(q, `WHERE id = ${esc(id)}`))[0];
-      if (
-        !candidate || !(
-          (candidate.entityType === 'album' ||
-              candidate.entityType === 'artist') &&
-            candidate.kind === 'cover' ||
-          candidate.entityType === 'song' && candidate.kind === 'lyrics'
-        )
-      ) throw new Error('Unifiable candidate not found');
-      await enqueueLookups(q, [{
-        plugin: 'core.unify',
-        entityType: candidate.entityType,
-        entityId: candidate.entityId,
-        factsHash: candidate.id,
-        mode: 'all',
-      }]);
-      // Lyrics are confirmed only after publication. In particular an unsupported
-      // native write must leave the choice open while its job reports failure.
-      await q.run(
-        `UPDATE candidates SET state = ${
-          esc(candidate.kind === 'lyrics' ? 'open' : 'accepted')
-        }, decided_at = ${
-          candidate.kind === 'lyrics' ? 'NULL' : 'now()'
-        } WHERE id = ${esc(id)}`,
-      );
-    });
+    atomic(engine, (q) => acceptInSlot(q, id));
   return {
     byId(id: string): Promise<Candidate | null> {
       return engine.exclusive(async (q) =>
@@ -114,6 +124,59 @@ export function createCandidatesStore(engine: Engine) {
     /** The decision and its durable work commit together, with no nested slot. */
     accept,
     acceptCover: accept,
+    /** Recheck filesystem-validated authority, publish immutable selection and job
+     * together. Reselection creates another payload, never edits a running job. */
+    acceptLyricsSelection(
+      original: Candidate,
+      selection?: CandidateInput,
+    ): Promise<string> {
+      return atomic(engine, async (q) => {
+        const current = (await read(q, `WHERE id = ${esc(original.id)}`))[0];
+        if (
+          !current || current.kind !== 'lyrics' ||
+          current.entityType !== 'song' || !isDeepStrictEqual(current, original)
+        ) throw new Error('Lyrics proposal changed before acceptance');
+        let selected = current;
+        if (selection) {
+          if (
+            selection.kind !== 'lyrics' || selection.entityType !== 'song' ||
+            selection.entityId !== current.entityId ||
+            selection.libraryId !== current.libraryId ||
+            selection.source !== `selection:${current.id}` ||
+            selection.details?.selectedFrom !== current.id
+          ) throw new Error('Invalid lyrics selection provenance');
+          await add(q, [selection]);
+          selected = (await read(
+            q,
+            `WHERE entity_type = 'song'
+            AND entity_id = ${esc(current.entityId)} AND kind = 'lyrics'
+            AND source = ${esc(selection.source)}
+            AND image_hash = ${esc(selection.imageHash)}`,
+          ))[0];
+          if (!isDeepStrictEqual(selected.details, selection.details)) {
+            throw new Error('Stored lyrics selection differs');
+          }
+        }
+        await acceptInSlot(q, selected.id);
+        return selected.id;
+      });
+    },
+    /** Publication cannot resurrect a withdrawn or replaced lyrics selection. */
+    finishLyricsSelection(expected: Candidate): Promise<void> {
+      return atomic(engine, async (q) => {
+        const current = (await read(q, `WHERE id = ${esc(expected.id)}`))[0];
+        if (
+          !current || current.state === 'rejected' ||
+          !sameLyricsCandidate(current, expected)
+        ) {
+          throw new Error('Lyrics choice changed during publication');
+        }
+        await q.run(
+          `UPDATE candidates SET state = 'accepted', decided_at = now()
+          WHERE id = ${esc(expected.id)}`,
+        );
+      });
+    },
     acceptedArtistPhoto(id: string): Promise<Candidate | null> {
       return engine.exclusive(async (q) =>
         (await read(

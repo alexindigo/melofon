@@ -21,7 +21,7 @@ import { createRadioSource } from '../src/radio-source.ts';
 import { createPlaybackSource } from '../src/playback-source.ts';
 import { createQueueResolver } from '../src/queue-source.ts';
 import { scanLibrary } from '../src/scan.ts';
-import { wireInt } from '../layers/owntone/payloads.ts';
+import { preferredWireInt as wireInt } from '../layers/owntone/payloads.ts';
 
 const encode = (text: string) => new TextEncoder().encode(text);
 async function fixture(receiverPort?: number) {

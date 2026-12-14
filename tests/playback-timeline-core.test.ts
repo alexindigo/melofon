@@ -822,6 +822,71 @@ for (const edit of ['remove', 'move', 'repeat', 'consume', 'insert'] as const) {
     }
   });
 }
+for (const newerSeek of [false, true]) {
+  test(`copy retains admitted source cutoff across newer seek=${newerSeek}`, async () => {
+    const captured = Promise.withResolvers<void>();
+    const f = await core({
+      sink: {
+        cutoff(mapping, _intent, commit) {
+          return (async () => {
+            await captured.promise;
+            commit({
+              ...mapping,
+              nextEpoch: 2n,
+              admittedNs: 99n,
+              progress: {
+                ...mapping,
+                capturedNs: 99n,
+                sourceFrames: 13230n,
+                status: 'scheduled',
+                error: 'none',
+              },
+            });
+          })();
+        },
+      },
+    });
+    const destination = await core();
+    let copying: Promise<void> | undefined;
+    let seeking: void | boolean | Promise<boolean>;
+    try {
+      destination.playback.pause();
+      f.playback.pause();
+      const capture = f.playback.queueCopyView();
+      assert(capture.position);
+      copying = destination.playback.queueImport(
+        capture,
+        { mode: 'replace' },
+        undefined,
+        (change) => {
+          change();
+          return Promise.resolve();
+        },
+      );
+      if (newerSeek) {
+        seeking = f.playback.seek({ positionMs: 600 });
+      }
+      captured.resolve();
+      await seeking!;
+      await copying;
+      assertEquals(destination.playback.playerView().itemProgressMs, 300);
+      assertEquals(
+        f.playback.playerView().itemProgressMs,
+        newerSeek ? 600 : 300,
+      );
+      if (newerSeek) {
+        assertEquals(f.playback.queueCopyView().position, undefined);
+      }
+      assertEquals(await capture.position, 300);
+    } finally {
+      captured.resolve();
+      await Promise.allSettled([copying, seeking!]);
+      await destination.close();
+      await f.close();
+    }
+  });
+}
+
 test('accepted-future edit save captures the same atomic bookmark promise once', async () => {
   const captured = Promise.withResolvers<void>(),
     ready = Promise.withResolvers<void>();
@@ -865,6 +930,8 @@ test('accepted-future edit save captures the same atomic bookmark promise once',
     const editing = f.playback.queueRemove(b.source.entryId);
     assertEquals(saves.length, before + 1, 'one queue publication/save batch');
     const batch = saves.at(-1)!;
+    const copy = f.playback.queueCopyView();
+    assertEquals(copy.position, batch.position);
     assertEquals(batch.ids, [1, 3]);
     assert(batch.position);
     let settled = false;

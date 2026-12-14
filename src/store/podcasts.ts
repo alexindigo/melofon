@@ -114,7 +114,7 @@ export function createPodcastsStore(engine: Engine) {
               description=excluded.description,publish_date=excluded.publish_date,
               enclosure_url=excluded.enclosure_url,content_type=excluded.content_type,
               enclosure_length=excluded.enclosure_length,
-              duration=CASE WHEN podcast_episodes.status='completed'
+              duration=CASE WHEN podcast_episodes.file_path IS NOT NULL
                 THEN podcast_episodes.duration ELSE excluded.duration END`);
         }
         return await channel(q, id);
@@ -199,15 +199,27 @@ export function createPodcastsStore(engine: Engine) {
       return atomic(engine, async (q) => {
         await q.run(`UPDATE podcast_episodes SET status=${esc(result.status)},
           file_path=${
-          result.status === 'completed' ? esc(result.path) : 'NULL'
+          result.status === 'completed'
+            ? esc(result.path)
+            : result.status === 'error'
+            ? 'file_path'
+            : 'NULL'
         },
-          size=${result.status === 'completed' ? result.size : 'NULL'},
+          size=${
+          result.status === 'completed'
+            ? result.size
+            : result.status === 'error'
+            ? 'size'
+            : 'NULL'
+        },
           error_message=${
           result.status === 'error' ? esc(result.message) : 'NULL'
         }
           ${
           result.status === 'completed'
             ? `,duration=${nullable(result.duration)}`
+            : result.status === 'deleted'
+            ? ',duration=NULL'
             : ''
         }
           WHERE id=${esc(id)}`);

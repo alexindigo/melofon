@@ -16,6 +16,7 @@ import { openStore } from '../src/store/index.ts';
 import { createBinds } from '../src/binds.ts';
 import { facade } from '../src/facade.ts';
 import { loadLayers } from '../src/layers.ts';
+import { createHatData } from '../src/hat-data.ts';
 import { createState } from '../src/state.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { createLibrary, type SongRow } from '../src/library.ts';
@@ -270,6 +271,7 @@ async function setupWire() {
   });
   const outputs = createOutputs({ notify, log });
   const bag = {
+    hatData: createHatData(store, cfg),
     state: createState(store),
     cfg,
     libraries,

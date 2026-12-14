@@ -127,13 +127,19 @@ export function hexDecode(hex: string): string {
   return new TextDecoder().decode(bytes);
 }
 
-// The spec types musicFolder.id and user.folder as int (OpenSubsonic type
-// tables); melofon's storage ids are stable content hashes. The hat maps
-// deterministically at the wire boundary: the same int in getMusicFolders,
-// getUser.folder, and accepted back in musicFolderId. Deriving from the hash
-// (not list position) keeps wire ids stable across source add/remove.
-export function folderWireId(id: string): number {
+// The hash supplies only the legacy preference, never identity or reverse lookup.
+function preferredFolderId(id: string): number {
   return Number(BigInt(`0x${id.slice(0, 8)}`) & 0x7fffffffn);
+}
+
+export async function wireFolders(app: HatContext['app']) {
+  const folders = await app.libraries.list();
+  const ids = await app.hatData.integerIds(
+    'folder',
+    folders.map((f) => ({ id: f.id, preferred: preferredFolderId(f.id) })),
+    0x7fffffff,
+  );
+  return folders.map((folder) => ({ ...folder, wireId: ids[folder.id] }));
 }
 
 // musicFolderId arrives as the wire int; resolve to the storage hash. A
@@ -144,8 +150,12 @@ export async function folderIdParam(
 ): Promise<string | undefined> {
   const raw = context.state.params!.get('musicFolderId');
   if (raw === null || raw === '') return undefined;
+  // Full core IDs remain accepted, including the all-decimal 32-hex form.
+  if (/^[a-fA-F0-9]{32}$/.test(raw)) {
+    return raw;
+  }
   if (!/^\d+$/.test(raw)) return raw;
   const n = Number(raw);
-  const folders = await context.app.libraries.list();
-  return (folders.find((f) => folderWireId(f.id) === n) ?? { id: raw }).id;
+  const folders = await wireFolders(context.app);
+  return (folders.find((f) => f.wireId === n) ?? { id: raw }).id;
 }

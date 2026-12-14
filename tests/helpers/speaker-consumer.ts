@@ -25,7 +25,7 @@ import { createLibraries } from '../../src/libraries.ts';
 import { createNowPlaying } from '../../src/nowplaying.ts';
 import { createMedia } from '../../src/media.ts';
 import { scanLibrary } from '../../src/scan.ts';
-import { wireInt } from '../../layers/owntone/payloads.ts';
+import { preferredWireInt as wireInt } from '../../layers/owntone/payloads.ts';
 
 export const sleep = (ms: number) =>
   new Promise((resolve) => setTimeout(resolve, ms));

@@ -11,6 +11,81 @@ async function fixture() {
   return t;
 }
 
+Deno.test('store own-only stable ID reads survive rename/name reuse and reject missing owners', async () => {
+  const t = await fixture();
+  try {
+    const { after: own } = await t.domain.create('alice', 'Own', ['song']);
+    const { after: other } = await t.domain.create('bob', 'Other public', [
+      'second',
+    ], true);
+    await t.run(
+      "UPDATE users SET name = 'renamed', role = 'admin' WHERE id = 'u'",
+    );
+    await t.run("UPDATE users SET name = 'alice' WHERE id = 'v'");
+    assertEquals((await t.domain.listOwnedBy('u')).map((row) => row.id), [
+      own.id,
+    ]);
+    assertEquals((await t.domain.getOwnedBy('u', own.id))?.trackIds, ['song']);
+    assertEquals(await t.domain.getOwnedBy('u', other.id), null);
+    assertEquals(await t.domain.listOwnedBy('missing'), []);
+    assertEquals(await t.domain.getOwnedBy('missing', own.id), null);
+    await t.run("DELETE FROM users WHERE id = 'u'");
+    assertEquals(await t.domain.listOwnedBy('u'), []);
+    assertEquals(await t.domain.getOwnedBy('u', own.id), null);
+  } finally {
+    await t.close();
+  }
+});
+
+for (const operation of ['create', 'setTracks', 'update', 'delete'] as const) {
+  Deno.test(`store playlist ${operation} rolls back when publication facts cannot be read`, async () => {
+    let failRoleRead = false;
+    const t = await domainFixture((engine) =>
+      createPlaylistsStore({
+        ...engine,
+        exclusive: (fn) =>
+          engine.exclusive((q) =>
+            fn({
+              ...q,
+              all<T>(...args: Parameters<typeof q.all>): Promise<T[]> {
+                const [sql] = args;
+                if (failRoleRead && sql.startsWith('SELECT role FROM users')) {
+                  return Promise.reject(
+                    new Error('publication facts unavailable'),
+                  );
+                }
+                return q.all<T>(...args);
+              },
+            })
+          ),
+      })
+    );
+    try {
+      const { after: row } = await t.domain.create('alice', 'Original', [
+        'song',
+      ]);
+      const before = await t.domain.list('alice');
+      failRoleRead = true;
+      await assertRejects(
+        () =>
+          operation === 'create'
+            ? t.domain.create('alice', 'Lost', [])
+            : operation === 'setTracks'
+            ? t.domain.setTracks('alice', row.id, [])
+            : operation === 'update'
+            ? t.domain.update('alice', row.id, { name: 'Lost' })
+            : t.domain.delete('alice', row.id),
+        Error,
+        'publication facts unavailable',
+      );
+      assertEquals(await t.domain.list('alice'), before);
+      assertEquals(await t.domain.get('alice', row.id), row);
+    } finally {
+      await t.close();
+    }
+  });
+}
+
 // Real DuckDB constraint failures, not a mocked connection/commit. The fixture
 // alone adds referential integrity to force failures after earlier writes.
 async function constrainTracks(t: Awaited<ReturnType<typeof fixture>>) {
@@ -26,8 +101,12 @@ async function constrainTracks(t: Awaited<ReturnType<typeof fixture>>) {
 Deno.test('store.playlists.list sorts owned playlists and returns numeric aggregates', async () => {
   const t = await fixture();
   try {
-    const z = await t.domain.create('alice', 'Z', ['song', 'song', 'missing']);
-    const a = await t.domain.create('alice', "A'", []);
+    const { after: z } = await t.domain.create('alice', 'Z', [
+      'song',
+      'song',
+      'missing',
+    ]);
+    const { after: a } = await t.domain.create('alice', "A'", []);
     await t.domain.create('bob', 'B', ['second']);
     assertEquals(await t.domain.list('alice'), [
       {
@@ -64,7 +143,7 @@ Deno.test('store.playlists.list sorts owned playlists and returns numeric aggreg
 Deno.test('store.playlists.get returns visible order and duplicates, retains orphans and scopes to owner', async () => {
   const t = await fixture();
   try {
-    const created = await t.domain.create('alice', 'Mix', [
+    const { after: created } = await t.domain.create('alice', 'Mix', [
       'second',
       'song',
       'second',
@@ -88,7 +167,10 @@ Deno.test('store.playlists.create persists metadata and ordered zero-based posit
   const t = await fixture();
   try {
     const before = Date.now();
-    const row = await t.domain.create('alice', "Mix'", ['song', 'second']);
+    const receipt = await t.domain.create('alice', "Mix'", ['song', 'second']);
+    const row = receipt.after;
+    assertEquals(receipt.before, null);
+    assertEquals(receipt.ownerIsAdmin, false);
     assert(row.id.length > 0);
     assertEquals(row.name, "Mix'");
     assertEquals(row.comment, null);
@@ -114,19 +196,28 @@ Deno.test('store.playlists.create persists metadata and ordered zero-based posit
 Deno.test('store.playlists.setTracks replaces all positions and guards ownership', async () => {
   const t = await fixture();
   try {
-    const row = await t.domain.create('alice', 'Mix', ['song', 'second']);
+    const { after: row } = await t.domain.create('alice', 'Mix', [
+      'song',
+      'second',
+    ]);
     assertEquals(await t.domain.setTracks('bob', row.id, []), null);
     assertEquals(await t.domain.setTracks('alice', 'missing', []), null);
-    const changed = (await t.domain.setTracks('alice', row.id, [
+    const receipt = (await t.domain.setTracks('alice', row.id, [
       'second',
       'second',
       'song',
     ]))!;
+    assertEquals(receipt.before, row);
+    assertEquals(receipt.ownerIsAdmin, false);
+    const changed = receipt.after;
     assertEquals(changed.trackIds, ['second', 'second', 'song']);
     assertEquals(changed.durationMs, 6750);
     assertEquals(changed.createdAtMs, row.createdAtMs);
     assert(changed.changedAtMs >= row.changedAtMs);
-    assertEquals((await t.domain.setTracks('alice', row.id, []))!.songCount, 0);
+    assertEquals(
+      (await t.domain.setTracks('alice', row.id, []))!.after.songCount,
+      0,
+    );
   } finally {
     await t.close();
   }
@@ -135,28 +226,31 @@ Deno.test('store.playlists.setTracks replaces all positions and guards ownership
 Deno.test('store.playlists.update applies metadata, removes original positions and appends without losing order', async () => {
   const t = await fixture();
   try {
-    const row = await t.domain.create('alice', 'Mix', [
+    const { after: row } = await t.domain.create('alice', 'Mix', [
       'song',
       'second',
       'song',
     ]);
     assertEquals(await t.domain.update('bob', row.id, { name: 'Other' }), null);
     assertEquals(await t.domain.update('alice', 'missing', {}), null);
-    const updated = (await t.domain.update('alice', row.id, {
+    const receipt = (await t.domain.update('alice', row.id, {
       name: "New'",
       comment: "Comment'",
       removeAtPositions: [0, 0, 2, 999, -1],
       addTrackIds: ['song'],
     }))!;
+    assertEquals(receipt.before, row);
+    const updated = receipt.after;
+    assertEquals(receipt.ownerIsAdmin, false);
     assertEquals(updated.name, "New'");
     assertEquals(updated.comment, "Comment'");
     assertEquals(updated.trackIds, ['second', 'song']);
     assertEquals(updated.durationMs, 4000);
     assertEquals(
-      (await t.domain.update('alice', row.id, { comment: '' }))!.comment,
+      (await t.domain.update('alice', row.id, { comment: '' }))!.after.comment,
       '',
     );
-    assertEquals((await t.domain.update('alice', row.id, {}))!.trackIds, [
+    assertEquals((await t.domain.update('alice', row.id, {}))!.after.trackIds, [
       'second',
       'song',
     ]);
@@ -168,13 +262,20 @@ Deno.test('store.playlists.update applies metadata, removes original positions a
 Deno.test('store.playlists.delete removes metadata and tracks only for the owner', async () => {
   const t = await fixture();
   try {
-    const row = await t.domain.create('alice', 'Mix', ['song', 'second']);
-    assertEquals(await t.domain.delete('bob', row.id), false);
-    assertEquals(await t.domain.delete('alice', 'missing'), false);
-    assertEquals(await t.domain.delete('alice', row.id), true);
+    const { after: row } = await t.domain.create('alice', 'Mix', [
+      'song',
+      'second',
+    ]);
+    assertEquals(await t.domain.delete('bob', row.id), null);
+    assertEquals(await t.domain.delete('alice', 'missing'), null);
+    assertEquals(await t.domain.delete('alice', row.id), {
+      before: row,
+      after: null,
+      ownerIsAdmin: false,
+    });
     assertEquals(await t.domain.get('alice', row.id), null);
     assertEquals(await t.all('SELECT * FROM playlist_tracks'), []);
-    assertEquals(await t.domain.delete('alice', row.id), false);
+    assertEquals(await t.domain.delete('alice', row.id), null);
   } finally {
     await t.close();
   }
@@ -192,7 +293,7 @@ Deno.test('store.playlists.create rolls back metadata and earlier tracks on a re
     assertEquals(await t.domain.list('alice'), []);
     assertEquals(await t.all('SELECT * FROM playlist_tracks'), []);
     assertEquals(
-      (await t.domain.create('alice', 'Next', ['second'])).trackIds,
+      (await t.domain.create('alice', 'Next', ['second'])).after.trackIds,
       ['second'],
     );
   } finally {
@@ -204,7 +305,10 @@ Deno.test('store.playlists.setTracks restores deleted tracks and timestamps on a
   const t = await fixture();
   try {
     await constrainTracks(t);
-    const row = await t.domain.create('alice', 'Keep', ['song', 'second']);
+    const { after: row } = await t.domain.create('alice', 'Keep', [
+      'song',
+      'second',
+    ]);
     await assertRejects(
       () => t.domain.setTracks('alice', row.id, ['second', 'missing']),
       Error,
@@ -212,7 +316,7 @@ Deno.test('store.playlists.setTracks restores deleted tracks and timestamps on a
     );
     assertEquals(await t.domain.get('alice', row.id), row);
     assertEquals(
-      (await t.domain.setTracks('alice', row.id, ['second']))!.trackIds,
+      (await t.domain.setTracks('alice', row.id, ['second']))!.after.trackIds,
       ['second'],
     );
   } finally {
@@ -224,7 +328,10 @@ Deno.test('store.playlists.update restores metadata, tracks and timestamps on a 
   const t = await fixture();
   try {
     await constrainTracks(t);
-    const row = await t.domain.create('alice', 'Keep', ['song', 'second']);
+    const { after: row } = await t.domain.create('alice', 'Keep', [
+      'song',
+      'second',
+    ]);
     await assertRejects(
       () =>
         t.domain.update('alice', row.id, {
@@ -238,7 +345,7 @@ Deno.test('store.playlists.update restores metadata, tracks and timestamps on a 
     );
     assertEquals(await t.domain.get('alice', row.id), row);
     assertEquals(
-      (await t.domain.update('alice', row.id, { name: 'Next' }))!.name,
+      (await t.domain.update('alice', row.id, { name: 'Next' }))!.after.name,
       'Next',
     );
   } finally {
@@ -249,7 +356,10 @@ Deno.test('store.playlists.update restores metadata, tracks and timestamps on a 
 Deno.test('store.playlists.delete restores earlier track deletion when a real dependent row blocks metadata deletion', async () => {
   const t = await fixture();
   try {
-    const row = await t.domain.create('alice', 'Keep', ['song', 'second']);
+    const { after: row } = await t.domain.create('alice', 'Keep', [
+      'song',
+      'second',
+    ]);
     await t.run(
       'CREATE TABLE playlist_reference (playlist_id VARCHAR REFERENCES playlists(id))',
     );
@@ -261,7 +371,11 @@ Deno.test('store.playlists.delete restores earlier track deletion when a real de
     );
     assertEquals(await t.domain.get('alice', row.id), row);
     await t.run('DELETE FROM playlist_reference');
-    assertEquals(await t.domain.delete('alice', row.id), true);
+    assertEquals(await t.domain.delete('alice', row.id), {
+      before: row,
+      after: null,
+      ownerIsAdmin: false,
+    });
   } finally {
     await t.close();
   }

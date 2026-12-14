@@ -15,6 +15,7 @@ for (const mode of ['rollback', 'shutdown'] as const) {
     const original = Deno.serve;
     let finish!: () => void;
     const held = new Promise<void>((resolve) => finish = resolve);
+    const releaseEntered = Promise.withResolvers<void>();
     let refuse = true;
     let siblingReleased = false;
     const handles: Deno.HttpServer<Deno.NetAddr>[] = [];
@@ -23,14 +24,26 @@ for (const mode of ['rollback', 'shutdown'] as const) {
         if (options.port === unavailable) throw new Error('bind failed');
         const server = original(options, handler);
         handles.push(server);
-        const shutdown = server.shutdown.bind(server);
-        server.shutdown = async () => {
-          if (options.port === a && refuse) throw new Error('close failed');
-          if (options.port === b) await held;
-          await shutdown();
-          if (options.port === b) siblingReleased = true;
-        };
-        return server;
+        // The manager cancels via the serve signal and joins finished; inject
+        // failure/delay at that receipt, not the obsolete graceful shutdown.
+        return new Proxy(server, {
+          get(target, property) {
+            if (property === 'finished' && options.signal?.aborted) {
+              if (options.port === a && refuse) {
+                return Promise.reject(new Error('close failed'));
+              }
+              if (options.port === b) {
+                releaseEntered.resolve();
+                return held.then(async () => {
+                  await target.finished;
+                  siblingReleased = true;
+                });
+              }
+            }
+            const value = Reflect.get(target, property, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
       }) as typeof Deno.serve;
     const core = await pathfinder({ roots: ['core/'], app: {} });
     const manager = createListenManager({
@@ -50,11 +63,7 @@ for (const mode of ['rollback', 'shutdown'] as const) {
       if (mode === 'shutdown') assertEquals(manager.shutdown(), attempt);
       const closing = attempt.finally(() => settled = true);
       const rejected = assertRejects(() => closing, AggregateError);
-      // Wait for an observable opened listener, not a timing assumption.
-      while (handles.length < 2) {
-        await new Promise((resolve) => setTimeout(resolve, 1));
-      }
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      await releaseEntered.promise;
       assertEquals(settled, false);
       finish();
       await rejected;
@@ -63,8 +72,8 @@ for (const mode of ['rollback', 'shutdown'] as const) {
       if (mode === 'rollback') {
         await assertRejects(() => manager.ensure([a]), Error, 'awaits release');
       }
-      const live = await fetch(`http://melofon.home:${a}/`);
-      await live.body?.cancel();
+      // A failed release retains ownership, not an open admission socket.
+      await assertRejects(() => fetch(`http://melofon.home:${a}/`));
       refuse = false;
       await manager.shutdown();
       assertEquals(manager.list(), []);
@@ -74,7 +83,7 @@ for (const mode of ['rollback', 'shutdown'] as const) {
       finish();
       refuse = false;
       await manager.shutdown();
-      await Promise.allSettled(handles.map((handle) => handle.shutdown()));
+      await Promise.allSettled(handles.map((handle) => handle.finished));
       Deno.serve = original;
     }
   });
@@ -187,6 +196,7 @@ Deno.test('network transfer closes the transport when partial file removal fails
         const transport = await pinnedRequest(...args);
         return {
           response: transport.response,
+          representation: transport.representation,
           async close() {
             await transport.close();
             transportReleased = true;

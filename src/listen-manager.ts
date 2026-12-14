@@ -6,6 +6,7 @@ import { facade } from './facade.ts';
 import { type Log, scopedLog } from './logging.ts';
 import type { PublicAddress } from './public-address.ts';
 import { createReleaseSet, releaseOrThrow } from './releases.ts';
+import { createHttpRequests } from './http-requests.ts';
 
 export interface ListenManager {
   list(): ListenView[];
@@ -33,6 +34,7 @@ export function createListenManager(opts: {
 }): ListenManager {
   const servers = new Map<number, Deno.HttpServer<Deno.NetAddr>>();
   const retiring = new Set<number>();
+  const owners = new Map<number, { close(): Promise<void> }>();
   const releases = createReleaseSet();
   const log = opts.log ?? scopedLog('server');
   let closed = false;
@@ -58,6 +60,7 @@ export function createListenManager(opts: {
     ensure(ports) {
       if (closed) return Promise.reject(new Error('Listens are closed'));
       return serial(async () => {
+        if (closed) throw new Error('Listens are closed');
         const opened: number[] = [];
         try {
           for (const port of new Set(ports)) {
@@ -68,8 +71,19 @@ export function createListenManager(opts: {
               continue;
             }
             const kind = port === opts.defaultPort ? 'default' : 'extra';
+            const abort = new AbortController();
+            const requests = createHttpRequests(facade(opts.core, opts.layers, {
+              listenPort: port,
+              defaultPort: opts.defaultPort,
+              mapping: opts.mapping,
+              debugLogRequests: opts.debugLogRequests,
+              debugLogHeaders: opts.debugLogHeaders,
+              setupMode: opts.setupMode,
+              publicAddress: opts.publicAddress,
+            }));
             const server = Deno.serve(
               {
+                signal: abort.signal,
                 hostname: opts.hostname,
                 port,
                 onListen: ({ hostname, port }) =>
@@ -79,21 +93,29 @@ export function createListenManager(opts: {
                   return new Response('Internal Server Error', { status: 500 });
                 },
               },
-              facade(opts.core, opts.layers, {
-                listenPort: port,
-                defaultPort: opts.defaultPort,
-                mapping: opts.mapping,
-                debugLogRequests: opts.debugLogRequests,
-                debugLogHeaders: opts.debugLogHeaders,
-                setupMode: opts.setupMode,
-                publicAddress: opts.publicAddress,
-              }),
+              requests.handle,
             );
             servers.set(port, server);
+            const close = function close() {
+              const joined = requests.close();
+              abort.abort();
+              return Promise.allSettled([joined, server.finished]).then(
+                (results) => {
+                  const errors = results.flatMap((result) =>
+                    result.status === 'rejected' ? [result.reason] : []
+                  );
+                  if (errors.length) {
+                    throw new AggregateError(errors, 'Listen release failed');
+                  }
+                },
+              );
+            };
+            owners.set(port, { close });
             releases.add(String(port), async () => {
               retiring.add(port);
-              await server.shutdown();
+              await close();
               servers.delete(port);
+              owners.delete(port);
               retiring.delete(port);
             });
             opened.push(port);
@@ -115,6 +137,8 @@ export function createListenManager(opts: {
     },
     shutdown() {
       closed = true;
+      // Close admission/cancel synchronously, before the serialized release pass.
+      for (const owner of owners.values()) void owner.close().catch(() => {});
       return closing ??= serial(async () => {
         await releaseOrThrow(releases, 'Listen shutdown failed');
       }).finally(() => {

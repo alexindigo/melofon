@@ -2,7 +2,12 @@ import { assert, assertEquals, assertRejects } from '@std/assert';
 import { Buffer } from 'node:buffer';
 import { parseFile } from 'music-metadata';
 import { createMedia } from '../src/media.ts';
-import { createTagWriter, unchangedTagFacts, writeTags } from '../src/tags.ts';
+import {
+  createTagWriter,
+  unchangedTagFacts,
+  unchangedTagProperties,
+  writeTags,
+} from '../src/tags.ts';
 import { lyricMp3 } from './helpers/lyrics.ts';
 
 const JPEG = 'tests/fixtures/library/Fixture Artist/Fixture Album/cover.jpg';
@@ -65,6 +70,42 @@ function trailer(enhanced: boolean) {
   plus.write('Extended original album', 124);
   return enhanced ? Buffer.concat([plus, v1]) : v1;
 }
+
+Deno.test('TagLib property filtering exempts described MP3 USLT only on lyrics writes', () => {
+  const meta = {
+    native: {
+      'ID3v2.4': [{
+        id: 'USLT',
+        value: { descriptor: 'melofon-v1:0', language: 'eng', text: 'Words' },
+      }, {
+        id: 'USLT',
+        value: { descriptor: 'démo', language: 'fra', text: 'Paroles' },
+      }, {
+        id: 'USLT',
+        value: { descriptor: 'lyrics', language: 'eng', text: 'Other words' },
+      }],
+    },
+  };
+  const custom = {
+    'LYRICS:LYRICS': ['Keep this'],
+    'LYRICS:NOTE': ['Keep this too'],
+    TITLE: ['Track'],
+  };
+  const properties = {
+    'LYRICS:MELOFON-V1:0': ['Words'],
+    'LYRICS:DéMO': ['Paroles'],
+    ...custom,
+  };
+  assertEquals(unchangedTagProperties(properties, 'MP3', meta, {}), properties);
+  assertEquals(
+    unchangedTagProperties(properties, 'FLAC', meta, { lyrics: true }),
+    properties,
+  );
+  assertEquals(
+    unchangedTagProperties(properties, 'MP3', meta, { lyrics: true }),
+    custom,
+  );
+});
 
 for (const kind of ['absent', 'v1', 'enhanced']) {
   Deno.test(`TagLib MP3 picture then USLT/SYLT: ${kind} ID3v1 trailer preserved exactly`, async () => {

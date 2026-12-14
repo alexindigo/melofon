@@ -12,6 +12,10 @@ import { createScan } from '../src/scan.ts';
 import { tagged } from './helpers/tagged.ts';
 import type { Invalidation } from '../layers/melofon/events.ts';
 import { createClientQueue } from '../src/clientqueue.ts';
+import { createPlaylists } from '../src/playlists.ts';
+import { createUserService } from '../src/user.ts';
+import { createPodcasts, type Podcasts } from '../src/podcasts.ts';
+import { createNetwork } from '../src/lookups/net.ts';
 
 type Fixture = Awaited<ReturnType<typeof apiFixture>>;
 interface Frame {
@@ -108,6 +112,464 @@ async function member(
   });
   const login = await f.login('bearer', name, 'password-member');
   return { ...login, id: created.id };
+}
+
+async function catalogBarrier(
+  f: Fixture,
+  sockets: ReturnType<typeof connect>[],
+  expected: boolean[],
+) {
+  const marker = crypto.randomUUID();
+  f.notify.emit(['players'], { players: [marker] }, 'all');
+  await waitFor(() =>
+    sockets.every((socket) =>
+      socket.frames.some((frame) => frame.events?.players?.ids.includes(marker))
+    )
+  );
+  for (const [index, socket] of sockets.entries()) {
+    const changes = socket.frames.flatMap((frame) =>
+      frame.events?.libraries ? [frame.events.libraries] : []
+    );
+    assertEquals(changes.length > 0, expected[index]);
+    for (const change of changes) {
+      assertEquals(change, invalidation('*', 'catalog'));
+    }
+    // Domain keys never become private entity details or new wire collections.
+    assert(
+      socket.frames.every((frame) =>
+        Object.keys(frame.events ?? {}).every((key) =>
+          ['libraries', 'players', 'settings'].includes(key)
+        )
+      ),
+    );
+    socket.frames.length = 0;
+  }
+}
+
+async function catalogMutation(
+  f: Fixture,
+  operation: string,
+  fields: Record<string, string> = {},
+  username = 'admin',
+) {
+  const query = new URLSearchParams({
+    u: username,
+    p: username === 'admin' ? 'password-admin' : 'password-member',
+    v: '1.16.1',
+    c: 'catalog-events',
+    f: 'json',
+    ...fields,
+  });
+  const response = await f.request(`/rest/${operation}?${query}`);
+  assertEquals(response.status, 200);
+  return (await response.json())['subsonic-response'];
+}
+
+Deno.test('events: OpenSubsonic playlist mutations invalidate every authorized native reader across visibility transitions', async () => {
+  const f = await apiFixture({
+    allLayers: true,
+    services: (f) =>
+      Promise.resolve({
+        library: createLibrary(f.store),
+        playlists: createPlaylists(f.store, f.notify),
+        user: createUserService(f.store, f.cfg),
+      }),
+  });
+  const sockets: ReturnType<typeof connect>[] = [];
+  try {
+    const owner = await member(f, 'owner');
+    const reader = await member(f, 'reader');
+    const admin = await f.login('bearer');
+    // The owner's second device observes mutations made through OpenSubsonic.
+    const cookie = await f.login('cookie', 'owner', 'password-member');
+    const credentials = [
+      owner.credential,
+      cookie.credential,
+      reader.credential,
+      admin.credential,
+    ];
+    for (const credential of credentials) {
+      const socket = connect(f, credential);
+      sockets.push(socket);
+      await socket.hello();
+    }
+    for (const initiallyPublic of [false, true]) {
+      const created = await catalogMutation(f, 'createPlaylist', {
+        name: 'Initial',
+        public: String(initiallyPublic),
+      }, 'owner');
+      assertEquals(created.status, 'ok');
+      const id: string = created.playlist.id;
+      await catalogBarrier(f, sockets, [true, true, initiallyPublic, true]);
+      await assertPlaylistReaders(
+        f,
+        credentials,
+        id,
+        initiallyPublic,
+        'Initial',
+      );
+      assertEquals(
+        (await catalogMutation(f, 'updatePlaylist', {
+          playlistId: id,
+          name: 'Edited',
+        }, 'owner')).status,
+        'ok',
+      );
+      await catalogBarrier(f, sockets, [true, true, initiallyPublic, true]);
+      await assertPlaylistReaders(
+        f,
+        credentials,
+        id,
+        initiallyPublic,
+        'Edited',
+      );
+      // Both transition directions notify previous as well as current readers.
+      for (const public_ of [!initiallyPublic, initiallyPublic]) {
+        assertEquals(
+          (await catalogMutation(f, 'createPlaylist', {
+            playlistId: id,
+            public: String(public_),
+          }, 'owner')).status,
+          'ok',
+        );
+        await catalogBarrier(f, sockets, [true, true, true, true]);
+        await assertPlaylistReaders(f, credentials, id, public_, 'Edited');
+      }
+      assertEquals(
+        (await catalogMutation(f, 'updatePlaylist', {
+          playlistId: id,
+          name: 'Denied',
+        }, 'reader')).status,
+        'failed',
+      );
+      assertEquals(
+        (await catalogMutation(f, 'createPlaylist', {
+          playlistId: id,
+        }, 'reader')).status,
+        'failed',
+      );
+      assertEquals(
+        (await catalogMutation(f, 'deletePlaylist', { id }, 'reader')).status,
+        'failed',
+      );
+      assertEquals(
+        (await catalogMutation(f, 'deletePlaylist', {
+          id: 'missing',
+        }, 'owner')).status,
+        'failed',
+      );
+      await catalogBarrier(f, sockets, [false, false, false, false]);
+      // Admin deletes somebody else's private playlist; the owner still learns it.
+      assertEquals(
+        (await catalogMutation(f, 'deletePlaylist', { id }, 'admin')).status,
+        'ok',
+      );
+      await catalogBarrier(f, sockets, [true, true, initiallyPublic, true]);
+      for (const credential of credentials) {
+        await error(
+          await f.get(`/api/v1/playlists/${id}`, credential),
+          404,
+          'not_found',
+        );
+        const response = await f.get('/api/v1/playlists', credential);
+        assertEquals(response.status, 200);
+        assertEquals((await response.json()).playlists, []);
+      }
+    }
+    // An admin owner gets the admin audience once, not an extra user event.
+    const created = await catalogMutation(f, 'createPlaylist', {
+      name: 'Admin private',
+    });
+    assertEquals(created.status, 'ok');
+    await catalogBarrier(f, sockets, [false, false, false, true]);
+    assertEquals(
+      (await catalogMutation(f, 'deletePlaylist', {
+        id: created.playlist.id,
+      })).status,
+      'ok',
+    );
+    await catalogBarrier(f, sockets, [false, false, false, true]);
+  } finally {
+    for (const socket of sockets) await socket.close();
+    await f.close();
+  }
+});
+
+async function assertPlaylistReaders(
+  f: Fixture,
+  credentials: string[],
+  id: string,
+  public_: boolean,
+  name: string,
+) {
+  for (const [index, credential] of credentials.entries()) {
+    const response = await f.get(`/api/v1/playlists/${id}`, credential);
+    if (index === 2 && !public_) {
+      await error(response, 404, 'not_found');
+    } else {
+      assertEquals(response.status, 200);
+      const { playlist } = await response.json();
+      assertEquals(
+        [playlist.id, playlist.name, playlist.isPublic],
+        [id, name, public_],
+      );
+    }
+  }
+}
+
+Deno.test('events: image-free podcast lifecycle and OpenSubsonic radio deletion reach native socket consumers', async () => {
+  const audio = await Deno.readFile(
+    'tests/fixtures/library/Fixture Artist/Fixture Album/01 - First Song.mp3',
+  );
+  let title = 'Initial feed';
+  let feedStatus = 200;
+  let audioStatus = 200;
+  let gate: Promise<void> = Promise.resolve();
+  let started = Promise.withResolvers<void>();
+  let release = () => {};
+  const server = Deno.serve(
+    { hostname: '127.0.0.1', port: 0, onListen() {} },
+    async (request) => {
+      if (new URL(request.url).pathname === '/feed') {
+        return new Response(catalogFeed(title), { status: feedStatus });
+      }
+      started.resolve();
+      await gate;
+      return new Response(audio, {
+        status: audioStatus,
+        headers: { 'content-type': 'audio/mpeg' },
+      });
+    },
+  );
+  let podcasts: Podcasts | undefined;
+  let f: Fixture | undefined;
+  const sockets: ReturnType<typeof connect>[] = [];
+  try {
+    f = await apiFixture({
+      allLayers: true,
+      services: async (f) => {
+        podcasts = await createPodcasts({
+          store: f.store,
+          state: f.state,
+          dataDir: f.dir,
+          notify: f.notify,
+          network: createNetwork({
+            state: f.state,
+            fixtures: {
+              'catalog.test': `http://127.0.0.1:${server.addr.port}`,
+            },
+          }),
+        });
+        await f.state.set('podcasts.autoDownloadNewest', '0');
+        await f.state.set('podcasts.requestsPerMinute', '600000');
+        return {
+          podcasts,
+          library: createLibrary(f.store),
+          user: createUserService(f.store, f.cfg),
+        };
+      },
+    });
+    const memberLogin = await member(f, 'reader');
+    const cookie = await f.login('cookie', 'reader', 'password-member');
+    const admin = await f.login('bearer');
+    const credentials = [
+      memberLogin.credential,
+      cookie.credential,
+      admin.credential,
+    ];
+    for (const credential of credentials) {
+      const socket = connect(f, credential);
+      sockets.push(socket);
+      await socket.hello();
+    }
+    assertEquals(
+      (await catalogMutation(f, 'createPodcastChannel', {
+        url: 'https://catalog.test/feed',
+      })).status,
+      'ok',
+    );
+    await catalogBarrier(f, sockets, [true, true, true]);
+    const [channel] = await podcasts!.channels();
+    for (const credential of credentials) {
+      const response = await f.get(
+        `/api/v1/podcasts/${channel.id}`,
+        credential,
+      );
+      assertEquals(response.status, 200);
+      assertEquals((await response.json()).podcast.title, title);
+    }
+    for (const failed of [false, true, false]) {
+      title = 'Refreshed feed';
+      feedStatus = failed ? 503 : 200;
+      assertEquals((await catalogMutation(f, 'refreshPodcasts')).status, 'ok');
+      await catalogBarrier(f, sockets, [true, true, true]);
+      for (const credential of credentials) {
+        const response = await f.get(
+          `/api/v1/podcasts/${channel.id}`,
+          credential,
+        );
+        assertEquals(response.status, 200);
+        const { podcast } = await response.json();
+        assertEquals(
+          [podcast.title, podcast.status],
+          [title, failed ? 'error' : 'completed'],
+        );
+      }
+    }
+    const episodes = await podcasts!.episodes(channel.id);
+    for (
+      const [id, fails] of [
+        [episodes[0].id, false],
+        [episodes[0].id, true],
+        [episodes[1].id, false],
+      ] as const
+    ) {
+      const held = Promise.withResolvers<void>();
+      gate = held.promise;
+      release = () => held.resolve();
+      started = Promise.withResolvers<void>();
+      audioStatus = fails ? 503 : 200;
+      assertEquals(
+        (await catalogMutation(f, 'downloadPodcastEpisode', { id })).status,
+        'ok',
+      );
+      await started.promise;
+      await catalogBarrier(f, sockets, [true, true, true]);
+      await assertPodcastReaders(f, credentials, channel.id, id, 'downloading');
+      assertEquals(
+        (await catalogMutation(f, 'downloadPodcastEpisode', { id })).status,
+        'ok',
+      );
+      await catalogBarrier(f, sockets, [false, false, false]);
+      release();
+      await podcasts!.idle();
+      await catalogBarrier(f, sockets, [true, true, true]);
+      await assertPodcastReaders(
+        f,
+        credentials,
+        channel.id,
+        id,
+        fails ? 'error' : 'completed',
+      );
+      assert((await podcasts!.episode(id))?.streamId);
+    }
+    await f.state.set('podcasts.keepEpisodes', '1');
+    await podcasts!.idle();
+    await catalogBarrier(f, sockets, [true, true, true]);
+    await assertPodcastReaders(
+      f,
+      credentials,
+      channel.id,
+      episodes[1].id,
+      'deleted',
+    );
+    assertEquals(
+      (await catalogMutation(f, 'deletePodcastEpisode', {
+        id: episodes[0].id,
+      })).status,
+      'ok',
+    );
+    await catalogBarrier(f, sockets, [true, true, true]);
+    await assertPodcastReaders(
+      f,
+      credentials,
+      channel.id,
+      episodes[0].id,
+      'deleted',
+    );
+    assertEquals(
+      (await catalogMutation(f, 'deletePodcastChannel', {
+        id: channel.id,
+      })).status,
+      'ok',
+    );
+    await catalogBarrier(f, sockets, [true, true, true]);
+    for (const credential of credentials) {
+      const response = await f.get('/api/v1/podcasts', credential);
+      assertEquals(response.status, 200);
+      assertEquals((await response.json()).podcasts, []);
+      await error(
+        await f.get(`/api/v1/podcasts/${channel.id}/episodes`, credential),
+        404,
+        'not_found',
+      );
+    }
+    assertEquals(
+      (await catalogMutation(f, 'createInternetRadioStation', {
+        name: 'Station',
+        streamUrl: 'https://radio.test/live',
+      })).status,
+      'ok',
+    );
+    await catalogBarrier(f, sockets, [true, true, true]);
+    const [station] = await f.store.radio.list();
+    assertEquals(
+      (await catalogMutation(f, 'deleteInternetRadioStation', {
+        id: station.id,
+      }, 'reader')).status,
+      'failed',
+    );
+    assertEquals(
+      (await catalogMutation(f, 'deletePodcastEpisode', {
+        id: 'missing',
+      })).status,
+      'failed',
+    );
+    await catalogBarrier(f, sockets, [false, false, false]);
+    assertEquals(
+      (await catalogMutation(f, 'deleteInternetRadioStation', {
+        id: station.id,
+      })).status,
+      'ok',
+    );
+    await catalogBarrier(f, sockets, [true, true, true]);
+    for (const credential of credentials) {
+      const response = await f.get('/api/v1/radio-stations', credential);
+      assertEquals(response.status, 200);
+      assertEquals((await response.json()).radioStations, []);
+      await error(
+        await f.get(`/api/v1/radio-stations/${station.id}`, credential),
+        404,
+        'not_found',
+      );
+    }
+  } finally {
+    release();
+    for (const socket of sockets) await socket.close();
+    await podcasts?.close();
+    await f?.close();
+    await server.shutdown();
+  }
+});
+
+async function assertPodcastReaders(
+  f: Fixture,
+  credentials: string[],
+  channelId: string,
+  episodeId: string,
+  status: string,
+) {
+  for (const credential of credentials) {
+    const response = await f.get(
+      `/api/v1/podcasts/${channelId}/episodes`,
+      credential,
+    );
+    assertEquals(response.status, 200);
+    const { episodes } = await response.json();
+    assertEquals(
+      episodes.find((row: { id: string }) => row.id === episodeId)?.status,
+      status,
+    );
+  }
+}
+
+function catalogFeed(title: string) {
+  const items = [1, 2].map((n) =>
+    `<item><guid>${n}</guid><title>Episode ${n}</title><pubDate>${
+      new Date(Date.UTC(2026, 9, n)).toUTCString()
+    }</pubDate><enclosure url="https://catalog.test/${n}.mp3" type="audio/mpeg"/></item>`
+  ).join('');
+  return `<rss version="2.0"><channel><title>${title}</title>${items}</channel></rss>`;
 }
 
 Deno.test('events: cookie/Bearer hello, forced mount, no replay and stable process boot id', async () => {

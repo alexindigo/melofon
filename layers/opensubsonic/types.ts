@@ -59,6 +59,13 @@ export interface HatRequest {
 
 export interface HatContext {
   app: {
+    hatData: {
+      integerIds(
+        namespace: string,
+        candidates: readonly { id: string; preferred: number }[],
+        maximum: number,
+      ): Promise<Record<string, number>>;
+    };
     publicAddress: { full(request: Request, path: string): Promise<string> };
     cfg: {
       version?: string;
@@ -393,27 +400,38 @@ export interface HatContext {
     stream: {
       source(
         id: string,
-      ): Promise<{ path: string; isVideo: boolean; trackId?: string } | null>;
+      ): Promise<
+        {
+          path: string;
+          isVideo: boolean;
+          trackId?: string;
+          release?(): Promise<void>;
+        } | null
+      >;
       file(
         request: Request,
-        path: string,
+        path: string | {
+          path: string;
+          isVideo: boolean;
+          release?(): Promise<void>;
+        },
       ): Promise<Response>;
       play(
         request: Request,
-        file: { path: string; isVideo: boolean },
+        file: { path: string; isVideo: boolean; release?(): Promise<void> },
         format?: string,
         maxBitRateKbps?: number,
         options?: { timeOffset?: number; estimateContentLength?: boolean },
       ): Promise<Response | null>;
       decision(
-        file: { path: string; isVideo: boolean },
+        file: { path: string; isVideo: boolean; release?(): Promise<void> },
         capabilities: import('./transcoding.ts').ClientInfo,
         username: string,
         intent?: 'audio' | 'video',
       ): Promise<import('./transcoding.ts').TranscodeDecision | null>;
       negotiated(
         request: Request,
-        file: { path: string; isVideo: boolean },
+        file: { path: string; isVideo: boolean; release?(): Promise<void> },
         token: string,
         username: string,
         offset?: number,

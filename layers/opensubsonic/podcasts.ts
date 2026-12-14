@@ -36,7 +36,7 @@ export function podcastEpisodeOf(
   episode: PodcastEpisodeRow,
   channel: PodcastChannelRow | undefined,
 ) {
-  const completed = episode.status === 'completed';
+  const playable = !!episode.streamId;
   return {
     id: episode.id,
     isDir: false,
@@ -47,13 +47,13 @@ export function podcastEpisodeOf(
       ? undefined
       : Math.round(episode.duration),
     coverArt: channel?.imagePath ? channel.id : undefined,
-    contentType: completed ? episode.contentType ?? undefined : undefined,
-    suffix: completed ? episode.filePath?.split('.').pop() : undefined,
-    size: completed ? episode.size ?? undefined : undefined,
+    contentType: playable ? episode.contentType ?? undefined : undefined,
+    suffix: playable ? episode.filePath?.split('.').pop() : undefined,
+    size: playable ? episode.size ?? undefined : undefined,
     channelId: episode.channelId,
     description: episode.description ?? undefined,
     status: episode.status,
     publishDate: episode.publishDate ?? undefined,
-    streamId: completed ? episode.streamId : undefined,
+    streamId: episode.streamId,
   };
 }

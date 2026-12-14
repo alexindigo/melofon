@@ -1,5 +1,10 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { readUser } from './users.ts';
+import {
+  allocateIntegerIds,
+  type IntegerIdCandidate,
+  integerIdsKey,
+} from '../integer-ids.ts';
 
 export interface HatDataRow {
   hat: string;
@@ -57,6 +62,43 @@ export function deleteHatRecordsForUser(
 
 export function createHatDataStore(engine: Engine) {
   return {
+    integerIds: (
+      hat: string,
+      namespace: string,
+      candidates: readonly IntegerIdCandidate[],
+      maximum: number,
+    ) =>
+      atomic(engine, async (q) => {
+        const key = integerIdsKey(namespace);
+        const previous = (await q.all<HatDataRow>(
+          `SELECT ${fields} FROM hat_records WHERE ${
+            scope(hat, '')
+          } AND key = ${esc(key)}`,
+        ))[0];
+        if (previous && previous.kind !== 'data') {
+          throw new Error('Invalid persisted integer IDs');
+        }
+        const persisted: unknown = previous
+          ? JSON.parse(previous.payload)
+          : null;
+        if (previous && persisted === null) {
+          throw new Error('Invalid persisted integer IDs');
+        }
+        const { state, ids } = allocateIntegerIds(
+          persisted,
+          candidates,
+          maximum,
+        );
+        const payload = JSON.stringify(state);
+        if (payload !== previous?.payload) {
+          await q.run(
+            `INSERT INTO hat_records (hat, owner_scope, key, kind, payload)
+          VALUES (${esc(hat)}, '', ${esc(key)}, 'data', ${esc(payload)})
+          ON CONFLICT (hat, owner_scope, key) DO UPDATE SET payload = excluded.payload`,
+          );
+        }
+        return ids;
+      }),
     imagePayloads: () =>
       engine.exclusive(async (q) =>
         (await q.all<{ payload: string }>(

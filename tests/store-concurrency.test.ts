@@ -30,6 +30,7 @@ function snapshot(): CatalogSnapshot {
       libraryId: 'lib',
       stat: { size: null, mtime_ms: null, dev: null, ino: null },
       fingerprint: null,
+      fingerprintScanned: false,
       pcmMd5: null,
       title: 'Song',
       albumId: 'album',

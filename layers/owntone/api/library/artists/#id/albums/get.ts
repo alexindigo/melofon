@@ -1,7 +1,7 @@
 // layers/owntone/api/library/artists/#id/albums/get.ts — GET
 // /api/library/artists/<id>/albums (paged album objects).
 import {
-  albumPayload,
+  albumPayloads,
   albumsByLabel,
   artistAlbums,
   badRequest,
@@ -20,7 +20,7 @@ export default async (request: HatRequest, context: HatContext) => {
   if (paging instanceof Response) return paging;
   const albums = await artistAlbums(context.app, artist.id);
   return paged(
-    albumsByLabel(albums).map(albumPayload),
+    await albumPayloads(context.app, albumsByLabel(albums)),
     paging.offset,
     paging.limit,
   );

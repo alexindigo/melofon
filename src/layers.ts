@@ -241,7 +241,7 @@ export async function loadHat(hat: FoundHat, bag: object): Promise<Layer> {
     app.users = Object.freeze(users);
   }
   // Every import path (registry and isolated loader) crosses this boundary.
-  // Copy all non-secret config values, preserving version/OwnTone acting user.
+  // Copy non-secret bootstrap config values; live account selection uses state.
   if ('cfg' in app && app.cfg !== null && typeof app.cfg === 'object') {
     const { password: _password, secret: _secret, ...view } = app.cfg as Record<
       string,

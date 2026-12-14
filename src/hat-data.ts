@@ -2,6 +2,7 @@ import { decodeHex, encodeHex } from '@std/encoding/hex';
 import type { Store } from './store/index.ts';
 import type { State } from './state.ts';
 import { createHatDataFiles } from './hat-data-files.ts';
+import { INTEGER_IDS_PREFIX, type IntegerIdCandidate } from './integer-ids.ts';
 
 export type HatDataValue = null | boolean | number | string | HatDataValue[] | {
   [key: string]: HatDataValue;
@@ -26,6 +27,11 @@ export function createHatData(
   cfg: { secret?: string; dataDir?: string },
   state?: Pick<State, 'declare' | 'getTyped'>,
 ): (hat: string) => {
+  integerIds(
+    namespace: string,
+    candidates: readonly IntegerIdCandidate[],
+    maximum: number,
+  ): Promise<Record<string, number>>;
   get(key: string, scope?: HatDataScope): Promise<HatDataRecord | null>;
   put(key: string, record: HatDataInput, scope?: HatDataScope): Promise<void>;
   remove(key: string, scope?: HatDataScope): Promise<boolean>;
@@ -96,7 +102,10 @@ export function createHatData(
     return scope.userId;
   }
   function recordKey(key: string) {
-    if (typeof key !== 'string' || !key || key.includes('\0')) {
+    if (
+      typeof key !== 'string' || !key || key.includes('\0') ||
+      key.startsWith(INTEGER_IDS_PREFIX)
+    ) {
       throw new Error('Invalid hat record key');
     }
   }
@@ -105,6 +114,13 @@ export function createHatData(
     const aad = (scope: string, key: string) =>
       encoder.encode(JSON.stringify([hat, scope, key, 'credential', 1]));
     return Object.freeze({
+      integerIds(
+        namespace: string,
+        candidates: readonly IntegerIdCandidate[],
+        maximum: number,
+      ) {
+        return store.hatData.integerIds(hat, namespace, candidates, maximum);
+      },
       get(
         key: string,
         input?: HatDataScope,
@@ -228,8 +244,10 @@ export function createHatData(
           return previous !== null;
         });
       },
-      list(input?: HatDataScope) {
-        return store.hatData.list(hat, owner(input));
+      async list(input?: HatDataScope) {
+        return (await store.hatData.list(hat, owner(input))).filter((row) =>
+          !row.key.startsWith(INTEGER_IDS_PREFIX)
+        );
       },
     });
   };

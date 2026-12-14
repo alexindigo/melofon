@@ -301,6 +301,7 @@ export function createRadio(store: Store, options: {
         const payload = await store.radio.artwork(id);
         const stream = await store.radio.streamArtwork(id);
         const deleted = await store.radio.delete(id);
+        if (deleted) changed(id);
         if (deleted && payload && files) await files.retire(payload);
         if (deleted && stream && files) await files.retire(stream);
         return deleted;

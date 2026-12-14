@@ -11,19 +11,21 @@ import type { HatContext, HatRequest } from '#opensubsonic/types.ts';
 export default async (request: HatRequest, context: HatContext) => {
   const id = requiredParam(context, 'id');
   if (id instanceof Response) return id;
-  const source = await context.app.stream.source(id);
-  if (source === null) return notFound(context);
+  const mediaRequest = mediaReadRequest(request);
+  const timeOffset = intParam(context.state.params!, 'timeOffset', 0);
   const rawBitRate = context.state.params!.get('maxBitRate');
   const maxBitRateKbps = rawBitRate !== null && /^\d+$/.test(rawBitRate)
     ? Number(rawBitRate)
     : undefined;
+  const source = await context.app.stream.source(id);
+  if (source === null) return notFound(context);
   const res = await context.app.stream.play(
-    mediaReadRequest(request),
+    mediaRequest,
     source,
     context.state.params!.get('format') ?? undefined,
     maxBitRateKbps,
     {
-      timeOffset: intParam(context.state.params!, 'timeOffset', 0),
+      timeOffset,
       estimateContentLength:
         context.state.params!.get('estimateContentLength') === 'true',
     },

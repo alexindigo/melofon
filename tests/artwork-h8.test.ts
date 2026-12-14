@@ -22,6 +22,7 @@ import { scanLibrary } from '../src/scan.ts';
 import { resizeImage } from '../src/media.ts';
 import { facade } from '../src/facade.ts';
 import { loadLayers } from '../src/layers.ts';
+import { createHatData } from '../src/hat-data.ts';
 import { tagged } from './helpers/tagged.ts';
 
 // Independent fixture encoder, with exact RGB colors and dimensions.
@@ -228,6 +229,7 @@ Deno.test('H8 artwork consumer contract', async (t) => {
     const player = createPlayer(), nowPlaying = createNowPlaying(store);
     const playback = createPlayback({ player, nowPlaying, library, cfg });
     const bag = {
+      hatData: createHatData(store, cfg),
       cfg,
       libraries,
       library,

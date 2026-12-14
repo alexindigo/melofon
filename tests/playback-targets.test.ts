@@ -16,7 +16,7 @@ import type { Media } from '../src/media.ts';
 import { fixturePcm } from './helpers/decoded-pcm.ts';
 import type { MdnsService } from '../src/mdns.ts';
 import type { HelperEventFn } from '../src/boots/airplay.ts';
-import { wireInt } from '../layers/owntone/payloads.ts';
+import { preferredWireInt as wireInt } from '../layers/owntone/payloads.ts';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(fn: () => boolean) {

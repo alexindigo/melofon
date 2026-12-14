@@ -3,7 +3,7 @@
 // — every user gets every source until per-user access exists; empty
 // sources → empty folder, never a synthetic 0.
 import { fail, notFound, ok } from '#opensubsonic/envelope.ts';
-import { folderWireId, requiredParam } from '#opensubsonic/params.ts';
+import { requiredParam, wireFolders } from '#opensubsonic/params.ts';
 import { userOf } from '#opensubsonic/users.ts';
 import type { HatContext, HatRequest } from '#opensubsonic/types.ts';
 
@@ -18,11 +18,11 @@ export default async (_request: HatRequest, context: HatContext) => {
     return fail(context, 50, 'User is not authorized for the given operation');
   }
   if (user === null) return notFound(context);
-  const folders = await context.app.libraries.list();
+  const folders = await wireFolders(context.app);
   return ok(context, {
     user: userOf(
       user,
-      folders.map((f) => folderWireId(f.id)),
+      folders.map((f) => f.wireId),
       await context.app.shares.enabled(),
     ),
   });

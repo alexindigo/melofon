@@ -4,6 +4,10 @@ import { createRadioSource, RadioSourceError } from '../src/radio-source.ts';
 import { createState } from '../src/state.ts';
 import { openStore } from '../src/store/index.ts';
 import { httpRadio, type RadioReply } from './helpers/http-radio.ts';
+import {
+  encodeRepresentation,
+  representationReply,
+} from './helpers/http-representation.ts';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -56,6 +60,56 @@ async function text(
     await lease.close();
   }
 }
+
+Deno.test('radio prefix replay preserves representation facts and cancels its owned lease', async () => {
+  const bytes = encoder.encode('ID3-audio '.repeat(1000));
+  for (const coding of ['identity', 'gzip', 'deflate', 'br'] as const) {
+    const wire = encodeRepresentation(bytes, coding);
+    const server = httpRadio(
+      () => representationReply(wire, coding, 'length'),
+      { requireMetadata: false },
+    );
+    const network = createNetwork();
+    let original: Awaited<ReturnType<typeof network.stream>> | undefined;
+    let released = false;
+    const source = resolver({
+      async stream(...args) {
+        original = await network.stream(...args);
+        const lease = original;
+        return {
+          ...lease,
+          async close() {
+            await lease.close();
+            released = true;
+          },
+        };
+      },
+    }).session(`${server.origin}/audio`, signal());
+    try {
+      const lease = await source.open();
+      assert(original);
+      assert(lease.representation === original.representation);
+      assertEquals(lease.representation, {
+        wireSize: wire.length,
+        bodySize: coding === 'identity' ? bytes.length : undefined,
+      });
+      const reader = lease.response.body!.getReader();
+      try {
+        const prefix = await reader.read();
+        assert(!prefix.done);
+        assertEquals(prefix.value, bytes.subarray(0, prefix.value.length));
+        await reader.cancel();
+        assert(released);
+      } finally {
+        reader.releaseLock();
+        await lease.close();
+      }
+    } finally {
+      await source.close();
+      await server.close();
+    }
+  }
+});
 
 Deno.test('radio PLS sorts numbered alternatives and resolves relative URLs against final redirected playlist URL', async () => {
   const audio = await Deno.readFile(

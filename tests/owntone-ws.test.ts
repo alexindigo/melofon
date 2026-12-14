@@ -16,6 +16,7 @@ import { createNotify } from '../src/notify.ts';
 import { createBinds } from '../src/binds.ts';
 import { facade } from '../src/facade.ts';
 import { loadLayers } from '../src/layers.ts';
+import { createHatData } from '../src/hat-data.ts';
 import { createState } from '../src/state.ts';
 import { restored } from './helpers/prepared.ts';
 
@@ -52,6 +53,7 @@ async function setup(env: Record<string, string> = {}, hostname = '127.0.0.1') {
   const nowPlaying = createNowPlaying(store);
   const library = createLibrary(store);
   const bag = {
+    hatData: createHatData(store, cfg),
     state: createState(store),
     cfg,
     libraries,

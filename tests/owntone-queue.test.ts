@@ -17,6 +17,7 @@ import { createNotify } from '../src/notify.ts';
 import { createBinds } from '../src/binds.ts';
 import { facade } from '../src/facade.ts';
 import { loadLayers } from '../src/layers.ts';
+import { createHatData } from '../src/hat-data.ts';
 import { createState } from '../src/state.ts';
 import { restored } from './helpers/prepared.ts';
 
@@ -66,6 +67,7 @@ async function setup(rng?: RandomSource) {
   const player = createPlayer({ rng });
   const state = createState(store);
   const bag = {
+    hatData: createHatData(store, cfg),
     state,
     cfg,
     libraries,

@@ -247,6 +247,7 @@ Deno.test('strategies: late initial default read cannot undo a newer live write'
   let reading = false;
   const state = {
     declare() {},
+    userReference: () => Promise.resolve(null),
     get: () => Promise.resolve(null),
     getWithRevision: () => Promise.resolve({ value: null, revision: 0 }),
     getTyped: (key: string) => {
@@ -282,6 +283,7 @@ Deno.test('strategies: failed or invalid initial read never assigns an irreversi
   for (const value of ['corrupt', null]) {
     const state = {
       declare() {},
+      userReference: () => Promise.resolve(null),
       get: () => Promise.resolve(null),
       getWithRevision: () => Promise.resolve({ value: null, revision: 0 }),
       getTyped: (key: string) => {

@@ -2,6 +2,78 @@ import { assert, assertEquals } from '@std/assert';
 import { scanFixture } from './helpers/scans.ts';
 import { error } from './helpers/api.ts';
 import { rawSql } from '../src/store/testing.ts';
+import { fingerprintCacheHit, scanLibrary } from '../src/scan.ts';
+import { createMedia } from '../src/media.ts';
+import type { CatalogIdentity } from '../src/store/catalog.ts';
+
+Deno.test('fingerprint cache: success and every stat fact are required, null audio is valid', () => {
+  const evidence: CatalogIdentity = {
+    id: 'song',
+    library_id: 'library',
+    rel_path: 'song.mp3',
+    album_id: null,
+    size: 100,
+    mtime_ms: 200,
+    dev: 1,
+    ino: 2,
+    fingerprint: null,
+    pcm_md5: null,
+    fingerprint_scanned: true,
+  };
+  assert(fingerprintCacheHit(evidence, evidence));
+  assert(!fingerprintCacheHit(evidence, undefined));
+  assert(
+    !fingerprintCacheHit(evidence, {
+      ...evidence,
+      fingerprint: 'known-but-failed',
+      fingerprint_scanned: false,
+    }),
+  );
+  for (const field of ['size', 'mtime_ms', 'dev', 'ino'] as const) {
+    assert(!fingerprintCacheHit({ ...evidence, [field]: 999 }, evidence));
+    assert(!fingerprintCacheHit({ ...evidence, [field]: null }, evidence));
+    assert(!fingerprintCacheHit(evidence, { ...evidence, [field]: null }));
+    const incomplete = { ...evidence, [field]: null };
+    assert(!fingerprintCacheHit(incomplete, incomplete));
+  }
+});
+
+Deno.test('quick scan: fingerprint recovery retains cached tags and probes', async () => {
+  const reads: string[] = [];
+  const probes: string[] = [];
+  const f = await scanFixture({
+    onTags: (path) => reads.push(path),
+    beforeDescribe(path) {
+      probes.push(path);
+      return Promise.resolve();
+    },
+  });
+  try {
+    await f.write('A', 'song.mp3', 'Song');
+    const a = await f.add('A');
+    await scanLibrary(f.store, {
+      ...createMedia(),
+      fingerprint() {
+        return Promise.reject(new Error('transient'));
+      },
+    });
+    const before = await f.songs();
+    const status = await f.scan({ mode: 'quick' });
+    assertEquals(status.filesRead, 0);
+    assertEquals(reads, []);
+    assertEquals(probes, []);
+    assertEquals(await f.songs(), before);
+    const [identity] = await f.store.catalog.identitySnapshot();
+    assert(identity.fingerprint !== null);
+    assertEquals(identity.fingerprint_scanned, true);
+    assertEquals(
+      (await f.getApi(`admin/scans/last/problems?libraryId=${a.id}`)).problems,
+      [],
+    );
+  } finally {
+    await f.close();
+  }
+});
 
 Deno.test('scan modes: quick skips unchanged tags/probes, reads changes, and equals full', async () => {
   const reads: string[] = [];

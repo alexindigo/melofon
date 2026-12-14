@@ -20,6 +20,7 @@ import { createNotify } from '../src/notify.ts';
 import { createBinds } from '../src/binds.ts';
 import { facade } from '../src/facade.ts';
 import { loadLayers } from '../src/layers.ts';
+import { createHatData } from '../src/hat-data.ts';
 import { createState } from '../src/state.ts';
 import { apiFixture } from './helpers/api.ts';
 import { tagged } from './helpers/tagged.ts';
@@ -29,9 +30,10 @@ const DEFAULT_PORT = 4534;
 const STARTED_AT = '2026-09-18T12:00:00.000Z';
 
 async function setup(
-  opts: { seedUser?: boolean; withPlaylist?: boolean } = {},
+  opts: { seedUser?: boolean; wizardUser?: boolean; withPlaylist?: boolean } =
+    {},
 ) {
-  const { seedUser = true, withPlaylist = true } = opts;
+  const { seedUser = true, wizardUser = false, withPlaylist = true } = opts;
   const dir = await Deno.makeTempDir({ prefix: 'melofon-otlib-' });
   const store = await openStore(dir);
   const db = store;
@@ -44,13 +46,20 @@ async function setup(
     version: '0.0.0-test',
   };
   if (seedUser) await seedFirstUser(store, cfg);
+  if (wizardUser) {
+    await store.users.createFirstAdmin({
+      id: 'wizard-account',
+      username: 'admin',
+      passwordEnc: 'unused-fixture',
+    });
+  }
   const libraries = createLibraries(store);
   await libraries.add('Music', await Deno.realPath('tests/fixtures/library'));
   const scan = createScan(store);
   await scan.run();
   const library = createLibrary(store);
   const playlists = createPlaylists(store);
-  if (withPlaylist && seedUser) {
+  if (withPlaylist && (seedUser || wizardUser)) {
     const albums = await library.listAlbums({
       sort: 'name',
       size: 10,
@@ -63,6 +72,7 @@ async function setup(
   const player = createPlayer();
   const nowPlaying = createNowPlaying(store);
   const bag = {
+    hatData: createHatData(store, cfg),
     state: createState(store),
     cfg,
     startedAt: STARTED_AT,
@@ -89,6 +99,7 @@ async function setup(
   return {
     app,
     onDefault,
+    store,
     close: async () => {
       await db.close();
       await Deno.remove(dir, { recursive: true });
@@ -99,9 +110,52 @@ async function setup(
 const get = (app: (r: Request) => Promise<Response>, path: string) =>
   app(new Request(`http://x${path}`));
 
-/** Both real protocol listens share the same core owners. Reject the former
- * hat-side catalog reconstruction so an HTTP success proves adoption too. */
-async function coreBrowseFixture(empty = false) {
+// Uses only pre-R09 service ports so baseline failure reaches the real consumer.
+for (const mode of ['wizard', 'renamed-env'] as const) {
+  Deno.test(`OwnTone acting account regression: ${mode} playlists reach queue`, async () => {
+    const f = await setup(
+      mode === 'wizard' ? { seedUser: false, wizardUser: true } : {},
+    );
+    try {
+      if (mode === 'renamed-env') {
+        const account = (await f.store.users.credentials({
+          username: 'admin',
+        }))!.user;
+        await f.store.users.update(account.id, account.id, {
+          username: 'renamed',
+        });
+      }
+      const response = await get(f.app, '/api/library/playlists');
+      assertEquals(response.status, 200, await response.clone().text());
+      const playlists = (await response.json()).items;
+      assertEquals(playlists.map((p: { name: string }) => p.name), ['Mix']);
+      const tracksResponse = await get(
+        f.app,
+        `/api/library/playlists/${playlists[0].id}/tracks`,
+      );
+      assertEquals(tracksResponse.status, 200);
+      const tracks = (await tracksResponse.json()).items;
+      assertEquals(tracks.length, 1);
+      const added = await f.app(
+        new Request(
+          `http://x/api/queue/items/add?uris=library:playlist:${
+            playlists[0].id
+          }`,
+          { method: 'POST' },
+        ),
+      );
+      assertEquals(added.status, 200, await added.clone().text());
+      assertEquals((await added.json()).items[0].track_id, tracks[0].id);
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+/** Both real protocol listens share the same core owners. Record core folder
+ * selection; identity walks register numeric IDs. Statistics-only cases retain
+ * the no-walk guard. */
+async function coreBrowseFixture(empty = false, allowIdentityWalks = true) {
   const root = await Deno.makeTempDir({ prefix: 'melofon-own-core-' });
   const folderCalls: Parameters<
     ReturnType<typeof createFolders>['browse']
@@ -165,10 +219,14 @@ async function coreBrowseFixture(empty = false) {
           startedAt: STARTED_AT,
           library: {
             ...library,
-            listSongs: noWalk,
-            listAlbums: noWalk,
-            listArtists: noWalk,
-            albumsWithoutArtist: noWalk,
+            // Numeric identity registration needs the complete namespaces;
+            // content selection still goes through the recorded core folder API.
+            ...(allowIdentityWalks ? {} : {
+              listSongs: noWalk,
+              listAlbums: noWalk,
+              listArtists: noWalk,
+              albumsWithoutArtist: noWalk,
+            }),
           },
           folders: {
             browse: (options: Parameters<typeof folders.browse>[0]) => {
@@ -450,7 +508,7 @@ Deno.test('Core folder addresses: native and OwnTone listings contain only opena
 });
 
 Deno.test('OwnTone core statistics: placeholder population and live removal agree with native HTTP without catalog walks', async () => {
-  const f = await coreBrowseFixture();
+  const f = await coreBrowseFixture(false, false);
   try {
     const credentials = await Promise.all(
       (['cookie', 'bearer'] as const).map(async (use) =>
@@ -511,7 +569,7 @@ Deno.test('OwnTone core statistics: placeholder population and live removal agre
 });
 
 Deno.test('OwnTone core statistics: empty unscanned catalog keeps zero wire shapes and omits updated_at', async () => {
-  const f = await coreBrowseFixture(true);
+  const f = await coreBrowseFixture(true, false);
   try {
     assertEquals(await f.own('/api/library'), {
       songs: 0,

@@ -110,27 +110,69 @@ export async function createPodcasts(
     signal,
   });
   const timeoutMs = async () => await numeric('requestTimeoutSeconds') * 1000;
+  function changed(channelId: string, episodeIds: string[] = []) {
+    options.notify?.emit(['library'], {
+      podcasts: [channelId],
+      ...(episodeIds.length ? { episodes: episodeIds } : {}),
+    }, 'all');
+  }
+  async function queue(id: string) {
+    const before = await store.podcasts.episode(id);
+    const row = await store.podcasts.queue(id);
+    if (row && before?.status !== 'downloading') {
+      changed(row.channelId, [row.id]);
+    }
+    return row;
+  }
+  function hasAsset(row: PodcastEpisode) {
+    return row.status !== 'deleted' && row.filePath !== null;
+  }
   const view = (row: PodcastEpisode): PodcastEpisode & { streamId?: string } =>
-    row.status === 'completed' ? { ...row, streamId: `stream-${row.id}` } : row;
+    hasAsset(row) ? { ...row, streamId: `stream-${row.id}` } : row;
   // Refresh and deletion share one lifecycle queue. Parsing/I/O never holds a
   // store slot, and deletion cannot race a refresh into resurrecting rows.
-  const serial = <T>(work: () => Promise<T>): Promise<T> => {
+  const serial = <T>(
+    work: () => Promise<T>,
+    settling = false,
+  ): Promise<T> => {
     const task = tail.then(() => {
-      if (closed) throw new Error('Podcasts closed');
+      if (closed && !settling) throw new Error('Podcasts closed');
       return work();
     });
     tail = task.catch(() => {});
     return task;
   };
+  async function reconcile(row: PodcastEpisode) {
+    try {
+      // Read before cleanup: a failed read cannot authorize file retirement.
+      const current = await store.podcasts.episode(row.id);
+      await files.reconcile(
+        row.channelId,
+        row.id,
+        current && hasAsset(current) ? current.filePath : null,
+      );
+    } catch (error) {
+      log.event('podcast_failed', { error });
+    }
+  }
+  async function reconcileAll() {
+    for (const channel of await store.podcasts.channels()) {
+      for (const row of await store.podcasts.episodes(channel.id)) {
+        await reconcile(row);
+      }
+    }
+  }
   async function keep(channelId: string) {
     const count = await numeric('keepEpisodes');
     if (!count) return;
-    const completed = (await store.podcasts.episodes(channelId)).filter((row) =>
-      row.status === 'completed'
+    const completed = (await store.podcasts.episodes(channelId)).filter(
+      hasAsset,
     );
     for (const row of completed.slice(count)) {
-      await files.deleteEpisode(channelId, row.id, row.filePath);
+      if (active?.episode.id === row.id) active.controller.abort();
       await store.podcasts.finish(row.id, { status: 'deleted' });
+      changed(channelId, [row.id]);
+      await files.deleteEpisode(channelId, row.id, row.filePath);
     }
   }
   function kick() {
@@ -155,7 +197,7 @@ export async function createPodcasts(
           const temporary = await serial(async () => {
             signal.throwIfAborted();
             const path = await files.path(row.channelId, row.id, 'download');
-            await files.deleteEpisode(row.channelId, row.id, row.filePath);
+            await files.cleanup(row.channelId, row.id);
             return path;
           });
           const downloaded = await network.toFile(
@@ -207,7 +249,11 @@ export async function createPodcasts(
             if (
               (await store.podcasts.episode(row.id))?.status !== 'downloading'
             ) return;
-            const path = await files.path(row.channelId, row.id, ext);
+            const path = await files.publicationPath(
+              row.channelId,
+              row.id,
+              ext,
+            );
             await Deno.rename(temporary, path);
             await store.podcasts.finish(row.id, {
               status: 'completed',
@@ -217,6 +263,8 @@ export async function createPodcasts(
                 ? null
                 : probe.durationMs / 1000,
             });
+            changed(row.channelId, [row.id]);
+            await reconcile(row);
             await keep(row.channelId);
           });
         } catch (error) {
@@ -232,16 +280,15 @@ export async function createPodcasts(
                     ? error.message
                     : String(error),
                 });
+                changed(row.channelId, [row.id]);
               } else scheduledError(error);
             });
           }
         } finally {
-          active = undefined;
-          try {
-            await files.cleanup(row.channelId, row.id);
-          } catch (error) {
-            scheduledError(error);
-          }
+          await serial(async () => {
+            await reconcile(row);
+            active = undefined;
+          }, true);
         }
       }
     })().catch(scheduledError).finally(() => {
@@ -281,7 +328,7 @@ export async function createPodcasts(
         imageExtension(header.format),
       );
       await store.podcasts.image(id, path, row.imageUrl);
-      options.notify?.emit(['library'], { podcasts: [id] }, 'all');
+      changed(id);
     } catch (error) {
       scheduledError(error);
     }
@@ -290,7 +337,7 @@ export async function createPodcasts(
     const channel = await store.podcasts.channel(id);
     if (!channel) return null;
     try {
-      const response = await network.fetch(
+      const { response, url } = await network.fetchResult(
         await authority(channel.feedUrl),
         channel.feedUrl,
         {},
@@ -304,25 +351,28 @@ export async function createPodcasts(
           `HTTP ${response.status} ${response.statusText}`.trim(),
         );
       }
-      const feed = parsePodcastFeed(await response.text(), channel.feedUrl);
-      await store.podcasts.saveFeed(id, feed, clock.now());
+      const feed = parsePodcastFeed(await response.text(), url);
+      const saved = await store.podcasts.saveFeed(id, feed, clock.now());
+      if (saved) changed(id);
       await refreshImage(id);
       const count = await numeric('autoDownloadNewest');
       // Select the newest window first; do not walk back into old episodes
       // merely because a newer one was already downloaded or deleted.
       for (const row of (await store.podcasts.episodes(id)).slice(0, count)) {
-        if (row.status === 'new') await store.podcasts.queue(row.id);
+        if (row.status === 'new') await queue(row.id);
       }
       await keep(id);
       kick();
       return await store.podcasts.channel(id);
     } catch (error) {
       if (closed) return null;
-      return await store.podcasts.fail(
+      const failed = await store.podcasts.fail(
         id,
         error instanceof Error ? error.message : String(error),
         clock.now(),
       );
+      if (failed) changed(id);
+      return failed;
     }
   }
   async function schedule() {
@@ -375,7 +425,10 @@ export async function createPodcasts(
     }
   }
   try {
-    await serial(refreshDue);
+    await serial(async () => {
+      await reconcileAll();
+      await refreshDue();
+    });
   } catch (error) {
     try {
       await close();
@@ -397,7 +450,11 @@ export async function createPodcasts(
       ) throw new Error('Feed must be an absolute http or https URL');
       url.hash = '';
       return await serial(async () => {
+        const existing = (await store.podcasts.channels()).some((row) =>
+          row.feedUrl === url.href
+        );
         const row = await store.podcasts.add(url.href);
+        if (!existing) changed(row.id);
         const refreshed = await refreshOne(row.id);
         await schedule();
         return refreshed!;
@@ -408,15 +465,17 @@ export async function createPodcasts(
       return serial(async () => {
         if (!await store.podcasts.channel(id)) return false;
         if (active?.episode.channelId === id) active.controller.abort();
-        await files.deleteChannel(id);
+        const episodes = await store.podcasts.episodes(id);
         const deleted = await store.podcasts.delete(id);
+        if (deleted) changed(id, episodes.map((row) => row.id));
+        await files.deleteChannel(id);
         await schedule();
         return deleted;
       });
     },
     download: (id: string) =>
       serial(async () => {
-        const row = await store.podcasts.queue(id);
+        const row = await queue(id);
         kick();
         return row ? view(row) : null;
       }),
@@ -426,8 +485,11 @@ export async function createPodcasts(
         const row = await store.podcasts.episode(id);
         if (!row) return false;
         if (active?.episode.id === id) active.controller.abort();
+        if (row.status !== 'deleted') {
+          await store.podcasts.finish(id, { status: 'deleted' });
+          changed(row.channelId, [id]);
+        }
         await files.deleteEpisode(row.channelId, id, row.filePath);
-        await store.podcasts.finish(id, { status: 'deleted' });
         return true;
       });
     },
@@ -458,10 +520,12 @@ export async function createPodcasts(
     },
     async fileSource(id: string) {
       if (!id.startsWith('stream-episode-')) return null;
+      // Download publication holds the mutation queue. Readers use the last
+      // committed pointer and let the file owner arbitrate retirement.
       const row = await store.podcasts.episode(id.slice(7));
-      if (row?.status !== 'completed') return null;
-      const path = await files.episodePath(row.channelId, row.id, row.filePath);
-      return path ? { path, isVideo: false } : null;
+      if (!row || !hasAsset(row)) return null;
+      const lease = await files.acquire(row.channelId, row.id, row.filePath);
+      return lease ? { ...lease, isVideo: false } : null;
     },
     async cover(id: string, maxBytes: number, read?: ReadArtworkSource) {
       if (!id.startsWith('podcast-')) return 'unknown' as const;

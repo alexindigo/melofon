@@ -1,6 +1,6 @@
 // The sole taglib-wasm boundary. Edit a private sibling, verify the complete
 // preservation contract through both readers, then atomically publish it.
-import { TagLib } from 'taglib-wasm';
+import { type PropertyMap, TagLib } from 'taglib-wasm';
 import { Buffer } from 'node:buffer';
 import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
@@ -13,13 +13,14 @@ import {
 } from 'music-metadata';
 import { createMedia } from './media.ts';
 
+export interface TagLyrics {
+  text: string;
+  lang?: string;
+  synced?: { timeMs: number; text: string }[];
+}
 export interface TagChange {
   picture?: { bytes: Uint8Array; mime: string };
-  lyrics?: {
-    text: string;
-    lang?: string;
-    synced?: { timeMs: number; text: string }[];
-  };
+  lyrics?: TagLyrics | TagLyrics[];
 }
 
 let instance: Promise<TagLib> | undefined;
@@ -39,16 +40,50 @@ const changed = (id: string, change: ChangedFields) =>
   (change.lyrics !== undefined && lyricsKey.test(id));
 
 /** Full property map, not the handful of commonly projected fields. */
-async function properties(path: string, change: TagChange) {
+async function properties(
+  path: string,
+  change: TagChange,
+  meta: IAudioMetadata,
+) {
   using file = await (await taglib()).open(resolve(path));
+  const format = file.getFormat();
   return {
-    format: file.getFormat(),
-    properties: Object.fromEntries(
-      Object.entries(file.properties()).filter(([key]) =>
-        !changed(key, change)
-      ),
-    ),
+    format,
+    properties: unchangedTagProperties(file.properties(), format, meta, change),
   };
+}
+
+export function unchangedTagProperties(
+  properties: PropertyMap,
+  format: string,
+  meta: Pick<IAudioMetadata, 'native'>,
+  change: ChangedFields,
+) {
+  // TagLib projects described USLT frames to LYRICS:<descriptor>. Only
+  // exempt keys backed by actual lyrics frames, not arbitrary custom tags
+  // with that prefix. The native comparison still checks unrelated frames.
+  const described = change.lyrics !== undefined && format === 'MP3'
+    ? describedLyricsProperties(meta)
+    : new Set<string>();
+  return Object.fromEntries(
+    Object.entries(properties).filter(([key]) =>
+      !changed(key, change) && !described.has(key)
+    ),
+  );
+}
+
+function describedLyricsProperties(meta: Pick<IAudioMetadata, 'native'>) {
+  const keys = new Set<string>();
+  for (const tag of Object.values(meta.native).flat()) {
+    if (tag.id !== 'USLT' && tag.id !== 'ULT') continue;
+    // TagLib's String::upper only converts ASCII letters.
+    const descriptor = (tag.value as ILyricsTag).descriptor?.replace(
+      /[a-z]/g,
+      (letter) => letter.toUpperCase(),
+    );
+    if (descriptor && descriptor !== 'LYRICS') keys.add(`LYRICS:${descriptor}`);
+  }
+  return keys;
 }
 
 /** Keep duplicate native entries too. Tag family versions may change (v2.3 to
@@ -101,19 +136,27 @@ async function restoreId3v1(path: string, original: Uint8Array) {
   while (at < original.length) at += await file.write(original.subarray(at));
 }
 
-function language(lyrics: NonNullable<TagChange['lyrics']>) {
+function language(lyrics: TagLyrics) {
   const lang = lyrics.lang ?? 'xxx';
-  if (!/^[A-Za-z]{3}$/.test(lang)) {
-    throw new Error('Invalid ID3 lyrics language');
-  }
-  return lang;
+  return /^[A-Za-z]{3}$/.test(lang) ? lang : 'xxx';
 }
 
-function syncBody(lyrics: NonNullable<TagChange['lyrics']>) {
+export function tagLyricsVariants(lyrics: NonNullable<TagChange['lyrics']>) {
+  const entries = Array.isArray(lyrics) ? lyrics : [lyrics];
+  if (!entries.length) throw new Error('Missing tag lyrics variants');
+  return entries.map((entry, index) => ({
+    ...entry,
+    description: entries.length === 1 ? '' : `melofon-v1:${index}`,
+  }));
+}
+
+function syncBody(lyrics: TagLyrics & { description: string }) {
   return Buffer.concat([
     Buffer.from([3]), // ID3v2.4 UTF-8
     Buffer.from(language(lyrics)),
-    Buffer.from([2, 1, 0]), // milliseconds, lyrics, empty descriptor
+    Buffer.from([2, 1]), // milliseconds, lyrics
+    Buffer.from(lyrics.description),
+    Buffer.from([0]),
     ...lyrics.synced!.map(({ timeMs, text }) => {
       if (!Number.isSafeInteger(timeMs) || timeMs < 0 || timeMs > 0xffffffff) {
         throw new Error('Invalid SYLT millisecond timestamp');
@@ -126,7 +169,11 @@ function syncBody(lyrics: NonNullable<TagChange['lyrics']>) {
   ]);
 }
 
-async function editCopy(path: string, change: TagChange) {
+async function editCopy(
+  path: string,
+  change: TagChange,
+  before: IAudioMetadata,
+) {
   using file = await (await taglib()).open(path);
   if (change.picture) {
     // Legacy Vorbis art is a text property; replace it alongside PICTURE.
@@ -139,17 +186,32 @@ async function editCopy(path: string, change: TagChange) {
     }]);
   }
   if (change.lyrics) {
-    const lyrics = change.lyrics;
+    const lyrics = tagLyricsVariants(change.lyrics);
     if (file.getFormat() === 'MP3') {
+      // The WASI snapshot otherwise replays old lyrics as text properties
+      // alongside the raw frame replacements, leaving stray TXXX frames.
+      file.setLyrics([]);
+      for (const key of describedLyricsProperties(before)) {
+        file.removeProperty(key);
+      }
       // setLyrics() is text-only in 2.4.0: raw USLT retains the language.
-      file.setId3v2Frames('USLT', [Buffer.concat([
-        Buffer.from([3]),
-        Buffer.from(language(lyrics)),
-        Buffer.from([0]),
-        Buffer.from(lyrics.text),
-      ])]);
-      file.setId3v2Frames('SYLT', lyrics.synced ? [syncBody(lyrics)] : []);
-    } else file.setLyrics([{ text: lyrics.text }]);
+      file.setId3v2Frames(
+        'USLT',
+        lyrics.map((entry) =>
+          Buffer.concat([
+            Buffer.from([3]),
+            Buffer.from(language(entry)),
+            Buffer.from(entry.description),
+            Buffer.from([0]),
+            Buffer.from(entry.text),
+          ])
+        ),
+      );
+      file.setId3v2Frames(
+        'SYLT',
+        lyrics.filter((entry) => entry.synced).map(syncBody),
+      );
+    } else file.setLyrics(lyrics.map((entry) => ({ text: entry.text })));
   }
   await file.saveToFile();
 }
@@ -168,34 +230,59 @@ function verifyRequested(
     ) throw new Error('Tag write did not embed the exact chosen picture');
   }
   if (!change.lyrics) return;
-  const lyrics = change.lyrics;
+  const lyrics = tagLyricsVariants(change.lyrics);
   const tags = Object.values(meta.native).flat().filter((tag) =>
     lyricsKey.test(tag.id)
   );
   const textTags = tags.filter((tag) => tag.id !== 'SYLT');
-  const value = textTags[0]?.value as string | ILyricsTag | undefined;
   if (
-    textTags.length !== 1 ||
-    (typeof value === 'string' ? value : value?.text) !== lyrics.text ||
-    (mp3 && (value as ILyricsTag)?.language !== language(lyrics))
+    !isDeepStrictEqual(
+      textTags.map((tag) => {
+        const value = tag.value as string | ILyricsTag;
+        return JSON.stringify({
+          text: typeof value === 'string' ? value : value.text,
+          ...(mp3
+            ? {
+              language: (value as ILyricsTag).language,
+              description: (value as ILyricsTag).descriptor ?? '',
+            }
+            : {}),
+        });
+      }).sort(),
+      lyrics.map((entry) =>
+        JSON.stringify({
+          text: entry.text,
+          ...(mp3
+            ? {
+              language: language(entry),
+              description: entry.description,
+            }
+            : {}),
+        })
+      ).sort(),
+    )
   ) throw new Error('Tag write did not embed the exact chosen lyrics');
   if (mp3) {
     const synced = tags.filter((tag) => tag.id === 'SYLT');
-    const value = synced[0]?.value as ILyricsTag | undefined;
-    if (
-      synced.length !== (lyrics.synced ? 1 : 0) ||
-      (lyrics.synced && (
-        value?.language !== language(lyrics) || value?.timeStampFormat !== 2 ||
-        value?.contentType !== 1 ||
-        !isDeepStrictEqual(
+    const expected = lyrics.filter((entry) => entry.synced);
+    if (synced.length !== expected.length) {
+      throw new Error('Tag write did not embed the exact chosen SYLT');
+    }
+    for (const entry of expected) {
+      const value = synced.find((tag) =>
+        (tag.value as ILyricsTag).descriptor === entry.description
+      )?.value as ILyricsTag | undefined;
+      if (
+        value?.language !== language(entry) || value?.timeStampFormat !== 2 ||
+        value?.contentType !== 1 || !isDeepStrictEqual(
           value?.syncText,
-          lyrics.synced.map((part) => ({
+          entry.synced!.map((part) => ({
             text: part.text,
             timestamp: part.timeMs,
           })),
         )
-      ))
-    ) throw new Error('Tag write did not embed the exact chosen SYLT');
+      ) throw new Error('Tag write did not embed the exact chosen SYLT');
+    }
   }
 }
 
@@ -216,7 +303,7 @@ export function createTagWriter(options: { editCopy?: typeof editCopy } = {}) {
     }
     await access(path, constants.W_OK);
     const beforeMeta = await parseFile(path);
-    const beforeProperties = await properties(path, change);
+    const beforeProperties = await properties(path, change, beforeMeta);
     const media = createMedia();
     const beforeFingerprint = await media.fingerprint(path);
     if (!beforeFingerprint.fingerprint) throw new Error('No afp/1 fingerprint');
@@ -234,7 +321,7 @@ export function createTagWriter(options: { editCopy?: typeof editCopy } = {}) {
       // trailer from that snapshot; restore its exact bytes after the save.
       if (trailer) await restoreId3v1(temporary, new Uint8Array());
       signal?.throwIfAborted();
-      await edit(temporary, change);
+      await edit(temporary, change, beforeMeta);
       if (trailer) await restoreId3v1(temporary, trailer);
       signal?.throwIfAborted();
       if (
@@ -248,7 +335,7 @@ export function createTagWriter(options: { editCopy?: typeof editCopy } = {}) {
       const afterMeta = await parseFile(temporary);
       if (
         !isDeepStrictEqual(
-          await properties(temporary, change),
+          await properties(temporary, change, afterMeta),
           beforeProperties,
         ) ||
         !isDeepStrictEqual(

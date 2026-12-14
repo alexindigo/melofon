@@ -8,6 +8,7 @@ import { extname } from 'node:path';
 import type { Media } from './media.ts';
 import type { FileSource } from './file-source.ts';
 import type { Sessions } from './sessions.ts';
+import { ownResponseBody } from './response-body.ts';
 import { type Log, scopedLog } from './logging.ts';
 import {
   type ClientCapabilities,
@@ -19,6 +20,7 @@ import {
 export interface StreamFile {
   path: string;
   isVideo: boolean;
+  release?(): Promise<void>;
 }
 export interface StreamOptions {
   timeOffset?: number;
@@ -50,7 +52,7 @@ export interface StreamService {
   source: FileSource;
   file(
     request: Request,
-    path: string,
+    path: string | StreamFile,
   ): Promise<Response>;
   play(
     request: Request,
@@ -131,7 +133,20 @@ export function createStream(
       }
     }
     const response = await serveFile(request, path);
-    const probe = await media.probe(path);
+    let probe: Awaited<ReturnType<Media['probe']>>;
+    try {
+      probe = await media.probe(path);
+    } catch (error) {
+      try {
+        await response.body?.cancel(error);
+      } catch (cleanup) {
+        throw new AggregateError(
+          [error, cleanup],
+          'File probe and cleanup failed',
+        );
+      }
+      throw error;
+    }
     if (probe.durationMs !== null) {
       response.headers.set(
         'X-Content-Duration',
@@ -201,7 +216,12 @@ export function createStream(
       signal: request.signal,
     });
     if (!audio) return null;
-    return new Response(audio.stream, { headers });
+    const body = ownResponseBody(
+      audio.stream,
+      () => audio.completion,
+      request.signal,
+    );
+    return new Response(body.stream, { headers });
   };
   const prepare = async (
     file: StreamFile,
@@ -216,9 +236,50 @@ export function createStream(
       hasVideo: file.isVideo || probe.hasVideo,
     });
   };
-  return {
+  async function releaseFailure(
+    file: StreamFile,
+    error: unknown,
+  ): Promise<never> {
+    try {
+      await file.release?.();
+    } catch (cleanup) {
+      throw new AggregateError(
+        [error, cleanup],
+        'Stream and generation release failed',
+      );
+    }
+    throw error;
+  }
+  async function withFile<T extends Response | null>(
+    request: Request,
+    file: StreamFile,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    let response: T;
+    try {
+      response = await work();
+    } catch (error) {
+      return releaseFailure(file, error);
+    }
+    if (!response?.body || response.status >= 400) {
+      await file.release?.();
+      return response;
+    }
+    const body = ownResponseBody(
+      response.body,
+      () => file.release?.(),
+      request.signal,
+    );
+    return new Response(body.stream, response) as T;
+  }
+  const service: StreamService = {
     source,
-    file: fixed,
+    file(request, source) {
+      const file = typeof source === 'string'
+        ? { path: source, isVideo: false }
+        : source;
+      return withFile(request, file, () => fixed(request, file.path));
+    },
     async play(request, file, format, maxBitRateKbps, options) {
       if (format === 'raw') return fixed(request, file.path);
       const ceiling = limit(maxBitRateKbps);
@@ -368,6 +429,27 @@ export function createStream(
       return await serve(request, file, decision, {
         timeOffset: offset,
       }) ?? new Response('Cannot create media stream', { status: 500 });
+    },
+  };
+  // Only public boundaries own a generation. Internal prepare/serve/fixed
+  // helpers borrow it and must not release it while their caller still works.
+  return {
+    ...service,
+    play: (request, file, ...args) =>
+      withFile(request, file, () => service.play(request, file, ...args)),
+    session: (request, file, ...args) =>
+      withFile(request, file, () => service.session(request, file, ...args)),
+    negotiated: (request, file, ...args) =>
+      withFile(request, file, () => service.negotiated(request, file, ...args)),
+    async decision(file, ...args) {
+      let result;
+      try {
+        result = await service.decision(file, ...args);
+      } catch (error) {
+        return releaseFailure(file, error);
+      }
+      await file.release?.();
+      return result;
     },
   };
 }

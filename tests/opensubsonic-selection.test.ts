@@ -11,6 +11,7 @@ import { createAnnotation } from '../src/annotation.ts';
 import { createListens } from '../src/listens.ts';
 import { createUserService } from '../src/user.ts';
 import { loadLayers } from '../src/layers.ts';
+import { createHatData } from '../src/hat-data.ts';
 import { createState } from '../src/state.ts';
 import { facade } from '../src/facade.ts';
 
@@ -116,6 +117,7 @@ async function setup(large = false) {
   }
   const library = createLibrary(store);
   const bag = {
+    hatData: createHatData(store, cfg),
     state: createState(store),
     cfg,
     libraries,

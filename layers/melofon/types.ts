@@ -310,7 +310,7 @@ export interface HatContext {
     stream: {
       session(
         request: Request,
-        file: { path: string; isVideo: boolean },
+        file: { path: string; isVideo: boolean; release?(): Promise<void> },
         caller: string,
         sessionId: string,
         options?: {

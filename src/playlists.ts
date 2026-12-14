@@ -6,6 +6,7 @@ import type { PageWindow } from './store/paging.ts';
 import type {
   PlaylistPage,
   PlaylistPageOptions,
+  PlaylistPublication,
   PlaylistRow,
   PlaylistUpdate,
   PlaylistWithTracks,
@@ -19,8 +20,11 @@ export interface Playlists {
     songId: string,
     opts: PlaylistPageOptions,
   ): Promise<PlaylistPage | null>;
-  /** Own-only view used by OwnTone, even when the seeded user is admin. */
+  /** Own-only view for username-based callers. */
   list(username: string): Promise<PlaylistRow[]>;
+  /** Stable-account own-only access, including for admins and missing users. */
+  listOwnedBy(userId: string): Promise<PlaylistRow[]>;
+  getOwnedBy(userId: string, id: string): Promise<PlaylistWithTracks | null>;
   visible(
     username: string,
     forUsername?: string,
@@ -54,11 +58,19 @@ export interface Playlists {
 }
 
 export function createPlaylists(store: Store, notify?: Notify): Playlists {
-  async function changed(username: string, id: string) {
-    const owner = notify && await store.users.idForName(username);
-    if (owner) {
-      notify!.emit(['library'], { playlists: [id] }, { userId: owner });
+  function changed({ before, after, ownerIsAdmin }: PlaylistPublication) {
+    if (!notify) return;
+    const row = after ?? before;
+    if (!row) return;
+    const keys = { playlists: [row.id] };
+    if (before?.public || after?.public) {
+      notify.emit(['library'], keys, 'all');
+      return;
     }
+    if (!ownerIsAdmin) {
+      notify.emit(['library'], keys, { userId: row.ownerId });
+    }
+    notify.emit(['library'], keys, 'admins');
   }
   async function visibleRow<T extends PlaylistRow>(
     username: string,
@@ -96,6 +108,8 @@ export function createPlaylists(store: Store, notify?: Notify): Playlists {
       );
     },
     list: (username) => store.playlists.list(username),
+    listOwnedBy: (userId) => store.playlists.listOwnedBy(userId),
+    getOwnedBy: (userId, id) => store.playlists.getOwnedBy(userId, id),
     async visible(username, forUsername) {
       const user = await store.users.profile(username);
       if (user === null) return null;
@@ -134,8 +148,8 @@ export function createPlaylists(store: Store, notify?: Notify): Playlists {
         trackIds,
         public_,
       );
-      await changed(username, result.id);
-      return result;
+      changed(result);
+      return result.after;
     },
     async setTracks(username, id, trackIds, public_) {
       const row = await writable(username, id);
@@ -146,15 +160,15 @@ export function createPlaylists(store: Store, notify?: Notify): Playlists {
         trackIds,
         public_,
       );
-      if (result) await changed(username, id);
-      return result;
+      if (result) changed(result);
+      return result?.after ?? null;
     },
     async update(username, id, opts) {
       const row = await writable(username, id);
       if (row === null || row === 'forbidden') return row;
       const result = await store.playlists.update(username, id, opts);
-      if (result) await changed(username, id);
-      return result;
+      if (result) changed(result);
+      return result?.after ?? null;
     },
     async delete(username, id) {
       const row = await get(username, id);
@@ -163,7 +177,9 @@ export function createPlaylists(store: Store, notify?: Notify): Playlists {
         row.owner !== username &&
         (await store.users.profile(username))?.role !== 'admin'
       ) return 'forbidden';
-      return await store.playlists.delete(row.owner, id);
+      const deleted = await store.playlists.delete(row.owner, id);
+      if (deleted) changed(deleted);
+      return deleted !== null;
     },
   };
 }

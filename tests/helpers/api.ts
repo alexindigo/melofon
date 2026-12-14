@@ -297,6 +297,9 @@ export async function apiFixture(
         },
       });
     };
+    // Fixture observations begin after declaration-time initialization.
+    await f.state.describe();
+    settingNotifications.length = 0;
     return {
       ...f,
       notify,

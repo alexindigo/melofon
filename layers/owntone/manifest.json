@@ -2,5 +2,14 @@
   "port": [3689, 3688],
   "api": "/api",
   "notify": "",
-  "artwork": "/artwork"
+  "artwork": "/artwork",
+  "settings": {
+    "owntone.user": {
+      "type": "string",
+      "reference": "user",
+      "seed": "firstAdmin",
+      "title": "Acting account",
+      "description": "Stable user ID for OwnTone playlist access. Reset disables account access."
+    }
+  }
 }

@@ -19,6 +19,7 @@ import { createPublicAddress } from '../src/public-address.ts';
 import { createAnnotation } from '../src/annotation.ts';
 import { createListens } from '../src/listens.ts';
 import { loadLayers } from '../src/layers.ts';
+import { createHatData } from '../src/hat-data.ts';
 import { facade } from '../src/facade.ts';
 
 const config = (dataDir: string) => ({
@@ -52,6 +53,7 @@ async function api(store: Store, dir: string) {
     core,
     await loadLayers({
       app: {
+        hatData: createHatData(store, cfg),
         cfg,
         state,
         library,

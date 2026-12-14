@@ -3,6 +3,7 @@
 import { assert, assertEquals } from '@std/assert';
 import { pathfinder } from '@pathfinder/pathfinder';
 import { facade } from '../src/facade.ts';
+import { createHatData } from '../src/hat-data.ts';
 import { loadLayers } from '../src/layers.ts';
 import { createState } from '../src/state.ts';
 import { openStore } from '../src/store/index.ts';
@@ -239,6 +240,8 @@ Deno.test('H1 encoded form credentials, scalar precedence and repeated IDs reach
       core,
       await loadLayers({
         app: {
+          store,
+          hatData: createHatData(store, cfg),
           state,
           shares: createShares(store, state, library, createPlaylists(store)),
           cfg,

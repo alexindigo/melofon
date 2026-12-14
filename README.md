@@ -123,7 +123,7 @@ scripts/test --select origin/master
 Pull requests and pushes to `master` run the same checks, native build and
 probes. CI prepares dependencies once, verifies they resolve offline, then
 restores the helper and Deno/npm caches into eight separate shard jobs. Shards
-use `--cached-only`; the combined summary fails if any shard or the browser job
+use `--cached-only`; the combined summary fails if any shard, browser or final-image job
 fails or has no result. Use `scripts/test --shards 8` locally to match the
 grouping and resource limits.
 
@@ -143,15 +143,58 @@ podman build --target browser --build-arg BROWSER_BASE=localhost/melofon-dev:loc
 scripts/test-browser localhost/melofon-browser:local
 ```
 
-### Real AirPlay qualification (opt-in, VM only)
+### Final production image smoke
+
+From the checkout root on the approved rootless Podman build host:
+
+```bash
+scripts/test-production
+```
+
+This builds the Dockerfile's default final stage and pins its image ID. The
+application runs its default command with its own code and dependencies; only
+test data, fixture music and scratch are mounted. A separate dev-image consumer
+uses `http://melofon.home:8000` on an internal project network, with discovery
+disabled. Each container is limited to 1 CPU, 2 GiB without swap and 512 processes.
+
+The smoke checks wizard setup and exit 75, env-seeded installation, authenticated
+scan, exact direct bytes and independently decoded negotiated MP3, then account,
+library, playlist, setting and media reads after a clean restart. An image-local
+probe loads and closes RAOP FFI and confirms the mapped library path. This proves
+native loading, not speaker playback.
+
+It also builds the final image from an exact archive of v0.3.0, commit
+`5708f373535a1aaa4b6950853646344f0a2d01d9`. That object must exist locally
+(fetch release history first; shallow clones may need `git fetch --unshallow`).
+The old image creates and reads back an account, scanned fixture, playlist,
+nondefault setting and saved client queue through HTTP. After a clean old-image
+shutdown, the current image opens the same data without credential seeds and
+checks retained IDs, playlist ownership/entries, setting, exact queue facts and
+timestamp, revision 1, and independently decoded media. The checks repeat after
+a current-image restart. This covers representative v0.3.0 data, not arbitrary
+historical upgrades or downgrades. The run-owned source archive is removed after
+the build, including on failure; no old checkout or registry image is required.
+
+CI runs this as an independent required job with full checkout history.
+The old commit, both image IDs and assertion summary
+are printed; failed-run logs remain under `.test-tmp/production.*`, successful
+scratch is removed, and task-owned containers/networks are cleaned up on exit.
+
+### Real AirPlay qualification (opt-in, isolated target only)
 
 `tests/airplay-real-qualification.test.ts` is ignored unless
 `MELOFON_QUALIFY_REAL=1`. Ordinary `scripts/test` runs do not forward this flag
 or the private configuration and never select a household speaker. Do not run
 the enabled test on a physical host or in the ordinary devcontainer. Use a
-dedicated real-device VM with this checkout bind-mounted, the normal native/media
-dependencies installed, and `melofon.home` resolving to the VM's non-loopback IP.
-There is no provisioned real-device VM yet; hardware qualification is pending.
+separately authorized real-device VM or dedicated project LXC on the home network,
+with the normal native/media dependencies installed and `melofon.home` resolving
+to the guest's non-loopback IP. A VM can bind-mount the checkout; the dedicated
+LXC route receives an exact committed source archive, checksum-verified at both
+ends. Historical qualification used the dedicated LXC route.
+Historical arbat testing passed nine real-device protocol scenarios in November
+2026, with separate user-confirmed real-music listening. Recovery and endurance
+acceptance remain open. Those observations do not qualify the current branch,
+other receivers or physical multi-room synchronization.
 
 The enabled test takes exclusive control of **one explicitly named receiver**,
 plays generated low-amplitude patterns at your chosen absolute `volume`, then
@@ -171,7 +214,7 @@ fail separately from unreachable hardware. The test uses the retained-session
 
 Create the evidence directory outside the checkout and separate from private
 data. Put this JSON in a private file outside the checkout, mode `0600` (all
-paths refer to the VM, and the model/firmware are operator-supplied facts):
+paths refer to the guest, and the model/firmware are operator-supplied facts):
 
 ```json
 {
@@ -187,7 +230,7 @@ paths refer to the VM, and the model/firmware are operator-supplied facts):
 }
 ```
 
-Run **inside that VM**, from the mounted checkout, after configuring credentials
+Run **inside that guest**, from its source workspace, after configuring credentials
 locally. This is deliberately separate from `scripts/test`:
 
 ```bash
@@ -509,8 +552,9 @@ owner's pending-read idle budget, without the resolution lifetime/byte caps.
 The server composes this resolver with ICY stripping and core-fed decoding for
 station and URL queue sources. One elected AirPlay pump opens the source for all
 selected receivers; pause, stop, next and output handoff cancel its network and
-decoder lifetime. Live title publication and source reconnect policy follow in
-separate stage-2 items.
+decoder lifetime. Live title publication is described under
+[Now-playing expiry](#now-playing-expiry); source reconnect behavior and its
+settings are described under [Web source recovery](#web-source-recovery).
 
 OwnTone `POST /api/queue/items/add` accepts explicit HTTP(S) URLs alongside
 library URIs, including LAN announcement URLs. Core resolves the complete batch
@@ -754,6 +798,14 @@ Animate only playing positions from that anchor, not from the last report time.
 The native API identifies playlist owners, users reporting app playback, and
 known household playback commanders as `{id, username}`. Use the ID as the
 stable identity across renames. Saved queues follow the account ID, too.
+OwnTone uses the stable account ID in `owntone.user` for playlists, initially
+the first admin (including wizard-created accounts). Administrators can select
+another existing user through `PATCH /api/v1/admin/settings` with
+`{"changes":[{"key":"owntone.user","value":"USER-ID"}]}`.
+Renames and restarts retain that selection. Resetting the value to `null`
+disables playlist access, including after restart; a missing selected account
+also grants no access and never falls back to another account. Playlist lists
+remain own-only and lookup retains existing visibility rules.
 Read `/api/v1/me/queue` for the saved queue and its `version`. Pass that
 version as `expectedVersion` when replacing or clearing the queue to avoid
 overwriting a newer save. Refetch on the account-only `saved-queue` event.
@@ -922,9 +974,20 @@ works too. Other OpenSubsonic operations retain their authentication checks;
 discovery is unavailable on OwnTone-exclusive listens.
 
 JSON returns `subsonic-response.openSubsonicExtensions` as
-`[{"name":"formPost","versions":[1]}]`. XML repeats `openSubsonicExtensions`
-elements with a `name` attribute and `versions` children. Only `formPost` version1
-is advertised. This does not advertise missing operations or other extensions.
+an array of `{name, versions}` objects. XML repeats `openSubsonicExtensions`
+elements with a `name` attribute and `versions` children. The registry in
+`layers/opensubsonic/capabilities.ts` advertises:
+
+| # | Extension            | Versions |
+| - | -------------------- | -------- |
+| 1 | `formPost`           | 1        |
+| 2 | `transcodeOffset`    | 1        |
+| 3 | `transcoding`        | 1        |
+| 4 | `songLyrics`         | 1, 2     |
+| 5 | `indexBasedQueue`    | 1        |
+| 6 | `playbackReport`     | 1        |
+| 7 | `topSongsByArtistId` | 1        |
+| 8 | `getPodcastEpisode`  | 1        |
 
 Existing GET/POST operations accept `application/x-www-form-urlencoded` arguments,
 including percent-encoded credentials/text and repeated fields such as star `id`.
@@ -960,6 +1023,25 @@ Synced lines may supply an exact `end` in milliseconds. An entry may define
 either simple `cues` or separate `vocals` (`agentId`, `text`, optional
 `start`/`end`, and `cues`). In each vocal part, cue byte offsets are inclusive
 UTF-8 positions into that part's `text`, not into the combined line.
+
+Core acceptance supports `decisions.accept(candidateId, {lyricsEntries: [0, 2]})`.
+Indexes select one or several variants in proposal order; omitting the option
+selects the whole proposal. Empty, repeated and out-of-range indexes are rejected.
+Completely identical selected entries are saved once, keeping the first in
+proposal order. Differences in language spelling, timing or any rich field remain
+separate. A subset or deduplicated selection has its own immutable candidate and
+queued job, retaining the unchanged original proposal and its hash. There is no
+candidate acceptance HTTP endpoint or UI yet.
+
+Publication verifies every selected variant before replacing the track. MP3 uses
+separate USLT frames and paired SYLT projections; other containers use TagLib's
+lyrics array. A write that cannot retain the complete collection fails without
+accepting the candidate. One variant uses the existing `.lrc`/`.txt` sidecar;
+several use `<stem>.lyrics-<exact-variant-hash>.lrc` or `.txt`. These managed
+sidecars are read together when no lyrics are embedded, ahead of loose sidecars.
+Rich fields that ordinary LRC cannot retain use a validated `[melofon-v1:...]`
+metadata header followed by readable lyrics. Old native entries and sidecar bytes
+are archived before replacement.
 
 ## OpenSubsonic versions, logins and JSONP
 

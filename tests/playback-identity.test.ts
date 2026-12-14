@@ -1,5 +1,9 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
-import { createPlayback, type QueueCopySnapshot } from '../src/playback.ts';
+import {
+  createPlayback,
+  type QueueCopyCapture,
+  type QueueCopySnapshot,
+} from '../src/playback.ts';
 import { createPlayer } from '../src/player.ts';
 import { PlaybackError, QueueConflictError } from '../src/playback-errors.ts';
 import type { QueueMedia } from '../src/queue-source.ts';
@@ -51,6 +55,120 @@ function cancelled(error: unknown) {
   assert(error instanceof PlaybackError);
   assertEquals(error.code, 'playback_cancelled');
 }
+
+for (const mode of ['replace', 'add'] as const) {
+  for (const position of [730, undefined]) {
+    Deno.test(`queue copy ${mode} detaches facts and resolves captured position ${position}`, async () => {
+      const f = fixture();
+      const receipt = Promise.withResolvers<number | undefined>();
+      const capture: QueueCopyCapture = {
+        ...snapshot('captured'),
+        positionMs: 120,
+        position: receipt.promise,
+      };
+      f.player.restore({
+        queue: f.player.queue().items,
+        currentIndex: 0,
+        positionMs: 240,
+        state: 'pause',
+        repeat: 'off',
+        consume: false,
+        shuffle: false,
+      });
+      const copy = f.playback.queueImport(
+        capture,
+        { mode },
+        undefined,
+        publish,
+      );
+      try {
+        assert(capture.items[0].facts.kind === 'web');
+        capture.items[0].facts.title = 'mutated after admission';
+        capture.positionMs = 999;
+        capture.repeat = 'all';
+        assertEquals(f.playback.queueView().items.length, 2);
+        receipt.resolve(position);
+        await copy;
+        assertEquals(
+          f.playback.playerView().itemProgressMs,
+          mode === 'replace' ? position ?? 120 : 240,
+        );
+        const copied = f.playback.queueView().items.at(-1)!;
+        assert(copied.facts.kind === 'web');
+        assertEquals(copied.facts.title, 'captured');
+        assertEquals(f.playback.queueCopyView().repeat, 'off');
+      } finally {
+        receipt.resolve(position);
+        await Promise.allSettled([copy]);
+        await f.playback.close();
+      }
+    });
+  }
+}
+
+Deno.test('held copy receipt yields to newer destination intent without waiting for the source', async () => {
+  const f = fixture();
+  const receipt = Promise.withResolvers<number>();
+  const copy = f.playback.queueImport(
+    { ...snapshot('obsolete'), position: receipt.promise },
+    { mode: 'replace' },
+    undefined,
+    publish,
+  ).then(() => null, (error) => error);
+  try {
+    await turns();
+    f.playback.stop();
+    cancelled(await copy);
+    assertEquals(
+      f.playback.queueView().items.map((item) => item.reference),
+      f.entries.map((item) => item.reference),
+    );
+  } finally {
+    receipt.resolve(730);
+    await copy;
+    await f.playback.close();
+  }
+});
+
+Deno.test('rejected copy position publishes nothing; ordinary snapshots need no receipt', async () => {
+  const f = fixture();
+  const receipt = Promise.withResolvers<number>();
+  let published = false;
+  const before = f.playback.queueView();
+  const copy = assertRejects(
+    () =>
+      f.playback.queueImport(
+        { ...snapshot('rejected'), position: receipt.promise },
+        { mode: 'replace' },
+        undefined,
+        (change) => {
+          published = true;
+          return publish(change);
+        },
+      ),
+    Error,
+    'capture failed',
+  );
+  try {
+    // Attach the ordered consumer before rejecting the test-owned receipt.
+    await turns();
+    receipt.reject(new Error('capture failed'));
+    await copy;
+    assertEquals(published, false);
+    assertEquals(f.playback.queueView(), before);
+    await f.playback.queueImport(
+      { ...snapshot('plain'), positionMs: 420 },
+      { mode: 'replace' },
+      undefined,
+      publish,
+    );
+    assertEquals(f.playback.playerView().itemProgressMs, 420);
+  } finally {
+    receipt.resolve(0);
+    await Promise.allSettled([copy]);
+    await f.playback.close();
+  }
+});
 
 Deno.test('identity replacement follows a moved occurrence and never a reused position', () => {
   const player = createPlayer();

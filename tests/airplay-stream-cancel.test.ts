@@ -20,7 +20,7 @@ import { createLibraries } from '../src/libraries.ts';
 import { createNowPlaying } from '../src/nowplaying.ts';
 import { scanLibrary } from '../src/scan.ts';
 import type { ConnectionStrategy } from '../src/connection-strategy.ts';
-import { wireInt } from '../layers/owntone/payloads.ts';
+import { preferredWireInt as wireInt } from '../layers/owntone/payloads.ts';
 
 function pcm(frames: number, seed: number) {
   const bytes = new Uint8Array(frames * 4), view = new DataView(bytes.buffer);

@@ -92,6 +92,16 @@ function statKey(stat: FileStat): string | null {
   return fields.some((n) => n === null) ? null : fields.join('/');
 }
 
+/** Only successful acquisition for the complete current signature is reusable. */
+export function fingerprintCacheHit(
+  stat: FileStat,
+  evidence: IdentityRow | undefined,
+): boolean {
+  const key = statKey(stat);
+  return key !== null && evidence?.fingerprint_scanned === true &&
+    statKey(evidence) === key;
+}
+
 function extOf(name: string): string {
   const idx = name.lastIndexOf('.');
   return idx === -1 ? '' : name.slice(idx).toLowerCase();
@@ -237,7 +247,9 @@ export async function scanLibrary(
     if (byPath.has(key)) throw new Error('duplicate retained identity path');
     byPath.set(key, row);
     const cacheKey = statKey(row);
-    if (cacheKey !== null) byStat.set(cacheKey, row);
+    if (cacheKey !== null && fingerprintCacheHit(row, row)) {
+      byStat.set(cacheKey, row);
+    }
     if (row.fingerprint !== null) {
       const group = byFingerprint.get(row.fingerprint) ?? [];
       group.push(row);
@@ -259,6 +271,38 @@ export async function scanLibrary(
   const coverPictures = new Map<string, LocalVersion>();
   const songLyrics = new Map<FileIn, LyricsSource[]>();
   let skipped = 0;
+
+  async function acquireFingerprint(
+    abs: string,
+    libraryId: string,
+    rel: string,
+    stat: FileStat,
+    previous: IdentityRow | undefined,
+  ): Promise<AudioFingerprint & { fingerprintScanned: boolean }> {
+    const key = statKey(stat);
+    const cached = fingerprintCacheHit(stat, previous)
+      ? previous
+      : key === null
+      ? undefined
+      : byStat.get(key);
+    if (cached !== undefined && fingerprintCacheHit(stat, cached)) {
+      return {
+        fingerprint: cached.fingerprint,
+        pcmMd5: cached.pcm_md5,
+        fingerprintScanned: true,
+      };
+    }
+    try {
+      const audio = await fallbackMedia().fingerprint(abs);
+      check();
+      return { ...audio, fingerprintScanned: true };
+    } catch (error) {
+      check();
+      log.event('scan_fingerprint_failed', { path: abs, error });
+      problem(libraryId, rel, 'fingerprint_failed', error);
+      return { fingerprint: null, pcmMd5: null, fingerprintScanned: false };
+    }
+  }
 
   for (const source of sources) {
     check();
@@ -335,7 +379,14 @@ export async function scanLibrary(
             statKey(old.stat) === cacheKey
           ) {
             using _readable = await Deno.open(abs, { read: true });
-            const file: FileIn = { ...old, path: abs, stat };
+            const audio = await acquireFingerprint(
+              abs,
+              source.id,
+              rel,
+              stat,
+              previous,
+            );
+            const file: FileIn = { ...old, ...audio, path: abs, stat };
             if (old.video) {
               file.video = await videoDetails(
                 abs,
@@ -368,23 +419,13 @@ export async function scanLibrary(
             skipped++;
             continue;
           }
-          const cached = cacheKey === null
-            ? undefined
-            : previous && statKey(previous) === cacheKey
-            ? previous
-            : byStat.get(cacheKey);
-          let audio: AudioFingerprint;
-          if (cached !== undefined) {
-            audio = { fingerprint: cached.fingerprint, pcmMd5: cached.pcm_md5 };
-          } else {
-            try {
-              audio = await fallbackMedia().fingerprint(abs);
-            } catch (error) {
-              audio = { fingerprint: null, pcmMd5: null };
-              log.event('scan_fingerprint_failed', { path: abs, error });
-              problem(source.id, rel, 'fingerprint_failed', error);
-            }
-          }
+          const audio = await acquireFingerprint(
+            abs,
+            source.id,
+            rel,
+            stat,
+            previous,
+          );
 
           let title: string | undefined;
           let trackArtist: string | undefined;

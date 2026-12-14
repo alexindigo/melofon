@@ -19,7 +19,7 @@ import { createPlaylists } from '../src/playlists.ts';
 import { createNowPlaying } from '../src/nowplaying.ts';
 import { createPlayback, type Playback } from '../src/playback.ts';
 import { createOutputs, createPlayer, type Outputs } from '../src/player.ts';
-import { wireInt } from '../layers/owntone/payloads.ts';
+import { preferredWireInt as wireInt } from '../layers/owntone/payloads.ts';
 import { rawSql } from '../src/store/testing.ts';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

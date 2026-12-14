@@ -118,9 +118,28 @@ jobs:
       - name: Run both native browser media cases
         run: scripts/test-browser localhost/melofon-browser:ci
 
+  production:
+    name: Final production image consumers
+    runs-on: *runner
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build and exercise the final image
+        run: scripts/test-production | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: production-image-failure
+          path: .test-tmp/production.*/*.log
+          include-hidden-files: true
+          retention-days: 3
+
   summary:
     name: Combined test summary
-    needs: [prepare, test, browser]
+    needs: [prepare, test, browser, production]
     if: always()
     runs-on: *runner
     steps:
@@ -151,3 +170,10 @@ jobs:
         run: |
           printf '\nReal Chromium media tests (/, /music): %s\n' "$BROWSER_RESULT" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$BROWSER_RESULT" = success
+      - name: Include the final-image gate in the combined summary
+        if: always()
+        env:
+          PRODUCTION_RESULT: ${{ needs.production.result }}
+        run: |
+          printf '\nFinal production image consumers: %s\n' "$PRODUCTION_RESULT" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$PRODUCTION_RESULT" = success

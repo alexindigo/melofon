@@ -171,7 +171,13 @@ Deno.test('stream intent: current session prepares and executes without transpor
           {
             name: 'audioSamplerate',
             comparison: 'Equals',
-            values: ['22050'],
+            values: ['22050', '44100'],
+            required: true,
+          },
+          {
+            name: 'audioSamplerate',
+            comparison: 'LessThanEqual',
+            values: ['40000'],
             required: true,
           },
           {

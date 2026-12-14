@@ -7,15 +7,15 @@
 // 400. media_kind is accepted and ignored in this slice.
 import {
   albumArtistLabel,
-  albumArtistResolver,
-  albumPayload,
-  artistPayload,
+  albumPayloads,
+  artistPayloads,
   badRequest,
   browseArtists,
+  createPlaylistScope,
   paged,
   pagingParams,
-  playlistPayload,
-  trackPayload,
+  playlistPayloads,
+  trackPayloads,
 } from '#owntone/payloads.ts';
 import type { HatContext, HatRequest } from '#owntone/types.ts';
 
@@ -56,15 +56,12 @@ export default async (request: HatRequest, context: HatContext) => {
     if (gm === null) return badRequest();
     const genre = gm[1];
     if (wants('track')) {
-      const albumArtist = albumArtistResolver(context.app);
       const songs = await context.app.library.songsByGenre(genre, {
         size: ALL,
         offset: 0,
       });
       reply.tracks = paged(
-        await Promise.all(
-          songs.map(async (s) => trackPayload(s, await albumArtist(s.albumId))),
-        ),
+        await trackPayloads(context.app, songs),
         paging.offset,
         paging.limit,
       );
@@ -77,7 +74,7 @@ export default async (request: HatRequest, context: HatContext) => {
         offset: 0,
       });
       reply.albums = paged(
-        albums.map(albumPayload),
+        await albumPayloads(context.app, albums),
         paging.offset,
         paging.limit,
       );
@@ -94,9 +91,7 @@ export default async (request: HatRequest, context: HatContext) => {
         artistIds.has(a.id)
       );
       reply.artists = paged(
-        await Promise.all(
-          artists.map((a) => artistPayload(context.app, a)),
-        ),
+        await artistPayloads(context.app, artists),
         paging.offset,
         paging.limit,
       );
@@ -119,43 +114,34 @@ export default async (request: HatRequest, context: HatContext) => {
       songOffset: 0,
     });
     if (wants('track')) {
-      const albumArtist = albumArtistResolver(context.app);
       reply.tracks = paged(
-        await Promise.all(
-          found.songs.map(async (s) =>
-            trackPayload(s, await albumArtist(s.albumId))
-          ),
-        ),
+        await trackPayloads(context.app, found.songs),
         paging.offset,
         paging.limit,
       );
     }
     if (wants('artist')) {
       reply.artists = paged(
-        await Promise.all(
-          found.artists.map((a) => artistPayload(context.app, a)),
-        ),
+        await artistPayloads(context.app, found.artists),
         paging.offset,
         paging.limit,
       );
     }
     if (wants('album')) {
       reply.albums = paged(
-        found.albums.map(albumPayload),
+        await albumPayloads(context.app, found.albums),
         paging.offset,
         paging.limit,
       );
     }
   }
   if (wants('playlist')) {
-    const user = context.app.cfg.user;
-    const playlists = user === undefined
-      ? []
-      : (await context.app.playlists.list(user)).filter((p) =>
-        p.name.toLowerCase().includes(q)
-      );
+    const scope = await createPlaylistScope(context.app);
+    const playlists = scope.rows.filter((p) =>
+      p.name.toLowerCase().includes(q)
+    );
     reply.playlists = paged(
-      playlists.map(playlistPayload),
+      await playlistPayloads(context.app, playlists, scope),
       paging.offset,
       paging.limit,
     );

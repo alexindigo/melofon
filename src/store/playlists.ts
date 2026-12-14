@@ -32,6 +32,21 @@ export interface PlaylistWithTracks extends PlaylistRow {
   trackIds: string[];
 }
 
+/** Publication facts captured before commit in the exclusive store slot. */
+export interface PlaylistPublication<
+  Before = PlaylistWithTracks | null,
+  After = PlaylistWithTracks | null,
+> {
+  before: Before;
+  after: After;
+  ownerIsAdmin: boolean;
+}
+
+export type PlaylistMutation = PlaylistPublication<
+  PlaylistWithTracks,
+  PlaylistWithTracks
+>;
+
 export interface PlaylistUpdate {
   name?: string;
   comment?: string;
@@ -99,6 +114,26 @@ async function playlistSummary(q: Queries, id: string) {
   return row ? playlistOf(row) : null;
 }
 
+async function playlistRows(q: Queries, where: string): Promise<PlaylistRow[]> {
+  const rows = await q.all<PlaylistSqlRow>(
+    `${PLAYLIST_SELECT} WHERE ${where} ${PLAYLIST_GROUP} ORDER BY p.name, p.id`,
+  );
+  return rows.map(playlistOf);
+}
+
+async function publicationReceipt<Before, After>(
+  q: Queries,
+  ownerId: string,
+  before: Before,
+  after: After,
+): Promise<PlaylistPublication<Before, After>> {
+  const [owner] = await q.all<{ role: string }>(
+    `SELECT role FROM users WHERE id = ${esc(ownerId)}`,
+  );
+  if (!owner) throw new Error('unknown playlist owner');
+  return { before, after, ownerIsAdmin: owner.role === 'admin' };
+}
+
 async function trackIdsOf(q: Queries, playlistId: string): Promise<string[]> {
   const rows = await q.all<{ track_id: string }>(
     `SELECT pt.track_id FROM playlist_tracks pt JOIN files f ON f.id = pt.track_id
@@ -131,7 +166,7 @@ async function getOwned(
   const rows = await q.all<PlaylistSqlRow>(
     `${PLAYLIST_SELECT}
        WHERE p.id = ${esc(id)} AND p.user_id = ${esc(userId_)}
-        GROUP BY p.id, p.name, p.comment, u.id, u.name, p.public, p.created_at, p.changed_at`,
+         ${PLAYLIST_GROUP}`,
   );
   const row = rows[0];
   if (!row) return null;
@@ -187,11 +222,16 @@ export function createPlaylistsStore(engine: Engine) {
     list(username?: string, includePublic = false): Promise<PlaylistRow[]> {
       return engine.exclusive(async (q) => {
         const where = await visiblePlaylists(q, username, includePublic);
-        const rows = await q.all<PlaylistSqlRow>(
-          `${PLAYLIST_SELECT} WHERE ${where} ${PLAYLIST_GROUP} ORDER BY p.name, p.id`,
-        );
-        return rows.map(playlistOf);
+        return playlistRows(q, where);
       });
+    },
+    listOwnedBy(userId: string): Promise<PlaylistRow[]> {
+      return engine.exclusive((q) =>
+        playlistRows(q, `p.user_id = ${esc(userId)}`)
+      );
+    },
+    getOwnedBy(userId: string, id: string): Promise<PlaylistWithTracks | null> {
+      return engine.exclusive((q) => getOwned(q, userId, id));
     },
     page(pageWindow: PageWindow, username?: string): Promise<PlaylistPage> {
       return engine.exclusive(async (q) => {
@@ -242,7 +282,7 @@ export function createPlaylistsStore(engine: Engine) {
       name: string,
       trackIds: string[],
       public_ = false,
-    ): Promise<PlaylistWithTracks> {
+    ): Promise<PlaylistPublication<null, PlaylistWithTracks>> {
       return engine.exclusive(async (q) => {
         const userId_ = await requireUserId(q, username);
         const id = crypto.randomUUID();
@@ -255,12 +295,14 @@ export function createPlaylistsStore(engine: Engine) {
             }, now(), now(), ${public_})`,
           );
           await rewriteTracks(q, id, trackIds);
+          const after = (await getOwned(q, userId_, id))!;
+          const receipt = await publicationReceipt(q, userId_, null, after);
           await q.run('COMMIT');
+          return receipt;
         } catch (err) {
           await q.run('ROLLBACK');
           throw err;
         }
-        return (await getOwned(q, userId_, id))!;
       });
     },
     setTracks(
@@ -268,10 +310,11 @@ export function createPlaylistsStore(engine: Engine) {
       id: string,
       trackIds: string[],
       public_?: boolean,
-    ): Promise<PlaylistWithTracks | null> {
+    ): Promise<PlaylistMutation | null> {
       return engine.exclusive(async (q) => {
         const userId_ = await requireUserId(q, username);
-        if ((await getOwned(q, userId_, id)) === null) return null;
+        const before = await getOwned(q, userId_, id);
+        if (before === null) return null;
         await q.run('BEGIN TRANSACTION');
         try {
           await rewriteTracks(q, id, trackIds);
@@ -281,19 +324,21 @@ export function createPlaylistsStore(engine: Engine) {
             );
           }
           await bumpChanged(q, id);
+          const after = (await getOwned(q, userId_, id))!;
+          const receipt = await publicationReceipt(q, userId_, before, after);
           await q.run('COMMIT');
+          return receipt;
         } catch (err) {
           await q.run('ROLLBACK');
           throw err;
         }
-        return await getOwned(q, userId_, id);
       });
     },
     update(
       username: string,
       id: string,
       opts: PlaylistUpdate,
-    ): Promise<PlaylistWithTracks | null> {
+    ): Promise<PlaylistMutation | null> {
       return engine.exclusive(async (q) => {
         const userId_ = await requireUserId(q, username);
         const existing = await getOwned(q, userId_, id);
@@ -348,30 +393,37 @@ export function createPlaylistsStore(engine: Engine) {
             await rewriteTracks(q, id, trackIds);
           }
           await bumpChanged(q, id);
+          const after = (await getOwned(q, userId_, id))!;
+          const receipt = await publicationReceipt(q, userId_, existing, after);
           await q.run('COMMIT');
+          return receipt;
         } catch (err) {
           await q.run('ROLLBACK');
           throw err;
         }
-        return await getOwned(q, userId_, id);
       });
     },
-    delete(username: string, id: string): Promise<boolean> {
+    delete(
+      username: string,
+      id: string,
+    ): Promise<PlaylistPublication<PlaylistWithTracks, null> | null> {
       return engine.exclusive(async (q) => {
         const userId_ = await requireUserId(q, username);
-        if ((await getOwned(q, userId_, id)) === null) return false;
+        const before = await getOwned(q, userId_, id);
+        if (before === null) return null;
         await q.run('BEGIN TRANSACTION');
         try {
           await q.run(
             `DELETE FROM playlist_tracks WHERE playlist_id = ${esc(id)}`,
           );
           await q.run(`DELETE FROM playlists WHERE id = ${esc(id)}`);
+          const receipt = await publicationReceipt(q, userId_, before, null);
           await q.run('COMMIT');
+          return receipt;
         } catch (err) {
           await q.run('ROLLBACK');
           throw err;
         }
-        return true;
       });
     },
   };

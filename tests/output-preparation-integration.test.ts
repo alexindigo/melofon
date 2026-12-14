@@ -24,7 +24,7 @@ import { scanLibrary } from '../src/scan.ts';
 import { createNowPlaying } from '../src/nowplaying.ts';
 import { createPersistence } from '../src/persistence.ts';
 import { apiFixture } from './helpers/api.ts';
-import { wireInt } from '../layers/owntone/payloads.ts';
+import { preferredWireInt as wireInt } from '../layers/owntone/payloads.ts';
 import type { NowPlaying } from '../src/nowplaying.ts';
 import type { State } from '../src/state.ts';
 import { airplayAnswer } from './mdns-builder.ts';
@@ -149,6 +149,7 @@ async function dnsReceiver(port: number) {
 
 const quietState: State = {
   declare() {},
+  userReference: () => Promise.resolve(null),
   getTyped(key) {
     if (key === 'airplay.mdns') return Promise.resolve(false);
     return this.get(key).then((value) => value ?? undefined);

@@ -7,10 +7,10 @@
 // expression stays unsupported (genre plays use the genre URI); unknown id
 // or genre -> 404; malformed uri or unsupported scheme -> 400.
 import {
-  albumArtistResolver,
   artistAlbums,
   badRequest,
   boolParam,
+  createPlaylistScope,
   findAlbumByWire,
   findArtistByWire,
   findPlaylistByWire,
@@ -18,7 +18,8 @@ import {
   intParam,
   notFound,
   playbackCommand,
-  queueItemPayload,
+  type PlaylistScope,
+  queueItemsPayload,
   sourceFrom,
 } from '#owntone/payloads.ts';
 import type {
@@ -34,6 +35,7 @@ async function songsForUri(
   context: HatContext,
   kind: string,
   id: string,
+  playlistScope?: PlaylistScope,
 ): Promise<SongRow[] | null> {
   const app = context.app;
   if (kind === 'track') {
@@ -55,11 +57,9 @@ async function songsForUri(
     }
     return songs;
   }
-  // playlist — OwnTone's are global, Melofon's are the seeded user's
-  if (app.cfg.user === undefined) return null;
-  const playlist = await findPlaylistByWire(app, id);
-  if (playlist === null) return null;
-  const full = await app.playlists.get(app.cfg.user, playlist.id);
+  // OwnTone's global view uses the selected account's playlist access.
+  if (!playlistScope) throw new Error('playlist scope is required');
+  const full = await findPlaylistByWire(app, id, playlistScope);
   if (full === null) return null;
   return (
     await Promise.all(full.trackIds.map((tid) => app.library.getSong(tid)))
@@ -70,11 +70,15 @@ export default async (request: HatRequest, context: HatContext) => {
   const uris = request.query.get('uris');
   if (uris === null) return badRequest(); // expression: not supported
   const references: QueueMediaRow['reference'][] = [];
+  let playlistScope: PlaylistScope | undefined;
   for (const raw of uris.split(',')) {
     const uri = raw.trim();
     const m = /^library:(track|album|artist|playlist):(\d+)$/.exec(uri);
     if (m !== null) {
-      const found = await songsForUri(context, m[1], m[2]);
+      if (m[1] === 'playlist' && playlistScope === undefined) {
+        playlistScope = await createPlaylistScope(context.app);
+      }
+      const found = await songsForUri(context, m[1], m[2], playlistScope);
       if (found === null) return notFound();
       references.push(
         ...found.map((song) => ({ kind: 'song' as const, id: song.id })),
@@ -121,21 +125,10 @@ export default async (request: HatRequest, context: HatContext) => {
     const positions = new Map(
       queue.items.map((entry, position) => [entry.id, position]),
     );
-    const albumArtist = albumArtistResolver(context.app);
     return {
       version: queue.version,
       count: added.length,
-      items: await Promise.all(
-        added.map(async (entry) =>
-          queueItemPayload(
-            entry,
-            positions.get(entry.id)!,
-            entry.facts.kind === 'song'
-              ? await albumArtist(entry.facts.song.albumId)
-              : null,
-          )
-        ),
-      ),
+      items: await queueItemsPayload(context.app, added, positions),
     };
   }, (result) => result);
 };

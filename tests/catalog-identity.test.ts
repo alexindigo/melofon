@@ -8,6 +8,7 @@ import { createLibraries } from '../src/libraries.ts';
 import { createLibrary } from '../src/library.ts';
 import { createAnnotation } from '../src/annotation.ts';
 import { createListens } from '../src/listens.ts';
+import { createPlaylists } from '../src/playlists.ts';
 import { seedFirstUser } from '../src/users.ts';
 
 const MP3 =
@@ -435,9 +436,161 @@ Deno.test('identity: failed fingerprints warn but still catalog and null never l
     await Deno.rename(`${t.root}/a.mp3`, `${t.root}/moved.mp3`);
     await scanLibrary(t.store, media, log);
     assertNotEquals((await catalog(t.db))[0].id, id);
+    assertEquals(events, [
+      'scan_fingerprint_failed',
+      'scan_fingerprint_failed',
+    ]);
     assertEquals(await t.identity.events({ limit: 10 }), []);
     assertEquals(await t.identity.duplicates(), []);
   } finally {
     await t.close();
+  }
+});
+
+for (const mode of ['full', 'quick'] as const) {
+  Deno.test(`identity: unchanged ${mode} scan recovers failed acquisition and rename keeps user joins`, async () => {
+    const t = await setup();
+    try {
+      let attempts = 0;
+      const media = {
+        ...t.media,
+        fingerprint(path: string) {
+          if (++attempts === 1) return Promise.reject(new Error('transient'));
+          return t.media.fingerprint(path);
+        },
+      };
+      await scanLibrary(t.store, media);
+      const [{ id }] = await catalog(t.db);
+      const first = await t.identity.firstSeen([id]);
+      await seedFirstUser(t.store, {
+        dataDir: '',
+        listen: undefined,
+        user: 'admin',
+        password: 'test',
+        secret: 'test-secret',
+      });
+      const annotation = createAnnotation(t.store);
+      const listens = createListens(t.store);
+      const playlists = createPlaylists(t.store);
+      assert(await annotation.star('admin', id));
+      assert(await annotation.setRating('admin', id, 5));
+      assert(await listens.record('admin', id, { source: 'test' }));
+      const playlist = await playlists.create('admin', 'Repeated', [id, id]);
+      const before = await playlists.get('admin', playlist.id);
+      await scanLibrary(t.store, media, undefined, undefined, { mode });
+      assertEquals(attempts, 2);
+      const [identity] = await t.store.catalog.identitySnapshot();
+      assert(identity.fingerprint !== null);
+      assertEquals(identity.fingerprint_scanned, true);
+      await Deno.rename(`${t.root}/a.mp3`, `${t.root}/renamed.mp3`);
+      await scanLibrary(t.store, media, undefined, undefined, { mode });
+      assertEquals(attempts, 2, 'successful inode evidence is reusable');
+      assertEquals(await catalog(t.db), [{
+        id,
+        path: `${t.root}/renamed.mp3`,
+      }]);
+      assertEquals(await t.identity.firstSeen([id]), first);
+      assertEquals((await annotation.facts('admin', [id]))[id].starred, true);
+      assertEquals((await annotation.facts('admin', [id]))[id].userRating, 5);
+      assertEquals(
+        (await listens.facts('admin', { songs: [id] })).songs[id].playCount,
+        1,
+      );
+      assertEquals(await playlists.get('admin', playlist.id), before);
+    } finally {
+      await t.close();
+    }
+  });
+}
+
+Deno.test('identity: successful audio-less null is cached across modes and inode reuse but never links', async () => {
+  const t = await setup();
+  try {
+    let calls = 0;
+    const media = {
+      ...t.media,
+      fingerprint() {
+        calls++;
+        return Promise.resolve({ fingerprint: null, pcmMd5: null });
+      },
+    };
+    await scanLibrary(t.store, media);
+    const [{ id }] = await catalog(t.db);
+    for (const mode of ['full', 'quick'] as const) {
+      await scanLibrary(t.store, media, undefined, undefined, { mode });
+    }
+    assertEquals(calls, 1);
+    assertEquals(
+      (await t.store.catalog.identitySnapshot())[0].fingerprint_scanned,
+      true,
+    );
+    await Deno.rename(`${t.root}/a.mp3`, `${t.root}/renamed.mp3`);
+    await scanLibrary(t.store, media);
+    assertEquals(calls, 1);
+    assertNotEquals((await catalog(t.db))[0].id, id);
+    assertEquals(await t.identity.events({ limit: 10 }), []);
+    assertEquals(await t.identity.duplicates(), []);
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('identity: acquisition outcomes survive restart and legacy unknown nulls reacquire', async () => {
+  const dir = await Deno.makeTempDir({
+    prefix: 'melofon-fingerprint-restart-',
+  });
+  let store = await openStore(`${dir}/db`);
+  try {
+    const root = `${dir}/music`;
+    await Deno.mkdir(root);
+    await createLibraries(store).add('Music', root);
+    for (const name of ['failed', 'audio', 'silent']) {
+      await Deno.copyFile(MP3, `${root}/${name}.mp3`);
+    }
+    const native = createMedia();
+    const calls: string[] = [];
+    let fail = true;
+    const media = {
+      ...native,
+      fingerprint(path: string) {
+        const name = path.split('/').at(-1)!;
+        calls.push(name);
+        if (name === 'failed.mp3' && fail) {
+          return Promise.reject(new Error('transient'));
+        }
+        return name === 'silent.mp3'
+          ? Promise.resolve({ fingerprint: null, pcmMd5: null })
+          : native.fingerprint(path);
+      },
+    };
+    await scanLibrary(store, media);
+    const before = await store.catalog.identitySnapshot();
+    await store.close();
+    store = await openStore(`${dir}/db`);
+    assertEquals(await store.catalog.identitySnapshot(), before);
+    calls.length = 0;
+    fail = false;
+    await scanLibrary(store, media, undefined, undefined, { mode: 'quick' });
+    assertEquals(calls, ['failed.mp3']);
+    assert(
+      (await store.catalog.identitySnapshot()).every((r) =>
+        r.fingerprint_scanned
+      ),
+    );
+    // Model an old schema, then exercise the actual additive migration on open.
+    await rawSql(store).run(
+      'ALTER TABLE file_identity DROP COLUMN fingerprint_scanned',
+    );
+    await store.close();
+    store = await openStore(`${dir}/db`);
+    calls.length = 0;
+    await scanLibrary(store, media);
+    assertEquals(calls, ['silent.mp3']);
+    calls.length = 0;
+    await scanLibrary(store, media, undefined, undefined, { mode: 'quick' });
+    assertEquals(calls, []);
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
   }
 });

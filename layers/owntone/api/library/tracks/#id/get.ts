@@ -14,5 +14,5 @@ export default async (request: HatRequest, context: HatContext) => {
   const song = await findSongByWire(context.app, request.params.id);
   if (song === null) return notFound();
   const albumArtist = await albumArtistResolver(context.app)(song.albumId);
-  return trackPayload(song, albumArtist);
+  return trackPayload(context.app, song, albumArtist);
 };

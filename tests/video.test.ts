@@ -30,8 +30,167 @@ import { loadLayers } from '../src/layers.ts';
 import { createState } from '../src/state.ts';
 import { facade } from '../src/facade.ts';
 import { restored } from './helpers/prepared.ts';
+import { authFixture } from './helpers/authentication.ts';
+import { attachedPictureFixture } from './helpers/attached-picture.ts';
 
 const AUTH = 'u=admin&p=test&v=1.16.1&c=melofon-test';
+
+Deno.test('attached covers stay out of video listings and allow native and Subsonic direct audio', async () => {
+  const f = await authFixture();
+  const media = createMedia(undefined, f.state);
+  try {
+    const root = `${f.dir}/music`;
+    await Deno.mkdir(root);
+    for (const kind of ['mp3', 'flac', 'audio', 'video'] as const) {
+      const suffix = kind === 'mp3' || kind === 'flac' ? kind : 'mp4';
+      await attachedPictureFixture(`${root}/${kind}.${suffix}`, kind);
+    }
+    const libraries = createLibraries(f.store);
+    await libraries.add('Attached artwork', root);
+    await scanLibrary(f.store);
+    const library = createLibrary(f.store);
+    const stream = createStream(
+      media,
+      f.cfg,
+      undefined,
+      createFileSource(library),
+      f.auth.sessions,
+    );
+    const core = await pathfinder({
+      roots: ['core/'],
+      app: { store: f.store, cfg: f.cfg },
+    });
+    const app = facade(
+      core,
+      await loadLayers({
+        app: {
+          cfg: f.cfg,
+          state: f.state,
+          libraries,
+          library,
+          stream,
+          media,
+          annotation: createAnnotation(f.store),
+          listens: createListens(f.store),
+          user: createUserService(f.store, f.cfg),
+        },
+      }),
+    );
+    const auth = 'u=admin&p=password-admin&v=1.16.1&c=cover-test&f=json';
+    const request = (op: string, query = '', init?: RequestInit) =>
+      app(new Request(`http://melofon.home/rest/${op}?${auth}${query}`, init));
+    const listed = (await (await request('getVideos')).json())[
+      'subsonic-response'
+    ];
+    assertEquals(listed.videos.video.length, 1);
+    assertEquals(listed.videos.video[0].path, 'video.mp4');
+    assertEquals(listed.videos.video[0].originalWidth, 160);
+    assertEquals(listed.videos.video[0].originalHeight, 120);
+    const songs = (await library.search3('', {
+      artistCount: 0,
+      artistOffset: 0,
+      albumCount: 0,
+      albumOffset: 0,
+      songCount: 100,
+      songOffset: 0,
+    })).songs;
+    const signedIn = await f.signIn();
+    for (const suffix of ['mp3.mp3', 'flac.flac', 'audio.mp4']) {
+      const song = songs.find((song) => song.path.endsWith(suffix));
+      assert(song);
+      assertEquals(song.isVideo, false);
+      const path = `${root}/${suffix}`;
+      const facts = await media.describeAudio(path);
+      assert(facts);
+      const capabilities = {
+        name: 'Direct-only audio',
+        platform: 'Test',
+        directPlayProfiles: [{
+          containers: [facts.container],
+          audioCodecs: [facts.codec],
+          protocols: ['http'],
+        }],
+        transcodingProfiles: [],
+      };
+      await f.auth.sessions.replacePlaybackCapabilities(
+        f.admin.id,
+        signedIn.session.id,
+        capabilities,
+      );
+      const original = await Deno.readFile(path);
+      const native = await stream.session(
+        new Request('http://melofon.home/media'),
+        { path, isVideo: song.isVideo },
+        f.admin.id,
+        signedIn.session.id,
+      );
+      assertEquals(native.status, 200);
+      assertEquals(new Uint8Array(await native.arrayBuffer()), original);
+      const response = await request(
+        'getTranscodeDecision',
+        `&mediaId=${song.id}&mediaType=song`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(capabilities),
+        },
+      );
+      const result = (await response.json())['subsonic-response'];
+      assertEquals(result.status, 'ok');
+      const decision = result.transcodeDecision;
+      assertEquals([decision.canDirectPlay, decision.canTranscode], [
+        true,
+        false,
+      ]);
+      const token = encodeURIComponent(decision.transcodeParams);
+      const delivered = await request(
+        'getTranscodeStream',
+        `&mediaId=${song.id}&mediaType=song&transcodeParams=${token}`,
+      );
+      assertEquals(delivered.status, 200);
+      assertEquals(new Uint8Array(await delivered.arrayBuffer()), original);
+    }
+    await f.auth.sessions.replacePlaybackCapabilities(
+      f.admin.id,
+      signedIn.session.id,
+      {
+        name: 'Audio extraction',
+        platform: 'Test',
+        directPlayProfiles: [{
+          containers: ['mp4'],
+          audioCodecs: ['aac'],
+          protocols: ['http'],
+        }],
+        transcodingProfiles: [{
+          container: 'mp3',
+          audioCodec: 'mp3',
+          protocol: 'http',
+        }],
+      },
+    );
+    const extracted = await stream.session(
+      new Request('http://melofon.home/media'),
+      { path: `${root}/video.mp4`, isVideo: true },
+      f.admin.id,
+      signedIn.session.id,
+    );
+    assertEquals(extracted.headers.get('content-type'), 'audio/mpeg');
+    const output = `${f.dir}/extracted.mp3`;
+    await Deno.writeFile(output, new Uint8Array(await extracted.arrayBuffer()));
+    assertEquals((await media.probe(output)).hasVideo, false);
+    const pcm = await media.decodePcm(output);
+    assert(pcm);
+    let bytes = 0;
+    for await (const chunk of pcm) bytes += chunk.length;
+    assert(
+      bytes > 0,
+      'genuine video with artwork still delivers decoded audio',
+    );
+  } finally {
+    await media.close();
+    await f.close();
+  }
+});
 
 function config(dir: string) {
   return {

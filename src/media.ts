@@ -22,6 +22,7 @@ import {
   AV_CODEC_ID_MP3,
   AV_CODEC_ID_OPUS,
   AV_CODEC_ID_VORBIS,
+  AV_DISPOSITION_ATTACHED_PIC,
   AV_NOPTS_VALUE,
   AV_PIX_FMT_RGBA,
   AV_PIX_FMT_YUV420P,
@@ -102,6 +103,17 @@ FFmpegLog.setCallback(
 
 /** The audio codec as a format token ('mp3', 'aac', 'ogg', …) when known. */
 export type AudioCodecToken = string;
+
+/** Playable video excludes embedded artwork. Keep the first genuine video
+ * stream preference; image decoding deliberately uses the broader selector. */
+export function movingVideoStream<
+  T extends { codecpar: { codecType: number }; disposition: number },
+>(streams: readonly T[]): T | undefined {
+  return streams.find((stream) =>
+    stream.codecpar.codecType === AVMEDIA_TYPE_VIDEO &&
+    (stream.disposition & AV_DISPOSITION_ATTACHED_PIC) === 0
+  );
+}
 
 export interface Probe {
   audioStreams?: MediaTrack[];
@@ -919,7 +931,7 @@ export function createMedia(
     using _heartbeat = acquireHeartbeat();
     try {
       await using input = await Demuxer.open(path);
-      const video = input.video();
+      const video = movingVideoStream(input.streams);
       return video
         ? { width: video.codecpar.width, height: video.codecpar.height }
         : null;
@@ -947,7 +959,7 @@ export function createMedia(
     try {
       signal.throwIfAborted();
       await using input = await Demuxer.open(path, { signal });
-      const video = input.video();
+      const video = movingVideoStream(input.streams);
       const audio = options.audioTrack === undefined
         ? input.audio()
         : input.streams.find(
@@ -1484,9 +1496,8 @@ export function createMedia(
         // node-av's duration is fractional seconds (avformat microseconds);
         // 0 means unknown. bitRate is the container bitrate in kbps.
         const seconds = input.duration;
-        const types = input.streams.map((s) => s.codecpar.codecType);
         const audio = input.audio();
-        const video = input.video()?.codecpar;
+        const video = movingVideoStream(input.streams)?.codecpar;
         const bitrateKbps = input.bitRate;
         const tracks = (type: number): MediaTrack[] =>
           input.streams
@@ -1504,7 +1515,7 @@ export function createMedia(
               };
             });
         return {
-          ...(types.includes(AVMEDIA_TYPE_VIDEO)
+          ...(video
             ? {
               audioStreams: tracks(AVMEDIA_TYPE_AUDIO),
               subtitleStreams: tracks(AVMEDIA_TYPE_SUBTITLE),
@@ -1514,8 +1525,8 @@ export function createMedia(
             }
             : {}),
           durationMs: seconds > 0 ? Math.round(seconds * 1000) : null,
-          hasVideo: types.includes(AVMEDIA_TYPE_VIDEO),
-          hasAudio: types.includes(AVMEDIA_TYPE_AUDIO),
+          hasVideo: video !== undefined,
+          hasAudio: audio !== undefined,
           bitrateKbps: bitrateKbps > 0 ? bitrateKbps : null,
           audioCodec: audio === undefined
             ? null

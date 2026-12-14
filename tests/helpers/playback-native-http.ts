@@ -16,7 +16,7 @@ import { createAirplayBoot } from '../../src/boots/airplay.ts';
 import { createFfiStream } from '../../src/boots/raop-ffi.ts';
 import { createTestAirplayDevices } from './airplay-devices.ts';
 import { startFakeRaop } from './fake-raop.ts';
-import { wireInt } from '../../layers/owntone/payloads.ts';
+import { preferredWireInt as wireInt } from '../../layers/owntone/payloads.ts';
 import { traceTimelineAudio } from './raop-timeline-audio.ts';
 import type { PlaybackSource } from '../../src/player.ts';
 import type { QueueMedia, QueueReference } from '../../src/queue-source.ts';
@@ -49,6 +49,7 @@ export async function nativeHttpFixture(options: {
   declaredMs?: number | null;
   acquisition?: Promise<void>;
   web?: 'finite' | 'live';
+  beforeInputEof?: Promise<void>;
   afterFirstChunk?: Promise<void>;
   receiver?: Parameters<typeof startFakeRaop>[0];
   receiverCount?: number;
@@ -68,6 +69,8 @@ export async function nativeHttpFixture(options: {
   targetChecks?: boolean;
   completionPublication?: () => Promise<void>;
   cutoffCapture?: Promise<void>;
+  beforeCutoff?: (epoch: bigint, source: bigint) => Promise<void>;
+  copyObserved?: (playerId: number) => void;
   seekAdmitted?: (positionMs: number) => void;
   sourcePath?: string;
   sourceOpened?: (source: PlaybackSource) => void;
@@ -154,8 +157,9 @@ export async function nativeHttpFixture(options: {
   let opens = 0, songId = '';
   let songIds: string[] = [];
   const published = new Set<PlaybackSource>();
-  let unsubscribePlaying: (() => void) | undefined;
+  const playingSubscriptions: (() => void)[] = [];
   const origins: number[] = [], cutoffs: AirplaySourceCancelResult[] = [];
+  const inputOrigins: bigint[] = [], sourceOrigins: bigint[] = [];
   const capturedCutoffs: AirplaySourceCutoff[] = [], cancelAcks: bigint[] = [];
   const cancelTimes: { before: number; after: number }[] = [];
   let persistence!: ReturnType<typeof createPersistence>;
@@ -164,23 +168,24 @@ export async function nativeHttpFixture(options: {
   const ackStates: { state: string; generation: number }[] = [];
   const completions: AirplayCompletionResult[] = [];
   const audio = traceTimelineAudio(() => {
-    native = createFfiStream();
+    const stream = createFfiStream();
+    native = stream;
     return {
-      ...native,
+      ...stream,
       appendSource: (request) =>
         options.append
-          ? options.append(request, native.appendSource)
-          : native.appendSource(request),
+          ? options.append(request, stream.appendSource)
+          : stream.appendSource(request),
       async waitCompletion(key) {
-        const result = await native.waitCompletion(key);
+        const result = await stream.waitCompletion(key);
         completions.push(result);
         return result;
       },
       get epoch() {
-        return native.epoch;
+        return stream.epoch;
       },
       async seal(epoch, source, target) {
-        const result = await native.seal(epoch, source, target);
+        const result = await stream.seal(epoch, source, target);
         if (result.status === 'accepted') {
           key = { epoch, source, target, revision: 1n };
         }
@@ -188,13 +193,14 @@ export async function nativeHttpFixture(options: {
       },
       async ackCompletion(key) {
         ackStates.push(playback.playerView());
-        await native.ackCompletion(key);
+        await stream.ackCompletion(key);
       },
       async cancelSource(...args) {
-        const before = receiver.nowMs();
         const [epoch, source, retire, capture] = args;
+        if (options.beforeCutoff) await options.beforeCutoff(epoch, source);
+        const before = receiver.nowMs();
         let captured: Promise<void> | undefined;
-        const pending = native.cancelSource(epoch, source, retire, (cutoff) => {
+        const pending = stream.cancelSource(epoch, source, retire, (cutoff) => {
           capturedCutoffs.push(cutoff);
           if (options.cutoffCapture) {
             captured = options.cutoffCapture.then(() => capture?.(cutoff));
@@ -208,7 +214,7 @@ export async function nativeHttpFixture(options: {
         return result;
       },
       async ackCancel(epoch) {
-        await native.ackCancel(epoch);
+        await stream.ackCancel(epoch);
         cancelAcks.push(epoch);
       },
     };
@@ -291,6 +297,25 @@ export async function nativeHttpFixture(options: {
       const media = createMedia();
       const wrappedMedia: typeof media = {
         ...media,
+        async decodeInputPcm(input, settings) {
+          const decoded = await media.decodeInputPcm(input, settings);
+          inputOrigins.push(decoded.originFrame);
+          // Preparation has no start frame. Hold only the playback decoder's
+          // EOF, leaving probe and complete-body duration measurements intact.
+          const beforeEof = options.beforeInputEof;
+          if (!beforeEof || settings?.startFrame === undefined) return decoded;
+          return {
+            ...decoded,
+            get eof() {
+              return decoded.eof;
+            },
+            async next() {
+              const result = await decoded.next();
+              if (result.done) await beforeEof;
+              return result;
+            },
+          };
+        },
         async decodePcm(path, settings) {
           opens++;
           origins.push(settings?.startMs ?? 0);
@@ -352,17 +377,19 @@ export async function nativeHttpFixture(options: {
       });
       const sources = {
         ...sourceOwner,
-        open(
+        async open(
           media: Parameters<typeof sourceOwner.open>[0],
           settings: Parameters<typeof sourceOwner.open>[1],
         ) {
-          return sourceOwner.open(media, {
+          const pcm = await sourceOwner.open(media, {
             ...settings,
             onMetadata(metadata, frame) {
               options.metadataObserved?.(metadata, frame);
               settings.onMetadata?.(metadata, frame);
             },
           });
+          if (pcm) sourceOrigins.push(pcm.originFrame);
+          return pcm;
         },
       };
       const nowPlaying = createNowPlaying(f.store);
@@ -445,6 +472,12 @@ export async function nativeHttpFixture(options: {
           })
           : undefined,
         createBoot(playerId, engine, targets) {
+          const copyView = engine.queueCopyView;
+          engine.queueCopyView = function observeCopyView() {
+            const snapshot = copyView();
+            options.copyObserved?.(playerId);
+            return snapshot;
+          };
           const openSource = engine.openSource;
           // Observe the fixed engine used by the boot and by player routes.
           engine.openSource = function observeOpenSource(...args) {
@@ -463,13 +496,13 @@ export async function nativeHttpFixture(options: {
             }
             return result;
           };
-          unsubscribePlaying = notify.subscribe(function observePlaying() {
+          playingSubscriptions.push(notify.subscribe(function observePlaying() {
             const playing = engine.sourcePlanView().playing;
             if (!playing || published.has(playing)) return;
             token = playing;
             published.add(playing);
             options.sourceOpened?.(playing);
-          });
+          }));
           return createAirplayBoot({
             playerId,
             outputs: targets,
@@ -515,11 +548,14 @@ export async function nativeHttpFixture(options: {
     receiver,
     receivers,
     playback,
+    players,
     own,
     audio,
     ackStates,
     completions,
     origins,
+    inputOrigins,
+    sourceOrigins,
     cutoffs,
     capturedCutoffs,
     cancelAcks,
@@ -530,9 +566,9 @@ export async function nativeHttpFixture(options: {
     publish(change: () => void) {
       return persistence.publishedCommands.publish(change);
     },
-    async saved() {
+    async saved(playerId = players.defaultId()) {
       await persistence.drain();
-      return persistence.loadPlayerState();
+      return f.store.playback.loadPlayerState(playerId);
     },
     get native() {
       return native;
@@ -559,7 +595,7 @@ export async function nativeHttpFixture(options: {
       ),
     async close() {
       clearInterval(timer);
-      unsubscribePlaying?.();
+      for (const unsubscribe of playingSubscriptions) unsubscribe();
       await players.close();
       devices.close();
       await reports.close();

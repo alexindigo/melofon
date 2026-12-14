@@ -27,9 +27,14 @@ import {
   createLyrics,
   embeddedLyrics,
   lyricsHash,
+  lyricsSidecarPath,
   lyricsSidecars,
   type LyricsSource,
+  lyricsTagValue,
+  normalizeLyricsProposal,
   readLyricsSidecar,
+  sameLyricsVariants,
+  selectLyricsEntries,
   serializeLyrics,
 } from './lyrics.ts';
 
@@ -304,7 +309,11 @@ async function syncFile(path: string) {
 
 /** A lyrics choice already contains its bounded text. Resolving it checks
  * current ownership and write permission without changing the filesystem. */
-export async function materializeLyrics(store: Store, candidate: Candidate) {
+export async function materializeLyrics(
+  store: Store,
+  candidate: Candidate,
+  indexes?: number[],
+) {
   if (candidate.entityType !== 'song' || candidate.kind !== 'lyrics') {
     throw new Error('Not a song lyrics candidate');
   }
@@ -316,15 +325,27 @@ export async function materializeLyrics(store: Store, candidate: Candidate) {
   if (!library || library.id !== candidate.libraryId) {
     throw new Error('Candidate library is missing');
   }
-  const source = candidate.details.lyrics as LyricsSource | undefined;
+  const limit = await createLyrics(store).maxBytes();
+  const proposal = await normalizeLyricsProposal(candidate, limit);
+  const entries = selectLyricsEntries(proposal, indexes);
   if (
-    !source?.entry || await lyricsHash(source.entry) !== candidate.imageHash
-  ) throw new Error('Candidate lyrics are missing or their hash differs');
+    entries.reduce(
+      (sum, entry) =>
+        sum + new TextEncoder().encode(serializeLyrics(entry)).length,
+      0,
+    ) > limit
+  ) throw new Error('Chosen lyrics exceed lyrics.maxBytes');
   await inLibrary(song.path, library.path);
   await access(library.path, constants.W_OK);
   await access(dirname(song.path), constants.W_OK);
   await access(song.path, constants.W_OK);
-  return { song, library, entry: source.entry };
+  return {
+    song,
+    library,
+    entries,
+    proposal,
+    entry: entries.length === 1 ? entries[0] : undefined,
+  };
 }
 
 function nonLyricsTags(meta: IAudioMetadata) {
@@ -337,15 +358,12 @@ async function unifyLyrics(
   signal: AbortSignal,
   write: typeof writeTags,
 ) {
-  const { song, library, entry } = await materializeLyrics(store, candidate);
+  const { song, library, entries } = await materializeLyrics(store, candidate);
   const beforeStat = signature(await Deno.stat(song.path));
   const beforeMeta = await parseFile(song.path);
   const lyrics = createLyrics(store);
   const limit = await lyrics.maxBytes();
-  const text = serializeLyrics(entry);
-  if (new TextEncoder().encode(text).length > limit) {
-    throw new Error('Chosen lyrics exceed lyrics.maxBytes');
-  }
+  const texts = entries.map(serializeLyrics);
   const media = createMedia();
   const before = await media.fingerprint(song.path);
   if (!before.fingerprint) throw new Error('No afp/1 fingerprint');
@@ -382,7 +400,12 @@ async function unifyLyrics(
     for (const path of await lyricsSidecars(song.path)) {
       await inLibrary(path, library.path);
       await access(path, constants.W_OK);
-      const { bytes, entry, stat } = await readLyricsSidecar(path, limit);
+      const { bytes, entry, stat } = await readLyricsSidecar(
+        path,
+        limit,
+        false,
+        song.path,
+      );
       await backup({
         ...(entry ? { entry } : {}),
         origin: path,
@@ -394,9 +417,14 @@ async function unifyLyrics(
   };
   await snapshotSidecars();
   const temporary = `${dirname(song.path)}/.unify-${crypto.randomUUID()}`;
-  const sideTemporary = `${dirname(song.path)}/.unify-${crypto.randomUUID()}`;
-  const destination = song.path.slice(0, -extname(song.path).length) +
-    (entry.synced ? '.lrc' : '.txt');
+  const sides = await Promise.all(entries.map(async (entry, index) => ({
+    temporary: `${dirname(song.path)}/.unify-${crypto.randomUUID()}${
+      entry.synced ? '.lrc' : '.txt'
+    }`,
+    destination: await lyricsSidecarPath(song.path, entry, entries.length > 1),
+    text: texts[index],
+    entry,
+  })));
   const unchanged = async (
     path: string,
     expected?: ReturnType<typeof signature>,
@@ -418,18 +446,7 @@ async function unifyLyrics(
       .close();
     await Deno.copyFile(song.path, temporary);
     await write(temporary, {
-      lyrics: {
-        text,
-        lang: entry.language,
-        ...(entry.synced
-          ? {
-            synced: entry.lines.map((line) => ({
-              timeMs: line.start!,
-              text: `\n${line.text}`,
-            })),
-          }
-          : {}),
-      },
+      lyrics: entries.map(lyricsTagValue),
     }, signal);
     if (!isDeepStrictEqual(await media.fingerprint(temporary), before)) {
       throw new Error('Tag write changed afp/1 fingerprint');
@@ -439,11 +456,9 @@ async function unifyLyrics(
       !isDeepStrictEqual(nonLyricsTags(afterMeta), nonLyricsTags(beforeMeta))
     ) throw new Error('Tag write changed a non-lyrics tag');
     if (
-      !isDeepStrictEqual(
-        embeddedLyrics(afterMeta).filter((source) =>
-          (source.native as { id: string }).id !== 'SYLT'
-        ).map((s) => s.entry),
-        [entry],
+      !sameLyricsVariants(
+        embeddedLyrics(afterMeta).map((s) => s.entry),
+        entries,
       )
     ) throw new Error('Tag write did not embed the exact chosen lyrics');
     // Edits/additions made during tagging are also archived before replacement.
@@ -451,36 +466,69 @@ async function unifyLyrics(
     const mode = (await Deno.stat(song.path)).mode! & 0o777;
     await Deno.chmod(temporary, mode);
     await syncFile(temporary);
-    await Deno.writeTextFile(sideTemporary, text, {
-      createNew: true,
-      mode: 0o644,
-    });
-    await syncFile(sideTemporary);
+    const publishedStat = signature(await Deno.stat(temporary));
+    for (const side of sides) {
+      await Deno.writeTextFile(side.temporary, side.text, {
+        createNew: true,
+        mode: 0o644,
+      });
+      await syncFile(side.temporary);
+      const readback = await readLyricsSidecar(side.temporary, limit);
+      if (!isDeepStrictEqual(readback.entry, side.entry)) {
+        throw new Error('Staged sidecar differs from chosen lyrics');
+      }
+    }
     signal.throwIfAborted();
     const current = await store.candidates.byId(candidate.id);
-    if (!current || current.state === 'rejected') {
+    if (
+      !current || current.state === 'rejected' ||
+      current.entityId !== candidate.entityId ||
+      current.libraryId !== candidate.libraryId ||
+      current.imageHash !== candidate.imageHash ||
+      !isDeepStrictEqual(await normalizeLyricsProposal(current, limit), entries)
+    ) {
       throw new Error('Lyrics choice was withdrawn');
     }
     await access(library.path, constants.W_OK);
     await access(song.path, constants.W_OK);
     await unchanged(song.path, beforeStat);
-    await unchanged(destination, sideStats.get(destination));
+    for (const side of sides) {
+      await unchanged(side.destination, sideStats.get(side.destination));
+    }
     for (const [path, stat] of sideStats) await unchanged(path, stat);
     // Refuse an unbacked new sidecar instead of racing it out of existence.
     if (
       !isDeepStrictEqual(await lyricsSidecars(song.path), [...sideStats.keys()])
     ) throw new Error('Sidecars changed before lyrics publication');
     await Deno.rename(temporary, song.path);
-    await Deno.rename(sideTemporary, destination);
+    for (const side of sides) {
+      signal.throwIfAborted();
+      await unchanged(side.destination, sideStats.get(side.destination));
+      await Deno.rename(side.temporary, side.destination);
+    }
     for (const [path, stat] of sideStats) {
-      if (path === destination) continue;
+      if (sides.some((side) => side.destination === path)) continue;
+      signal.throwIfAborted();
       await unchanged(path, stat);
       await Deno.remove(path);
     }
     await syncFile(dirname(song.path));
-    await store.candidates.setState(candidate.id, 'accepted');
+    signal.throwIfAborted();
+    await unchanged(song.path, publishedStat);
+    for (const side of sides) {
+      const readback = await readLyricsSidecar(
+        side.destination,
+        limit,
+        false,
+        song.path,
+      );
+      if (!isDeepStrictEqual(readback.entry, side.entry)) {
+        throw new Error('Published sidecar differs from chosen lyrics');
+      }
+    }
+    await store.candidates.finishLyricsSelection(candidate);
   } finally {
-    for (const path of [temporary, sideTemporary]) {
+    for (const path of [temporary, ...sides.map((side) => side.temporary)]) {
       await Deno.remove(path).catch((error) => {
         if (!(error instanceof Deno.errors.NotFound)) throw error;
       });

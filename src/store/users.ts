@@ -71,6 +71,13 @@ export async function readUser(
   return row ? userRecord(row) : null;
 }
 
+export async function firstAdminId(q: Queries): Promise<string | null> {
+  const rows = await q.all<{ id: string }>(
+    "SELECT id FROM users WHERE role = 'admin' ORDER BY created_at, id LIMIT 1",
+  );
+  return rows[0]?.id ?? null;
+}
+
 export function noteLogin(q: Queries, id: string, now: number): Promise<void> {
   return q.run(
     `UPDATE users SET last_login_at = epoch_ms(${now}) WHERE id = ${esc(id)}`,

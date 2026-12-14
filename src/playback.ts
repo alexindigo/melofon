@@ -31,6 +31,7 @@ import {
 export type { NowPlayingViewRow, ReportPlaying } from './playback-reports.ts';
 import { type Log, scopedLog } from './logging.ts';
 import { createOperationScope } from './operations.ts';
+import { abortable } from './net-address.ts';
 import {
   createSourcePlanOwner,
   type SourcePreparation,
@@ -215,6 +216,11 @@ export interface QueueCopySnapshot {
   consume: boolean;
 }
 
+/** Position belongs to the source generation captured at admission. */
+export interface QueueCopyCapture extends QueueCopySnapshot {
+  position?: Promise<number | undefined>;
+}
+
 export interface QueueCopyOptions {
   mode: 'replace' | 'add';
   where?: 'end' | 'next' | { position: number };
@@ -304,12 +310,12 @@ export interface Playback {
     expectedVersion?: number,
     source?: CommandSource,
   ): QueueMoveResult | Promise<QueueMoveResult>;
-  queueCopyView(): QueueCopySnapshot;
+  queueCopyView(): QueueCopyCapture;
   /** Source-side receipt only: does not cancel or change playback/queue. */
   queueCopied(targetId: number, source?: CommandSource): void;
   /** Registry supplies the atomic publication, including the source receipt. */
   queueImport(
-    snapshot: QueueCopySnapshot,
+    snapshot: QueueCopyCapture,
     opts: QueueCopyOptions,
     source: CommandSource | undefined,
     publish: (change: () => void) => Promise<void>,
@@ -2512,7 +2518,7 @@ export function createPlayback(deps: {
     queueCopyView() {
       const view = player.status();
       const items = player.queue().items;
-      return structuredClone({
+      const snapshot: QueueCopySnapshot = structuredClone({
         items: items.map((entry) => {
           const { id: _id, ...media } = entry;
           return media;
@@ -2524,6 +2530,7 @@ export function createPlayback(deps: {
         repeat: view.repeat,
         consume: view.consume,
       });
+      return { ...snapshot, position: bookmarkPosition() };
     },
     queueCopied(targetId, source) {
       requireOpen();
@@ -2531,10 +2538,12 @@ export function createPlayback(deps: {
       flushState();
       emit(['player']);
     },
-    queueImport: (snapshot, opts, source, publish) =>
+    queueImport: (capture, opts, source, publish) =>
       operations.run(async (operation) => {
         requireOpen();
         checkVersion(opts.expectedVersion);
+        const { position: receipt, ...facts } = capture;
+        const snapshot = structuredClone(facts);
         const controller = new AbortController();
         const abort = () => controller.abort();
         operation.signal.addEventListener('abort', abort, { once: true });
@@ -2563,6 +2572,11 @@ export function createPlayback(deps: {
         try {
           await orderedAddition(async () => {
             check();
+            if (receipt) {
+              const position = await abortable(receipt, controller.signal);
+              if (position !== undefined) snapshot.positionMs = position;
+              check();
+            }
             const limit = await queueLimit();
             check();
             checkSize(snapshot.items.length, { clear: replace }, limit);

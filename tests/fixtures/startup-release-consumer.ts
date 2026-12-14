@@ -40,21 +40,25 @@ for (
     const exits: number[] = [];
     let storeReleased = 0;
     let server: Awaited<ReturnType<typeof startServer>> | undefined;
-    let listenFailed = false;
+    const finishedPorts: number[] = [];
+    const listenerFailure = new Error('listener release failed');
     const serve = Deno.serve;
     Deno.serve = ((...args: Parameters<typeof Deno.serve>) => {
       // Keep unused numbers reserved across startup awaits. A listener takes
       // ownership only when it is actually about to bind.
       ports.release();
       const handle = serve(...args);
-      const close = handle.shutdown.bind(handle);
-      handle.shutdown = async () => {
-        await close();
-        if (fail === 'shutdown' && !listenFailed) {
-          listenFailed = true;
-          throw new Error('listener release failed');
-        }
-      };
+      if (fail === 'shutdown' && handle.addr.transport === 'tcp') {
+        const bound = handle.addr.port;
+        // Aborting the real listener still closes the socket. Inject the
+        // failure into the transport receipt the release owner actually joins.
+        Object.defineProperty(handle, 'finished', {
+          value: handle.finished.then(function finishTransport() {
+            finishedPorts.push(bound);
+            if (bound === port) throw listenerFailure;
+          }),
+        });
+      }
       return handle;
     }) as typeof Deno.serve;
     try {
@@ -90,6 +94,9 @@ for (
           const store = await openStore(...args);
           const close = store.close;
           store.close = async () => {
+            if (fail === 'shutdown') {
+              assertEquals(new Set(finishedPorts), new Set([port, own, ws]));
+            }
             // Early failure may precede every real listener. Transfer the held
             // reservations straight to this synchronous rebind probe, with no
             // await where an unrelated socket could claim their numbers.
@@ -122,8 +129,15 @@ for (
         const response = await fetch(`http://melofon.home:${port}/_/health`);
         assertEquals(response.status, 200);
         await response.body?.cancel();
-        await assertRejects(() => running.shutdown(), AggregateError);
-        assertEquals(listenFailed, true);
+        const failure = await assertRejects(
+          () => running.shutdown(),
+          AggregateError,
+        );
+        const listener = failure.errors[0].cause;
+        assert(listener instanceof AggregateError);
+        const transport = listener.errors[0].cause;
+        assert(transport instanceof AggregateError);
+        assertEquals(transport.errors, [listenerFailure]);
       } else {
         await assertRejects(() => observed, Error);
         assert(acquired.length > 0);

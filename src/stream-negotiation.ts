@@ -69,6 +69,74 @@ const limits = (info: ClientCapabilities, target: string) =>
   (info.codecProfiles ?? []).filter((p) => codec(p.name) === codec(target))
     .flatMap((p) => p.limitations ?? []);
 
+function fitNumericLimitations(
+  current: number,
+  limitations: Limitation[],
+  supported?: number[] | null,
+): number | undefined {
+  const domain = supported?.length ? supported : undefined;
+  const accepts = (value: number) =>
+    Number.isSafeInteger(value) && value > 0 && value <= current &&
+    (!domain || domain.includes(value)) &&
+    limitations.every((lim) => satisfies(value, lim));
+  if (accepts(current)) return current;
+
+  // Finite encoder domains are authoritative. Otherwise the greatest allowed
+  // integer is the current value, a bound/equality, or just below an exclusion.
+  // Include every exclusion's predecessor so consecutive exclusions need no
+  // arbitrary search budget. Filter every candidate against the whole set.
+  const candidates = domain ?? [
+    Math.floor(current),
+    ...limitations.flatMap((lim) =>
+      lim.values.flatMap((value) => {
+        const n = Number(value);
+        return lim.comparison === 'NotEquals'
+          ? [n, Math.ceil(n) - 1]
+          : [n, Math.floor(n)];
+      })
+    ),
+  ];
+  let best: number | undefined;
+  for (const candidate of candidates) {
+    if (accepts(candidate) && (best === undefined || candidate > best)) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+function fitTarget(
+  target: AudioDetails,
+  limitations: Limitation[],
+  profile: AudioProfile,
+): AudioDetails | undefined {
+  const fitted = { ...target };
+  for (
+    const key of ['audioChannels', 'audioSamplerate', 'audioBitrate'] as const
+  ) {
+    const current = target[key];
+    if (current === undefined) return undefined;
+    const supported = key === 'audioChannels'
+      ? profile.channelCounts
+      : key === 'audioSamplerate'
+      ? profile.sampleRates
+      : undefined;
+    const value = fitNumericLimitations(
+      current,
+      limitations.filter((lim) => lim.name === key),
+      supported,
+    );
+    if (value === undefined) return undefined;
+    fitted[key] = value;
+  }
+  // Transcodes must satisfy even optional limitations and nonnumeric facts.
+  return limitations.every((lim) =>
+      satisfies(fitted[lim.name as keyof AudioDetails], lim)
+    )
+    ? fitted
+    : undefined;
+}
+
 export function negotiate(
   source: AudioDetails,
   info: ClientCapabilities,
@@ -146,48 +214,23 @@ export function negotiate(
       ? Math.max(...profile.channelCounts.filter((c) => c <= maxChannels))
       : maxChannels;
     if (!(channels > 0)) continue;
-    const target: AudioDetails = {
-      protocol: 'http',
-      container: profile.container,
-      codec: profile.codec,
-      audioChannels: channels,
-      audioSamplerate: sampleRate,
-      audioBitrate: Math.min(
-        profile.bitRateKbps * 1000,
-        cap(info.maxAudioBitrate),
-        cap(info.maxTranscodingAudioBitrate),
-      ),
-    };
-    let rejected = false;
-    for (const lim of limits(info, target.codec)) {
-      const key = lim.name as keyof AudioDetails;
-      if (satisfies(target[key], lim)) continue;
-      const current = target[key];
-      // Match Navidrome's downward-only limitation fitting. The encoder then
-      // receives these exact values, rather than treating the decision as a hint.
-      if (
-        typeof current === 'number' &&
-        ['audioChannels', 'audioSamplerate', 'audioBitrate'].includes(key)
-      ) {
-        const candidates = lim.values.map(Number).filter((n) =>
-          Number.isFinite(n) && n > 0 && n <= current && satisfies(n, lim)
-        );
-        const fitted = Math.max(...candidates);
-        const supported = key !== 'audioSamplerate' || !rates?.length ||
-          rates.includes(fitted);
-        const layout = key !== 'audioChannels' ||
-          !profile.channelCounts?.length ||
-          profile.channelCounts.includes(fitted);
-        if (fitted > 0 && supported && layout) {
-          Object.assign(target, { [key]: fitted });
-          continue;
-        }
-      }
-      // For transcodes Navidrome rejects any limitation that cannot fit.
-      rejected = true;
-      break;
-    }
-    if (rejected) continue;
+    const target = fitTarget(
+      {
+        protocol: 'http',
+        container: profile.container,
+        codec: profile.codec,
+        audioChannels: channels,
+        audioSamplerate: sampleRate,
+        audioBitrate: Math.min(
+          profile.bitRateKbps * 1000,
+          cap(info.maxAudioBitrate),
+          cap(info.maxTranscodingAudioBitrate),
+        ),
+      },
+      limits(info, profile.codec),
+      profile,
+    );
+    if (!target) continue;
     return {
       ...result,
       canTranscode: true,

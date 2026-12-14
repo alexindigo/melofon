@@ -8,6 +8,7 @@ import { scanLibrary } from '../src/scan.ts';
 import { createLookupRunner } from '../src/lookups/runner.ts';
 import { eventually } from './helpers/lookup.ts';
 import { lookupLyrics, lyricsLookupPlugin } from './helpers/lyrics-lookup.ts';
+import { createDecisions } from '../src/decisions.ts';
 
 async function lyricsFixture(prepare: (root: string) => Promise<unknown>) {
   const root = await Deno.makeTempDir({ prefix: 'melofon-api-lyrics-' });
@@ -44,6 +45,51 @@ async function lyricsFixture(prepare: (root: string) => Promise<unknown>) {
     throw error;
   }
 }
+
+Deno.test('API lyrics: accepted online same-language variants both reach the native consumer after rescan', async () => {
+  const f = await lyricsFixture((root) => lyricMp3(`${root}/song.mp3`));
+  let runner: Awaited<ReturnType<typeof createLookupRunner>> | undefined;
+  try {
+    const builtin = `${f.root}/test-plugins`;
+    await lyricsLookupPlugin(builtin);
+    await f.state.set('lookups.maxAttempts', '1');
+    runner = await createLookupRunner({
+      store: f.store,
+      state: f.state,
+      dataDir: f.cfg.dataDir,
+      builtin,
+    });
+    const song = f.songs[0];
+    await runner.request({ type: 'song', id: song.id }, 'all');
+    await eventually(async () =>
+      (await f.store.lookups.stats('lyrics-fixture')).done === 1
+    );
+    const [proposal] = await f.store.candidates.candidatesFor('song', song.id);
+    await createDecisions(f.store).accept(proposal.id, {
+      lyricsEntries: [2, 0],
+    });
+    await eventually(async () => {
+      const stats = await f.store.lookups.stats('core.unify');
+      return stats.done === 1 || stats.failed === 1;
+    });
+    assertEquals((await f.store.lookups.stats('core.unify')).done, 1);
+    await scanLibrary(f.store);
+    for (const credential of await credentials(f)) {
+      assertEquals(await read(f, credential, song.id), {
+        lyrics: [lookupLyrics[0], lookupLyrics[2]].map((entry) => ({
+          ...emptyMetadata,
+          language: entry.language,
+          isSynced: false,
+          lines: entry.lines.map((item) => line(item.text)),
+        })),
+      });
+    }
+    assertEquals(await f.store.candidates.byId(proposal.id), proposal);
+  } finally {
+    await runner?.close();
+    await f.close();
+  }
+});
 
 type Fixture = Awaited<ReturnType<typeof lyricsFixture>>;
 const path = (id: string) => `/api/v1/songs/${id}/lyrics`;

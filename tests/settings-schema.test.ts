@@ -2,8 +2,39 @@ import { assertEquals, assertThrows } from '@std/assert';
 import {
   parseSetting,
   parseSettingsSchema,
+  type SettingsSchema,
   SettingsValidationError,
 } from '../src/settings-schema.ts';
+
+Deno.test('settings schema: scalar user references and first-admin seed metadata', () => {
+  const schema = {
+    type: 'string',
+    reference: 'user',
+    seed: 'firstAdmin',
+  } satisfies SettingsSchema;
+  assertEquals(parseSettingsSchema(schema), schema);
+  assertEquals(
+    parseSetting(parseSettingsSchema(schema), 'stable-id'),
+    'stable-id',
+  );
+  assertEquals(parseSettingsSchema({ type: 'string', reference: 'user' }), {
+    type: 'string',
+    reference: 'user',
+  });
+  for (
+    const invalid of [
+      { type: 'integer', reference: 'user' },
+      { type: 'string', reference: 'album' },
+      { type: 'string', seed: 'firstAdmin' },
+      { type: 'string', reference: 'user', seed: 'anyUser' },
+      { ...schema, default: 'fixed-id' },
+      { type: 'array', reference: 'user', items: { type: 'string' } },
+      { type: 'array', items: { type: 'string', reference: 'user' } },
+    ]
+  ) {
+    assertThrows(() => parseSettingsSchema(invalid), SettingsValidationError);
+  }
+});
 
 Deno.test('settings schema: scalar decimal, boolean, enum and string constraints', () => {
   for (

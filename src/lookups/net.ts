@@ -7,7 +7,7 @@ import {
   resolveAddresses,
   unspecifiedAddress,
 } from '../net-address.ts';
-import { pinnedRequest } from '../net-transport.ts';
+import { pinnedRequest, type Representation } from '../net-transport.ts';
 import { createReleaseSet, releaseOrThrow } from '../releases.ts';
 
 export function matchesHost(pattern: string, host: string): boolean {
@@ -141,6 +141,95 @@ export interface CoreNetworkAuthority {
 }
 type Authority = NetworkAuthority | CoreNetworkAuthority;
 type Limits = { timeoutMs: number; maxBytes: number };
+export interface BufferedResponse {
+  response: Response;
+  /** Final logical URL; it does not grant additional address authority. */
+  url: string;
+}
+export interface ReplayableRequest {
+  method: string;
+  headers: Headers;
+  body: Uint8Array<ArrayBuffer> | null;
+}
+
+/** Snapshot a body once, within the caller's whole-operation abort budget. */
+export async function normalizeRequest(
+  url: URL,
+  init: RequestInit,
+  signal: AbortSignal,
+): Promise<ReplayableRequest> {
+  signal.throwIfAborted();
+  const input = new Request(url, { ...init, signal });
+  const headers = new Headers(input.headers);
+  if (!input.body) return { method: input.method, headers, body: null };
+  const reader = input.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    while (true) {
+      const part = await abortable(reader.read(), signal);
+      signal.throwIfAborted();
+      if (part.done) break;
+      const bytes = new Uint8Array(part.value);
+      chunks.push(bytes);
+      length += bytes.length;
+    }
+  } finally {
+    try {
+      await abortable(reader.cancel(), signal);
+    } catch {
+      // Preserve the read/abort failure; cancellation may itself fail.
+    } finally {
+      reader.releaseLock();
+    }
+  }
+  const body = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return { method: input.method, headers, body };
+}
+
+/** Evolve the current state, never restoring credentials from the original init. */
+export function redirectRequest(
+  current: ReplayableRequest,
+  status: number,
+  from: URL,
+  to: URL,
+): ReplayableRequest {
+  const next = { ...current, headers: new Headers(current.headers) };
+  if (
+    (status === 301 || status === 302) && current.method === 'POST' ||
+    status === 303 && !['GET', 'HEAD'].includes(current.method)
+  ) {
+    next.method = 'GET';
+    next.body = null;
+    for (
+      const header of [
+        'content-encoding',
+        'content-language',
+        'content-location',
+        'content-type',
+        'content-length',
+        'transfer-encoding',
+      ]
+    ) next.headers.delete(header);
+  }
+  if (from.origin !== to.origin) {
+    for (
+      const header of [
+        'authorization',
+        'proxy-authorization',
+        'cookie',
+        'host',
+      ]
+    ) next.headers.delete(header);
+  }
+  return next;
+}
+
 export interface StreamLimits {
   /** Whole open budget, including rate waits, DNS and all redirect headers. */
   openTimeoutMs: number;
@@ -149,6 +238,7 @@ export interface StreamLimits {
 }
 export interface OwnedResponse {
   response: Response;
+  representation: Representation;
   /** Final logical URL, not a fixture endpoint or a newly trusted address. */
   url: string;
   /** Idempotent; also releases an unread body or a pending read. */
@@ -157,6 +247,7 @@ export interface OwnedResponse {
 
 async function ownResponse(
   response: Response,
+  representation: Representation,
   url: string,
   signal: AbortSignal,
   arm: () => void,
@@ -166,7 +257,7 @@ async function ownResponse(
   const reader = response.body?.getReader();
   if (!reader) {
     await release();
-    return { response, url, close: () => Promise.resolve() };
+    return { response, representation, url, close: () => Promise.resolve() };
   }
   const releases = createReleaseSet();
   releases.add('response reader', () => reader.releaseLock());
@@ -225,6 +316,7 @@ async function ownResponse(
       statusText: response.statusText,
       headers: response.headers,
     }),
+    representation,
     url,
     close() {
       if (!finished) {
@@ -320,7 +412,7 @@ export function createLookupNetwork(options: {
     limits: Limits,
     destination?: string,
     stream?: { idleMs: number; bufferBytes: number },
-  ): Promise<{ response: Response; size: number; lease?: OwnedResponse }> {
+  ): Promise<BufferedResponse & { size: number; lease?: OwnedResponse }> {
     const caller = 'caller' in authority ? authority.caller : authority.plugin;
     const controller = new AbortController();
     const signal = AbortSignal.any([
@@ -339,6 +431,7 @@ export function createLookupNetwork(options: {
     );
     try {
       let url = new URL(input);
+      let requestState: ReplayableRequest | undefined;
       const initialHost = url.hostname;
       const trustedHosts = 'caller' in authority
         ? authority.trustedHosts
@@ -408,6 +501,11 @@ export function createLookupNetwork(options: {
                   matchesHost(p, host)
                 ))
             ) throw new Error(`Host not granted: ${host}`);
+            const current = requestState ??= await normalizeRequest(
+              url,
+              init,
+              signal,
+            );
             const start = Math.max(
               Date.now(),
               next.get(caller) ?? 0,
@@ -424,7 +522,7 @@ export function createLookupNetwork(options: {
             const target = endpoint
               ? new URL(`${url.pathname}${url.search}`, endpoint)
               : url;
-            const headers = new Headers(init.headers);
+            const headers = new Headers(current.headers);
             headers.set(
               'user-agent',
               `Melofon/${
@@ -467,6 +565,8 @@ export function createLookupNetwork(options: {
                   address,
                   {
                     ...init,
+                    method: current.method,
+                    body: current.body,
                     headers,
                   },
                   requestSignal,
@@ -486,13 +586,21 @@ export function createLookupNetwork(options: {
               response.headers.has('location')
             ) {
               await response.body?.cancel();
-              url = new URL(response.headers.get('location')!, url);
+              const target = new URL(response.headers.get('location')!, url);
+              requestState = redirectRequest(
+                current,
+                response.status,
+                url,
+                target,
+              );
+              url = target;
               break;
             }
             if (stream) {
               signal.throwIfAborted();
               const lease = await ownResponse(
                 response,
+                transport.representation,
                 url.href,
                 requestSignal,
                 () => arm(stream.idleMs, 'body idle'),
@@ -500,7 +608,12 @@ export function createLookupNetwork(options: {
                 release,
               );
               transferred = true;
-              return { response: lease.response, size: 0, lease };
+              return {
+                response: lease.response,
+                url: lease.url,
+                size: 0,
+                lease,
+              };
             }
             reader = response.body?.getReader();
             if (reader) {
@@ -554,6 +667,7 @@ export function createLookupNetwork(options: {
                   headers: response.headers,
                 }),
                 size: length,
+                url: url.href,
               };
             }
             const bytes = new Uint8Array(length);
@@ -572,6 +686,7 @@ export function createLookupNetwork(options: {
                 },
               ),
               size: length,
+              url: url.href,
             };
           } catch (error) {
             failure = {
@@ -597,7 +712,17 @@ export function createLookupNetwork(options: {
       clearTimeout(timer);
     }
   }
+  async function fetchResult(
+    authority: Authority,
+    input: string,
+    init: RequestInit = {},
+    limits: Limits,
+  ): Promise<BufferedResponse> {
+    const { response, url } = await execute(authority, input, init, limits);
+    return { response, url };
+  }
   return {
+    fetchResult,
     /** Core-only streaming lease. Published body failures are never retried. */
     async stream(
       authority: CoreNetworkAuthority,
@@ -639,7 +764,7 @@ export function createLookupNetwork(options: {
       init: RequestInit = {},
       limits: Limits,
     ): Promise<Response> {
-      return (await execute(authority, input, init, limits)).response;
+      return (await fetchResult(authority, input, init, limits)).response;
     },
     async toFile(
       authority: Authority,

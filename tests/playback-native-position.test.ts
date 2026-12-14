@@ -10,10 +10,19 @@ import type {
   AirplayTimelineStream,
   AirplayTransport,
 } from '../src/boots/airplay-profile.ts';
+import { createLibrary } from '../src/library.ts';
 import { createOutputs } from '../src/player.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import { renderScheduledAudio } from './helpers/raop-scheduled-consumer.ts';
 import { nativeHttpFixture } from './helpers/playback-native-http.ts';
+import {
+  encodeRepresentation,
+  representationReply,
+} from './helpers/http-representation.ts';
+import {
+  representationDuration,
+  representationMedia,
+} from './helpers/representation-media.ts';
 import {
   assertExactPcm,
   evidenceText,
@@ -514,6 +523,283 @@ test('cold HTTP newer same-entry seek supersedes a command waiting on an old Pau
     flush.resolve();
     await f.close();
   }
+});
+
+async function copyDuringHeldNativeCutoff(
+  newerSeek: boolean,
+  mode: 'replace' | 'add' = 'replace',
+) {
+  const directory = await Deno.makeTempDir({ prefix: 'copy-cutoff-' });
+  const admit = Promise.withResolvers<void>();
+  const capture = Promise.withResolvers<void>();
+  const flush = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<{ epoch: bigint; source: bigint }>();
+  const events: string[] = [];
+  let firstCutoff = true, copied = false, seekAdmitted = false;
+  function beforeCutoff(epoch: bigint, source: bigint) {
+    if (!firstCutoff) return Promise.resolve();
+    firstCutoff = false;
+    events.push('cutoff admission held');
+    entered.resolve({ epoch, source });
+    return admit.promise;
+  }
+  function copyObserved(playerId: number) {
+    if (playerId !== 1) return;
+    events.push('source copy snapshot read');
+    copied = true;
+  }
+  function observeSeek(positionMs: number) {
+    if (positionMs !== 6000) return;
+    events.push('new source seek admitted');
+    seekAdmitted = true;
+  }
+  const options = {
+    pcm: pcm(44100 * 12),
+    persist: true,
+    directory,
+    storeDir: `${directory}/store`,
+  };
+  let f: Awaited<ReturnType<typeof nativeHttpFixture>> | undefined;
+  let copyRequest: Promise<Response> | undefined;
+  let seekRequest: Promise<unknown> | undefined;
+  try {
+    f = await nativeHttpFixture({
+      ...options,
+      beforeCutoff,
+      cutoffCapture: capture.promise,
+      copyObserved,
+      seekAdmitted: observeSeek,
+      receiver: { beforeFlushReply: () => flush.promise },
+    });
+    const running = f;
+    const destination = await f.players.create('Cutoff destination');
+    if (mode === 'add') {
+      const song = await createLibrary(f.fixture.store).getSong(f.songIds[0]);
+      assert(song, 'fixture must provide the destination seed song');
+      await f.players.get(destination.id).queueAdd([song]);
+    }
+    const originalDestination = f.players.get(destination.id).queueView();
+    const { credential } = await f.fixture.login('bearer');
+    await f.play();
+    await until(
+      'source has scheduled PCM',
+      () => running.playback.playerView().itemProgressMs > 100,
+    );
+    await f.own('/player/pause', 'PUT');
+    events.push('pause HTTP response');
+    const provisional = f.playback.playerView().itemProgressMs;
+    const old = await entered.promise;
+    // Let the REAL native schedule pass the frozen public snapshot before
+    // invoking native cancel. No fabricated cutoff and no elapsed-time proof.
+    await until(
+      'native position differs from provisional snapshot',
+      async () => {
+        const progress = await running.native.progress(old.epoch, old.source);
+        return !!progress &&
+          Math.floor(Number(progress.sourceFrames) * 1000 / 44100) >
+            provisional;
+      },
+    );
+    admit.resolve();
+    await until(
+      'real atomic cutoff captured but delivery held',
+      () => running.capturedCutoffs.length === 1,
+    );
+    const cutoff = f.capturedCutoffs[0];
+    assert(cutoff.progress);
+    const authoritative = Math.floor(
+      Number(cutoff.progress.sourceFrames) * 1000 / 44100,
+    );
+    assert(
+      authoritative > provisional,
+      'fixture must expose distinct positions',
+    );
+    assertEquals(f.cutoffs.length, 0);
+    copyRequest = f.fixture.json(
+      `/api/v1/players/1/queue/copy/${mode}`,
+      'POST',
+      {
+        targetPlayerId: String(destination.id),
+      },
+      credential,
+    );
+    void copyRequest.catch(function retainCopyFailure() {});
+    await until('copy reads source while cutoff remains held', () => copied);
+    if (newerSeek) {
+      seekRequest = f.own('/player/seek?position_ms=6000', 'PUT');
+      void seekRequest.catch(function retainSeekFailure() {});
+      await until(
+        'new source command admitted while capture held',
+        () => seekAdmitted,
+      );
+    }
+    events.push('release authoritative capture');
+    capture.resolve();
+    flush.resolve();
+    const response = await copyRequest;
+    assertEquals(response.status, 204, await response.text());
+    await seekRequest;
+    await until('capture delivered', () => running.cutoffs.length >= 1);
+    const sourceSaved = await f.saved(1);
+    const destinationSaved = await f.saved(destination.id);
+    const destinationView = f.players.get(destination.id).playerView();
+    const sourceQueue = f.playback.queueView();
+    const destinationQueue = f.players.get(destination.id).queueView();
+    await f.close();
+    f = undefined;
+    f = await nativeHttpFixture({ ...options, restore: true });
+    const reopened = f;
+    const sourceReopened = f.playback.playerView().itemProgressMs;
+    const destinationReopened =
+      f.players.get(destination.id).playerView().itemProgressMs;
+    await f.players.join(destination.id, '1');
+    const originsBefore = f.origins.length;
+    await f.players.get(destination.id).play();
+    await until(
+      'destination decoder opens copied bookmark',
+      () => reopened.origins.length > originsBefore,
+    );
+    const decodeOrigin = f.origins[originsBefore];
+    console.log('R11 held-cutoff copy evidence:', {
+      mode,
+      newerSeek,
+      events,
+      provisional,
+      authoritative,
+      sourceSaved: sourceSaved?.positionMs,
+      destinationSaved: destinationSaved?.positionMs,
+      destinationView: destinationView.itemProgressMs,
+      sourceReopened,
+      destinationReopened,
+      decodeOrigin,
+    });
+    // Keep all observations above the candidate assertion so a failing baseline
+    // still records reopened storage and the actual decoder consumer.
+    assertEquals(sourceSaved!.positionMs, newerSeek ? 6000 : authoritative);
+    assertEquals(sourceReopened, sourceSaved!.positionMs);
+    const expectedDestination = mode === 'replace' ? authoritative : 0;
+    assertEquals(
+      destinationQueue.items.map((item) => item.reference),
+      [
+        ...(mode === 'add' ? originalDestination.items : []),
+        ...sourceQueue.items,
+      ]
+        .map((item) => item.reference),
+    );
+    assertEquals(destinationView.itemProgressMs, expectedDestination);
+    assertEquals(destinationSaved!.positionMs, expectedDestination);
+    assertEquals(destinationReopened, expectedDestination);
+    assertEquals(decodeOrigin, expectedDestination);
+    await libraryProof();
+  } finally {
+    admit.resolve();
+    capture.resolve();
+    flush.resolve();
+    const settled = await Promise.allSettled([copyRequest, seekRequest]);
+    const copiedResponse = settled[0];
+    if (
+      copiedResponse.status === 'fulfilled' &&
+      copiedResponse.value instanceof Response &&
+      !copiedResponse.value.bodyUsed
+    ) await copiedResponse.value.body?.cancel();
+    await f?.close();
+    await Deno.remove(directory, { recursive: true });
+  }
+}
+
+for (const format of ['mp3', 'aac'] as const) {
+  for (const coding of ['identity', 'gzip', 'deflate', 'br'] as const) {
+    test(`R15 ${format} ${coding} prepared URL activates and seeks through the native decoder`, async () => {
+      const bytes = await representationMedia(format);
+      const actualDurationMs = await representationDuration(bytes);
+      const requestedMs = Math.floor(actualDurationMs * 0.9);
+      const wire = encodeRepresentation(bytes, coding);
+      function radioReply() {
+        return representationReply(wire, coding, 'length');
+      }
+      const inputEof = Promise.withResolvers<void>();
+      const f = await nativeHttpFixture({
+        pcm: pcm(44100),
+        web: 'finite',
+        radioReply,
+        beforeInputEof: inputEof.promise,
+      });
+      try {
+        await f.fixture.state.set('playback.source.prepareBytes', '8192');
+        await f.play();
+        await until(
+          'prepared URL opens real input decoder',
+          () => f.sourceOrigins.length === 1,
+        );
+        const facts = f.playback.queueView().items[0].facts;
+        // Opening the decoder precedes native PCM admission. Hold EOF so
+        // neither finite completion nor live retry can race this Pause.
+        await until(
+          'prepared URL advances the native playback position',
+          () => f.playback.playerView().itemProgressMs > 0,
+        );
+        await f.own('/player/pause', 'PUT');
+        inputEof.resolve();
+        await until(
+          'activation cutoff settles before seek',
+          () => f.cutoffs.length >= 1,
+        );
+        const before = f.sourceOrigins.length;
+        const inputBefore = f.inputOrigins.length;
+        await f.own(`/player/seek?position_ms=${requestedMs}`, 'PUT');
+        await f.own('/player/play', 'PUT');
+        await until(
+          'URL decoder reopens after seek/resume',
+          () =>
+            f.sourceOrigins.length > before &&
+            f.inputOrigins.length > inputBefore,
+        );
+        const origin = f.sourceOrigins.at(-1)!;
+        const decoderOrigins = f.inputOrigins.slice(inputBefore);
+        console.log('R15 native URL activation evidence:', {
+          format,
+          coding,
+          wireBytes: wire.length,
+          mediaBytes: bytes.length,
+          facts,
+          actualDurationMs,
+          requestedMs,
+          sourceOriginFrame: String(origin),
+          decoderOriginFrames: decoderOrigins.map(String),
+        });
+        assertEquals(f.sourceOrigins[0], 0n);
+        assert(
+          decoderOrigins.includes(origin),
+          'real decoder observes the source origin',
+        );
+        if (facts.kind === 'web' && facts.mode === 'finite') {
+          // If duration is underestimated, the public command can clamp before
+          // the decoder. This checks that consumer, not merely the probe result.
+          assertEquals(origin, BigInt(Math.round(requestedMs * 44100 / 1000)));
+        } else {
+          assertEquals(
+            origin,
+            0n,
+            'unknown live-like URL remains non-seekable',
+          );
+        }
+        await libraryProof();
+      } finally {
+        inputEof.resolve();
+        await f.close();
+      }
+    });
+  }
+}
+
+for (const newerSeek of [false, true]) {
+  test(`R11 replace-copy while real native cutoff is held, newer seek ${newerSeek}`, async () => {
+    await copyDuringHeldNativeCutoff(newerSeek);
+  });
+}
+
+test('R11 add-copy preserves destination bookmark while the source native cutoff is held', async () => {
+  await copyDuringHeldNativeCutoff(false, 'add');
 });
 
 test('membership save batch retains its atomic source cutoff through a failed save and retry', async () => {

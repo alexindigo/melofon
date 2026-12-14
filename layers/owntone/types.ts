@@ -49,11 +49,20 @@ export interface HatRequest {
 
 export interface HatContext {
   app: {
+    hatData: {
+      integerIds(
+        namespace: string,
+        candidates: readonly { id: string; preferred: number }[],
+        maximum: number,
+      ): Promise<Record<string, number>>;
+    };
     cfg: {
       version?: string;
-      /** Seeded account — OwnTone playlists are global, Melofon's are
-       * per-user; the hat reads this user's. Unset → empty list. */
-      user?: string;
+    };
+    state: {
+      userReference(
+        key: string,
+      ): Promise<{ id: string; username: string } | null>;
     };
     /** Boot time (ISO) — /api/library's started_at. */
     startedAt?: string;
@@ -151,8 +160,11 @@ export interface HatContext {
       cover(id: string): Promise<Response>;
     };
     playlists: {
-      list(username: string): Promise<PlaylistRow[]>;
-      get(username: string, id: string): Promise<PlaylistWithTracks | null>;
+      listOwnedBy(userId: string): Promise<PlaylistRow[]>;
+      getOwnedBy(
+        userId: string,
+        id: string,
+      ): Promise<PlaylistWithTracks | null>;
     };
     speakers: {
       submitPin(id: string, input: unknown): Promise<unknown>;

@@ -1,6 +1,29 @@
 // Ownership boundary: plugin-local number classification, adapter-owned policy,
 // and explicit exceptions for fractional/syntax-gated/output-only conversions.
 import { assert, assertEquals } from '@std/assert';
+import { wireInteger } from '../layers/owntone/numbers.ts';
+
+Deno.test('OwnTone wire IDs use decimal digits in the allocated range', () => {
+  const max = 0x7fffffff;
+  for (
+    const [input, expected] of [
+      ['0', 0],
+      ['00042', 42],
+      ['2147483647', max],
+      ['2147483648', null],
+      ['9007199254740993', null],
+      ['+42', null],
+      ['-1', null],
+      ['42.0', null],
+      ['4e1', null],
+      ['0x2a', null],
+      [' 42 ', null],
+      ['', null],
+    ] as const
+  ) {
+    assertEquals(wireInteger(input, max), expected, input);
+  }
+});
 
 async function sources(root: URL): Promise<Map<string, string>> {
   const result = new Map<string, string>();
@@ -35,8 +58,8 @@ Deno.test('number classification is independently plugin-owned and routes cannot
       'rest/hls.m3u8/get.ts': 1,
     },
     owntone: {
-      // Hash-derived output IDs and four digits-only catalog-ID lookups.
-      'payloads.ts': 5,
+      // Hash-derived preferred catalog ID (output-only).
+      'payloads.ts': 1,
     },
   };
   for (const plugin of ['opensubsonic', 'owntone']) {

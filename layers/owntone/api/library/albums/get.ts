@@ -1,7 +1,7 @@
 // layers/owntone/api/library/albums/get.ts — GET /api/library/albums:
 // { items, total, offset, limit }. M5 thin library: the full list is fetched
 // and sliced in the hat (app.library has no count query).
-import { albumPayload, paged, pagingParams } from '#owntone/payloads.ts';
+import { albumPayloads, paged, pagingParams } from '#owntone/payloads.ts';
 import type { HatContext, HatRequest } from '#owntone/types.ts';
 
 export default async (request: HatRequest, context: HatContext) => {
@@ -12,5 +12,9 @@ export default async (request: HatRequest, context: HatContext) => {
     size: Number.MAX_SAFE_INTEGER,
     offset: 0,
   });
-  return paged(albums.map(albumPayload), paging.offset, paging.limit);
+  return paged(
+    await albumPayloads(context.app, albums),
+    paging.offset,
+    paging.limit,
+  );
 };

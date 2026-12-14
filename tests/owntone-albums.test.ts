@@ -12,6 +12,7 @@ import { createPlayback } from '../src/playback.ts';
 import { createNowPlaying } from '../src/nowplaying.ts';
 import { createPlaylists } from '../src/playlists.ts';
 import { loadLayers } from '../src/layers.ts';
+import { createHatData } from '../src/hat-data.ts';
 import { createState } from '../src/state.ts';
 import { facade } from '../src/facade.ts';
 import { tagged } from './helpers/tagged.ts';
@@ -106,6 +107,7 @@ async function setup(fn: (s: Setup) => Promise<void>) {
       core,
       await loadLayers({
         app: {
+          hatData: createHatData(store, cfg),
           state: createState(store),
           cfg,
           library,

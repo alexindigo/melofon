@@ -1,9 +1,116 @@
-import { assert, assertEquals } from '@std/assert';
+import { assert, assertEquals, assertRejects } from '@std/assert';
 import { scanFixture } from './helpers/scans.ts';
 import { error } from './helpers/api.ts';
 import { openStore } from '../src/store/index.ts';
-import { createScan } from '../src/scan.ts';
+import { createScan, scanLibrary } from '../src/scan.ts';
 import { createLibraries } from '../src/libraries.ts';
+import { createMedia } from '../src/media.ts';
+
+Deno.test('fingerprint failures: full and quick attempts retain scoped warnings until recovery', async () => {
+  const f = await scanFixture();
+  try {
+    await f.write('A', 'song.mp3', 'Song');
+    await f.write('B', 'other.mp3', 'Other');
+    const a = await f.add('A');
+    const b = await f.add('B');
+    const native = createMedia();
+    let fail = true;
+    let calls = 0;
+    const media = {
+      ...native,
+      fingerprint(path: string) {
+        calls++;
+        return fail
+          ? Promise.reject(new Error('still unavailable'))
+          : native.fingerprint(path);
+      },
+    };
+    let lastRun: string | undefined;
+    for (const mode of ['full', 'full', 'quick'] as const) {
+      await scanLibrary(f.store, media, undefined, undefined, {
+        mode,
+        scope: { libraries: [a.id] },
+      });
+      const { problems } = await f.getApi(
+        `admin/scans/last/problems?libraryId=${a.id}`,
+      );
+      assertEquals(problems.length, 1);
+      assertEquals(problems[0].kind, 'fingerprintFailed');
+      assertEquals(problems[0].message, 'still unavailable');
+      assert(problems[0].runId !== lastRun);
+      lastRun = problems[0].runId;
+    }
+    assertEquals(calls, 3);
+    const before = await f.getApi(
+      `admin/scans/last/problems?libraryId=${a.id}`,
+    );
+    await f.scan({ libraries: [b.id] });
+    assertEquals(
+      await f.getApi(`admin/scans/last/problems?libraryId=${a.id}`),
+      before,
+    );
+    fail = false;
+    await scanLibrary(f.store, media, undefined, undefined, {
+      mode: 'quick',
+      scope: { libraries: [a.id] },
+    });
+    assertEquals(calls, 4);
+    assertEquals(
+      (await f.getApi(`admin/scans/last/problems?libraryId=${a.id}`)).problems,
+      [],
+    );
+    assertEquals((await f.songs()).length, 2);
+  } finally {
+    await f.close();
+  }
+});
+
+for (const mode of ['full', 'quick'] as const) {
+  Deno.test(`fingerprint recovery: abort during ${mode} acquisition leaves persisted state untouched`, async () => {
+    const f = await scanFixture();
+    try {
+      await f.write('A', 'song.mp3', 'Song');
+      const a = await f.add('A');
+      const native = createMedia();
+      await scanLibrary(f.store, {
+        ...native,
+        fingerprint() {
+          return Promise.reject(new Error('first failure'));
+        },
+      });
+      const identities = await f.store.catalog.identitySnapshot();
+      const problems = await f.getApi(
+        `admin/scans/last/problems?libraryId=${a.id}`,
+      );
+      const controller = new AbortController();
+      await assertRejects(
+        () =>
+          scanLibrary(
+            f.store,
+            {
+              ...native,
+              fingerprint() {
+                controller.abort(new Error('cancel recovery'));
+                return Promise.reject(new Error('interrupted read'));
+              },
+            },
+            undefined,
+            undefined,
+            { mode, signal: controller.signal },
+          ),
+        Error,
+        'cancel recovery',
+      );
+      assertEquals(await f.store.catalog.identitySnapshot(), identities);
+      assertEquals(
+        await f.getApi(`admin/scans/last/problems?libraryId=${a.id}`),
+        problems,
+      );
+    } finally {
+      await f.close();
+    }
+  });
+}
 
 Deno.test('scan problems: unreadable subtree keeps songs and stars, siblings continue and latest problems replace', async () => {
   const f = await scanFixture();

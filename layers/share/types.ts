@@ -32,7 +32,16 @@ export interface ShareContext {
       tracks(share: Share): Promise<Track[]>;
       publicUrl(): Promise<string>;
     };
-    stream: { file(request: Request, path: string): Promise<Response> };
+    stream: {
+      file(
+        request: Request,
+        path: string | {
+          path: string;
+          isVideo: boolean;
+          release?(): Promise<void>;
+        },
+      ): Promise<Response>;
+    };
     artwork: {
       cover(id: string, options?: { size?: number }): Promise<Response>;
       placeholder(): Response;

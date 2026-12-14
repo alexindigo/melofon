@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export CONTAINER_ENGINE=${CONTAINER_ENGINE:-podman}
+engine="$PWD/.devcontainer/engine"
+mkdir -p .test-tmp
+run_dir=$(mktemp -d .test-tmp/production.XXXXXX)
+export TMPDIR="$PWD/$run_dir"
+prefix="melofon-$(basename "$run_dir" | tr '[:upper:].' '[:lower:]-')"
+containers=(); networks=()
+engine_command() { timeout --foreground 120s "$engine" "$@"; }
+cleanup() {
+  local status=$?
+  trap - EXIT
+  rm -f -- "$run_dir/previous.tar"
+  for name in "${containers[@]}"; do
+    engine_command logs --tail 2000 "$name" > "$run_dir/$name.log" 2>&1 || true
+    engine_command inspect --format '{{json .State}}' "$name" > "$run_dir/$name-state.log" 2>&1 || true
+    engine_command rm -f "$name" >/dev/null || status=1
+  done
+  for name in "${networks[@]}"; do
+    engine_command network rm "$name" >/dev/null || status=1
+  done
+  if ((status == 0)); then
+    rm -r -- "$run_dir"
+  else
+    echo "Production smoke failed; receipts: $run_dir" >&2
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+limits=(--memory=2g --memory-swap=2g --pids-limit=512 --cpus=1)
+mkdir -p "$run_dir"/{music,wizard,seeded,runtime-tmp,upgrade-data,upgrade-old-tmp,upgrade-tmp}
+
+# v0.3.0: build exactly this release, never an available substitute.
+previous_commit=5708f373535a1aaa4b6950853646344f0a2d01d9
+if ! timeout --foreground 10s git cat-file -e "$previous_commit^{commit}"; then
+  echo "Missing v0.3.0 commit $previous_commit; fetch release history (git fetch --unshallow for a shallow clone) and retry." >&2
+  exit 1
+fi
+
+# Build the default final target, never the dev target as a runtime substitute.
+timeout --foreground 1800s "$engine" build --memory=2g --memory-swap=2g \
+  --cpu-period=100000 --cpu-quota=100000 --iidfile "$run_dir/final.id" . \
+  > "$run_dir/final-build.log" 2>&1
+final_image=$(cat "$run_dir/final.id")
+timeout --foreground 60s git archive --format=tar "$previous_commit" > "$run_dir/previous.tar"
+timeout --foreground 1800s "$engine" build --memory=2g --memory-swap=2g \
+  --cpu-period=100000 --cpu-quota=100000 --iidfile "$run_dir/previous.id" - \
+  < "$run_dir/previous.tar" > "$run_dir/previous-build.log" 2>&1
+rm -- "$run_dir/previous.tar"
+previous_image=$(cat "$run_dir/previous.id")
+timeout --foreground 1800s "$engine" build --target dev --memory=2g --memory-swap=2g \
+  --cpu-period=100000 --cpu-quota=100000 --iidfile "$run_dir/dev.id" . \
+  > "$run_dir/dev-build.log" 2>&1
+dev_image=$(cat "$run_dir/dev.id")
+echo "Production image: $final_image"
+echo "Previous release: v0.3.0 commit=$previous_commit image=$previous_image"
+
+# Only preparation has outbound access. The final app and consumer are isolated.
+engine_command network create "$prefix-prep" >/dev/null
+networks+=("$prefix-prep")
+engine_command network create --internal "$prefix-runtime" >/dev/null
+networks+=("$prefix-runtime")
+containers+=("$prefix-prepare")
+timeout --foreground 300s "$engine" run --init --name "$prefix-prepare" "${limits[@]}" \
+  --user="$(id -u):$(id -g)" --network "$prefix-prep" \
+  -v "$PWD:/app" -w /app -e "TMPDIR=/app/$run_dir" --entrypoint deno "$dev_image" \
+  install --entrypoint scripts/production-smoke.ts scripts/production-native.ts tests/production-image.test.ts \
+  > "$run_dir/controller-prepare.log" 2>&1
+
+containers+=("$prefix-check")
+engine_command run --init --name "$prefix-check" "${limits[@]}" \
+  --user="$(id -u):$(id -g)" --network "$prefix-runtime" \
+  -v "$PWD:/app" -w /app -e "TMPDIR=/app/$run_dir" --entrypoint deno "$dev_image" \
+  check --frozen --cached-only scripts/production-smoke.ts scripts/production-native.ts tests/production-image.test.ts
+
+controller() {
+  local phase=$1 scenario=$2 profile=${3:-current}
+  local name="$prefix-$scenario-$phase"
+  containers+=("$name")
+  timeout --foreground 180s "$engine" run --init --name "$name" "${limits[@]}" \
+    --user="$(id -u):$(id -g)" --network "$prefix-runtime" \
+    -v "$PWD:/app" -w /app -e "TMPDIR=/app/$run_dir" --entrypoint deno "$dev_image" \
+    run --frozen --cached-only --allow-all scripts/production-smoke.ts \
+    "$phase" "$run_dir" "$scenario" "$profile"
+}
+capture_logs() {
+  engine_command logs --tail 2001 "$app" > "$run_dir/$scenario.log" 2>&1
+}
+expect_exit() {
+  local expected=$1 code
+  code=$(engine_command wait "$app")
+  [[ "$code" == "$expected" ]] || { echo "$app: expected exit $expected, got $code" >&2; exit 1; }
+  echo "$scenario: observed application exit $code"
+}
+stop_app() {
+  engine_command stop --time 30 "$app" >/dev/null
+  expect_exit 0
+}
+
+controller fixture shared
+for scenario in wizard seeded; do
+  app="$prefix-$scenario"
+  seed=()
+  if [[ "$scenario" == seeded ]]; then
+    seed=(-e MELOFON_USER=production-admin -e MELOFON_PASSWORD=production-smoke-password)
+  fi
+  containers+=("$app")
+  # The only /app mount is scratch. Application code/dependencies stay in-image.
+  engine_command run -d --init --name "$app" "${limits[@]}" \
+    --user="$(id -u):$(id -g)" --network "$prefix-runtime" --network-alias melofon.home \
+    -v "$PWD/$run_dir/$scenario:/data" -v "$PWD/$run_dir/music:/music:ro" \
+    -v "$PWD/$run_dir/runtime-tmp:/app/.test-tmp" \
+    -e TMPDIR=/app/.test-tmp -e MELOFON_LISTEN=0.0.0.0:8000 \
+    -e MELOFON_AIRPLAY_MDNS=off -e MELOFON_SECRET=production-smoke-disposable-secret \
+    -e NO_COLOR=1 "${seed[@]}" "$final_image" >/dev/null
+  controller ready "$scenario"
+  if [[ "$scenario" == wizard ]]; then
+    capture_logs
+    controller setup "$scenario"
+    expect_exit 75
+    engine_command start "$app" >/dev/null
+  fi
+  controller exercise "$scenario"
+  stop_app
+  engine_command start "$app" >/dev/null
+  controller verify "$scenario"
+  stop_app
+  capture_logs
+  controller logs "$scenario"
+  # Remove the old DNS alias before creating the next fresh installation.
+  engine_command network disconnect "$prefix-runtime" "$app"
+done
+
+# A single data directory crosses the release boundary, with no concurrent writer.
+start_upgrade_app() {
+  local image=$1
+  shift
+  app="$prefix-$scenario"
+  containers+=("$app")
+  engine_command run -d --init --name "$app" "${limits[@]}" \
+    --user="$(id -u):$(id -g)" --network "$prefix-runtime" --network-alias melofon.home \
+    -v "$PWD/$run_dir/upgrade-data:/data" -v "$PWD/$run_dir/music:/music:ro" \
+    -v "$PWD/$run_dir/$scenario-tmp:/app/.test-tmp" \
+    -e TMPDIR=/app/.test-tmp -e MELOFON_LISTEN=0.0.0.0:8000 \
+    -e MELOFON_AIRPLAY_MDNS=off -e MELOFON_SECRET=production-smoke-disposable-secret \
+    -e NO_COLOR=1 "$@" "$image" >/dev/null
+}
+scenario=upgrade-old
+start_upgrade_app "$previous_image" \
+  -e MELOFON_USER=production-admin -e MELOFON_PASSWORD=production-smoke-password
+controller exercise "$scenario" v0.3.0
+controller verify "$scenario" v0.3.0
+stop_app
+capture_logs
+controller logs "$scenario" v0.3.0
+engine_command network disconnect "$prefix-runtime" "$app"
+
+# No credential seeds: login must use the account retained from the old release.
+scenario=upgrade
+start_upgrade_app "$final_image"
+controller verify "$scenario"
+stop_app
+engine_command start "$app" >/dev/null
+controller verify-restart "$scenario"
+stop_app
+capture_logs
+controller logs "$scenario"
+engine_command network disconnect "$prefix-runtime" "$app"
+
+# Run the image's own narrow probe, with neither source nor dependency mounts.
+containers+=("$prefix-native")
+engine_command run --init --name "$prefix-native" "${limits[@]}" \
+  --user="$(id -u):$(id -g)" --network none \
+  -v "$PWD/$run_dir/runtime-tmp:/app/.test-tmp" -e TMPDIR=/app/.test-tmp \
+  --entrypoint deno "$final_image" run --frozen --cached-only --allow-all \
+  scripts/production-native.ts
+echo "PASS production smoke: wizard exit/restart, seeded install, FFI load, decoded HTTP media, persistent account/library/playlist/setting, v0.3.0 upgrade and restart with retained queue revision 1; previous=$previous_commit previous-image=$previous_image image=$final_image"

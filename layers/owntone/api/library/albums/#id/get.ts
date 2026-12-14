@@ -11,5 +11,5 @@ import type { HatContext, HatRequest } from '#owntone/types.ts';
 export default async (request: HatRequest, context: HatContext) => {
   if (!/^\d+$/.test(request.params.id)) return badRequest();
   const album = await findAlbumByWire(context.app, request.params.id);
-  return album === null ? notFound() : albumPayload(album);
+  return album === null ? notFound() : albumPayload(context.app, album);
 };

@@ -24,6 +24,7 @@ import { createPlaylists } from '../src/playlists.ts';
 import { createAnnotation } from '../src/annotation.ts';
 import { createListens } from '../src/listens.ts';
 import { loadLayers } from '../src/layers.ts';
+import { createHatData } from '../src/hat-data.ts';
 import { createState } from '../src/state.ts';
 import { facade } from '../src/facade.ts';
 
@@ -188,6 +189,7 @@ Deno.test('two fixture roots via the API: getMusicFolders lists both, musicFolde
     await scanLibrary(store);
     const state = createState(store), library = createLibrary(store);
     const bag = {
+      hatData: createHatData(store, cfg),
       state,
       shares: createShares(store, state, library, createPlaylists(store)),
       cfg,

@@ -5,11 +5,10 @@
 // subdirs of scanned files); tracks = the dir's immediate media files;
 // playlists: Melofon's live in DuckDB, not dirs — an honest empty paging.
 import {
-  albumArtistResolver,
   notFound,
   paged,
   pagingParams,
-  trackPayload,
+  trackPayloads,
 } from '#owntone/payloads.ts';
 import type { HatContext, HatRequest } from '#owntone/types.ts';
 
@@ -66,17 +65,15 @@ export default async (request: HatRequest, context: HatContext) => {
       playlists: paged([], paging.offset, paging.limit),
     };
   }
-  const albumArtist = albumArtistResolver(context.app);
   return {
     // This array is unpaged; retain the hat's UTF-16 path order even where
     // core's binary text order differs (astral versus high-BMP names).
     directories: page.folders.rows.map((f) => `${root.path}/${f.path}`).sort()
       .map((path) => ({ path })),
     tracks: {
-      items: await Promise.all(
-        (paging.limit === 0 ? [] : page.songs.rows).map(async (s) =>
-          trackPayload(s, await albumArtist(s.albumId))
-        ),
+      items: await trackPayloads(
+        context.app,
+        paging.limit === 0 ? [] : page.songs.rows,
       ),
       total: page.songs.total,
       offset: paging.offset,

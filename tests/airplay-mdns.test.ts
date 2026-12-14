@@ -34,6 +34,7 @@ function fakeState(initial: Record<string, string> = {}): State & {
     declare(key, schema) {
       schemas.set(key, parseSettingsSchema(schema));
     },
+    userReference: () => Promise.resolve(null),
     getTyped(key) {
       const schema = schemas.get(key)!;
       const raw = store.get(key);

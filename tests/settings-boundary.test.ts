@@ -21,7 +21,7 @@ Deno.test('settings boundary: generic settings and config endpoints know no owne
   ) {
     const source = await Deno.readTextFile(path);
     if (
-      /["'`](?:airplay|opensubsonic|lookups)\./.test(source) ||
+      /["'`](?:airplay|opensubsonic|owntone|lookups)\./.test(source) ||
       source.includes('CONNECTION_STRATEGY_DEFAULT_KEY')
     ) found.push(path);
   }

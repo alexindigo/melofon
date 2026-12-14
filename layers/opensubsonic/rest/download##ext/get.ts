@@ -11,10 +11,11 @@ import type { HatContext, HatRequest } from '#opensubsonic/types.ts';
 export default async (request: HatRequest, context: HatContext) => {
   const id = requiredParam(context, 'id');
   if (id instanceof Response) return id;
+  const mediaRequest = mediaReadRequest(request);
   const source = await context.app.stream.source(id);
   if (source !== null) {
     const { path } = source;
-    const res = await context.app.stream.file(mediaReadRequest(request), path);
+    const res = await context.app.stream.file(mediaRequest, source);
     const name = (path.split('/').pop() ?? 'download').replaceAll('"', '');
     const headers = new Headers(res.headers);
     headers.set('content-disposition', `attachment; filename="${name}"`);

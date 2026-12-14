@@ -208,13 +208,6 @@ function ownPlaybackPcm(options: {
   };
 }
 
-function responseSize(headers: Headers): number | undefined {
-  const text = headers.get('content-length');
-  if (!text || !/^\d+$/.test(text)) return;
-  const size = Number(text);
-  return Number.isSafeInteger(size) && size > 0 ? size : undefined;
-}
-
 export function createPlaybackSource(deps: {
   media:
     & Pick<Media, 'decodePcm' | 'decodeInputPcm'>
@@ -270,7 +263,7 @@ export function createPlaybackSource(deps: {
         live = [...lease.response.headers.keys()].some((key) =>
           key.startsWith('icy-')
         );
-        if (!live) sourceSize = responseSize(lease.response.headers);
+        if (!live) sourceSize = lease.representation.bodySize;
         reader = separateIcy(
           lease.response.body!,
           lease.response.headers,

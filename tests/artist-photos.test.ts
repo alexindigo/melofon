@@ -16,6 +16,7 @@ import { seedFirstUser } from '../src/users.ts';
 import { createUserService } from '../src/user.ts';
 import { facade } from '../src/facade.ts';
 import { loadLayers } from '../src/layers.ts';
+import { createHatData } from '../src/hat-data.ts';
 import { createLookupRunner } from '../src/lookups/runner.ts';
 import { createLookupNetwork } from '../src/lookups/net.ts';
 import { parseManifest } from '../src/lookups/manifest.ts';
@@ -48,6 +49,7 @@ async function setup() {
   });
   const layers = await loadLayers({
     app: {
+      hatData: createHatData(store, cfg),
       cfg,
       state,
       library,

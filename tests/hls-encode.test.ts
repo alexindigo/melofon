@@ -13,11 +13,85 @@ import { createState } from '../src/state.ts';
 import { loadLayers } from '../src/layers.ts';
 import { facade } from '../src/facade.ts';
 import { videoFixture } from './helpers/video-fixture.ts';
+import { attachedPictureFixture } from './helpers/attached-picture.ts';
 
 const CLIP =
   'tests/fixtures/library/Fixture Artist/Fixture Album/03 - Clip.mp4';
 const SONG =
   'tests/fixtures/library/Fixture Artist/Fixture Album/01 - First Song.mp3';
+
+Deno.test('HLS selects moving video behind artwork for source facts, remux and encoding', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'melofon-hls-artwork-' });
+  const media = createMedia();
+  try {
+    const path = `${dir}/video.mp4`;
+    await attachedPictureFixture(path, 'video');
+    for (const options of [{}, { kbps: 100 }]) {
+      let complete = false;
+      for (let attempt = 0; attempt < 200; attempt++) {
+        const view = await media.hls(path, `${dir}/hls`, options);
+        assert(view, 'moving video must be admitted');
+        try {
+          assertEquals([view.width, view.height], [160, 120]);
+          if (view.complete) {
+            let frames = 0;
+            for (let index = 0; index < view.segments.length; index++) {
+              const segment = await view.segment(index);
+              assert(segment);
+              const bytes = await new Response(segment).arrayBuffer();
+              await using input = await Demuxer.open(Buffer.from(bytes));
+              const video = input.video();
+              assert(video);
+              assertEquals(video.codecpar.codecId, AV_CODEC_ID_H264);
+              assertEquals([video.codecpar.width, video.codecpar.height], [
+                160,
+                120,
+              ]);
+              assertEquals(input.audio()?.codecpar.codecId, AV_CODEC_ID_AAC);
+              using decoder = await Decoder.create(video);
+              for await (const packet of input.packets()) {
+                if (!packet) continue;
+                try {
+                  if (packet.streamIndex !== video.index) continue;
+                  for (const frame of await decoder.decodeAll(packet)) {
+                    frames++;
+                    frame.free();
+                  }
+                } finally {
+                  packet.free();
+                }
+              }
+              for (const frame of await decoder.decodeAll(null)) {
+                frames++;
+                frame.free();
+              }
+            }
+            assertEquals(
+              frames,
+              20,
+              'deliver every moving frame, not the cover',
+            );
+            complete = true;
+            break;
+          }
+        } finally {
+          await view.release();
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert(complete, 'HLS did not finish');
+    }
+    for (const kind of ['audio', 'cover'] as const) {
+      const path = `${dir}/${kind}.mp4`;
+      await attachedPictureFixture(path, kind);
+      assertEquals(await media.hls(path, `${dir}/hls`), null);
+      assertEquals(await media.hls(path, `${dir}/hls`, { kbps: 100 }), null);
+    }
+  } finally {
+    await media.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
 
 Deno.test('HLS HTTP consumers receive encoded rungs, selected audio, actual timing and protected bounded cache', async (t) => {
   const dir = await Deno.makeTempDir({ prefix: 'melofon-hls-encode-' });

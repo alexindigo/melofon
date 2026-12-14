@@ -16,6 +16,7 @@ import { createArtwork } from '../../src/artwork.ts';
 import { scanLibrary } from '../../src/scan.ts';
 import { facade } from '../../src/facade.ts';
 import { loadLayers } from '../../src/layers.ts';
+import { createHatData } from '../../src/hat-data.ts';
 import { restored } from './prepared.ts';
 
 export const quote = (s: string) => `'${s.replaceAll("'", "''")}'`;
@@ -56,6 +57,7 @@ export async function h9Facade(store: Store, dir: string) {
   const core = await pathfinder({ roots: ['core/'], app: { store, cfg } });
   const layers = await loadLayers({
     app: {
+      hatData: createHatData(store, cfg),
       cfg,
       libraries,
       library,

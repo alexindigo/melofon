@@ -10,6 +10,7 @@ import { createAnnotation } from '../src/annotation.ts';
 import { createListens } from '../src/listens.ts';
 import { createState } from '../src/state.ts';
 import { loadLayers } from '../src/layers.ts';
+import { createHatData } from '../src/hat-data.ts';
 import { facade } from '../src/facade.ts';
 import { tagged } from './helpers/tagged.ts';
 
@@ -73,6 +74,7 @@ Deno.test('scan keeps absent titles null, searches and sorts by filename, and bo
     const core = await pathfinder({ roots: ['core/'], app: { store, cfg } });
     const layers = await loadLayers({
       app: {
+        hatData: createHatData(store, cfg),
         state: createState(store),
         cfg,
         library,

@@ -8,6 +8,7 @@ import { scanLibrary } from '../src/scan.ts';
 import { createLookupRunner } from '../src/lookups/runner.ts';
 import { createLookupNetwork } from '../src/lookups/net.ts';
 import { imageHash } from '../src/images.ts';
+import { lyricsCollectionHash } from '../src/lyrics.ts';
 import { rawSql } from '../src/store/testing.ts';
 import { eventually } from './helpers/lookup.ts';
 import { lyricMp3 } from './helpers/lyrics.ts';
@@ -355,6 +356,7 @@ Deno.test('lyrics runner: automatic missing intake shares live local/strong sele
     );
     await scanLibrary(f.store);
     const songs = await f.library.listSongs({ offset: 0, size: 100 });
+    const lyricsHash = await lyricsCollectionHash(lookupLyrics);
     for (const name of ['strong', 'medium', 'low', 'rejected'] as const) {
       const song = songs.find((s) => s.title === name)!;
       const [candidate] = await f.store.candidates.addCandidates([{
@@ -363,7 +365,7 @@ Deno.test('lyrics runner: automatic missing intake shares live local/strong sele
         kind: 'lyrics',
         source: 'prior-source',
         confidence: name === 'rejected' ? 'strong' : name,
-        imageHash: 'prior-lyrics',
+        imageHash: lyricsHash,
         imageExt: 'lyrics',
         libraryId: f.libraryId,
         origin: 'https://provenance.invalid/prior',

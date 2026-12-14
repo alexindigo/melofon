@@ -68,3 +68,9 @@ export function legacyInteger(raw: string): number | null {
   const value = Number(raw);
   return Number.isFinite(value) && Number.isInteger(value) ? value : null;
 }
+
+export function wireInteger(raw: string, max: number): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value <= max ? value : null;
+}

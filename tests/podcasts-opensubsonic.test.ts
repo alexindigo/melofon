@@ -17,6 +17,7 @@ import { createArtwork } from '../src/artwork.ts';
 import { createPlaylists } from '../src/playlists.ts';
 import { createShares } from '../src/shares.ts';
 import { loadLayers } from '../src/layers.ts';
+import { createHatData } from '../src/hat-data.ts';
 import { facade } from '../src/facade.ts';
 
 interface Episode {
@@ -137,6 +138,7 @@ async function setup() {
     await pathfinder({ roots: ['core/'], app: { store, cfg } }),
     await loadLayers({
       app: {
+        hatData: createHatData(store, cfg),
         cfg,
         state,
         library,

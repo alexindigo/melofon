@@ -141,7 +141,7 @@ function agentList(raw: unknown): LyricsAgent[] {
   return agents;
 }
 
-function entry(raw: unknown): LyricsEntry {
+export function parseLyricsEntry(raw: unknown): LyricsEntry {
   const value = object(raw, [
     'language',
     'synced',
@@ -204,8 +204,13 @@ export function parseLyricsValue(raw: unknown): LookupLyricsValue {
   if (!['http:', 'https:'].includes(new URL(url).protocol)) {
     throw new Error('Invalid lyrics source URL');
   }
-  if (!Array.isArray(value.entries) || !value.entries.length) {
+  return { url, entries: parseLyricsEntries(value.entries) };
+}
+
+/** Shared strict admission for online proposals and kept/local lyrics. */
+export function parseLyricsEntries(raw: unknown): LyricsEntry[] {
+  if (!Array.isArray(raw) || !raw.length) {
     throw new Error('Missing lyrics entries');
   }
-  return { url, entries: Array.from(value.entries, entry) };
+  return Array.from(raw, parseLyricsEntry);
 }

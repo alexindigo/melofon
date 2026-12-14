@@ -4,6 +4,12 @@ import { openStore } from '../src/store/index.ts';
 import { createState } from '../src/state.ts';
 import { publicAddress } from '../src/net-address.ts';
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
+import { pinnedRequest, responseRepresentation } from '../src/net-transport.ts';
+import { httpRadio } from './helpers/http-radio.ts';
+import {
+  encodeRepresentation,
+  representationReply,
+} from './helpers/http-representation.ts';
 
 const authority = {
   caller: 'core.test',
@@ -19,6 +25,216 @@ const authority = {
 };
 const limits = { timeoutMs: 2000, maxBytes: 10000 };
 const externalAuthority = { ...authority, trustedHosts: [] };
+
+Deno.test('representation sizes accept only safe nonnegative integer wire lengths', () => {
+  for (
+    const length of [null, '', '-1', '1.5', '1e3', '12, 12', '9007199254740992']
+  ) {
+    const headers = new Headers(
+      length === null ? {} : { 'content-length': length },
+    );
+    assertEquals(responseRepresentation(headers), {
+      wireSize: undefined,
+      bodySize: undefined,
+    });
+  }
+  for (const length of ['0', '12', '9007199254740991']) {
+    for (
+      const encoding of [null, 'identity', 'gzip', 'deflate', 'br', 'unknown']
+    ) {
+      const headers = new Headers({ 'content-length': length });
+      if (encoding !== null) headers.set('content-encoding', encoding);
+      assertEquals(responseRepresentation(headers), {
+        wireSize: Number(length),
+        bodySize: encoding === null || encoding === 'identity'
+          ? Number(length)
+          : undefined,
+      });
+    }
+  }
+});
+
+Deno.test('buffered provenance and receiving headers follow logical origins through redirects and retries', async () => {
+  const received: {
+    path: string;
+    method: string;
+    body: string;
+    credentials: (string | null)[];
+    host: string | null;
+  }[] = [];
+  const server = Deno.serve(
+    { hostname: '127.0.0.1', port: 0, onListen() {} },
+    async (request) => {
+      const url = new URL(request.url);
+      received.push({
+        path: url.pathname,
+        method: request.method,
+        body: await request.text(),
+        credentials: ['authorization', 'proxy-authorization', 'cookie'].map(
+          (name) => request.headers.get(name),
+        ),
+        host: request.headers.get('host'),
+      });
+      if (url.pathname === '/start') {
+        return new Response(null, {
+          status: Number(url.searchParams.get('status') ?? 307),
+          headers: { location: url.searchParams.get('target')! },
+        });
+      }
+      if (url.pathname === '/return') {
+        return new Response(null, {
+          status: 308,
+          headers: {
+            location: 'https://feed.test/shows/news/feed.xml?edition=2',
+          },
+        });
+      }
+      return new Response('document');
+    },
+  );
+  try {
+    for (
+      const [target, status] of [
+        ['https://other.test/return', 307],
+        ['http://feed.test/return', 307],
+        ['https://feed.test:8443/return', 307],
+        ['https://other.test/return', 302],
+      ] as const
+    ) {
+      received.length = 0;
+      let retry = true;
+      const network = createNetwork({
+        resolve: () => Promise.resolve(['127.0.0.1']),
+        fixtures: {
+          'feed.test': `http://127.0.0.1:${server.addr.port}`,
+          'other.test': `http://127.0.0.1:${server.addr.port}`,
+        },
+        async request(...args) {
+          const transport = await pinnedRequest(...args);
+          if (args[0].pathname === '/return' && retry) {
+            retry = false;
+            await transport.close();
+            throw new Error('Injected transport failure after request receipt');
+          }
+          return transport;
+        },
+      });
+      const headers = new Headers({
+        authorization: 'Bearer fixture',
+        'proxy-authorization': 'Basic fixture',
+        cookie: 'fixture=yes',
+        host: 'feed.test',
+      });
+      const payload = new TextEncoder().encode('replay');
+      const result = await network.fetchResult(
+        authority,
+        `https://feed.test/start?status=${status}&target=${
+          encodeURIComponent(target)
+        }`,
+        {
+          method: 'post',
+          headers,
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(payload);
+              controller.close();
+            },
+          }),
+        },
+        limits,
+      );
+      assertEquals(
+        result.url,
+        'https://feed.test/shows/news/feed.xml?edition=2',
+      );
+      assertEquals(await result.response.text(), 'document');
+      assertEquals(received.map((entry) => entry.path), [
+        '/start',
+        '/return',
+        '/return',
+        '/shows/news/feed.xml',
+      ]);
+      assertEquals(received.map((entry) => [entry.method, entry.body]), [
+        ['POST', 'replay'],
+        ...Array(3).fill(status === 302 ? ['GET', ''] : ['POST', 'replay']),
+      ]);
+      assertEquals(received[0].credentials, [
+        'Bearer fixture',
+        'Basic fixture',
+        'fixture=yes',
+      ]);
+      assertEquals(received[0].host, 'feed.test');
+      for (const entry of received.slice(1)) {
+        assertEquals(entry.credentials, [null, null, null]);
+        assertEquals(entry.host, `127.0.0.1:${server.addr.port}`);
+      }
+      assertEquals(headers.get('authorization'), 'Bearer fixture');
+      const direct = await network.fetchResult(
+        authority,
+        'https://feed.test/direct',
+        {},
+        limits,
+      );
+      assertEquals(direct.url, 'https://feed.test/direct');
+      assertEquals(await direct.response.text(), 'document');
+      const count = received.length;
+      await assertRejects(
+        () =>
+          network.fetch(
+            authority,
+            'https://feed.test/start?target=http://private.test/secret',
+            { method: 'POST', headers, body: payload },
+            limits,
+          ),
+        Error,
+        'destination refused',
+      );
+      assertEquals(received.length, count + 1);
+    }
+  } finally {
+    await server.shutdown();
+  }
+});
+
+Deno.test('request body collection obeys cancellation and the whole-operation timeout before transport', async () => {
+  for (const cancelByCaller of [false, true]) {
+    const controller = new AbortController();
+    let cancelled = false;
+    let connections = 0;
+    const started = Promise.withResolvers<void>();
+    const network = createNetwork({
+      request() {
+        connections++;
+        return Promise.reject(new Error('Unexpected connection'));
+      },
+    });
+    const pending = network.fetch(
+      { ...authority, signal: controller.signal },
+      'https://feed.test/',
+      {
+        method: 'POST',
+        body: new ReadableStream<Uint8Array>({
+          pull() {
+            started.resolve();
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }, { highWaterMark: 0 }),
+      },
+      { ...limits, timeoutMs: cancelByCaller ? 2000 : 50 },
+    );
+    await started.promise;
+    if (cancelByCaller) controller.abort(new Error('cancelled upload'));
+    await assertRejects(
+      () => pending,
+      Error,
+      cancelByCaller ? 'cancelled upload' : 'timed out',
+    );
+    assert(cancelled);
+    assertEquals(connections, 0);
+  }
+});
 
 Deno.test('outbound provenance trusts entered hosts and same-host content, not unrelated private content or cross-host redirects', async () => {
   const hits: string[] = [];
@@ -377,6 +593,72 @@ Deno.test('core buffered/file consumers decode gzip, deflate and br with decoded
     await server.shutdown();
     await store.close();
     await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('R15 streaming leases expose decoded bytes separately from original wire length and release canceled bodies', async () => {
+  const bytes = new TextEncoder().encode(
+    'representation boundary '.repeat(10000),
+  );
+  for (const coding of ['identity', 'gzip', 'deflate', 'br'] as const) {
+    const wire = encodeRepresentation(bytes, coding);
+    for (const framing of ['length', 'missing', 'chunked'] as const) {
+      const respond = function respond() {
+        return representationReply(wire, coding, framing);
+      };
+      const origin = httpRadio(respond, { requireMetadata: false });
+      const network = createNetwork();
+      const grant = { ...authority, trustedHosts: ['melofon.home'] };
+      try {
+        const lease = await network.stream(grant, `${origin.origin}/whole`, {
+          headers: { 'Accept-Encoding': 'identity' },
+        });
+        try {
+          assertEquals(
+            origin.requests[0].headers.get('accept-encoding'),
+            'identity',
+          );
+          assertEquals(
+            lease.response.headers.get('content-length'),
+            framing === 'length' ? String(wire.length) : null,
+          );
+          assertEquals(lease.representation, {
+            wireSize: framing === 'length' ? wire.length : undefined,
+            bodySize: framing === 'length' && coding === 'identity'
+              ? bytes.length
+              : undefined,
+          });
+          const decoded = new Uint8Array(await lease.response.arrayBuffer());
+          assertEquals(decoded, bytes);
+          console.log('R15 streaming representation:', {
+            coding,
+            framing,
+            wireBytes: wire.length,
+            decodedBytes: decoded.length,
+          });
+        } finally {
+          await lease.close();
+        }
+        const canceled = await network.stream(
+          grant,
+          `${origin.origin}/cancel`,
+          {
+            headers: { 'Accept-Encoding': 'identity' },
+          },
+        );
+        const reader = canceled.response.body!.getReader();
+        try {
+          assertEquals((await reader.read()).done, false);
+          await reader.cancel();
+        } finally {
+          reader.releaseLock();
+          await canceled.close();
+        }
+      } finally {
+        await origin.close();
+      }
+      assertEquals(origin.closed, 2);
+    }
   }
 });
 

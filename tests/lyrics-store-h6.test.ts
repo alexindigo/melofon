@@ -1,6 +1,185 @@
-import { assert, assertEquals } from '@std/assert';
+import {
+  assert,
+  assertEquals,
+  assertNotEquals,
+  assertRejects,
+} from '@std/assert';
 import { openStore } from '../src/store/index.ts';
 import { rawSql } from '../src/store/testing.ts';
+import {
+  lyricsCollectionHash,
+  type LyricsEntry,
+  selectLyricsEntries,
+} from '../src/lyrics.ts';
+import type { Candidate, CandidateInput } from '../src/store/candidates.ts';
+
+async function selectionInput(
+  original: Candidate,
+  entries: LyricsEntry[],
+): Promise<CandidateInput> {
+  return {
+    ...original,
+    source: `selection:${original.id}`,
+    imageHash: await lyricsCollectionHash(entries),
+    details: {
+      selectedFrom: original.id,
+      lyrics: { origin: original.origin, entries },
+    },
+  };
+}
+
+Deno.test('R14 selections and jobs are atomic immutable snapshots; stale authority cannot publish', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'lyrics-selection-' });
+  let store = await openStore(dir);
+  try {
+    const entries: LyricsEntry[] = [
+      { language: 'eng', synced: false, lines: [{ text: 'Same' }] },
+      { language: 'eng', synced: true, lines: [{ text: 'Same', start: 1000 }] },
+      { language: 'fra', synced: false, lines: [{ text: 'Same' }] },
+    ];
+    const [original] = await store.candidates.addCandidates([{
+      entityType: 'song',
+      entityId: 'song',
+      kind: 'lyrics',
+      source: 'provider',
+      confidence: 'strong',
+      imageHash: await lyricsCollectionHash(entries),
+      imageExt: 'lyrics',
+      libraryId: 'library',
+      origin: 'https://provider.invalid/song',
+      details: { lyrics: { entries } },
+    }]);
+    const firstInput = await selectionInput(original, entries.slice(0, 2));
+    const firstId = await store.candidates.acceptLyricsSelection(
+      original,
+      firstInput,
+    );
+    const first = await store.candidates.byId(firstId);
+    assert(first);
+    await rawSql(store).run(
+      `UPDATE lookup_jobs SET state='active' WHERE facts_hash='${firstId}'`,
+    );
+    const secondId = await store.candidates.acceptLyricsSelection(
+      original,
+      await selectionInput(original, [entries[1], entries[2]]),
+    );
+    assertNotEquals(firstId, secondId);
+    assertEquals(await store.candidates.byId(firstId), first);
+    assertEquals(await store.candidates.byId(original.id), original);
+    assertEquals(
+      await store.candidates.acceptLyricsSelection(original, firstInput),
+      firstId,
+    );
+    const jobs = await rawSql(store).all<{ facts_hash: string }>(
+      "SELECT facts_hash FROM lookup_jobs WHERE plugin='core.unify' ORDER BY seq",
+    );
+    assertEquals(jobs.map((job) => job.facts_hash), [firstId, secondId]);
+    await store.candidates.setState(original.id, 'rejected');
+    await assertRejects(() => store.candidates.acceptLyricsSelection(original));
+    assertEquals(
+      (await store.candidates.candidatesFor('song', 'song')).length,
+      3,
+    );
+    await store.candidates.setState(firstId, 'rejected');
+    await assertRejects(() => store.candidates.finishLyricsSelection(first));
+    assertEquals((await store.candidates.byId(firstId))?.state, 'rejected');
+    const second = await store.candidates.byId(secondId);
+    assert(second);
+    await store.candidates.finishLyricsSelection(second);
+    assertEquals((await store.candidates.byId(secondId))?.state, 'accepted');
+    await store.close();
+    store = await openStore(dir);
+    assertEquals(
+      (await store.candidates.byId(firstId))?.details,
+      first.details,
+    );
+    assertEquals(
+      (await store.candidates.byId(secondId))?.details,
+      second.details,
+    );
+    // Whole selection uses the original payload and old store entrypoint remains.
+    const current = await store.candidates.byId(original.id);
+    assert(current);
+    assertEquals(
+      await store.candidates.acceptLyricsSelection(current),
+      original.id,
+    );
+    await store.candidates.accept(original.id);
+    assertEquals(
+      (await store.candidates.byId(original.id))?.details,
+      original.details,
+    );
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('R14 duplicate proposals retain their hash and reuse one immutable selection across reopen', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'lyrics-duplicate-selection-' });
+  let store = await openStore(dir);
+  try {
+    const entry: LyricsEntry = {
+      language: 'eng',
+      synced: false,
+      lines: [{ text: 'Same' }],
+    };
+    const entries = [entry, structuredClone(entry)];
+    const [original] = await store.candidates.addCandidates([{
+      entityType: 'song',
+      entityId: 'song',
+      kind: 'lyrics',
+      source: 'provider',
+      confidence: 'strong',
+      imageHash: await lyricsCollectionHash(entries),
+      imageExt: 'lyrics',
+      libraryId: 'library',
+      origin: 'https://provider.invalid/song',
+      details: { lyrics: { entries } },
+    }]);
+    const input = await selectionInput(original, selectLyricsEntries(entries));
+    const id = await store.candidates.acceptLyricsSelection(original, input);
+    assertNotEquals(id, original.id);
+    assertNotEquals(input.imageHash, original.imageHash);
+    assertEquals(
+      await store.candidates.acceptLyricsSelection(
+        original,
+        await selectionInput(original, selectLyricsEntries(entries, [1, 0])),
+      ),
+      id,
+    );
+    assertEquals(await store.candidates.byId(original.id), original);
+    const selected = await store.candidates.byId(id);
+    assert(selected);
+    assertEquals(selected.details, {
+      selectedFrom: original.id,
+      lyrics: { origin: original.origin, entries: [entry] },
+    });
+    await store.close();
+    store = await openStore(dir);
+    assertEquals(await store.candidates.byId(original.id), original);
+    assertEquals(await store.candidates.byId(id), selected);
+    assertEquals(
+      await store.candidates.acceptLyricsSelection(
+        original,
+        await selectionInput(original, selectLyricsEntries(entries, [1])),
+      ),
+      id,
+    );
+    assertEquals(
+      await rawSql(store).all(
+        "SELECT facts_hash FROM lookup_jobs WHERE plugin='core.unify'",
+      ),
+      [{ facts_hash: id }],
+    );
+    await store.candidates.finishLyricsSelection(selected);
+    assertEquals((await store.candidates.byId(id))?.state, 'accepted');
+    assertEquals(await store.candidates.byId(original.id), original);
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
 
 Deno.test('H6 old candidates CHECK migration keeps every decision, queue row and ordering sequence across reopen', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'lyrics-migration-' });

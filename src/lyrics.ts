@@ -1,12 +1,17 @@
 // One core source/parser owner for scan, both lyrics protocols and unifying.
 import { Buffer } from 'node:buffer';
 import { basename, dirname, extname } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type { IAudioMetadata, ILyricsTag } from 'music-metadata';
 import type { Store } from './store/index.ts';
 import { createState, type State } from './state.ts';
 import { imageHash, libraryImagesWritable } from './images.ts';
 import { lyricsMetadata } from './lyrics-metadata.ts';
-import { parseLyricsValue } from './lookups/lyrics-values.ts';
+import {
+  parseLyricsEntries,
+  parseLyricsEntry,
+} from './lookups/lyrics-values.ts';
+import type { Candidate } from './store/candidates.ts';
 
 export interface LyricsCue {
   start: number;
@@ -48,6 +53,7 @@ export interface LyricsEntry {
 export interface LyricsSource {
   origin: string;
   entry: LyricsEntry;
+  managed?: boolean;
   /** Exact bytes/native facts are retained with backups, not just displayed text. */
   bytes?: string;
   native?: unknown;
@@ -157,6 +163,8 @@ export function parseLyrics(
   language = 'xxx',
   vocalLayers = false,
 ): LyricsEntry | null {
+  const exact = parseSerializedLyrics(text);
+  if (exact) return exact;
   text = text.replace(/^\ufeff/, '').replace(/\r\n?/g, '\n');
   if (!text.trim() || text.includes('\0')) return null;
   const result: LyricsEntry = { language, synced: false, lines: [] };
@@ -277,9 +285,13 @@ export function embeddedLyrics(
   vocalLayers = false,
 ): LyricsSource[] {
   const sources: LyricsSource[] = [];
-  for (const tag of Object.values(metadata.native).flat()) {
+  const tags = Object.values(metadata.native).flat();
+  for (const tag of tags) {
     if (!/^(USLT|ULT|SYLT|LYRICS|©lyr)$/i.test(tag.id)) continue;
     const value = tag.value as ILyricsTag | string;
+    if (tag.id === 'SYLT' && pairedLyricsText(value as ILyricsTag, tags)) {
+      continue;
+    }
     const entry = typeof value === 'string'
       ? parseLyrics(value, false, 'xxx', vocalLayers)
       : tag.id === 'SYLT'
@@ -295,6 +307,34 @@ export function embeddedLyrics(
   return sources;
 }
 
+/** Only suppress the generated SYLT projection when its USLT actually agrees.
+ * Other descriptors, word-level timing and unrelated legacy entries survive. */
+function pairedLyricsText(
+  tag: ILyricsTag,
+  tags: IAudioMetadata['native'][string],
+) {
+  if (
+    tag.timeStampFormat !== 2 || tag.contentType !== 1 ||
+    !/^(?:melofon-v1:\d+)?$/.test(tag.descriptor ?? '')
+  ) return false;
+  return tags.some((other) => {
+    if (!/^(USLT|ULT)$/.test(other.id)) return false;
+    const value = other.value as ILyricsTag;
+    if (
+      (value.descriptor ?? '') !== (tag.descriptor ?? '') ||
+      value.language !== tag.language
+    ) return false;
+    const entry = parseLyrics(value.text ?? '', false, value.language);
+    return entry?.synced && isDeepStrictEqual(
+      tag.syncText,
+      entry.lines.map((line) => ({
+        text: `\n${line.text}`,
+        timestamp: line.start,
+      })),
+    );
+  });
+}
+
 export async function lyricsHash(entry: LyricsEntry) {
   // Text identity deliberately excludes container, language spelling and timing;
   // a synced and unsynced copy of the same words is not a local text conflict.
@@ -306,20 +346,124 @@ export async function lyricsHash(entry: LyricsEntry) {
   );
 }
 
+/** Exact normalized identity is separate from the local words-only conflict key. */
+export async function lyricsCollectionHash(entries: LyricsEntry[]) {
+  return await imageHash(
+    new TextEncoder().encode(JSON.stringify(parseLyricsEntries(entries))),
+  );
+}
+
+export async function lyricsVariantHash(entry: LyricsEntry) {
+  return await imageHash(
+    new TextEncoder().encode(JSON.stringify(parseLyricsEntry(entry))),
+  );
+}
+
+export function sameLyricsVariants(
+  left: LyricsEntry[],
+  right: LyricsEntry[],
+): boolean {
+  const facts = (entries: LyricsEntry[]) =>
+    entries.map((entry) => JSON.stringify(parseLyricsEntry(entry))).sort();
+  return isDeepStrictEqual(facts(left), facts(right));
+}
+
+/** Validate the complete kept proposal before applying any requested selection. */
+export async function normalizeLyricsProposal(
+  candidate: Pick<Candidate, 'details' | 'imageHash'>,
+  maxBytes: number,
+): Promise<LyricsEntry[]> {
+  const value = candidate.details.lyrics as
+    | { entry?: unknown; entries?: unknown }
+    | undefined;
+  if (!value || utf8(JSON.stringify(value)) > maxBytes) {
+    throw new Error('Candidate lyrics are missing or exceed lyrics.maxBytes');
+  }
+  if ('entry' in value && 'entries' in value) {
+    throw new Error('Ambiguous lyrics proposal');
+  }
+  const entries = 'entries' in value
+    ? parseLyricsEntries(value.entries)
+    : [parseLyricsEntry(value.entry)];
+  const hash = 'entries' in value
+    ? await lyricsCollectionHash(entries)
+    : await lyricsHash(entries[0]);
+  if (hash !== candidate.imageHash) {
+    throw new Error('Candidate lyrics hash differs');
+  }
+  return entries;
+}
+
+/** Accepted variants are unique; proposal hashing retains its original multiplicity. */
+export function uniqueLyricsEntries(entries: LyricsEntry[]): LyricsEntry[] {
+  const seen = new Set<string>();
+  return parseLyricsEntries(entries).filter((entry) => {
+    const identity = JSON.stringify(entry);
+    if (seen.has(identity)) return false;
+    seen.add(identity);
+    return true;
+  });
+}
+
+export function selectLyricsEntries(
+  entries: LyricsEntry[],
+  indexes?: number[],
+): LyricsEntry[] {
+  if (indexes === undefined) return uniqueLyricsEntries(entries);
+  if (
+    !Array.isArray(indexes) || !indexes.length ||
+    new Set(indexes).size !== indexes.length ||
+    indexes.some((index) =>
+      !Number.isSafeInteger(index) || index < 0 || index >= entries.length
+    )
+  ) throw new Error('Invalid lyrics entry selection');
+  const selected = new Set(indexes);
+  return uniqueLyricsEntries(entries.filter((_, index) => selected.has(index)));
+}
+
 export async function lyricsSidecars(path: string): Promise<string[]> {
   const stem = basename(path, extname(path));
   const rank = ['elrc', 'lrc', 'txt'];
   const paths: string[] = [];
   for await (const entry of Deno.readDir(dirname(path))) {
     if (
-      entry.isFile && basename(entry.name, extname(entry.name)) === stem &&
-      rank.includes(extname(entry.name).slice(1).toLowerCase())
+      entry.isFile && (
+        (basename(entry.name, extname(entry.name)) === stem &&
+          rank.includes(extname(entry.name).slice(1).toLowerCase())) ||
+        managedLyricsSidecarHash(entry.name, path) !== undefined
+      )
     ) paths.push(`${dirname(path)}/${entry.name}`);
   }
   return paths.sort((a, b) =>
     rank.indexOf(extname(a).slice(1).toLowerCase()) -
       rank.indexOf(extname(b).slice(1).toLowerCase()) || a.localeCompare(b)
   );
+}
+
+export function managedLyricsSidecarHash(
+  path: string,
+  mediaPath?: string,
+): string | undefined {
+  const name = basename(path);
+  const stem = mediaPath ? basename(mediaPath, extname(mediaPath)) : undefined;
+  if (stem !== undefined && !name.startsWith(`${stem}.lyrics-`)) {
+    return undefined;
+  }
+  return (stem === undefined
+    ? /\.lyrics-([a-f0-9]{64})\.(?:lrc|txt)$/.exec(name)
+    : /^\.lyrics-([a-f0-9]{64})\.(?:lrc|txt)$/.exec(name.slice(stem.length)))
+    ?.[1];
+}
+
+export async function lyricsSidecarPath(
+  path: string,
+  entry: LyricsEntry,
+  multiple: boolean,
+) {
+  const stem = path.slice(0, -extname(path).length);
+  return `${stem}${
+    multiple ? `.lyrics-${await lyricsVariantHash(entry)}` : ''
+  }${entry.synced ? '.lrc' : '.txt'}`;
 }
 
 function decode(bytes: Uint8Array) {
@@ -338,9 +482,17 @@ export async function readLyricsSidecar(
   path: string,
   limit: number,
   vocalLayers = false,
+  mediaPath?: string,
 ) {
+  const before = await Deno.lstat(path);
+  if (!before.isFile || before.isSymlink) {
+    throw new Error('Not a regular lyrics sidecar');
+  }
   using file = await Deno.open(path, { read: true });
   const stat = await file.stat();
+  if (stat.ino !== before.ino || stat.dev !== before.dev) {
+    throw new Error('Lyrics changed before read');
+  }
   if (stat.size > limit) throw new Error('Sidecar exceeds lyrics.maxBytes');
   const bytes = new Uint8Array(stat.size);
   let at = 0;
@@ -363,12 +515,19 @@ export async function readLyricsSidecar(
       'xxx',
       vocalLayers,
     );
-  } catch { /* Preserve raw invalid bytes, but never display them. */ }
+    const hash = mediaPath
+      ? managedLyricsSidecarHash(path, mediaPath)
+      : undefined;
+    if (hash && entry && await lyricsVariantHash(entry) !== hash) entry = null;
+  } catch {
+    // Preserve raw invalid bytes, including malformed managed content.
+    entry = null;
+  }
   return { bytes, entry, stat };
 }
 
-/** Lossless domain serialization for the native text-tag containers and sidecar. */
-export function serializeLyrics(entry: LyricsEntry): string {
+/** Human-readable fallback, also checked against the exact metadata header. */
+function serializeLyricsFallback(entry: LyricsEntry): string {
   const stamp = (time: number) =>
     `${Math.floor(time / 60000).toString().padStart(2, '0')}:${
       (time % 60000 / 1000).toFixed(3).padStart(6, '0')
@@ -398,6 +557,48 @@ export function serializeLyrics(entry: LyricsEntry): string {
       return `[${stamp(line.start!)}]${value}`;
     }),
   ].join('\n');
+}
+
+/** Trust rich metadata only when it is canonical and describes the visible text. */
+export function parseSerializedLyrics(text: string): LyricsEntry | null {
+  const match = /^\[melofon-v1:([A-Za-z0-9_-]+)\]\n([\s\S]*)$/.exec(text);
+  if (!match) return null;
+  try {
+    const json = Buffer.from(match[1], 'base64url').toString('utf8');
+    const entry = parseLyricsEntry(JSON.parse(json));
+    if (
+      Buffer.from(JSON.stringify(entry)).toString('base64url') !== match[1] ||
+      serializeLyricsFallback(entry) !== match[2]
+    ) return null;
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+/** Ordinary LRC stays ordinary; otherwise retain every admitted domain fact. */
+export function serializeLyrics(raw: LyricsEntry): string {
+  const entry = parseLyricsEntry(raw);
+  const fallback = serializeLyricsFallback(entry);
+  if (isDeepStrictEqual(parseLyrics(fallback), entry)) return fallback;
+  const metadata = Buffer.from(JSON.stringify(entry)).toString('base64url');
+  return `[melofon-v1:${metadata}]\n${fallback}`;
+}
+
+/** USLT retains exact timing even when it exceeds SYLT's uint32 milliseconds. */
+export function lyricsTagValue(entry: LyricsEntry) {
+  return {
+    text: serializeLyrics(entry),
+    lang: entry.language,
+    ...(entry.synced && entry.lines.every((line) => line.start! <= 0xffffffff)
+      ? {
+        synced: entry.lines.map((line) => ({
+          timeMs: line.start!,
+          text: `\n${line.text}`,
+        })),
+      }
+      : {}),
+  };
 }
 
 export function createLyrics(
@@ -438,11 +639,13 @@ export function createLyrics(
           sidecar,
           limit,
           vocalLayers,
+          path,
         );
         if (entry) {
           sides.push({
             origin: sidecar,
             entry,
+            managed: managedLyricsSidecarHash(sidecar, path) !== undefined,
             bytes: Buffer.from(bytes).toString('base64'),
           });
         }
@@ -454,9 +657,12 @@ export function createLyrics(
   };
   const shown = (all: LyricsSource[]) => {
     const embedded = all.filter((source) => source.origin === 'embedded');
-    return (embedded.length ? embedded : all.slice(0, 1)).map((source) =>
-      source.entry
-    );
+    const managed = all.filter((source) => source.managed);
+    return (embedded.length
+      ? embedded
+      : managed.length
+      ? managed
+      : all.slice(0, 1)).map((source) => source.entry);
   };
   const selected = async (
     id: string,
@@ -471,16 +677,10 @@ export function createLyrics(
       'lyrics',
     );
     if (!candidate) return [];
-    const value = candidate.details.lyrics as { entries?: unknown } | undefined;
     // Online proposals own a complete entry set, unlike local conflict backups.
     // Reuse admission validation and the live reader budget for kept values too.
-    if (utf8(JSON.stringify(value) ?? '') > await maxBytes()) return [];
     try {
-      return parseLyricsValue({
-        url: candidate.origin,
-        entries: value?.entries,
-      })
-        .entries;
+      return await normalizeLyricsProposal(candidate, await maxBytes());
     } catch {
       return []; // A legacy/unusable proposal cannot become display data.
     }

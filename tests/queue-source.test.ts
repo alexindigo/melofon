@@ -22,7 +22,7 @@ import {
   type QueueSnapshot,
   queueSong,
 } from '../src/queue-source.ts';
-import { wireInt } from '../layers/owntone/payloads.ts';
+import { preferredWireInt as wireInt } from '../layers/owntone/payloads.ts';
 import { createPersistence, type Persistence } from '../src/persistence.ts';
 import { createQueueResolver } from '../src/queue-source.ts';
 import { planRestore } from '../src/player.ts';

@@ -12,7 +12,7 @@ import type { HatRequest } from '../layers/opensubsonic/types.ts';
 import {
   intParam as ownInt,
   pagingParams,
-  wireInt,
+  preferredWireInt as wireInt,
 } from '../layers/owntone/payloads.ts';
 import { openStore } from '../src/store/index.ts';
 import { rawSql } from '../src/store/testing.ts';
@@ -33,6 +33,7 @@ import { createOutputs, createPlayer } from '../src/player.ts';
 import { createPlayback, type Playback } from '../src/playback.ts';
 import { createNotify } from '../src/notify.ts';
 import { loadLayers } from '../src/layers.ts';
+import { createHatData } from '../src/hat-data.ts';
 import { createState } from '../src/state.ts';
 import { facade } from '../src/facade.ts';
 
@@ -267,6 +268,7 @@ async function setup() {
   let recordSearchOnly = false;
   const state = createState(store);
   const bag = {
+    hatData: createHatData(store, cfg),
     state,
     shares: createShares(store, state, library, playlists),
     publicAddress: createPublicAddress(state),

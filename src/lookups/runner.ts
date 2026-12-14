@@ -31,7 +31,7 @@ import { createReference, type ReferenceProvider } from '../reference.ts';
 import type { ReferenceType } from '../reference-types.ts';
 import { imageHeader } from '../image-header.ts';
 import { LookupHost, LookupRevoked } from './host.ts';
-import { createLyrics } from '../lyrics.ts';
+import { createLyrics, lyricsCollectionHash } from '../lyrics.ts';
 import {
   createLookupNetwork,
   intersectHosts,
@@ -519,9 +519,7 @@ export async function createLookupRunner(options: {
             confidence: candidate.confidence,
             // Unlike local text-conflict identity, an online proposal owns all
             // variants and timing. Changing any part creates a new proposal.
-            imageHash: await imageHash(
-              new TextEncoder().encode(JSON.stringify(value.entries)),
-            ),
+            imageHash: await lyricsCollectionHash(value.entries),
             imageExt: 'lyrics',
             libraryId: song.libraryId,
             origin: value.url,

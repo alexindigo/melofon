@@ -35,6 +35,59 @@ import {
 const base = '/api/v1/admin/settings';
 type Fixture = Awaited<ReturnType<typeof apiFixture>>;
 type Setting = ReturnType<typeof settingPayload>;
+
+Deno.test('API settings: acting account is admin-only, validates IDs and publishes only accepted selections', async () => {
+  const f = await apiFixture();
+  try {
+    const key = 'owntone.user';
+    const regular = await f.auth.users.create(f.admin.id, {
+      username: 'selected',
+      password: 'selected-password',
+      role: 'user',
+    });
+    const admin = await f.login('bearer');
+    const reader = await f.login('bearer', 'selected', 'selected-password');
+    const initial = await item(f, admin.credential, key);
+    assertEquals(initial.value, f.admin.id);
+    assertEquals(initial.schema.reference, 'user');
+    assertEquals(initial.schema.seed, 'firstAdmin');
+    await error(
+      await f.get(`${base}/${key}`, reader.credential),
+      403,
+      'forbidden',
+    );
+    await error(
+      await change(f, reader.credential, [{ key, value: regular.id }]),
+      403,
+      'forbidden',
+    );
+    await settingError(
+      await change(f, admin.credential, [{ key, value: 'missing' }]),
+      400,
+      'invalid_field',
+      key,
+    );
+    assertEquals(await item(f, admin.credential, key), initial);
+    assertEquals(f.settingNotifications, []);
+    const selected = await change(f, admin.credential, [{
+      key,
+      value: regular.id,
+    }]);
+    assertEquals(selected.status, 200);
+    assertEquals((await selected.json()).settings[0].value, regular.id);
+    assertEquals(await f.state.userReference(key), {
+      id: regular.id,
+      username: 'selected',
+    });
+    assertEquals(f.settingNotifications, [{ settings: [key] }]);
+    const reset = await change(f, admin.credential, [{ key, value: null }]);
+    assertEquals(reset.status, 200);
+    assertEquals((await reset.json()).settings[0].value, null);
+    assertEquals(await f.state.userReference(key), null);
+  } finally {
+    await f.close();
+  }
+});
 async function list(f: Fixture, credential: string): Promise<Setting[]> {
   const response = await f.get(base, credential);
   assertEquals(response.status, 200, await response.clone().text());

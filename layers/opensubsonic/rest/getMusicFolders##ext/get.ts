@@ -1,14 +1,14 @@
 // layers/opensubsonic/rest/getMusicFolders/get.ts — GET /rest/getMusicFolders.
 import { ok } from '#opensubsonic/envelope.ts';
-import { folderWireId } from '#opensubsonic/params.ts';
+import { wireFolders } from '#opensubsonic/params.ts';
 import type { HatContext, HatRequest } from '#opensubsonic/types.ts';
 
 export default async (_request: HatRequest, context: HatContext) => {
-  const folders = await context.app.libraries.list();
+  const folders = await wireFolders(context.app);
   return ok(context, {
     musicFolders: {
       musicFolder: folders.map((f) => ({
-        id: folderWireId(f.id),
+        id: f.wireId,
         name: f.name,
       })),
     },

@@ -21,6 +21,7 @@ import { createNowPlaying } from '../src/nowplaying.ts';
 import { createPlayer } from '../src/player.ts';
 import { createPlayback } from '../src/playback.ts';
 import { loadLayers } from '../src/layers.ts';
+import { createHatData } from '../src/hat-data.ts';
 import { createState } from '../src/state.ts';
 import { facade } from '../src/facade.ts';
 
@@ -70,6 +71,7 @@ async function setup(split = false) {
   const player = createPlayer();
   const nowPlaying = createNowPlaying(store);
   const bag = {
+    hatData: createHatData(store, cfg),
     state: createState(store),
     cfg,
     libraries,

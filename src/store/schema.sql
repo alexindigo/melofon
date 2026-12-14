@@ -461,6 +461,9 @@ CREATE TABLE IF NOT EXISTS file_events (
   candidates VARCHAR[]
 );
 ALTER TABLE file_identity ADD COLUMN IF NOT EXISTS album_id VARCHAR;
+-- NULL is legacy unknown: only a non-null fingerprint proves prior success.
+-- New scan observations explicitly store true (including audio-less) or false.
+ALTER TABLE file_identity ADD COLUMN IF NOT EXISTS fingerprint_scanned BOOLEAN;
 -- Retained album identity and append-only scan decisions.
 CREATE TABLE IF NOT EXISTS album_identity (
   id VARCHAR PRIMARY KEY,

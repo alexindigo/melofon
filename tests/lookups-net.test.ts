@@ -3,8 +3,178 @@ import {
   createLookupNetwork,
   intersectHosts,
   matchesHost,
+  normalizeRequest,
+  redirectRequest,
 } from '../src/lookups/net.ts';
 import type { Log } from '../src/logging.ts';
+
+Deno.test('request normalization snapshots bytes and headers without consuming them on replay', async () => {
+  const headers = new Headers({ 'x-caller': 'original' });
+  const bytes = new TextEncoder().encode('payload');
+  const init = { method: 'post', headers, body: bytes };
+  const state = await normalizeRequest(
+    new URL('https://feed.test/start'),
+    init,
+    new AbortController().signal,
+  );
+  headers.set('x-caller', 'changed');
+  bytes.fill(0);
+  assertEquals(state.method, 'POST');
+  assertEquals(state.headers.get('x-caller'), 'original');
+  assertEquals(new TextDecoder().decode(state.body!), 'payload');
+  assertEquals(init.method, 'post');
+});
+
+Deno.test('redirect transitions remove body metadata and origin credentials without mutating prior state', async () => {
+  const origin = new URL('https://feed.test/start');
+  const state = await normalizeRequest(origin, {
+    method: 'POST',
+    body: 'payload',
+    headers: {
+      authorization: 'Bearer fixture',
+      'proxy-authorization': 'Basic fixture',
+      cookie: 'fixture=yes',
+      host: 'feed.test',
+      'content-encoding': 'identity',
+      'content-language': 'en',
+      'content-location': '/payload',
+      'content-type': 'text/plain',
+      'content-length': '7',
+      'transfer-encoding': 'chunked',
+      'x-retain': 'yes',
+    },
+  }, new AbortController().signal);
+  for (const status of [301, 302, 303]) {
+    const next = redirectRequest(
+      state,
+      status,
+      origin,
+      new URL('/end', origin),
+    );
+    assertEquals(next.method, 'GET');
+    assertEquals(next.body, null);
+    assertEquals([...next.headers.keys()].sort(), [
+      'authorization',
+      'cookie',
+      'host',
+      'proxy-authorization',
+      'x-retain',
+    ]);
+  }
+  for (
+    const target of [
+      'https://other.test/',
+      'http://feed.test/',
+      'https://feed.test:8443/',
+    ]
+  ) {
+    const next = redirectRequest(state, 307, origin, new URL(target));
+    assertEquals(next.method, 'POST');
+    assertEquals(next.body, state.body);
+    for (
+      const header of ['authorization', 'proxy-authorization', 'cookie', 'host']
+    ) {
+      assertEquals(next.headers.get(header), null);
+      assert(state.headers.has(header));
+      assertEquals(
+        redirectRequest(next, 308, new URL(target), origin).headers.get(header),
+        null,
+      );
+    }
+  }
+});
+
+Deno.test('redirect receiving endpoints observe evolved methods, bodies and credentials for every status', async () => {
+  const received: {
+    method: string;
+    body: string;
+    authorization: string | null;
+    type: string | null;
+  }[] = [];
+  const server = Deno.serve(
+    { hostname: '127.0.0.1', port: 0, onListen() {} },
+    async (request) => {
+      received.push({
+        method: request.method,
+        body: await request.text(),
+        authorization: request.headers.get('authorization'),
+        type: request.headers.get('content-type'),
+      });
+      const path = new URL(request.url).pathname;
+      if (path.startsWith('/redirect/')) {
+        return new Response(null, {
+          status: Number(path.split('/')[2]),
+          headers: { location: '/end' },
+        });
+      }
+      return new Response(request.method === 'HEAD' ? null : 'ok');
+    },
+  );
+  const network = createLookupNetwork({
+    fixtures: { 'feed.test': `http://127.0.0.1:${server.addr.port}` },
+  });
+  const authority = {
+    plugin: 'redirects',
+    hosts: ['feed.test'],
+    ratePerMinute: 600000,
+    signal: new AbortController().signal,
+  };
+  try {
+    for (const status of [301, 302, 303, 307, 308]) {
+      for (const method of ['post', 'PUT', 'GET', 'HEAD']) {
+        for (const encoding of ['string', 'bytes', 'stream']) {
+          received.length = 0;
+          const payload = new TextEncoder().encode('payload');
+          const hasBody = method === 'post' || method === 'PUT';
+          const body = !hasBody
+            ? undefined
+            : encoding === 'stream'
+            ? new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(payload);
+                controller.close();
+              },
+            })
+            : encoding === 'bytes'
+            ? payload
+            : 'payload';
+          await network.fetch(
+            authority,
+            `https://feed.test/redirect/${status}`,
+            {
+              method,
+              body,
+              headers: {
+                authorization: 'Bearer fixture',
+                'content-type': 'text/plain',
+              },
+            },
+            { timeoutMs: 2000, maxBytes: 1000 },
+          );
+          const dropped =
+            (status === 301 || status === 302) && method === 'post' ||
+            status === 303 && hasBody;
+          assertEquals(received, [
+            {
+              method: method.toUpperCase(),
+              body: hasBody ? 'payload' : '',
+              authorization: 'Bearer fixture',
+              type: 'text/plain',
+            },
+            {
+              method: dropped ? 'GET' : method.toUpperCase(),
+              body: hasBody && !dropped ? 'payload' : '',
+              authorization: 'Bearer fixture',
+              type: dropped ? null : 'text/plain',
+            },
+          ]);
+        }
+      }
+    }
+  } finally {
+    await server.shutdown();
+  }
+});
 
 Deno.test('approved loopback plugin hosts are trusted while response URLs on other private hosts are refused', async () => {
   const hits: string[] = [];

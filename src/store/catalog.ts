@@ -1923,6 +1923,7 @@ export interface CatalogIdentity extends CatalogFileStat {
   library_id: string;
   rel_path: string;
   fingerprint: string | null;
+  fingerprint_scanned: boolean;
   pcm_md5: string | null;
   album_id: string | null;
 }
@@ -1943,6 +1944,7 @@ export interface CatalogFile {
   libraryId: string;
   stat: CatalogFileStat;
   fingerprint: string | null;
+  fingerprintScanned: boolean;
   pcmMd5: string | null;
   title: string | null;
   albumId: string | null;
@@ -2017,9 +2019,9 @@ async function replaceCatalog(
       file.stat.size ?? 'NULL'
     }, ${file.stat.mtime_ms ?? 'NULL'}, ${file.stat.dev ?? 'NULL'}, ${
       file.stat.ino ?? 'NULL'
-    }, ${nullable(file.fingerprint)}, ${nullable(file.pcmMd5)}, ${
-      nullable(file.albumId)
-    }`;
+    }, ${nullable(file.fingerprint)}, ${file.fingerprintScanned}, ${
+      nullable(file.pcmMd5)
+    }, ${nullable(file.albumId)}`;
     if (byId.has(file.id)) {
       await q.run(`UPDATE file_identity SET
           library_id = ${esc(file.libraryId)}, rel_path = ${esc(file.rel)},
@@ -2032,12 +2034,13 @@ async function replaceCatalog(
           ino = ${file.stat.ino ?? 'NULL'}, fingerprint = ${
         nullable(file.fingerprint)
       },
+          fingerprint_scanned = ${file.fingerprintScanned},
           pcm_md5 = ${nullable(file.pcmMd5)}, album_id = ${
         nullable(file.albumId)
       } WHERE id = ${esc(file.id)}`);
     } else {
       await q.run(`INSERT INTO file_identity
-          (id, first_seen_at, library_id, rel_path, present, last_seen_at, size, mtime_ms, dev, ino, fingerprint, pcm_md5, album_id)
+          (id, first_seen_at, library_id, rel_path, present, last_seen_at, size, mtime_ms, dev, ino, fingerprint, fingerprint_scanned, pcm_md5, album_id)
           VALUES (${esc(file.id)}, now(), ${values})`);
     }
   }
@@ -2240,6 +2243,7 @@ export function createCatalogStore(engine: Engine) {
           SongSqlRow & {
             rel_path: string;
             fingerprint: string | null;
+            fingerprint_scanned: boolean;
             pcm_md5: string | null;
             mtime: number | null;
             dev: number | null;
@@ -2255,6 +2259,7 @@ export function createCatalogStore(engine: Engine) {
           SONG_SELECT.replace(
             'SELECT f.id,',
             `SELECT fi.rel_path, fi.fingerprint, fi.pcm_md5, f.mtime, fi.dev, fi.ino,
+          COALESCE(fi.fingerprint_scanned, fi.fingerprint IS NOT NULL) AS fingerprint_scanned,
           f.album_input::VARCHAR AS album_input, f.scan_facts::VARCHAR AS scan_facts,
           f.video_details::VARCHAR AS video_details, f.has_lyrics, al.artist_kind,
           (SELECT name FROM artists WHERE id = al.album_artist_id) AS album_artist_name, f.id,`,
@@ -2277,6 +2282,7 @@ export function createCatalogStore(engine: Engine) {
               ino: num(row.ino),
             },
             fingerprint: row.fingerprint,
+            fingerprintScanned: row.fingerprint_scanned,
             pcmMd5: row.pcm_md5,
             title: row.title,
             albumId: row.album_id,
@@ -2314,7 +2320,8 @@ export function createCatalogStore(engine: Engine) {
       return engine.exclusive((q) =>
         q.all<CatalogIdentity>(`
     SELECT fi.id, fi.library_id, fi.rel_path, fi.size, fi.mtime_ms, fi.dev, fi.ino,
-      fi.fingerprint, fi.pcm_md5, COALESCE(fi.album_id, f.album_id) AS album_id
+      fi.fingerprint, fi.pcm_md5, COALESCE(fi.album_id, f.album_id) AS album_id,
+      COALESCE(fi.fingerprint_scanned, fi.fingerprint IS NOT NULL) AS fingerprint_scanned
     FROM file_identity fi LEFT JOIN files f ON f.id = fi.id ORDER BY fi.id`)
       );
     },

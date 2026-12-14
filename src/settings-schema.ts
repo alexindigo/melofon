@@ -16,6 +16,8 @@ export interface SettingsSchema {
   writeOnly?: boolean;
   /** Compatibility with the owner's existing app.state string encoding. */
   storage?: 'onOff' | 'clampedNumberList';
+  reference?: 'user';
+  seed?: 'firstAdmin';
 }
 
 export class SettingsValidationError extends Error {
@@ -42,6 +44,8 @@ const KEYWORDS = new Set([
   'description',
   'writeOnly',
   'storage',
+  'reference',
+  'seed',
 ]);
 const TYPES = new Set(['string', 'integer', 'number', 'boolean', 'array']);
 const equal = (a: unknown, b: unknown) =>
@@ -105,6 +109,7 @@ export function parseSettingsSchema(raw: unknown): SettingsSchema {
     invalid('schema must declare a supported type');
   }
   const numeric = input.type === 'number' || input.type === 'integer';
+  validateReference(input);
   if ('writeOnly' in input && typeof input.writeOnly !== 'boolean') {
     invalid('writeOnly must be a boolean');
   }
@@ -148,6 +153,7 @@ export function parseSettingsSchema(raw: unknown): SettingsSchema {
   if (input.type === 'array') {
     const items = parseSettingsSchema(input.items);
     if (items.type === 'array') invalid('array items must be scalar');
+    if (items.reference !== undefined) invalid('user reference must be scalar');
   } else if ('items' in input) invalid('items requires an array schema');
   // Fixed keyword order makes equivalent declarations independent of object key order.
   const schema = Object.fromEntries(
@@ -168,6 +174,20 @@ export function parseSettingsSchema(raw: unknown): SettingsSchema {
     encodeSetting(schema, input.default);
   }
   return schema;
+}
+
+function validateReference(input: Record<string, unknown>) {
+  if (
+    'reference' in input &&
+    (input.reference !== 'user' || input.type !== 'string')
+  ) invalid('user reference requires a scalar string schema');
+  if (
+    'seed' in input &&
+    (input.seed !== 'firstAdmin' || input.reference !== 'user')
+  ) invalid('firstAdmin seed requires a user reference');
+  if ('seed' in input && 'default' in input) {
+    invalid('seeded user reference cannot have a static default');
+  }
 }
 
 function validateStorage(input: Record<string, unknown>) {

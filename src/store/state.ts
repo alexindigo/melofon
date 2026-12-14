@@ -1,6 +1,12 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
-import { requireCaller } from './users.ts';
+import { firstAdminId, readUser, requireCaller } from './users.ts';
 import { SettingsError } from '../settings-errors.ts';
+import {
+  type SettingsSchema,
+  SettingsValidationError,
+} from '../settings-schema.ts';
+
+type ReferenceSchema = Pick<SettingsSchema, 'reference' | 'seed'>;
 
 export interface StateValue {
   value: string | null;
@@ -15,6 +21,7 @@ export interface StateChange {
   value: string | null;
   revision?: number;
   writeOnly: boolean;
+  reference?: 'user';
 }
 
 /** A null value is a reset tombstone; keep revision and declaration metadata. */
@@ -29,6 +36,12 @@ export async function migrateSettings(q: Queries): Promise<void> {
 }
 
 async function write(q: Queries, change: StateChange, declared = true) {
+  if (
+    change.reference === 'user' && change.value !== null &&
+    !await readUser(q, change.value)
+  ) {
+    throw new SettingsValidationError(`${change.key}: unknown user id`);
+  }
   await q.run(`INSERT INTO state (key, value, revision, declared, write_only)
     VALUES (${esc(change.key)}, ${
     change.value === null ? 'NULL' : esc(change.value)
@@ -94,7 +107,21 @@ export function createStateStore(engine: Engine) {
         }
         const result: StoredSetting[] = [];
         for (const change of changes) {
-          await write(q, change);
+          try {
+            await write(q, change);
+          } catch (error) {
+            if (error instanceof SettingsValidationError) {
+              throw new SettingsError(
+                'invalid_value',
+                error.message,
+                change.key,
+                undefined,
+                undefined,
+                'value',
+              );
+            }
+            throw error;
+          }
           const row = (await q.all<{ writeOnly: boolean }>(
             `SELECT write_only AS writeOnly FROM state WHERE key = ${
               esc(change.key)
@@ -112,14 +139,35 @@ export function createStateStore(engine: Engine) {
     get: (key: string) =>
       engine.exclusive(async (q) => (await read(q, key)).value),
     getWithRevision: (key: string) => engine.exclusive((q) => read(q, key)),
-    markDeclared: (key: string, writeOnly = false) =>
-      engine.exclusive((q) =>
-        q.run(
+    userReference: (
+      key: string,
+    ): Promise<{ id: string; username: string } | null> =>
+      engine.exclusive(async (q) => {
+        const { value } = await read(q, key);
+        const user = value === null ? null : await readUser(q, value);
+        return user === null ? null : { id: user.id, username: user.username };
+      }),
+    markDeclared: (
+      key: string,
+      writeOnly = false,
+      schema: ReferenceSchema = {},
+    ) =>
+      atomic(engine, async (q): Promise<StoredSetting | null> => {
+        await q.run(
           `UPDATE state SET declared = true, write_only = write_only OR ${writeOnly} WHERE key = ${
             esc(key)
           }`,
-        )
-      ),
+        );
+        if (schema.reference !== 'user' || schema.seed !== 'firstAdmin') {
+          return null;
+        }
+        const current = await read(q, key);
+        if (current.value !== null || current.revision !== 0) return null;
+        const value = await firstAdminId(q);
+        if (value === null) return null;
+        await write(q, { key, value, writeOnly, reference: schema.reference });
+        return { key, value, revision: 1, writeOnly };
+      }),
     set(
       key: string,
       value: string,
@@ -127,6 +175,7 @@ export function createStateStore(engine: Engine) {
         expectedRevision?: number;
         declared?: boolean;
         writeOnly?: boolean;
+        reference?: 'user';
       } = {},
     ): Promise<void> {
       return atomic(engine, async (q) => {
@@ -149,7 +198,12 @@ export function createStateStore(engine: Engine) {
         }
         await write(
           q,
-          { key, value, writeOnly: options.writeOnly === true },
+          {
+            key,
+            value,
+            writeOnly: options.writeOnly === true,
+            reference: options.reference,
+          },
           options.declared === true,
         );
       });
@@ -159,11 +213,12 @@ export function createStateStore(engine: Engine) {
       value: string,
       declared = false,
       writeOnly = false,
+      reference?: 'user',
     ): Promise<boolean> {
       return atomic(engine, async (q) => {
         const current = await read(q, key);
         if (current.value !== null || current.revision !== 0) return false;
-        await write(q, { key, value, writeOnly }, declared);
+        await write(q, { key, value, writeOnly, reference }, declared);
         return true;
       });
     },

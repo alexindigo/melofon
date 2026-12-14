@@ -17,7 +17,15 @@ import { createBookmarks } from '../src/bookmarks.ts';
 import { createPlaylists } from '../src/playlists.ts';
 import { createStream } from '../src/stream.ts';
 import { createFileSource } from '../src/file-source.ts';
-import { createMedia, imagePixels } from '../src/media.ts';
+import { createMedia, imagePixels, movingVideoStream } from '../src/media.ts';
+import {
+  AV_DISPOSITION_ATTACHED_PIC,
+  AV_DISPOSITION_DEFAULT,
+  AVMEDIA_TYPE_AUDIO,
+  AVMEDIA_TYPE_VIDEO,
+} from 'node-av';
+import { parseFile } from 'music-metadata';
+import { attachedPictureFixture } from './helpers/attached-picture.ts';
 import { pixelPng, twoFrameGif } from './helpers/pixel-image.ts';
 import { createZip } from '../src/zip.ts';
 import { BlobReader, Uint8ArrayWriter, ZipReader } from '@zip-js/zip-js';
@@ -26,6 +34,51 @@ import { createState } from '../src/state.ts';
 import { facade } from '../src/facade.ts';
 
 const AUTH = 'u=admin&p=test&v=1.16.1&c=melofon-test';
+
+Deno.test('moving video selection excludes attachments and preserves genuine stream order', () => {
+  const cover = {
+    codecpar: { codecType: AVMEDIA_TYPE_VIDEO },
+    disposition: AV_DISPOSITION_ATTACHED_PIC | AV_DISPOSITION_DEFAULT,
+  };
+  const audio = { codecpar: { codecType: AVMEDIA_TYPE_AUDIO }, disposition: 0 };
+  const first = { codecpar: { codecType: AVMEDIA_TYPE_VIDEO }, disposition: 0 };
+  const second = { ...first, disposition: AV_DISPOSITION_DEFAULT };
+  assertEquals(movingVideoStream([]), undefined);
+  assertEquals(movingVideoStream([audio, cover]), undefined);
+  assert(movingVideoStream([cover, audio, first, second]) === first);
+  assert(movingVideoStream([second, cover, first]) === second);
+});
+
+Deno.test('probe distinguishes real attached pictures from moving video and preserves artwork', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'melofon-attached-picture-' });
+  const media = createMedia();
+  try {
+    for (const kind of ['mp3', 'flac', 'audio', 'video', 'cover'] as const) {
+      const suffix = kind === 'mp3' || kind === 'flac' ? kind : 'mp4';
+      const path = `${dir}/${kind}.${suffix}`;
+      const picture = await attachedPictureFixture(path, kind);
+      const probe = await media.probe(path);
+      assertEquals(probe.hasAudio, kind !== 'cover');
+      assertEquals(probe.hasVideo, kind === 'video');
+      if (kind === 'video') {
+        assertEquals([probe.videoWidth, probe.videoHeight], [160, 120]);
+        assertEquals(probe.audioStreams?.length, 1);
+      } else {
+        assertEquals(probe.videoWidth, undefined);
+        assertEquals(probe.videoHeight, undefined);
+        assertEquals(probe.audioStreams, undefined);
+        assertEquals(probe.subtitleStreams, undefined);
+      }
+      if (kind !== 'cover') {
+        assertEquals((await parseFile(path)).common.picture?.[0].data, picture);
+      }
+      assert((await imagePixels(picture, 2, 2)).length === 16);
+    }
+  } finally {
+    await media.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
 
 Deno.test('native image pixels pack odd-width rows and own straight RGBA after disposal', async () => {
   const expected = new Uint8Array([

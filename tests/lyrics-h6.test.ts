@@ -8,7 +8,16 @@ import { seedFirstUser } from '../src/users.ts';
 import { createUserService } from '../src/user.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { createLibrary } from '../src/library.ts';
-import { createLyrics } from '../src/lyrics.ts';
+import {
+  createLyrics,
+  embeddedLyrics,
+  lyricsCollectionHash,
+  type LyricsEntry,
+  lyricsHash,
+  lyricsSidecars,
+  sameLyricsVariants,
+  serializeLyrics,
+} from '../src/lyrics.ts';
 import { createState } from '../src/state.ts';
 import { scanLibrary } from '../src/scan.ts';
 import { facade } from '../src/facade.ts';
@@ -22,6 +31,8 @@ import { createLookupRunner } from '../src/lookups/runner.ts';
 import { rawSql } from '../src/store/testing.ts';
 import { eventually } from './helpers/lookup.ts';
 import { vorbisVendor } from './helpers/vorbis-vendor.ts';
+import { lookupLyrics, lyricsLookupPlugin } from './helpers/lyrics-lookup.ts';
+import { apiFixture } from './helpers/api.ts';
 
 type WireLyrics = {
   lang: string;
@@ -424,6 +435,913 @@ Deno.test('H6 advertises songLyrics versions 1 and 2', async () => {
       ) => e.name === 'songLyrics'),
       { name: 'songLyrics', versions: [1, 2] },
     );
+  } finally {
+    await s.close();
+  }
+});
+
+/** Fresh services and real HTTP listeners over the closed, persisted store. */
+async function reopenedLyricsHttp(storeDir: string) {
+  return await apiFixture({
+    storeDir,
+    allLayers: true,
+    services: async ({ store, state, cfg }) => {
+      // Reuse setup's encryption key; reopening must not reseed credentials.
+      cfg.secret = 'secret';
+      cfg.password = 'test';
+      const lyrics = createLyrics(store, state);
+      await scanLibrary(store, undefined, undefined, lyrics);
+      return {
+        library: createLibrary(store, lyrics),
+        libraries: createLibraries(store),
+        user: createUserService(store, cfg),
+      };
+    },
+  });
+}
+
+function richSelection(): LyricsEntry[] {
+  return [1000, 4000].map((start, index) => ({
+    language: 'en-US',
+    synced: true,
+    kind: index === 0 ? 'translation' : 'pronunciation',
+    agents: [
+      { id: 'lead', role: 'main', name: 'Lead' },
+      { id: 'backing', role: 'bg', name: 'Backing' },
+    ],
+    offset: -75,
+    artist: 'Original Artist',
+    title: 'Original Title',
+    lines: [{
+      text: 'Same words',
+      start,
+      end: start + 2000,
+      vocals: [{
+        agentId: 'lead',
+        text: 'Same',
+        start,
+        end: start + 900,
+        cues: [{
+          start,
+          end: start + 800,
+          text: 'Same',
+          byteStart: 0,
+          byteEnd: 3,
+        }],
+      }, {
+        agentId: 'backing',
+        text: 'words',
+        start: start + 1000,
+        end: start + 1900,
+        cues: [{
+          start: start + 1100,
+          end: start + 1800,
+          text: 'words',
+          byteStart: 0,
+          byteEnd: 4,
+        }],
+      }],
+    }],
+  }));
+}
+
+async function assertRichHttp(
+  http: Awaited<ReturnType<typeof reopenedLyricsHttp>>,
+  songId: string,
+  count = 2,
+) {
+  const { credential } = await http.login('bearer', 'admin', 'test');
+  const response = await http.get(`/api/v1/songs/${songId}/lyrics`, credential);
+  assertEquals(response.status, 200);
+  const native = (await response.json()).lyrics;
+  // Explicit fixture expectations, independent of either production projector.
+  const expected = [1000, 4000].slice(0, count).map((start, index) => ({
+    language: 'en-US',
+    isSynced: true,
+    offsetMs: -75,
+    artist: 'Original Artist',
+    title: 'Original Title',
+    kind: index === 0 ? 'translation' : 'pronunciation',
+    agents: [
+      { id: 'lead', role: 'main', name: 'Lead' },
+      { id: 'backing', role: 'bg', name: 'Backing' },
+    ],
+    lines: [{
+      text: 'Same words',
+      startMs: start,
+      endMs: start + 2000,
+      cues: null,
+      vocals: [{
+        agentId: 'lead',
+        text: 'Same',
+        startMs: start,
+        endMs: start + 900,
+        cues: [{
+          startMs: start,
+          endMs: start + 800,
+          text: 'Same',
+          byteStart: 0,
+          byteEnd: 3,
+        }],
+      }, {
+        agentId: 'backing',
+        text: 'words',
+        startMs: start + 1000,
+        endMs: start + 1900,
+        cues: [{
+          startMs: start + 1100,
+          endMs: start + 1800,
+          text: 'words',
+          byteStart: 0,
+          byteEnd: 4,
+        }],
+      }],
+    }],
+  }));
+  assertEquals(
+    native.toSorted((a: { kind: string }, b: { kind: string }) =>
+      a.kind.localeCompare(b.kind)
+    ),
+    expected.toSorted((a, b) => a.kind.localeCompare(b.kind)),
+  );
+  const query = new URLSearchParams({
+    u: 'admin',
+    p: 'test',
+    v: '1.16.1',
+    c: 'r14',
+    f: 'json',
+    id: songId,
+    enhanced: 'true',
+  });
+  const subsonic = await http.get(`/rest/getLyricsBySongId?${query}`);
+  assertEquals(subsonic.status, 200);
+  const body = (await subsonic.json())['subsonic-response'];
+  assertEquals(body.status, 'ok');
+  const projected = [1000, 4000].slice(0, count).map((start, index) => ({
+    lang: 'en-US',
+    synced: true,
+    offset: -75,
+    displayArtist: 'Original Artist',
+    displayTitle: 'Original Title',
+    kind: index === 0 ? 'translation' : 'pronunciation',
+    agents: expected[index].agents,
+    line: [{ start, end: start + 2000, value: 'Same words' }],
+    cueLine: [{
+      index: 0,
+      agentId: 'lead',
+      start,
+      end: start + 900,
+      value: 'Same',
+      cue: [{
+        start,
+        end: start + 800,
+        value: 'Same',
+        byteStart: 0,
+        byteEnd: 3,
+      }],
+    }, {
+      index: 0,
+      agentId: 'backing',
+      start: start + 1000,
+      end: start + 1900,
+      value: 'words',
+      cue: [{
+        start: start + 1100,
+        end: start + 1800,
+        value: 'words',
+        byteStart: 0,
+        byteEnd: 4,
+      }],
+    }],
+  }));
+  assertEquals(
+    body.lyricsList.structuredLyrics.toSorted(
+      (a: { kind: string }, b: { kind: string }) =>
+        a.kind.localeCompare(b.kind),
+    ),
+    projected.toSorted((a, b) => a.kind.localeCompare(b.kind)),
+  );
+  assert(http.peers.every((peer) => peer !== '127.0.0.1' && peer !== '::1'));
+}
+
+for (const format of ['mp3', 'flac', 'm4a']) {
+  for (
+    const selection of [
+      'omitted',
+      'explicit-full',
+      'duplicate-omitted',
+      'duplicate-full',
+      'duplicate-subset',
+      'duplicate-single',
+    ] as const
+  ) {
+    Deno.test(`R14 ${selection} rich collection survives ${format} native tags and reopened HTTP consumers`, async () => {
+      const s = await setup((root) => writableFixture(root, format, true));
+      let runner: Awaited<ReturnType<typeof createLookupRunner>> | undefined;
+      const rename = Deno.rename;
+      const publications = new Map<string, number>();
+      try {
+        const [song] = await s.songs();
+        const beforeFingerprint = await createMedia().fingerprint(song.path);
+        assert(beforeFingerprint.fingerprint);
+        const beforeTags = await otherTags(song.path);
+        const originals = Object.values((await parseFile(song.path)).native)
+          .flat()
+          .filter((tag) => /^(USLT|ULT|SYLT|LYRICS|©lyr)$/i.test(tag.id));
+        assert(originals.length > 0);
+        const oldSides = await Promise.all(
+          (await lyricsSidecars(song.path)).map(async (origin) => ({
+            origin,
+            bytes: Buffer.from(await Deno.readFile(origin)).toString('base64'),
+          })),
+        );
+        const entries = richSelection().slice(
+          0,
+          selection === 'duplicate-single' ? 1 : 2,
+        );
+        const duplicates = selection.startsWith('duplicate-');
+        const proposed = duplicates
+          ? [entries[0], structuredClone(entries[0]), ...entries.slice(1)]
+          : entries;
+        if (selection === 'duplicate-subset') {
+          proposed.push({
+            language: 'fra',
+            synced: false,
+            lines: [{ text: 'Unselected alternative' }],
+          });
+        }
+        const builtin = `${s.dir}/rich-plugins`;
+        await lyricsLookupPlugin(builtin, 'lyrics-fixture', [], proposed);
+        await s.state.set('lookups.maxAttempts', '1');
+        runner = await createLookupRunner({
+          store: s.store,
+          state: s.state,
+          dataDir: `${s.dir}/data`,
+          builtin,
+        });
+        await runner.request({ type: 'song', id: song.id }, 'all');
+        await eventually(async () =>
+          (await s.store.lookups.stats('lyrics-fixture')).done === 1
+        );
+        const proposal =
+          (await s.store.candidates.candidatesFor('song', song.id))
+            .find((candidate) => candidate.source === 'lyrics-fixture')!;
+        assert(proposal);
+        assertEquals(proposal.imageHash, await lyricsCollectionHash(proposed));
+        if (duplicates) {
+          await assertRejects(() =>
+            createDecisions(s.store).accept(proposal.id, {
+              lyricsEntries: [0, 0],
+            })
+          );
+          assertEquals((await s.store.lookups.stats('core.unify')).waiting, 0);
+          assertEquals(await s.store.candidates.byId(proposal.id), proposal);
+          // Serial fixture-scoped seam observes actual publication, not just final filenames.
+          Deno.rename = async (from, to) => {
+            const destination = String(to);
+            if (
+              String(from).startsWith(`${s.root}/.unify-`) &&
+              (destination.startsWith(`${s.root}/song.lyrics-`) ||
+                destination === `${s.root}/song.lrc`)
+            ) {
+              publications.set(
+                destination,
+                (publications.get(destination) ?? 0) + 1,
+              );
+            }
+            await rename(from, to);
+          };
+        }
+        if (
+          selection === 'omitted' || selection === 'duplicate-omitted' ||
+          selection === 'duplicate-single'
+        ) {
+          await createDecisions(s.store).accept(proposal.id);
+        } else {await createDecisions(s.store).accept(proposal.id, {
+            lyricsEntries: duplicates ? [2, 1, 0] : [1, 0],
+          });}
+        await eventually(async () => {
+          const stats = await s.store.lookups.stats('core.unify');
+          return stats.done === 1 || stats.failed === 1;
+        });
+        assertEquals(
+          await rawSql(s.store).all(
+            "SELECT state, last_error FROM lookup_jobs WHERE plugin='core.unify'",
+          ),
+          [{ state: 'done', last_error: null }],
+        );
+        assert(
+          sameLyricsVariants(
+            embeddedLyrics(await parseFile(song.path)).map((source) =>
+              source.entry
+            ),
+            entries,
+          ),
+        );
+        assertEquals(
+          await createMedia().fingerprint(song.path),
+          beforeFingerprint,
+        );
+        assertEquals(await otherTags(song.path), beforeTags);
+        const lyrics = createLyrics(s.store);
+        assert(
+          sameLyricsVariants(
+            lyrics.shown(await lyrics.sources(song.path, [])),
+            entries,
+          ),
+        );
+        const sides = await lyricsSidecars(song.path);
+        assertEquals(sides.length, entries.length);
+        if (duplicates) {
+          assertEquals([...publications.keys()].sort(), [...sides].sort());
+          assertEquals([...publications.values()], entries.map(() => 1));
+          if (entries.length === 1) assertEquals(sides, [`${s.root}/song.lrc`]);
+          else {assert(sides.every((path) =>
+              /\.lyrics-[a-f0-9]{64}\.lrc$/.test(path)
+            ));}
+        }
+        const candidates = await s.store.candidates.candidatesFor(
+          'song',
+          song.id,
+        );
+        const selections = candidates.filter((candidate) =>
+          candidate.details.selectedFrom === proposal.id
+        );
+        assertEquals(selections.length, duplicates ? 1 : 0);
+        const acceptedId = duplicates ? selections[0].id : proposal.id;
+        if (duplicates) {
+          assertEquals(selections[0].details, {
+            selectedFrom: proposal.id,
+            lyrics: { origin: proposal.origin, entries },
+          });
+          assertEquals(
+            selections[0].imageHash,
+            await lyricsCollectionHash(entries),
+          );
+          assertEquals(await s.store.candidates.byId(proposal.id), proposal);
+          assertEquals(
+            await rawSql(s.store).all(
+              "SELECT facts_hash FROM lookup_jobs WHERE plugin='core.unify'",
+            ),
+            [{ facts_hash: acceptedId }],
+          );
+        }
+        const backups = candidates.flatMap((candidate) =>
+          Array.isArray(candidate.details.backups)
+            ? candidate.details.backups
+            : []
+        );
+        for (const original of originals) {
+          assert(
+            backups.some((backup) =>
+              JSON.stringify(backup.native) === JSON.stringify(original)
+            ),
+          );
+        }
+        for (const old of oldSides) {
+          assert(
+            backups.some((backup) =>
+              backup.origin === old.origin && backup.bytes === old.bytes
+            ),
+          );
+        }
+        const accepted = await s.store.candidates.byId(acceptedId);
+        assertEquals(accepted?.state, 'accepted');
+        if (!duplicates) assertEquals(accepted?.details, proposal.details);
+        Deno.rename = rename;
+        await runner.close();
+        await s.store.close();
+        const reopened = await reopenedLyricsHttp(`${s.dir}/data`);
+        try {
+          await assertRichHttp(reopened, song.id, entries.length);
+          assertEquals(
+            await reopened.store.candidates.byId(acceptedId),
+            accepted,
+          );
+          assertEquals(
+            await reopened.store.candidates.byId(proposal.id),
+            duplicates ? proposal : accepted,
+          );
+          assertEquals(
+            (await reopened.store.catalog.getSong(song.id))?.firstSeenMs,
+            song.firstSeenMs,
+          );
+        } finally {
+          await reopened.close();
+        }
+      } finally {
+        Deno.rename = rename;
+        await runner?.close();
+        await s.close();
+      }
+    });
+  }
+}
+
+for (const format of ['mp3', 'flac', 'm4a']) {
+  Deno.test(`R14 online selection publishes two exact variants through ${format}, sidecars and OpenSubsonic`, async () => {
+    const s = await setup((root) => writableFixture(root, format, true));
+    let runner: Awaited<ReturnType<typeof createLookupRunner>> | undefined;
+    try {
+      const [song] = await s.songs();
+      const before = await createMedia().fingerprint(song.path);
+      const tags = await otherTags(song.path);
+      const builtin = `${s.dir}/lyrics-plugins`;
+      await lyricsLookupPlugin(builtin);
+      await s.state.set('lookups.maxAttempts', '1');
+      runner = await createLookupRunner({
+        store: s.store,
+        state: s.state,
+        dataDir: `${s.dir}/data`,
+        builtin,
+      });
+      await runner.request({ type: 'song', id: song.id }, 'all');
+      await eventually(async () =>
+        (await s.store.lookups.stats('lyrics-fixture')).done === 1
+      );
+      const proposal = (await s.store.candidates.candidatesFor('song', song.id))
+        .find((candidate) => candidate.source === 'lyrics-fixture')!;
+      assert(proposal);
+      assertEquals(
+        proposal.imageHash,
+        await lyricsCollectionHash(lookupLyrics),
+      );
+      for (const lyricsEntries of [[], [0, 0], [-1], [3]]) {
+        await assertRejects(() =>
+          createDecisions(s.store).accept(proposal.id, { lyricsEntries })
+        );
+      }
+      assertEquals((await s.store.lookups.stats('core.unify')).waiting, 0);
+      // The caller's order does not rearrange the producer's collection.
+      await createDecisions(s.store).accept(proposal.id, {
+        lyricsEntries: [1, 0],
+      });
+      await eventually(async () => {
+        const stats = await s.store.lookups.stats('core.unify');
+        return stats.done === 1 || stats.failed === 1;
+      });
+      assertEquals(
+        await rawSql(s.store).all(
+          "SELECT state, last_error FROM lookup_jobs WHERE plugin='core.unify'",
+        ),
+        [{ state: 'done', last_error: null }],
+      );
+      const entries = lookupLyrics.slice(0, 2);
+      assert(
+        sameLyricsVariants(await s.library.lyricsBySongId(song.id), entries),
+      );
+      assertEquals(
+        (await s.lyrics(song.id, 'true')).map((entry) => entry.lang).sort(),
+        ['eng', 'rus'],
+      );
+      assertEquals(
+        (await s.lyrics(song.id, 'true')).length,
+        2,
+        'generated SYLT is not an extra variant',
+      );
+      assertEquals(await createMedia().fingerprint(song.path), before);
+      assertEquals(await otherTags(song.path), tags);
+      const sides = await lyricsSidecars(song.path);
+      assertEquals(sides.length, 2);
+      assert(
+        sides.every((path) => /\.lyrics-[a-f0-9]{64}\.(lrc|txt)$/.test(path)),
+      );
+      const service = createLyrics(s.store);
+      assert(
+        sameLyricsVariants(
+          service.shown(await service.sources(song.path, [])),
+          entries,
+        ),
+      );
+      const candidates = await s.store.candidates.candidatesFor(
+        'song',
+        song.id,
+      );
+      assertEquals(
+        candidates.find((candidate) => candidate.id === proposal.id),
+        proposal,
+      );
+      assertEquals(
+        candidates.find((candidate) =>
+          candidate.details.selectedFrom === proposal.id
+        )?.state,
+        'accepted',
+      );
+      const backups = candidates.flatMap((candidate) =>
+        Array.isArray(candidate.details.backups)
+          ? candidate.details.backups
+          : []
+      );
+      assert(backups.some((backup) => backup.native));
+      assert(
+        backups.some((backup) =>
+          backup.origin.endsWith('song.ELRC') && backup.bytes
+        ),
+      );
+      assert(
+        backups.some((backup) =>
+          backup.origin.endsWith('song.TXT') && backup.bytes
+        ),
+      );
+      await runner.close();
+      await s.store.close();
+      const reopened = await reopenedLyricsHttp(`${s.dir}/data`);
+      try {
+        assert(
+          sameLyricsVariants(
+            await createLibrary(reopened.store).lyricsBySongId(song.id),
+            entries,
+          ),
+        );
+        const { credential } = await reopened.login('bearer', 'admin', 'test');
+        const nativeResponse = await reopened.get(
+          `/api/v1/songs/${song.id}/lyrics`,
+          credential,
+        );
+        assertEquals(nativeResponse.status, 200);
+        const native = (await nativeResponse.json()).lyrics;
+        assertEquals(native.length, 2);
+        assertEquals(
+          native.map((entry: { language: string }) => entry.language).sort(),
+          ['eng', 'rus'],
+        );
+        assertEquals(
+          native.find((entry: { language: string }) => entry.language === 'rus')
+            .lines,
+          [{
+            text: 'Привет 🌍',
+            startMs: 1000,
+            endMs: null,
+            vocals: null,
+            cues: [
+              {
+                startMs: 1000,
+                endMs: 1500,
+                text: 'Привет ',
+                byteStart: 0,
+                byteEnd: 12,
+              },
+              {
+                startMs: 1500,
+                endMs: null,
+                text: '🌍',
+                byteStart: 13,
+                byteEnd: 16,
+              },
+            ],
+          }],
+        );
+        const query = new URLSearchParams({
+          u: 'admin',
+          p: 'test',
+          v: '1.16.1',
+          c: 'r14',
+          f: 'json',
+          id: song.id,
+          enhanced: 'true',
+        });
+        const subsonicResponse = await reopened.get(
+          `/rest/getLyricsBySongId?${query}`,
+        );
+        assertEquals(subsonicResponse.status, 200);
+        const subsonic = (await subsonicResponse.json())['subsonic-response'];
+        assertEquals(subsonic.status, 'ok');
+        assertEquals(subsonic.lyricsList.structuredLyrics.length, 2);
+        assertEquals(
+          subsonic.lyricsList.structuredLyrics.map((entry: WireLyrics) =>
+            entry.lang
+          ).sort(),
+          ['eng', 'rus'],
+        );
+        assertEquals(
+          subsonic.lyricsList.structuredLyrics.find((entry: WireLyrics) =>
+            entry.lang === 'rus'
+          ).line,
+          [{ start: 1000, value: 'Привет 🌍' }],
+        );
+        assertEquals(
+          await reopened.store.candidates.byId(proposal.id),
+          proposal,
+        );
+        assertEquals(
+          (await reopened.store.catalog.getSong(song.id))?.firstSeenMs,
+          song.firstSeenMs,
+        );
+      } finally {
+        await reopened.close();
+      }
+    } finally {
+      await runner?.close();
+      await s.close();
+    }
+  });
+}
+
+async function lyricsFixtureFiles(
+  root: string,
+): Promise<Record<string, string>> {
+  const files: Record<string, string> = {};
+  for await (const entry of Deno.readDir(root)) {
+    const path = `${root}/${entry.name}`;
+    if (entry.isDirectory) {
+      files[`${path}/`] = 'directory';
+      Object.assign(files, await lyricsFixtureFiles(path));
+    } else {files[path] = Buffer.from(await Deno.readFile(path)).toString(
+        'base64',
+      );}
+  }
+  return files;
+}
+
+for (
+  const reason of [
+    'non-lyrics',
+    'modified-hash',
+    'live-budget',
+    'read-only',
+  ] as const
+) {
+  Deno.test(`R14 facade rejects ${reason} multi-selection without a job or filesystem mutation`, async () => {
+    const s = await setup((root) => writableFixture(root, 'mp3', true));
+    let runner: Awaited<ReturnType<typeof createLookupRunner>> | undefined;
+    try {
+      const [song] = await s.songs();
+      const entries = richSelection();
+      const builtin = `${s.dir}/rejection-plugins`;
+      await lyricsLookupPlugin(builtin, 'lyrics-fixture', [], entries);
+      runner = await createLookupRunner({
+        store: s.store,
+        state: s.state,
+        dataDir: `${s.dir}/data`,
+        builtin,
+      });
+      await runner.request({ type: 'song', id: song.id }, 'all');
+      await eventually(async () =>
+        (await s.store.lookups.stats('lyrics-fixture')).done === 1
+      );
+      await runner.close();
+      let proposal = (await s.store.candidates.candidatesFor('song', song.id))
+        .find((candidate) => candidate.source === 'lyrics-fixture')!;
+      assert(proposal);
+      let message: string | undefined;
+      if (reason === 'non-lyrics') {
+        [proposal] = await s.store.candidates.addCandidates([{
+          ...proposal,
+          kind: 'fields',
+          source: 'non-lyrics-fixture',
+        }]);
+        message = 'Lyrics selection requires a lyrics candidate';
+      } else if (reason === 'modified-hash') {
+        await rawSql(s.store).run(
+          `UPDATE candidates SET image_hash='modified' WHERE id='${proposal.id}'`,
+        );
+        message = 'Candidate lyrics hash differs';
+      } else if (reason === 'live-budget') {
+        const size = (text: string) => new TextEncoder().encode(text).length;
+        const serialized = entries.map((entry) => size(serializeLyrics(entry)));
+        const limit = Math.max(
+          size(JSON.stringify(proposal.details.lyrics)),
+          ...serialized,
+        );
+        assert(serialized.every((bytes) => bytes <= limit));
+        assert(serialized.reduce((sum, bytes) => sum + bytes, 0) > limit);
+        assert(limit < await createLyrics(s.store).maxBytes());
+        // Acquired under the old limit; both entries fit individually under the new one.
+        await s.state.set('lyrics.maxBytes', String(limit));
+        message = 'Chosen lyrics exceed lyrics.maxBytes';
+      } else await Deno.chmod(s.root, 0o555);
+      const candidates = await s.store.candidates.candidatesFor(
+        'song',
+        song.id,
+      );
+      const jobs = await rawSql(s.store).all(
+        'SELECT * FROM lookup_jobs ORDER BY seq',
+      );
+      const files = await lyricsFixtureFiles(s.root);
+      await assertRejects(
+        () =>
+          createDecisions(s.store).accept(proposal.id, {
+            lyricsEntries: [0, 1],
+          }),
+        Error,
+        message,
+      );
+      assertEquals(
+        await s.store.candidates.candidatesFor('song', song.id),
+        candidates,
+      );
+      assertEquals(
+        await rawSql(s.store).all('SELECT * FROM lookup_jobs ORDER BY seq'),
+        jobs,
+      );
+      assertEquals(await lyricsFixtureFiles(s.root), files);
+    } finally {
+      await Deno.chmod(s.root, 0o755);
+      await runner?.close();
+      await s.close();
+    }
+  });
+}
+
+Deno.test('R14 duplicate selection failed, cancelled and interrupted publication retains backups and retries without an accepted lie', async () => {
+  const s = await setup(async (root) => {
+    await writableFixture(root, 'mp3', true);
+    await lyricMp3(`${root}/song.mp3`, [
+      { lang: 'eng', text: '[00:01.000]Old embedded words' },
+      { lang: 'eng', text: '[00:02.000]Old embedded words' },
+    ]);
+  });
+  try {
+    const [song] = await s.songs();
+    const original = await Deno.readFile(song.path);
+    const nativeOriginals = embeddedLyrics(await parseFile(song.path));
+    assertEquals(nativeOriginals.length, 2);
+    assertEquals(
+      await lyricsHash(nativeOriginals[0].entry),
+      await lyricsHash(nativeOriginals[1].entry),
+    );
+    assertEquals(nativeOriginals.map((source) => source.entry.lines[0].start), [
+      1000,
+      2000,
+    ]);
+    const malformed = new Uint8Array([255, 254, 1]);
+    await Deno.writeFile(`${s.root}/song.lrc`, malformed);
+    const proposed = [
+      lookupLyrics[0],
+      structuredClone(lookupLyrics[0]),
+      ...lookupLyrics.slice(1),
+    ];
+    const [proposal] = await s.store.candidates.addCandidates([{
+      entityType: 'song',
+      entityId: song.id,
+      kind: 'lyrics',
+      source: 'fixture',
+      confidence: 'strong',
+      imageHash: await lyricsCollectionHash(proposed),
+      imageExt: 'lyrics',
+      libraryId: song.libraryId,
+      origin: 'https://fixture.invalid/lyrics',
+      details: { lyrics: { entries: proposed } },
+    }]);
+    await createDecisions(s.store).accept(proposal.id, {
+      lyricsEntries: [2, 1, 0],
+    });
+    const job = await s.store.lookups.claimNext('core.unify');
+    assert(job);
+    const selected = await s.store.candidates.byId(job.factsHash);
+    assert(selected);
+    assertEquals(selected.details, {
+      selectedFrom: proposal.id,
+      lyrics: { origin: proposal.origin, entries: lookupLyrics.slice(0, 2) },
+    });
+    // Equivalent index choices reuse the immutable selection and active job.
+    await createDecisions(s.store).accept(proposal.id, {
+      lyricsEntries: [2, 0],
+    });
+    assertEquals(await s.store.candidates.byId(job.factsHash), selected);
+    assertEquals(
+      await rawSql(s.store).all(
+        "SELECT facts_hash, state FROM lookup_jobs WHERE plugin='core.unify'",
+      ),
+      [{ facts_hash: job.factsHash, state: 'active' }],
+    );
+    const unsupported = createUnify(s.store, {
+      writeTags: () =>
+        Promise.reject(new Error('Unsupported native lyrics collection')),
+    });
+    await assertRejects(
+      () => unsupported(job, new AbortController().signal),
+      Error,
+      'Unsupported native lyrics collection',
+    );
+    assertEquals(await Deno.readFile(song.path), original);
+    assertEquals((await s.store.candidates.byId(job.factsHash))?.state, 'open');
+    const controller = new AbortController();
+    const cancelled = createUnify(s.store, {
+      writeTags: async (...args) => {
+        await writeTags(...args);
+        controller.abort();
+      },
+    });
+    await assertRejects(() => cancelled(job, controller.signal));
+    assert(
+      controller.signal.aborted,
+      'cancellation must occur after the native write seam',
+    );
+    assertEquals(await Deno.readFile(song.path), original);
+    assertEquals(await Deno.readFile(`${s.root}/song.lrc`), malformed);
+    assertEquals((await s.store.candidates.byId(job.factsHash))?.state, 'open');
+    assertEquals(
+      (await lyricsSidecars(song.path)).filter((path) =>
+        path.includes('.lyrics-')
+      ),
+      [],
+    );
+    const rename = Deno.rename;
+    let published = 0;
+    try {
+      // This serial test alone owns the seam; affect only this fixture's staged sidecars.
+      Deno.rename = async (from, to) => {
+        if (
+          String(from).startsWith(`${s.root}/.unify-`) &&
+          String(to).startsWith(`${s.root}/song.lyrics-`) && ++published === 2
+        ) {
+          throw new Error('Interrupted second sidecar publication');
+        }
+        await rename(from, to);
+      };
+      await assertRejects(() =>
+        createUnify(s.store)(job, new AbortController().signal)
+      );
+    } finally {
+      Deno.rename = rename;
+    }
+    assertEquals(published, 2);
+    assertEquals(
+      (await lyricsSidecars(song.path)).filter((path) =>
+        path.includes('.lyrics-')
+      ).length,
+      1,
+    );
+    assertEquals((await s.store.candidates.byId(job.factsHash))?.state, 'open');
+    const backups = (await s.store.candidates.candidatesFor('song', song.id))
+      .flatMap((candidate) =>
+        Array.isArray(candidate.details.backups)
+          ? candidate.details.backups
+          : []
+      );
+    assert(
+      backups.some((backup) =>
+        backup.bytes === Buffer.from(malformed).toString('base64')
+      ),
+    );
+    for (const source of nativeOriginals) {
+      assert(
+        backups.some((backup) =>
+          JSON.stringify(backup.native) === JSON.stringify(source.native)
+        ),
+        'same-word/different-timing native originals must both remain archived',
+      );
+    }
+    await createUnify(s.store)(job, new AbortController().signal);
+    assertEquals(
+      (await s.store.candidates.byId(job.factsHash))?.state,
+      'accepted',
+    );
+    assert(
+      sameLyricsVariants(
+        await s.library.lyricsBySongId(song.id),
+        lookupLyrics.slice(0, 2),
+      ),
+    );
+    assertEquals((await lyricsSidecars(song.path)).length, 2);
+    const afterRetry = (await s.store.candidates.candidatesFor('song', song.id))
+      .flatMap((candidate) =>
+        Array.isArray(candidate.details.backups)
+          ? candidate.details.backups
+          : []
+      );
+    for (const backup of backups) {
+      assert(
+        afterRetry.some((kept) =>
+          JSON.stringify(kept) === JSON.stringify(backup)
+        ),
+        'retry must retain every already archived source',
+      );
+    }
+    await assertRejects(
+      () => Deno.stat(`${s.root}/song.lrc`),
+      Deno.errors.NotFound,
+    );
+    assertEquals(await s.store.candidates.byId(proposal.id), proposal);
+    await s.store.close();
+    const reopened = await reopenedLyricsHttp(`${s.dir}/data`);
+    try {
+      assertEquals(await reopened.store.candidates.byId(proposal.id), proposal);
+      assertEquals(
+        (await reopened.store.candidates.byId(selected.id))?.details,
+        selected.details,
+      );
+      assertEquals(
+        (await reopened.store.candidates.byId(selected.id))?.state,
+        'accepted',
+      );
+      assert(
+        sameLyricsVariants(
+          await createLibrary(reopened.store).lyricsBySongId(song.id),
+          lookupLyrics.slice(0, 2),
+        ),
+      );
+      const lyrics = createLyrics(reopened.store);
+      assert(
+        sameLyricsVariants(
+          lyrics.shown(await lyrics.sources(song.path, [])),
+          lookupLyrics.slice(0, 2),
+        ),
+      );
+    } finally {
+      await reopened.close();
+    }
   } finally {
     await s.close();
   }

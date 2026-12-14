@@ -7,6 +7,23 @@ import { Readable } from 'node:stream';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import { abortable } from './net-address.ts';
 
+export interface Representation {
+  wireSize?: number;
+  bodySize?: number;
+}
+
+/** Headers describe the wire representation, not a decompressed body's size. */
+export function responseRepresentation(headers: Headers): Representation {
+  const text = headers.get('content-length');
+  const size = text !== null && /^\d+$/.test(text) ? Number(text) : NaN;
+  const wireSize = Number.isSafeInteger(size) && size >= 0 ? size : undefined;
+  const encoding = headers.get('content-encoding')?.trim().toLowerCase();
+  return {
+    wireSize,
+    bodySize: !encoding || encoding === 'identity' ? wireSize : undefined,
+  };
+}
+
 export async function pinnedRequest(
   url: URL,
   address: string,
@@ -14,7 +31,11 @@ export async function pinnedRequest(
   signal: AbortSignal,
   ca?: string,
   bufferBytes?: number,
-): Promise<{ response: Response; close(): Promise<void> }> {
+): Promise<{
+  response: Response;
+  representation: Representation;
+  close(): Promise<void>;
+}> {
   const input = new Request(url, { ...init, signal });
   const body = input.body
     ? new Uint8Array(await abortable(input.arrayBuffer(), signal))
@@ -91,6 +112,7 @@ export async function pinnedRequest(
       );
       resolve({
         response,
+        representation: responseRepresentation(responseHeaders),
         async close() {
           stream.destroy();
           message.destroy();

@@ -250,7 +250,13 @@ Deno.test('H5 transcoding: codec limitations are fitted and observed by the cons
             {
               name: 'audioSamplerate',
               comparison: 'LessThanEqual',
-              values: ['22050'],
+              values: ['40000'],
+              required: true,
+            },
+            {
+              name: 'audioSamplerate',
+              comparison: 'Equals',
+              values: ['22050', '44100'],
               required: true,
             },
             {

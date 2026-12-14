@@ -1,5 +1,5 @@
 import { fail, ok } from '#opensubsonic/envelope.ts';
-import { folderWireId } from '#opensubsonic/params.ts';
+import { wireFolders } from '#opensubsonic/params.ts';
 import { userOf } from '#opensubsonic/users.ts';
 import type { HatContext, HatRequest } from '#opensubsonic/types.ts';
 
@@ -8,9 +8,7 @@ export default async (_request: HatRequest, context: HatContext) => {
   if (users === 'forbidden') {
     return fail(context, 50, 'User is not authorized for the given operation');
   }
-  const folders = (await context.app.libraries.list()).map((f) =>
-    folderWireId(f.id)
-  );
+  const folders = (await wireFolders(context.app)).map((f) => f.wireId);
   const sharing = await context.app.shares.enabled();
   return ok(context, {
     users: { user: users.map((u) => userOf(u, folders, sharing)) },

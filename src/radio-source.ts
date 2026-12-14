@@ -146,6 +146,7 @@ function replay(
   }, { highWaterMark: 0 });
   return {
     url: lease.url,
+    representation: lease.representation,
     response: new Response(body, {
       status: lease.response.status,
       statusText: lease.response.statusText,

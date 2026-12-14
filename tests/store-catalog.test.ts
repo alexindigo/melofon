@@ -61,6 +61,7 @@ function snapshot(): CatalogSnapshot {
     libraryId: 'lib',
     stat: { size: 1234, mtime_ms: 1000, dev: 1, ino: 2 },
     fingerprint: 'afp/1:one',
+    fingerprintScanned: true,
     pcmMd5: 'pcm',
     title: "Song'",
     albumId: 'album',
@@ -835,6 +836,7 @@ Deno.test('store.catalog replaceCatalog round-trips plain identity snapshots and
       dev: 1,
       ino: 2,
       fingerprint: 'afp/1:one',
+      fingerprint_scanned: true,
       pcm_md5: 'pcm',
       album_id: 'album',
     }]);
