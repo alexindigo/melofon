@@ -81,10 +81,14 @@ Deno.test('R14 selections and jobs are atomic immutable snapshots; stale authori
       3,
     );
     await store.candidates.setState(firstId, 'rejected');
+    await assertRejects(() =>
+      store.candidates.assertLyricsSelectionCurrent(first)
+    );
     await assertRejects(() => store.candidates.finishLyricsSelection(first));
     assertEquals((await store.candidates.byId(firstId))?.state, 'rejected');
     const second = await store.candidates.byId(secondId);
     assert(second);
+    await store.candidates.assertLyricsSelectionCurrent(second);
     await store.candidates.finishLyricsSelection(second);
     assertEquals((await store.candidates.byId(secondId))?.state, 'accepted');
     await store.close();

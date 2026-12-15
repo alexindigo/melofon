@@ -14,6 +14,7 @@ import {
   lyricsCollectionHash,
   type LyricsEntry,
   lyricsHash,
+  lyricsSidecarPath,
   lyricsSidecars,
   sameLyricsVariants,
   serializeLyrics,
@@ -392,6 +393,40 @@ Deno.test('H6 embedded stays displayed through conflicts; reject is remembered o
         c.state === 'open'
       ),
       [],
+    );
+  } finally {
+    await s.close();
+  }
+});
+
+Deno.test('H6 an early sidecar cue is never offered for apply and valid local lyrics still publish', async () => {
+  const malformed = '[00:01.000]<00:00.999>Unapplicable sidecar';
+  const s = await setup(async (root) => {
+    await writableFixture(root, 'mp3', false);
+    await Deno.writeTextFile(`${root}/song.ELRC`, malformed);
+  });
+  try {
+    const [song] = await s.songs();
+    const choices = await s.store.candidates.candidatesFor('song', song.id);
+    assertEquals(
+      choices.some((choice) => choice.origin === 'song.ELRC'),
+      false,
+    );
+    const valid = choices.find((choice) => choice.origin === 'song.TXT');
+    assert(valid);
+    await createDecisions(s.store).accept(valid.id);
+    const job = await s.store.lookups.claimNext('core.unify');
+    assert(job);
+    await createUnify(s.store)(job, new AbortController().signal);
+    assertEquals((await s.store.candidates.byId(valid.id))?.state, 'accepted');
+    assertEquals((await s.lyrics(song.id))[0].line, [
+      { value: 'Chosen plain' },
+      { value: '' },
+      { value: 'Last' },
+    ]);
+    assertEquals(
+      await Deno.readTextFile(`${s.root}/song.txt`),
+      'Chosen plain\n\nLast',
     );
   } finally {
     await s.close();
@@ -1143,6 +1178,121 @@ for (
   });
 }
 
+Deno.test('lyrics publication checks for rejection after staging and before the first live rename', async () => {
+  const s = await setup((root) => writableFixture(root, 'mp3', false));
+  const readDir = Deno.readDir;
+  const rename = Deno.rename;
+  try {
+    const [song] = await s.songs();
+    const before = await lyricsFixtureFiles(s.root);
+    const candidate = (await s.store.candidates.candidatesFor('song', song.id))
+      .find((choice) => choice.origin === 'song.TXT');
+    assert(candidate);
+    const decisions = createDecisions(s.store);
+    await decisions.accept(candidate.id);
+    const job = await s.store.lookups.claimNext('core.unify');
+    assert(job);
+    let rejected = false;
+    let renamedMedia = false;
+    Deno.readDir = async function* rejectAfterStaging(path) {
+      for await (const entry of readDir(path)) {
+        if (
+          !rejected && path === s.root && entry.name.startsWith('.unify-') &&
+          entry.name.endsWith('.txt')
+        ) {
+          await decisions.reject(candidate.id);
+          rejected = true;
+        }
+        yield entry;
+      }
+    };
+    Deno.rename = function observeLiveRename(from, to) {
+      if (to === song.path) renamedMedia = true;
+      return rename(from, to);
+    };
+    await assertRejects(
+      () => createUnify(s.store)(job, new AbortController().signal),
+      Error,
+      'changed during publication',
+    );
+    assertEquals([rejected, renamedMedia], [true, false]);
+    assertEquals(await lyricsFixtureFiles(s.root), before);
+  } finally {
+    Deno.readDir = readDir;
+    Deno.rename = rename;
+    await s.close();
+  }
+});
+
+Deno.test('lyrics publication restores overwritten and deleted files and removes new files if the selection is rejected', async () => {
+  const s = await setup((root) => writableFixture(root, 'mp3', false));
+  const finalizing = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const finish = s.store.candidates.finishLyricsSelection;
+  let publication: Promise<void> | undefined;
+  try {
+    const [song] = await s.songs();
+    const entries = richSelection();
+    const existing = await lyricsSidecarPath(song.path, entries[0], true);
+    const added = await lyricsSidecarPath(song.path, entries[1], true);
+    await Deno.writeTextFile(existing, '[00:03.000]Original managed sidecar');
+    const before = await lyricsFixtureFiles(s.root);
+    const [proposal] = await s.store.candidates.addCandidates([{
+      entityType: 'song',
+      entityId: song.id,
+      kind: 'lyrics',
+      source: 'fixture',
+      confidence: 'strong',
+      imageHash: await lyricsCollectionHash(entries),
+      imageExt: 'lyrics',
+      libraryId: song.libraryId,
+      origin: 'https://fixture.invalid/lyrics',
+      details: { lyrics: { entries } },
+    }]);
+    const decisions = createDecisions(s.store);
+    await decisions.accept(proposal.id);
+    const job = await s.store.lookups.claimNext('core.unify');
+    assert(job);
+    s.store.candidates.finishLyricsSelection = async function pause(expected) {
+      finalizing.resolve();
+      await resume.promise;
+      await finish(expected);
+    };
+    publication = createUnify(s.store)(job, new AbortController().signal);
+    await Promise.race([publication, finalizing.promise]);
+    assert(sameLyricsVariants(
+      embeddedLyrics(await parseFile(song.path)).map((source) => source.entry),
+      entries,
+    ));
+    assertEquals(
+      await Deno.readTextFile(existing),
+      serializeLyrics(entries[0]),
+    );
+    assertEquals(await Deno.readTextFile(added), serializeLyrics(entries[1]));
+    await assertRejects(
+      () => Deno.stat(`${s.root}/song.TXT`),
+      Deno.errors.NotFound,
+    );
+    await decisions.reject(proposal.id);
+    resume.resolve();
+    await assertRejects(
+      () => publication!,
+      Error,
+      'changed during publication',
+    );
+    assertEquals(
+      (await s.store.candidates.byId(proposal.id))?.state,
+      'rejected',
+    );
+    assertEquals(await lyricsFixtureFiles(s.root), before);
+  } finally {
+    resume.resolve();
+    await publication?.catch(() => {});
+    s.store.candidates.finishLyricsSelection = finish;
+    await s.close();
+  }
+});
+
 Deno.test('R14 duplicate selection failed, cancelled and interrupted publication retains backups and retries without an accepted lie', async () => {
   const s = await setup(async (root) => {
     await writableFixture(root, 'mp3', true);
@@ -1257,11 +1407,13 @@ Deno.test('R14 duplicate selection failed, cancelled and interrupted publication
       Deno.rename = rename;
     }
     assertEquals(published, 2);
+    assertEquals(await Deno.readFile(song.path), original);
+    assertEquals(await Deno.readFile(`${s.root}/song.lrc`), malformed);
     assertEquals(
       (await lyricsSidecars(song.path)).filter((path) =>
         path.includes('.lyrics-')
       ).length,
-      1,
+      0,
     );
     assertEquals((await s.store.candidates.byId(job.factsHash))?.state, 'open');
     const backups = (await s.store.candidates.candidatesFor('song', song.id))

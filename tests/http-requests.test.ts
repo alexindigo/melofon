@@ -1,5 +1,11 @@
-import { assertEquals, assertRejects, assertStrictEquals } from '@std/assert';
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStrictEquals,
+} from '@std/assert';
 import { createHttpRequests } from '../src/http-requests.ts';
+import { createPodcastFiles } from '../src/podcast-files.ts';
 import {
   ownResponseBody,
   ResponseBodyCleanupError,
@@ -104,7 +110,7 @@ for (const owners of [1, 2]) {
   });
 }
 
-Deno.test('HTTP retains producer plus nested cleanup failure across release attempts', async () => {
+Deno.test('HTTP reports a producer plus nested cleanup failure before shutdown', async () => {
   const producer = new Error('producer failed');
   const cleanup = new Error('cleanup failed');
   const inner = ownResponseBody(
@@ -118,9 +124,10 @@ Deno.test('HTTP retains producer plus nested cleanup failure across release atte
     },
   );
   const outer = ownResponseBody(inner.stream);
+  const reported: unknown[] = [];
   const requests = createHttpRequests(function handler() {
     return new Response(outer.stream);
-  });
+  }, (error: unknown) => reported.push(error));
   const response = await requests.handle(new Request('http://melofon.home/'));
   const delivered = await assertRejects(
     () => response.arrayBuffer(),
@@ -128,8 +135,51 @@ Deno.test('HTTP retains producer plus nested cleanup failure across release atte
   );
   assertStrictEquals(delivered.originalFailure?.error, producer);
   assertEquals(delivered.cleanupErrors, [cleanup]);
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const failure = await assertRejects(() => requests.close(), AggregateError);
-    assertEquals(failure.errors, [delivered]);
+  await requests.close();
+  assertEquals(reported, [delivered]);
+});
+
+Deno.test('HTTP shutdown succeeds after reconciliation retries a retired podcast unlink', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'melofon-http-retirement-' });
+  const files = createPodcastFiles(dir);
+  const channel = `podcast-${crypto.randomUUID()}`;
+  const episode = `episode-${crypto.randomUUID()}`;
+  const remove = Deno.remove;
+  try {
+    const path = await files.publicationPath(channel, episode, 'mp3');
+    await Deno.writeTextFile(path, 'retired audio');
+    const lease = await files.acquire(channel, episode, path);
+    assert(lease);
+    await files.deleteEpisode(channel, episode, path);
+    const unlinkError = new Error('transient unlink failure');
+    Deno.remove = function removeWithFailure(target, options) {
+      if (target === path) return Promise.reject(unlinkError);
+      return remove(target, options);
+    };
+    const failures: ResponseBodyCleanupError[] = [];
+    const requests = createHttpRequests(function handler() {
+      return new Response(
+        ownResponseBody(
+          new ReadableStream({ start: (controller) => controller.close() }),
+          lease.release,
+        ).stream,
+      );
+    }, (error: ResponseBodyCleanupError) => failures.push(error));
+    const response = await requests.handle(new Request('http://melofon.home/'));
+    const failure = await assertRejects(
+      () => response.arrayBuffer(),
+      ResponseBodyCleanupError,
+    );
+    assertEquals(failure.cleanupErrors, [unlinkError]);
+    const reportedBeforeShutdown = failures.slice();
+    assertEquals(await Deno.readTextFile(path), 'retired audio');
+    Deno.remove = remove;
+    await files.reconcile(channel, episode, null);
+    await assertRejects(() => Deno.stat(path), Deno.errors.NotFound);
+    await requests.close();
+    assertEquals(reportedBeforeShutdown, [failure]);
+  } finally {
+    Deno.remove = remove;
+    await Deno.remove(dir, { recursive: true });
   }
 });

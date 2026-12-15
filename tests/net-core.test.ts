@@ -55,16 +55,19 @@ Deno.test('representation sizes accept only safe nonnegative integer wire length
 });
 
 Deno.test('buffered provenance and receiving headers follow logical origins through redirects and retries', async () => {
+  const [address] = await Deno.resolveDns('melofon.home', 'A');
+  assert(address && !address.startsWith('127.'));
   const received: {
     path: string;
     method: string;
     body: string;
     credentials: (string | null)[];
     host: string | null;
+    peer: string;
   }[] = [];
   const server = Deno.serve(
-    { hostname: '127.0.0.1', port: 0, onListen() {} },
-    async (request) => {
+    { hostname: '0.0.0.0', port: 0, onListen() {} },
+    async (request, info) => {
       const url = new URL(request.url);
       received.push({
         path: url.pathname,
@@ -74,6 +77,7 @@ Deno.test('buffered provenance and receiving headers follow logical origins thro
           (name) => request.headers.get(name),
         ),
         host: request.headers.get('host'),
+        peer: info.remoteAddr.hostname,
       });
       if (url.pathname === '/start') {
         return new Response(null, {
@@ -104,10 +108,10 @@ Deno.test('buffered provenance and receiving headers follow logical origins thro
       received.length = 0;
       let retry = true;
       const network = createNetwork({
-        resolve: () => Promise.resolve(['127.0.0.1']),
+        resolve: () => Promise.resolve([address]),
         fixtures: {
-          'feed.test': `http://127.0.0.1:${server.addr.port}`,
-          'other.test': `http://127.0.0.1:${server.addr.port}`,
+          'feed.test': `http://melofon.home:${server.addr.port}`,
+          'other.test': `http://melofon.home:${server.addr.port}`,
         },
         async request(...args) {
           const transport = await pinnedRequest(...args);
@@ -158,6 +162,7 @@ Deno.test('buffered provenance and receiving headers follow logical origins thro
         ['POST', 'replay'],
         ...Array(3).fill(status === 302 ? ['GET', ''] : ['POST', 'replay']),
       ]);
+      assertEquals(received.map((entry) => entry.peer), Array(4).fill(address));
       assertEquals(received[0].credentials, [
         'Bearer fixture',
         'Basic fixture',
@@ -166,7 +171,7 @@ Deno.test('buffered provenance and receiving headers follow logical origins thro
       assertEquals(received[0].host, 'feed.test');
       for (const entry of received.slice(1)) {
         assertEquals(entry.credentials, [null, null, null]);
-        assertEquals(entry.host, `127.0.0.1:${server.addr.port}`);
+        assertEquals(entry.host, `melofon.home:${server.addr.port}`);
       }
       assertEquals(headers.get('authorization'), 'Bearer fixture');
       const direct = await network.fetchResult(

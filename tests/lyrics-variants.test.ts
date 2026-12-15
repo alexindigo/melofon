@@ -142,6 +142,7 @@ Deno.test('lyrics metadata cannot override edited fallback or malformed/noncanon
     start: 1000,
     text: 'Edited words',
   }]);
+  assertEquals(parseLyrics(stale.replaceAll('\n', '\r\n')), parseLyrics(stale));
   assertEquals(parseSerializedLyrics('[melofon-v1:garbage]\nWords'), null);
   assertEquals(parseLyrics('[melofon-v1:garbage]\nWords')?.lines, [{
     text: 'Words',
@@ -149,6 +150,22 @@ Deno.test('lyrics metadata cannot override edited fallback or malformed/noncanon
   const invalid = Buffer.from(JSON.stringify({ ...rich, extra: true }))
     .toString('base64url');
   assertEquals(parseSerializedLyrics(`[melofon-v1:${invalid}]\nWords`), null);
+});
+
+Deno.test('enhanced sidecar and proposal parsers both reject cues before the line', () => {
+  const early = {
+    language: 'xxx',
+    synced: true,
+    lines: [{
+      text: 'Word',
+      start: 1000,
+      cues: [{ start: 999, text: 'Word', byteStart: 0, byteEnd: 3 }],
+    }],
+  };
+  assertThrows(() => parseLyricsEntry(early), Error, 'Unordered');
+  assertEquals(parseLyrics('[00:01.000]<00:00.999>Word', true), null);
+  const valid = parseLyrics('[00:01.000]<00:01.000>Word', true);
+  assertEquals(valid, parseLyricsEntry(valid));
 });
 
 Deno.test('lyrics proposal identity distinguishes timing/language while legacy identity stays words-only', async () => {
@@ -305,7 +322,11 @@ Deno.test('lyrics sidecar owner reads the exact managed set and preserves loose 
     }]);
     for (const entry of [plain, rich]) {
       const side = await lyricsSidecarPath(path, entry, true);
-      await Deno.writeTextFile(side, serializeLyrics(entry));
+      const text = serializeLyrics(entry);
+      await Deno.writeTextFile(
+        side,
+        entry === rich ? text.replaceAll('\n', '\r\n') : text,
+      );
       assertEquals(
         managedLyricsSidecarHash(side, path),
         await lyricsVariantHash(entry),

@@ -85,20 +85,24 @@ Deno.test('redirect transitions remove body metadata and origin credentials with
 });
 
 Deno.test('redirect receiving endpoints observe evolved methods, bodies and credentials for every status', async () => {
+  const [address] = await Deno.resolveDns('melofon.home', 'A');
+  assert(address && !address.startsWith('127.'));
   const received: {
     method: string;
     body: string;
     authorization: string | null;
     type: string | null;
+    peer: string;
   }[] = [];
   const server = Deno.serve(
-    { hostname: '127.0.0.1', port: 0, onListen() {} },
-    async (request) => {
+    { hostname: '0.0.0.0', port: 0, onListen() {} },
+    async (request, info) => {
       received.push({
         method: request.method,
         body: await request.text(),
         authorization: request.headers.get('authorization'),
         type: request.headers.get('content-type'),
+        peer: info.remoteAddr.hostname,
       });
       const path = new URL(request.url).pathname;
       if (path.startsWith('/redirect/')) {
@@ -111,7 +115,7 @@ Deno.test('redirect receiving endpoints observe evolved methods, bodies and cred
     },
   );
   const network = createLookupNetwork({
-    fixtures: { 'feed.test': `http://127.0.0.1:${server.addr.port}` },
+    fixtures: { 'feed.test': `http://melofon.home:${server.addr.port}` },
   });
   const authority = {
     plugin: 'redirects',
@@ -160,12 +164,14 @@ Deno.test('redirect receiving endpoints observe evolved methods, bodies and cred
               body: hasBody ? 'payload' : '',
               authorization: 'Bearer fixture',
               type: 'text/plain',
+              peer: address,
             },
             {
               method: dropped ? 'GET' : method.toUpperCase(),
               body: hasBody && !dropped ? 'payload' : '',
               authorization: 'Bearer fixture',
               type: dropped ? null : 'text/plain',
+              peer: address,
             },
           ]);
         }

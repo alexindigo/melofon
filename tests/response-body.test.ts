@@ -185,3 +185,42 @@ Deno.test('cancel callback failure remains independent of final cleanup failure'
   assertEquals(failure.cleanupErrors, [cancel, cleanup]);
   assertStrictEquals(await assertRejects(() => body.close()), failure);
 });
+
+for (const failCleanup of [false, true]) {
+  Deno.test(`nested cancellation joins cleanup after producer failure (cleanup fails=${failCleanup})`, async () => {
+    const producer = new Error('producer failed');
+    const cleanup = new Error('inner cleanup failed');
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const inner = ownResponseBody(
+      new ReadableStream({
+        start(controller) {
+          controller.error(producer);
+        },
+      }),
+      async function cleanupInner() {
+        entered.resolve();
+        await gate.promise;
+        if (failCleanup) throw cleanup;
+      },
+    );
+    let outerCleaned = false;
+    const outer = ownResponseBody(inner.stream, function cleanupOuter() {
+      outerCleaned = true;
+    });
+    await entered.promise;
+    const cancel = outer.stream.cancel();
+    assertEquals(outerCleaned, false);
+    gate.resolve();
+    if (failCleanup) {
+      const error = await assertRejects(() => cancel, ResponseBodyCleanupError);
+      assertEquals(error.cleanupErrors, [cleanup]);
+      assertStrictEquals(error.originalFailure?.error, producer);
+    } else {
+      await cancel;
+      assertStrictEquals(await assertRejects(() => inner.settled), producer);
+    }
+    await outer.settled.catch(() => {});
+    assertEquals(outerCleaned, true);
+  });
+}

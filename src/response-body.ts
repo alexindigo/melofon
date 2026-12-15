@@ -104,6 +104,15 @@ export function ownResponseBody<T>(
   function abort() {
     void close(signal?.reason).catch(() => {});
   }
+  async function cancel(reason: unknown) {
+    try {
+      await finish(true, reason);
+    } catch (error) {
+      // The receipt retains delivery failure. A downstream owner joining
+      // cancellation must see only failures of cleanup itself.
+      if (error instanceof ResponseBodyCleanupError) throw error;
+    }
+  }
   // Observe before start can cancel an already-errored source through an
   // already-aborted signal. The observer records delivery errors even while
   // another termination path owns settlement.
@@ -151,7 +160,7 @@ export function ownResponseBody<T>(
         value.error(error);
       }
     },
-    cancel: close,
+    cancel,
   }, { highWaterMark: 0 });
   return { stream, close, settled: receipt.promise };
 }

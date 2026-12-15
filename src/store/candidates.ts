@@ -112,6 +112,16 @@ function sameLyricsCandidate(current: Candidate, expected: Candidate): boolean {
     isDeepStrictEqual(current.details.lyrics, expected.details.lyrics);
 }
 
+async function requireLyricsSelection(q: Queries, expected: Candidate) {
+  const current = (await read(q, `WHERE id = ${esc(expected.id)}`))[0];
+  if (
+    !current || current.state === 'rejected' ||
+    !sameLyricsCandidate(current, expected)
+  ) {
+    throw new Error('Lyrics choice changed during publication');
+  }
+}
+
 export function createCandidatesStore(engine: Engine) {
   const accept = (id: string): Promise<void> =>
     atomic(engine, (q) => acceptInSlot(q, id));
@@ -161,16 +171,13 @@ export function createCandidatesStore(engine: Engine) {
         return selected.id;
       });
     },
+    assertLyricsSelectionCurrent(expected: Candidate): Promise<void> {
+      return engine.exclusive((q) => requireLyricsSelection(q, expected));
+    },
     /** Publication cannot resurrect a withdrawn or replaced lyrics selection. */
     finishLyricsSelection(expected: Candidate): Promise<void> {
       return atomic(engine, async (q) => {
-        const current = (await read(q, `WHERE id = ${esc(expected.id)}`))[0];
-        if (
-          !current || current.state === 'rejected' ||
-          !sameLyricsCandidate(current, expected)
-        ) {
-          throw new Error('Lyrics choice changed during publication');
-        }
+        await requireLyricsSelection(q, expected);
         await q.run(
           `UPDATE candidates SET state = 'accepted', decided_at = now()
           WHERE id = ${esc(expected.id)}`,

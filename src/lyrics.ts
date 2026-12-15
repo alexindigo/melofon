@@ -112,8 +112,8 @@ function shiftCues(cues: LyricsCue[], shift: number): LyricsCue[] {
   }));
 }
 
-function orderedCues(cues: LyricsCue[]): boolean {
-  return cues.every((cue, i) => i === 0 || cue.start >= cues[i - 1].start);
+function orderedCues(cues: LyricsCue[], start = 0): boolean {
+  return cues.every((cue, i) => cue.start >= (i ? cues[i - 1].start : start));
 }
 
 function appendBackground(vocal: LyricsVocal, part: LyricsVocal): void {
@@ -165,7 +165,12 @@ export function parseLyrics(
 ): LyricsEntry | null {
   const exact = parseSerializedLyrics(text);
   if (exact) return exact;
-  text = text.replace(/^\ufeff/, '').replace(/\r\n?/g, '\n');
+  if (text.includes('\r\n')) {
+    text = text.replaceAll('\r\n', '\n');
+    const normalized = parseSerializedLyrics(text);
+    if (normalized) return normalized;
+  }
+  text = text.replace(/^\ufeff/, '').replaceAll('\r', '\n');
   if (!text.trim() || text.includes('\0')) return null;
   const result: LyricsEntry = { language, synced: false, lines: [] };
   const timestamp = new RegExp(`^\\[(${timePattern})\\]`);
@@ -211,7 +216,7 @@ export function parseLyrics(
       sawTiming = true;
       const line = enhancedLine(row);
       if (!line) return null;
-      if (line.cues && !orderedCues(line.cues)) return null;
+      if (line.cues && !orderedCues(line.cues, starts[0])) return null;
       preceding = [];
       for (const start of starts) {
         const shift = start - starts[0];

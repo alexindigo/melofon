@@ -1,5 +1,6 @@
 import { createOperationScope } from './operations.ts';
 import { ownResponseBody, ResponseBodyCleanupError } from './response-body.ts';
+import { scopedLog } from './logging.ts';
 
 /** A signal view preserves the incoming request's transport/upgrade identity. */
 function requestSignal(request: Request, signal: AbortSignal): Request {
@@ -15,6 +16,7 @@ function requestSignal(request: Request, signal: AbortSignal): Request {
 /** Headers are delivered independently of the admitted handler/body lifetime. */
 export function createHttpRequests(
   handler: (request: Request, info?: unknown) => Response | Promise<Response>,
+  onCleanupError = reportCleanupError,
 ) {
   const scope = createOperationScope('HTTP requests');
   const failures: ResponseBodyCleanupError[] = [];
@@ -35,7 +37,10 @@ export function createHttpRequests(
           try {
             await body.settled;
           } catch (error) {
-            if (error instanceof ResponseBodyCleanupError) failures.push(error);
+            if (error instanceof ResponseBodyCleanupError) {
+              if (scope.closed) failures.push(error);
+              else onCleanupError(error);
+            }
           }
         }
       } catch (error) {
@@ -57,4 +62,8 @@ export function createHttpRequests(
     });
   }
   return { handle, close };
+}
+
+function reportCleanupError(error: ResponseBodyCleanupError) {
+  scopedLog('server').event('server_error', { error });
 }

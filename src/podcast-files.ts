@@ -82,6 +82,8 @@ export function createPodcastFiles(dataDir: string) {
         } catch (error) {
           if (!missing(error)) throw error;
         }
+        // A failed request cleanup leaves this generation owned by the
+        // filesystem service until a release or reconciliation removes it.
         retired.delete(path);
       });
     }

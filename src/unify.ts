@@ -21,6 +21,8 @@ import {
   writeCandidateImage,
 } from './images.ts';
 import { createMedia } from './media.ts';
+import { scopedLog } from './logging.ts';
+import { createReleaseSet, releaseOrThrow } from './releases.ts';
 import { imageHeader } from './image-header.ts';
 import { unchangedTagFacts, writeTags } from './tags.ts';
 import {
@@ -416,19 +418,20 @@ async function unifyLyrics(
     return stats;
   };
   await snapshotSidecars();
-  const temporary = `${dirname(song.path)}/.unify-${crypto.randomUUID()}`;
+  const directory = dirname(song.path);
+  const temporary = `${directory}/.unify-${crypto.randomUUID()}`;
   const sides = await Promise.all(entries.map(async (entry, index) => ({
-    temporary: `${dirname(song.path)}/.unify-${crypto.randomUUID()}${
+    temporary: `${directory}/.unify-${crypto.randomUUID()}${
       entry.synced ? '.lrc' : '.txt'
     }`,
     destination: await lyricsSidecarPath(song.path, entry, entries.length > 1),
     text: texts[index],
     entry,
   })));
-  const unchanged = async (
+  async function unchanged(
     path: string,
     expected?: ReturnType<typeof signature>,
-  ) => {
+  ) {
     const current = await Deno.lstat(path).then(async (stat) => {
       await inLibrary(path, library.path);
       return signature(stat);
@@ -439,12 +442,81 @@ async function unifyLyrics(
     if (!isDeepStrictEqual(current, expected)) {
       throw new Error(`File changed before lyrics publication: ${path}`);
     }
-  };
+  }
+  const releases = createReleaseSet();
+  async function createTemporary(path: string, mode: number) {
+    (await Deno.open(path, { createNew: true, write: true, mode })).close();
+    releases.add(path, async function removeTemporary() {
+      try {
+        await Deno.remove(path);
+      } catch (error) {
+        if (!(error instanceof Deno.errors.NotFound)) throw error;
+      }
+    });
+  }
+  const backups = new Map<string, string>();
+  async function backUpFile(
+    path: string,
+    expected: ReturnType<typeof signature>,
+  ) {
+    const original = await Deno.lstat(path);
+    await inLibrary(path, library.path);
+    if (!original.isFile || !isDeepStrictEqual(signature(original), expected)) {
+      throw new Error(`File changed before lyrics backup: ${path}`);
+    }
+    const copy = `${directory}/.unify-backup-${crypto.randomUUID()}`;
+    await createTemporary(copy, 0o600);
+    await Deno.copyFile(path, copy);
+    await Deno.chmod(copy, original.mode! & 0o777);
+    await Deno.utime(copy, original.atime!, original.mtime!);
+    await syncFile(copy);
+    backups.set(path, copy);
+    return copy;
+  }
+  const modified = new Map<string, ReturnType<typeof signature> | undefined>();
+  const keep = new Set<string>();
+  async function restoreFiles() {
+    const errors: Error[] = [];
+    for (const [path, published] of [...modified].reverse()) {
+      const copy = backups.get(path);
+      try {
+        await inLibrary(directory, library.path);
+        // An unrelated edit during publication owns its new bytes.
+        await unchanged(path, published);
+        if (copy) await Deno.rename(copy, path);
+        else await Deno.remove(path);
+      } catch (error) {
+        if (copy) keep.add(copy);
+        errors.push(
+          new Error(
+            `Could not restore lyrics file ${path}${
+              copy ? ` from ${copy}` : ''
+            }`,
+            { cause: error },
+          ),
+        );
+      }
+    }
+    if (modified.size) {
+      try {
+        await inLibrary(directory, library.path);
+        await syncFile(directory);
+      } catch (error) {
+        errors.push(
+          new Error(`Could not sync lyrics rollback in ${directory}`, {
+            cause: error,
+          }),
+        );
+      }
+    }
+    return errors;
+  }
+  let failure: { error: unknown } | undefined;
   try {
     signal.throwIfAborted();
-    (await Deno.open(temporary, { createNew: true, write: true, mode: 0o600 }))
-      .close();
-    await Deno.copyFile(song.path, temporary);
+    const originalMedia = await backUpFile(song.path, beforeStat);
+    await createTemporary(temporary, 0o600);
+    await Deno.copyFile(originalMedia, temporary);
     await write(temporary, {
       lyrics: entries.map(lyricsTagValue),
     }, signal);
@@ -467,28 +539,18 @@ async function unifyLyrics(
     await Deno.chmod(temporary, mode);
     await syncFile(temporary);
     const publishedStat = signature(await Deno.stat(temporary));
+    const stagedSides = new Map<string, ReturnType<typeof signature>>();
     for (const side of sides) {
-      await Deno.writeTextFile(side.temporary, side.text, {
-        createNew: true,
-        mode: 0o644,
-      });
+      await createTemporary(side.temporary, 0o644);
+      await Deno.writeTextFile(side.temporary, side.text, { create: false });
       await syncFile(side.temporary);
       const readback = await readLyricsSidecar(side.temporary, limit);
       if (!isDeepStrictEqual(readback.entry, side.entry)) {
         throw new Error('Staged sidecar differs from chosen lyrics');
       }
+      stagedSides.set(side.destination, signature(readback.stat));
     }
-    signal.throwIfAborted();
-    const current = await store.candidates.byId(candidate.id);
-    if (
-      !current || current.state === 'rejected' ||
-      current.entityId !== candidate.entityId ||
-      current.libraryId !== candidate.libraryId ||
-      current.imageHash !== candidate.imageHash ||
-      !isDeepStrictEqual(await normalizeLyricsProposal(current, limit), entries)
-    ) {
-      throw new Error('Lyrics choice was withdrawn');
-    }
+    for (const [path, stat] of sideStats) await backUpFile(path, stat);
     await access(library.path, constants.W_OK);
     await access(song.path, constants.W_OK);
     await unchanged(song.path, beforeStat);
@@ -500,19 +562,24 @@ async function unifyLyrics(
     if (
       !isDeepStrictEqual(await lyricsSidecars(song.path), [...sideStats.keys()])
     ) throw new Error('Sidecars changed before lyrics publication');
+    await store.candidates.assertLyricsSelectionCurrent(candidate);
+    signal.throwIfAborted();
     await Deno.rename(temporary, song.path);
+    modified.set(song.path, publishedStat);
     for (const side of sides) {
       signal.throwIfAborted();
       await unchanged(side.destination, sideStats.get(side.destination));
       await Deno.rename(side.temporary, side.destination);
+      modified.set(side.destination, stagedSides.get(side.destination)!);
     }
     for (const [path, stat] of sideStats) {
-      if (sides.some((side) => side.destination === path)) continue;
+      if (stagedSides.has(path)) continue;
       signal.throwIfAborted();
       await unchanged(path, stat);
       await Deno.remove(path);
+      modified.set(path, undefined);
     }
-    await syncFile(dirname(song.path));
+    await syncFile(directory);
     signal.throwIfAborted();
     await unchanged(song.path, publishedStat);
     for (const side of sides) {
@@ -527,13 +594,26 @@ async function unifyLyrics(
       }
     }
     await store.candidates.finishLyricsSelection(candidate);
-  } finally {
-    for (const path of [temporary, ...sides.map((side) => side.temporary)]) {
-      await Deno.remove(path).catch((error) => {
-        if (!(error instanceof Deno.errors.NotFound)) throw error;
-      });
+  } catch (error) {
+    const errors = await restoreFiles();
+    if (errors.length) {
+      const log = scopedLog('unify');
+      for (const error of errors) {
+        log.event('lookup_failed', { plugin: 'core.unify', error });
+      }
     }
+    failure = {
+      error: errors.length
+        ? new AggregateError([error, ...errors], 'Lyrics rollback failed')
+        : error,
+    };
   }
+  await releaseOrThrow(
+    releases,
+    'Lyrics staging cleanup failed',
+    failure,
+    releases.pending().filter((path) => !keep.has(path)),
+  );
 }
 
 export function createUnify(
