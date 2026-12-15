@@ -127,7 +127,7 @@ Deno.test('scan close joins request validation and does not launch its continuat
   }
 });
 
-Deno.test('HLS close aborts a producer after its event view is released and joins cleanup', async () => {
+Deno.test('HLS close aborts a producer after its planned view is released and joins cleanup', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'hls-operation-' });
   const entered = Promise.withResolvers<void>();
   const aborted = Promise.withResolvers<void>();
@@ -141,7 +141,8 @@ Deno.test('HLS close aborts a producer after its event view is released and join
         `${output}/index.m3u8`,
         '#EXTM3U\n#EXTINF:1,\nseg0.ts\n',
       );
-      await publish({ width: 160, height: 90 });
+      publish.plan({ width: 160, height: 90 }, [1, 1], 200_000);
+      await publish.progress();
       entered.resolve();
       try {
         await new Promise<void>((resolve) =>
@@ -250,6 +251,12 @@ Deno.test('media close joins real HLS native teardown before returning', async (
       `${dir}/hls`,
     );
     await entered.promise;
+    const view = await request;
+    assert(
+      view && !view.complete,
+      'VOD is announced before native writes finish',
+    );
+    await view.release();
     let settled = false;
     const closing = media.close();
     assertEquals(media.close(), closing);
@@ -258,7 +265,6 @@ Deno.test('media close joins real HLS native teardown before returning', async (
     assertEquals(settled, false);
     release.resolve();
     await closing;
-    assertEquals(await request, null);
     assert(
       inputsClosed >= 2,
       'source inspection and encode inputs must both close',
@@ -275,6 +281,52 @@ Deno.test('media close joins real HLS native teardown before returning', async (
     await request;
     Muxer.prototype.writePacket = write;
     Demuxer.prototype.close = inputClose;
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('media HLS restores a completed rendition without scanning source packets', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'hls-restore-probes-' });
+  const source =
+    'tests/fixtures/library/Fixture Artist/Fixture Album/03 - Clip.mp4';
+  const open = Demuxer.open;
+  const packets = Demuxer.prototype.packets;
+  let opens = 0, scans = 0;
+  let media = createMedia();
+  Demuxer.open = function (...args) {
+    if (args[0] === source) opens++;
+    return Reflect.apply(open, this, args);
+  };
+  Demuxer.prototype.packets = function (...args) {
+    scans++;
+    return packets.apply(this, args);
+  };
+  try {
+    const initial = await media.hls(source, `${dir}/hls`);
+    assert(initial);
+    const tail = await initial.segment(initial.segments.length - 1);
+    assert(tail);
+    const bytes = await new Response(tail).arrayBuffer();
+    await initial.release();
+    assert(scans > 0, 'the cold rendition requires packet scans');
+    await media.close();
+    media = createMedia();
+    opens = scans = 0;
+    const restored = await media.hls(source, `${dir}/hls`);
+    assert(restored?.complete);
+    try {
+      const restoredTail = await restored.segment(restored.segments.length - 1);
+      assert(restoredTail);
+      assertEquals(await new Response(restoredTail).arrayBuffer(), bytes);
+      assertEquals(opens, 1, 'restored output is still gated by geometry');
+      assertEquals(scans, 0, 'cache restoration skips the packet scan');
+    } finally {
+      await restored.release();
+    }
+  } finally {
+    await media.close();
+    Demuxer.open = open;
+    Demuxer.prototype.packets = packets;
     await Deno.remove(dir, { recursive: true });
   }
 });

@@ -211,7 +211,9 @@ export interface HatContext {
         path: string,
         root: string,
         options?: HlsOptions,
+        wait?: { signal?: AbortSignal },
       ): Promise<HlsView | null>;
+      hlsSegmentSignal(requestSignal: AbortSignal): AbortSignal;
       hlsRenditions(
         path: string,
         root: string,
@@ -1107,10 +1109,16 @@ export interface HlsOptions {
 export interface HlsView {
   width: number;
   height: number;
+  layoutId: string;
   bandwidth: number;
   complete: boolean;
+  targetDuration: number;
   segments: { duration: number }[];
-  segment(index: number): Promise<ReadableStream<Uint8Array> | null>;
+  segment(
+    index: number,
+    signal?: AbortSignal,
+    expectedLayout?: string,
+  ): Promise<ReadableStream<Uint8Array> | null>;
   release(): Promise<void>;
 }
 export interface LyricsCue {

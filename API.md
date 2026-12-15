@@ -1279,10 +1279,13 @@ and 100000 respectively. Unknown and non-video IDs give `not_found`;
 media preparation failure can give `internal_error`.
 
 200 `application/vnd.apple.mpegurl`, `Cache-Control: no-store`. A master
-playlist links to individual media playlists. A media playlist is `EVENT`
-while being prepared, then `VOD` with `#EXT-X-ENDLIST` on completion.
-Resolve returned child links relative to their containing playlist; each
-child needs its own authentication. Links do not contain credentials.
+playlist links to individual media playlists. The first media playlist is
+fixed `VOD`, with a constant target duration, every segment and
+`#EXT-X-ENDLIST`. The server uses estimated bandwidth until it has measured
+output. If the timing cannot be planned reliably, the first playlist waits
+for the muxer to finish. Resolve child links relative to their containing
+playlist; each child needs its own authentication. Links do not contain
+credentials.
 
 Example query from `tests/api-hls.test.ts`:
 `?bitRateKbps=100@160x90&bitRateKbps=400@320x180`.
@@ -1291,11 +1294,17 @@ Example query from `tests/api-hls.test.ts`:
 
 **Signed in.** Fetch a zero-based segment by nonnegative safe integer
 index. Follow the segment URL from the media playlist, keeping its
-rendition query: `bitRateKbps`, `size`, `audioTrack` as above, but no
-repetitions. 200 `video/MP2T` bytes, `Cache-Control: no-store`. Invalid
-rendition parameters give `invalid_field`; malformed indexes, unknown
-segments or unknown videos give `not_found`. Media preparation failure can give
-`internal_error`.
+rendition query (`bitRateKbps`, `size`, `audioTrack` as above) and its
+opaque `layout` query parameter. No query parameter may be repeated.
+If the published layout changes, a segment URL from the old layout gives
+404 `not_found`; fetch the playlist again to get current URLs. Direct
+requests without `layout` use the current layout. A listed segment that is
+still being prepared waits for the shared producer for up to 30 seconds.
+A disconnect cancels that request's wait. 200 `video/MP2T` bytes,
+`Cache-Control: no-store`. Invalid rendition parameters or a malformed
+`layout` give `invalid_field`; malformed or out-of-range indexes and
+unknown videos give `not_found`. Media preparation failure or timeout can
+give `internal_error`.
 
 ### Players and speakers
 

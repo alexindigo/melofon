@@ -24,6 +24,7 @@ export async function videoFixture(
   seconds = 2,
   fps = 25,
   sourceCodec: 'hevc' | 'h264' = 'hevc',
+  gopFrames = fps,
 ) {
   const hevc = sourceCodec === 'hevc' &&
     Codec.findEncoderByName(FF_ENCODER_LIBX265);
@@ -37,7 +38,7 @@ export async function videoFixture(
       context: {
         bitRate: '2000k',
         maxBFrames: 0,
-        gopSize: fps,
+        gopSize: gopFrames,
         threadCount: 1,
       },
       ...(hevc
@@ -48,7 +49,12 @@ export async function videoFixture(
           },
         }
         : sourceCodec === 'h264'
-        ? { options: { preset: 'ultrafast' } }
+        ? {
+          options: {
+            preset: 'ultrafast',
+            ...(gopFrames === fps ? {} : { 'x264-params': 'scenecut=0' }),
+          },
+        }
         : {}),
     },
   );

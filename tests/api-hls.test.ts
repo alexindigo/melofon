@@ -1,4 +1,4 @@
-import { assert, assertEquals } from '@std/assert';
+import { assert, assertEquals, assertRejects } from '@std/assert';
 import { Buffer } from 'node:buffer';
 import { AV_CODEC_ID_AAC, AV_CODEC_ID_H264, Decoder, Demuxer } from 'node-av';
 import { pathfinder } from '@pathfinder/pathfinder';
@@ -10,6 +10,7 @@ import { createLibraries } from '../src/libraries.ts';
 import { scanLibrary } from '../src/scan.ts';
 import { createLibrary } from '../src/library.ts';
 import { createMedia } from '../src/media.ts';
+import { createHlsCache } from '../src/hls-cache.ts';
 import { findHats, loadHat } from '../src/layers.ts';
 import { facade } from '../src/facade.ts';
 import { createPublicAddress } from '../src/public-address.ts';
@@ -20,7 +21,7 @@ function uris(text: string) {
   );
 }
 
-async function setup() {
+async function setup(cache?: ReturnType<typeof createHlsCache>) {
   const dir = await restored('api-hls', async (dir) => {
     const f = await authFixture(undefined, dir);
     try {
@@ -42,8 +43,10 @@ async function setup() {
   let calls = 0, views = 0;
   const f = await apiFixture({
     storeDir: dir,
+    allLayers: cache !== undefined,
     services: (f) => {
       media = createMedia(undefined, f.state);
+      if (cache) Object.assign(media, cache);
       const hls = media.hls.bind(media);
       const renditions = media.hlsRenditions.bind(media);
       const observe = (view: Awaited<ReturnType<typeof hls>>) => {
@@ -101,22 +104,10 @@ async function setup() {
     assertEquals(response.headers.get('cache-control'), 'no-store');
     return response.text();
   }
-  async function complete(url: URL, credential: string, initial?: string) {
-    let text = initial ?? await playlist(url, credential);
-    const first = uris(text);
-    const deadline = Date.now() + 10000;
-    while (!text.includes('#EXT-X-ENDLIST')) {
-      assert(Date.now() < deadline, 'HLS completed within deadline');
-      assert(text.includes('#EXT-X-PLAYLIST-TYPE:EVENT'));
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      text = await playlist(url, credential);
-    }
+  async function vod(url: URL, credential: string, initial?: string) {
+    const text = initial ?? await playlist(url, credential);
     assert(text.includes('#EXT-X-PLAYLIST-TYPE:VOD'));
-    assertEquals(
-      uris(text).slice(0, first.length),
-      first,
-      'EVENT prefix retained',
-    );
+    assert(text.trimEnd().endsWith('#EXT-X-ENDLIST'));
     return text;
   }
   function resolve(uri: string, parent: URL) {
@@ -130,7 +121,7 @@ async function setup() {
     );
     assert(
       [...child.searchParams.keys()].every((key) =>
-        ['bitRateKbps', 'size', 'audioTrack'].includes(key)
+        ['bitRateKbps', 'size', 'audioTrack', 'layout'].includes(key)
       ),
     );
     assert(!uri.includes(cookie) && !uri.includes(bearer));
@@ -148,15 +139,371 @@ async function setup() {
     route,
     read,
     playlist,
-    complete,
+    vod,
     resolve,
     counts: () => ({ calls, views }),
     async close() {
       assertEquals(views, 0);
+      await media.close();
       await f.close();
       await Deno.remove(dir, { recursive: true });
     },
   };
+}
+
+Deno.test('both HLS APIs serve the same cold VOD plan and hold listed segments until finalized', async () => {
+  const publishLast = Promise.withResolvers<void>();
+  const readyToFinish = Promise.withResolvers<void>();
+  const consumers = Promise.withResolvers<void>();
+  const cancelled = Promise.withResolvers<void>();
+  let producerCalls = 0, segmentCalls = 0;
+  const cache = createHlsCache(
+    async (_path, dir, _options, _settings, publish) => {
+      producerCalls++;
+      const facts = { width: 160, height: 120 };
+      publish.plan(facts, [1, 0.75], 200_000);
+      await Deno.writeTextFile(`${dir}/seg0.ts`, 'first segment');
+      await Deno.writeTextFile(`${dir}/seg1.ts.tmp`, 'partial content');
+      await publish.progress();
+      readyToFinish.resolve();
+      await publishLast.promise;
+      await Deno.writeTextFile(`${dir}/seg1.ts.tmp`, 'final segment');
+      await Deno.rename(`${dir}/seg1.ts.tmp`, `${dir}/seg1.ts`);
+      await Deno.writeTextFile(
+        `${dir}/index.m3u8`,
+        '#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nseg0.ts\n#EXTINF:0.75,\nseg1.ts\n#EXT-X-ENDLIST\n',
+      );
+      return facts;
+    },
+    () => Promise.resolve({ width: 160, height: 120 }),
+  );
+  const acquire = cache.hls;
+  cache.hls = async (...args) => {
+    const view = await acquire(...args);
+    if (!view) return null;
+    return {
+      ...view,
+      segment(index, signal, expectedLayout) {
+        const result = view.segment(index, signal, expectedLayout);
+        if (index === 1) {
+          assert(signal instanceof AbortSignal);
+          assertEquals(signal, args[3]?.signal, 'one deadline for both waits');
+          if (++segmentCalls === 3) consumers.resolve();
+          void result.catch(() => {
+            if (signal.aborted) cancelled.resolve();
+          });
+        }
+        return result;
+      },
+    };
+  };
+  const t = await setup(cache);
+  const pending: Promise<Response>[] = [];
+  try {
+    const native = new URL(`${t.route()}?bitRateKbps=100`, t.f.origin);
+    const rest = new URL('/rest/hls.m3u8', t.f.origin);
+    rest.search = new URLSearchParams({
+      id: t.video.id,
+      bitRate: '100',
+      u: 'admin',
+      p: t.f.cfg.password!,
+      v: '1.16.1',
+      c: 'hls-test',
+    }).toString();
+    const nativeText = await t.vod(native, t.bearer);
+    const restResponse = await fetch(rest);
+    assertEquals(restResponse.status, 200);
+    const restText = await restResponse.text();
+    assert(restText.trimEnd().endsWith('#EXT-X-ENDLIST'));
+    const tags = (text: string) =>
+      text.trimEnd().split('\n').filter((line) => line.startsWith('#'));
+    assertEquals(tags(nativeText), tags(restText));
+    assertEquals(uris(nativeText).length, 2);
+    await readyToFinish.promise;
+    const nativeLast = t.resolve(uris(nativeText)[1], native);
+    const restLast = new URL(uris(restText)[1], rest);
+    const finished: number[] = [];
+    pending.push(
+      t.read(nativeLast, t.bearer).then((response) => {
+        finished.push(response.status);
+        return response;
+      }),
+      fetch(restLast).then((response) => {
+        finished.push(response.status);
+        return response;
+      }),
+    );
+    const disconnect = new AbortController();
+    const disconnected = assertRejects(
+      () =>
+        fetch(nativeLast, {
+          headers: { Cookie: t.cookie },
+          signal: disconnect.signal,
+        }),
+      DOMException,
+    );
+    await Promise.race([
+      consumers.promise,
+      ...pending.map(async (request) => {
+        const response = await request;
+        throw new Error(`Unfinished HLS segment returned ${response.status}`);
+      }),
+      disconnected,
+    ]);
+    disconnect.abort();
+    await disconnected;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        cancelled.promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() =>
+            reject(
+              new Error(
+                'HTTP disconnect did not cancel its pending HLS segment',
+              ),
+            ), 15_000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+    const invalidNative = new URL(nativeLast);
+    invalidNative.pathname = invalidNative.pathname.replace('/1.ts', '/2.ts');
+    await error(await t.read(invalidNative, t.bearer), 404, 'not_found');
+    const invalidRest = new URL(restLast);
+    invalidRest.searchParams.set('segmentIndex', '2');
+    const missing = await fetch(invalidRest);
+    assertEquals(missing.status, 404);
+    await missing.body?.cancel();
+    assertEquals(finished, []);
+    assertEquals(producerCalls, 1);
+    publishLast.resolve();
+    for (const response of await Promise.all(pending)) {
+      assertEquals(response.status, 200);
+      assertEquals(response.headers.get('content-type'), 'video/MP2T');
+      assertEquals(await response.text(), 'final segment');
+    }
+    assertEquals(await t.vod(native, t.cookie), nativeText);
+    assertEquals(await (await fetch(rest)).text(), restText);
+  } finally {
+    publishLast.resolve();
+    for (const result of await Promise.allSettled(pending)) {
+      if (result.status === 'fulfilled' && !result.value.bodyUsed) {
+        await result.value.body?.cancel();
+      }
+    }
+    await t.close();
+  }
+});
+
+Deno.test('both HLS APIs reject segment URLs from a replaced VOD layout', async () => {
+  const finishMux = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<void>();
+  const facts = { width: 160, height: 120 };
+  const durations = [10, 10, 12.2];
+  const cache = createHlsCache(
+    async (_path, dir, _options, _settings, publish) => {
+      publish.plan(facts, [16, 16], 200_000);
+      await finishMux.promise;
+      const manifest = ['#EXTM3U', '#EXT-X-TARGETDURATION:12'];
+      for (const [index, duration] of durations.entries()) {
+        await Deno.writeTextFile(`${dir}/seg${index}.ts`, `muxed ${index}`);
+        manifest.push(`#EXTINF:${duration},`, `seg${index}.ts`);
+      }
+      await Deno.writeTextFile(
+        `${dir}/index.m3u8`,
+        [...manifest, '#EXT-X-ENDLIST', ''].join('\n'),
+      );
+      return facts;
+    },
+    () => Promise.resolve(facts),
+  );
+  const acquire = cache.hls;
+  let waitingCount = 0;
+  cache.hls = async (...args) => {
+    const view = await acquire(...args);
+    if (!view) return null;
+    const segment: typeof view.segment = (...args) => {
+      const result = view.segment(...args);
+      if (++waitingCount === 2) waiting.resolve();
+      return result;
+    };
+    return { ...view, segment };
+  };
+
+  const t = await setup(cache);
+  const native = new URL(t.route(), t.f.origin);
+  const rest = new URL('/rest/hls.m3u8', t.f.origin);
+  rest.search = new URLSearchParams({
+    id: t.video.id,
+    u: 'admin',
+    p: t.f.cfg.password!,
+    v: '1.16.1',
+    c: 'hls-test',
+  }).toString();
+  const clients = [
+    { parent: native, read: (url: URL) => t.read(url, t.bearer) },
+    { parent: rest, read: (url: URL) => fetch(url) },
+  ];
+  const pending: Promise<Response>[] = [];
+  try {
+    const stale = [];
+    for (const { parent, read } of clients) {
+      const response = await read(parent);
+      assertEquals(response.status, 200);
+      const text = await response.text();
+      assertEquals(text.match(/^#EXTINF:.*$/gm), [
+        '#EXTINF:16,',
+        '#EXTINF:16,',
+      ]);
+      stale.push(new URL(uris(text)[1], parent));
+    }
+    for (const [index, client] of clients.entries()) {
+      pending.push(client.read(stale[index]));
+    }
+    await Promise.race([
+      waiting.promise,
+      ...pending.map(async (request) => {
+        const response = await request;
+        throw new Error(`Unfinished HLS segment returned ${response.status}`);
+      }),
+    ]);
+    finishMux.resolve();
+    const inFlight = await Promise.all(pending);
+
+    for (const [index, { parent, read }] of clients.entries()) {
+      const expired = await read(stale[index]);
+      const expiredStatus = expired.status;
+      await expired.body?.cancel();
+      assertEquals(expiredStatus, 404, 'old URL requested after replacement');
+      assertEquals(inFlight[index].status, 404, 'old URL waiting during mux');
+
+      const response = await read(parent);
+      assertEquals(response.status, 200);
+      const text = await response.text();
+      assertEquals(
+        text.match(/^#EXTINF:.*$/gm),
+        durations.map((duration) => `#EXTINF:${duration},`),
+      );
+      const freshUrl = new URL(uris(text)[1], parent);
+      const freshLayout = freshUrl.searchParams.get('layout');
+      assert(freshLayout);
+      assert(stale[index].searchParams.get('layout'));
+      assert(freshLayout !== stale[index].searchParams.get('layout'));
+      const fresh = await read(freshUrl);
+      assertEquals(fresh.status, 200);
+      assertEquals(await fresh.text(), 'muxed 1');
+
+      for (const layouts of [[''], ['wrong'], [freshLayout, freshLayout]]) {
+        const invalid = new URL(freshUrl);
+        invalid.searchParams.delete('layout');
+        for (const layout of layouts) {
+          invalid.searchParams.append('layout', layout);
+        }
+        const response = await read(invalid);
+        if (parent === native) {
+          await error(response, 400, 'invalid_field', 'layout');
+        } else {
+          assertEquals(response.status, 200);
+          assert((await response.text()).includes('Invalid HLS layout'));
+        }
+      }
+    }
+  } finally {
+    finishMux.resolve();
+    for (const result of await Promise.allSettled(pending)) {
+      if (result.status === 'fulfilled' && !result.value.bodyUsed) {
+        await result.value.body?.cancel();
+      }
+    }
+    await t.close();
+  }
+});
+
+for (const protocol of ['native', 'OpenSubsonic']) {
+  Deno.test(`${protocol} HLS segment deadline covers cold acquisition without cancelling the mux`, async () => {
+    const started = Promise.withResolvers<AbortSignal>();
+    const finishMux = Promise.withResolvers<void>();
+    const deadline = new AbortController();
+    let deadlines = 0, producers = 0;
+    const facts = { width: 160, height: 120 };
+    const cache = createHlsCache(
+      async (_path, dir, _options, _settings, _publish, signal) => {
+        producers++;
+        started.resolve(signal);
+        await finishMux.promise;
+        signal.throwIfAborted();
+        await Deno.writeTextFile(`${dir}/seg0.ts`, 'complete segment');
+        await Deno.writeTextFile(
+          `${dir}/index.m3u8`,
+          '#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nseg0.ts\n#EXT-X-ENDLIST\n',
+        );
+        return facts;
+      },
+      () => Promise.resolve(facts),
+    );
+    const t = await setup(cache);
+    const timeout = AbortSignal.timeout;
+    let pending: Promise<Response> | undefined;
+    const native = protocol === 'native';
+    const path = native
+      ? t.route().replace('hls.m3u8', 'hls/segments/0.ts')
+      : `/rest/hls/segment.ts?${new URLSearchParams({
+        id: t.video.id,
+        segmentIndex: '0',
+        u: 'admin',
+        p: t.f.cfg.password!,
+        v: '1.16.1',
+        c: 'hls-test',
+      })}`;
+    function request() {
+      return fetch(new URL(path, t.f.origin), {
+        headers: { Authorization: `Bearer ${t.bearer}` },
+        signal: timeout(15_000),
+      });
+    }
+    try {
+      AbortSignal.timeout = (ms) => {
+        if (ms !== 30_000) return timeout(ms);
+        deadlines++;
+        return deadline.signal;
+      };
+      pending = request();
+      const producerSignal = await Promise.race([
+        started.promise,
+        pending,
+      ]);
+      assert(
+        !(producerSignal instanceof Response),
+        'segment request reaches the cold producer before it responds',
+      );
+      assertEquals(deadlines, 1, 'deadline starts before an HLS view exists');
+      deadline.abort(new DOMException('HLS deadline', 'TimeoutError'));
+      const timedOut = await pending;
+      if (native) {
+        await error(timedOut, 500, 'internal_error');
+      } else {
+        assertEquals(timedOut.status, 200);
+        assert((await timedOut.text()).includes('Unable to prepare HLS video'));
+      }
+      assertEquals(producerSignal.aborted, false);
+      assertEquals(t.counts().views, 0);
+
+      AbortSignal.timeout = timeout;
+      finishMux.resolve();
+      const retry = await request();
+      assertEquals(retry.status, 200);
+      assertEquals(await retry.text(), 'complete segment');
+      assertEquals(producers, 1);
+    } finally {
+      AbortSignal.timeout = timeout;
+      finishMux.resolve();
+      const response = await pending?.catch(() => undefined);
+      if (!response?.bodyUsed) await response?.body?.cancel();
+      await t.close();
+    }
+  });
 }
 
 /** Decode the exact HTTP segment bytes, not an independently opened source. */
@@ -247,7 +594,7 @@ async function consume(
   return bandwidth;
 }
 
-Deno.test('API HLS: authenticated relative mount chains, real rungs, EVENT reload and decoded H.264/AAC timing', async () => {
+Deno.test('API HLS: authenticated relative mount chains, fixed VOD rungs and decoded H.264/AAC timing', async () => {
   const t = await setup();
   const music = await Deno.makeTempDir();
   try {
@@ -257,7 +604,6 @@ Deno.test('API HLS: authenticated relative mount chains, real rungs, EVENT reloa
     const video = (await t.library.videos()).find((song) =>
       song.path.endsWith('encode.mkv')
     )!;
-    let sawEvent = false;
     for (const prefix of ['', '/music']) {
       await t.f.state.set(
         'server.baseUrl',
@@ -269,9 +615,7 @@ Deno.test('API HLS: authenticated relative mount chains, real rungs, EVENT reloa
             `${prefix}${forced}${t.route(video.id)}?bitRateKbps=100@160x90`,
             t.f.origin,
           );
-          const initial = await t.playlist(url, credential);
-          sawEvent ||= initial.includes('#EXT-X-PLAYLIST-TYPE:EVENT');
-          const single = await t.complete(url, credential, initial);
+          const single = await t.vod(url, credential);
           await consume(
             t,
             url,
@@ -291,7 +635,7 @@ Deno.test('API HLS: authenticated relative mount chains, real rungs, EVENT reloa
             assertEquals(variant.searchParams.getAll('bitRateKbps'), [
               index ? '400@320x180' : '100@160x90',
             ]);
-            const text = await t.complete(variant, credential);
+            const text = await t.vod(variant, credential);
             bandwidths.push(
               await consume(
                 t,
@@ -317,7 +661,6 @@ Deno.test('API HLS: authenticated relative mount chains, real rungs, EVENT reloa
         }
       }
     }
-    assert(sawEvent, 'first native output publishes EVENT before VOD');
     assert(t.f.peers.every((peer) => peer !== '127.0.0.1' && peer !== '::1'));
   } finally {
     await t.close();
@@ -340,7 +683,7 @@ Deno.test('API HLS: every child authenticates, revocation and native validation 
         );
         const master = await t.playlist(playlist, t.cookie);
         const variant = t.resolve(uris(master)[0], playlist);
-        const text = await t.complete(variant, t.cookie);
+        const text = await t.vod(variant, t.cookie);
         const segment = t.resolve(uris(text)[0], variant);
         for (const url of [playlist, variant, segment]) {
           await error(
@@ -379,7 +722,7 @@ Deno.test('API HLS: every child authenticates, revocation and native validation 
       `${t.route()}?size=160x120&audioTrack=${track}`,
       t.f.origin,
     );
-    const sizedText = await t.complete(sized, t.cookie);
+    const sizedText = await t.vod(sized, t.cookie);
     const sizedSegment = t.resolve(uris(sizedText)[0], sized);
     assertEquals(sizedSegment.searchParams.get('size'), '160x120');
     assertEquals(sizedSegment.searchParams.get('audioTrack'), String(track));
@@ -482,7 +825,7 @@ Deno.test('API HLS: shared bounded cache releases playlist views and segment EOF
   const t = await setup();
   try {
     const url = new URL(t.route(), t.f.origin);
-    const text = await t.complete(url, t.cookie);
+    const text = await t.vod(url, t.cookie);
     const segment = t.resolve(uris(text)[0], url);
     const paths = async () => {
       const names = [];
@@ -492,7 +835,7 @@ Deno.test('API HLS: shared bounded cache releases playlist views and segment EOF
       return names.sort();
     };
     const original = await paths();
-    await t.complete(url, t.bearer);
+    await t.vod(url, t.bearer);
     assertEquals(await paths(), original, 'shared output across sessions');
     const received = await t.read(segment, t.bearer);
     await received.arrayBuffer();
@@ -516,7 +859,7 @@ Deno.test('API HLS: shared bounded cache releases playlist views and segment EOF
     );
     for (const cancel of [false, true]) {
       await t.f.state.set('media.hlsCacheMegabytes', '2048');
-      await t.complete(url, t.cookie);
+      await t.vod(url, t.cookie);
       const held = await app(
         new Request(segment, { headers: { Cookie: t.cookie } }),
       );
@@ -528,18 +871,10 @@ Deno.test('API HLS: shared bounded cache releases playlist views and segment EOF
         height: 118,
       });
       assert(other);
-      // Await VOD before pruning to avoid leaving the background encoder alive.
+      const final = await other.segment(other.segments.length - 1);
+      assert(final);
+      await final.cancel();
       await other.release();
-      let last = other;
-      while (!last.complete) {
-        const next = await t.media.hls(t.video.path, `${t.dir}/hls`, {
-          width: 158,
-          height: 118,
-        });
-        assert(next);
-        last = next;
-        await next.release();
-      }
       assertEquals(
         (await paths()).length,
         1,
@@ -594,7 +929,7 @@ Deno.test('API HLS: discovered stream indices select distinct decoded audio thro
           variant.searchParams.get('audioTrack'),
           String(track.index),
         );
-        const text = await t.complete(
+        const text = await t.vod(
           variant,
           t.bearer,
           encode ? undefined : initial,

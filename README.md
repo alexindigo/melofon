@@ -903,11 +903,14 @@ Excessive requests are rejected, never clamped; native errors are 400
 Follow playlist-relative links as returned, including
 `hls/segments/{index}.ts`. Every playlist and segment request needs its own
 cookie or Bearer authentication; URLs contain only rendition/track choices.
-Links preserve root, configured base-prefix and forced-hat mounts. Playlists
-use EVENT while encoding and VOD with ENDLIST when complete; segments are
-`video/MP2T`. Both are `no-store`. Core owns encoding, the bounded cache and
-read leases through EOF or cancellation. Audio ability declarations do not
-negotiate video renditions.
+Links preserve root, configured base-prefix and forced-hat mounts. Both the
+native and OpenSubsonic APIs serve fixed VOD media playlists with every segment
+and `#EXT-X-ENDLIST` on the first response. If the timing cannot be planned
+reliably, the server waits for the muxer to finish before returning the playlist.
+Requests for listed segments wait on the shared rendition producer until the
+segments are ready. Native playlists and `video/MP2T` segments are `no-store`.
+Core owns encoding, the bounded cache and read leases through EOF or
+cancellation. Audio ability declarations do not negotiate video renditions.
 
 `GET /api/v1/videos/{id}/playback` discovers `audioTracks` (actual demuxer
 stream indices), safe `captions` descriptors and a relative `hls` link. Choose

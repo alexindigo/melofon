@@ -25,6 +25,7 @@ import { createAnnotation } from '../src/annotation.ts';
 import { createPlaylists } from '../src/playlists.ts';
 import { createShares } from '../src/shares.ts';
 import { createPublicAddress } from '../src/public-address.ts';
+import { hlsSegmentSignal } from '../src/hls-cache.ts';
 import { createBookmarks } from '../src/bookmarks.ts';
 import { createClientQueue } from '../src/clientqueue.ts';
 import { createListens } from '../src/listens.ts';
@@ -324,6 +325,7 @@ async function setup() {
       },
     },
     media: {
+      hlsSegmentSignal,
       hls: (_path: string, out: string) => {
         calls.hls.push(out);
         return Promise.resolve({

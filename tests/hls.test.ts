@@ -70,6 +70,7 @@ async function setup() {
     app,
     videoId,
     close: async () => {
+      await bag.media.close();
       await db.close();
       await Deno.remove(dir, { recursive: true });
     },
@@ -316,16 +317,9 @@ Deno.test('HLS HTTP consumers stay inside root, forced and proxy mounts through 
                 `${rung ? 200 : 100}@160x120`,
               );
             }
-            let media = master ? await playlist(variant) : text;
-            for (
-              let attempt = 0;
-              !media.includes('#EXT-X-ENDLIST') && attempt < 200;
-              attempt++
-            ) {
-              await new Promise((r) => setTimeout(r, 10));
-              media = await playlist(variant);
-            }
-            assert(media.includes('#EXT-X-ENDLIST'), 'fixture HLS completed');
+            const media = master ? await playlist(variant) : text;
+            assert(media.includes('#EXT-X-PLAYLIST-TYPE:VOD'));
+            assert(media.trimEnd().endsWith('#EXT-X-ENDLIST'));
             const segments = uris(media);
             assert(segments.length > 0);
             for (const [index, uri] of segments.entries()) {
