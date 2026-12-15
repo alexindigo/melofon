@@ -3,8 +3,8 @@
 import {
   artistPayloads,
   browseArtists,
-  paged,
   pagingParams,
+  projectPage,
 } from '#owntone/payloads.ts';
 import type { HatContext, HatRequest } from '#owntone/types.ts';
 
@@ -12,6 +12,9 @@ export default async (request: HatRequest, context: HatContext) => {
   const paging = pagingParams(request.query);
   if (paging instanceof Response) return paging;
   const artists = await browseArtists(context.app);
-  const items = await artistPayloads(context.app, artists);
-  return paged(items, paging.offset, paging.limit);
+  return projectPage(
+    artists,
+    paging,
+    (rows) => artistPayloads(context.app, rows),
+  );
 };

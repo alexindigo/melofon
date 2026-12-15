@@ -124,7 +124,7 @@ Deno.test('HTTP hat records isolate namespaces and owner scopes and survive upgr
     const b = consumer(f, bearer);
     const inspect = {
       frozen: true,
-      methods: ['get', 'integerIds', 'list', 'put', 'remove'],
+      methods: ['get', 'integerIdOwner', 'integerIds', 'list', 'put', 'remove'],
       factory: false,
       rawStore: false,
       secret: false,

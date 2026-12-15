@@ -55,6 +55,7 @@ export interface HatContext {
         candidates: readonly { id: string; preferred: number }[],
         maximum: number,
       ): Promise<Record<string, number>>;
+      integerIdOwner(namespace: string, wireId: number): Promise<string | null>;
     };
     cfg: {
       version?: string;

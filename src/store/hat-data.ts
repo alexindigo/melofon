@@ -99,6 +99,20 @@ export function createHatDataStore(engine: Engine) {
         }
         return ids;
       }),
+    integerIdOwner: (hat: string, namespace: string, wireId: number) =>
+      engine.exclusive(async (q) => {
+        const key = integerIdsKey(namespace);
+        const [row] = await q.all<{ id: string }>(
+          `WITH allocation AS MATERIALIZED (
+             SELECT payload FROM hat_records
+             WHERE ${scope(hat, '')} AND key = ${esc(key)} AND kind = 'data'
+           )
+           SELECT json_extract_string(entry, '$[0]') AS id
+           FROM allocation, UNNEST(json_extract(payload, '$.entries[*]')) AS ids(entry)
+           WHERE json_extract_string(entry, '$[1]') = ${esc(String(wireId))}`,
+        );
+        return row?.id ?? null;
+      }),
     imagePayloads: () =>
       engine.exclusive(async (q) =>
         (await q.all<{ payload: string }>(

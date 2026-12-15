@@ -18,7 +18,7 @@ import { loadLayers } from '../src/layers.ts';
 import { openStore } from '../src/store/index.ts';
 import { rawSql } from '../src/store/testing.ts';
 import {
-  createPlaylistScope,
+  actingAccountId,
   findPlaylistByWire,
   findSongByWire,
   queueItemsPayload,
@@ -296,7 +296,7 @@ Deno.test('collision identities round-trip browse, embedded references, queue UR
         await findPlaylistByWire(
           f.app,
           String(playlist.id),
-          await createPlaylistScope(f.app),
+          await actingAccountId(f.app),
         ),
         null,
       );
@@ -305,7 +305,7 @@ Deno.test('collision identities round-trip browse, embedded references, queue UR
         (await findPlaylistByWire(
           f.app,
           String(playlist.id),
-          await createPlaylistScope(f.app),
+          await actingAccountId(f.app),
         ))?.name,
         playlist.name,
       );
@@ -395,36 +395,61 @@ Deno.test('retained queue facts get identities without restoring removed catalog
   }
 });
 
-Deno.test('a filtered track projection registers collisions beyond the first catalog page', async () => {
+Deno.test('track projection and reverse lookup touch only requested identities', async () => {
+  function unexpectedBrowse(): never {
+    throw new Error('Track projection and reverse lookup must not browse');
+  }
   const dir = await Deno.makeTempDir({ prefix: 'melofon-wire-pages-' });
   const f = await fixture(dir, true);
   try {
+    const emptyPage = await f.own('/search?type=tracks&query=Song&limit=0');
+    assertEquals(emptyPage.status, 200);
+    assertEquals((await emptyPage.json()).tracks, {
+      items: [],
+      total: 3,
+      offset: 0,
+      limit: 0,
+    });
+    assertEquals(await f.app.hatData.integerIdOwner('track', 9), null);
     const first = (await f.library.getSong(IDS[0]))!;
     const last = (await f.library.getSong(IDS[1]))!;
-    const songs = [
-      first,
-      ...Array.from({ length: 999 }, (_, index) => ({
-        ...first,
-        id: (index + 2).toString(16).padStart(8, '0') + '0'.repeat(24),
-      })),
-      last,
-    ];
-    const offsets: number[] = [];
+    const allocations: { kind: string; ids: string[] }[] = [];
     const app = {
       ...f.app,
       library: {
         ...f.app.library,
-        listSongs({ offset, size }: { offset: number; size: number }) {
-          offsets.push(offset);
-          return Promise.resolve(songs.slice(offset, offset + size));
+        listSongs: unexpectedBrowse,
+        listAlbums: unexpectedBrowse,
+        listArtists: unexpectedBrowse,
+      },
+      hatData: {
+        ...f.app.hatData,
+        integerIds(...args: Parameters<typeof f.app.hatData.integerIds>) {
+          allocations.push({
+            kind: args[0],
+            ids: args[1].map((candidate) => candidate.id),
+          });
+          return f.app.hatData.integerIds(...args);
         },
       },
     };
-    const projected = await trackPayload(app, first, null);
-    assertNotEquals(projected.id, 1);
-    assert(offsets.some((offset) => offset > 0));
+    const projected = await trackPayload(app, first, {
+      id: IDS[0],
+      name: 'Artist 0',
+    });
+    assertEquals(allocations.splice(0), [
+      { kind: 'track', ids: [IDS[0]] },
+      { kind: 'album', ids: [IDS[0]] },
+      { kind: 'artist', ids: [IDS[0]] },
+    ]);
     assertEquals((await findSongByWire(app, String(projected.id)))?.id, IDS[0]);
-    assertEquals(await findSongByWire(app, '1'), null);
+    assertEquals(await findSongByWire(app, '9'), null);
+    assertEquals(allocations, []);
+
+    const collision = await trackPayload(app, last, null);
+    assertNotEquals(projected.id, collision.id);
+    assertEquals((await findSongByWire(app, String(collision.id)))?.id, IDS[1]);
+    assertEquals((await findSongByWire(app, String(projected.id)))?.id, IDS[0]);
   } finally {
     await f.close();
     await Deno.remove(dir, { recursive: true });

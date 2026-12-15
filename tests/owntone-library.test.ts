@@ -155,7 +155,7 @@ for (const mode of ['wizard', 'renamed-env'] as const) {
 /** Both real protocol listens share the same core owners. Record core folder
  * selection; identity walks register numeric IDs. Statistics-only cases retain
  * the no-walk guard. */
-async function coreBrowseFixture(empty = false, allowIdentityWalks = true) {
+async function coreBrowseFixture(empty = false) {
   const root = await Deno.makeTempDir({ prefix: 'melofon-own-core-' });
   const folderCalls: Parameters<
     ReturnType<typeof createFolders>['browse']
@@ -219,14 +219,10 @@ async function coreBrowseFixture(empty = false, allowIdentityWalks = true) {
           startedAt: STARTED_AT,
           library: {
             ...library,
-            // Numeric identity registration needs the complete namespaces;
-            // content selection still goes through the recorded core folder API.
-            ...(allowIdentityWalks ? {} : {
-              listSongs: noWalk,
-              listAlbums: noWalk,
-              listArtists: noWalk,
-              albumsWithoutArtist: noWalk,
-            }),
+            listSongs: noWalk,
+            listAlbums: noWalk,
+            listArtists: noWalk,
+            albumsWithoutArtist: noWalk,
           },
           folders: {
             browse: (options: Parameters<typeof folders.browse>[0]) => {
@@ -508,7 +504,7 @@ Deno.test('Core folder addresses: native and OwnTone listings contain only opena
 });
 
 Deno.test('OwnTone core statistics: placeholder population and live removal agree with native HTTP without catalog walks', async () => {
-  const f = await coreBrowseFixture(false, false);
+  const f = await coreBrowseFixture();
   try {
     const credentials = await Promise.all(
       (['cookie', 'bearer'] as const).map(async (use) =>
@@ -569,7 +565,7 @@ Deno.test('OwnTone core statistics: placeholder population and live removal agre
 });
 
 Deno.test('OwnTone core statistics: empty unscanned catalog keeps zero wire shapes and omits updated_at', async () => {
-  const f = await coreBrowseFixture(true, false);
+  const f = await coreBrowseFixture(true);
   try {
     assertEquals(await f.own('/api/library'), {
       songs: 0,

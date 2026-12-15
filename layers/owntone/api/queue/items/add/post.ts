@@ -7,10 +7,10 @@
 // expression stays unsupported (genre plays use the genre URI); unknown id
 // or genre -> 404; malformed uri or unsupported scheme -> 400.
 import {
+  actingAccountId,
   artistAlbums,
   badRequest,
   boolParam,
-  createPlaylistScope,
   findAlbumByWire,
   findArtistByWire,
   findPlaylistByWire,
@@ -18,7 +18,6 @@ import {
   intParam,
   notFound,
   playbackCommand,
-  type PlaylistScope,
   queueItemsPayload,
   sourceFrom,
 } from '#owntone/payloads.ts';
@@ -35,7 +34,7 @@ async function songsForUri(
   context: HatContext,
   kind: string,
   id: string,
-  playlistScope?: PlaylistScope,
+  playlistUserId: string | null | undefined,
 ): Promise<SongRow[] | null> {
   const app = context.app;
   if (kind === 'track') {
@@ -58,8 +57,10 @@ async function songsForUri(
     return songs;
   }
   // OwnTone's global view uses the selected account's playlist access.
-  if (!playlistScope) throw new Error('playlist scope is required');
-  const full = await findPlaylistByWire(app, id, playlistScope);
+  if (playlistUserId === undefined) {
+    throw new Error('playlist scope is required');
+  }
+  const full = await findPlaylistByWire(app, id, playlistUserId);
   if (full === null) return null;
   return (
     await Promise.all(full.trackIds.map((tid) => app.library.getSong(tid)))
@@ -70,15 +71,15 @@ export default async (request: HatRequest, context: HatContext) => {
   const uris = request.query.get('uris');
   if (uris === null) return badRequest(); // expression: not supported
   const references: QueueMediaRow['reference'][] = [];
-  let playlistScope: PlaylistScope | undefined;
+  let playlistUserId: string | null | undefined;
   for (const raw of uris.split(',')) {
     const uri = raw.trim();
     const m = /^library:(track|album|artist|playlist):(\d+)$/.exec(uri);
     if (m !== null) {
-      if (m[1] === 'playlist' && playlistScope === undefined) {
-        playlistScope = await createPlaylistScope(context.app);
+      if (m[1] === 'playlist' && playlistUserId === undefined) {
+        playlistUserId = await actingAccountId(context.app);
       }
-      const found = await songsForUri(context, m[1], m[2], playlistScope);
+      const found = await songsForUri(context, m[1], m[2], playlistUserId);
       if (found === null) return notFound();
       references.push(
         ...found.map((song) => ({ kind: 'song' as const, id: song.id })),

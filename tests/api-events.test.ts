@@ -276,7 +276,7 @@ Deno.test('events: OpenSubsonic playlist mutations invalidate every authorized n
         assertEquals((await response.json()).playlists, []);
       }
     }
-    // An admin owner gets the admin audience once, not an extra user event.
+    // Owner and admin audiences project to the same catalog invalidation.
     const created = await catalogMutation(f, 'createPlaylist', {
       name: 'Admin private',
     });
@@ -1264,6 +1264,12 @@ Deno.test('events: one in-flight validation merges changes, rechecks a demotion 
     });
     f.notify.emit(['settings'], { settings: ['first'] }, 'admins');
     await waitFor(() => waiting > 0);
+    await createPlaylists(f.store, f.notify).create(
+      'pending-admin',
+      'Private during demotion',
+      [],
+      false,
+    );
     for (let i = 0; i < 1000; i++) {
       f.notify.emit(['settings'], { settings: [`key-${i}`] }, 'admins');
     }
@@ -1273,10 +1279,13 @@ Deno.test('events: one in-flight validation merges changes, rechecks a demotion 
     release();
     await waitFor(() => socket.frames.length > 0);
     // Current role excludes the pending admin-only settings/users; the
-    // same user's profile invalidation still arrives over the real socket.
+    // owner's private playlist and profile invalidations still arrive.
     assertEquals(socket.frames.shift(), {
       type: 'changed',
-      events: { me: invalidation([other.id]) },
+      events: {
+        libraries: invalidation('*', 'catalog'),
+        me: invalidation([other.id]),
+      },
     });
     assertEquals(validations, before + 1);
 

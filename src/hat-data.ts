@@ -32,6 +32,7 @@ export function createHatData(
     candidates: readonly IntegerIdCandidate[],
     maximum: number,
   ): Promise<Record<string, number>>;
+  integerIdOwner(namespace: string, wireId: number): Promise<string | null>;
   get(key: string, scope?: HatDataScope): Promise<HatDataRecord | null>;
   put(key: string, record: HatDataInput, scope?: HatDataScope): Promise<void>;
   remove(key: string, scope?: HatDataScope): Promise<boolean>;
@@ -120,6 +121,9 @@ export function createHatData(
         maximum: number,
       ) {
         return store.hatData.integerIds(hat, namespace, candidates, maximum);
+      },
+      integerIdOwner(namespace: string, wireId: number) {
+        return store.hatData.integerIdOwner(hat, namespace, wireId);
       },
       get(
         key: string,

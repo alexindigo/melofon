@@ -127,6 +127,15 @@ Deno.test('hat integer IDs publish atomically, isolate hats/namespaces and survi
     await store.close();
     store = await openStore(dir);
     one = createHatData(store, {})('one');
+    for (const [id, wire] of Object.entries(forward)) {
+      assertEquals(await one.integerIdOwner('track', wire), id);
+    }
+    assertEquals(await one.integerIdOwner('track', 1), null);
+    assertEquals(await one.integerIdOwner('album', 1), candidates[0].id);
+    assertEquals(
+      await createHatData(store, {})('two').integerIdOwner('track', 1),
+      candidates[0].id,
+    );
     assertEquals(await one.integerIds('track', [], 7), {});
     assertEquals(await one.integerIds('track', candidates, 7), forward);
     const before = await store.hatData.get('one', '', key);

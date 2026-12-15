@@ -21,7 +21,6 @@ import { createRadioSource } from '../src/radio-source.ts';
 import { createPlaybackSource } from '../src/playback-source.ts';
 import { createQueueResolver } from '../src/queue-source.ts';
 import { scanLibrary } from '../src/scan.ts';
-import { preferredWireInt as wireInt } from '../layers/owntone/payloads.ts';
 
 const encode = (text: string) => new TextEncoder().encode(text);
 async function fixture(receiverPort?: number) {
@@ -30,7 +29,7 @@ async function fixture(receiverPort?: number) {
   let boot: ReturnType<typeof createAirplayBoot> | undefined;
   let devices: ReturnType<typeof createTestAirplayDevices> | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
-  let songId = '';
+  let songPath = '';
   const audio = traceTimelineAudio(createFfiStream);
   const f = await apiFixture({
     hats: {
@@ -46,7 +45,7 @@ async function fixture(receiverPort?: number) {
       );
       await scanLibrary(f.store);
       const library = createLibrary(f.store);
-      songId = (await library.listSongs({ size: 1, offset: 0 }))[0].id;
+      songPath = (await library.listSongs({ size: 1, offset: 0 }))[0].path;
       radio = createRadio(f.store);
       const resolve = createQueueResolver({
         getSong: (id) => library.getSong(id),
@@ -112,6 +111,11 @@ async function fixture(receiverPort?: number) {
   };
   const addPath = (uris: string, options: Record<string, string> = {}) =>
     `/queue/items/add?${new URLSearchParams({ uris, ...options })}`;
+  const { tracks } = await own('/search?type=tracks&query=');
+  const song = tracks.items.find((item: { path: string }) =>
+    item.path === songPath
+  );
+  assert(song);
   return {
     f,
     playback,
@@ -120,7 +124,7 @@ async function fixture(receiverPort?: number) {
     response,
     addPath,
     audio,
-    songUri: `library:track:${wireInt(songId)}`,
+    songUri: song.uri as string,
     add: (uris: string, options: Record<string, string> = {}) =>
       own(addPath(uris, options), 'POST'),
     async close() {

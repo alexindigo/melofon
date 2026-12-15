@@ -69,6 +69,40 @@ const limits = (info: ClientCapabilities, target: string) =>
   (info.codecProfiles ?? []).filter((p) => codec(p.name) === codec(target))
     .flatMap((p) => p.limitations ?? []);
 
+// LAME's MPEG Layer III CBR rates in bits per second.
+const MPEG_1_MP3_BITRATES = [
+  32000,
+  40000,
+  48000,
+  56000,
+  64000,
+  80000,
+  96000,
+  112000,
+  128000,
+  160000,
+  192000,
+  224000,
+  256000,
+  320000,
+];
+const MPEG_2_MP3_BITRATES = [
+  8000,
+  16000,
+  24000,
+  32000,
+  40000,
+  48000,
+  56000,
+  64000,
+  80000,
+  96000,
+  112000,
+  128000,
+  144000,
+  160000,
+];
+
 function fitNumericLimitations(
   current: number,
   limitations: Limitation[],
@@ -116,11 +150,14 @@ function fitTarget(
   ) {
     const current = target[key];
     if (current === undefined) return undefined;
-    const supported = key === 'audioChannels'
-      ? profile.channelCounts
-      : key === 'audioSamplerate'
-      ? profile.sampleRates
-      : undefined;
+    let supported: number[] | null | undefined;
+    if (key === 'audioChannels') supported = profile.channelCounts;
+    else if (key === 'audioSamplerate') supported = profile.sampleRates;
+    else if (profile.format === 'mp3') {
+      supported = fitted.audioSamplerate! <= 24000
+        ? MPEG_2_MP3_BITRATES
+        : MPEG_1_MP3_BITRATES;
+    }
     const value = fitNumericLimitations(
       current,
       limitations.filter((lim) => lim.name === key),

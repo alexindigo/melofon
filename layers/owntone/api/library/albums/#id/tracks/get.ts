@@ -4,8 +4,8 @@ import {
   badRequest,
   findAlbumByWire,
   notFound,
-  paged,
   pagingParams,
+  projectPage,
   trackPayloads,
 } from '#owntone/payloads.ts';
 import type { HatContext, HatRequest } from '#owntone/types.ts';
@@ -18,9 +18,9 @@ export default async (request: HatRequest, context: HatContext) => {
   if (got === null) return notFound();
   const paging = pagingParams(request.query);
   if (paging instanceof Response) return paging;
-  return paged(
-    await trackPayloads(context.app, got.songs),
-    paging.offset,
-    paging.limit,
+  return projectPage(
+    got.songs,
+    paging,
+    (rows) => trackPayloads(context.app, rows),
   );
 };

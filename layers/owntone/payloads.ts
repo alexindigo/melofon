@@ -34,7 +34,7 @@ export interface PlaylistScope {
   rows: PlaylistRow[];
 }
 
-/** One operation's account and complete own-only namespace, never a live cache. */
+/** One browse operation's own-only playlist rows. */
 export async function createPlaylistScope(
   app: HatContext['app'],
 ): Promise<PlaylistScope> {
@@ -81,8 +81,8 @@ type WireLookup = (
   projected?: string[],
 ) => Promise<Record<string, number>>;
 
-/** Request-local preparation only. Include retained facts before publishing any
- * member of a response, so collision allocation does not depend on map order. */
+/** Allocate the projected IDs in batches, including retained queue references,
+ * so collisions within a response do not depend on payload order. */
 export function prepareWireIds(
   app: HatContext['app'],
   projected: {
@@ -90,7 +90,6 @@ export function prepareWireIds(
     albums?: AlbumRow[];
     artists?: { id: string }[];
     playlists?: PlaylistRow[];
-    playlistScope?: PlaylistScope;
   } = {},
 ): WireLookup {
   const songs = projected.songs ?? [];
@@ -108,75 +107,27 @@ export function prepareWireIds(
     playlist: (projected.playlists ?? []).map((playlist) => playlist.id),
   };
   const pending = new Map<WireKind, Promise<Record<string, number>>>();
-  return async (kind, ids = []) => {
+  return async function idsForProjection(kind, ids = []) {
     if (!pending.has(kind)) {
-      pending.set(
-        kind,
-        wireIds(app, kind, [...extra[kind], ...ids], projected.playlistScope),
-      );
+      pending.set(kind, wireIds(app, kind, [...extra[kind], ...ids]));
     }
-    let result = await pending.get(kind)!;
-    if (ids.some((id) => !Object.hasOwn(result, id))) {
-      // An explicitly projected reference can be absent from the browse snapshot.
-      const next = wireIds(
-        app,
-        kind,
-        [...Object.keys(result), ...ids],
-        projected.playlistScope,
-      );
-      pending.set(kind, next);
-      result = await next;
-    }
-    return result;
+    const result = await pending.get(kind)!;
+    const missing = ids.filter((id) => !Object.hasOwn(result, id));
+    return missing.length
+      ? { ...result, ...await wireIds(app, kind, missing) }
+      : result;
   };
-}
-
-/** Walk the complete catalog, independently of the response's page/filter. */
-async function catalogRows<T>(
-  page: (offset: number, size: number) => Promise<T[]>,
-): Promise<T[]> {
-  const rows: T[] = [];
-  const size = 1000;
-  for (;;) {
-    const batch = await page(rows.length, size);
-    rows.push(...batch);
-    if (batch.length < size) return rows;
-  }
-}
-
-function namespaceRows(
-  app: HatContext['app'],
-  kind: WireKind,
-  playlistScope?: PlaylistScope,
-) {
-  switch (kind) {
-    case 'track':
-      return catalogRows((offset, size) =>
-        app.library.listSongs({ offset, size })
-      );
-    case 'album':
-      return catalogRows((offset, size) =>
-        app.library.listAlbums({ sort: 'name', offset, size })
-      );
-    case 'artist':
-      return browseArtists(app);
-    case 'playlist': {
-      if (!playlistScope) throw new Error('playlist scope is required');
-      return Promise.resolve(playlistScope.rows);
-    }
-  }
 }
 
 /** Explicit forward facts can outlive browse rows (notably retained queue songs).
  * They get permanent identities, but never grant reverse lookup visibility. */
-async function wireIds(
+function wireIds(
   app: HatContext['app'],
   kind: WireKind,
-  projected: string[] = [],
-  playlistScope?: PlaylistScope,
+  projected: string[],
 ): Promise<Record<string, number>> {
-  const rows = await namespaceRows(app, kind, playlistScope);
-  const ids = [...new Set([...rows.map((row) => row.id), ...projected])];
+  if (!projected.length) return Promise.resolve({});
+  const ids = [...new Set(projected)];
   return app.hatData.integerIds(
     kind,
     ids.map((id) => ({ id, preferred: preferredWireInt(id) })),
@@ -184,16 +135,15 @@ async function wireIds(
   );
 }
 
-async function coreIdByWire(
+function coreIdByWire(
   app: HatContext['app'],
   kind: WireKind,
   wire: string,
-  playlistScope?: PlaylistScope,
 ): Promise<string | null> {
   const n = wireInteger(wire, MAX_WIRE_ID);
-  if (n === null) return null;
-  const ids = await wireIds(app, kind, [], playlistScope);
-  return Object.keys(ids).find((id) => ids[id] === n) ?? null;
+  return n === null
+    ? Promise.resolve(null)
+    : app.hatData.integerIdOwner(kind, n);
 }
 
 // SHA-256(`melofon-placeholder-artist\n${kind}`), first 32 hex characters.
@@ -280,9 +230,10 @@ export async function findArtistByWire(
 ): Promise<ArtistRow | null> {
   const id = await coreIdByWire(app, 'artist', wire);
   if (id === null) return null;
-  if (PLACEHOLDER_KINDS.some((kind) => PLACEHOLDER_IDS[kind] === id)) {
-    return (await browseArtists(app)).find((artist) => artist.id === id) ??
-      null;
+  const kind = PLACEHOLDER_KINDS.find((kind) => PLACEHOLDER_IDS[kind] === id);
+  if (kind !== undefined) {
+    const albums = await artistAlbums(app, id);
+    return albums.length ? placeholderArtist(kind, albums.length) : null;
   }
   return app.library.getArtist(id);
 }
@@ -291,11 +242,10 @@ export async function findArtistByWire(
 export async function findPlaylistByWire(
   app: HatContext['app'],
   wire: string,
-  scope: PlaylistScope,
+  userId: string | null,
 ): Promise<PlaylistWithTracks | null> {
-  const { userId } = scope;
   if (userId === null) return null;
-  const id = await coreIdByWire(app, 'playlist', wire, scope);
+  const id = await coreIdByWire(app, 'playlist', wire);
   return id === null ? null : app.playlists.getOwnedBy(userId, id);
 }
 
@@ -374,11 +324,10 @@ export function artistPayloads(
 export function playlistPayloads(
   app: HatContext['app'],
   playlists: PlaylistRow[],
-  scope: PlaylistScope,
 ) {
-  const ids = prepareWireIds(app, { playlists, playlistScope: scope });
+  const ids = prepareWireIds(app, { playlists });
   return Promise.all(
-    playlists.map((playlist) => playlistPayload(app, playlist, scope, ids)),
+    playlists.map((playlist) => playlistPayload(app, playlist, ids)),
   );
 }
 
@@ -544,9 +493,10 @@ export async function artistPayload(
   ids: WireLookup = prepareWireIds(app),
 ) {
   const albums = await artistAlbums(app, artist.id);
+  const coverAlbum = albums[0];
   const [artists, albumIds] = await Promise.all([
     ids('artist', [artist.id]),
-    ids('album', albums.map((album) => album.id)),
+    ids('album', coverAlbum ? [coverAlbum.id] : []),
   ]);
   return {
     id: String(artists[artist.id]),
@@ -557,8 +507,8 @@ export async function artistPayload(
     length_ms: albums.reduce((n, a) => n + a.durationMs, 0),
     uri: `library:artist:${artists[artist.id]}`,
     // Artist tile: the first album's cover stands in (omitted with no albums).
-    ...(albums.length > 0 && {
-      artwork_url: `./artwork/group/${albumIds[albums[0].id]}`,
+    ...(coverAlbum && {
+      artwork_url: `./artwork/group/${albumIds[coverAlbum.id]}`,
     }),
   };
 }
@@ -569,8 +519,7 @@ export async function artistPayload(
 export async function playlistPayload(
   app: HatContext['app'],
   playlist: PlaylistRow,
-  scope: PlaylistScope,
-  lookup: WireLookup = prepareWireIds(app, { playlistScope: scope }),
+  lookup: WireLookup = prepareWireIds(app),
 ) {
   const ids = await lookup('playlist', [playlist.id]);
   return {
@@ -659,4 +608,14 @@ export function paged<T>(all: T[], offset: number, limit: number) {
     offset,
     limit,
   };
+}
+
+/** Slice before projection so hidden rows never allocate wire IDs. */
+export async function projectPage<T, U>(
+  all: T[],
+  paging: { offset: number; limit: number },
+  project: (items: T[]) => Promise<U[]>,
+) {
+  const page = paged(all, paging.offset, paging.limit);
+  return { ...page, items: await project(page.items) };
 }

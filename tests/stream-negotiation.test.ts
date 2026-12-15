@@ -152,13 +152,13 @@ const cases: {
     name: 'consecutive bitrate exclusions',
     field: 'audioBitrate',
     conditions: [['NotEquals', ['192000', '191999', '191998']]],
-    expected: 191997,
+    expected: 160000,
   },
   {
     name: 'excluded bitrate upper bound',
     field: 'audioBitrate',
     conditions: [['LessThanEqual', ['128000']], ['NotEquals', ['128000']]],
-    expected: 127999,
+    expected: 112000,
   },
   {
     name: 'impossible bitrate interval',
@@ -235,6 +235,17 @@ Deno.test('negotiation: unspecified encoder domains still produce positive integ
     ];
     assertEquals(decide(f).canTranscode, false);
   }
+});
+
+Deno.test('negotiation: MP3 bitrate table follows the fitted MPEG frame sample rate', () => {
+  const f = fixture([
+    limitation('audioSamplerate', 'LessThanEqual', ['24000']),
+    limitation('audioBitrate', 'LessThanEqual', ['24000']),
+  ]);
+  f.profiles[0].sampleRates!.push(22050, 24000);
+  assertEquals(decide(f).transcodeStream?.audioBitrate, 24000);
+  f.info.codecProfiles![0].limitations!.shift();
+  assertEquals(decide(f).canTranscode, false);
 });
 
 Deno.test('negotiation: channel bounds select supported layouts and reject unsupported equality', () => {

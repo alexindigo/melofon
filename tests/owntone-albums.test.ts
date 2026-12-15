@@ -298,13 +298,14 @@ Deno.test('A3 nonempty album and artist labels reach track, search, files and pl
   await setup(async (s) => {
     const albums = rows(await s.get('library/albums'));
     const scanned = await s.library.listSongs({ offset: 0, size: 500 });
-    const playlist = await s.playlists.create(
+    await s.playlists.create(
       'admin',
       'All',
       scanned.map((song) => song.id),
     );
+    const [playlist] = rows(await s.get('library/playlists'));
     const playlistTracks = rows(
-      await s.get(`library/playlists/${wireId(playlist.id)}/tracks`),
+      await s.get(`library/playlists/${playlist.id}/tracks`),
     );
     for (const album of albums) {
       for (const key of ['name', 'name_sort', 'artist']) {

@@ -58,7 +58,7 @@ export interface Playlists {
 }
 
 export function createPlaylists(store: Store, notify?: Notify): Playlists {
-  function changed({ before, after, ownerIsAdmin }: PlaylistPublication) {
+  function changed({ before, after }: PlaylistPublication) {
     if (!notify) return;
     const row = after ?? before;
     if (!row) return;
@@ -67,9 +67,7 @@ export function createPlaylists(store: Store, notify?: Notify): Playlists {
       notify.emit(['library'], keys, 'all');
       return;
     }
-    if (!ownerIsAdmin) {
-      notify.emit(['library'], keys, { userId: row.ownerId });
-    }
+    notify.emit(['library'], keys, { userId: row.ownerId });
     notify.emit(['library'], keys, 'admins');
   }
   async function visibleRow<T extends PlaylistRow>(

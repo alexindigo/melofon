@@ -293,6 +293,61 @@ Deno.test('H5 transcoding: codec limitations are fitted and observed by the cons
   }
 });
 
+Deno.test('H5 HTTP transcoding: fitted MP3 bitrate matches the delivered CBR stream', async () => {
+  const s = await setupH5();
+  const server = Deno.serve(
+    { hostname: '0.0.0.0', port: 0, onListen() {} },
+    s.app,
+  );
+  const origin = `http://melofon.home:${server.addr.port}`;
+  const media = new URLSearchParams({ mediaId: s.id, mediaType: 'song' });
+  try {
+    const decision = await fetch(
+      `${origin}/rest/getTranscodeDecision?${AUTH}&${media}`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(info({
+          codecProfiles: [{
+            type: 'AudioCodec',
+            name: 'mp3',
+            limitations: [
+              {
+                name: 'audioBitrate',
+                comparison: 'LessThanEqual',
+                values: ['128000'],
+                required: true,
+              },
+              {
+                name: 'audioBitrate',
+                comparison: 'NotEquals',
+                values: ['128000'],
+                required: true,
+              },
+            ],
+          }],
+        })),
+      },
+    );
+    assertEquals(decision.status, 200);
+    const envelope = (await decision.json())['subsonic-response'];
+    assertEquals(envelope.status, 'ok');
+    const d = envelope.transcodeDecision;
+    assertEquals(d.canTranscode, true);
+    media.set('transcodeParams', d.transcodeParams);
+    const output = await fetch(
+      `${origin}/rest/getTranscodeStream?${AUTH}&${media}`,
+    );
+    await decoded(s, output, 'mp3');
+    const actual = await s.media.describeAudio(`${s.dir}/returned-audio`);
+    assertEquals(d.transcodeStream.audioBitrate, 112000);
+    assertEquals(actual?.audioBitrate, d.transcodeStream.audioBitrate);
+  } finally {
+    await server.shutdown();
+    await s.close();
+  }
+});
+
 Deno.test('H5 transcoding: required errors, invalid ClientInfo, media types and incompatible profiles', async () => {
   const s = await setupH5();
   try {

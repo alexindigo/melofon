@@ -453,7 +453,10 @@ for (const boundary of ['resolution', 'detail'] as const) {
           }
           const observations = f.scopeObservations();
           assertEquals(observations.resolutions, 1);
-          assertEquals(observations.namespaces, [second.id]);
+          assertEquals(
+            observations.namespaces,
+            consumer === 'list' || consumer === 'search' ? [second.id] : [],
+          );
           // The persistent setting still identifies A after B takes the old name.
           assertEquals(await f.state.getTyped('owntone.user'), second.id);
         } finally {
@@ -488,7 +491,6 @@ Deno.test('OwnTone playlist scope: interleaved selection keeps one account throu
       (await f.playlists.get('first', secondPlaylist.id))?.id,
       secondPlaylist.id,
     );
-    const expectedIds = [firstPlaylist.id, unmatched.id].sort();
     const cases = [
       { path: '/library/playlists', kind: 'list' },
       { path: '/search?type=playlists&query=First', kind: 'search' },
@@ -554,11 +556,17 @@ Deno.test('OwnTone playlist scope: interleaved selection keeps one account throu
       }
       const observations = f.scopeObservations();
       assertEquals(observations.resolutions, 1, test.path);
-      assertEquals(observations.namespaces, [first.id], test.path);
-      assertEquals(observations.allocations.length > 0, true, test.path);
-      for (const ids of observations.allocations) {
-        assertEquals(ids, expectedIds, test.path);
-      }
+      assertEquals(
+        observations.namespaces,
+        test.kind === 'list' || test.kind === 'search' ? [first.id] : [],
+        test.path,
+      );
+      const expectedAllocations = test.kind === 'list'
+        ? [[firstPlaylist.id, unmatched.id].sort()]
+        : test.kind === 'search' || test.kind === 'detail'
+        ? [[firstPlaylist.id]]
+        : [];
+      assertEquals(observations.allocations, expectedAllocations, test.path);
       assertEquals(await f.state.userReference('owntone.user'), {
         id: second.id,
         username: 'second',

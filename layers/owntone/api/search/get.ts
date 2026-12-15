@@ -15,6 +15,7 @@ import {
   paged,
   pagingParams,
   playlistPayloads,
+  projectPage,
   trackPayloads,
 } from '#owntone/payloads.ts';
 import type { HatContext, HatRequest } from '#owntone/types.ts';
@@ -60,10 +61,10 @@ export default async (request: HatRequest, context: HatContext) => {
         size: ALL,
         offset: 0,
       });
-      reply.tracks = paged(
-        await trackPayloads(context.app, songs),
-        paging.offset,
-        paging.limit,
+      reply.tracks = await projectPage(
+        songs,
+        paging,
+        (rows) => trackPayloads(context.app, rows),
       );
     }
     if (wants('album')) {
@@ -73,10 +74,10 @@ export default async (request: HatRequest, context: HatContext) => {
         size: ALL,
         offset: 0,
       });
-      reply.albums = paged(
-        await albumPayloads(context.app, albums),
-        paging.offset,
-        paging.limit,
+      reply.albums = await projectPage(
+        albums,
+        paging,
+        (rows) => albumPayloads(context.app, rows),
       );
     }
     if (wants('artist')) {
@@ -90,10 +91,10 @@ export default async (request: HatRequest, context: HatContext) => {
       const artists = (await browseArtists(context.app)).filter((a) =>
         artistIds.has(a.id)
       );
-      reply.artists = paged(
-        await artistPayloads(context.app, artists),
-        paging.offset,
-        paging.limit,
+      reply.artists = await projectPage(
+        artists,
+        paging,
+        (rows) => artistPayloads(context.app, rows),
       );
     }
     // Playlists/genres/composers have no genre-expression meaning here.
@@ -114,24 +115,24 @@ export default async (request: HatRequest, context: HatContext) => {
       songOffset: 0,
     });
     if (wants('track')) {
-      reply.tracks = paged(
-        await trackPayloads(context.app, found.songs),
-        paging.offset,
-        paging.limit,
+      reply.tracks = await projectPage(
+        found.songs,
+        paging,
+        (rows) => trackPayloads(context.app, rows),
       );
     }
     if (wants('artist')) {
-      reply.artists = paged(
-        await artistPayloads(context.app, found.artists),
-        paging.offset,
-        paging.limit,
+      reply.artists = await projectPage(
+        found.artists,
+        paging,
+        (rows) => artistPayloads(context.app, rows),
       );
     }
     if (wants('album')) {
-      reply.albums = paged(
-        await albumPayloads(context.app, found.albums),
-        paging.offset,
-        paging.limit,
+      reply.albums = await projectPage(
+        found.albums,
+        paging,
+        (rows) => albumPayloads(context.app, rows),
       );
     }
   }
@@ -140,10 +141,10 @@ export default async (request: HatRequest, context: HatContext) => {
     const playlists = scope.rows.filter((p) =>
       p.name.toLowerCase().includes(q)
     );
-    reply.playlists = paged(
-      await playlistPayloads(context.app, playlists, scope),
-      paging.offset,
-      paging.limit,
+    reply.playlists = await projectPage(
+      playlists,
+      paging,
+      (rows) => playlistPayloads(context.app, rows),
     );
   }
   if (wants('genre')) {
