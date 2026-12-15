@@ -20,10 +20,12 @@ export function planRemuxSegments(
   keyframeSec: readonly number[],
   durationSec: number,
   segmentSeconds: number,
+  audioLeadSec = 0,
 ): number[] | null {
   if (
     !Number.isFinite(durationSec) || durationSec <= 0 ||
     !Number.isFinite(segmentSeconds) || segmentSeconds <= 0 ||
+    !Number.isFinite(audioLeadSec) || audioLeadSec < 0 ||
     keyframeSec[0] !== 0
   ) return null;
   const durations: number[] = [];
@@ -35,7 +37,11 @@ export function planRemuxSegments(
     }
     previous = time;
     // FFmpeg cuts on the first keyframe at or after each absolute deadline.
-    if (time < (durations.length + 1) * segmentSeconds) continue;
+    const deadline = (durations.length + 1) * segmentSeconds;
+    if (time < deadline - audioLeadSec) continue;
+    // Depending on packet interleaving, audio can anchor the muxer clock.
+    // Only publish early when both possible origins select the same keyframes.
+    if (time < deadline) return null;
     // If the muxer would catch up with a short interior segment, use its
     // completed manifest rather than advertising a different grouping.
     if (time - start < segmentSeconds) return null;

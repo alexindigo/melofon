@@ -127,7 +127,7 @@ Deno.test('scan close joins request validation and does not launch its continuat
   }
 });
 
-Deno.test('HLS close aborts a producer after its event view is released and joins cleanup', async () => {
+Deno.test('HLS close aborts a producer after its planned view is released and joins cleanup', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'hls-operation-' });
   const entered = Promise.withResolvers<void>();
   const aborted = Promise.withResolvers<void>();
@@ -141,7 +141,8 @@ Deno.test('HLS close aborts a producer after its event view is released and join
         `${output}/index.m3u8`,
         '#EXTM3U\n#EXTINF:1,\nseg0.ts\n',
       );
-      await publish({ width: 160, height: 90 });
+      publish.plan({ width: 160, height: 90 }, [1, 1], 200_000);
+      await publish.progress();
       entered.resolve();
       try {
         await new Promise<void>((resolve) =>
@@ -250,6 +251,12 @@ Deno.test('media close joins real HLS native teardown before returning', async (
       `${dir}/hls`,
     );
     await entered.promise;
+    const view = await request;
+    assert(
+      view && !view.complete,
+      'VOD is announced before native writes finish',
+    );
+    await view.release();
     let settled = false;
     const closing = media.close();
     assertEquals(media.close(), closing);
@@ -258,7 +265,6 @@ Deno.test('media close joins real HLS native teardown before returning', async (
     assertEquals(settled, false);
     release.resolve();
     await closing;
-    assertEquals(await request, null);
     assert(
       inputsClosed >= 2,
       'source inspection and encode inputs must both close',

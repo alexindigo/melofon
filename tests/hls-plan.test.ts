@@ -37,6 +37,9 @@ Deno.test('HLS remux planning defers to the muxer when boundaries cannot be reli
   assertEquals(planRemuxSegments([0], Infinity, 2), null);
   assertEquals(planRemuxSegments([0], 6, 0), null);
   assertEquals(planRemuxSegments([0, 4, 4.5], 6, 2), null);
+  assertEquals(planRemuxSegments([0, 1.99, 2.25], 4, 2, 0.02), null);
+  assertEquals(planRemuxSegments([0, 1.97, 2.25], 4, 2, 0.02), [2.25, 1.75]);
+  assertEquals(planRemuxSegments([0, 2.25], 4, 2, NaN), null);
 });
 
 Deno.test('HLS target duration bounds every segment including irregular remux cuts', () => {

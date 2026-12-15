@@ -141,11 +141,9 @@ export async function hlsPlaylist(request: HatRequest, context: HatContext) {
         );
       } else {
         lines.push(
-          `#EXT-X-TARGETDURATION:${
-            Math.ceil(Math.max(...view.segments.map((s) => s.duration)))
-          }`,
+          `#EXT-X-TARGETDURATION:${view.targetDuration}`,
           '#EXT-X-MEDIA-SEQUENCE:0',
-          `#EXT-X-PLAYLIST-TYPE:${view.complete ? 'VOD' : 'EVENT'}`,
+          '#EXT-X-PLAYLIST-TYPE:VOD',
         );
         for (const [index, segment] of view.segments.entries()) {
           lines.push(
@@ -153,7 +151,7 @@ export async function hlsPlaylist(request: HatRequest, context: HatContext) {
             `hls/segments/${index}.ts${query}`,
           );
         }
-        if (view.complete) lines.push('#EXT-X-ENDLIST');
+        lines.push('#EXT-X-ENDLIST');
       }
     }
   } finally {
@@ -173,7 +171,10 @@ export async function hlsSegment(request: HatRequest, context: HatContext) {
   const options = hlsOptions(request, false);
   const song = await hlsVideo(context, request.params.id, options);
   return withHls(context, song.path, options[0], async (view) => {
-    const body = await view.segment(index);
+    const body = await view.segment(index, request._raw.signal).catch(() => {
+      request._raw.signal.throwIfAborted();
+      fail(500, 'internal_error', 'Unable to prepare HLS segment');
+    });
     if (!body) fail(404, 'not_found', 'HLS segment not found');
     return new Response(body, {
       headers: { 'content-type': 'video/MP2T', 'cache-control': 'no-store' },

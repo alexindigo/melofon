@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto';
 import type { State } from './state.ts';
 import { createOperationScope } from './operations.ts';
+import { targetDuration } from './hls-plan.ts';
 
 export interface HlsOptions {
   kbps?: number;
@@ -31,35 +32,94 @@ export interface HlsFacts {
   width: number;
   height: number;
 }
+export interface HlsSourceFacts extends HlsFacts {
+  durationSec?: number;
+  frameTimesSec?: number[];
+  remuxKeyframesSec?: number[];
+  audioLeadSec?: number;
+  sourceKbps?: number;
+}
 export interface HlsView extends HlsFacts {
   segments: { duration: number }[];
+  targetDuration: number;
   complete: boolean;
   bandwidth: number;
-  segment(index: number): Promise<ReadableStream<Uint8Array> | null>;
+  segment(
+    index: number,
+    requestSignal?: AbortSignal,
+  ): Promise<ReadableStream<Uint8Array> | null>;
   release(): Promise<void>;
+}
+interface Playlist extends HlsFacts {
+  durations: number[];
+  bandwidth: number;
+}
+export interface HlsPublisher {
+  plan(facts: HlsFacts, durations: number[], bandwidth: number): void;
+  progress(): Promise<void>;
 }
 type Producer = (
   path: string,
   dir: string,
   options: HlsOptions,
   settings: HlsEncodingSettings,
-  publish: (facts: HlsFacts) => Promise<void>,
+  publish: HlsPublisher,
   signal: AbortSignal,
+  source: HlsSourceFacts,
 ) => Promise<HlsFacts | null>;
 interface Entry {
   source: Source;
   users: number;
   running: boolean;
-  failed: boolean;
-  ready: Promise<HlsFacts | null>;
+  failure: AbortController;
+  waiters: Set<() => void>;
+  playlist?: Playlist | null;
+  measuredBandwidth?: number;
+  readyCount: number;
   completion?: Promise<void>;
 }
 interface Source {
   path: string;
   size: number;
   mtime: number | undefined;
-  facts: Promise<HlsFacts | null>;
+  facts: Promise<HlsSourceFacts | null>;
   users: number;
+}
+
+const SEGMENT_WAIT_MS = 30_000;
+
+function segmentPath(dir: string, index: number): string {
+  return `${dir}/seg${index}.ts`;
+}
+
+function notifyWaiters(entry: Entry): void {
+  for (const changed of entry.waiters) changed();
+}
+
+function waitForEntry(
+  entry: Entry,
+  signal: AbortSignal,
+  ready: () => boolean,
+): Promise<void> {
+  signal.throwIfAborted();
+  if (ready()) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    function cleanup() {
+      entry.waiters.delete(changed);
+      signal.removeEventListener('abort', aborted);
+    }
+    function aborted() {
+      cleanup();
+      reject(signal.reason);
+    }
+    function changed() {
+      if (!ready()) return;
+      cleanup();
+      resolve();
+    }
+    entry.waiters.add(changed);
+    signal.addEventListener('abort', aborted, { once: true });
+  });
 }
 
 const ADMISSION_DEFAULTS: HlsAdmissionSettings = {
@@ -125,7 +185,10 @@ export function hlsDimensions(
 
 export function createHlsCache(
   produce: Producer,
-  inspect: (path: string) => Promise<HlsFacts | null>,
+  inspect: (
+    path: string,
+    signal: AbortSignal,
+  ) => Promise<HlsSourceFacts | null>,
   state?: Pick<State, 'declare' | 'getTyped'>,
 ) {
   state?.declare('media.hlsCacheMegabytes', {
@@ -220,7 +283,9 @@ export function createHlsCache(
           size: stat.size,
           mtime,
           // Install the shared promise before starting asynchronous inspection.
-          facts: Promise.resolve().then(() => inspect(path)),
+          facts: operations.run(({ signal }) =>
+            Promise.resolve().then(() => inspect(path, signal))
+          ),
           users: 0,
         };
         sources.set(path, source);
@@ -240,25 +305,63 @@ export function createHlsCache(
   };
   async function manifest(dir: string) {
     const text = await Deno.readTextFile(`${dir}/index.m3u8`);
-    const segments: { duration: number; name: string }[] = [];
+    if (!text.trimEnd().endsWith('#EXT-X-ENDLIST')) {
+      throw new Error('Unfinished HLS output');
+    }
+    const durations: number[] = [];
     let duration = 0;
     for (const line of text.split('\n')) {
       if (line.startsWith('#EXTINF:')) duration = parseFloat(line.slice(8));
-      else if (/^seg\d+\.ts$/.test(line) && duration > 0) {
-        segments.push({ duration, name: line });
+      else if (line === `seg${durations.length}.ts` && duration > 0) {
+        durations.push(duration);
         duration = 0;
       }
     }
-    if (!segments.length) throw new Error('Empty HLS output');
+    if (!durations.length) throw new Error('Empty HLS output');
     let bandwidth = 0;
-    for (const segment of segments) {
-      const stat = await Deno.stat(`${dir}/${segment.name}`);
+    for (const [index, duration] of durations.entries()) {
+      const stat = await Deno.stat(segmentPath(dir, index));
+      if (!stat.isFile || !stat.size) throw new Error('Empty HLS segment');
       bandwidth = Math.max(
         bandwidth,
-        Math.ceil(stat.size * 8 / segment.duration),
+        Math.ceil(stat.size * 8 / duration),
       );
     }
-    return { segments, bandwidth, complete: text.includes('#EXT-X-ENDLIST') };
+    return { durations, bandwidth };
+  }
+
+  async function publishFinalizedSegments(entry: Entry, dir: string) {
+    // FFmpeg writes to .ts.tmp and atomically renames when a segment closes.
+    // The last segment also needs a successful muxer close and end marker.
+    const playlist = entry.playlist;
+    if (!playlist) return;
+    const limit = playlist.durations.length - 1;
+    const before = entry.readyCount;
+    while (entry.readyCount < limit) {
+      try {
+        const stat = await Deno.stat(segmentPath(dir, entry.readyCount));
+        if (!stat.isFile || !stat.size) throw new Error('Empty HLS segment');
+        entry.measuredBandwidth = Math.max(
+          entry.measuredBandwidth ?? 0,
+          Math.ceil(stat.size * 8 / playlist.durations[entry.readyCount]),
+        );
+      } catch (error) {
+        if (!(error instanceof Deno.errors.NotFound)) throw error;
+        break;
+      }
+      entry.readyCount++;
+    }
+    if (entry.readyCount !== before) notifyWaiters(entry);
+  }
+
+  async function removeFailed(dir: string, entry: Entry) {
+    if (
+      entries.get(dir) === entry && entry.failure.signal.aborted &&
+      !entry.users && !entry.running
+    ) {
+      await Deno.remove(dir, { recursive: true }).catch(() => {});
+      entries.delete(dir);
+    }
   }
   // Include old nested M4.6 output directories in the budget as well as current
   // hashed outputs. Directory mtimes persist recency across process restarts.
@@ -307,8 +410,15 @@ export function createHlsCache(
     }
     retireSources();
   }
+
+  async function dropLease(root: string, dir: string, entry: Entry) {
+    entry.users--;
+    await removeFailed(dir, entry);
+    await prune(root);
+  }
   const acquire = async (
     source: Source,
+    facts: HlsSourceFacts,
     root: string,
     options: HlsOptions,
     config: HlsEncodingSettings,
@@ -316,7 +426,7 @@ export function createHlsCache(
   ): Promise<HlsView | null> => {
     const { path } = source;
     const signature = JSON.stringify([
-      2,
+      3,
       path,
       source.size,
       source.mtime,
@@ -328,28 +438,39 @@ export function createHlsCache(
     const entry = await exclusive(async () => {
       signal.throwIfAborted();
       await Deno.mkdir(root, { recursive: true });
+      signal.throwIfAborted();
       let entry = entries.get(dir);
       if (!entry) {
-        let resolve!: (facts: HlsFacts | null) => void;
         entry = {
           source,
           users: 0,
           running: true,
-          failed: false,
-          ready: new Promise((r) => resolve = r),
+          failure: new AbortController(),
+          waiters: new Set(),
+          readyCount: 0,
         };
         entries.set(dir, entry);
         const current = entry;
         // Install the admission entry before the asynchronous worker begins.
         current.completion = operations.run(async ({ signal }) => {
+          function announce(playlist: Playlist) {
+            current.playlist = playlist;
+            notifyWaiters(current);
+          }
+          function finish(playlist: Playlist, measuredBandwidth: number) {
+            current.measuredBandwidth = measuredBandwidth;
+            current.readyCount = playlist.durations.length;
+            announce(playlist);
+          }
           try {
             try {
-              const facts = JSON.parse(
+              const playlist = JSON.parse(
                 await Deno.readTextFile(`${dir}/facts.json`),
-              ) as HlsFacts;
-              if ((await manifest(dir)).complete) {
+              ) as Playlist;
+              const actual = await manifest(dir);
+              if (playlist.durations.length === actual.durations.length) {
                 signal.throwIfAborted();
-                resolve(facts);
+                finish(playlist, actual.bandwidth);
                 return;
               }
             } catch {
@@ -361,50 +482,51 @@ export function createHlsCache(
                 throw error;
               }
             });
-            let announced = false;
-            const facts = await produce(
+            await Deno.mkdir(dir);
+            const result = await produce(
               path,
               dir,
               options,
               config,
-              async (facts) => {
-                signal.throwIfAborted();
-                if (announced) return;
-                try {
-                  await manifest(dir);
+              {
+                plan(facts, durations, bandwidth) {
                   signal.throwIfAborted();
-                  announced = true;
-                  resolve(facts);
-                } catch { /* Not yet published. */ }
+                  announce({ ...facts, durations, bandwidth });
+                },
+                progress: () => publishFinalizedSegments(current, dir),
               },
               signal,
+              facts,
             );
             signal.throwIfAborted();
-            if (!facts || !(await manifest(dir)).complete) {
-              throw new Error('HLS encode failed');
+            if (!result) throw new Error('HLS encode failed');
+            const actual = await manifest(dir);
+            const playlist = current.playlist ?? { ...result, ...actual };
+            const target = targetDuration(playlist.durations);
+            if (
+              playlist.durations.length !== actual.durations.length ||
+              actual.durations.some((duration) => Math.round(duration) > target)
+            ) {
+              throw new Error('HLS output does not match its segment plan');
             }
             await Deno.writeTextFile(
               `${dir}/facts.json`,
-              JSON.stringify(facts),
+              JSON.stringify(playlist),
             );
-            resolve(facts);
+            signal.throwIfAborted();
+            finish(playlist, actual.bandwidth);
           } catch {
-            current.failed = true;
-            resolve(null);
+            current.playlist = null;
+            current.failure.abort(new Error('Unable to prepare HLS segment'));
+            notifyWaiters(current);
           } finally {
             current.running = false;
             await exclusive(async () => {
-              if (current.failed && !current.users) {
-                await Deno.remove(dir, { recursive: true }).catch(() => {});
-                entries.delete(dir);
-              }
+              await removeFailed(dir, current);
               await prune(root);
             });
           }
-        }).catch(() => {
-          current.failed = true;
-          resolve(null);
-        });
+        }).catch(() => {/* Output and waiters are settled before pruning. */});
       } else {
         // A persisted rendition can outlive its earlier inspection record.
         // Keep the current stat-matched facts alive when reusing that output.
@@ -418,40 +540,43 @@ export function createHlsCache(
       settleLease(async () => {
         if (released) return;
         released = true;
-        entry.users--;
-        if (entry.failed && !entry.users && !entry.running) {
-          await Deno.remove(dir, { recursive: true }).catch(() => {});
-          entries.delete(dir);
-        }
-        await prune(root);
+        await dropLease(root, dir, entry);
       });
     const release = releaseLease;
     try {
-      const facts = await entry.ready;
+      await waitForEntry(entry, signal, () => entry.playlist !== undefined);
       signal.throwIfAborted();
-      if (!facts || entry.failed) {
+      const playlist = entry.playlist;
+      if (!playlist) {
         await release();
         return null;
       }
-      const view = await manifest(dir);
-      // A complete view also proves native teardown and cache bookkeeping have
-      // settled. Event views deliberately keep their shared producer running.
-      if (view.complete) await entry.completion;
-      if (entry.failed) {
-        await release();
-        return null;
-      }
+      const { width, height, durations, bandwidth } = playlist;
+      const complete = entry.readyCount === durations.length;
+      if (complete) await entry.completion;
       await Deno.utime(dir, new Date(), new Date());
       signal.throwIfAborted();
       return {
-        ...facts,
-        ...view,
+        width,
+        height,
+        segments: durations.map((duration) => ({ duration })),
+        targetDuration: targetDuration(durations),
+        bandwidth: complete
+          ? entry.measuredBandwidth ?? bandwidth
+          : Math.max(bandwidth, entry.measuredBandwidth ?? 0),
+        complete,
         release,
-        segment(index) {
-          if (operations.closed) return Promise.resolve(null);
-          return operations.run(async ({ signal }) => {
-            const segment = view.segments[index];
-            if (!segment || released) return null;
+        segment(index, requestSignal) {
+          if (
+            operations.closed || released || !Number.isSafeInteger(index) ||
+            index < 0 || index >= durations.length
+          ) return Promise.resolve(null);
+          return operations.run(async ({ signal: operationSignal }) => {
+            const signal = AbortSignal.any([
+              operationSignal,
+              entry.failure.signal,
+              ...(requestSignal ? [requestSignal] : []),
+            ]);
             // A separate read lease survives release of the playlist's lease.
             const leased = await exclusive(() => {
               signal.throwIfAborted();
@@ -464,14 +589,22 @@ export function createHlsCache(
             const finish = async () => {
               if (done) return;
               done = true;
-              await settleLease(async () => {
-                entry.users--;
-                await prune(root);
-              });
+              await settleLease(() => dropLease(root, dir, entry));
             };
             try {
               signal.throwIfAborted();
-              const file = await Deno.open(`${dir}/${segment.name}`);
+              if (index >= entry.readyCount) {
+                await waitForEntry(
+                  entry,
+                  AbortSignal.any([
+                    signal,
+                    AbortSignal.timeout(SEGMENT_WAIT_MS),
+                  ]),
+                  () => index < entry.readyCount,
+                );
+              }
+              signal.throwIfAborted();
+              const file = await Deno.open(segmentPath(dir, index));
               // The file belongs to acquisition until the stream is published.
               // Revocation must release it before this operation can settle.
               if (signal.aborted) {
@@ -572,7 +705,14 @@ export function createHlsCache(
         }
       }
       for (const option of options) {
-        const view = await acquire(source, root, option, encoding, signal);
+        const view = await acquire(
+          source,
+          facts,
+          root,
+          option,
+          encoding,
+          signal,
+        );
         if (!view) return null;
         views.push(view);
       }

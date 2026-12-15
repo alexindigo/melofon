@@ -24,6 +24,7 @@ import {
   AV_CODEC_ID_VORBIS,
   AV_DISPOSITION_ATTACHED_PIC,
   AV_NOPTS_VALUE,
+  AV_PICTURE_TYPE_I,
   AV_PIX_FMT_RGBA,
   AV_PIX_FMT_YUV420P,
   AV_PIX_FMT_YUVJ420P,
@@ -63,6 +64,7 @@ import {
   Muxer,
   pipeline,
   SoftwareScaleContext,
+  type Stream as AvStream,
   SWS_BICUBIC,
 } from 'node-av';
 import { Buffer } from 'node:buffer';
@@ -82,8 +84,15 @@ import {
   type HlsEncodingSettings,
   type HlsFacts,
   type HlsOptions,
+  type HlsPublisher,
+  type HlsSourceFacts,
   type HlsView,
 } from './hls-cache.ts';
+import {
+  estimateBandwidth,
+  planFixedSegments,
+  planRemuxSegments,
+} from './hls-plan.ts';
 import {
   type CaptionCue,
   type MediaTrack,
@@ -911,6 +920,156 @@ export async function animatedImage(
   return Buffer.concat(chunks);
 }
 
+const TS_CLOCK = 90_000;
+
+function hlsTimestamp(
+  pts: bigint,
+  timeBase: { num: number; den: number },
+): number | null {
+  if (pts === AV_NOPTS_VALUE || timeBase.num <= 0 || timeBase.den <= 0) {
+    return null;
+  }
+  const ticks = Number(avRescaleQ(pts, timeBase, { num: 1, den: TS_CLOCK }));
+  return Number.isSafeInteger(ticks) ? ticks : null;
+}
+
+/** Read packet headers once, across all renditions of this source. Use video
+ * duration since the container summary can include padding or longer audio. */
+async function inspectHlsTiming(
+  input: Demuxer,
+  video: AvStream,
+  signal: AbortSignal,
+): Promise<Partial<HlsSourceFacts>> {
+  const times: number[] = [];
+  const keyframes: number[] = [];
+  const aac = new Set(
+    input.streams.filter((stream) =>
+      stream.codecpar.codecType === AVMEDIA_TYPE_AUDIO &&
+      stream.codecpar.codecId === AV_CODEC_ID_AAC
+    ).map((stream) => stream.index),
+  );
+  let audioStart = Infinity;
+  let audioReliable = true;
+  let videoReliable = true;
+  let previousDts = -Infinity;
+  let end = -Infinity;
+  for await (const packet of input.packets()) {
+    if (!packet) continue;
+    try {
+      signal.throwIfAborted();
+      if (packet.streamIndex === video.index) {
+        const pts = hlsTimestamp(packet.pts, video.timeBase);
+        if (pts === null) return {};
+        times.push(pts);
+        if (packet.isKeyframe) keyframes.push(pts);
+        const dts = hlsTimestamp(packet.dts, video.timeBase);
+        if (dts === null || dts <= previousDts || dts > pts) {
+          // The stream-copy mux path can rewrite invalid DTS and PTS.
+          videoReliable = false;
+        } else {
+          previousDts = dts;
+        }
+        if (packet.duration <= 0n) videoReliable = false;
+        const packetEnd = hlsTimestamp(
+          packet.pts + packet.duration,
+          video.timeBase,
+        );
+        if (packetEnd !== null) end = Math.max(end, packetEnd);
+      } else if (aac.has(packet.streamIndex)) {
+        const pts = hlsTimestamp(packet.pts, packet.timeBase);
+        if (pts === null || packet.pts !== packet.dts) audioReliable = false;
+        else audioStart = Math.min(audioStart, pts);
+      }
+    } finally {
+      packet.free();
+    }
+  }
+  if (!times.length) return {};
+  const firstPacket = times[0];
+  times.sort((a, b) => a - b);
+  const origin = times[0];
+  if (end <= times.at(-1)!) return {};
+  function relativeSec(ticks: number) {
+    return (ticks - origin) / TS_CLOCK;
+  }
+  return {
+    durationSec: relativeSec(end),
+    frameTimesSec: times.map(relativeSec),
+    ...(firstPacket === origin && videoReliable && audioReliable
+      ? {
+        audioLeadSec: Math.max(0, -relativeSec(audioStart)),
+        remuxKeyframesSec: keyframes.map(relativeSec),
+      }
+      : {}),
+  };
+}
+
+async function inspectHlsSource(
+  path: string,
+  signal: AbortSignal,
+): Promise<HlsSourceFacts | null> {
+  using _heartbeat = acquireHeartbeat();
+  try {
+    await using input = await Demuxer.open(path, { signal });
+    const video = movingVideoStream(input.streams);
+    if (!video) return null;
+    const timing = await inspectHlsTiming(input, video, signal).catch(
+      () => ({}),
+    );
+    signal.throwIfAborted();
+    return {
+      width: video.codecpar.width,
+      height: video.codecpar.height,
+      sourceKbps: input.bitRate > 0 ? input.bitRate : undefined,
+      ...timing,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Snap the shared nominal deadlines to frames that can carry an IDR.
+ * A timestamp gap spanning more than one deadline cannot be cut twice. */
+function planHlsEncode(source: HlsSourceFacts, seconds: number) {
+  const { frameTimesSec: times, durationSec } = source;
+  if (!times || !durationSec || durationSec / seconds > times.length) {
+    return null;
+  }
+  const nominal = planFixedSegments(durationSec, seconds);
+  if (!nominal) return null;
+  const cuts: number[] = [];
+  let index = 0;
+  for (let boundary = 1; boundary < nominal.length; boundary++) {
+    while (times[index] < boundary * seconds) index++;
+    const time = times[index];
+    if (time === undefined || time === cuts.at(-1)) return null;
+    cuts.push(time);
+  }
+  const starts = [0, ...cuts];
+  const durations = starts.map((start, index) =>
+    (starts[index + 1] ?? durationSec) - start
+  );
+  return { cuts, durations };
+}
+
+function plannedHlsFrame(
+  cuts: readonly number[] | undefined,
+  seconds: number,
+): (frame: Frame) => void {
+  let origin: number | undefined;
+  let boundary = 0;
+  return function forceKeyFrame(frame) {
+    const pts = hlsTimestamp(frame.pts, frame.timeBase);
+    if (pts === null) return;
+    origin ??= pts;
+    const next = cuts ? cuts[boundary] : (boundary + 1) * seconds;
+    if (next !== undefined && pts - origin >= Math.round(next * TS_CLOCK)) {
+      frame.pictType = AV_PICTURE_TYPE_I;
+      boundary++;
+    }
+  };
+}
+
 export function createMedia(
   log: Log = scopedLog('media'),
   state?: Pick<State, 'declare' | 'getTyped'>,
@@ -927,18 +1086,7 @@ export function createMedia(
       await state?.getTyped(`media.transcode.${format}.bitRateKbps`) ??
         TRANSCODE_PROFILES[format].bitRateKbps,
     );
-  const hls = createHlsCache(encodeHls, async (path) => {
-    using _heartbeat = acquireHeartbeat();
-    try {
-      await using input = await Demuxer.open(path);
-      const video = movingVideoStream(input.streams);
-      return video
-        ? { width: video.codecpar.width, height: video.codecpar.height }
-        : null;
-    } catch {
-      return null;
-    }
-  }, state);
+  const hls = createHlsCache(encodeHls, inspectHlsSource, state);
   for (const [name, value] of Object.entries(INPUT_LIMITS)) {
     state?.declare(`media.input.${name}`, {
       type: 'integer',
@@ -952,8 +1100,9 @@ export function createMedia(
     dir: string,
     options: HlsOptions,
     config: HlsEncodingSettings,
-    publish: (facts: HlsFacts) => Promise<void>,
+    publish: HlsPublisher,
     signal: AbortSignal,
+    source: HlsSourceFacts,
   ): Promise<HlsFacts | null> {
     using _heartbeat = acquireHeartbeat();
     try {
@@ -969,7 +1118,7 @@ export function createMedia(
         );
       if (!video || (options.audioTrack !== undefined && !audio)) return null;
       const { width, height } = hlsDimensions(
-        { width: video.codecpar.width, height: video.codecpar.height },
+        source,
         options,
         config,
       );
@@ -978,6 +1127,25 @@ export function createMedia(
         width !== video.codecpar.width || height !== video.codecpar.height ||
         video.codecpar.codecId !== AV_CODEC_ID_H264 ||
         (audio && audio.codecpar.codecId !== AV_CODEC_ID_AAC);
+      const plan = encode ? planHlsEncode(source, config.segmentSeconds) : null;
+      const durations = encode ? plan?.durations : planRemuxSegments(
+        source.remuxKeyframesSec ?? [],
+        source.durationSec ?? 0,
+        config.segmentSeconds,
+        source.audioLeadSec,
+      );
+      if (durations) {
+        publish.plan(
+          facts,
+          durations.map((duration) => Number(duration.toFixed(6))),
+          estimateBandwidth(options, {
+            videoKbps: config.videoKbps,
+            audioKbps: audio ? config.audioKbps : 0,
+            sourceKbps: encode ? undefined : source.sourceKbps,
+          }),
+        );
+      }
+      const forceKeyFrame = plannedHlsFrame(plan?.cuts, config.segmentSeconds);
       using vd = encode ? await Decoder.create(video) : undefined;
       using ad = encode && audio ? await Decoder.create(audio) : undefined;
       using ve = encode
@@ -988,21 +1156,16 @@ export function createMedia(
             rcMaxRate: `${options.kbps ?? config.videoKbps}k`,
             rcBufferSize: `${(options.kbps ?? config.videoKbps) * 2}k`,
             threadCount: config.threads,
-            gopSize: Math.max(
-              1,
-              Math.round(
-                (video.avgFrameRate.num / video.avgFrameRate.den || 30) *
-                  config.segmentSeconds,
-              ),
-            ),
             maxBFrames: 0,
           },
+          preserveFramePictType: true,
           options: {
             preset: config.preset,
+            'forced-idr': true,
             ...(options.kbps === undefined ? { crf: config.quality } : {}),
             'x264-params': options.kbps === undefined
-              ? 'nal-hrd=vbr'
-              : 'nal-hrd=cbr:filler=1',
+              ? 'keyint=infinite:scenecut=0:nal-hrd=vbr'
+              : 'keyint=infinite:scenecut=0:nal-hrd=cbr:filler=1',
           },
         })
         : undefined;
@@ -1012,16 +1175,18 @@ export function createMedia(
           context: { bitRate: `${config.audioKbps}k` },
         })
         : undefined;
-      await Deno.mkdir(dir, { recursive: true });
       await using output = await Muxer.open(`${dir}/index.m3u8`, {
         format: 'hls',
         input,
+        // The native write must finish before the cache checks for a rename.
+        useAsyncWrite: false,
         options: {
           // node-av uses AV_OPT_TYPE_DURATION, whose numeric unit is µs.
           // This is a library option, not the CLI's seconds-valued string.
           hls_time: config.segmentSeconds * AV_TIME_BASE,
           hls_list_size: 0,
-          hls_playlist_type: 'event',
+          hls_playlist_type: 'vod',
+          hls_flags: 'temp_file',
           hls_segment_filename: `${dir}/seg%d.ts`,
         },
         configure(ctx) {
@@ -1047,9 +1212,8 @@ export function createMedia(
           for (const packet of packets) {
             signal.throwIfAborted();
             await output.writePacket(packet, index);
-            // Interleaving can flush a video boundary on an audio write. The
-            // publication boundary is the muxer's manifest, not packet flags.
-            await publish(facts);
+            // Interleaving can flush a video boundary on an audio write.
+            await publish.progress();
           }
         } finally {
           for (const packet of packets) packet.free();
@@ -1076,6 +1240,7 @@ export function createMedia(
               scaled.pts = frame.pts;
               scaled.duration = frame.duration;
               scaled.timeBase = frame.timeBase;
+              forceKeyFrame(scaled);
               await write(encoder, scaled, index);
             } else await write(encoder, frame, index);
           }
@@ -1099,7 +1264,7 @@ export function createMedia(
             );
           } else {
             await output.writePacket(packet, index);
-            await publish(facts);
+            await publish.progress();
           }
         } finally {
           packet.free();
@@ -1113,7 +1278,6 @@ export function createMedia(
         if (ae) await write(ae, null, ai);
       }
       await output.close();
-      await publish(facts);
       return facts;
     } catch (error) {
       log.event('media_failed', { operation: 'hls', path, error });

@@ -5,7 +5,7 @@ import { integerParam, requiredParam } from '#opensubsonic/params.ts';
 import { hlsCore, hlsFailure, hlsOptions } from '#opensubsonic/hls.ts';
 import type { HatContext, HatRequest } from '#opensubsonic/types.ts';
 
-export default async (_request: HatRequest, context: HatContext) => {
+export default async (request: HatRequest, context: HatContext) => {
   const params = context.state.params!;
   const id = requiredParam(context, 'id');
   if (id instanceof Response) return id;
@@ -29,10 +29,13 @@ export default async (_request: HatRequest, context: HatContext) => {
   if (view instanceof Response) return view;
   if (!view) return hlsFailure(context);
   try {
-    const stream = await view.segment(segmentIndex);
+    const stream = await view.segment(segmentIndex, request._raw.signal);
     return stream
       ? new Response(stream, { headers: { 'content-type': 'video/MP2T' } })
       : new Response(null, { status: 404 });
+  } catch {
+    request._raw.signal.throwIfAborted();
+    return hlsFailure(context);
   } finally {
     await view.release();
   }
