@@ -64,11 +64,12 @@ Deno.test('playlist publication uses old/new visibility and stable owner, includ
     await f.playlists.delete('owner', ownPrivate.id);
     expectPublication(f, ownPrivate.id, [...privateAudience]);
     const adminRow = await f.playlists.create('admin', 'Admin private', []);
-    expectPublication(f, adminRow.id, ['admins']);
+    const adminAudience = [{ userId: f.admin.id }, 'admins'] as const;
+    expectPublication(f, adminRow.id, [...adminAudience]);
     await f.playlists.update('admin', adminRow.id, { name: 'Admin edit' });
-    expectPublication(f, adminRow.id, ['admins']);
+    expectPublication(f, adminRow.id, [...adminAudience]);
     await f.playlists.delete('admin', adminRow.id);
-    expectPublication(f, adminRow.id, ['admins']);
+    expectPublication(f, adminRow.id, [...adminAudience]);
   } finally {
     await f.close();
   }
@@ -85,11 +86,10 @@ for (const username of ['owner', 'admin']) {
         );
         f.store.users.byId = () =>
           Promise.reject(new Error('role lookup unavailable'));
+        const ownerId = username === 'admin' ? f.admin.id : f.owner.id;
         const audiences = public_
           ? ['all'] as const
-          : username === 'admin'
-          ? ['admins'] as const
-          : [{ userId: f.owner.id }, 'admins'] as const;
+          : [{ userId: ownerId }, 'admins'] as const;
         const row = await f.playlists.create(username, 'Created', [], public_);
         expectPublication(f, row.id, [...audiences]);
         assertEquals(await f.store.playlists.find(row.id), row);

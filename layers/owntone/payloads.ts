@@ -135,15 +135,61 @@ function wireIds(
   );
 }
 
-function coreIdByWire(
+/** Walk a paged namespace only for an unallocated reverse lookup. */
+async function catalogRows<T>(
+  page: (offset: number, size: number) => Promise<T[]>,
+): Promise<T[]> {
+  const rows: T[] = [];
+  const size = 1000;
+  for (;;) {
+    const batch = await page(rows.length, size);
+    rows.push(...batch);
+    if (batch.length < size) return rows;
+  }
+}
+
+function wireNamespaceRows(
+  app: HatContext['app'],
+  kind: WireKind,
+  playlistUserId?: string,
+): Promise<{ id: string }[]> {
+  switch (kind) {
+    case 'track':
+      return catalogRows((offset, size) =>
+        app.library.listSongs({ offset, size })
+      );
+    case 'album':
+      return catalogRows((offset, size) =>
+        app.library.listAlbums({ sort: 'name', offset, size })
+      );
+    case 'artist':
+      return browseArtists(app);
+    case 'playlist':
+      if (playlistUserId === undefined) {
+        throw new Error('Missing playlist owner');
+      }
+      return app.playlists.listOwnedBy(playlistUserId);
+  }
+}
+
+async function coreIdByWire(
   app: HatContext['app'],
   kind: WireKind,
   wire: string,
+  playlistUserId?: string,
 ): Promise<string | null> {
   const n = wireInteger(wire, MAX_WIRE_ID);
-  return n === null
-    ? Promise.resolve(null)
-    : app.hatData.integerIdOwner(kind, n);
+  if (n === null) return null;
+  const owner = await app.hatData.integerIdOwner(kind, n);
+  if (owner !== null) return owner;
+
+  // Saved URIs can name an entity before any payload has allocated its ID.
+  // Allocate all matches together so an ambiguous preferred value stays unowned.
+  const rows = await wireNamespaceRows(app, kind, playlistUserId);
+  const matching = rows.map((row) => row.id)
+    .filter((id) => preferredWireInt(id) === n).sort();
+  await wireIds(app, kind, matching);
+  return app.hatData.integerIdOwner(kind, n);
 }
 
 // SHA-256(`melofon-placeholder-artist\n${kind}`), first 32 hex characters.
@@ -214,7 +260,7 @@ export async function findAlbumByWire(
   return id === null ? null : (await app.library.getAlbum(id))?.album ?? null;
 }
 
-/** Resolve only committed allocations, then recheck current catalog existence. */
+/** Resolve the wire identity, then recheck current catalog existence. */
 export async function findSongByWire(
   app: HatContext['app'],
   wire: string,
@@ -245,7 +291,7 @@ export async function findPlaylistByWire(
   userId: string | null,
 ): Promise<PlaylistWithTracks | null> {
   if (userId === null) return null;
-  const id = await coreIdByWire(app, 'playlist', wire);
+  const id = await coreIdByWire(app, 'playlist', wire, userId);
   return id === null ? null : app.playlists.getOwnedBy(userId, id);
 }
 

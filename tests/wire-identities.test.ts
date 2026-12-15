@@ -19,8 +19,11 @@ import { openStore } from '../src/store/index.ts';
 import { rawSql } from '../src/store/testing.ts';
 import {
   actingAccountId,
+  findAlbumByWire,
+  findArtistByWire,
   findPlaylistByWire,
   findSongByWire,
+  preferredWireInt,
   queueItemsPayload,
   trackPayload,
 } from '../layers/owntone/payloads.ts';
@@ -395,7 +398,69 @@ Deno.test('retained queue facts get identities without restoring removed catalog
   }
 });
 
-Deno.test('track projection and reverse lookup touch only requested identities', async () => {
+Deno.test('unbrowsed preferred wire IDs resolve and persist only matching identities', async () => {
+  function unexpectedBrowse(): never {
+    throw new Error('Persisted track lookup must not browse or allocate');
+  }
+  const dir = await Deno.makeTempDir({ prefix: 'melofon-wire-miss-' });
+  const f = await fixture(dir, true);
+  try {
+    const id = IDS[2];
+    const wire = String(preferredWireInt(id));
+    const userId = (await f.store.users.credentials({ username: 'admin' }))!
+      .user.id;
+    await f.store.users.create(userId, {
+      id: 'other-user',
+      username: 'other',
+      passwordEnc: 'unused-fixture',
+      role: 'user',
+    });
+    assertEquals(await findPlaylistByWire(f.app, wire, 'other-user'), null);
+    for (
+      const [kind, lookup] of [
+        ['track', () => findSongByWire(f.app, wire)],
+        ['album', () => findAlbumByWire(f.app, wire)],
+        ['artist', () => findArtistByWire(f.app, wire)],
+        ['playlist', () => findPlaylistByWire(f.app, wire, userId)],
+      ] as const
+    ) {
+      assertEquals(
+        await f.app.hatData.integerIdOwner(kind, Number(wire)),
+        null,
+      );
+      assertEquals((await lookup())?.id, id, kind);
+      assertEquals(await f.app.hatData.integerIdOwner(kind, Number(wire)), id);
+      assertEquals(await f.app.hatData.integerIdOwner(kind, 0), null);
+      assertEquals(await f.app.hatData.integerIdOwner(kind, 1), null);
+    }
+
+    const app = {
+      ...f.app,
+      library: { ...f.app.library, listSongs: unexpectedBrowse },
+      hatData: { ...f.app.hatData, integerIds: unexpectedBrowse },
+    };
+    assertEquals((await findSongByWire(app, wire))?.id, id);
+  } finally {
+    await f.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('unbrowsed colliding wire IDs use the permanent allocator', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'melofon-wire-collision-' });
+  const f = await fixture(dir, true);
+  try {
+    assertEquals(await findSongByWire(f.app, '1'), null);
+    assertEquals(await f.app.hatData.integerIdOwner('track', 1), null);
+    assertEquals((await findSongByWire(f.app, '0'))?.id, IDS[0]);
+    assertEquals((await findSongByWire(f.app, '2'))?.id, IDS[1]);
+  } finally {
+    await f.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('track projection and persisted reverse lookup never browse', async () => {
   function unexpectedBrowse(): never {
     throw new Error('Track projection and reverse lookup must not browse');
   }
@@ -443,7 +508,6 @@ Deno.test('track projection and reverse lookup touch only requested identities',
       { kind: 'artist', ids: [IDS[0]] },
     ]);
     assertEquals((await findSongByWire(app, String(projected.id)))?.id, IDS[0]);
-    assertEquals(await findSongByWire(app, '9'), null);
     assertEquals(allocations, []);
 
     const collision = await trackPayload(app, last, null);
