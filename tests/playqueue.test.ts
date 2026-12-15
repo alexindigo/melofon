@@ -1,6 +1,6 @@
 // tests/playqueue.test.ts — M2 Subsonic play queue: savePlayQueue upserts one
 // row per user (ids + current + position), getPlayQueue returns entries in
-// order with `current` as a string; nothing saved → bare ok envelope.
+// order with `current` as a string; nothing saved -> username-only payload.
 import { assertEquals } from '@std/assert';
 import { pathfinder } from '@pathfinder/pathfinder';
 import { openStore } from '../src/store/index.ts';
@@ -102,12 +102,12 @@ async function call(
   ];
 }
 
-Deno.test('getPlayQueue with nothing saved is a bare ok envelope', async () => {
+Deno.test('getPlayQueue with nothing saved returns the username only', async () => {
   const { app, close } = await setup();
   try {
     const body = await call(app, 'getPlayQueue');
     assertEquals(body.status, 'ok');
-    assertEquals(body.playQueue, undefined);
+    assertEquals(body.playQueue, { username: 'admin' });
   } finally {
     await close();
   }
@@ -164,7 +164,7 @@ Deno.test('savePlayQueue clears an empty queue', async () => {
   try {
     assertEquals((await call(app, 'savePlayQueue')).status, 'ok');
     const body = await call(app, 'getPlayQueue');
-    assertEquals(body.playQueue, undefined);
+    assertEquals(body.playQueue, { username: 'admin' });
   } finally {
     await close();
   }

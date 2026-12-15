@@ -1,5 +1,6 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import { pathfinder } from '@pathfinder/pathfinder';
+import { parse } from '@std/xml';
 import { openStore } from '../src/store/index.ts';
 import { rawSql } from '../src/store/testing.ts';
 import { seedFirstUser } from '../src/users.ts';
@@ -14,6 +15,7 @@ import { QueueConflictError } from '../src/playback-errors.ts';
 import { createState } from '../src/state.ts';
 import { loadLayers } from '../src/layers.ts';
 import { facade } from '../src/facade.ts';
+import { createTestHttp } from './helpers/http.ts';
 
 const FIXTURES = [
   'tests/fixtures/library/Fixture Artist/Fixture Album/01 - First Song.mp3',
@@ -21,7 +23,7 @@ const FIXTURES = [
   'tests/fixtures/library/Various Artists/Fixture OST/01 - Probe Performer - Theme.mp3',
 ];
 const AUTH = 'u=admin&p=test&v=1.16.1&c=g1-consumer&f=json';
-type App = (request: Request) => Promise<Response>;
+type QueueRequest = ReturnType<typeof createTestHttp>['request'];
 
 async function setup() {
   const dir = await Deno.makeTempDir({ prefix: 'melofon-queue-index-' });
@@ -64,13 +66,18 @@ async function setup() {
     'SELECT id, path FROM files ORDER BY path',
   );
   assertEquals(songs.length, 3);
+  const server = Deno.serve(
+    { hostname: '0.0.0.0', port: 0, onListen() {} },
+    (request, info) => app(request, info),
+  );
+  const http = createTestHttp(`http://melofon.home:${server.addr.port}`);
   return {
     root,
     songs,
     get store() {
       return store;
     },
-    app: (request: Request) => app(request),
+    request: http.request,
     scan: () => scanLibrary(store),
     async reopen() {
       await store.close();
@@ -78,19 +85,23 @@ async function setup() {
       app = await router();
     },
     async close() {
+      await server.shutdown();
       await store.close();
       await Deno.remove(dir, { recursive: true });
     },
   };
 }
 
-async function call(app: App, op: string, extra = '', method = 'GET') {
+async function call(
+  request: QueueRequest,
+  op: string,
+  extra = '',
+  method = 'GET',
+) {
   const params = new URLSearchParams(`${AUTH}${extra}`);
-  const res = await app(
-    new Request(
-      `http://x/rest/${op}.view${method === 'GET' ? `?${params}` : ''}`,
-      method === 'POST' ? { method, body: params } : { method },
-    ),
+  const res = await request(
+    `/rest/${op}.view${method === 'GET' ? `?${params}` : ''}`,
+    method === 'POST' ? { method, body: params } : { method },
   );
   assertEquals(res.status, 200);
   return (await res.json())['subsonic-response'];
@@ -99,13 +110,13 @@ async function call(app: App, op: string, extra = '', method = 'GET') {
 const idsParam = (ids: string[]) => ids.map((id) => `&id=${id}`).join('');
 
 async function expectQueue(
-  app: App,
+  request: QueueRequest,
   ids: string[],
   index: number,
   position: number,
 ) {
-  const indexed = (await call(app, 'getPlayQueueByIndex')).playQueueByIndex;
-  const legacy = (await call(app, 'getPlayQueue')).playQueue;
+  const indexed = (await call(request, 'getPlayQueueByIndex')).playQueueByIndex;
+  const legacy = (await call(request, 'getPlayQueue')).playQueue;
   for (const queue of [indexed, legacy]) {
     assertEquals(queue.entry.map((entry: { id: string }) => entry.id), ids);
     assertEquals(queue.position, position);
@@ -120,6 +131,42 @@ async function expectQueue(
   assertEquals(legacy.changed, indexed.changed);
 }
 
+async function expectEmptyQueue(request: QueueRequest) {
+  for (
+    const [op, key] of [
+      ['getPlayQueue', 'playQueue'],
+      ['getPlayQueueByIndex', 'playQueueByIndex'],
+    ] as const
+  ) {
+    const path = `/rest/${op}.view?${AUTH}`;
+    const json = await request(path);
+    assertEquals(json.status, 200);
+    const body = (await json.json())['subsonic-response'];
+    assertEquals(body.status, 'ok');
+    assertEquals(body[key], { username: 'admin' });
+
+    const xml = await request(path.replace('f=json', 'f=xml'));
+    assertEquals(xml.status, 200);
+    const root = parse(await xml.text()).root;
+    assertEquals(root.name.raw, 'subsonic-response');
+    assertEquals(root.attributes.status, 'ok');
+    const children = root.children.filter((node) => node.type === 'element');
+    assertEquals(children.map((node) => node.name.raw), [key]);
+    assertEquals({ ...children[0].attributes }, { username: 'admin' });
+    assertEquals(children[0].children, []);
+  }
+}
+
+Deno.test('G1 both queue projections return an empty payload before the first save', async () => {
+  const t = await setup();
+  try {
+    await expectEmptyQueue(t.request);
+    assertEquals(await rawSql(t.store).all('SELECT * FROM play_queues'), []);
+  } finally {
+    await t.close();
+  }
+});
+
 Deno.test('G1 duplicate occurrence survives restart and both queue projections share one save', async () => {
   const t = await setup();
   try {
@@ -127,7 +174,7 @@ Deno.test('G1 duplicate occurrence survives restart and both queue projections s
     const ids = [a, b, a];
     assertEquals(
       (await call(
-        t.app,
+        t.request,
         'savePlayQueueByIndex',
         `${idsParam(ids)}&currentIndex=2&position=1234`,
         'POST',
@@ -135,28 +182,26 @@ Deno.test('G1 duplicate occurrence survives restart and both queue projections s
       'ok',
     );
     await t.reopen();
-    await expectQueue(t.app, ids, 2, 1234);
-    const indexed = await call(t.app, 'getPlayQueueByIndex', '', 'POST');
+    await expectQueue(t.request, ids, 2, 1234);
+    const indexed = await call(t.request, 'getPlayQueueByIndex', '', 'POST');
     assertEquals(indexed.playQueueByIndex.currentIndex, 2);
     assertEquals(
-      (await call(t.app, 'savePlayQueue', `${idsParam(ids)}&current=${a}`))
+      (await call(t.request, 'savePlayQueue', `${idsParam(ids)}&current=${a}`))
         .status,
       'ok',
     );
-    await expectQueue(t.app, ids, 0, 0);
+    await expectQueue(t.request, ids, 0, 0);
     assertEquals(
       (await call(
-        t.app,
+        t.request,
         'savePlayQueue',
         `${idsParam(ids)}&current=not-in-queue&position=`,
       )).status,
       'ok',
     );
-    await expectQueue(t.app, ids, 0, 0);
-    const xml = await t.app(
-      new Request(
-        `http://x/rest/getPlayQueueByIndex?${AUTH.replace('f=json', 'f=xml')}`,
-      ),
+    await expectQueue(t.request, ids, 0, 0);
+    const xml = await t.request(
+      `/rest/getPlayQueueByIndex?${AUTH.replace('f=json', 'f=xml')}`,
     );
     const text = await xml.text();
     assert(text.includes('<playQueueByIndex'));
@@ -172,7 +217,7 @@ Deno.test('G1 queue parameter error-10 cases preserve the previous saved queue o
   try {
     const [a, b] = t.songs.map((s) => s.id);
     await call(
-      t.app,
+      t.request,
       'savePlayQueueByIndex',
       `${idsParam([a, b])}&currentIndex=1&position=99`,
     );
@@ -200,10 +245,10 @@ Deno.test('G1 queue parameter error-10 cases preserve the previous saved queue o
             '&currentIndex=',
           ];
         for (const extra of cases) {
-          const response = await call(t.app, op, extra, method);
+          const response = await call(t.request, op, extra, method);
           assertEquals(response.status, 'failed', `${method} ${op}${extra}`);
           assertEquals(response.error.code, 10, `${method} ${op}${extra}`);
-          await expectQueue(t.app, [a, b], 1, 99);
+          await expectQueue(t.request, [a, b], 1, 99);
         }
       }
     }
@@ -218,13 +263,13 @@ Deno.test('G1 either empty save clears both projections and deletes the saved ro
     const a = t.songs[0].id;
     for (const method of ['GET', 'POST']) {
       for (const op of ['savePlayQueue', 'savePlayQueueByIndex']) {
-        await call(t.app, 'savePlayQueueByIndex', `&id=${a}&currentIndex=0`);
-        assertEquals((await call(t.app, op, '', method)).status, 'ok');
-        assertEquals((await call(t.app, 'getPlayQueue')).playQueue, undefined);
-        assertEquals(
-          (await call(t.app, 'getPlayQueueByIndex')).playQueueByIndex,
-          undefined,
+        await call(
+          t.request,
+          'savePlayQueueByIndex',
+          `&id=${a}&currentIndex=0`,
         );
+        assertEquals((await call(t.request, op, '', method)).status, 'ok');
+        await expectEmptyQueue(t.request);
         assertEquals(
           await rawSql(t.store).all('SELECT * FROM play_queues'),
           [],
@@ -278,13 +323,13 @@ Deno.test('G1 deleting earlier songs retains the same duplicate occurrence and i
   try {
     const [a, b, c] = t.songs.map((s) => s.id);
     await call(
-      t.app,
+      t.request,
       'savePlayQueueByIndex',
       `${idsParam([a, b, c, b])}&currentIndex=3&position=5432`,
     );
     await Deno.remove(t.songs[0].path);
     await t.scan();
-    await expectQueue(t.app, [b, c, b], 2, 5432);
+    await expectQueue(t.request, [b, c, b], 2, 5432);
   } finally {
     await t.close();
   }
@@ -296,22 +341,24 @@ Deno.test('G1 vanished current advances to the next surviving entry, else last, 
     const [a, b, c] = t.songs.map((s) => s.id);
     // Missing entries on either side of current must not affect its successor.
     await call(
-      t.app,
+      t.request,
       'savePlayQueueByIndex',
       `${idsParam([a, b, b, c])}&currentIndex=1&position=9876`,
     );
     await Deno.remove(t.songs[1].path);
     await t.scan();
-    await expectQueue(t.app, [a, c], 1, 0);
+    await expectQueue(t.request, [a, c], 1, 0);
     await Deno.remove(t.songs[2].path);
     await t.scan();
-    await expectQueue(t.app, [a], 0, 0);
+    await expectQueue(t.request, [a], 0, 0);
     await Deno.remove(t.songs[0].path);
     await t.scan();
-    assertEquals((await call(t.app, 'getPlayQueue')).playQueue, undefined);
+    assertEquals(await t.store.clientQueue.get('admin'), null);
+    const before = await rawSql(t.store).all('SELECT * FROM play_queues');
+    await expectEmptyQueue(t.request);
     assertEquals(
-      (await call(t.app, 'getPlayQueueByIndex')).playQueueByIndex,
-      undefined,
+      await rawSql(t.store).all('SELECT * FROM play_queues'),
+      before,
     );
   } finally {
     await t.close();
@@ -323,14 +370,14 @@ Deno.test('G1 moving a song keeps its identity, queue occurrence and playback po
   try {
     const a = t.songs[0].id;
     await call(
-      t.app,
+      t.request,
       'savePlayQueueByIndex',
       `${idsParam([a, a])}&currentIndex=1&position=66`,
     );
     await Deno.rename(t.songs[0].path, `${t.root}/moved.mp3`);
     await t.scan();
-    await expectQueue(t.app, [a, a], 1, 66);
-    const song = (await call(t.app, 'getSong', `&id=${a}`)).song;
+    await expectQueue(t.request, [a, a], 1, 66);
+    const song = (await call(t.request, 'getSong', `&id=${a}`)).song;
     assertEquals(song.id, a);
     assertEquals(song.path, 'moved.mp3');
   } finally {
@@ -364,10 +411,10 @@ Deno.test('G1 legacy current-id schema migrates first occurrence, absent and nul
         ['${a}', '${b}', '${a}'], 'g1-consumer')
         ON CONFLICT (user_id) DO UPDATE SET current_id = excluded.current_id`);
       await t.reopen();
-      await expectQueue(t.app, [a, b, a], index, position);
+      await expectQueue(t.request, [a, b, a], index, position);
       assertEquals((await t.store.clientQueue.getByUserId(userId)).version, 1);
       assertEquals(
-        (await call(t.app, 'getPlayQueue')).playQueue.changed,
+        (await call(t.request, 'getPlayQueue')).playQueue.changed,
         '2026-01-02T03:04:05.000Z',
       );
       const columns = await rawSql(t.store).all<{ name: string }>(
@@ -384,12 +431,12 @@ Deno.test('G1 legacy current-id schema migrates first occurrence, absent and nul
     }
     await t.reopen();
     await call(
-      t.app,
+      t.request,
       'savePlayQueueByIndex',
       `${idsParam([a, b, a])}&currentIndex=2&position=77`,
     );
     await t.reopen();
-    await expectQueue(t.app, [a, b, a], 2, 77);
+    await expectQueue(t.request, [a, b, a], 2, 77);
   } finally {
     await t.close();
   }
@@ -398,8 +445,8 @@ Deno.test('G1 legacy current-id schema migrates first occurrence, absent and nul
 Deno.test('G1 public capability discovery advertises indexBasedQueue version 1', async () => {
   const t = await setup();
   try {
-    const response = await t.app(
-      new Request('http://x/rest/getOpenSubsonicExtensions?f=json'),
+    const response = await t.request(
+      '/rest/getOpenSubsonicExtensions?f=json',
     );
     const body = (await response.json())['subsonic-response'];
     assertEquals(
