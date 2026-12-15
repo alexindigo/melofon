@@ -59,7 +59,14 @@ async function gitStaged(): Promise<GitResult> {
   // A linked worktree's Git metadata may be outside the container mount.
   const changesFile = Deno.env.get('MELOFON_STAGED_CHANGES_FILE');
   if (!changesFile) {
-    return gitChanges(['diff', '--cached', '--name-only', '--', 'helper/raop']);
+    return gitChanges([
+      'diff',
+      '--cached',
+      '--name-only',
+      '-z',
+      '--',
+      'helper/raop',
+    ]);
   }
   try {
     return { ok: true, stdout: await Deno.readTextFile(changesFile) };

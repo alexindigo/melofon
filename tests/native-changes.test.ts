@@ -53,6 +53,16 @@ Deno.test('staged native gate: reads staged paths and fails open', () => {
   }
 });
 
+Deno.test('staged native gate: reads NUL-delimited paths containing tabs', () => {
+  assertEquals(
+    stagedNativeChanged({
+      ok: true,
+      stdout: 'src/player.ts\0helper/raop/player\tname.c\0',
+    }),
+    true,
+  );
+});
+
 Deno.test('native gate: staged mode consults only the staged Git result', async () => {
   const dirty = () =>
     Promise.resolve({ ok: true, stdout: ' M helper/raop/player.c\n' });
