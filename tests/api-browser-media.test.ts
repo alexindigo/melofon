@@ -1,5 +1,6 @@
 import { assert, assertEquals } from '@std/assert';
 import { decodeBase64 } from '@std/encoding/base64';
+import { Muxer } from 'node-av';
 import { apiFixture } from './helpers/api.ts';
 import { browserTestsIgnored, chromium } from './helpers/browser.ts';
 import { videoFixture } from './helpers/video-fixture.ts';
@@ -75,6 +76,85 @@ http {
   };
 }
 
+async function segmentExists(path: string): Promise<boolean> {
+  try {
+    await Deno.stat(path);
+    return true;
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) return false;
+    throw error;
+  }
+}
+
+/** Hold actual HLS writes at segment boundaries so the proof cannot race an
+ * encoder that happens to finish a short clip before Chromium starts. */
+function holdColdHls(root: string) {
+  const write = Muxer.prototype.writePacket;
+  const start = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let resumed = false, finishing = false;
+  const directories = new Set<string>();
+  Muxer.prototype.writePacket = async function (...args) {
+    const url = this.getFormatContext().url;
+    if (this.formatName === 'hls' && url?.startsWith(`${root}/`)) {
+      const dir = url.slice(0, url.lastIndexOf('/'));
+      directories.add(dir);
+      if (directories.size === 2) started.resolve();
+      await start.promise;
+      if (!resumed && await segmentExists(`${dir}/seg1.ts`)) {
+        await resume.promise;
+      }
+      if (!finishing && await segmentExists(`${dir}/seg3.ts`)) {
+        await finish.promise;
+      }
+    }
+    return write.apply(this, args);
+  };
+  return {
+    async waitForBoth() {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          started.promise,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() =>
+              reject(
+                new Error(
+                  'Both cold HLS producers must reach the first packet',
+                ),
+              ), 15_000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    start: start.resolve,
+    resume() {
+      resumed = true;
+      resume.resolve();
+    },
+    async assertUnwritten(index: number) {
+      assertEquals(directories.size, 2, 'both real renditions started');
+      for (const dir of directories) {
+        assert(
+          !await segmentExists(`${dir}/seg${index}.ts`),
+          `segment ${index} is still unencoded`,
+        );
+      }
+    },
+    close() {
+      finishing = true;
+      start.resolve();
+      resume.resolve();
+      finish.resolve();
+      Muxer.prototype.writePacket = write;
+    },
+  };
+}
+
 const ignore = await browserTestsIgnored();
 for (const prefix of ['', '/music']) {
   Deno.test({
@@ -87,6 +167,7 @@ for (const prefix of ['', '/music']) {
     // Per-test media paths are not eligible for prepared DB reuse.
     const root = await Deno.makeTempDir({ prefix: 'melofon-browser-media-' });
     let playback!: Playback;
+    let media!: ReturnType<typeof createMedia>;
     const f = await apiFixture({
       services: async (f) => {
         await Deno.mkdir(`${root}/media`);
@@ -94,14 +175,14 @@ for (const prefix of ['', '/music']) {
           'tests/fixtures/library/Fixture Artist/Fixture Album/01 - First Song.mp3',
           `${root}/media/song.mp3`,
         );
-        await videoFixture(`${root}/media/clip.mkv`, 320, 180, 4, 25, 'h264');
+        await videoFixture(`${root}/media/clip.mkv`, 320, 180, 6, 25, 'h264');
         await Deno.writeTextFile(
           `${root}/media/clip.en.vtt`,
-          'WEBVTT\n\n00:00.000 --> 00:03.900\nSelected browser caption\n\n',
+          'WEBVTT\n\n00:00.000 --> 00:05.900\nSelected browser caption\n\n',
         );
         await createLibraries(f.store).add('Music', `${root}/media`);
         await scanLibrary(f.store);
-        const media = createMedia(undefined, f.state);
+        media = createMedia(undefined, f.state);
         const library = createLibrary(f.store, undefined, { media });
         playback = createPlayback({
           library,
@@ -128,6 +209,7 @@ for (const prefix of ['', '/music']) {
     let stopIngress: (() => Promise<void>) | undefined;
     let player: Awaited<ReturnType<typeof chromium>> | undefined;
     let observer: Awaited<ReturnType<typeof chromium>> | undefined;
+    const hls = holdColdHls(`${f.cfg.dataDir}/hls`);
     try {
       const ips = await Deno.resolveDns('melofon.home', 'A');
       assert(ips.length > 0 && ips.every((ip) => !ip.startsWith('127.')));
@@ -244,6 +326,13 @@ for (const prefix of ['', '/music']) {
       }>(
         `prepareVideo('${video.id}')`,
       );
+      assertEquals(resources.renditions.length, 2);
+      for (const { playlist } of resources.renditions) {
+        assertEquals(playlist.match(/^#EXTINF:1,$/gm)?.length, 6);
+      }
+      await hls.waitForBoth();
+      await hls.assertUnwritten(0);
+      hls.start();
       await player.evaluate('video.play()');
       await player.poll(
         'video.currentTime > 0.5 && video.videoWidth > 0 && video.getVideoPlaybackQuality().totalVideoFrames > 0',
@@ -251,16 +340,26 @@ for (const prefix of ['', '/music']) {
       await player.poll(
         `video.textTracks[0]?.activeCues?.[0]?.text === 'Selected browser caption'`,
       );
-      await player.evaluate('video.pause()');
-      assert(
-        await player.evaluate(
-          'video.currentTime > 0.5 && video.videoHeight > 0 && !video.error',
-        ),
+      const paused = await player.evaluate<{ time: number; frames: number }>(
+        `video.pause(); ({
+          time: video.currentTime,
+          frames: video.getVideoPlaybackQuality().totalVideoFrames
+        })`,
       );
+      await hls.assertUnwritten(2);
+      assertEquals(await player.evaluate('video.paused && !video.error'), true);
+      await player.evaluate('void video.play()');
+      await hls.assertUnwritten(2);
+      hls.resume();
+      await player.poll(
+        `!video.paused && !video.error && video.currentTime > ${
+          Math.max(2.1, paused.time)
+        } && video.getVideoPlaybackQuality().totalVideoFrames > ${paused.frames}`,
+      );
+      await hls.assertUnwritten(4);
       // First play the real API master/children above. Then force a switch at
       // segment 1 using only those returned segment URLs and durations: the
       // browser must decode low -> high, regardless of its adaptive heuristic.
-      assertEquals(resources.renditions.length, 2);
       const [low, high] = resources.renditions;
       const highSegments = high.playlist.split('\n').filter((line) =>
         line && !line.startsWith('#')
@@ -282,6 +381,7 @@ for (const prefix of ['', '/music']) {
       await player.poll(
         'video.currentTime > 1.5 && video.videoWidth === 320 && video.videoHeight === 180 && video.getVideoPlaybackQuality().totalVideoFrames > 0',
       );
+      await hls.assertUnwritten(4);
       await player.poll(
         `video.textTracks[0]?.activeCues?.[0]?.text === 'Selected browser caption'`,
       );
@@ -364,6 +464,8 @@ for (const prefix of ['', '/music']) {
         origin: `http://melofon.home${prefix}`,
         secureContext: false,
         nativeHls: true,
+        coldPauseResume:
+          'resumed past segment 2 with later output still unencoded',
         forcedSwitch: '160x90 -> 320x180 at segment 1',
         observerSong: song.id,
         observerVideo: video.id,
@@ -388,10 +490,12 @@ for (const prefix of ['', '/music']) {
       }
       throw error;
     } finally {
+      hls.close();
       await observer?.close();
       await player?.close();
       await stopIngress?.();
       await playback.close();
+      await media.close();
       await f.close();
       await Deno.remove(root, { recursive: true });
     }
