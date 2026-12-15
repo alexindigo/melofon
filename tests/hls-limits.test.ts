@@ -65,7 +65,7 @@ Deno.test('HLS cache identity follows encoding settings while live admission lim
     await Deno.writeTextFile(`${dir}/seg0.ts`, `encoded-${producers}`);
     await Deno.writeTextFile(
       `${dir}/index.m3u8`,
-      '#EXTM3U\n#EXTINF:1,\nseg0.ts\n#EXT-X-ENDLIST\n',
+      '#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nseg0.ts\n#EXT-X-ENDLIST\n',
     );
     return { width: 160, height: 90 };
   };
@@ -73,7 +73,7 @@ Deno.test('HLS cache identity follows encoding settings while live admission lim
     createHlsCache(
       produce,
       () => Promise.resolve({ width: 320, height: 180 }),
-      state,
+      { state },
     );
   let cache = reopen();
   const options = { kbps: 100, width: 160, height: 90 };
@@ -152,7 +152,7 @@ async function sourceFixture() {
       await Deno.writeTextFile(`${dir}/seg0.ts`, text);
       await Deno.writeTextFile(
         `${dir}/index.m3u8`,
-        '#EXTM3U\n#EXTINF:1,\nseg0.ts\n#EXT-X-ENDLIST\n',
+        '#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nseg0.ts\n#EXT-X-ENDLIST\n',
       );
       const source = dimensions(text);
       return {
@@ -165,7 +165,7 @@ async function sourceFixture() {
       const text = await Deno.readTextFile(path);
       return text === 'broken' ? null : dimensions(text);
     },
-    state,
+    { state },
   );
   return {
     root,

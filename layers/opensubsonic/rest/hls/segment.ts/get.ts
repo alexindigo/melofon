@@ -22,14 +22,18 @@ export default async (request: HatRequest, context: HatContext) => {
   if (option instanceof Response) return option;
   const root = context.app.cfg.dataDir;
   if (!root) return hlsFailure(context);
+  const signal = context.app.media.hlsSegmentSignal(request._raw.signal);
   const view = await hlsCore(
     context,
-    () => context.app.media.hls(song.path, `${root}/hls`, option),
+    () => context.app.media.hls(song.path, `${root}/hls`, option, { signal }),
   );
   if (view instanceof Response) return view;
-  if (!view) return hlsFailure(context);
+  if (!view) {
+    request._raw.signal.throwIfAborted();
+    return hlsFailure(context);
+  }
   try {
-    const stream = await view.segment(segmentIndex, request._raw.signal);
+    const stream = await view.segment(segmentIndex, signal);
     return stream
       ? new Response(stream, { headers: { 'content-type': 'video/MP2T' } })
       : new Response(null, { status: 404 });

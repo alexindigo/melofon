@@ -206,23 +206,25 @@ for (const timing of ['admitted', 'late'] as const) {
         await Deno.writeTextFile(`${output}/seg0.ts`, 'segment');
         await Deno.writeTextFile(
           `${output}/index.m3u8`,
-          '#EXTM3U\n#EXTINF:1,\nseg0.ts\n#EXT-X-ENDLIST\n',
+          '#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nseg0.ts\n#EXT-X-ENDLIST\n',
         );
         return { width: 160, height: 90 };
       },
       () => Promise.resolve({ width: 160, height: 90 }),
       {
-        declare(key, schema) {
-          values.set(key, (schema as { default: unknown }).default);
-        },
-        async getTyped(key) {
-          assertEquals(closed, false, 'late cleanup cannot read settings');
-          if (armed && key === 'media.hlsCacheMegabytes') {
-            entered.resolve();
-            await release.promise;
-            return 0;
-          }
-          return values.get(key) as Awaited<ReturnType<State['getTyped']>>;
+        state: {
+          declare(key, schema) {
+            values.set(key, (schema as { default: unknown }).default);
+          },
+          async getTyped(key) {
+            assertEquals(closed, false, 'late cleanup cannot read settings');
+            if (armed && key === 'media.hlsCacheMegabytes') {
+              entered.resolve();
+              await release.promise;
+              return 0;
+            }
+            return values.get(key) as Awaited<ReturnType<State['getTyped']>>;
+          },
         },
       },
     );

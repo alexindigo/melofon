@@ -106,11 +106,12 @@ export async function withHls<T>(
   path: string,
   option: HlsOptions,
   consume: (view: HlsView) => T | Promise<T>,
+  wait?: { signal?: AbortSignal },
 ): Promise<T> {
   const root = context.app.cfg.dataDir;
   if (!root) fail(500, 'internal_error', 'Unable to prepare HLS video');
   const view = await core(() =>
-    context.app.media.hls(path, `${root}/hls`, option)
+    context.app.media.hls(path, `${root}/hls`, option, wait)
   );
   if (!view) fail(500, 'internal_error', 'Unable to prepare HLS video');
   try {
@@ -170,14 +171,19 @@ export async function hlsSegment(request: HatRequest, context: HatContext) {
   if (index === undefined) fail(404, 'not_found', 'HLS segment not found');
   const options = hlsOptions(request, false);
   const song = await hlsVideo(context, request.params.id, options);
-  return withHls(context, song.path, options[0], async (view) => {
-    const body = await view.segment(index, request._raw.signal).catch(() => {
-      request._raw.signal.throwIfAborted();
-      fail(500, 'internal_error', 'Unable to prepare HLS segment');
-    });
-    if (!body) fail(404, 'not_found', 'HLS segment not found');
-    return new Response(body, {
-      headers: { 'content-type': 'video/MP2T', 'cache-control': 'no-store' },
-    });
-  });
+  const signal = context.app.media.hlsSegmentSignal(request._raw.signal);
+  try {
+    return await withHls(context, song.path, options[0], async (view) => {
+      const body = await view.segment(index, signal).catch(() => {
+        fail(500, 'internal_error', 'Unable to prepare HLS segment');
+      });
+      if (!body) fail(404, 'not_found', 'HLS segment not found');
+      return new Response(body, {
+        headers: { 'content-type': 'video/MP2T', 'cache-control': 'no-store' },
+      });
+    }, { signal });
+  } catch (error) {
+    request._raw.signal.throwIfAborted();
+    throw error;
+  }
 }

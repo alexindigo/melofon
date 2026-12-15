@@ -171,7 +171,7 @@ Deno.test('both HLS APIs serve the same cold VOD plan and hold listed segments u
       await Deno.rename(`${dir}/seg1.ts.tmp`, `${dir}/seg1.ts`);
       await Deno.writeTextFile(
         `${dir}/index.m3u8`,
-        '#EXTM3U\n#EXTINF:1,\nseg0.ts\n#EXTINF:0.75,\nseg1.ts\n#EXT-X-ENDLIST\n',
+        '#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nseg0.ts\n#EXTINF:0.75,\nseg1.ts\n#EXT-X-ENDLIST\n',
       );
       return facts;
     },
@@ -186,10 +186,8 @@ Deno.test('both HLS APIs serve the same cold VOD plan and hold listed segments u
       segment(index, signal) {
         const result = view.segment(index, signal);
         if (index === 1) {
-          assert(
-            signal instanceof AbortSignal,
-            'hat forwards its request signal',
-          );
+          assert(signal instanceof AbortSignal);
+          assertEquals(signal, args[3]?.signal, 'one deadline for both waits');
           if (++segmentCalls === 3) consumers.resolve();
           void result.catch(() => {
             if (signal.aborted) cancelled.resolve();
@@ -298,6 +296,91 @@ Deno.test('both HLS APIs serve the same cold VOD plan and hold listed segments u
     await t.close();
   }
 });
+
+for (const protocol of ['native', 'OpenSubsonic']) {
+  Deno.test(`${protocol} HLS segment deadline covers cold acquisition without cancelling the mux`, async () => {
+    const started = Promise.withResolvers<AbortSignal>();
+    const finishMux = Promise.withResolvers<void>();
+    const deadline = new AbortController();
+    let deadlines = 0, producers = 0;
+    const facts = { width: 160, height: 120 };
+    const cache = createHlsCache(
+      async (_path, dir, _options, _settings, _publish, signal) => {
+        producers++;
+        started.resolve(signal);
+        await finishMux.promise;
+        signal.throwIfAborted();
+        await Deno.writeTextFile(`${dir}/seg0.ts`, 'complete segment');
+        await Deno.writeTextFile(
+          `${dir}/index.m3u8`,
+          '#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nseg0.ts\n#EXT-X-ENDLIST\n',
+        );
+        return facts;
+      },
+      () => Promise.resolve(facts),
+    );
+    const t = await setup(cache);
+    const timeout = AbortSignal.timeout;
+    let pending: Promise<Response> | undefined;
+    const native = protocol === 'native';
+    const path = native
+      ? t.route().replace('hls.m3u8', 'hls/segments/0.ts')
+      : `/rest/hls/segment.ts?${new URLSearchParams({
+        id: t.video.id,
+        segmentIndex: '0',
+        u: 'admin',
+        p: t.f.cfg.password!,
+        v: '1.16.1',
+        c: 'hls-test',
+      })}`;
+    function request() {
+      return fetch(new URL(path, t.f.origin), {
+        headers: { Authorization: `Bearer ${t.bearer}` },
+        signal: timeout(15_000),
+      });
+    }
+    try {
+      AbortSignal.timeout = (ms) => {
+        if (ms !== 30_000) return timeout(ms);
+        deadlines++;
+        return deadline.signal;
+      };
+      pending = request();
+      const producerSignal = await Promise.race([
+        started.promise,
+        pending,
+      ]);
+      assert(
+        !(producerSignal instanceof Response),
+        'segment request reaches the cold producer before it responds',
+      );
+      assertEquals(deadlines, 1, 'deadline starts before an HLS view exists');
+      deadline.abort(new DOMException('HLS deadline', 'TimeoutError'));
+      const timedOut = await pending;
+      if (native) {
+        await error(timedOut, 500, 'internal_error');
+      } else {
+        assertEquals(timedOut.status, 200);
+        assert((await timedOut.text()).includes('Unable to prepare HLS video'));
+      }
+      assertEquals(producerSignal.aborted, false);
+      assertEquals(t.counts().views, 0);
+
+      AbortSignal.timeout = timeout;
+      finishMux.resolve();
+      const retry = await request();
+      assertEquals(retry.status, 200);
+      assertEquals(await retry.text(), 'complete segment');
+      assertEquals(producers, 1);
+    } finally {
+      AbortSignal.timeout = timeout;
+      finishMux.resolve();
+      const response = await pending?.catch(() => undefined);
+      if (!response?.bodyUsed) await response?.body?.cancel();
+      await t.close();
+    }
+  });
+}
 
 /** Decode the exact HTTP segment bytes, not an independently opened source. */
 async function consume(

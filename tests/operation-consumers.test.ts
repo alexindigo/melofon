@@ -284,3 +284,49 @@ Deno.test('media close joins real HLS native teardown before returning', async (
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test('media HLS restores a completed rendition without scanning source packets', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'hls-restore-probes-' });
+  const source =
+    'tests/fixtures/library/Fixture Artist/Fixture Album/03 - Clip.mp4';
+  const open = Demuxer.open;
+  const packets = Demuxer.prototype.packets;
+  let opens = 0, scans = 0;
+  let media = createMedia();
+  Demuxer.open = function (...args) {
+    if (args[0] === source) opens++;
+    return Reflect.apply(open, this, args);
+  };
+  Demuxer.prototype.packets = function (...args) {
+    scans++;
+    return packets.apply(this, args);
+  };
+  try {
+    const initial = await media.hls(source, `${dir}/hls`);
+    assert(initial);
+    const tail = await initial.segment(initial.segments.length - 1);
+    assert(tail);
+    const bytes = await new Response(tail).arrayBuffer();
+    await initial.release();
+    assert(scans > 0, 'the cold rendition requires packet scans');
+    await media.close();
+    media = createMedia();
+    opens = scans = 0;
+    const restored = await media.hls(source, `${dir}/hls`);
+    assert(restored?.complete);
+    try {
+      const restoredTail = await restored.segment(restored.segments.length - 1);
+      assert(restoredTail);
+      assertEquals(await new Response(restoredTail).arrayBuffer(), bytes);
+      assertEquals(opens, 1, 'restored output is still gated by geometry');
+      assertEquals(scans, 0, 'cache restoration skips the packet scan');
+    } finally {
+      await restored.release();
+    }
+  } finally {
+    await media.close();
+    Demuxer.open = open;
+    Demuxer.prototype.packets = packets;
+    await Deno.remove(dir, { recursive: true });
+  }
+});

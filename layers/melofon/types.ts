@@ -211,7 +211,9 @@ export interface HatContext {
         path: string,
         root: string,
         options?: HlsOptions,
+        wait?: { signal?: AbortSignal },
       ): Promise<HlsView | null>;
+      hlsSegmentSignal(requestSignal: AbortSignal): AbortSignal;
       hlsRenditions(
         path: string,
         root: string,

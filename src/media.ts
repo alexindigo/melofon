@@ -85,7 +85,9 @@ import {
   type HlsFacts,
   type HlsOptions,
   type HlsPublisher,
+  hlsSegmentSignal,
   type HlsSourceFacts,
+  type HlsTimingFacts,
   type HlsView,
 } from './hls-cache.ts';
 import {
@@ -247,12 +249,14 @@ export interface Media {
       signal?: AbortSignal;
     },
   ): Promise<TranscodedAudio | null>;
-  /** Shared event/VOD output, with native segment timing and a cache lease. */
+  /** Shared VOD output. The signal bounds only this caller's acquisition. */
   hls(
     path: string,
     cacheRoot: string,
     options?: HlsOptions,
+    wait?: { signal?: AbortSignal },
   ): Promise<HlsView | null>;
+  hlsSegmentSignal(requestSignal: AbortSignal): AbortSignal;
   /** Admit the complete ladder before starting any output. Invalid options
    * throw HlsError; unreadable/unsupported sources still return null. */
   hlsRenditions(
@@ -933,13 +937,13 @@ function hlsTimestamp(
   return Number.isSafeInteger(ticks) ? ticks : null;
 }
 
-/** Read packet headers once, across all renditions of this source. Use video
- * duration since the container summary can include padding or longer audio. */
-async function inspectHlsTiming(
+/** Use video duration since the container summary can include padding or
+ * longer audio. */
+async function scanHlsTiming(
   input: Demuxer,
   video: AvStream,
   signal: AbortSignal,
-): Promise<Partial<HlsSourceFacts>> {
+): Promise<HlsTimingFacts> {
   const times: number[] = [];
   const keyframes: number[] = [];
   const aac = new Set(
@@ -1004,27 +1008,45 @@ async function inspectHlsTiming(
   };
 }
 
-async function inspectHlsSource(
+async function probeDimensions(
   path: string,
   signal: AbortSignal,
-): Promise<HlsSourceFacts | null> {
+): Promise<HlsFacts | null> {
   using _heartbeat = acquireHeartbeat();
   try {
-    await using input = await Demuxer.open(path, { signal });
+    await using input = await Demuxer.open(path, {
+      signal,
+      // Dimensions may need initial stream data, but never duration seeking.
+      options: { skip_estimate_duration_from_pts: true },
+    });
     const video = movingVideoStream(input.streams);
     if (!video) return null;
-    const timing = await inspectHlsTiming(input, video, signal).catch(
-      () => ({}),
-    );
     signal.throwIfAborted();
     return {
       width: video.codecpar.width,
       height: video.codecpar.height,
-      sourceKbps: input.bitRate > 0 ? input.bitRate : undefined,
-      ...timing,
     };
   } catch {
     return null;
+  }
+}
+
+/** Read packet headers once, across all cache-miss renditions of this source. */
+async function probeTiming(
+  path: string,
+  signal: AbortSignal,
+): Promise<HlsTimingFacts> {
+  using _heartbeat = acquireHeartbeat();
+  try {
+    await using input = await Demuxer.open(path, { signal });
+    const video = movingVideoStream(input.streams);
+    if (!video) return {};
+    return {
+      sourceKbps: input.bitRate > 0 ? input.bitRate : undefined,
+      ...await scanHlsTiming(input, video, signal).catch(() => ({})),
+    };
+  } catch {
+    return {};
   }
 }
 
@@ -1086,7 +1108,10 @@ export function createMedia(
       await state?.getTyped(`media.transcode.${format}.bitRateKbps`) ??
         TRANSCODE_PROFILES[format].bitRateKbps,
     );
-  const hls = createHlsCache(encodeHls, inspectHlsSource, state);
+  const hls = createHlsCache(encodeHls, probeDimensions, {
+    state,
+    probeTiming,
+  });
   for (const [name, value] of Object.entries(INPUT_LIMITS)) {
     state?.declare(`media.input.${name}`, {
       type: 'integer',
@@ -1287,6 +1312,7 @@ export function createMedia(
 
   return {
     ...hls,
+    hlsSegmentSignal,
     async probeInputDuration(bytes, size, signal) {
       using _heartbeat = acquireHeartbeat();
       signal.throwIfAborted();

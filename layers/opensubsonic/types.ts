@@ -457,12 +457,12 @@ export interface HatContext {
           release(): Promise<void>;
         }[] | null
       >;
-      hls(path: string, cacheRoot: string, options?: {
-        kbps?: number;
-        width?: number;
-        height?: number;
-        audioTrack?: number;
-      }): Promise<
+      hls(
+        path: string,
+        cacheRoot: string,
+        options?: import('./hls.ts').HlsOptions,
+        wait?: { signal?: AbortSignal },
+      ): Promise<
         {
           width: number;
           height: number;
@@ -477,6 +477,7 @@ export interface HatContext {
           release(): Promise<void>;
         } | null
       >;
+      hlsSegmentSignal(requestSignal: AbortSignal): AbortSignal;
     };
     zip: {
       archive(entries: { name: string; path: string }[]): Promise<Blob>;
