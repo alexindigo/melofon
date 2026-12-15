@@ -710,6 +710,27 @@ Deno.test('store.catalog artist groups, detail counts and memberships keep one s
   }
 });
 
+Deno.test('store.catalog genre reads deduplicate file tags and ignore null or empty tags', async () => {
+  const t = await domainFixture(createCatalogStore);
+  try {
+    await t.run("UPDATE files SET genre = 'Jazz' WHERE id = 'song'");
+    await t.run(`INSERT INTO files (id, path, album_id, genre, genres) VALUES
+      ('both', '/both', 'album', 'Jazz', ['Jazz', 'Jazz', 'Fusion', NULL, '']),
+      ('list', '/list', 'album', NULL, ['Fusion', 'Fusion']),
+      ('empty', '/empty', 'album', '', ['', NULL])`);
+    const expected = [
+      { name: 'Fusion', songCount: 2, albumCount: 1 },
+      { name: 'Jazz', songCount: 2, albumCount: 1 },
+    ];
+    assertEquals(await t.domain.listGenres(), expected);
+    const page = await t.domain.genresPage({ offset: 0, limit: 1 });
+    assertEquals(page.rows, expected.slice(0, 1));
+    assertEquals(page.total, expected.length);
+  } finally {
+    await t.close();
+  }
+});
+
 Deno.test('store.catalog genre pages and live statistics keep facts, totals and revision atomic across removal', async () => {
   let pause: ((sql: string) => Promise<void>) | undefined;
   const t = await domainFixture((engine) =>
@@ -765,7 +786,7 @@ Deno.test('store.catalog genre pages and live statistics keep facts, totals and 
       pause = async (sql) => {
         if (
           operation === 'genres'
-            ? sql.includes('AS total FROM (SELECT f.genre')
+            ? sql.includes('AS total FROM (') && sql.includes('GROUP BY genre')
             : sql.includes('WITH eligible_files AS')
         ) {
           entered();

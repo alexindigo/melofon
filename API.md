@@ -943,8 +943,8 @@ and `unknown` groups return empty mixes.
 
 #### `GET /api/v1/genres`
 
-**Signed in.** List primary genres and their counts (song and album
-filters can also match secondary tags). Accepts `libraryId`, `offset`,
+**Signed in.** List primary and secondary genre tags. Each song and album
+counts once per genre. Accepts `libraryId`, `offset`,
 `limit`, `natural`, and `sort=name` (the only sort, default). 200
 `Page & {genres: {name: string, songCount: number, albumCount: number}[]}`.
 Catalog cache.

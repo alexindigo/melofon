@@ -763,14 +763,20 @@ function genreOf(row: GenreSqlRow): GenreRow {
   };
 }
 
-// Match the same primary-genre eligibility used by song/album browse filters.
+// A file contributes once to each genre matched by the song/album filters.
 function genreSelect(folderId?: LibraryFilter): string {
-  return `SELECT f.genre, COUNT(*) AS song_count,
-    COUNT(DISTINCT f.album_id) AS album_count FROM files f
-    WHERE ${
-    ['f.genre IS NOT NULL', ...songPredicates({ folderId })].join(' AND ')
-  }
-    GROUP BY f.genre`;
+  const predicates = songPredicates({ folderId });
+  return `SELECT genre, COUNT(*) AS song_count,
+    COUNT(DISTINCT album_id) AS album_count
+    FROM (
+      SELECT f.album_id, UNNEST(list_distinct(list_filter(
+        list_prepend(f.genre, COALESCE(f.genres, [])),
+        g -> g IS NOT NULL AND g <> ''
+      ))) AS genre
+      FROM files f
+      ${predicates.length ? `WHERE ${predicates.join(' AND ')}` : ''}
+    ) tagged_files
+    GROUP BY genre`;
 }
 
 // Keep native totals/pages and legacy search on one matching contract. ILIKE
@@ -1623,7 +1629,7 @@ function catalogReads(q: Queries): Omit<CatalogReads, 'artistFolder'> {
 
     async listGenres(): Promise<GenreRow[]> {
       const rows = await q.all<GenreSqlRow>(
-        `${genreSelect()} ORDER BY f.genre`,
+        `${genreSelect()} ORDER BY genre`,
       );
       return rows.map(genreOf);
     },
@@ -1636,8 +1642,8 @@ function catalogReads(q: Queries): Omit<CatalogReads, 'artistFolder'> {
       );
       const rows = await q.all<GenreSqlRow>(
         `${select} ORDER BY ${
-          sortKeySql('f.genre', opts.ignoredArticles, undefined, opts.natural)
-        }, f.genre LIMIT ${opts.limit} OFFSET ${opts.offset}`,
+          sortKeySql('genre', opts.ignoredArticles, undefined, opts.natural)
+        }, genre LIMIT ${opts.limit} OFFSET ${opts.offset}`,
       );
       return {
         rows: rows.map(genreOf),

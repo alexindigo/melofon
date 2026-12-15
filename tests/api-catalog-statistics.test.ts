@@ -1,17 +1,30 @@
-import { assert, assertEquals, assertNotEquals } from '@std/assert';
+import {
+  assert,
+  assertEquals,
+  assertNotEquals,
+  assertStringIncludes,
+} from '@std/assert';
 import { apiFixture, error } from './helpers/api.ts';
 import { tagged } from './helpers/tagged.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { createLibrary, type SongRow } from '../src/library.ts';
 import { scanLibrary } from '../src/scan.ts';
+import { createUserService } from '../src/user.ts';
 
 const genres = '/api/v1/genres';
 const statistics = '/api/v1/statistics';
+const allGenres = [
+  { name: 'Fusion', songCount: 2, albumCount: 1 },
+  { name: 'Jazz', songCount: 4, albumCount: 3 },
+  { name: "R'n'B", songCount: 1, albumCount: 1 },
+  { name: 'Rock', songCount: 1, albumCount: 1 },
+];
 
 async function statisticsFixture() {
   const root = await Deno.makeTempDir({ prefix: 'melofon-api-statistics-' });
   try {
     const f = await apiFixture({
+      allLayers: true,
       services: async (f) => {
         const libraries = createLibraries(f.store, { notify: f.notify });
         for (const name of ['Music', 'Second', 'Empty']) {
@@ -29,7 +42,7 @@ async function statisticsFixture() {
             TALB: 'Main',
             TPE2: 'Shared',
             TPE1: 'Shared',
-            TCON: 'Jazz',
+            TCON: 'Jazz\0Fusion',
           }],
           ['Second/Shared/a.mp3', {
             TALB: 'Other',
@@ -58,7 +71,11 @@ async function statisticsFixture() {
           `${root}/Second/Video/clip.mp4`,
         );
         await scanLibrary(f.store);
-        return { libraries, library: createLibrary(f.store) };
+        return {
+          libraries,
+          library: createLibrary(f.store),
+          user: createUserService(f.store, f.cfg),
+        };
       },
     });
     await f.auth.users.create(f.admin.id, {
@@ -194,14 +211,9 @@ Deno.test('API statistics: live global and scoped facts count shared credits onc
   }
 });
 
-Deno.test('API genres: primary-genre counts scope before paging; filters also match secondary tags', async () => {
+Deno.test('API genres: all tags count each song and album once per genre, scoped before paging', async () => {
   const f = await statisticsFixture();
   try {
-    const expected = [
-      { name: 'Jazz', songCount: 4, albumCount: 3 },
-      { name: "R'n'B", songCount: 1, albumCount: 1 },
-      { name: 'Rock', songCount: 1, albumCount: 1 },
-    ];
     for (const use of ['cookie', 'bearer'] as const) {
       const { credential } = await f.login(
         use,
@@ -209,30 +221,30 @@ Deno.test('API genres: primary-genre counts scope before paging; filters also ma
         'password-listener',
       );
       assertEquals(await read(f, credential, genres), {
-        genres: expected,
-        total: 3,
+        genres: allGenres,
+        total: allGenres.length,
         offset: 0,
         limit: 50,
       });
       const pages = [];
-      for (let offset = 0; offset < 3; offset++) {
+      for (let offset = 0; offset < allGenres.length; offset++) {
         const page = await read(
           f,
           credential,
           `${genres}?limit=1&offset=${offset}`,
         );
         assertEquals(page, {
-          genres: [expected[offset]],
-          total: 3,
+          genres: [allGenres[offset]],
+          total: allGenres.length,
           limit: 1,
           offset,
         });
         pages.push(...page.genres);
       }
-      assertEquals(pages, expected);
+      assertEquals(pages, allGenres);
       assertEquals(await read(f, credential, `${genres}?offset=99&limit=2`), {
         genres: [],
-        total: 3,
+        total: allGenres.length,
         offset: 99,
         limit: 2,
       });
@@ -243,9 +255,13 @@ Deno.test('API genres: primary-genre counts scope before paging; filters also ma
           `${genres}?libraryId=${library.id}`,
         );
         const wanted = library.name === 'Music'
-          ? [{ name: 'Jazz', songCount: 3, albumCount: 2 }, expected[2]]
+          ? [
+            allGenres[0],
+            { name: 'Jazz', songCount: 3, albumCount: 2 },
+            allGenres[3],
+          ]
           : library.name === 'Second'
-          ? [{ name: 'Jazz', songCount: 1, albumCount: 1 }, expected[1]]
+          ? [{ name: 'Jazz', songCount: 1, albumCount: 1 }, allGenres[2]]
           : [];
         assertEquals(scoped, {
           genres: wanted,
@@ -267,21 +283,51 @@ Deno.test('API genres: primary-genre counts scope before paging; filters also ma
           );
         }
       }
-      // Secondary tags remain outside the primary-genre counts above, but
-      // a selection by that tag still returns the corresponding tracks/albums.
-      const multi = f.songs.find((s) => s.metadata?.genres.length === 2)!;
-      const detail = await read(f, credential, `/api/v1/songs/${multi.id}`);
+      const multi = f.songs.filter((s) => s.metadata?.genres.length === 2);
+      assertEquals(multi.length, 2);
+      const detail = await read(f, credential, `/api/v1/songs/${multi[0].id}`);
       assertEquals(detail.song.metadata.genres, ['Jazz', 'Fusion']);
       const songs = await read(f, credential, '/api/v1/songs?genre=Fusion');
       const albums = await read(f, credential, '/api/v1/albums?genre=Fusion');
-      assertEquals(songs.total, 1);
-      assertEquals(songs.songs.map((song: SongRow) => song.id), [multi.id]);
+      assertEquals(songs.total, 2);
+      assertEquals(
+        new Set(songs.songs.map((song: SongRow) => song.id)),
+        new Set(multi.map((song) => song.id)),
+      );
       assertEquals(albums.total, 1);
       assertEquals(albums.albums.map((album: { id: string }) => album.id), [
-        multi.albumId,
+        multi[0].albumId,
       ]);
     }
-    assertEquals(await f.store.catalog.listGenres(), expected); // Legacy shape/policy preserved.
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('getGenres over HTTP lists primary and secondary genre counts in JSON and XML', async () => {
+  const f = await statisticsFixture();
+  try {
+    const path =
+      '/rest/getGenres?u=listener&p=password-listener&v=1.16.1&c=test';
+    const json = await f.get(`${path}&f=json`);
+    assertEquals(json.status, 200);
+    const body = (await json.json())['subsonic-response'];
+    assertEquals(body.status, 'ok');
+    assertEquals(body.genres, {
+      genre: allGenres.map(({ name, ...counts }) => ({
+        value: name,
+        ...counts,
+      })),
+    });
+
+    const xml = await f.get(`${path}&f=xml`);
+    assertEquals(xml.status, 200);
+    const elements = allGenres.map(({ name, songCount, albumCount }) =>
+      `<genre songCount="${songCount}" albumCount="${albumCount}">${name}</genre>`
+    ).join('');
+    const text = await xml.text();
+    assertStringIncludes(text, 'status="ok"');
+    assertStringIncludes(text, `<genres>${elements}</genres>`);
   } finally {
     await f.close();
   }
@@ -409,10 +455,11 @@ Deno.test('API catalog statistics: removal changes live aggregates and validator
             }
             : {
               genres: [
+                allGenres[0],
                 { name: 'Jazz', songCount: 3, albumCount: 2 },
                 { name: 'Rock', songCount: 1, albumCount: 1 },
               ],
-              total: 2,
+              total: 3,
               offset: 0,
               limit: 50,
             },
