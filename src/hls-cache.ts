@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import type { State } from './state.ts';
 import { createOperationScope } from './operations.ts';
 import { abortable } from './net-address.ts';
-import { targetDuration } from './hls-plan.ts';
+import { hlsLayoutId, targetDuration } from './hls-plan.ts';
 
 export interface HlsOptions {
   kbps?: number;
@@ -29,9 +29,12 @@ export interface HlsEncodingSettings {
   quality: number;
   ladder: string[];
 }
-export interface HlsFacts {
+export interface HlsDimensions {
   width: number;
   height: number;
+}
+export interface HlsFacts extends HlsDimensions {
+  layoutId: string;
 }
 export interface HlsTimingFacts {
   durationSec?: number;
@@ -40,7 +43,7 @@ export interface HlsTimingFacts {
   audioLeadSec?: number;
   sourceKbps?: number;
 }
-export interface HlsSourceFacts extends HlsFacts, HlsTimingFacts {}
+export interface HlsSourceFacts extends HlsDimensions, HlsTimingFacts {}
 export interface HlsView extends HlsFacts {
   segments: { duration: number }[];
   targetDuration: number;
@@ -50,10 +53,11 @@ export interface HlsView extends HlsFacts {
   segment(
     index: number,
     requestSignal?: AbortSignal,
+    expectedLayout?: string,
   ): Promise<ReadableStream<Uint8Array> | null>;
   release(): Promise<void>;
 }
-interface Playlist extends HlsFacts {
+interface Playlist extends HlsDimensions {
   durations: number[];
   targetDuration: number;
   bandwidth: number;
@@ -63,7 +67,7 @@ type MuxedPlaylist = Pick<
   'durations' | 'targetDuration' | 'bandwidth'
 >;
 export interface HlsPublisher {
-  plan(facts: HlsFacts, durations: number[], bandwidth: number): void;
+  plan(facts: HlsDimensions, durations: number[], bandwidth: number): void;
   progress(): Promise<void>;
 }
 type Producer = (
@@ -74,14 +78,14 @@ type Producer = (
   publish: HlsPublisher,
   signal: AbortSignal,
   source: HlsSourceFacts,
-) => Promise<HlsFacts | null>;
+) => Promise<HlsDimensions | null>;
 interface Entry {
   source: Source;
   users: number;
   running: boolean;
   failure: AbortController;
   waiters: Set<() => void>;
-  playlist?: Playlist | null;
+  playlist?: { plan: Playlist; layoutId: string } | null;
   measuredBandwidth?: number;
   readyCount: number;
   completion?: Promise<void>;
@@ -90,7 +94,7 @@ interface Source {
   path: string;
   size: number;
   mtime: number | undefined;
-  dimensions: Promise<HlsFacts | null>;
+  dimensions: Promise<HlsDimensions | null>;
   timing?: Promise<HlsTimingFacts>;
   users: number;
 }
@@ -186,10 +190,10 @@ export class HlsError extends Error {
 
 /** One output geometry policy for admission and the native encoder. */
 export function hlsDimensions(
-  source: HlsFacts,
+  source: HlsDimensions,
   options: HlsOptions,
   config: HlsEncodingSettings,
-): HlsFacts {
+): HlsDimensions {
   let { width, height } = source;
   if (options.width !== undefined && options.height !== undefined) {
     if (options.width > width || options.height > height) {
@@ -219,7 +223,7 @@ export function createHlsCache(
   probeDimensions: (
     path: string,
     signal: AbortSignal,
-  ) => Promise<HlsFacts | null>,
+  ) => Promise<HlsDimensions | null>,
   { state, probeTiming }: {
     state?: Pick<State, 'declare' | 'getTyped'>;
     probeTiming?: (
@@ -420,7 +424,7 @@ export function createHlsCache(
   async function publishFinalizedSegments(entry: Entry, dir: string) {
     // FFmpeg writes to .ts.tmp and atomically renames when a segment closes.
     // The last segment also needs a successful muxer close and end marker.
-    const playlist = entry.playlist;
+    const playlist = entry.playlist?.plan;
     if (!playlist) return;
     const limit = playlist.durations.length - 1;
     const before = entry.readyCount;
@@ -505,7 +509,7 @@ export function createHlsCache(
   }
   const acquire = async (
     source: Source,
-    dimensions: HlsFacts,
+    dimensions: HlsDimensions,
     root: string,
     options: HlsOptions,
     config: HlsEncodingSettings,
@@ -541,7 +545,12 @@ export function createHlsCache(
         // Install the admission entry before the asynchronous worker begins.
         current.completion = operations.run(async ({ signal }) => {
           function announce(playlist: Playlist) {
-            current.playlist = playlist;
+            if (current.playlist?.plan !== playlist) {
+              current.playlist = {
+                plan: playlist,
+                layoutId: hlsLayoutId(playlist.durations),
+              };
+            }
             notifyWaiters(current);
           }
           function finish(playlist: Playlist, measuredBandwidth: number) {
@@ -593,7 +602,7 @@ export function createHlsCache(
             signal.throwIfAborted();
             if (!result) throw new Error('HLS encode failed');
             const actual = await manifest(dir);
-            const plan = current.playlist;
+            const plan = current.playlist?.plan;
             const playlist = plan && matchesPlan(plan, actual)
               ? plan
               : { ...result, ...actual };
@@ -631,12 +640,13 @@ export function createHlsCache(
     try {
       await waitForEntry(entry, signal, () => entry.playlist !== undefined);
       signal.throwIfAborted();
-      const playlist = entry.playlist;
-      if (!playlist) {
+      const published = entry.playlist;
+      if (!published) {
         await release();
         return null;
       }
-      const { width, height, durations, targetDuration, bandwidth } = playlist;
+      const { plan, layoutId } = published;
+      const { width, height, durations, targetDuration, bandwidth } = plan;
       const complete = entry.readyCount === durations.length;
       if (complete) await abortable(entry.completion!, signal);
       await Deno.utime(dir, new Date(), new Date());
@@ -644,6 +654,7 @@ export function createHlsCache(
       return {
         width,
         height,
+        layoutId,
         segments: durations.map((duration) => ({ duration })),
         targetDuration,
         bandwidth: complete
@@ -651,10 +662,11 @@ export function createHlsCache(
           : Math.max(bandwidth, entry.measuredBandwidth ?? 0),
         complete,
         release,
-        segment(index, requestSignal) {
+        segment(index, requestSignal, expectedLayout) {
           if (
             operations.closed || released || !Number.isSafeInteger(index) ||
-            index < 0 || index >= durations.length
+            index < 0 || index >= durations.length ||
+            (expectedLayout !== undefined && expectedLayout !== layoutId)
           ) return Promise.resolve(null);
           return operations.run(async ({ signal: operationSignal }) => {
             const signal = AbortSignal.any([
@@ -662,17 +674,21 @@ export function createHlsCache(
               entry.failure.signal,
               requestSignal ?? AbortSignal.timeout(SEGMENT_WAIT_MS),
             ]);
-            function checkPlan() {
-              if (entry.playlist !== playlist) {
+            function layoutMatches() {
+              if (expectedLayout !== undefined) {
+                return expectedLayout === entry.playlist?.layoutId;
+              }
+              if (entry.playlist !== published) {
                 throw new Error(
                   'HLS segment plan changed; reload the playlist',
                 );
               }
+              return true;
             }
             // A separate read lease survives release of the playlist's lease.
             const leased = await exclusive(() => {
               signal.throwIfAborted();
-              if (released) return false;
+              if (released || !layoutMatches()) return false;
               entry.users++;
               return true;
             });
@@ -683,29 +699,32 @@ export function createHlsCache(
               done = true;
               await settleLease(() => dropLease(root, dir, entry));
             };
+            let streaming = false;
             try {
               signal.throwIfAborted();
               if (index >= entry.readyCount) {
                 await waitForEntry(
                   entry,
                   signal,
-                  () => index < entry.readyCount || entry.playlist !== playlist,
+                  () =>
+                    index < entry.readyCount || entry.playlist !== published,
                 );
               }
               signal.throwIfAborted();
-              checkPlan();
+              if (!layoutMatches()) return null;
               const file = await Deno.open(segmentPath(dir, index));
               // The file belongs to acquisition until the stream is published.
               // Revocation must release it before this operation can settle.
+              let valid = false;
               try {
                 signal.throwIfAborted();
-                checkPlan();
-              } catch (error) {
-                file.close();
-                throw error;
+                valid = layoutMatches();
+              } finally {
+                if (!valid) file.close();
               }
+              if (!valid) return null;
               const reader = file.readable.getReader();
-              return new ReadableStream<Uint8Array>({
+              const stream = new ReadableStream<Uint8Array>({
                 async pull(controller) {
                   try {
                     const next = await reader.read();
@@ -726,9 +745,10 @@ export function createHlsCache(
                   }
                 },
               });
-            } catch (error) {
-              await finish();
-              throw error;
+              streaming = true;
+              return stream;
+            } finally {
+              if (!streaming) await finish();
             }
           });
         },

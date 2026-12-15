@@ -1,10 +1,20 @@
-import { assertEquals } from '@std/assert';
+import { assertEquals, assertMatch, assertNotEquals } from '@std/assert';
 import {
   estimateBandwidth,
+  hlsLayoutId,
   planFixedSegments,
   planRemuxSegments,
   targetDuration,
 } from '../src/hls-plan.ts';
+
+Deno.test('HLS layout IDs identify the ordered published durations', () => {
+  const early = hlsLayoutId([16, 16]);
+  assertMatch(early, /^[a-f0-9]{12}$/);
+  assertEquals(early, hlsLayoutId([16, 16]));
+  const actual = hlsLayoutId([10, 10, 12.2]);
+  assertNotEquals(early, actual);
+  assertNotEquals(actual, hlsLayoutId([10, 12.2, 10]));
+});
 
 Deno.test('HLS fixed segment planning covers the video without an empty tail', () => {
   assertEquals(planFixedSegments(20, 10), [10, 10]);

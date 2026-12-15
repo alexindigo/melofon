@@ -80,9 +80,9 @@ import {
 import type { State } from './state.ts';
 import {
   createHlsCache,
+  type HlsDimensions,
   hlsDimensions,
   type HlsEncodingSettings,
-  type HlsFacts,
   type HlsOptions,
   type HlsPublisher,
   hlsSegmentSignal,
@@ -1011,7 +1011,7 @@ async function scanHlsTiming(
 async function probeDimensions(
   path: string,
   signal: AbortSignal,
-): Promise<HlsFacts | null> {
+): Promise<HlsDimensions | null> {
   using _heartbeat = acquireHeartbeat();
   try {
     await using input = await Demuxer.open(path, {
@@ -1128,7 +1128,7 @@ export function createMedia(
     publish: HlsPublisher,
     signal: AbortSignal,
     source: HlsSourceFacts,
-  ): Promise<HlsFacts | null> {
+  ): Promise<HlsDimensions | null> {
     using _heartbeat = acquireHeartbeat();
     try {
       signal.throwIfAborted();

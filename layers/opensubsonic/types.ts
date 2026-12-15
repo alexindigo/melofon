@@ -446,6 +446,7 @@ export interface HatContext {
         {
           width: number;
           height: number;
+          layoutId: string;
           bandwidth: number;
           complete: boolean;
           targetDuration: number;
@@ -453,6 +454,7 @@ export interface HatContext {
           segment(
             index: number,
             signal?: AbortSignal,
+            expectedLayout?: string,
           ): Promise<ReadableStream<Uint8Array> | null>;
           release(): Promise<void>;
         }[] | null
@@ -466,6 +468,7 @@ export interface HatContext {
         {
           width: number;
           height: number;
+          layoutId: string;
           bandwidth: number;
           complete: boolean;
           targetDuration: number;
@@ -473,6 +476,7 @@ export interface HatContext {
           segment(
             index: number,
             signal?: AbortSignal,
+            expectedLayout?: string,
           ): Promise<ReadableStream<Uint8Array> | null>;
           release(): Promise<void>;
         } | null

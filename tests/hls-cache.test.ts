@@ -256,6 +256,7 @@ for (
       await early.release();
       assert(invalidated instanceof Error, 'the stale view cannot serve bytes');
 
+      let layoutId: string | undefined;
       for (const restart of [false, true]) {
         if (restart) {
           await cache.close();
@@ -266,7 +267,20 @@ for (
         try {
           assertEquals(view.segments, actual.map((duration) => ({ duration })));
           assertEquals(view.targetDuration, target);
-          const tail = await view.segment(actual.length - 1);
+          if (restart) assertEquals(view.layoutId, layoutId);
+          layoutId = view.layoutId;
+          if (reason !== 'target duration') {
+            assert(early.layoutId !== layoutId);
+            assertEquals(
+              await view.segment(1, undefined, early.layoutId),
+              null,
+            );
+          }
+          const tail = await view.segment(
+            actual.length - 1,
+            undefined,
+            layoutId,
+          );
           assert(tail);
           assertEquals(
             await new Response(tail).text(),

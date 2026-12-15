@@ -3,6 +3,8 @@ import { queryFields } from './input.ts';
 import type { HatContext, HatRequest, HlsOptions, HlsView } from './types.ts';
 import { getVideo } from './video.ts';
 
+const renditionFields = ['bitRateKbps', 'size', 'audioTrack'];
+
 function integer(raw: string, minimum: number): number | undefined {
   const value = Number(raw);
   if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value < minimum) {
@@ -15,11 +17,10 @@ function renditionInteger(raw: string, minimum: number, field: string): number {
   return integer(raw, minimum) ?? invalidField(field, `Invalid HLS ${field}`);
 }
 
-/** Only media selection travels in links. Authentication stays in headers. */
 export function hlsOptions(request: HatRequest, master = true): HlsOptions[] {
   const params = queryFields(
     new URL(request._raw.url).searchParams,
-    ['bitRateKbps', 'size', 'audioTrack'],
+    master ? renditionFields : [...renditionFields, 'layout'],
     master ? 'bitRateKbps' : undefined,
   );
   const track = params.get('audioTrack');
@@ -65,6 +66,7 @@ export function hlsOptions(request: HatRequest, master = true): HlsOptions[] {
   });
 }
 
+/** Only media selection travels in links. Authentication stays in headers. */
 export function hlsQuery(option: HlsOptions): string {
   const params = new URLSearchParams();
   if (option.kbps !== undefined) {
@@ -146,10 +148,13 @@ export async function hlsPlaylist(request: HatRequest, context: HatContext) {
           '#EXT-X-MEDIA-SEQUENCE:0',
           '#EXT-X-PLAYLIST-TYPE:VOD',
         );
+        const segmentQuery = `${
+          query ? `${query}&` : '?'
+        }layout=${view.layoutId}`;
         for (const [index, segment] of view.segments.entries()) {
           lines.push(
             `#EXTINF:${segment.duration},`,
-            `hls/segments/${index}.ts${query}`,
+            `hls/segments/${index}.ts${segmentQuery}`,
           );
         }
         lines.push('#EXT-X-ENDLIST');
@@ -170,11 +175,15 @@ export async function hlsSegment(request: HatRequest, context: HatContext) {
   const index = integer(request.params.index, 0);
   if (index === undefined) fail(404, 'not_found', 'HLS segment not found');
   const options = hlsOptions(request, false);
+  const layout = request.query.get('layout') ?? undefined;
+  if (layout !== undefined && !/^[a-f0-9]{12}$/.test(layout)) {
+    invalidField('layout', 'Invalid HLS layout');
+  }
   const song = await hlsVideo(context, request.params.id, options);
   const signal = context.app.media.hlsSegmentSignal(request._raw.signal);
   try {
     return await withHls(context, song.path, options[0], async (view) => {
-      const body = await view.segment(index, signal).catch(() => {
+      const body = await view.segment(index, signal, layout).catch(() => {
         fail(500, 'internal_error', 'Unable to prepare HLS segment');
       });
       if (!body) fail(404, 'not_found', 'HLS segment not found');

@@ -1,3 +1,11 @@
+import { createHash } from 'node:crypto';
+
+/** Identify the ordered durations exactly as published in the playlist. */
+export function hlsLayoutId(segments: readonly number[]): string {
+  return createHash('sha256').update(JSON.stringify(segments)).digest('hex')
+    .slice(0, 12);
+}
+
 /** Plan on the video timeline, starting at the first displayed frame. */
 export function planFixedSegments(
   durationSec: number,

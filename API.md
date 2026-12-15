@@ -1294,13 +1294,17 @@ Example query from `tests/api-hls.test.ts`:
 
 **Signed in.** Fetch a zero-based segment by nonnegative safe integer
 index. Follow the segment URL from the media playlist, keeping its
-rendition query: `bitRateKbps`, `size`, `audioTrack` as above, but no
-repetitions. A listed segment that is still being prepared waits for the
-shared producer for up to 30 seconds. A disconnect cancels that request's
-wait. 200 `video/MP2T` bytes, `Cache-Control: no-store`. Invalid rendition
-parameters give `invalid_field`; malformed or out-of-range indexes and unknown
-videos give `not_found`. Media preparation failure or timeout can give
-`internal_error`.
+rendition query (`bitRateKbps`, `size`, `audioTrack` as above) and its
+opaque `layout` query parameter. No query parameter may be repeated.
+If the published layout changes, a segment URL from the old layout gives
+404 `not_found`; fetch the playlist again to get current URLs. Direct
+requests without `layout` use the current layout. A listed segment that is
+still being prepared waits for the shared producer for up to 30 seconds.
+A disconnect cancels that request's wait. 200 `video/MP2T` bytes,
+`Cache-Control: no-store`. Invalid rendition parameters or a malformed
+`layout` give `invalid_field`; malformed or out-of-range indexes and
+unknown videos give `not_found`. Media preparation failure or timeout can
+give `internal_error`.
 
 ### Players and speakers
 

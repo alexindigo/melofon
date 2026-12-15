@@ -121,7 +121,7 @@ async function setup(cache?: ReturnType<typeof createHlsCache>) {
     );
     assert(
       [...child.searchParams.keys()].every((key) =>
-        ['bitRateKbps', 'size', 'audioTrack'].includes(key)
+        ['bitRateKbps', 'size', 'audioTrack', 'layout'].includes(key)
       ),
     );
     assert(!uri.includes(cookie) && !uri.includes(bearer));
@@ -183,8 +183,8 @@ Deno.test('both HLS APIs serve the same cold VOD plan and hold listed segments u
     if (!view) return null;
     return {
       ...view,
-      segment(index, signal) {
-        const result = view.segment(index, signal);
+      segment(index, signal, expectedLayout) {
+        const result = view.segment(index, signal, expectedLayout);
         if (index === 1) {
           assert(signal instanceof AbortSignal);
           assertEquals(signal, args[3]?.signal, 'one deadline for both waits');
@@ -288,6 +288,130 @@ Deno.test('both HLS APIs serve the same cold VOD plan and hold listed segments u
     assertEquals(await (await fetch(rest)).text(), restText);
   } finally {
     publishLast.resolve();
+    for (const result of await Promise.allSettled(pending)) {
+      if (result.status === 'fulfilled' && !result.value.bodyUsed) {
+        await result.value.body?.cancel();
+      }
+    }
+    await t.close();
+  }
+});
+
+Deno.test('both HLS APIs reject segment URLs from a replaced VOD layout', async () => {
+  const finishMux = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<void>();
+  const facts = { width: 160, height: 120 };
+  const durations = [10, 10, 12.2];
+  const cache = createHlsCache(
+    async (_path, dir, _options, _settings, publish) => {
+      publish.plan(facts, [16, 16], 200_000);
+      await finishMux.promise;
+      const manifest = ['#EXTM3U', '#EXT-X-TARGETDURATION:12'];
+      for (const [index, duration] of durations.entries()) {
+        await Deno.writeTextFile(`${dir}/seg${index}.ts`, `muxed ${index}`);
+        manifest.push(`#EXTINF:${duration},`, `seg${index}.ts`);
+      }
+      await Deno.writeTextFile(
+        `${dir}/index.m3u8`,
+        [...manifest, '#EXT-X-ENDLIST', ''].join('\n'),
+      );
+      return facts;
+    },
+    () => Promise.resolve(facts),
+  );
+  const acquire = cache.hls;
+  let waitingCount = 0;
+  cache.hls = async (...args) => {
+    const view = await acquire(...args);
+    if (!view) return null;
+    const segment: typeof view.segment = (...args) => {
+      const result = view.segment(...args);
+      if (++waitingCount === 2) waiting.resolve();
+      return result;
+    };
+    return { ...view, segment };
+  };
+
+  const t = await setup(cache);
+  const native = new URL(t.route(), t.f.origin);
+  const rest = new URL('/rest/hls.m3u8', t.f.origin);
+  rest.search = new URLSearchParams({
+    id: t.video.id,
+    u: 'admin',
+    p: t.f.cfg.password!,
+    v: '1.16.1',
+    c: 'hls-test',
+  }).toString();
+  const clients = [
+    { parent: native, read: (url: URL) => t.read(url, t.bearer) },
+    { parent: rest, read: (url: URL) => fetch(url) },
+  ];
+  const pending: Promise<Response>[] = [];
+  try {
+    const stale = [];
+    for (const { parent, read } of clients) {
+      const response = await read(parent);
+      assertEquals(response.status, 200);
+      const text = await response.text();
+      assertEquals(text.match(/^#EXTINF:.*$/gm), [
+        '#EXTINF:16,',
+        '#EXTINF:16,',
+      ]);
+      stale.push(new URL(uris(text)[1], parent));
+    }
+    for (const [index, client] of clients.entries()) {
+      pending.push(client.read(stale[index]));
+    }
+    await Promise.race([
+      waiting.promise,
+      ...pending.map(async (request) => {
+        const response = await request;
+        throw new Error(`Unfinished HLS segment returned ${response.status}`);
+      }),
+    ]);
+    finishMux.resolve();
+    const inFlight = await Promise.all(pending);
+
+    for (const [index, { parent, read }] of clients.entries()) {
+      const expired = await read(stale[index]);
+      const expiredStatus = expired.status;
+      await expired.body?.cancel();
+      assertEquals(expiredStatus, 404, 'old URL requested after replacement');
+      assertEquals(inFlight[index].status, 404, 'old URL waiting during mux');
+
+      const response = await read(parent);
+      assertEquals(response.status, 200);
+      const text = await response.text();
+      assertEquals(
+        text.match(/^#EXTINF:.*$/gm),
+        durations.map((duration) => `#EXTINF:${duration},`),
+      );
+      const freshUrl = new URL(uris(text)[1], parent);
+      const freshLayout = freshUrl.searchParams.get('layout');
+      assert(freshLayout);
+      assert(stale[index].searchParams.get('layout'));
+      assert(freshLayout !== stale[index].searchParams.get('layout'));
+      const fresh = await read(freshUrl);
+      assertEquals(fresh.status, 200);
+      assertEquals(await fresh.text(), 'muxed 1');
+
+      for (const layouts of [[''], ['wrong'], [freshLayout, freshLayout]]) {
+        const invalid = new URL(freshUrl);
+        invalid.searchParams.delete('layout');
+        for (const layout of layouts) {
+          invalid.searchParams.append('layout', layout);
+        }
+        const response = await read(invalid);
+        if (parent === native) {
+          await error(response, 400, 'invalid_field', 'layout');
+        } else {
+          assertEquals(response.status, 200);
+          assert((await response.text()).includes('Invalid HLS layout'));
+        }
+      }
+    }
+  } finally {
+    finishMux.resolve();
     for (const result of await Promise.allSettled(pending)) {
       if (result.status === 'fulfilled' && !result.value.bodyUsed) {
         await result.value.body?.cancel();

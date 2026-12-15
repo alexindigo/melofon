@@ -53,7 +53,7 @@ export default async (_request: HatRequest, context: HatContext) => {
         for (const [index, segment] of view.segments.entries()) {
           lines.push(`#EXTINF:${segment.duration},`);
           lines.push(
-            `hls/segment.ts?${query}&segmentIndex=${index}&duration=${segment.duration}`,
+            `hls/segment.ts?${query}&segmentIndex=${index}&duration=${segment.duration}&layout=${view.layoutId}`,
           );
         }
         lines.push('#EXT-X-ENDLIST');

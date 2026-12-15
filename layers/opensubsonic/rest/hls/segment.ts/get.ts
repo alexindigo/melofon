@@ -15,6 +15,13 @@ export default async (request: HatRequest, context: HatContext) => {
   if (segmentIndex === null || segmentIndex < 0) {
     return fail(context, 10, 'segmentIndex must be a non-negative integer');
   }
+  const layout = params.get('layout') ?? undefined;
+  if (
+    layout !== undefined &&
+    (!/^[a-f0-9]{12}$/.test(layout) || params.getAll('layout').length !== 1)
+  ) {
+    return fail(context, 10, 'Invalid HLS layout');
+  }
   const option = hlsOptions(
     context,
     params.get('bitRate') ?? params.get('maxBitRate') ?? undefined,
@@ -33,7 +40,7 @@ export default async (request: HatRequest, context: HatContext) => {
     return hlsFailure(context);
   }
   try {
-    const stream = await view.segment(segmentIndex, signal);
+    const stream = await view.segment(segmentIndex, signal, layout);
     return stream
       ? new Response(stream, { headers: { 'content-type': 'video/MP2T' } })
       : new Response(null, { status: 404 });

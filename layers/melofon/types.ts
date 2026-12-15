@@ -1109,6 +1109,7 @@ export interface HlsOptions {
 export interface HlsView {
   width: number;
   height: number;
+  layoutId: string;
   bandwidth: number;
   complete: boolean;
   targetDuration: number;
@@ -1116,6 +1117,7 @@ export interface HlsView {
   segment(
     index: number,
     signal?: AbortSignal,
+    expectedLayout?: string,
   ): Promise<ReadableStream<Uint8Array> | null>;
   release(): Promise<void>;
 }
