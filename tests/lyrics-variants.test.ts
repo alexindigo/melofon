@@ -181,12 +181,14 @@ Deno.test('lyrics proposal identity distinguishes timing/language while legacy i
   );
   const entries = [plain, timed, translated];
   const proposal = {
+    source: 'fixture',
     imageHash: await lyricsCollectionHash(entries),
     details: { lyrics: { entries } },
   };
   assertEquals(await normalizeLyricsProposal(proposal, 10000), entries);
   assertEquals(
     await normalizeLyricsProposal({
+      source: 'local',
       imageHash: await lyricsHash(plain),
       details: { lyrics: { entry: plain } },
     }, 10000),
@@ -231,11 +233,16 @@ Deno.test('lyrics acceptance collapses only exact normalized duplicates without 
   const hash = await lyricsCollectionHash(entries);
   const uniqueHash = await lyricsCollectionHash([rich, plain, timed]);
   assertNotEquals(hash, uniqueHash);
-  const proposal = { imageHash: hash, details: { lyrics: { entries } } };
+  const proposal = {
+    source: 'fixture',
+    imageHash: hash,
+    details: { lyrics: { entries } },
+  };
   assertEquals(await normalizeLyricsProposal(proposal, 10000), before);
   // Even an acceptance that would collapse to one must validate the full original.
   const duplicates = [rich, structuredClone(rich)];
   const duplicateProposal = {
+    source: 'fixture',
     imageHash: await lyricsCollectionHash(duplicates),
     details: { lyrics: { entries: duplicates } },
   };
@@ -249,6 +256,39 @@ Deno.test('lyrics acceptance collapses only exact normalized duplicates without 
       ...proposal,
       imageHash: uniqueHash,
     }, 10000)
+  );
+});
+
+Deno.test('lyrics proposal budget measures local entries and the full provider proposal', async () => {
+  const payload = { entry: plain };
+  const limit = new TextEncoder().encode(JSON.stringify(payload)).length;
+  const detail = {
+    ...payload,
+    origin: 'song.txt',
+    bytes: Buffer.from(plain.lines[0].text).toString('base64'),
+  };
+  const local = {
+    source: 'local',
+    imageHash: await lyricsHash(plain),
+    details: { lyrics: detail },
+  };
+  const provider = {
+    ...local,
+    source: 'fixture',
+    details: {
+      lyrics: { ...payload, origin: 'https://fixture.invalid/lyrics' },
+    },
+  };
+  await assertRejects(
+    () => normalizeLyricsProposal(provider, limit),
+    Error,
+    'exceed lyrics.maxBytes',
+  );
+  assertEquals(await normalizeLyricsProposal(local, limit), [plain]);
+  await assertRejects(
+    () => normalizeLyricsProposal(local, limit - 1),
+    Error,
+    'exceed lyrics.maxBytes',
   );
 });
 

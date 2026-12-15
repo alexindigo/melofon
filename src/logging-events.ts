@@ -74,6 +74,7 @@ export interface EventFacts {
   };
   lookup_plugin_log: { plugin: string; payload: unknown };
   lookup_failed: { plugin: string } & ErrorFacts;
+  lyrics_cleanup_failed: { path: string } & ErrorFacts;
   podcast_failed: ErrorFacts;
   artwork_facts_failed: { sourceHash?: string } & ErrorFacts;
   radio_artwork_unavailable: {
@@ -325,6 +326,12 @@ export const events: Record<EventId, EventDefinition> = {
     'error',
     'Lookup failed',
     'plugin error',
+  ),
+  lyrics_cleanup_failed: definition(
+    'lookups',
+    'warn',
+    'Could not remove lyrics staging file after publication',
+    'path error',
   ),
   podcast_failed: definition(
     'podcasts',

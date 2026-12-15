@@ -348,6 +348,32 @@ Deno.test('H5 HTTP transcoding: fitted MP3 bitrate matches the delivered CBR str
   }
 });
 
+Deno.test('H5 transcoding: a low MP3 bitrate cap delivers the compatible sample rate', async () => {
+  const s = await setupH5();
+  try {
+    const result = await decision(
+      s,
+      info({ maxTranscodingAudioBitrate: 24000 }),
+    );
+    assertEquals(result.status, 'ok');
+    const d = result.transcodeDecision;
+    assertEquals(d.canTranscode, true);
+    const output = await stream(s, d.transcodeParams);
+    await decoded(s, output, 'mp3');
+    const actual = await s.media.describeAudio(`${s.dir}/returned-audio`);
+    assertEquals(
+      [d.transcodeStream.audioSamplerate, d.transcodeStream.audioBitrate],
+      [24000, 24000],
+    );
+    assertEquals([actual?.audioSamplerate, actual?.audioBitrate], [
+      24000,
+      24000,
+    ]);
+  } finally {
+    await s.close();
+  }
+});
+
 Deno.test('H5 transcoding: required errors, invalid ClientInfo, media types and incompatible profiles', async () => {
   const s = await setupH5();
   try {

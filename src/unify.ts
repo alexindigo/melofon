@@ -511,7 +511,6 @@ async function unifyLyrics(
     }
     return errors;
   }
-  let failure: { error: unknown } | undefined;
   try {
     signal.throwIfAborted();
     const originalMedia = await backUpFile(song.path, beforeStat);
@@ -553,7 +552,6 @@ async function unifyLyrics(
     for (const [path, stat] of sideStats) await backUpFile(path, stat);
     await access(library.path, constants.W_OK);
     await access(song.path, constants.W_OK);
-    await unchanged(song.path, beforeStat);
     for (const side of sides) {
       await unchanged(side.destination, sideStats.get(side.destination));
     }
@@ -563,6 +561,7 @@ async function unifyLyrics(
       !isDeepStrictEqual(await lyricsSidecars(song.path), [...sideStats.keys()])
     ) throw new Error('Sidecars changed before lyrics publication');
     await store.candidates.assertLyricsSelectionCurrent(candidate);
+    await unchanged(song.path, beforeStat);
     signal.throwIfAborted();
     await Deno.rename(temporary, song.path);
     modified.set(song.path, publishedStat);
@@ -593,6 +592,7 @@ async function unifyLyrics(
         throw new Error('Published sidecar differs from chosen lyrics');
       }
     }
+    signal.throwIfAborted();
     await store.candidates.finishLyricsSelection(candidate);
   } catch (error) {
     const errors = await restoreFiles();
@@ -602,18 +602,23 @@ async function unifyLyrics(
         log.event('lookup_failed', { plugin: 'core.unify', error });
       }
     }
-    failure = {
-      error: errors.length
-        ? new AggregateError([error, ...errors], 'Lyrics rollback failed')
-        : error,
-    };
+    await releaseOrThrow(
+      releases,
+      'Lyrics staging cleanup failed',
+      {
+        error: errors.length
+          ? new AggregateError([error, ...errors], 'Lyrics rollback failed')
+          : error,
+      },
+      releases.pending().filter((path) => !keep.has(path)),
+    );
+    return;
   }
-  await releaseOrThrow(
-    releases,
-    'Lyrics staging cleanup failed',
-    failure,
-    releases.pending().filter((path) => !keep.has(path)),
-  );
+  const { failed } = await releases.release();
+  const log = scopedLog('unify');
+  for (const { name: path, error } of failed) {
+    log.event('lyrics_cleanup_failed', { path, error });
+  }
 }
 
 export function createUnify(

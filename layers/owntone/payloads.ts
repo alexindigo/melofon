@@ -252,12 +252,19 @@ export function albumArtistLabel(
 }
 
 /** Allocations name identity; the domain owner decides current existence. */
+export async function findAlbumWithSongsByWire(
+  app: HatContext['app'],
+  wire: string,
+) {
+  const id = await coreIdByWire(app, 'album', wire);
+  return id === null ? null : app.library.getAlbum(id);
+}
+
 export async function findAlbumByWire(
   app: HatContext['app'],
   wire: string,
 ): Promise<AlbumRow | null> {
-  const id = await coreIdByWire(app, 'album', wire);
-  return id === null ? null : (await app.library.getAlbum(id))?.album ?? null;
+  return (await findAlbumWithSongsByWire(app, wire))?.album ?? null;
 }
 
 /** Resolve the wire identity, then recheck current catalog existence. */
@@ -297,18 +304,25 @@ export async function findPlaylistByWire(
 
 /** Album artist for payload building, cached per request (one getAlbum per
  * unique album id). */
-export function albumArtistResolver(app: HatContext['app']) {
-  const cache = new Map<string, { id: string; name: string } | null>();
-  return async (albumId: string | null) => {
+export function albumArtistResolver(
+  app: HatContext['app'],
+  album?: AlbumRow,
+) {
+  const cache = new Map<
+    string,
+    Promise<ReturnType<typeof albumArtistLabel> | null>
+  >();
+  if (album) cache.set(album.id, Promise.resolve(albumArtistLabel(album)));
+  return async function resolveAlbumArtist(albumId: string | null) {
     if (albumId === null) return null;
-    if (!cache.has(albumId)) {
-      const got = await app.library.getAlbum(albumId);
-      cache.set(
-        albumId,
-        got === null ? null : albumArtistLabel(got.album),
+    let lookup = cache.get(albumId);
+    if (lookup === undefined) {
+      lookup = app.library.getAlbum(albumId).then((got) =>
+        got === null ? null : albumArtistLabel(got.album)
       );
+      cache.set(albumId, lookup);
     }
-    return cache.get(albumId) ?? null;
+    return await lookup;
   };
 }
 
@@ -343,8 +357,12 @@ export function albumPayloads(
   return Promise.all(albums.map((album) => albumPayload(app, album, ids)));
 }
 
-export async function trackPayloads(app: HatContext['app'], songs: SongRow[]) {
-  const resolveArtist = albumArtistResolver(app);
+export async function trackPayloads(
+  app: HatContext['app'],
+  songs: SongRow[],
+  album?: AlbumRow,
+) {
+  const resolveArtist = albumArtistResolver(app, album);
   const artists = await Promise.all(
     songs.map((song) => resolveArtist(song.albumId)),
   );

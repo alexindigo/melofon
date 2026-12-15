@@ -375,13 +375,18 @@ export function sameLyricsVariants(
 
 /** Validate the complete kept proposal before applying any requested selection. */
 export async function normalizeLyricsProposal(
-  candidate: Pick<Candidate, 'details' | 'imageHash'>,
+  candidate: Pick<Candidate, 'source' | 'details' | 'imageHash'>,
   maxBytes: number,
 ): Promise<LyricsEntry[]> {
   const value = candidate.details.lyrics as
     | { entry?: unknown; entries?: unknown }
     | undefined;
-  if (!value || utf8(JSON.stringify(value)) > maxBytes) {
+  // Local source snapshots retain the original bytes separately from the
+  // selectable text. Provider proposals still count their full envelope.
+  const payload = candidate.source === 'local' && value
+    ? { entry: value.entry, entries: value.entries }
+    : value;
+  if (!value || utf8(JSON.stringify(payload)) > maxBytes) {
     throw new Error('Candidate lyrics are missing or exceed lyrics.maxBytes');
   }
   if ('entry' in value && 'entries' in value) {

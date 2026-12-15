@@ -219,6 +219,39 @@ Deno.test('A3 album labels distinguish real Various Artists and merge evidenced 
   });
 });
 
+Deno.test('OwnTone track pages load album facts once per album', async (t) => {
+  await setup(async (s) => {
+    const albums = rows(await s.get('library/albums'));
+    const multi = albums.find((album) => album.name === 'Multi')!;
+    const getAlbum = s.library.getAlbum;
+    const loaded: string[] = [];
+    s.library.getAlbum = function countAlbumLoad(id) {
+      loaded.push(id);
+      return getAlbum(id);
+    };
+    await t.step('album tracks reuse the album already fetched', async () => {
+      const tracks = rows(await s.get(`library/albums/${multi.id}/tracks`));
+      assertEquals(tracks.length, 2);
+      for (const track of tracks) checkTrack(track, multi);
+      assertEquals(loaded.splice(0).length, 1);
+    });
+    await t.step(
+      'concurrent search tracks share one lookup per album',
+      async () => {
+        const tracks = rows((await s.get('search?type=tracks&query=')).tracks);
+        assertEquals(tracks.length, 10);
+        const multiTracks = tracks.filter((track) =>
+          track.album_id === multi.id
+        );
+        assertEquals(multiTracks.length, 2);
+        for (const track of multiTracks) checkTrack(track, multi);
+        assertEquals(loaded.length, albums.length);
+        assertEquals(new Set(loaded).size, albums.length);
+      },
+    );
+  });
+});
+
 Deno.test('A3 placeholder ids, artist payloads, membership and paging agree', async () => {
   await setup(async (s) => {
     const all = rows(await s.get('library/artists'));

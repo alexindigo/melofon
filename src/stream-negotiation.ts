@@ -103,6 +103,15 @@ const MPEG_2_MP3_BITRATES = [
   160000,
 ];
 
+function acceptsNumericLimitations(
+  value: number,
+  current: number,
+  limitations: Limitation[],
+): boolean {
+  return Number.isSafeInteger(value) && value > 0 && value <= current &&
+    limitations.every((lim) => satisfies(value, lim));
+}
+
 function fitNumericLimitations(
   current: number,
   limitations: Limitation[],
@@ -110,9 +119,8 @@ function fitNumericLimitations(
 ): number | undefined {
   const domain = supported?.length ? supported : undefined;
   const accepts = (value: number) =>
-    Number.isSafeInteger(value) && value > 0 && value <= current &&
     (!domain || domain.includes(value)) &&
-    limitations.every((lim) => satisfies(value, lim));
+    acceptsNumericLimitations(value, current, limitations);
   if (accepts(current)) return current;
 
   // Finite encoder domains are authoritative. Otherwise the greatest allowed
@@ -144,34 +152,54 @@ function fitTarget(
   limitations: Limitation[],
   profile: AudioProfile,
 ): AudioDetails | undefined {
-  const fitted = { ...target };
-  for (
-    const key of ['audioChannels', 'audioSamplerate', 'audioBitrate'] as const
-  ) {
-    const current = target[key];
-    if (current === undefined) return undefined;
-    let supported: number[] | null | undefined;
-    if (key === 'audioChannels') supported = profile.channelCounts;
-    else if (key === 'audioSamplerate') supported = profile.sampleRates;
-    else if (profile.format === 'mp3') {
-      supported = fitted.audioSamplerate! <= 24000
-        ? MPEG_2_MP3_BITRATES
-        : MPEG_1_MP3_BITRATES;
-    }
-    const value = fitNumericLimitations(
-      current,
-      limitations.filter((lim) => lim.name === key),
-      supported,
+  const {
+    audioChannels: channels,
+    audioSamplerate: preferredRate,
+    audioBitrate: bitrateCap,
+  } = target;
+  if (
+    channels === undefined || preferredRate === undefined ||
+    bitrateCap === undefined
+  ) return undefined;
+  const audioChannels = fitNumericLimitations(
+    channels,
+    limitations.filter((lim) => lim.name === 'audioChannels'),
+    profile.channelCounts,
+  );
+  if (audioChannels === undefined) return undefined;
+  const rateLimits = limitations.filter((lim) =>
+    lim.name === 'audioSamplerate'
+  );
+  const bitrateLimits = limitations.filter((lim) =>
+    lim.name === 'audioBitrate'
+  );
+  const mp3 = profile.format === 'mp3';
+  // Keep the existing downward preference from the nearest encoder rate.
+  // MP3 can require a lower MPEG frame rate to reach a compatible bitrate.
+  const rates = mp3 && profile.sampleRates?.length
+    ? profile.sampleRates.filter((rate) =>
+      acceptsNumericLimitations(rate, preferredRate, rateLimits)
+    ).sort((a, b) => b - a)
+    : [fitNumericLimitations(preferredRate, rateLimits, profile.sampleRates)];
+  for (const audioSamplerate of rates) {
+    if (audioSamplerate === undefined) continue;
+    const audioBitrate = fitNumericLimitations(
+      bitrateCap,
+      bitrateLimits,
+      mp3
+        ? (audioSamplerate <= 24000 ? MPEG_2_MP3_BITRATES : MPEG_1_MP3_BITRATES)
+        : undefined,
     );
-    if (value === undefined) return undefined;
-    fitted[key] = value;
+    if (audioBitrate === undefined) continue;
+    const fitted = { ...target, audioChannels, audioSamplerate, audioBitrate };
+    // Transcodes must satisfy even optional limitations and nonnumeric facts.
+    if (
+      limitations.every((lim) =>
+        satisfies(fitted[lim.name as keyof AudioDetails], lim)
+      )
+    ) return fitted;
   }
-  // Transcodes must satisfy even optional limitations and nonnumeric facts.
-  return limitations.every((lim) =>
-      satisfies(fitted[lim.name as keyof AudioDetails], lim)
-    )
-    ? fitted
-    : undefined;
+  return undefined;
 }
 
 export function negotiate(

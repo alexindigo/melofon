@@ -16,6 +16,7 @@ import {
   lyricsHash,
   lyricsSidecarPath,
   lyricsSidecars,
+  type LyricsSource,
   sameLyricsVariants,
   serializeLyrics,
 } from '../src/lyrics.ts';
@@ -29,8 +30,10 @@ import { writeTags } from '../src/tags.ts';
 import { createUnify } from '../src/unify.ts';
 import { createDecisions } from '../src/decisions.ts';
 import { createLookupRunner } from '../src/lookups/runner.ts';
+import { appLogger, installLogger } from '../src/logging.ts';
 import { rawSql } from '../src/store/testing.ts';
 import { eventually } from './helpers/lookup.ts';
+import { captureLogs } from './helpers/logging.ts';
 import { vorbisVendor } from './helpers/vorbis-vendor.ts';
 import { lookupLyrics, lyricsLookupPlugin } from './helpers/lyrics-lookup.ts';
 import { apiFixture } from './helpers/api.ts';
@@ -1220,6 +1223,164 @@ Deno.test('lyrics publication checks for rejection after staging and before the 
   } finally {
     Deno.readDir = readDir;
     Deno.rename = rename;
+    await s.close();
+  }
+});
+
+Deno.test('lyrics publication preserves a song edited during the final selection lookup', async () => {
+  const s = await setup((root) => writableFixture(root, 'mp3', false));
+  const assertCurrent = s.store.candidates.assertLyricsSelectionCurrent;
+  try {
+    const [song] = await s.songs();
+    const before = await lyricsFixtureFiles(s.root);
+    const edit = Buffer.concat([
+      Buffer.from(before[song.path], 'base64'),
+      Buffer.from([1, 2, 3]),
+    ]);
+    const job = await claimPlainLyrics(s, song.id);
+    s.store.candidates.assertLyricsSelectionCurrent = async function editSong(
+      candidate,
+    ) {
+      await assertCurrent(candidate);
+      await Deno.writeFile(song.path, edit);
+    };
+    await assertRejects(
+      () => createUnify(s.store)(job, new AbortController().signal),
+      Error,
+      'File changed before lyrics publication',
+    );
+    assertEquals(await lyricsFixtureFiles(s.root), {
+      ...before,
+      [song.path]: edit.toString('base64'),
+    });
+    assertEquals((await s.store.candidates.byId(job.factsHash))?.state, 'open');
+  } finally {
+    s.store.candidates.assertLyricsSelectionCurrent = assertCurrent;
+    await s.close();
+  }
+});
+
+async function claimPlainLyrics(
+  s: Awaited<ReturnType<typeof setup>>,
+  songId: string,
+) {
+  const candidate = (await s.store.candidates.candidatesFor('song', songId))
+    .find((choice) => choice.origin === 'song.TXT');
+  assert(candidate);
+  await createDecisions(s.store).accept(candidate.id);
+  const job = await s.store.lookups.claimNext('core.unify');
+  assert(job);
+  return job;
+}
+
+Deno.test('lyrics publication rolls back when aborted during published sidecar readback', async () => {
+  const s = await setup((root) => writableFixture(root, 'mp3', false));
+  const open = Deno.open;
+  try {
+    const [song] = await s.songs();
+    const before = await lyricsFixtureFiles(s.root);
+    const job = await claimPlainLyrics(s, song.id);
+    const controller = new AbortController();
+    const reason = new Error('Aborted during published sidecar readback');
+    Deno.open = async function abortDuringReadback(path, options) {
+      const file = await open(path, options);
+      if (path === `${s.root}/song.txt` && options?.read) {
+        controller.abort(reason);
+      }
+      return file;
+    };
+    await assertRejects(
+      () => createUnify(s.store)(job, controller.signal),
+      Error,
+      reason.message,
+    );
+    assertEquals(controller.signal.reason, reason);
+    assertEquals(await lyricsFixtureFiles(s.root), before);
+    assertEquals((await s.store.candidates.byId(job.factsHash))?.state, 'open');
+  } finally {
+    Deno.open = open;
+    await s.close();
+  }
+});
+
+Deno.test('lyrics publication succeeds and logs a backup cleanup failure after commit', async () => {
+  const s = await setup((root) => writableFixture(root, 'mp3', false));
+  const remove = Deno.remove;
+  const previousLog = appLogger();
+  const logs = captureLogs();
+  installLogger(logs.log);
+  try {
+    const [song] = await s.songs();
+    const job = await claimPlainLyrics(s, song.id);
+    let failedBackup: string | undefined;
+    const error = new Error('Injected backup removal failure');
+    Deno.remove = async function failCommittedBackupRemoval(path, options) {
+      if (
+        !failedBackup && String(path).startsWith(`${s.root}/.unify-backup-`)
+      ) {
+        failedBackup = String(path);
+        const candidate = await s.store.candidates.byId(job.factsHash);
+        assertEquals(candidate?.state, 'accepted');
+        throw error;
+      }
+      await remove(path, options);
+    };
+    await createUnify(s.store)(job, new AbortController().signal);
+    assert(failedBackup);
+    assert((await Deno.stat(failedBackup)).isFile);
+    assertEquals(
+      (await s.store.candidates.byId(job.factsHash))?.state,
+      'accepted',
+    );
+    assertEquals(
+      await Deno.readTextFile(`${s.root}/song.txt`),
+      'Chosen plain\n\nLast',
+    );
+    const [report] = logs.records().filter((record) =>
+      record.event === 'lyrics_cleanup_failed'
+    );
+    assertEquals(report?.path, failedBackup);
+    assertEquals(JSON.parse(report.error).message, error.message);
+  } finally {
+    Deno.remove = remove;
+    installLogger(previousLog);
+    await s.close();
+  }
+});
+
+Deno.test('lyrics publication accepts a local sidecar whose archived bytes exceed the proposal budget', async () => {
+  const text = 'A line of local lyrics\n'.repeat(24).trimEnd();
+  const s = await setup(async (root) => {
+    await writableFixture(root, 'mp3', false);
+    await Deno.writeTextFile(`${root}/song.TXT`, text);
+  });
+  try {
+    const [song] = await s.songs();
+    const candidate = (await s.store.candidates.candidatesFor('song', song.id))
+      .find((choice) => choice.origin === 'song.TXT');
+    assert(candidate);
+    const { bytes, ...payload } = candidate.details.lyrics as LyricsSource;
+    assertEquals(bytes, Buffer.from(text).toString('base64'));
+    const size = (value: unknown) =>
+      new TextEncoder().encode(JSON.stringify(value)).length;
+    const limit = size(payload);
+    assert(size(candidate.details.lyrics) > limit);
+    await s.state.set('lyrics.maxBytes', String(limit));
+    const job = await claimPlainLyrics(s, song.id);
+    await createUnify(s.store)(job, new AbortController().signal);
+    assertEquals(
+      (await s.store.candidates.byId(job.factsHash))?.state,
+      'accepted',
+    );
+    assertEquals(await Deno.readTextFile(`${s.root}/song.txt`), text);
+    assertEquals(
+      (await s.library.lyricsBySongId(song.id))[0].lines.map((line) =>
+        line.text
+      )
+        .join('\n'),
+      text,
+    );
+  } finally {
     await s.close();
   }
 });

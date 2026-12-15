@@ -243,8 +243,29 @@ Deno.test('negotiation: MP3 bitrate table follows the fitted MPEG frame sample r
     limitation('audioBitrate', 'LessThanEqual', ['24000']),
   ]);
   f.profiles[0].sampleRates!.push(22050, 24000);
-  assertEquals(decide(f).transcodeStream?.audioBitrate, 24000);
-  f.info.codecProfiles![0].limitations!.shift();
+  for (
+    const limits of [
+      f.info.codecProfiles![0].limitations!,
+      [limitation('audioBitrate', 'LessThanEqual', ['24000'])],
+    ]
+  ) {
+    f.info.codecProfiles![0].limitations = limits;
+    const stream = decide(f).transcodeStream;
+    assertEquals({
+      audioSamplerate: stream?.audioSamplerate,
+      audioBitrate: stream?.audioBitrate,
+    }, {
+      audioSamplerate: 24000,
+      audioBitrate: 24000,
+    });
+  }
+  f.info.codecProfiles![0].limitations = [
+    limitation('audioBitrate', 'LessThanEqual', ['32000']),
+  ];
+  assertEquals(decide(f).transcodeStream?.audioSamplerate, 48000);
+  f.info.codecProfiles![0].limitations.push(
+    limitation('audioBitrate', 'LessThanEqual', ['7999']),
+  );
   assertEquals(decide(f).canTranscode, false);
 });
 
