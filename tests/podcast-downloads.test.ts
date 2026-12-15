@@ -292,6 +292,9 @@ for (const mode of ['get', 'raw', 'download', 'transcode'] as const) {
       await s.podcasts.download(episode.id);
       await s.podcasts.idle();
       const streamId = (await s.podcasts.episode(episode.id))!.streamId!;
+      const firstDuration = mode === 'transcode'
+        ? await podcastOpusPcmSize(s, streamId, 'first')
+        : undefined;
       s.stream.source = async function heldSource(id) {
         const lease = await source(id);
         assert(lease);
@@ -310,7 +313,11 @@ for (const mode of ['get', 'raw', 'download', 'transcode'] as const) {
         }`,
       );
       const oldPath = await acquired.promise;
-      s.audioResponse(await Deno.readFile(`${fixture}/02 - Second Song.mp3`));
+      const replacement = mode === 'transcode'
+        ? { path: 'tests/fixtures/media/clip.flac', type: 'audio/flac' }
+        : { path: `${fixture}/02 - Second Song.mp3`, type: 'audio/mpeg' };
+      const next = await Deno.readFile(replacement.path);
+      s.audioResponse(next, 200, replacement.type);
       await s.podcasts.download(episode.id);
       await s.podcasts.idle();
       const current = await source(streamId);
@@ -325,13 +332,15 @@ for (const mode of ['get', 'raw', 'download', 'transcode'] as const) {
       if (mode === 'transcode') {
         const output = `${s.dir}/old-generation.opus`;
         await Deno.writeFile(output, bytes);
-        assert(await decoded(s.media, output) > 0);
+        assertEquals(await decoded(s.media, output), firstDuration);
+        s.stream.source = source;
+        assert(
+          await podcastOpusPcmSize(s, streamId, 'second') !== firstDuration,
+          'replacement must decode to a distinct duration',
+        );
       } else assertEquals(bytes, s.audio);
       await assertRejects(() => Deno.stat(oldPath), Deno.errors.NotFound);
-      assertEquals(
-        await Deno.readFile(current.path),
-        await Deno.readFile(`${fixture}/02 - Second Song.mp3`),
-      );
+      assertEquals(await Deno.readFile(current.path), next);
     } finally {
       proceed.resolve();
       if (!response && pending) response = await pending.catch(() => undefined);
@@ -340,6 +349,18 @@ for (const mode of ['get', 'raw', 'download', 'transcode'] as const) {
       await s.close();
     }
   });
+}
+
+async function podcastOpusPcmSize(
+  s: Awaited<ReturnType<typeof setup>>,
+  streamId: string,
+  name: string,
+) {
+  const response = await s.call('stream', `&id=${streamId}&format=opus`);
+  assertEquals(response.status, 200);
+  const path = `${s.dir}/${name}.opus`;
+  await Deno.writeFile(path, new Uint8Array(await response.arrayBuffer()));
+  return await decoded(s.media, path);
 }
 
 function expectPodcastPublication(
@@ -443,6 +464,7 @@ Deno.test('podcast automatic queue, cover publication and retention each invalid
 for (const operation of ['episode', 'channel', 'retention'] as const) {
   Deno.test(`podcast ${operation} publishes before failing obsolete-file retirement`, async () => {
     const s = await setup();
+    const remove = Deno.remove;
     try {
       s.feed(feed(item(1) + item(2), false));
       const channel = await s.add();
@@ -452,15 +474,24 @@ for (const operation of ['episode', 'channel', 'retention'] as const) {
         await s.podcasts.idle();
       }
       s.events.length = 0;
-      // A real filesystem failure at the retirement boundary, after durable write.
       const directory = `${s.dataDir}/podcasts/${channel.id}`;
-      await Deno.rename(directory, `${directory}.saved`);
-      await Deno.writeTextFile(directory, 'not a directory');
       const target = episodes[1];
       if (operation === 'retention') {
+        // Keep the candidates readable through validation, then fail the unlink.
+        const path = (await s.podcasts.episode(target.id))!.filePath;
+        Deno.remove = function refuseRetirement(file, options) {
+          if (file === path) {
+            return Promise.reject(
+              new Deno.errors.PermissionDenied('test unlink'),
+            );
+          }
+          return remove(file, options);
+        };
         await s.state.set('podcasts.keepEpisodes', '1');
         await s.podcasts.idle();
       } else {
+        await Deno.rename(directory, `${directory}.saved`);
+        await Deno.writeTextFile(directory, 'not a directory');
         await assertRejects(() =>
           operation === 'episode'
             ? s.podcasts.deleteEpisode(target.id)
@@ -475,6 +506,7 @@ for (const operation of ['episode', 'channel', 'retention'] as const) {
         operation === 'channel' ? null : 'deleted',
       );
     } finally {
+      Deno.remove = remove;
       await s.close();
     }
   });
@@ -529,6 +561,7 @@ async function assertPlayable(
   s: Awaited<ReturnType<typeof setup>>,
   id: string,
   bytes: Uint8Array,
+  contentType = 'audio/mpeg',
 ) {
   const row = (await s.podcasts.episode(id))!;
   assert(row.streamId && row.filePath);
@@ -544,7 +577,7 @@ async function assertPlayable(
   assertEquals(wire.status, row.status);
   assertEquals(wire.size, bytes.length);
   assertEquals(wire.suffix, row.filePath.split('.').pop());
-  assertEquals(wire.contentType, row.contentType);
+  assertEquals(wire.contentType, contentType);
   return row;
 }
 
@@ -556,6 +589,13 @@ Deno.test('failed podcast replacements retain committed bytes and measured facts
     await s.podcasts.download(fresh.id);
     await s.podcasts.idle();
     const committed = await assertPlayable(s, fresh.id, s.audio);
+    s.feed(feed(item(1).replace('type="audio/mpeg"', 'type="audio/flac"')));
+    await s.podcasts.refresh(channel.id);
+    assertEquals(
+      (await s.podcasts.episode(fresh.id))?.contentType,
+      'audio/flac',
+    );
+    await assertPlayable(s, fresh.id, s.audio);
     for (const failure of ['http', 'audio', 'size']) {
       s.audioResponse(
         failure === 'audio' ? new TextEncoder().encode('not audio') : s.audio,
@@ -607,6 +647,7 @@ Deno.test('held podcast replacements keep old streams until unique same and diff
     await s.podcasts.idle();
     let committed = await assertPlayable(s, fresh.id, s.audio);
     let bytes = s.audio;
+    let contentType = 'audio/mpeg';
     for (const type of ['audio/mpeg', 'audio/flac']) {
       const next = await Deno.readFile(
         type === 'audio/mpeg'
@@ -617,7 +658,7 @@ Deno.test('held podcast replacements keep old streams until unique same and diff
       barrier = s.hold();
       await s.podcasts.download(fresh.id);
       await barrier.started;
-      const held = await assertPlayable(s, fresh.id, bytes);
+      const held = await assertPlayable(s, fresh.id, bytes, contentType);
       assertEquals(held.status, 'downloading');
       assertEquals(held.filePath, committed.filePath);
       await s.podcasts.refresh(channel.id);
@@ -627,7 +668,7 @@ Deno.test('held podcast replacements keep old streams until unique same and diff
       );
       barrier.release();
       await s.podcasts.idle();
-      const published = await assertPlayable(s, fresh.id, next);
+      const published = await assertPlayable(s, fresh.id, next, type);
       assertEquals(published.status, 'completed');
       assert(published.filePath !== committed.filePath);
       assertEquals(
@@ -640,6 +681,7 @@ Deno.test('held podcast replacements keep old streams until unique same and diff
       );
       committed = published;
       bytes = next;
+      contentType = type;
     }
   } finally {
     barrier?.release();
@@ -836,6 +878,89 @@ Deno.test('podcast retention counts a committed copy whose latest replacement fa
     assertEquals((await s.podcasts.episode(older.id))?.status, 'deleted');
     await assertRejects(() => Deno.stat(older.filePath!), Deno.errors.NotFound);
   } finally {
+    await s.close();
+  }
+});
+
+Deno.test('podcast retention keeps the older download when the newest file was removed externally', async () => {
+  const s = await setup();
+  try {
+    s.feed(feed(item(1) + item(2), false));
+    const channel = await s.add();
+    const rows = await s.podcasts.episodes(channel.id);
+    for (const row of rows) await s.podcasts.download(row.id);
+    await s.podcasts.idle();
+    const newest = await assertPlayable(s, rows[0].id, s.audio);
+    await Deno.remove(newest.filePath!);
+    await s.state.set('podcasts.keepEpisodes', '1');
+    await s.podcasts.idle();
+    await assertPlayable(s, rows[1].id, s.audio);
+  } finally {
+    await s.close();
+  }
+});
+
+Deno.test('podcast retention leaves older files alone when the newest file cannot be validated', async () => {
+  const s = await setup();
+  const lstat = Deno.lstat;
+  try {
+    s.feed(feed(item(1) + item(2) + item(3), false));
+    const channel = await s.add();
+    const rows = await s.podcasts.episodes(channel.id);
+    for (const row of rows) await s.podcasts.download(row.id);
+    await s.podcasts.idle();
+    const newest = await assertPlayable(s, rows[0].id, s.audio);
+    Deno.lstat = function failNewestValidation(path) {
+      if (path === newest.filePath) {
+        return Promise.reject(new Deno.errors.PermissionDenied('test lstat'));
+      }
+      return lstat(path);
+    };
+    await s.state.set('podcasts.keepEpisodes', '1');
+    await s.podcasts.idle();
+    await assertPlayable(s, rows[1].id, s.audio);
+    await assertPlayable(s, rows[2].id, s.audio);
+  } finally {
+    Deno.lstat = lstat;
+    await s.close();
+  }
+});
+
+Deno.test('podcast stream follows a new generation when replacement retires its resolved pointer before acquisition', async () => {
+  const s = await setup();
+  const readEpisode = s.store.podcasts.episode;
+  const captured = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  let pending: Promise<Response> | undefined;
+  try {
+    const channel = await s.add();
+    const [episode] = await s.podcasts.episodes(channel.id);
+    await s.podcasts.download(episode.id);
+    await s.podcasts.idle();
+    const old = await assertPlayable(s, episode.id, s.audio);
+    s.store.podcasts.episode = async function holdFirstRead(id) {
+      s.store.podcasts.episode = readEpisode;
+      const row = await readEpisode(id);
+      captured.resolve();
+      await proceed.promise;
+      return row;
+    };
+    pending = s.call('stream', `&id=${old.streamId}&format=raw`);
+    await captured.promise;
+    const next = await Deno.readFile(`${fixture}/02 - Second Song.mp3`);
+    s.audioResponse(next);
+    await s.podcasts.download(episode.id);
+    await s.podcasts.idle();
+    await assertRejects(() => Deno.stat(old.filePath!), Deno.errors.NotFound);
+    proceed.resolve();
+    const response = await pending;
+    assertEquals(response.status, 200);
+    assertEquals(new Uint8Array(await response.arrayBuffer()), next);
+  } finally {
+    proceed.resolve();
+    const response = await pending?.catch(() => undefined);
+    if (response?.body && !response.bodyUsed) await response.body.cancel();
+    s.store.podcasts.episode = readEpisode;
     await s.close();
   }
 });
@@ -1163,6 +1288,7 @@ Deno.test('podcast keep policy is live, newest-first and restricted to owned pod
     await s.store.podcasts.finish(rows[2].id, {
       status: 'completed',
       path: outside,
+      contentType: 'audio/mpeg',
       size: s.audio.length,
       duration: 1,
     });
@@ -1371,17 +1497,36 @@ Deno.test('p1 podcast schema upgrades with kept feed rows, image references and 
     s.feed(feed(item(1), false));
     const channel = await s.add();
     const [row] = await s.podcasts.episodes(channel.id);
+    await s.podcasts.download(row.id);
+    await s.podcasts.idle();
     await s.podcasts.close();
     for (
-      const [table, column] of [['podcast_channels', 'image_path'], [
-        'podcast_channels',
-        'image_source_url',
-      ], ['podcast_episodes', 'error_message']]
+      const [table, column] of [
+        ['podcast_channels', 'image_path'],
+        [
+          'podcast_channels',
+          'image_source_url',
+        ],
+        ['podcast_episodes', 'error_message'],
+        [
+          'podcast_episodes',
+          'file_content_type',
+        ],
+      ]
     ) {
       await rawSql(s.store).run(`ALTER TABLE ${table} DROP COLUMN ${column}`);
     }
     await s.restart(true);
     assertEquals((await s.podcasts.episode(row.id))?.guid, row.guid);
+    assertEquals(
+      (await s.store.podcasts.episode(row.id))?.fileContentType,
+      null,
+    );
+    s.feed(
+      feed(item(1).replace('type="audio/mpeg"', 'type="audio/flac"'), false),
+    );
+    await s.podcasts.refresh(channel.id);
+    await assertPlayable(s, row.id, s.audio);
     await s.state.set('podcasts.maxEpisodeMegabytes', '0.001');
     // The reopened service uses its own state object over the same persistent settings.
     await s.podcasts.download(row.id);

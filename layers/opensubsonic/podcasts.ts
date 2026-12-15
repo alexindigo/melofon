@@ -47,7 +47,7 @@ export function podcastEpisodeOf(
       ? undefined
       : Math.round(episode.duration),
     coverArt: channel?.imagePath ? channel.id : undefined,
-    contentType: playable ? episode.contentType ?? undefined : undefined,
+    contentType: playable ? episode.fileContentType ?? undefined : undefined,
     suffix: playable ? episode.filePath?.split('.').pop() : undefined,
     size: playable ? episode.size ?? undefined : undefined,
     channelId: episode.channelId,

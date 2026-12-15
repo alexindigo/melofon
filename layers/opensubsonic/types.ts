@@ -536,7 +536,7 @@ export interface PodcastEpisodeRow {
   description: string | null;
   publishDate: string | null;
   duration: number | null;
-  contentType: string | null;
+  fileContentType: string | null;
   filePath: string | null;
   size: number | null;
   status: PodcastStatus;

@@ -111,6 +111,7 @@ CREATE TABLE IF NOT EXISTS podcast_episodes (
 ALTER TABLE podcast_channels ADD COLUMN IF NOT EXISTS image_path VARCHAR;
 ALTER TABLE podcast_channels ADD COLUMN IF NOT EXISTS image_source_url VARCHAR;
 ALTER TABLE podcast_episodes ADD COLUMN IF NOT EXISTS error_message VARCHAR;
+ALTER TABLE podcast_episodes ADD COLUMN IF NOT EXISTS file_content_type VARCHAR;
 CREATE TABLE IF NOT EXISTS artists (
   id VARCHAR PRIMARY KEY,
   name VARCHAR NOT NULL

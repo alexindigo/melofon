@@ -35,6 +35,7 @@ export interface PodcastEpisode extends EpisodeFacts {
   channelId: string;
   status: PodcastStatus;
   filePath: string | null;
+  fileContentType: string | null;
   size: number | null;
   errorMessage: string | null;
 }
@@ -57,7 +58,7 @@ const CHANNEL = `SELECT id, feed_url AS "feedUrl", title, description,
 const EPISODE = `SELECT id, channel_id AS "channelId", guid, title, description,
   publish_date AS "publishDate", enclosure_url AS "enclosureUrl",
   content_type AS "contentType", enclosure_length AS "enclosureLength",
-  duration, status, file_path AS "filePath", size,
+  duration, status, file_path AS "filePath", file_content_type AS "fileContentType", size,
   error_message AS "errorMessage" FROM podcast_episodes`;
 const ORDER = ' ORDER BY publish_date DESC NULLS LAST, id';
 const channel = async (q: Queries, id: string) =>
@@ -190,6 +191,7 @@ export function createPodcastsStore(engine: Engine) {
         | {
           status: 'completed';
           path: string;
+          contentType: string | null;
           size: number;
           duration: number | null;
         }
@@ -203,6 +205,13 @@ export function createPodcastsStore(engine: Engine) {
             ? esc(result.path)
             : result.status === 'error'
             ? 'file_path'
+            : 'NULL'
+        },
+          file_content_type=${
+          result.status === 'completed'
+            ? nullable(result.contentType)
+            : result.status === 'error'
+            ? 'file_content_type'
             : 'NULL'
         },
           size=${

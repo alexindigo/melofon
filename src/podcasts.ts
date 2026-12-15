@@ -21,6 +21,35 @@ export interface PodcastClock {
   setTimeout(callback: () => void, ms: number): unknown;
   clearTimeout(timer: unknown): void;
 }
+
+const podcastMediaTypes = new Map([
+  ['mp3', 'audio/mpeg'],
+  ['m4a', 'audio/mp4'],
+  ['aac', 'audio/aac'],
+  ['ogg', 'audio/ogg'],
+  ['opus', 'audio/opus'],
+  ['flac', 'audio/flac'],
+  ['wav', 'audio/wav'],
+  ['mp4', 'video/mp4'],
+  ['webm', 'audio/webm'],
+]);
+
+function mediaSuffix(path: string) {
+  return path.split('.').pop()?.toLowerCase() ?? '';
+}
+
+function enclosureFormat(contentType: string | null, url: string) {
+  const type = contentType?.split(';')[0].trim().toLowerCase();
+  for (const [suffix, contentType] of podcastMediaTypes) {
+    if (contentType === type) return { suffix, contentType };
+  }
+  const suffix = mediaSuffix(new URL(url).pathname);
+  const fallbackType = podcastMediaTypes.get(suffix);
+  return fallbackType
+    ? { suffix, contentType: fallbackType }
+    : { suffix: 'bin', contentType: null };
+}
+
 export async function createPodcasts(
   options: {
     store: Store;
@@ -124,11 +153,21 @@ export async function createPodcasts(
     }
     return row;
   }
-  function hasAsset(row: PodcastEpisode) {
+  function hasAsset(
+    row: PodcastEpisode,
+  ): row is PodcastEpisode & { filePath: string } {
     return row.status !== 'deleted' && row.filePath !== null;
   }
-  const view = (row: PodcastEpisode): PodcastEpisode & { streamId?: string } =>
-    hasAsset(row) ? { ...row, streamId: `stream-${row.id}` } : row;
+  function view(row: PodcastEpisode): PodcastEpisode & { streamId?: string } {
+    if (!hasAsset(row)) return row;
+    return {
+      ...row,
+      // Released stores have the committed path but no committed media type.
+      fileContentType: row.fileContentType ??
+        podcastMediaTypes.get(mediaSuffix(row.filePath)) ?? null,
+      streamId: `stream-${row.id}`,
+    };
+  }
   // Refresh and deletion share one lifecycle queue. Parsing/I/O never holds a
   // store slot, and deletion cannot race a refresh into resurrecting rows.
   const serial = <T>(
@@ -165,10 +204,19 @@ export async function createPodcasts(
   async function keep(channelId: string) {
     const count = await numeric('keepEpisodes');
     if (!count) return;
-    const completed = (await store.podcasts.episodes(channelId)).filter(
+    const committed = (await store.podcasts.episodes(channelId)).filter(
       hasAsset,
     );
-    for (const row of completed.slice(count)) {
+    let remaining = count;
+    for (const row of committed) {
+      if (remaining > 0) {
+        // Only validated files fill the keep window. An I/O error aborts
+        // retention before it can discard an older copy on uncertain evidence.
+        if (await files.episodePath(channelId, row.id, row.filePath)) {
+          remaining--;
+        }
+        continue;
+      }
       if (active?.episode.id === row.id) active.controller.abort();
       await store.podcasts.finish(row.id, { status: 'deleted' });
       changed(channelId, [row.id]);
@@ -214,36 +262,10 @@ export async function createPodcasts(
           if (!probe.hasAudio) {
             throw new Error('Podcast enclosure has no readable audio');
           }
-          const types: Record<string, string> = {
-            'audio/mpeg': 'mp3',
-            'audio/mp4': 'm4a',
-            'audio/aac': 'aac',
-            'audio/ogg': 'ogg',
-            'audio/opus': 'opus',
-            'audio/flac': 'flac',
-            'audio/wav': 'wav',
-            'video/mp4': 'mp4',
-            'audio/webm': 'webm',
-          };
-          const suffix = new URL(row.enclosureUrl).pathname.split('.').pop()
-            ?.toLowerCase() ?? '';
-          const ext = types[
-            (downloaded.contentType ?? row.contentType ?? '').split(';')[0]
-              .trim().toLowerCase()
-          ] ??
-            ([
-                'mp3',
-                'm4a',
-                'aac',
-                'ogg',
-                'opus',
-                'flac',
-                'wav',
-                'mp4',
-                'webm',
-              ].includes(suffix)
-              ? suffix
-              : 'bin');
+          const { suffix, contentType } = enclosureFormat(
+            downloaded.contentType ?? row.contentType,
+            row.enclosureUrl,
+          );
           await serial(async () => {
             signal.throwIfAborted();
             if (
@@ -252,12 +274,13 @@ export async function createPodcasts(
             const path = await files.publicationPath(
               row.channelId,
               row.id,
-              ext,
+              suffix,
             );
             await Deno.rename(temporary, path);
             await store.podcasts.finish(row.id, {
               status: 'completed',
               path,
+              contentType,
               size: downloaded.size,
               duration: probe.durationMs === null
                 ? null
@@ -520,12 +543,19 @@ export async function createPodcasts(
     },
     async fileSource(id: string) {
       if (!id.startsWith('stream-episode-')) return null;
-      // Download publication holds the mutation queue. Readers use the last
-      // committed pointer and let the file owner arbitrate retirement.
-      const row = await store.podcasts.episode(id.slice(7));
-      if (!row || !hasAsset(row)) return null;
-      const lease = await files.acquire(row.channelId, row.id, row.filePath);
-      return lease ? { ...lease, isVideo: false } : null;
+      // Retry only if publication changed the committed pointer while the
+      // file owner was arbitrating acquisition against retirement.
+      let previousPath: string | undefined;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const row = await store.podcasts.episode(id.slice(7));
+        if (!row || !hasAsset(row) || row.filePath === previousPath) {
+          return null;
+        }
+        const lease = await files.acquire(row.channelId, row.id, row.filePath);
+        if (lease) return { ...lease, isVideo: false };
+        previousPath = row.filePath;
+      }
+      return null;
     },
     async cover(id: string, maxBytes: number, read?: ReadArtworkSource) {
       if (!id.startsWith('podcast-')) return 'unknown' as const;

@@ -142,6 +142,7 @@ Deno.test('podcast service adds RSS facts, idempotently refreshes and keeps stab
       duration: 3723,
       status: 'new',
       filePath: null,
+      fileContentType: null,
       size: null,
       errorMessage: null,
     });
