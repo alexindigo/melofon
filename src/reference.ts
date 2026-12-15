@@ -19,6 +19,18 @@ export interface RadioOptions {
   type?: 'song' | 'album' | 'artist';
   folderId?: LibraryFilter;
 }
+
+// An external answer is usable only after matching it to eligible local tracks.
+export async function tracksWithFallback(
+  count: number,
+  match: () => Promise<string[]>,
+  local: () => Promise<string[]>,
+): Promise<string[]> {
+  if (count === 0) return [];
+  const tracks = await match();
+  return tracks.length > 0 ? tracks : local();
+}
+
 /** Reference policy owns settings and selection; the lookup runner alone owns
  * Workers and persistent job intake. Neither reads nor refreshes await a Worker. */
 export function createReference(options: {
@@ -202,15 +214,18 @@ export function createReference(options: {
     ): Promise<string[]> {
       validCount(count);
       const values = await service.get('track', trackId, ['track.similar']);
-      return values['track.similar']?.length
-        ? matcher.tracks(
-          values['track.similar'],
-          count,
-          user,
-          trackId,
-          folderId,
-        )
-        : store.referenceMatcher.genreTracks(trackId, count, folderId);
+      return tracksWithFallback(
+        count,
+        () =>
+          matcher.tracks(
+            values['track.similar'] ?? [],
+            count,
+            user,
+            trackId,
+            folderId,
+          ),
+        () => store.referenceMatcher.genreTracks(trackId, count, folderId),
+      );
     },
     async topTracks(
       artistId: string,
@@ -223,21 +238,25 @@ export function createReference(options: {
       const values = await service.get('artist', artistId, [
         'artist.topTracks',
       ]);
-      return values['artist.topTracks']?.length
-        ? matcher.tracks(
-          values['artist.topTracks'],
-          count,
-          user,
-          exclude,
-          folderId,
-        )
-        : store.referenceMatcher.localTopTracks(
-          artistId,
-          count,
-          user,
-          folderId,
-          exclude,
-        );
+      return tracksWithFallback(
+        count,
+        () =>
+          matcher.tracks(
+            values['artist.topTracks'] ?? [],
+            count,
+            user,
+            exclude,
+            folderId,
+          ),
+        () =>
+          store.referenceMatcher.localTopTracks(
+            artistId,
+            count,
+            user,
+            folderId,
+            exclude,
+          ),
+      );
     },
     artistByName: store.referenceMatcher.artistByName,
     /** Unknown seed is distinct from a known seed with an empty local mix. */

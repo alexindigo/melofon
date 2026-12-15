@@ -1,9 +1,29 @@
 import { assert, assertEquals } from '@std/assert';
 import { createLookupRunner } from '../src/lookups/runner.ts';
+import { tracksWithFallback } from '../src/reference.ts';
 import { rawSql } from '../src/store/testing.ts';
 import { eventually, lookupManifest, lookupPlugin } from './helpers/lookup.ts';
 import { tagged } from './helpers/tagged.ts';
 import { referenceFixture } from './helpers/reference.ts';
+
+Deno.test('tracksWithFallback uses local tracks only if asked for tracks and no provider match survives', async () => {
+  const never = () => {
+    throw new Error('Unexpected track source');
+  };
+  assertEquals(await tracksWithFallback(0, never, never), []);
+  assertEquals(
+    await tracksWithFallback(2, () => Promise.resolve(['provider']), never),
+    ['provider'],
+  );
+  assertEquals(
+    await tracksWithFallback(
+      2,
+      () => Promise.resolve([]),
+      () => Promise.resolve(['local']),
+    ),
+    ['local'],
+  );
+});
 
 Deno.test('reference fallback: every seed genre, no missing/seed songs, real Worker values win without local top songs', async () => {
   const f = await referenceFixture();
@@ -117,9 +137,9 @@ Deno.test('reference fallback: every seed genre, no missing/seed songs, real Wor
     await Deno.remove(`${f.root}/other.mp3`);
     await f.scan.run();
     assertEquals(
-      await reference.similarTracks(song('seed').id, 100, 'admin'),
-      [],
-      'unmatched plugin value is not replaced by local guesses',
+      new Set(await reference.similarTracks(song('seed').id, 100, 'admin')),
+      new Set(['rock', 'jazz', 'both'].map((t) => song(t).id)),
+      'when the only usable provider match disappears, use the local genre pool',
     );
   } finally {
     await runner?.close();
