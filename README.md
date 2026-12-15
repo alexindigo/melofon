@@ -118,6 +118,22 @@ For tests affected by your branch, fetch the latest remote refs first, then:
 scripts/test --select origin/master
 ```
 
+### Enable the pre-commit hook
+
+From the checkout root, opt in to the tracked hook:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+On commit, the hook runs `MELOFON_CHANGED=staged scripts/test --staged` in
+the same container setup as `scripts/test`. It always runs formatting, lint
+and type checks when files are staged. The Git index determines which test
+files and native probes are needed; the checks and tests read the mounted
+working tree. Documentation-only changes select no test groups. Native probes
+run if a path under `helper/raop/` is staged or the native build stamp is
+missing or stale.
+
 ### CI and browser coverage
 
 Pull requests and pushes to `master` run the same checks, native build and
