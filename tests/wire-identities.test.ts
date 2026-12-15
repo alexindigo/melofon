@@ -110,7 +110,11 @@ async function fixture(dir: string, seed: boolean) {
           { method },
         ),
       ),
-    async rest(op: string, extra: Record<string, string> = {}) {
+    async rest(
+      op: string,
+      extra: Record<string, string> = {},
+      expectedStatus = 'ok',
+    ) {
       const query = new URLSearchParams({
         u: 'admin',
         p: 'password',
@@ -122,7 +126,7 @@ async function fixture(dir: string, seed: boolean) {
       const response = await sub(new Request(`http://x/rest/${op}?${query}`));
       assertEquals(response.status, 200);
       const body = (await response.json())['subsonic-response'];
-      assertEquals(body.status, 'ok');
+      assertEquals(body.status, expectedStatus);
       return body;
     },
     close: () => store.close(),
@@ -280,8 +284,8 @@ Deno.test('collision identities round-trip browse, embedded references, queue UR
     const missing = await f.rest('getAlbumList2', {
       type: 'alphabeticalByName',
       musicFolderId: '1',
-    });
-    assertEquals(missing.albumList2.album ?? [], []);
+    }, 'failed');
+    assertEquals(missing.error.code, 70);
     const admin = (await f.store.users.credentials({
       username: 'admin',
     }))!.user;

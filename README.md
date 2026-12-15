@@ -1088,7 +1088,7 @@ are always sent: `played` (`""` when never played) on songs and albums, and
 
 `getStarred` answers the legacy folder-style shape (artists with id and name,
 albums as directory children, songs) next to `getStarred2`; both honour
-`musicFolderId`, and an unmatched folder lists nothing. Old-style IDs are looked
+`musicFolderId`; an unknown folder returns error 70. Old-style IDs are looked
 up, so `star?id=<albumId>` stars the album. `star`, `unstar` and `scrobble` skip
 IDs that are not in the catalog and still answer ok; an item that has left the
 catalog can still be unstarred. `setRating` on an unknown ID is code70, and a

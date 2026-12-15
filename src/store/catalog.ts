@@ -139,6 +139,7 @@ interface SongSearchOptions {
   title?: string;
   text?: string;
   addedAfterMs?: number;
+  folderId?: LibraryFilter;
   offset: number;
   limit: number;
 }
@@ -1475,7 +1476,7 @@ function catalogReads(q: Queries): Omit<CatalogReads, 'artistFolder'> {
         ['COALESCE(al.name, al.folder_name)', opts.album],
         [SONG_TITLE, opts.title],
       ] as const;
-      const predicates: string[] = [];
+      const predicates = songPredicates({ folderId: opts.folderId });
       const bindings: (string | number)[] = [];
       const matches = (field: string, text: string) => {
         bindings.push(text);

@@ -187,6 +187,7 @@ export interface HatContext {
         title?: string;
         text?: string;
         addedAfterMs?: number;
+        folderId?: string;
         offset: number;
         limit: number;
       }): Promise<{ rows: SongRow[]; total: number }>;

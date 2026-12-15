@@ -1,7 +1,7 @@
 // layers/opensubsonic/params.ts — request params: merged query+form, typed
 // getters, the required-param failure, and the musicFolderId wire-int
 // mapping. Shared module at the layer root, outside the walked mount tree.
-import { fail } from '#opensubsonic/envelope.ts';
+import { fail, notFound } from '#opensubsonic/envelope.ts';
 import {
   decimalNumber,
   jsonInteger,
@@ -142,20 +142,20 @@ export async function wireFolders(app: HatContext['app']) {
   return folders.map((folder) => ({ ...folder, wireId: ids[folder.id] }));
 }
 
-// musicFolderId arrives as the wire int; resolve to the storage hash. A
-// non-integer value passes through unchanged (a stale client holding a hash);
-// an unmatched int stays unmatched (empty results, Navidrome-like).
+// Resolve the wire int or a legacy storage hash. Only an omitted/empty
+// parameter is unscoped; a supplied unknown folder is a protocol error.
 export async function folderIdParam(
   context: HatContext,
-): Promise<string | undefined> {
+): Promise<string | undefined | Response> {
   const raw = context.state.params!.get('musicFolderId');
   if (raw === null || raw === '') return undefined;
   // Full core IDs remain accepted, including the all-decimal 32-hex form.
   if (/^[a-fA-F0-9]{32}$/.test(raw)) {
-    return raw;
+    const folders = await context.app.libraries.list();
+    return folders.find((folder) => folder.id === raw)?.id ?? notFound(context);
   }
-  if (!/^\d+$/.test(raw)) return raw;
+  if (!/^\d+$/.test(raw)) return notFound(context);
   const n = Number(raw);
   const folders = await wireFolders(context.app);
-  return (folders.find((f) => f.wireId === n) ?? { id: raw }).id;
+  return folders.find((folder) => folder.wireId === n)?.id ?? notFound(context);
 }

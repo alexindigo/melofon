@@ -51,7 +51,7 @@ async function setup(large = false) {
   );
   const libraries = createLibraries(store);
   const sources = [];
-  for (const name of ['A', 'B']) {
+  for (const name of ['A', 'B', 'Empty']) {
     const path = `${dir}/${name}`;
     await Deno.mkdir(path);
     sources.push(await libraries.add(name, path));
@@ -349,6 +349,64 @@ Deno.test('byYear orders by the newest matching track year without changing albu
   }
 });
 
+Deno.test('OpenSubsonic returns data-not-found for an unknown music folder', async (t) => {
+  const s = await setup();
+  try {
+    for (
+      const [op, params] of [
+        ['getRandomSongs', { size: '0' }],
+        ['getSongsByGenre', { genre: 'Jazz' }],
+        ['getAlbumList', { type: 'random' }],
+        ['getAlbumList2', { type: 'byGenre', genre: 'Jazz' }],
+        ['search', { any: 'Same' }],
+        ['search2', { query: 'Same' }],
+        ['search3', { query: '' }],
+        ['getStarred', {}],
+        ['getStarred2', {}],
+        ['getArtists', {}],
+        ['getIndexes', {}],
+        ['getVideos', {}],
+      ] as const
+    ) {
+      await t.step(op, async () => {
+        for (
+          const musicFolderId of [
+            '2147483648',
+            'no-such-folder',
+            'f'.repeat(32),
+          ]
+        ) {
+          const body = await s.get(op, { ...params, musicFolderId });
+          assertEquals(body.status, 'failed');
+          assertEquals(body.error, {
+            code: 70,
+            message: 'The requested data was not found',
+          });
+        }
+      });
+    }
+  } finally {
+    await s.close();
+  }
+});
+
+Deno.test('legacy search scopes matches and total to a known music folder', async () => {
+  const s = await setup();
+  try {
+    const body = await s.get('search', {
+      any: 'Same',
+      musicFolderId: s.sources[1].id,
+    });
+    assertEquals(
+      ids(items(body, 'searchResult', 'match')),
+      [105, 106, 107].map(id),
+    );
+    assertEquals((body.searchResult as { totalHits: number }).totalHits, 3);
+  } finally {
+    await s.close();
+  }
+});
+
 Deno.test('H2 behavioral red: present empty query enumerates real REST rows', async () => {
   const s = await setup();
   try {
@@ -494,7 +552,7 @@ Deno.test('H2 stable independent pages join duplicate-label groups without gaps 
     assertEquals(
       ids(
         items(
-          await s.get('search3', { query: '', musicFolderId: '2147483647' }),
+          await s.get('search3', { query: '', musicFolderId: s.sources[2].id }),
           'searchResult3',
         ),
       ),
@@ -523,7 +581,7 @@ Deno.test('H2 exhaustive random predicates handle independent bounds NULL revers
         toYear: '2010',
         musicFolderId: s.sources[0].id,
       }, [100, 101, 102]],
-      [{ musicFolderId: '2147483647' }, []],
+      [{ musicFolderId: s.sources[2].id }, []],
     ];
     const folders = await s.get('getMusicFolders');
     const wire =
