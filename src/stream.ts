@@ -5,7 +5,8 @@ import { serveFile } from '@std/http/file-server';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { extname } from 'node:path';
-import type { Media } from './media.ts';
+import type { Media, Probe } from './media.ts';
+import type { HlsDimensions } from './hls-cache.ts';
 import type { FileSource } from './file-source.ts';
 import type { Sessions } from './sessions.ts';
 import { ownResponseBody } from './response-body.ts';
@@ -25,6 +26,8 @@ export interface StreamFile {
 export interface StreamOptions {
   timeOffset?: number;
   estimateContentLength?: boolean;
+  videoSize?: HlsDimensions;
+  converted?: boolean;
 }
 export interface SessionStreamOptions extends StreamOptions {
   format?: string;
@@ -41,7 +44,10 @@ export type StreamDecision =
   };
 export class StreamError extends Error {
   constructor(
-    public readonly code: 'incompatible_media' | 'cannot_stream_media',
+    public readonly code:
+      | 'incompatible_media'
+      | 'cannot_stream_media'
+      | 'invalid_video_size',
     message: string,
   ) {
     super(message);
@@ -88,6 +94,48 @@ const limit = (value?: number) =>
   value !== undefined && Number.isFinite(value) && value > 0 ? value : Infinity;
 const offsetSeconds = (value?: number) =>
   value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+
+// Unavailable audio encoders also keep the legacy MP3 fallback.
+const AUDIO_FORMATS = [
+  'mp3',
+  'aac',
+  'alac',
+  'flac',
+  'm4a',
+  'ogg',
+  'opus',
+  'wav',
+];
+
+function videoTranscodeRequested(
+  format: string | undefined,
+  container: string,
+  over: boolean,
+  options: StreamOptions,
+) {
+  if (format !== undefined && AUDIO_FORMATS.includes(format)) return false;
+  return options.converted === true || options.videoSize !== undefined ||
+    ((format === 'mp4' || format === container) &&
+      (offsetSeconds(options.timeOffset) > 0 || over));
+}
+
+function validateVideoSize(
+  { width, height }: HlsDimensions,
+  probe: Probe,
+  maxDimension: number,
+) {
+  if (
+    !Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
+    width < 2 || height < 2 ||
+    width > Math.min(maxDimension, probe.videoWidth ?? Infinity) ||
+    height > Math.min(maxDimension, probe.videoHeight ?? Infinity)
+  ) {
+    throw new StreamError(
+      'invalid_video_size',
+      'size must fit the source and media.hls.maxDimension',
+    );
+  }
+}
 
 export function createStream(
   media: Media,
@@ -223,6 +271,42 @@ export function createStream(
     );
     return new Response(body.stream, { headers });
   };
+  async function serveVideo(
+    request: Request,
+    file: StreamFile,
+    probe: Probe,
+    ceiling: number,
+    options: StreamOptions,
+  ): Promise<Response | null> {
+    if (!probe.hasVideo) return null;
+    const offset = offsetSeconds(options.timeOffset);
+    const headers = new Headers({
+      'content-type': 'video/mp4',
+      'accept-ranges': 'none',
+    });
+    if (probe.durationMs !== null) {
+      headers.set('X-Content-Duration', String(probe.durationMs / 1000));
+      if (offset * 1000 >= probe.durationMs) {
+        log.event('stream_empty', { path: file.path, format: 'mp4', offset });
+        headers.set('content-length', '0');
+        return new Response(null, { headers });
+      }
+    }
+    if (request.method === 'HEAD') return new Response(null, { headers });
+    const video = await media.transcodeVideo(file.path, {
+      ...options.videoSize,
+      maxBitRateKbps: ceiling,
+      startSeconds: offset,
+      signal: request.signal,
+    });
+    if (!video) return null;
+    const body = ownResponseBody(
+      video.stream,
+      () => video.completion,
+      request.signal,
+    );
+    return new Response(body.stream, { headers });
+  }
   const prepare = async (
     file: StreamFile,
     capabilities: ClientCapabilities,
@@ -280,15 +364,24 @@ export function createStream(
         : source;
       return withFile(request, file, () => fixed(request, file.path));
     },
-    async play(request, file, format, maxBitRateKbps, options) {
+    async play(request, file, format, maxBitRateKbps, options = {}) {
       if (format === 'raw') return fixed(request, file.path);
       const ceiling = limit(maxBitRateKbps);
       const probe = await media.probe(file.path);
-      const profiles = await media.audioProfiles();
       const over = probe.bitrateKbps !== null && probe.bitrateKbps > ceiling;
       const container = extname(file.path).slice(1).toLowerCase();
-      if (file.isVideo && format === container && !over) {
-        return fixed(request, file.path);
+      if (file.isVideo) {
+        if (options.videoSize) {
+          validateVideoSize(
+            options.videoSize,
+            probe,
+            await media.videoDimensionLimit(),
+          );
+        }
+        if (videoTranscodeRequested(format, container, over, options)) {
+          return serveVideo(request, file, probe, ceiling, options);
+        }
+        if (format === container && !over) return fixed(request, file.path);
       }
       let target = format;
       if (!file.isVideo && format === undefined && !cfg?.absentToMp3 && !over) {
@@ -300,6 +393,7 @@ export function createStream(
       if (target === undefined && over && !file.isVideo) {
         target = probe.audioCodec ?? undefined;
       }
+      const profiles = await media.audioProfiles();
       const profile = profiles.find((p) => p.format === target) ??
         profiles.find((p) => p.format === 'mp3');
       if (!profile) return null;

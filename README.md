@@ -1020,6 +1020,17 @@ Repeated getters retain form values followed
 by query values, including duplicates and their order. Both methods reach
 the same injected core services and canonical state.
 
+### Progressive video streaming
+
+On `/rest/stream`, `converted=true` or `size=WxH` requests fragmented MP4
+(H.264/AAC) for a video. `size` is a bounding box: scaling preserves aspect
+ratio and never exceeds the source dimensions or `media.hls.maxDimension`.
+`timeOffset` starts the conversion at the requested second. With `format=mp4`
+or the source video container, a positive offset or a bitrate limit below
+the source bitrate also requests conversion. `HEAD` returns the stream headers
+without encoding. A bare video request or an explicit audio format extracts
+audio, and `format=raw` serves the original file.
+
 ### Enhanced lyrics
 
 `getOpenSubsonicExtensions` reports `songLyrics` versions `[1, 2]`.

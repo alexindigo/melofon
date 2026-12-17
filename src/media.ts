@@ -283,6 +283,7 @@ export interface Media {
     path: string,
     options?: VideoTranscodeOptions,
   ): Promise<TranscodedMedia | null>;
+  videoDimensionLimit(): Promise<number>;
   /** Shared VOD output. The signal bounds only this caller's acquisition. */
   hls(
     path: string,
@@ -1260,6 +1261,11 @@ export function createMedia(
     state,
     probeTiming,
   });
+  async function videoDimensionLimit() {
+    return Number(
+      await state?.getTyped('media.hls.maxDimension') ?? HLS_MAX_DIMENSION,
+    );
+  }
   for (const [name, value] of Object.entries(INPUT_LIMITS)) {
     state?.declare(`media.input.${name}`, {
       type: 'integer',
@@ -2063,6 +2069,8 @@ export function createMedia(
       return { stream, contentType: profile.contentType, completion };
     },
 
+    videoDimensionLimit,
+
     async transcodeVideo(path, options = {}) {
       const stop = new AbortController();
       const signal = options.signal
@@ -2105,13 +2113,10 @@ export function createMedia(
         await using input = await Demuxer.open(path, { signal });
         const video = movingVideoStream(input.streams);
         if (!video) return;
-        const maxDimension = Number(
-          await state?.getTyped('media.hls.maxDimension') ?? HLS_MAX_DIMENSION,
-        );
         const dimensions = videoStreamDimensions(
           video.codecpar,
           options,
-          maxDimension,
+          await videoDimensionLimit(),
         );
         if (!dimensions) return;
         const start = options.startSeconds ?? 0;

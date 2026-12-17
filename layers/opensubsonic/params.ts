@@ -43,6 +43,12 @@ export function safeIntegerParam(raw: string | null): number | null {
   return raw === null ? null : safeInteger(raw);
 }
 
+export function videoSizeParam(raw: string) {
+  if (!/^\d+x\d+$/.test(raw)) return null;
+  const [width, height] = raw.split('x').map(integerParam);
+  return width && height ? { width, height } : null;
+}
+
 /** Optional metadata boolean, using Navidrome req.Bool's true tokens. */
 export function optionalBool(raw: string | null): boolean | undefined {
   return raw === null

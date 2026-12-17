@@ -422,7 +422,12 @@ export interface HatContext {
         file: { path: string; isVideo: boolean; release?(): Promise<void> },
         format?: string,
         maxBitRateKbps?: number,
-        options?: { timeOffset?: number; estimateContentLength?: boolean },
+        options?: {
+          timeOffset?: number;
+          estimateContentLength?: boolean;
+          videoSize?: { width: number; height: number };
+          converted?: boolean;
+        },
       ): Promise<Response | null>;
       decision(
         file: { path: string; isVideo: boolean; release?(): Promise<void> },

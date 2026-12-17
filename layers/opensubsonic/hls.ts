@@ -1,5 +1,5 @@
 import { fail } from '#opensubsonic/envelope.ts';
-import { integerParam } from '#opensubsonic/params.ts';
+import { integerParam, videoSizeParam } from '#opensubsonic/params.ts';
 import type { HatContext } from '#opensubsonic/types.ts';
 
 export interface HlsOptions {
@@ -16,24 +16,23 @@ export function hlsOptions(
   const parts = raw?.split('@');
   const kbps = parts ? integerParam(parts[0]) : undefined;
   const size = parts?.[1] ?? params.get('size');
-  const dimensions = size?.split('x');
-  const width = dimensions ? integerParam(dimensions[0]) : undefined;
-  const height = dimensions ? integerParam(dimensions[1]) : undefined;
+  const dimensions = size == null ? undefined : videoSizeParam(size);
   const track = params.get('audioTrack');
   const audioTrack = track === null ? undefined : integerParam(track);
   if (
     (raw !== undefined &&
       (!/^\d+(?:@\d+x\d+)?$/.test(raw) || !kbps || kbps < 0)) ||
-    (size != null &&
-      (!/^\d+x\d+$/.test(size) || !width || !height || width < 2 ||
-        height < 2 || width % 2 || height % 2)) ||
+    dimensions === null ||
+    (dimensions !== undefined &&
+      (dimensions.width < 2 || dimensions.height < 2 ||
+        dimensions.width % 2 || dimensions.height % 2)) ||
     audioTrack === null || (audioTrack !== undefined && audioTrack < 0)
   ) {
     return fail(context, 10, 'Invalid HLS rendition or audio track');
   }
   return {
     ...(kbps !== undefined ? { kbps: kbps! } : {}),
-    ...(width !== undefined ? { width: width!, height: height! } : {}),
+    ...dimensions,
     ...(audioTrack !== undefined ? { audioTrack } : {}),
   };
 }
