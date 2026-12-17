@@ -27,59 +27,46 @@ Deno.test('HLS selects moving video behind artwork for source facts, remux and e
     const path = `${dir}/video.mp4`;
     await attachedPictureFixture(path, 'video');
     for (const options of [{}, { kbps: 100 }]) {
-      let complete = false;
-      for (let attempt = 0; attempt < 200; attempt++) {
-        const view = await media.hls(path, `${dir}/hls`, options);
-        assert(view, 'moving video must be admitted');
-        try {
-          assertEquals([view.width, view.height], [160, 120]);
-          if (view.complete) {
-            let frames = 0;
-            for (let index = 0; index < view.segments.length; index++) {
-              const segment = await view.segment(index);
-              assert(segment);
-              const bytes = await new Response(segment).arrayBuffer();
-              await using input = await Demuxer.open(Buffer.from(bytes));
-              const video = input.video();
-              assert(video);
-              assertEquals(video.codecpar.codecId, AV_CODEC_ID_H264);
-              assertEquals([video.codecpar.width, video.codecpar.height], [
-                160,
-                120,
-              ]);
-              assertEquals(input.audio()?.codecpar.codecId, AV_CODEC_ID_AAC);
-              using decoder = await Decoder.create(video);
-              for await (const packet of input.packets()) {
-                if (!packet) continue;
-                try {
-                  if (packet.streamIndex !== video.index) continue;
-                  for (const frame of await decoder.decodeAll(packet)) {
-                    frames++;
-                    frame.free();
-                  }
-                } finally {
-                  packet.free();
-                }
-              }
-              for (const frame of await decoder.decodeAll(null)) {
+      const view = await media.hls(path, `${dir}/hls`, options);
+      assert(view, 'moving video must be admitted');
+      try {
+        assertEquals([view.width, view.height], [160, 120]);
+        let frames = 0;
+        for (let index = 0; index < view.segments.length; index++) {
+          const segment = await view.segment(index);
+          assert(segment);
+          const bytes = await new Response(segment).arrayBuffer();
+          await using input = await Demuxer.open(Buffer.from(bytes));
+          const video = input.video();
+          assert(video);
+          assertEquals(video.codecpar.codecId, AV_CODEC_ID_H264);
+          assertEquals([video.codecpar.width, video.codecpar.height], [
+            160,
+            120,
+          ]);
+          assertEquals(input.audio()?.codecpar.codecId, AV_CODEC_ID_AAC);
+          using decoder = await Decoder.create(video);
+          for await (const packet of input.packets()) {
+            if (!packet) continue;
+            try {
+              if (packet.streamIndex !== video.index) continue;
+              for (const frame of await decoder.decodeAll(packet)) {
                 frames++;
                 frame.free();
               }
+            } finally {
+              packet.free();
             }
-            assertEquals(
-              frames,
-              20,
-              'deliver every moving frame, not the cover',
-            );
-            complete = true;
-            break;
           }
-        } finally {
-          await view.release();
+          for (const frame of await decoder.decodeAll(null)) {
+            frames++;
+            frame.free();
+          }
         }
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        assertEquals(frames, 20, 'deliver every moving frame, not the cover');
+      } finally {
+        await view.release();
       }
-      assert(complete, 'HLS did not finish');
     }
     for (const kind of ['audio', 'cover'] as const) {
       const path = `${dir}/${kind}.mp4`;
@@ -98,7 +85,7 @@ Deno.test('HLS HTTP consumers receive encoded rungs, selected audio, actual timi
   await Deno.mkdir(`${dir}/music`);
   const codec = await videoFixture(`${dir}/music/hevc.mkv`);
   assert(['hevc', 'mpeg4'].includes(codec));
-  await videoFixture(`${dir}/music/keyframes.mkv`, 320, 180, 2, 25, 'h264');
+  await videoFixture(`${dir}/music/keyframes.mkv`, 320, 180, 2, 25, 'h264', 30);
   await Deno.copyFile(CLIP, `${dir}/music/copy.mp4`);
   await Deno.copyFile(SONG, `${dir}/music/song.mp3`);
   const store = await openStore(`${dir}/db`);
@@ -133,10 +120,10 @@ Deno.test('HLS HTTP consumers receive encoded rungs, selected audio, actual timi
     }),
   );
   const server = Deno.serve(
-    { hostname: '127.0.0.1', port: 0, onListen() {} },
+    { hostname: '0.0.0.0', port: 0, onListen() {} },
     app,
   );
-  const origin = `http://127.0.0.1:${server.addr.port}`;
+  const origin = `http://melofon.home:${server.addr.port}`;
   const auth = 'u=admin&p=test&v=1.16.1&c=hls-test';
   const videos = await library.videos();
   const id = videos.find((v) => v.path.endsWith('hevc.mkv'))!.id;
@@ -148,20 +135,50 @@ Deno.test('HLS HTTP consumers receive encoded rungs, selected audio, actual timi
         body: new URLSearchParams(`${query}&${auth}`),
       })
       : fetch(`${origin}/rest/hls.m3u8?${query}&${auth}`);
-  const complete = async (query: string) => {
-    for (let attempt = 0; attempt < 200; attempt++) {
-      const response = await request(query);
-      assertEquals(response.status, 200);
-      assertEquals(
-        response.headers.get('content-type'),
-        'application/vnd.apple.mpegurl',
+  async function vod(query: string) {
+    const response = await request(query);
+    assertEquals(response.status, 200);
+    assertEquals(
+      response.headers.get('content-type'),
+      'application/vnd.apple.mpegurl',
+    );
+    const text = await response.text();
+    assert(text.includes('#EXT-X-PLAYLIST-TYPE:VOD'));
+    assert(text.trimEnd().endsWith('#EXT-X-ENDLIST'));
+    return text;
+  }
+  async function drain(query: string) {
+    const text = await vod(query);
+    const url = text.trimEnd().split('\n').filter((line) =>
+      line && !line.startsWith('#')
+    ).at(-1)!;
+    const response = await fetch(new URL(url, `${origin}/rest/hls.m3u8`));
+    assertEquals(response.status, 200);
+    await response.arrayBuffer();
+    return text;
+  }
+  function durations(text: string): number[] {
+    return text.split('\n').filter((line) => line.startsWith('#EXTINF:'))
+      .map((line) => parseFloat(line.slice(8)));
+  }
+  async function assertMuxTiming(dirName: string, planned: string) {
+    const actual = durations(
+      await Deno.readTextFile(
+        `${dir}/hls/${dirName}/index.m3u8`,
+      ),
+    );
+    const expected = durations(planned);
+    const target = Number(planned.match(/#EXT-X-TARGETDURATION:(\d+)/)![1]);
+    assertEquals(actual.length, expected.length);
+    for (const [index, duration] of actual.entries()) {
+      assert(
+        Math.abs(duration - expected[index]) <= 1 / 25,
+        `segment ${index}: planned ${expected[index]}s, muxed ${duration}s`,
       );
-      const text = await response.text();
-      if (text.includes('#EXT-X-ENDLIST')) return text;
-      await new Promise((r) => setTimeout(r, 10));
+      assert(Math.round(duration) <= target, `segment ${index} exceeds target`);
     }
-    throw new Error('HLS did not finish');
-  };
+    return actual;
+  }
   const paths = async () => {
     const names = [];
     for await (const entry of Deno.readDir(`${dir}/hls`)) {
@@ -234,19 +251,20 @@ Deno.test('HLS HTTP consumers receive encoded rungs, selected audio, actual timi
           request(query, true),
         ]);
         const initial = await Promise.all(responses.map((r) => r.text()));
-        assert(initial.every((text) => text.startsWith('#EXTM3U')));
-        assert(
-          initial.some((text) =>
-            text.includes('#EXT-X-PLAYLIST-TYPE:EVENT') &&
-            !text.includes('#EXT-X-ENDLIST')
-          ),
-          'first segments publish before encode completion',
-        );
-        const low = await complete(query);
+        const [low] = initial;
+        assertEquals(initial, [low, low, low]);
+        assert(low.includes('#EXT-X-PLAYLIST-TYPE:VOD'));
+        assert(low.trimEnd().endsWith('#EXT-X-ENDLIST'));
+        assertEquals(durations(low), [1, 1]);
         assertEquals((await paths()).length, 1);
         const lowStats = await consume(low, 160, 90, 1);
-        const high = await complete(`id=${id}&bitRate=400@320x180`);
+        const [lowDir] = await paths();
+        const lowTiming = await assertMuxTiming(lowDir, low);
+        const high = await vod(`id=${id}&bitRate=400@320x180`);
+        assertEquals(durations(high), durations(low));
         const highStats = await consume(high, 320, 180, 1);
+        const highDir = (await paths()).find((name) => name !== lowDir)!;
+        assertEquals(await assertMuxTiming(highDir, high), lowTiming);
         assert(
           highStats.bitrate > lowStats.bitrate * 2,
           JSON.stringify({ lowStats, highStats }),
@@ -283,8 +301,8 @@ Deno.test('HLS HTTP consumers receive encoded rungs, selected audio, actual timi
             '2',
           );
         }
-        await complete(`id=${id}&bitRate=100@160x90&audioTrack=2`);
-        await complete(`id=${id}&bitRate=400@320x180&audioTrack=2`);
+        await drain(`id=${id}&bitRate=100@160x90&audioTrack=2`);
+        await drain(`id=${id}&bitRate=400@320x180&audioTrack=2`);
       },
     );
     await t.step(
@@ -299,17 +317,17 @@ Deno.test('HLS HTTP consumers receive encoded rungs, selected audio, actual timi
           ) => a.id),
           ['1', '2'],
         );
-        const text = await complete(`id=${id}&bitRate=100@160x90&audioTrack=2`);
+        const text = await vod(`id=${id}&bitRate=100@160x90&audioTrack=2`);
         await consume(text, 160, 90, 2);
         await state.set('media.hls.ladder', '100@160x90');
-        const aspect = await complete(`id=${id}&bitRate=100`);
+        const aspect = await vod(`id=${id}&bitRate=100`);
         await consume(aspect, 160, 90, 1);
         await state.set(
           'media.hls.ladder',
           '500@426x240,1000@640x360,2000@854x480,4000@1280x720,8000@1920x1080',
         );
         // Compatible source remains remuxable, with its real native durations.
-        const copied = await complete(`id=${copyId}`);
+        const copied = await vod(`id=${copyId}`);
         assert(copied.includes('#EXT-X-ENDLIST'));
         for (
           const url of copied.split('\n').filter((l) =>
@@ -328,8 +346,29 @@ Deno.test('HLS HTTP consumers receive encoded rungs, selected audio, actual timi
         const keyframes = videos.find((v) =>
           v.path.endsWith('keyframes.mkv')
         )!.id;
+        const previous = await paths();
+        const remux = await vod(`id=${keyframes}`);
+        assertEquals(durations(remux), [1.2, 0.8]);
+        await consume(remux, 320, 180, 1);
+        const remuxDir = (await paths()).find((name) =>
+          !previous.includes(name)
+        )!;
+        await assertMuxTiming(remuxDir, remux);
+        const catchup = `${dir}/catchup.mkv`;
+        await videoFixture(catchup, 320, 180, 2.8, 25, 'h264', 18);
+        const fallback = await media.hls(catchup, `${dir}/hls`);
+        assert(fallback?.complete, 'ambiguous remux uses the completed VOD');
+        try {
+          assertEquals(fallback.segments.map(({ duration }) => duration), [
+            1.44,
+            0.72,
+            0.64,
+          ]);
+        } finally {
+          await fallback.release();
+        }
         await state.set('media.hls.segmentSeconds', '3');
-        const text = await complete(`id=${keyframes}`);
+        const text = await vod(`id=${keyframes}`);
         assertEquals(
           text.split('\n').filter((l) => l.startsWith('#EXTINF:')).length,
           1,
@@ -343,9 +382,9 @@ Deno.test('HLS HTTP consumers receive encoded rungs, selected audio, actual timi
       async () => {
         await state.set('media.hlsCacheMegabytes', '2048');
         const query = `id=${id}&bitRate=100@160x90`;
-        const text = await complete(query);
+        const text = await drain(query);
         const before = await paths();
-        await complete(query);
+        await vod(query);
         assertEquals(await paths(), before);
         // Another media instance reuses completed persisted output, not dev state.
         const reopened = createMedia(undefined, state);
@@ -356,20 +395,24 @@ Deno.test('HLS HTTP consumers receive encoded rungs, selected audio, actual timi
         );
         assert(lease?.complete);
         await lease?.release();
+        await reopened.close();
         assertEquals(await paths(), before);
         // An actual finite budget preserves the most recently used output.
         await state.set('media.hlsCacheMegabytes', '0');
         const clear = await media.hls(`${dir}/music/copy.mp4`, `${dir}/hls`);
         assert(clear);
+        const final = await clear.segment(clear.segments.length - 1);
+        assert(final);
+        await final.cancel();
         await clear.release();
         assertEquals(await paths(), []);
         await state.set('media.hlsCacheMegabytes', '2048');
-        await complete(query);
+        await drain(query);
         const first = (await paths())[0];
-        await complete(`id=${id}&bitRate=400@320x180`);
+        await drain(`id=${id}&bitRate=400@320x180`);
         const second = (await paths()).find((path) => path !== first)!;
         await new Promise((r) => setTimeout(r, 5));
-        await complete(query); // first is now the newest
+        await vod(query); // first is now the newest
         async function size(name: string) {
           let total = 0;
           for await (const file of Deno.readDir(`${dir}/hls/${name}`)) {
@@ -382,7 +425,7 @@ Deno.test('HLS HTTP consumers receive encoded rungs, selected audio, actual timi
           'media.hlsCacheMegabytes',
           String(budget / 1024 / 1024),
         );
-        await complete(query);
+        await vod(query);
         assertEquals(await paths(), [first], 'oldest output evicted first');
         await state.set('media.hlsCacheMegabytes', '2048');
         // Keep the cache lease open until consumer EOF/cancel. Use the production
@@ -397,6 +440,9 @@ Deno.test('HLS HTTP consumers receive encoded rungs, selected audio, actual timi
         await state.set('media.hlsCacheMegabytes', '0');
         const other = await media.hls(`${dir}/music/copy.mp4`, `${dir}/hls`);
         assert(other);
+        const last = await other.segment(other.segments.length - 1);
+        assert(last);
+        await last.cancel();
         await other.release();
         assertEquals(
           (await paths()).length,
@@ -468,6 +514,7 @@ Deno.test('HLS HTTP consumers receive encoded rungs, selected audio, actual timi
     );
   } finally {
     await server.shutdown();
+    await media.close();
     await store.close();
     await Deno.remove(dir, { recursive: true });
   }

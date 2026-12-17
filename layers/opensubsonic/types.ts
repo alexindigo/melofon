@@ -447,29 +447,42 @@ export interface HatContext {
         {
           width: number;
           height: number;
+          layoutId: string;
           bandwidth: number;
           complete: boolean;
+          targetDuration: number;
           segments: { duration: number }[];
-          segment(index: number): Promise<ReadableStream<Uint8Array> | null>;
+          segment(
+            index: number,
+            signal?: AbortSignal,
+            expectedLayout?: string,
+          ): Promise<ReadableStream<Uint8Array> | null>;
           release(): Promise<void>;
         }[] | null
       >;
-      hls(path: string, cacheRoot: string, options?: {
-        kbps?: number;
-        width?: number;
-        height?: number;
-        audioTrack?: number;
-      }): Promise<
+      hls(
+        path: string,
+        cacheRoot: string,
+        options?: import('./hls.ts').HlsOptions,
+        wait?: { signal?: AbortSignal },
+      ): Promise<
         {
           width: number;
           height: number;
+          layoutId: string;
           bandwidth: number;
           complete: boolean;
+          targetDuration: number;
           segments: { duration: number }[];
-          segment(index: number): Promise<ReadableStream<Uint8Array> | null>;
+          segment(
+            index: number,
+            signal?: AbortSignal,
+            expectedLayout?: string,
+          ): Promise<ReadableStream<Uint8Array> | null>;
           release(): Promise<void>;
         } | null
       >;
+      hlsSegmentSignal(requestSignal: AbortSignal): AbortSignal;
     };
     zip: {
       archive(entries: { name: string; path: string }[]): Promise<Blob>;

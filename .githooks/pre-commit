@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+staged_paths=$(git diff --cached --name-only)
+if [[ -z "$staged_paths" ]]; then exit 0; fi
+
+exec env MELOFON_CHANGED=staged scripts/test --staged

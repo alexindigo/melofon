@@ -47,20 +47,16 @@ export default async (_request: HatRequest, context: HatContext) => {
         // root. A forced hat mount or proxy prefix belongs to the client URL.
         lines.push(`hls.m3u8?${query}`);
       } else {
-        lines.push(
-          `#EXT-X-TARGETDURATION:${
-            Math.ceil(Math.max(...view.segments.map((s) => s.duration)))
-          }`,
-        );
+        lines.push(`#EXT-X-TARGETDURATION:${view.targetDuration}`);
         lines.push('#EXT-X-MEDIA-SEQUENCE:0');
-        lines.push(`#EXT-X-PLAYLIST-TYPE:${view.complete ? 'VOD' : 'EVENT'}`);
+        lines.push('#EXT-X-PLAYLIST-TYPE:VOD');
         for (const [index, segment] of view.segments.entries()) {
           lines.push(`#EXTINF:${segment.duration},`);
           lines.push(
-            `hls/segment.ts?${query}&segmentIndex=${index}&duration=${segment.duration}`,
+            `hls/segment.ts?${query}&segmentIndex=${index}&duration=${segment.duration}&layout=${view.layoutId}`,
           );
         }
-        if (view.complete) lines.push('#EXT-X-ENDLIST');
+        lines.push('#EXT-X-ENDLIST');
       }
     }
   } finally {

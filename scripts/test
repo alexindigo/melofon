@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ "${1:-}" == --help ]]; then
-  echo 'Usage: scripts/test [--check-only] [--shards N | --shard i/N] [--select BASE]'
+  echo 'Usage: scripts/test [--check-only] [--shards N | --shard i/N] [--select BASE | --staged]'
   echo 'CI: --prepare-only DIR, then --prepared DIR --shard i/N; --results DIR keeps receipts.'
   echo 'One 1-CPU/2-GiB container per shard. Default shards: min(host CPUs, 8).'
   exit 0
@@ -10,10 +10,11 @@ fi
 started=$SECONDS
 count=$(nproc)
 if (( count > 8 )); then count=8; fi
-only=""; check_only=""; select=""; prepared=""; prepare_only=""; results=""; summary_only=""
+only=""; check_only=""; select=""; staged=""; prepared=""; prepare_only=""; results=""; summary_only=""
 while (($#)); do
   case "$1" in
     --check-only) check_only=--check-only; shift ;;
+    --staged) staged=--staged; shift ;;
     --shards|--shard|--select|--prepared|--prepare-only|--results|--summarize)
       [[ $# -ge 2 && -n "$2" ]] || { echo "$1 requires a value" >&2; exit 2; }
       case "$1" in
@@ -33,6 +34,8 @@ while (($#)); do
 done
 [[ "$count" =~ ^[1-9][0-9]*$ ]] && (( count <= 9007199254740991 )) || { echo 'Invalid shard count' >&2; exit 2; }
 [[ -z "$only" ]] || (( only <= count )) || { echo 'Use --shard i/N with i <= N' >&2; exit 2; }
+[[ -z "$staged" || -z "$select" ]] || { echo '--staged and --select are mutually exclusive' >&2; exit 2; }
+if [[ -n "$staged" ]]; then export MELOFON_CHANGED=staged; fi
 mkdir -p .test-tmp
 run_dir=${prepared:-${prepare_only:-${results:-}}}
 if [[ -z "$run_dir" ]]; then run_dir=$(mktemp -d .test-tmp/run.XXXXXX); fi
@@ -57,7 +60,7 @@ if [[ -z "${CONTAINER_ENGINE:-}" ]]; then
   if command -v podman >/dev/null; then CONTAINER_ENGINE=podman; else CONTAINER_ENGINE=docker; fi
 fi
 export CONTAINER_ENGINE
-command -v "$CONTAINER_ENGINE" >/dev/null || { echo "Container engine not found: $CONTAINER_ENGINE; run scripts/test on the host" >&2; exit 2; }
+command -v "$CONTAINER_ENGINE" >/dev/null || { echo "Container engine not found: $CONTAINER_ENGINE; install Podman or Docker and run scripts/test on the host" >&2; exit 2; }
 engine="$PWD/.devcontainer/engine"
 image=${MELOFON_TEST_IMAGE:-localhost/melofon-dev:local}
 if [[ -z "${MELOFON_TEST_IMAGE:-}" ]]; then
@@ -67,6 +70,8 @@ fi
 # Pin the build once; another checkout may retag the shared local image.
 image=$("$engine" image inspect --format '{{.Id}}' "$image")
 prefix="melofon-test-$$-$(basename "$run_dir" | tr '[:upper:]' '[:lower:]')"
+change_env=()
+if [[ -n "${MELOFON_CHANGED:-}" ]]; then change_env=(-e "MELOFON_CHANGED=$MELOFON_CHANGED"); fi
 container() {
   local name=$1 network=$2
   shift 2
@@ -81,7 +86,7 @@ container() {
   "$engine" run --rm --init --name="$name" --memory=2g --memory-swap=2g --pids-limit=512 --cpus=1 \
     "${security[@]}" \
     --user="$(id -u):$(id -g)" --network="$network" --network-alias=melofon.home \
-    -v "$PWD:/app" -w /app -e "TMPDIR=/app/$run_dir" \
+    -v "$PWD:/app" -w /app -e "TMPDIR=/app/$run_dir" "${change_env[@]}" \
     --entrypoint deno "$image" run --frozen "${offline[@]}" --allow-all scripts/test-runner.ts "$@"
 }
 new_network() {
@@ -95,13 +100,19 @@ if [[ -n "$summary_only" ]]; then
 fi
 if [[ -z "$prepared" ]]; then
   args=()
-  if [[ -n "$select" ]]; then
+  if [[ -n "$staged" ]]; then
+    # Keep both paths of renames, including paths moved out of the native tree.
+    git -c diff.renames=false diff --cached --name-only -z -- > "$run_dir/changes"
+    rm -f -- "$run_dir/plan.json"
+    args+=("$run_dir/changes" "$staged")
+  elif [[ -n "$select" ]]; then
     git diff --name-only -z "$select" -- > "$run_dir/changes"
     git ls-files --others --exclude-standard -z >> "$run_dir/changes"
     args+=("$run_dir/changes")
   fi
   if [[ -n "$check_only" ]]; then args+=("$check_only"); fi
   container "$prefix-prep" "$prefix-prep" prepare "$run_dir" "$count" "${args[@]}"
+  if [[ -n "$staged" && ! -f "$run_dir/plan.json" ]]; then exit 0; fi
 fi
 if [[ -n "$check_only$prepare_only" ]]; then exit 0; fi
 for ((index=1; index<=count; index++)); do

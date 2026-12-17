@@ -145,10 +145,22 @@ async function nativeOutputs(directory: string): Promise<string> {
   return JSON.stringify(hashes);
 }
 
+type NativeSelection = { staged: boolean; changes?: string[] };
+
+export function shouldBuildNative(
+  { staged, changes, stampMatches }: NativeSelection & {
+    stampMatches: boolean;
+  },
+): boolean {
+  return !staged || !stampMatches || changes === undefined ||
+    changes.some((path) => path.startsWith('helper/raop/'));
+}
+
 export async function buildNative(
   directory = 'helper/raop',
   imageIdFile = '/usr/local/share/melofon-native-build-id',
   run = command,
+  selection: NativeSelection = { staged: false },
 ) {
   const imageId = await Deno.readTextFile(imageIdFile);
   const identity = () =>
@@ -162,14 +174,21 @@ export async function buildNative(
   } catch (error) {
     if (!(error instanceof Deno.errors.NotFound)) throw error;
   }
-  if (previous !== await identity()) {
+  const stampMatches = previous === await identity();
+  if (!shouldBuildNative({ ...selection, stampMatches })) {
+    console.log(
+      'Native build and probes skipped: build stamp matches and no native path is staged',
+    );
+    return;
+  }
+  if (!stampMatches) {
     await run('make', ['-C', directory, 'clean']);
   }
   await run('make', ['-C', directory, '-j1', 'test']);
   await Deno.writeTextFile(stamp, await identity());
 }
 
-type Plan = { shards: string[][]; started: number };
+type Plan = { shards: string[][]; started: number; staged?: boolean };
 type Result = {
   success: boolean;
   seconds: number;
@@ -187,11 +206,15 @@ async function testFiles(): Promise<string[]> {
   return files.sort();
 }
 
-async function prepare(directory: string, count: number, changesFile?: string) {
+async function prepare(
+  directory: string,
+  count: number,
+  changesFile?: string,
+  staged = false,
+) {
   await command(Deno.execPath(), ['task', 'check']);
   await command(Deno.execPath(), ['check', 'scripts/test-runner.ts']);
   if (Deno.args.includes('--check-only')) return;
-  await buildNative();
   // The browser job runs this file separately; still check and cache it.
   const files = (await testFiles()).filter((file) =>
     file !== 'tests/api-browser-media.test.ts'
@@ -201,6 +224,11 @@ async function prepare(directory: string, count: number, changesFile?: string) {
     : undefined;
   const selected = selectFiles(files, changes);
   console.log(`Selected ${selected.length}/${files.length} test files`);
+  await buildNative(undefined, undefined, undefined, { staged, changes });
+  if (staged && selected.length === 0) {
+    console.log('No staged tests selected; skipping shards');
+    return;
+  }
   const timings = JSON.parse(
     await Deno.readTextFile('scripts/test-timings.json'),
   );
@@ -210,7 +238,7 @@ async function prepare(directory: string, count: number, changesFile?: string) {
   console.log(`Offline cache verified: ${entries.length} module entries`);
   await Deno.writeTextFile(
     `${directory}/plan.json`,
-    JSON.stringify({ shards, started: Date.now() }),
+    JSON.stringify({ shards, started: Date.now(), staged }),
   );
   for (let i = 0; i < shards.length; i++) {
     const estimate = shards[i].reduce(
@@ -367,9 +395,19 @@ async function runShard(directory: string, plan: Plan, index: number) {
         ...batch.preload,
         ...batch.files,
       ],
-      // Preparation builds the native graph. Never let clean-checkout or
-      // inaccessible-worktree git metadata decide coverage in a prepared shard.
-      env: { TMPDIR: tmp, NO_COLOR: '1', MELOFON_NATIVE_TESTS: '1' },
+      // Normal prepared shards require coverage even when Git is unavailable.
+      // Staged shards reuse the index paths captured by the host launcher.
+      env: {
+        TMPDIR: tmp,
+        NO_COLOR: '1',
+        MELOFON_NATIVE_TESTS: plan.staged ? '' : '1',
+        ...(plan.staged
+          ? {
+            MELOFON_CHANGED: 'staged',
+            MELOFON_STAGED_CHANGES_FILE: `${directory}/changes`,
+          }
+          : {}),
+      },
       stdout: 'piped',
       stderr: 'piped',
     }).output();
@@ -462,6 +500,7 @@ async function main() {
       directory,
       count,
       args[1] === '--check-only' ? undefined : args[1],
+      args.includes('--staged'),
     );
   } else {
     const plan: Plan = JSON.parse(

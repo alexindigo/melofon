@@ -7,6 +7,7 @@ import {
   prepareCache,
   selectFiles,
   shardFiles,
+  shouldBuildNative,
   splitTestArgs,
   testBatches,
   verifyCache,
@@ -73,6 +74,19 @@ Deno.test('test runner: selection is conservative for shared changes', () => {
   ) {
     assertEquals(selectFiles(files, [path]), files);
   }
+});
+
+Deno.test('test runner: native probes skip only for known non-native staged changes and matching outputs', () => {
+  const cached = { staged: true, stampMatches: true, changes: ['README.md'] };
+  assertEquals(shouldBuildNative(cached), false);
+  assertEquals(shouldBuildNative({ ...cached, changes: [] }), false);
+  assertEquals(shouldBuildNative({ ...cached, staged: false }), true);
+  assertEquals(shouldBuildNative({ ...cached, stampMatches: false }), true);
+  assertEquals(shouldBuildNative({ ...cached, changes: undefined }), true);
+  assertEquals(
+    shouldBuildNative({ ...cached, changes: ['helper/raop/player.c'] }),
+    true,
+  );
 });
 
 Deno.test('test runner: offline preparation includes independent subprocess and worker entries', async () => {
@@ -180,49 +194,64 @@ Deno.test('test runner: only the final summary counts, crashes lack a summary', 
   assertEquals(parseSummary('error: process crashed'), undefined);
 });
 
-Deno.test('test runner: prepared shards enable native tests and count both heartbeat modes', async () => {
+Deno.test('test runner: prepared shards apply the native gate and count both heartbeat modes', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'native-runner-' });
   try {
     const fixture = `${dir}/native.test.ts`;
     await Deno.writeTextFile(
       fixture,
-      `Deno.test('native suite enabled', () => {
-  if (Deno.env.get('MELOFON_NATIVE_TESTS') !== '1') throw new Error('native suite not required');
+      `import { NATIVE_CHANGED } from ${
+        JSON.stringify(
+          new URL('./helpers/native-changes.ts', import.meta.url).href,
+        )
+      };
+Deno.test('native suite uses the prepared selection', () => {
+  if (NATIVE_CHANGED !== (Deno.env.get('EXPECT_NATIVE') === '1')) throw new Error('wrong native gate');
 });\n`,
     );
-    await Deno.writeTextFile(
-      `${dir}/plan.json`,
-      JSON.stringify({
-        shards: [[
-          fixture,
-          'tests/test-heartbeat.test.ts',
-          'tests/heartbeat.test.ts',
-        ]],
-        started: Date.now(),
-      }),
-    );
-    const output = await new Deno.Command(Deno.execPath(), {
-      args: [
-        'run',
-        '--frozen',
-        '--cached-only',
-        '--allow-all',
-        'scripts/test-runner.ts',
-        'run-shard',
-        dir,
-        '1',
-        '1',
-      ],
-      env: { MELOFON_NATIVE_TESTS: '' },
-    }).output();
-    const decoder = new TextDecoder();
-    assertEquals(
-      output.code,
-      0,
-      decoder.decode(output.stdout) + decoder.decode(output.stderr),
-    );
-    const result = JSON.parse(await Deno.readTextFile(`${dir}/shard-1.json`));
-    assertEquals(result.summary, { passed: 6, failed: 0, ignored: 0 });
+    for (
+      const [staged, changes, expected] of [
+        [undefined, '', '1'],
+        [true, 'tests/test-runner.test.ts\0', '0'],
+        [true, 'helper/raop/player.c\0', '1'],
+      ] as const
+    ) {
+      await Deno.writeTextFile(`${dir}/changes`, changes);
+      await Deno.writeTextFile(
+        `${dir}/plan.json`,
+        JSON.stringify({
+          shards: [[
+            fixture,
+            'tests/test-heartbeat.test.ts',
+            'tests/heartbeat.test.ts',
+          ]],
+          started: Date.now(),
+          staged,
+        }),
+      );
+      const output = await new Deno.Command(Deno.execPath(), {
+        args: [
+          'run',
+          '--frozen',
+          '--cached-only',
+          '--allow-all',
+          'scripts/test-runner.ts',
+          'run-shard',
+          dir,
+          '1',
+          '1',
+        ],
+        env: { MELOFON_NATIVE_TESTS: '', EXPECT_NATIVE: expected },
+      }).output();
+      const decoder = new TextDecoder();
+      assertEquals(
+        output.code,
+        0,
+        decoder.decode(output.stdout) + decoder.decode(output.stderr),
+      );
+      const result = JSON.parse(await Deno.readTextFile(`${dir}/shard-1.json`));
+      assertEquals(result.summary, { passed: 6, failed: 0, ignored: 0 });
+    }
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
@@ -249,8 +278,17 @@ Deno.test('test runner: native reuse requires the same image and unchanged outpu
     await buildNative(native, image, run);
     assertEquals(calls.map((args) => args.at(-1)), ['test']);
     calls.length = 0;
+    const selection = { staged: true, changes: ['README.md'] };
+    await buildNative(native, image, run, selection);
+    assertEquals(calls, []);
+    await buildNative(native, image, run, {
+      ...selection,
+      changes: ['helper/raop/player.c'],
+    });
+    assertEquals(calls.map((args) => args.at(-1)), ['test']);
+    calls.length = 0;
     await Deno.writeTextFile(image, 'image-two');
-    await buildNative(native, image, run);
+    await buildNative(native, image, run, selection);
     assertEquals(calls.map((args) => args.at(-1)), ['clean', 'test']);
     calls.length = 0;
     await Deno.writeTextFile(`${native}/ffi.o`, 'another host object');

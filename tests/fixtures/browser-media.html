@@ -67,22 +67,19 @@
     if (!masterResponse.ok) throw new Error(`HLS: ${masterResponse.status}`);
     const master = await masterResponse.text();
     const renditions = [];
-    // Chromium's native HLS cannot resume a paused EVENT playlist after its
-    // published segments are used up. Prepare finite VOD before playback.
+    // Check the first response. The producer has not written any segments yet.
     for (const uri of master.split('\n').filter((s) => s && !s.startsWith('#'))) {
       const url = new URL(uri, hls);
-      const deadline = performance.now() + 15000;
-      while (true) {
-        const response = await fetch(url);
-        if (!response.ok) throw new Error(`HLS: ${response.status}`);
-        const playlist = await response.text();
-        if (playlist.includes('#EXT-X-ENDLIST')) {
-          renditions.push({ url: url.href, playlist });
-          break;
-        }
-        if (performance.now() > deadline) throw new Error('HLS VOD timeout');
-        await new Promise((resolve) => setTimeout(resolve, 20));
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`HLS: ${response.status}`);
+      const playlist = await response.text();
+      if (
+        !playlist.includes('#EXT-X-PLAYLIST-TYPE:VOD') ||
+        !playlist.trimEnd().endsWith('#EXT-X-ENDLIST')
+      ) {
+        throw new Error('First HLS media playlist must be finite VOD');
       }
+      renditions.push({ url: url.href, playlist });
     }
     const caption = facts.captions.find((c) => c.name === 'en');
     const track = document.createElement('track');

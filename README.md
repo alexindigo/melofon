@@ -118,6 +118,22 @@ For tests affected by your branch, fetch the latest remote refs first, then:
 scripts/test --select origin/master
 ```
 
+### Enable the pre-commit hook
+
+From the checkout root, opt in to the tracked hook:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+On commit, the hook runs `MELOFON_CHANGED=staged scripts/test --staged` in
+the same container setup as `scripts/test`. It always runs formatting, lint
+and type checks when files are staged. The Git index determines which test
+files and native probes are needed; the checks and tests read the mounted
+working tree. Documentation-only changes select no test groups. Native probes
+run if a path under `helper/raop/` is staged or the native build stamp is
+missing or stale.
+
 ### CI and browser coverage
 
 Pull requests and pushes to `master` run the same checks, native build and
@@ -887,11 +903,14 @@ Excessive requests are rejected, never clamped; native errors are 400
 Follow playlist-relative links as returned, including
 `hls/segments/{index}.ts`. Every playlist and segment request needs its own
 cookie or Bearer authentication; URLs contain only rendition/track choices.
-Links preserve root, configured base-prefix and forced-hat mounts. Playlists
-use EVENT while encoding and VOD with ENDLIST when complete; segments are
-`video/MP2T`. Both are `no-store`. Core owns encoding, the bounded cache and
-read leases through EOF or cancellation. Audio ability declarations do not
-negotiate video renditions.
+Links preserve root, configured base-prefix and forced-hat mounts. Both the
+native and OpenSubsonic APIs serve fixed VOD media playlists with every segment
+and `#EXT-X-ENDLIST` on the first response. If the timing cannot be planned
+reliably, the server waits for the muxer to finish before returning the playlist.
+Requests for listed segments wait on the shared rendition producer until the
+segments are ready. Native playlists and `video/MP2T` segments are `no-store`.
+Core owns encoding, the bounded cache and read leases through EOF or
+cancellation. Audio ability declarations do not negotiate video renditions.
 
 `GET /api/v1/videos/{id}/playback` discovers `audioTracks` (actual demuxer
 stream indices), safe `captions` descriptors and a relative `hls` link. Choose
