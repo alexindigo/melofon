@@ -170,6 +170,38 @@ Deno.test('artist photo claims ignore superseded open proposals and cover legacy
   });
 });
 
+Deno.test('replacing an accepted artist photo releases its previous hash claim', async () => {
+  await setup(async (store) => {
+    const [original, replacement] = await store.candidates.addCandidates([
+      input({ entityType: 'artist', entityId: 'alpha', imageHash: 'old' }),
+      input({ entityType: 'artist', entityId: 'alpha', imageHash: 'new' }),
+    ]);
+    await store.candidates.setState(original.id, 'accepted');
+    await store.candidates.setState(replacement.id, 'edited');
+    // Equal decision times must pick the later sequence.
+    await rawSql(store).run(
+      `UPDATE candidates SET decided_at = to_timestamp(1) WHERE entity_id = 'alpha'`,
+    );
+    assertEquals(
+      (await store.candidates.acceptedArtistPhoto('alpha'))?.id,
+      replacement.id,
+    );
+
+    const [released, claimed] = await store.candidates.addCandidates([
+      input({ entityType: 'artist', entityId: 'bravo', imageHash: 'old' }),
+      input({ entityType: 'artist', entityId: 'charlie', imageHash: 'new' }),
+    ]);
+    assertEquals(released.confidence, 'strong');
+    assertEquals(released.details.artistPhotoCollision, undefined);
+    assertEquals(
+      (await store.candidates.strongestOpen('artist', 'bravo', 'cover'))?.id,
+      released.id,
+    );
+    assertEquals(claimed.confidence, 'medium');
+    assertEquals(claimed.details.artistPhotoCollision, 'alpha');
+  });
+});
+
 Deno.test('setState records decisions and clearing to open removes decision time', async () => {
   await setup(async (store) => {
     const [candidate] = await store.candidates.addCandidates([input()]);

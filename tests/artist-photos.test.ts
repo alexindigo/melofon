@@ -303,11 +303,25 @@ Deno.test('collab artist photos prefer the dedicated folder, then the shared alb
       ].artist;
     assertEquals(await dimensions(await s.cover(artist.coverArt)), [30, 20]);
 
-    await Deno.remove(`${s.root}/Alpha/artist.jpg`);
+    const oversized = `${s.root}/Alpha/artist.jpg`;
+    await s.state.set('artwork.maxSourceMegabytes', '1');
+    await Deno.truncate(oversized, 2 * 1024 * 1024);
+    assertEquals(
+      (await s.library.artistPhoto(alpha.id, 1024 * 1024))?.bytes,
+      s.albumCover,
+    );
     assertEquals(await dimensions(await s.cover(alpha.id)), [18, 12]);
+    assertEquals(await s.library.artistPhotoMissing(alpha.id), false);
+
+    const alternate = `${s.root}/Alpha/artist.jpeg`;
+    await Deno.writeFile(alternate, s.local);
+    assertEquals(await dimensions(await s.cover(alpha.id)), [30, 20]);
+    await Deno.remove(alternate);
+
     const outside = `${s.dir}/Outside`;
     await Deno.rename(shared, outside);
     await Deno.symlink(outside, shared);
+    assertEquals(await s.library.artistPhotoMissing(alpha.id), true);
     assertEquals(await s.library.artistPhotoMissing(bravo.id), true);
     assertEquals(await dimensions(await s.cover(bravo.id)), [48, 32]);
   } finally {
@@ -425,7 +439,9 @@ Deno.test('artist photo Worker candidates, missing intake, decisions and backups
   ) {
     otherPhotos.set(
       name,
-      new Uint8Array(await resizeImage(s.photo, 48, 32, 'jpeg', 70 + index)),
+      new Uint8Array(
+        await resizeImage(s.photo, 48, 32, 'jpeg', 40 + index * 15),
+      ),
     );
   }
   const server = Deno.serve(
@@ -442,6 +458,10 @@ Deno.test('artist photo Worker candidates, missing intake, decisions and backups
   );
   const pluginRoot = `${s.dir}/lookups`;
   try {
+    const hashes = await Promise.all([s.photo, ...otherPhotos.values()].map(
+      imageHash,
+    ));
+    assertEquals(new Set(hashes).size, 1 + otherPhotos.size);
     const names = [
       'Online',
       'Medium',

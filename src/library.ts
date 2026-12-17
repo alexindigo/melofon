@@ -12,6 +12,7 @@ import type { Notify } from './notify.ts';
 import type { ArtworkImage, ReadArtworkSource } from './artwork-sources.ts';
 import {
   artistImagePaths,
+  artworkSourceMaxBytes,
   candidateImagePath,
   embeddedPictures,
   imageContentType,
@@ -81,19 +82,33 @@ export interface Library extends
   artistPhotoMissing(id: string): Promise<boolean>;
 }
 
-async function localArtistPath(
+async function localArtistPhoto(
   catalog: Pick<CatalogReads, 'artistFolders'>,
   id: string,
-): Promise<string | null> {
+  maxBytes: number,
+  read: ReadArtworkSource,
+): Promise<ArtworkImage | null> {
   for (const folder of await catalog.artistFolders(id)) {
+    let paths: string[];
     try {
       await inLibrary(folder.directory, folder.libraryPath);
+      paths = await artistImagePaths(folder.directory);
     } catch {
       // A stale or redirected directory cannot supply artwork.
       continue;
     }
-    const [image] = await artistImagePaths(folder.directory);
-    if (image) return image;
+    for (const path of paths) {
+      try {
+        await inLibrary(path, folder.libraryPath);
+        const image = await read(path, 'image-v1', async () => {
+          const bytes = await readImage(path, maxBytes);
+          return bytes
+            ? { bytes, format: imageContentType(path.split('.').pop()!) }
+            : null;
+        });
+        if (image) return image;
+      } catch { /* A vanished or unreadable picture falls through. */ }
+    }
   }
   return null;
 }
@@ -105,12 +120,10 @@ export function createLibrary(
     {},
 ): Library {
   const catalog = store.catalog;
+  const state = options.state ?? createState(store);
   const direct: ReadArtworkSource = (_path, _kind, load) => load();
   return {
-    order: createCatalogOrder(
-      options.state ?? createState(store),
-      options.notify,
-    ),
+    order: createCatalogOrder(state, options.notify),
     artistFolder: catalog.artistFolder,
     videoDetails: catalog.videoDetails,
     async caption(videoId, selection = {}) {
@@ -144,22 +157,13 @@ export function createLibrary(
       }
     },
     async artistPhotoMissing(id) {
-      return !await localArtistPath(catalog, id) &&
+      const maxBytes = await artworkSourceMaxBytes(state);
+      return !await localArtistPhoto(catalog, id, maxBytes, direct) &&
         !await store.candidates.acceptedArtistPhoto(id);
     },
     async artistPhoto(id, maxBytes = Infinity, read = direct) {
-      const local = await localArtistPath(catalog, id);
-      if (local) {
-        try {
-          const image = await read(local, 'image-v1', async () => {
-            const bytes = await readImage(local, maxBytes);
-            return bytes
-              ? { bytes, format: imageContentType(local.split('.').pop()!) }
-              : null;
-          });
-          if (image) return image;
-        } catch { /* A vanished local picture falls through. */ }
-      }
+      const local = await localArtistPhoto(catalog, id, maxBytes, read);
+      if (local) return local;
       const candidate = await store.candidates.acceptedArtistPhoto(id) ??
         await store.candidates.strongestOpen('artist', id, 'cover');
       if (!candidate || !options.dataDir) return null;

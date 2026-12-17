@@ -18,9 +18,10 @@ export type { LibraryRow } from './store/catalog.ts';
 export async function inLibrary(path: string, root: string) {
   const realRoot = await Deno.realPath(root);
   const real = await Deno.realPath(path);
+  const prefix = realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`;
   if (
     real !== resolve(path) ||
-    (real !== realRoot && !real.startsWith(`${realRoot}${sep}`))
+    (real !== realRoot && !real.startsWith(prefix))
   ) {
     throw new Error(`Path escapes library or is a symlink: ${path}`);
   }

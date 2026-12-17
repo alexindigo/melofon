@@ -5,6 +5,15 @@ import type { LibraryRow } from './store/catalog.ts';
 import type { IAudioMetadata, IPicture } from 'music-metadata';
 import type { State } from './state.ts';
 
+export const DEFAULT_ARTWORK_SOURCE_MEGABYTES = 20;
+
+export async function artworkSourceMaxBytes(state?: Pick<State, 'getTyped'>) {
+  return Number(
+    await state?.getTyped('artwork.maxSourceMegabytes') ??
+      DEFAULT_ARTWORK_SOURCE_MEGABYTES,
+  ) * 1024 * 1024;
+}
+
 /** One download cap for lookup pictures and other core-owned remote images. */
 export function declareImageDownload(state: Pick<State, 'declare'>) {
   state.declare('lookups.imageMaxMegabytes', {

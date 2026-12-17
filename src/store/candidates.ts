@@ -50,6 +50,7 @@ const projection = `id, entity_type AS entityType, entity_id AS entityId, kind,
 const strongOpen = `state = 'open' AND confidence = 'strong'`;
 const strongestOrder = 'found_at DESC, seq DESC';
 const accepted = `state IN ('accepted', 'edited')`;
+const acceptedOrder = 'decided_at DESC, seq DESC';
 
 async function read(q: Queries, suffix: string): Promise<Candidate[]> {
   const rows = await q.all<Omit<Candidate, 'details'> & { details: string }>(
@@ -64,16 +65,18 @@ async function artistPhotoClaims(
   imageHash: string,
 ): Promise<ArtistPhotoClaim[]> {
   const hash = esc(imageHash);
-  // Match the per-artist display order before comparing hashes. A stale open
-  // proposal cannot claim its old hash. Resolve ties in pre-guard data by
-  // artist ID, so refreshing an existing winner's proposal does not flip it.
+  // Match the per-artist display order before comparing hashes. A superseded
+  // decision or open proposal cannot claim its old hash. Resolve ties in
+  // pre-guard open data by artist ID, so refreshing a proposal cannot flip it.
   return await q.all<ArtistPhotoClaim>(`
     WITH photos AS (
-      SELECT entity_id, image_hash, state, confidence, found_at, seq
+      SELECT entity_id, image_hash, state, confidence, found_at, decided_at, seq
       FROM candidates WHERE entity_type = 'artist' AND kind = 'cover'
     ), accepted_owners AS (
       SELECT entity_id, image_hash
-      FROM photos WHERE ${accepted} AND image_hash = ${hash}
+      FROM photos WHERE ${accepted}
+      QUALIFY row_number() OVER (PARTITION BY entity_id ORDER BY ${acceptedOrder}) = 1
+        AND image_hash = ${hash}
     ), open_owner AS (
       SELECT entity_id, image_hash FROM photos
       WHERE ${strongOpen}
@@ -253,7 +256,7 @@ export function createCandidatesStore(engine: Engine) {
           `WHERE entity_type = 'artist' AND entity_id = ${
             esc(id)
           } AND kind = 'cover'
-          AND ${accepted} ORDER BY decided_at DESC, seq DESC LIMIT 1`,
+          AND ${accepted} ORDER BY ${acceptedOrder} LIMIT 1`,
         ))[0] ?? null
       );
     },

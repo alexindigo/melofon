@@ -14,9 +14,34 @@ export interface ArtistAlbumFolder extends ArtistPhotoFolder {
   trackArtistIds: string[];
 }
 
+function mergeArtistFolderCandidate(
+  candidates: Map<string, ArtistPhotoFolder | null>,
+  owner: string,
+  folder: ArtistPhotoFolder,
+) {
+  const current = candidates.get(owner);
+  const parent = folder.directory === folder.libraryPath
+    ? folder.directory
+    : dirname(folder.directory);
+  if (current === undefined) {
+    candidates.set(owner, { ...folder, directory: parent });
+  } else if (current?.libraryId === folder.libraryId) {
+    let dir = current.directory;
+    while (dir !== parent && !parent.startsWith(`${dir}/`)) {
+      const next = dirname(dir);
+      if (next === dir) break;
+      dir = next;
+    }
+    current.directory = dir;
+  } else {
+    candidates.set(owner, null);
+  }
+}
+
 /** Write targets stay exclusive; shared album directories are read fallbacks. */
 export function rankArtistFolders(albums: readonly ArtistAlbumFolder[]) {
-  const candidates = new Map<string, ArtistPhotoFolder | null>();
+  const soloCandidates = new Map<string, ArtistPhotoFolder | null>();
+  const guestCandidates = new Map<string, ArtistPhotoFolder | null>();
   const owners = new Map<string, string | null>();
   const shared = new Map<string, Map<string, ArtistPhotoFolder>>();
   for (
@@ -47,26 +72,25 @@ export function rankArtistFolders(albums: readonly ArtistAlbumFolder[]) {
       if (!owners.has(dir)) owners.set(dir, owner);
       else if (owners.get(dir) !== owner) owners.set(dir, null);
     }
-    if (owner === null) continue;
-    const current = candidates.get(owner);
-    const parent = atRoot ? directory : dirname(directory);
-    if (current === undefined) {
-      candidates.set(owner, { ...folder, directory: parent });
-    } else if (current?.libraryId === libraryId) {
-      let dir = current.directory;
-      while (dir !== parent && !parent.startsWith(`${dir}/`)) {
-        const next = dirname(dir);
-        if (next === dir) break;
-        dir = next;
-      }
-      current.directory = dir;
-    } else {
-      candidates.set(owner, null);
+    if (owner !== null) {
+      // A single album owner can establish a folder even with guest tracks.
+      // Keep that evidence separate so an outside collab cannot move a solo
+      // artist's write target up to the albums' common ancestor.
+      mergeArtistFolderCandidate(
+        participants.size === 1 ? soloCandidates : guestCandidates,
+        owner,
+        folder,
+      );
     }
   }
 
   const dedicated = new Map<string, ArtistPhotoFolder>();
-  for (const [id, folder] of candidates) {
+  for (
+    const id of new Set([...soloCandidates.keys(), ...guestCandidates.keys()])
+  ) {
+    const folder = soloCandidates.has(id)
+      ? soloCandidates.get(id)
+      : guestCandidates.get(id);
     if (folder && owners.get(folder.directory) === id) {
       dedicated.set(id, folder);
     }
