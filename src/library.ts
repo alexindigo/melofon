@@ -4,6 +4,7 @@ import { createMedia, type Media } from './media.ts';
 import { convertCaptions } from './video.ts';
 import type { Store } from './store/index.ts';
 import type { CatalogReads, LyricsRow } from './store/catalog.ts';
+import { inLibrary } from './libraries.ts';
 import { createLyrics, type Lyrics, type LyricsEntry } from './lyrics.ts';
 import { type CatalogOrder, createCatalogOrder } from './catalog-order.ts';
 import { createState, type State } from './state.ts';
@@ -11,6 +12,7 @@ import type { Notify } from './notify.ts';
 import type { ArtworkImage, ReadArtworkSource } from './artwork-sources.ts';
 import {
   artistImagePaths,
+  artworkSourceMaxBytes,
   candidateImagePath,
   embeddedPictures,
   imageContentType,
@@ -47,6 +49,7 @@ export interface Library extends
     | 'coverSongPath'
     | 'albumSongPath'
     | 'albumCoverDirectories'
+    | 'artistFolders'
   > {
   /** Shared browse policy, with a revision for conditional representations. */
   order(): Promise<CatalogOrder>;
@@ -79,6 +82,37 @@ export interface Library extends
   artistPhotoMissing(id: string): Promise<boolean>;
 }
 
+async function localArtistPhoto(
+  catalog: Pick<CatalogReads, 'artistFolders'>,
+  id: string,
+  maxBytes: number,
+  read: ReadArtworkSource,
+): Promise<ArtworkImage | null> {
+  for (const folder of await catalog.artistFolders(id)) {
+    let paths: string[];
+    try {
+      await inLibrary(folder.directory, folder.libraryPath);
+      paths = await artistImagePaths(folder.directory);
+    } catch {
+      // A stale or redirected directory cannot supply artwork.
+      continue;
+    }
+    for (const path of paths) {
+      try {
+        await inLibrary(path, folder.libraryPath);
+        const image = await read(path, 'image-v1', async () => {
+          const bytes = await readImage(path, maxBytes);
+          return bytes
+            ? { bytes, format: imageContentType(path.split('.').pop()!) }
+            : null;
+        });
+        if (image) return image;
+      } catch { /* A vanished or unreadable picture falls through. */ }
+    }
+  }
+  return null;
+}
+
 export function createLibrary(
   store: Store,
   lyrics: Lyrics = createLyrics(store),
@@ -86,18 +120,10 @@ export function createLibrary(
     {},
 ): Library {
   const catalog = store.catalog;
+  const state = options.state ?? createState(store);
   const direct: ReadArtworkSource = (_path, _kind, load) => load();
-  const localArtistPath = async (id: string) => {
-    const folder = await catalog.artistFolder(id);
-    return folder
-      ? (await artistImagePaths(folder.directory))[0] ?? null
-      : null;
-  };
   return {
-    order: createCatalogOrder(
-      options.state ?? createState(store),
-      options.notify,
-    ),
+    order: createCatalogOrder(state, options.notify),
     artistFolder: catalog.artistFolder,
     videoDetails: catalog.videoDetails,
     async caption(videoId, selection = {}) {
@@ -131,22 +157,13 @@ export function createLibrary(
       }
     },
     async artistPhotoMissing(id) {
-      return !await localArtistPath(id) &&
+      const maxBytes = await artworkSourceMaxBytes(state);
+      return !await localArtistPhoto(catalog, id, maxBytes, direct) &&
         !await store.candidates.acceptedArtistPhoto(id);
     },
     async artistPhoto(id, maxBytes = Infinity, read = direct) {
-      const local = await localArtistPath(id);
-      if (local) {
-        try {
-          const image = await read(local, 'image-v1', async () => {
-            const bytes = await readImage(local, maxBytes);
-            return bytes
-              ? { bytes, format: imageContentType(local.split('.').pop()!) }
-              : null;
-          });
-          if (image) return image;
-        } catch { /* A vanished local picture falls through. */ }
-      }
+      const local = await localArtistPhoto(catalog, id, maxBytes, read);
+      if (local) return local;
       const candidate = await store.candidates.acceptedArtistPhoto(id) ??
         await store.candidates.strongestOpen('artist', id, 'cover');
       if (!candidate || !options.dataDir) return null;

@@ -678,6 +678,15 @@ for (const operation of ['cancel', 'drain', 'free']) {
           'A packets submitted',
           () => first.sessions[0].audioPackets >= 2,
         );
+        if (operation === 'drain') {
+          const aScheduled = await a.snapshot();
+          const midpoint = aScheduled[3] +
+            (aScheduled[10] - aScheduled[3]) / 2n;
+          await until(
+            'A has consumed half its presentation lead',
+            async () => (await a.snapshot())[3] >= midpoint,
+          );
+        }
         await b.attach(third);
         const expected = pcm(704, 711);
         b.write(expected.subarray(0, 441 * 4));

@@ -1169,9 +1169,13 @@ Without one it tries MP3 transcoding, not arbitrary original bytes.
 | `format`         | `mp3`, `aac`, `opus`, or `ogg`. Forces the selected encoder, replacing the declared play/transcode and codec preferences for this request.                              |
 | `maxBitRateKbps` | Integer 1-9007199254740 in kbps. Replaces the session's bitrate ceilings for this request; encoder limits still apply. Does not select a different codec by itself.     |
 | `startMs`        | Nonnegative safe integer in milliseconds, default 0. Start precision is 1 second: the server rounds down to whole seconds. Seeks a transcode; original files ignore it. |
+| `id3`            | `v2.3` rewrites a leading ID3v2.4 tag on a direct MP3 response without changing its audio bytes. Does not change negotiation or apply to transcodes.                    |
 
 Unknown query keys give `unknown_field`; repeated or malformed parameters
 give `invalid_field`.
+Any `id3` value other than `v2.3` returns 400 `invalid_field` with
+`details.field: "id3"`. When converted, `Content-Length` and byte ranges
+describe the rewritten response.
 An unknown ID gives `not_found`; no compatible stream or a requested
 encoder that is unavailable gives 422 `incompatible_media`. Stream
 preparation can fail with `internal_error`. Options do not change the
@@ -2909,6 +2913,9 @@ Subsonic credentials, not native cookie or Bearer sign-in. Use the public
 README on [form POST](README.md#opensubsonic-capabilities-and-form-post),
 [versions, logins and JSONP](README.md#opensubsonic-versions-logins-and-jsonp),
 and [catalog sync and selection](README.md#opensubsonic-catalog-sync-and-selection).
+`GET`, form `POST`, and `HEAD /rest/download` (also `.view`) accept
+`id3v23=true` to rewrite ID3v2.4 tags on MP3 downloads, including MP3 entries
+in album, artist, and playlist ZIPs. The default serves the original tags.
 
 ### OwnTone
 

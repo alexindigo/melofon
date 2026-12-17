@@ -10,7 +10,11 @@ import {
   sortKeySql,
 } from './catalog-sql.ts';
 import { isAlbumFolderHint } from '../albums.ts';
-import { dirname } from 'node:path';
+import {
+  type ArtistFolder,
+  type ArtistPhotoFolder,
+  rankArtistFolders,
+} from './artist-folders.ts';
 import { LibraryError, LibrarySourcesChanged } from '../library-errors.ts';
 import type { AlbumMetadata, SongMetadata } from '../metadata.ts';
 import type { VideoDetails } from '../video.ts';
@@ -393,9 +397,9 @@ export interface CatalogReads {
   /** Track directories first, then an eligible album-only root directory. */
   albumCoverDirectories(id: string): Promise<string[]>;
   /** Exclusive parent of every album directory, within exactly one library. */
-  artistFolder(
-    id: string,
-  ): Promise<{ directory: string; libraryId: string } | null>;
+  artistFolder(id: string): Promise<ArtistFolder | null>;
+  /** Dedicated artist directory first, then shared album directories. */
+  artistFolders(id: string): Promise<ArtistPhotoFolder[]>;
 }
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -833,64 +837,54 @@ async function indexRuns(
   }));
 }
 
-// Internal helpers share the current slot, never another public operation.
-type ArtistFolder = { directory: string; libraryId: string };
+// Prefer explicit artist lists; older rows still have the singular credits.
+// An inferred primary artist is a track credit, not a tagged album owner.
+const photoArtistCredits = `
+  SELECT al.id AS album_id, al.library_id,
+    coalesce(json_extract_string(credit, '$.id'), al.album_artist_id) AS artist_id,
+    true AS album_artist
+  FROM albums al
+  LEFT JOIN UNNEST(json_extract(al.artist_details, '$.artists[*]')) AS c(credit) ON true
+  WHERE al.artist_kind IS DISTINCT FROM 'shared'
+  UNION ALL
+  SELECT f.album_id, f.library_id,
+    coalesce(json_extract_string(credit, '$.artist.id'), f.artist_id), false
+  FROM files f
+  LEFT JOIN LATERAL (
+    SELECT credit FROM UNNEST(json_extract(f.tag_details, '$.credits[*]')) AS c(credit)
+    WHERE json_extract_string(credit, '$.role') = 'artist'
+  ) ON true`;
 
-async function readArtistFolders(
-  q: Queries,
-): Promise<Map<string, ArtistFolder>> {
+async function readArtistFolders(q: Queries) {
   const rows = await q.all<{
     root: string;
     libraryId: string;
-    artistId: string | null;
     libraryPath: string;
-  }>(`SELECT al.root_dir AS root, al.library_id AS libraryId,
-      al.album_artist_id AS artistId, l.path AS libraryPath
-      FROM albums al JOIN libraries l ON l.id = al.library_id`);
-  const candidates = new Map<string, ArtistFolder | null>();
-  const owners = new Map<string, Map<string, string | null>>();
-  for (const { root, libraryId, artistId, libraryPath } of rows) {
-    const libraryRoot = libraryPath.replace(/\/+$/, '');
-    const albumDir = `${libraryRoot}/${root}`;
-    const owned = owners.get(libraryId) ?? new Map<string, string | null>();
-    owners.set(libraryId, owned);
-    // Include the album directory itself, so a different artist residing at
-    // a candidate parent defeats ownership as well as a descendant would.
-    for (
-      let dir = albumDir;
-      dir.startsWith(`${libraryRoot}/`) && dir !== `${libraryRoot}/`;
-      dir = dirname(dir)
-    ) {
-      if (!owned.has(dir)) owned.set(dir, artistId);
-      else if (owned.get(dir) !== artistId) owned.set(dir, null);
-    }
-    if (artistId === null) continue;
-    const current = candidates.get(artistId);
-    const parent = dirname(albumDir);
-    if (current === undefined) {
-      candidates.set(artistId, { directory: parent, libraryId });
-    } else if (current && current.libraryId === libraryId) {
-      let dir = current.directory;
-      while (dir !== parent && !parent.startsWith(`${dir}/`)) {
-        const next = dirname(dir);
-        if (next === dir) break;
-        dir = next;
-      }
-      current.directory = dir;
-    } else {
-      candidates.set(artistId, null);
-    }
-  }
-  const result = new Map<string, ArtistFolder>();
-  for (const [id, folder] of candidates) {
-    if (folder && owners.get(folder.libraryId)?.get(folder.directory) === id) {
-      result.set(id, folder);
-    }
-  }
-  return result;
+    albumArtists: string;
+    trackArtists: string;
+  }>(`WITH credits AS (${photoArtistCredits})
+      SELECT al.root_dir AS root, al.library_id AS libraryId, l.path AS libraryPath,
+        to_json(coalesce(list(DISTINCT c.artist_id) FILTER (WHERE c.album_artist), []))::VARCHAR AS albumArtists,
+        to_json(coalesce(list(DISTINCT c.artist_id) FILTER (WHERE NOT c.album_artist), []))::VARCHAR AS trackArtists
+      FROM albums al JOIN libraries l ON l.id = al.library_id
+      LEFT JOIN credits c ON c.album_id = al.id AND c.artist_id IS NOT NULL
+      WHERE al.root_dir IS NOT NULL
+      GROUP BY al.id, al.root_dir, al.library_id, l.path`);
+  return rankArtistFolders(rows.map((row) => {
+    const root = row.libraryPath.replace(/\/+$/, '') || '/';
+    return {
+      directory: row.root ? `${root.replace(/\/$/, '')}/${row.root}` : root,
+      libraryId: row.libraryId,
+      libraryPath: root,
+      albumArtistIds: JSON.parse(row.albumArtists),
+      trackArtistIds: JSON.parse(row.trackArtists),
+    };
+  }));
 }
 
-function catalogReads(q: Queries): Omit<CatalogReads, 'artistFolder'> {
+function catalogReads(
+  q: Queries,
+): Omit<CatalogReads, 'artistFolder' | 'artistFolders'> {
   async function searchPage<T>(
     select: string,
     order: string,
@@ -1163,12 +1157,12 @@ function catalogReads(q: Queries): Omit<CatalogReads, 'artistFolder'> {
       return await resolveArtist(id, true);
     },
     async artistIds(folderId) {
-      return (await q.all<{ id: string }>(`SELECT ar.id FROM artists ar
-        WHERE EXISTS (SELECT 1 FROM files f LEFT JOIN albums al ON al.id = f.album_id
-          WHERE (f.artist_id = ar.id OR al.album_artist_id = ar.id)
-          ${
-        folderId === undefined ? '' : `AND f.library_id = ${esc(folderId)}`
-      }) ORDER BY ar.id`)).map((row) => row.id);
+      return (await q.all<{ id: string }>(
+        `WITH credits AS (${photoArtistCredits})
+        SELECT DISTINCT ar.id FROM credits c JOIN artists ar ON ar.id = c.artist_id
+        ${folderId === undefined ? '' : `WHERE c.library_id = ${esc(folderId)}`}
+        ORDER BY ar.id`,
+      )).map((row) => row.id);
     },
 
     async albumsByArtist(artistId, opts = {}) {
@@ -1807,9 +1801,19 @@ function catalogReads(q: Queries): Omit<CatalogReads, 'artistFolder'> {
 }
 
 function createCatalogReadStore(engine: Engine): CatalogReads {
-  let artistFolders:
-    | { revision: string; byArtist: Map<string, ArtistFolder> }
+  let folderCache:
+    | {
+      revision: string;
+      byArtist: Awaited<ReturnType<typeof readArtistFolders>>;
+    }
     | undefined;
+  async function foldersAtRevision(q: Queries) {
+    const revision = await catalogRevision(q);
+    if (folderCache?.revision !== revision) {
+      folderCache = { revision, byArtist: await readArtistFolders(q) };
+    }
+    return folderCache.byArtist;
+  }
   return {
     artistsPage: (opts) =>
       engine.exclusive((q) => catalogReads(q).artistsPage(opts)),
@@ -1883,12 +1887,15 @@ function createCatalogReadStore(engine: Engine): CatalogReads {
       engine.exclusive((q) => catalogReads(q).albumCoverDirectories(id)),
     artistFolder: (id) =>
       engine.exclusive(async (q) => {
-        const revision = await catalogRevision(q);
-        if (artistFolders?.revision !== revision) {
-          artistFolders = { revision, byArtist: await readArtistFolders(q) };
-        }
-        const found = artistFolders.byArtist.get(id);
-        return found ? { ...found } : null;
+        const folder = (await foldersAtRevision(q)).dedicated.get(id);
+        return folder
+          ? { directory: folder.directory, libraryId: folder.libraryId }
+          : null;
+      }),
+    artistFolders: (id) =>
+      engine.exclusive(async (q) => {
+        const folders = (await foldersAtRevision(q)).photoFolders.get(id);
+        return folders?.map((folder) => ({ ...folder })) ?? [];
       }),
   };
 }

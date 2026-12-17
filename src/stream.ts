@@ -10,6 +10,7 @@ import type { HlsDimensions } from './hls-cache.ts';
 import type { FileSource } from './file-source.ts';
 import type { Sessions } from './sessions.ts';
 import { ownResponseBody } from './response-body.ts';
+import { matchesIfRange, serveId3v23 } from './stream-id3v23.ts';
 import { type Log, scopedLog } from './logging.ts';
 import {
   type ClientCapabilities,
@@ -29,7 +30,10 @@ export interface StreamOptions {
   videoSize?: HlsDimensions;
   converted?: boolean;
 }
-export interface SessionStreamOptions extends StreamOptions {
+export interface FileStreamOptions {
+  id3v23?: boolean;
+}
+export interface SessionStreamOptions extends StreamOptions, FileStreamOptions {
   format?: string;
   maxBitRateKbps?: number;
 }
@@ -60,6 +64,7 @@ export interface StreamService {
   file(
     request: Request,
     path: string | StreamFile,
+    options?: FileStreamOptions,
   ): Promise<Response>;
   play(
     request: Request,
@@ -159,10 +164,10 @@ export function createStream(
     const stat = await Deno.stat(path);
     return `${stat.size}:${stat.mtime?.getTime()}:${stat.ino}`;
   };
-  const fixed = async (
+  async function originalFile(
     request: Request,
     path: string,
-  ) => {
+  ) {
     // std's file server owns ranges/validators but does not implement If-Range.
     // Enforce it here for every original-file consumer, before opening a body.
     const ifRange = request.headers.get('if-range');
@@ -174,19 +179,21 @@ export function createStream(
         new Request(request, { method: 'HEAD' }),
         path,
       );
-      const tag = metadata.headers.get('etag');
-      const modified = metadata.headers.get('last-modified');
-      const matches = ifRange.startsWith('"')
-        ? ifRange === tag
-        : !ifRange.startsWith('W/') && modified !== null &&
-          ifRange === modified;
-      if (!matches) {
+      if (!matchesIfRange(ifRange, metadata.headers)) {
         const headers = new Headers(request.headers);
         headers.delete('range');
         request = new Request(request, { headers });
       }
     }
-    const response = await serveFile(request, path);
+    return serveFile(request, path);
+  }
+  async function fixed(
+    request: Request,
+    path: string,
+    options: FileStreamOptions = {},
+  ) {
+    const converted = options.id3v23 ? await serveId3v23(request, path) : null;
+    const response = converted ?? await originalFile(request, path);
     let probe: Awaited<ReturnType<Media['probe']>>;
     try {
       probe = await media.probe(path);
@@ -208,12 +215,12 @@ export function createStream(
       );
     }
     return response;
-  };
+  }
   const serve = async (
     request: Request,
     file: StreamFile,
     decision: StreamDecision,
-    options: StreamOptions = {},
+    options: SessionStreamOptions = {},
   ): Promise<Response | null> => {
     if (decision.kind === 'direct') {
       // Enforce the prepared contract at execution too, including signed
@@ -223,7 +230,7 @@ export function createStream(
         decision.intent === 'audio' &&
         (file.isVideo || (await media.probe(file.path)).hasVideo)
       ) return null;
-      return fixed(request, file.path);
+      return fixed(request, file.path, options);
     }
     const profile = (await media.audioProfiles()).find((p) =>
       p.format === decision.format
@@ -365,11 +372,11 @@ export function createStream(
   const service: StreamService = {
     source,
     acceptsVideoOptions,
-    file(request, source) {
+    file(request, source, options) {
       const file = typeof source === 'string'
         ? { path: source, isVideo: false }
         : source;
-      return withFile(request, file, () => fixed(request, file.path));
+      return withFile(request, file, () => fixed(request, file.path, options));
     },
     async play(request, file, format, maxBitRateKbps, options = {}) {
       if (format === 'raw') return fixed(request, file.path);

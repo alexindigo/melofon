@@ -875,6 +875,11 @@ still bounded by the encoder's configured default. Without a format override,
 the cap uses only declared profiles (MP3 when undeclared), never inventing a
 different codec to satisfy it. Registration itself is unchanged.
 
+Use `id3=v2.3` to serve a direct MP3's ID3v2.4 tag as ID3v2.3 for older
+players. Audio bytes and library files are unchanged. Length and byte
+ranges describe the converted response. The option has no effect on
+transcodes or other formats. Other `id3` values return 400 `invalid_field`.
+
 Allowed originals retain byte ranges, ETag and conditional requests. Transcodes
 have `Accept-Ranges: none`, no ETag or estimated length; `startMs` seeks encoded
 audio and at/past EOF returns an empty 200. Original bytes ignore `startMs`.
@@ -991,6 +996,12 @@ no credentials, `v` or `c` are required, and invalid supplied credentials do not
 change its server-wide response. The existing `/_opensubsonic/` force prefix
 works too. Other OpenSubsonic operations retain their authentication checks;
 discovery is unavailable on OwnTone-exclusive listens.
+
+For older players, add `id3v23=true` to `GET`, form `POST`, or
+`HEAD /rest/download` (also `.view`). This serves leading ID3v2.4 tags as
+ID3v2.3 on single MP3 downloads and on MP3 entries in album, artist, and
+playlist ZIPs. The original audio, other formats, and library files are
+unchanged. Without the option, downloads retain their original tags.
 
 JSON returns `subsonic-response.openSubsonicExtensions` as
 an array of `{name, versions}` objects. XML repeats `openSubsonicExtensions`

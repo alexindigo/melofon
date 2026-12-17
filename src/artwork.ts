@@ -4,7 +4,12 @@ import { decodeBase64 } from '@std/encoding/base64';
 import type { Library } from './library.ts';
 import type { Playlists } from './playlists.ts';
 import type { State } from './state.ts';
-import { imageHash, readImage } from './images.ts';
+import {
+  artworkSourceMaxBytes,
+  DEFAULT_ARTWORK_SOURCE_MEGABYTES,
+  imageHash,
+  readImage,
+} from './images.ts';
 import { imageHeader, withinPixels } from './image-header.ts';
 import {
   animatedImage,
@@ -142,7 +147,7 @@ export function createArtwork(library: Library, options: {
   const concurrent = Math.max(2, Math.floor(navigator.hardwareConcurrency / 2));
   const defaults: Record<string, number> = {
     jpegQuality: 75,
-    maxSourceMegabytes: 20,
+    maxSourceMegabytes: DEFAULT_ARTWORK_SOURCE_MEGABYTES,
     maxPixels: 64000000,
     maxConcurrentResizes: concurrent,
     maxQueuedResizes: concurrent * 2,
@@ -388,7 +393,7 @@ export function createArtwork(library: Library, options: {
 
   async function policy(): Promise<Policy> {
     return {
-      maxBytes: await setting('maxSourceMegabytes') * 1024 * 1024,
+      maxBytes: await artworkSourceMaxBytes(options.state),
       maxPixels: await setting('maxPixels'),
       quality: await setting('jpegQuality'),
     };
@@ -511,17 +516,18 @@ export function createArtwork(library: Library, options: {
   }
   return {
     async cachedCover(ref) {
-      const maxBytes = await setting('maxSourceMegabytes') * 1024 * 1024;
+      const maxBytes = await artworkSourceMaxBytes(options.state);
       const image = ref.kind === 'radio'
         ? await options.radio?.cover(ref.id, maxBytes)
         : await resolve(ref.id, maxBytes, 'song', sources.cachedFile(maxBytes));
       return image && image !== 'unknown' ? image : null;
     },
     async hasArtistPhoto(id) {
+      const maxBytes = await artworkSourceMaxBytes(options.state);
       return !!await library.artistPhoto(
         id,
-        await setting('maxSourceMegabytes') * 1024 * 1024,
-        sources.file(await setting('maxSourceMegabytes') * 1024 * 1024),
+        maxBytes,
+        sources.file(maxBytes),
       );
     },
     placeholder,

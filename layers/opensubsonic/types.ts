@@ -417,6 +417,7 @@ export interface HatContext {
           isVideo: boolean;
           release?(): Promise<void>;
         },
+        options?: { id3v23?: boolean },
       ): Promise<Response>;
       play(
         request: Request,
@@ -491,7 +492,10 @@ export interface HatContext {
       hlsSegmentSignal(requestSignal: AbortSignal): AbortSignal;
     };
     zip: {
-      archive(entries: { name: string; path: string }[]): Promise<Blob>;
+      archive(
+        entries: { name: string; path: string }[],
+        options?: { id3v23?: boolean },
+      ): Promise<Blob>;
     };
     artwork: {
       hasArtistPhoto(id: string): Promise<boolean>;

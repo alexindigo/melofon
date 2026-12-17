@@ -16,7 +16,7 @@ import { openStore } from '../src/store/index.ts';
 import { rawSql } from '../src/store/testing.ts';
 import { seedFirstUser } from '../src/users.ts';
 import { scanLibrary } from '../src/scan.ts';
-import { createLibraries } from '../src/libraries.ts';
+import { createLibraries, inLibrary } from '../src/libraries.ts';
 import { createUserService } from '../src/user.ts';
 import { createLibrary } from '../src/library.ts';
 import { createShares } from '../src/shares.ts';
@@ -81,6 +81,22 @@ async function addViaApi(
   return (body as { library: { id: string; name: string; path: string } })
     .library;
 }
+
+Deno.test('inLibrary accepts descendants of / and still rejects symlinks', async () => {
+  const dir = await Deno.realPath(await Deno.makeTempDir());
+  try {
+    const artist = `${dir}/artist`;
+    await Deno.mkdir(artist);
+    await inLibrary('/', '/');
+    await inLibrary(artist, '/');
+
+    const link = `${dir}/link`;
+    await Deno.symlink(artist, link);
+    await assertRejects(() => inLibrary(link, '/'), Error, 'is a symlink');
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
 
 Deno.test('app.libraries rejects duplicate paths and lists by name', async () => {
   const { libraries, close } = await setup();
