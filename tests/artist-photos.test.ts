@@ -1,4 +1,10 @@
-import { assert, assertEquals, assertRejects, assertThrows } from '@std/assert';
+import {
+  assert,
+  assertEquals,
+  assertNotEquals,
+  assertRejects,
+  assertThrows,
+} from '@std/assert';
 import { Buffer } from 'node:buffer';
 import { Decoder, Demuxer } from 'node-av';
 import { pathfinder } from '@pathfinder/pathfinder';
@@ -21,7 +27,11 @@ import { createLookupRunner } from '../src/lookups/runner.ts';
 import { createLookupNetwork } from '../src/lookups/net.ts';
 import { parseManifest } from '../src/lookups/manifest.ts';
 import { parseResult } from '../src/lookups/host.ts';
-import { candidateImagePath, writeCandidateImage } from '../src/images.ts';
+import {
+  candidateImagePath,
+  imageHash,
+  writeCandidateImage,
+} from '../src/images.ts';
 import { resizeImage } from '../src/media.ts';
 import { stableId } from '../src/albums.ts';
 import { pictured } from './helpers/pictured.ts';
@@ -305,17 +315,127 @@ Deno.test('collab artist photos prefer the dedicated folder, then the shared alb
   }
 });
 
-Deno.test('artist photo Worker candidates, missing intake, decisions and backups reach HTTP; read-only/no-folder choices persist in data', async () => {
+Deno.test('collab artists cannot both show a shared lookup photo without an explicit choice', async () => {
   const s = await setup();
+  async function servedHash(artistId: string) {
+    const response = await s.cover(artistId);
+    assertEquals(response.status, 200);
+    return await imageHash(new Uint8Array(await response.arrayBuffer()));
+  }
   let runner: Awaited<ReturnType<typeof createLookupRunner>> | undefined;
   const server = Deno.serve(
     { hostname: '127.0.0.1', port: 0, onListen() {} },
+    () =>
+      new Response(s.photo as Uint8Array<ArrayBuffer>, {
+        headers: { 'content-type': 'image/jpeg' },
+      }),
+  );
+  try {
+    const album = `${s.root}/Collaborations/Trio`;
+    await pictured(`${album}/song.mp3`, undefined, {
+      TALB: 'Trio',
+      TPE2: 'Alpha\0Bravo\0Charlie',
+    });
+    await Deno.writeFile(`${album}/cover.jpg`, s.albumCover);
+    await scanLibrary(s.store);
+
+    const pluginRoot = `${s.dir}/lookups`;
+    await lookupPlugin(
+      pluginRoot,
+      `export default { photo(item) {
+        return { candidates: [{
+          target: { type: 'artist', id: item.id },
+          confidence: 'strong',
+          values: { 'artist.image.primary': { url: 'https://fixture.test/' + item.name } },
+        }] };
+      } };`,
+      'fixture',
+      lookupManifest({
+        capabilities: [{
+          id: 'photo',
+          accepts: 'artist',
+          provides: ['artist.image.primary'],
+          requires: [],
+        }],
+      }),
+    );
+    await s.state.set('lookups.plugin.fixture.hosts', 'fixture.test');
+    const lookups = await createLookupRunner({
+      store: s.store,
+      state: s.state,
+      dataDir: s.dataDir,
+      builtin: pluginRoot,
+      network: createLookupNetwork({
+        fixtures: { 'fixture.test': `http://127.0.0.1:${server.addr.port}` },
+      }),
+    });
+    runner = lookups;
+    const alpha = await s.artist('Alpha');
+    const bravo = await s.artist('Bravo');
+    const charlie = await s.artist('Charlie');
+    await lookups.request({ type: 'artist', id: alpha.id }, 'all');
+    await eventually(async () =>
+      (await s.store.lookups.stats('fixture')).done === 1
+    );
+    await lookups.request({ type: 'artist', id: bravo.id }, 'all');
+    await eventually(async () =>
+      (await s.store.lookups.stats('fixture')).done === 2
+    );
+    const [first] = await s.store.candidates.candidatesFor('artist', alpha.id);
+    const [second] = await s.store.candidates.candidatesFor('artist', bravo.id);
+    assertEquals(first.imageHash, second.imageHash);
+    assertEquals(await servedHash(alpha.id), first.imageHash);
+    assertEquals(await s.library.artistPhoto(bravo.id), null);
+    assertNotEquals(await servedHash(bravo.id), first.imageHash);
+    assertEquals(second.state, 'open');
+    assertEquals(second.details.artistPhotoCollision, alpha.id);
+
+    await s.decisions.accept(first.id);
+    await lookups.request({ type: 'artist', id: charlie.id }, 'all');
+    await eventually(async () =>
+      (await s.store.lookups.stats('fixture')).done === 3
+    );
+    const [third] = await s.store.candidates.candidatesFor(
+      'artist',
+      charlie.id,
+    );
+    assertEquals(third.imageHash, first.imageHash);
+    assertEquals(third.details.artistPhotoCollision, alpha.id);
+    assertEquals(await s.library.artistPhoto(charlie.id), null);
+    assertNotEquals(await servedHash(charlie.id), first.imageHash);
+
+    await s.decisions.accept(second.id);
+    assertEquals(await servedHash(alpha.id), first.imageHash);
+    assertEquals(await servedHash(bravo.id), first.imageHash);
+    assertNotEquals(await servedHash(charlie.id), first.imageHash);
+  } finally {
+    await runner?.close();
+    await server.shutdown();
+    await s.close();
+  }
+});
+
+Deno.test('artist photo Worker candidates, missing intake, decisions and backups reach HTTP; read-only/no-folder choices persist in data', async () => {
+  const s = await setup();
+  let runner: Awaited<ReturnType<typeof createLookupRunner>> | undefined;
+  const otherPhotos = new Map<string, Uint8Array>();
+  for (
+    const [index, name] of ['Performer', 'Readonly', 'Shared A', 'Shared B']
+      .entries()
+  ) {
+    otherPhotos.set(
+      name,
+      new Uint8Array(await resizeImage(s.photo, 48, 32, 'jpeg', 70 + index)),
+    );
+  }
+  const server = Deno.serve(
+    { hostname: '127.0.0.1', port: 0, onListen() {} },
     (request) => {
-      const bad = new URL(request.url).pathname === '/bad';
+      const name = decodeURIComponent(new URL(request.url).pathname.slice(1));
       return new Response(
-        (bad
+        (name === 'Bad'
           ? new TextEncoder().encode('not an image')
-          : s.photo) as Uint8Array<ArrayBuffer>,
+          : otherPhotos.get(name) ?? s.photo) as Uint8Array<ArrayBuffer>,
         { headers: { 'content-type': 'image/jpeg' } },
       );
     },
@@ -392,7 +512,7 @@ Deno.test('artist photo Worker candidates, missing intake, decisions and backups
     await lookupPlugin(
       pluginRoot,
       `export default { photo(item) {
-      return {candidates:[{target:{type:'artist',id:item.id},confidence:item.name === 'Medium' ? 'medium' : 'strong',values:{'artist.image.primary':{url:'https://fixture.test/' + (item.name === 'Bad' ? 'bad' : 'image')}},evidence:{name:item.name,albums:item.albums}}]};
+      return {candidates:[{target:{type:'artist',id:item.id},confidence:item.name === 'Medium' ? 'medium' : 'strong',values:{'artist.image.primary':{url:'https://fixture.test/' + encodeURIComponent(item.name)}},evidence:{name:item.name,albums:item.albums}}]};
     } };`,
       'fixture',
       manifest,

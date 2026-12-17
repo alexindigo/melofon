@@ -1,6 +1,11 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import { openStore, type Store } from '../src/store/index.ts';
-import type { CandidateInput, LocalVersion } from '../src/store/candidates.ts';
+import {
+  artistPhotoCollision,
+  type CandidateInput,
+  type LocalVersion,
+} from '../src/store/candidates.ts';
+import { rawSql } from '../src/store/testing.ts';
 
 const input = (overrides: Partial<CandidateInput> = {}): CandidateInput => ({
   entityType: 'album',
@@ -107,6 +112,61 @@ Deno.test('strongestOpen uses strong open matching kind only and newest wins tie
       await store.candidates.strongestOpen('album', 'missing', 'cover'),
       null,
     );
+  });
+});
+
+Deno.test('artistPhotoCollision finds only another artist claiming the same bytes', () => {
+  const claims = [
+    { entityId: 'alpha', imageHash: 'shared' },
+    { entityId: 'bravo', imageHash: 'other' },
+  ];
+  assertEquals(artistPhotoCollision('bravo', 'shared', claims), 'alpha');
+  assertEquals(artistPhotoCollision('alpha', 'shared', claims), undefined);
+  assertEquals(artistPhotoCollision('alpha', 'missing', claims), undefined);
+});
+
+Deno.test('artist photo claims ignore superseded open proposals and cover legacy duplicates', async () => {
+  await setup(async (store) => {
+    const addPhoto = async (
+      entityId: string,
+      imageHash: string,
+      foundAtMs: number,
+    ) => {
+      const [candidate] = await store.candidates.addCandidates([input({
+        entityType: 'artist',
+        entityId,
+        imageHash,
+        foundAtMs,
+      })]);
+      return candidate;
+    };
+    const strongestPhoto = (id: string) =>
+      store.candidates.strongestOpen('artist', id, 'cover');
+    await addPhoto('alpha', 'shared', 1);
+    const replacement = await addPhoto('alpha', 'unique', 2);
+    const winner = await addPhoto('bravo', 'shared', 3);
+    assertEquals(winner.confidence, 'strong');
+    assertEquals((await strongestPhoto('alpha'))?.id, replacement.id);
+    const duplicate = await addPhoto('charlie', 'shared', 4);
+    assertEquals(duplicate.confidence, 'medium');
+    assertEquals(duplicate.details.artistPhotoCollision, 'bravo');
+
+    // An older database may already contain two unflagged strong proposals.
+    await rawSql(store).run(
+      `UPDATE candidates SET confidence = 'strong', details = '{}'
+       WHERE entity_id = 'charlie'`,
+    );
+    assertEquals((await strongestPhoto('bravo'))?.id, winner.id);
+    assertEquals(await strongestPhoto('charlie'), null);
+    // A user decision outranks either open proposal, even after intake.
+    await store.candidates.setState(duplicate.id, 'edited');
+    assertEquals(await strongestPhoto('bravo'), null);
+    assertEquals(
+      (await store.candidates.acceptedArtistPhoto('charlie'))?.id,
+      duplicate.id,
+    );
+    await store.candidates.setState(duplicate.id, 'rejected');
+    assertEquals((await strongestPhoto('bravo'))?.id, winner.id);
   });
 });
 

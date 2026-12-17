@@ -31,11 +31,25 @@ export type LocalVersion = Pick<
   CandidateInput,
   'imageHash' | 'imageExt' | 'libraryId' | 'origin' | 'details'
 >;
+type ArtistPhotoClaim = Pick<CandidateInput, 'entityId' | 'imageHash'>;
+
+export function artistPhotoCollision(
+  artistId: string,
+  imageHash: string,
+  claims: readonly ArtistPhotoClaim[],
+): string | undefined {
+  return claims.find((claim) =>
+    claim.imageHash === imageHash && claim.entityId !== artistId
+  )?.entityId;
+}
 
 const projection = `id, entity_type AS entityType, entity_id AS entityId, kind,
   source, confidence, state, image_hash AS imageHash, image_ext AS imageExt,
   library_id AS libraryId, origin, details::VARCHAR AS details,
   epoch_ms(found_at) AS foundAtMs, epoch_ms(decided_at) AS decidedAtMs`;
+const strongOpen = `state = 'open' AND confidence = 'strong'`;
+const strongestOrder = 'found_at DESC, seq DESC';
+const accepted = `state IN ('accepted', 'edited')`;
 
 async function read(q: Queries, suffix: string): Promise<Candidate[]> {
   const rows = await q.all<Omit<Candidate, 'details'> & { details: string }>(
@@ -45,6 +59,39 @@ async function read(q: Queries, suffix: string): Promise<Candidate[]> {
 }
 
 // Private helpers share the caller's transaction, never nest public operations.
+async function artistPhotoClaims(
+  q: Queries,
+  imageHash: string,
+): Promise<ArtistPhotoClaim[]> {
+  const hash = esc(imageHash);
+  // Match the per-artist display order before comparing hashes. A stale open
+  // proposal cannot claim its old hash. Resolve ties in pre-guard data by
+  // artist ID, so refreshing an existing winner's proposal does not flip it.
+  return await q.all<ArtistPhotoClaim>(`
+    WITH photos AS (
+      SELECT entity_id, image_hash, state, confidence, found_at, seq
+      FROM candidates WHERE entity_type = 'artist' AND kind = 'cover'
+    ), accepted_owners AS (
+      SELECT entity_id, image_hash
+      FROM photos WHERE ${accepted} AND image_hash = ${hash}
+    ), open_owner AS (
+      SELECT entity_id, image_hash FROM photos
+      WHERE ${strongOpen}
+        AND NOT EXISTS (SELECT 1 FROM accepted_owners)
+        AND entity_id IN (SELECT entity_id FROM photos WHERE image_hash = ${hash})
+        AND entity_id NOT IN (SELECT entity_id FROM photos WHERE ${accepted})
+      QUALIFY row_number() OVER (PARTITION BY entity_id ORDER BY ${strongestOrder}) = 1
+        AND image_hash = ${hash}
+      ORDER BY entity_id LIMIT 1
+    )
+    SELECT entity_id AS entityId, image_hash AS imageHash
+    FROM accepted_owners
+    UNION
+    SELECT entity_id, image_hash FROM open_owner
+    ORDER BY entityId
+  `);
+}
+
 async function add(q: Queries, list: CandidateInput[]): Promise<Candidate[]> {
   const added: Candidate[] = [];
   for (const input of list) {
@@ -58,20 +105,35 @@ async function add(q: Queries, list: CandidateInput[]): Promise<Candidate[]> {
     if (
       (await q.all(`SELECT 1 FROM candidates WHERE ${match} LIMIT 1`)).length
     ) continue;
+    const collision = input.entityType === 'artist' && input.kind === 'cover' &&
+        input.confidence !== null
+      ? artistPhotoCollision(
+        input.entityId,
+        input.imageHash,
+        await artistPhotoClaims(q, input.imageHash),
+      )
+      : undefined;
+    // Keep the bytes and proposal available for an explicit decision.
+    const confidence = collision && input.confidence === 'strong'
+      ? 'medium'
+      : input.confidence;
+    const details = collision
+      ? { ...input.details, artistPhotoCollision: collision }
+      : input.details ?? {};
     const id = crypto.randomUUID();
     await q.run(`INSERT INTO candidates
       (id, entity_type, entity_id, kind, source, confidence, state,
        image_hash, image_ext, library_id, origin, found_at, details)
       VALUES (${esc(id)}, ${esc(input.entityType)}, ${esc(input.entityId)},
         ${esc(input.kind)}, ${esc(input.source)},
-        ${input.confidence === null ? 'NULL' : esc(input.confidence)}, 'open',
+        ${confidence === null ? 'NULL' : esc(confidence)}, 'open',
         ${esc(input.imageHash)}, ${esc(input.imageExt)}, ${
       input.libraryId === null ? 'NULL' : esc(input.libraryId)
     },
         ${esc(input.origin)}, to_timestamp(${
       input.foundAtMs ?? Date.now()
     } / 1000.0),
-        ${esc(JSON.stringify(input.details ?? {}))})`);
+        ${esc(JSON.stringify(details))})`);
     added.push(...await read(q, `WHERE id = ${esc(id)}`));
   }
   return added;
@@ -191,7 +253,7 @@ export function createCandidatesStore(engine: Engine) {
           `WHERE entity_type = 'artist' AND entity_id = ${
             esc(id)
           } AND kind = 'cover'
-         AND state IN ('accepted', 'edited') ORDER BY decided_at DESC, seq DESC LIMIT 1`,
+          AND ${accepted} ORDER BY decided_at DESC, seq DESC LIMIT 1`,
         ))[0] ?? null
       );
     },
@@ -216,16 +278,25 @@ export function createCandidatesStore(engine: Engine) {
       entityId: string,
       kind: CandidateInput['kind'],
     ): Promise<Candidate | null> {
-      return engine.exclusive(async (q) =>
-        (await read(
+      return engine.exclusive(async (q) => {
+        const winner = (await read(
           q,
           `WHERE entity_type = ${esc(entityType)} AND entity_id = ${
             esc(entityId)
           }
-         AND kind = ${esc(kind)} AND state = 'open' AND confidence = 'strong'
-         ORDER BY found_at DESC, seq DESC LIMIT 1`,
-        ))[0] ?? null
-      );
+          AND kind = ${esc(kind)} AND ${strongOpen}
+          ORDER BY ${strongestOrder} LIMIT 1`,
+        ))[0] ?? null;
+        if (
+          winner && entityType === 'artist' && kind === 'cover' &&
+          artistPhotoCollision(
+            entityId,
+            winner.imageHash,
+            await artistPhotoClaims(q, winner.imageHash),
+          )
+        ) return null;
+        return winner;
+      });
     },
     setState(id: string, state: CandidateState): Promise<void> {
       return engine.exclusive((q) =>
