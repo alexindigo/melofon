@@ -64,12 +64,12 @@ export async function serveId3v23(
   try {
     const size = mp3.totalBytes;
     const headers = convertedHeaders(mp3.header, mp3.info);
+    if (notModified(request, headers)) {
+      return new Response(null, { status: 304, headers });
+    }
     if (request.method === 'HEAD') {
       headers.set('content-length', String(size));
       return new Response(null, { headers });
-    }
-    if (notModified(request, headers)) {
-      return new Response(null, { status: 304, headers });
     }
     const ifRange = request.headers.get('if-range');
     const rangeHeader = request.headers.get('range');

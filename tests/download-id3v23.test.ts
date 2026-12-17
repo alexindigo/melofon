@@ -131,6 +131,17 @@ Deno.test('OpenSubsonic download opt-in serves ID3v2.3 files, ranges, and ZIP en
           String(converted.length),
         );
         assertEquals((await head.arrayBuffer()).byteLength, 0);
+        const rangedHead = await f.request(url, {
+          method: 'HEAD',
+          headers: { Range: 'bytes=0-9' },
+        });
+        assertEquals(rangedHead.status, 200);
+        assertEquals(
+          rangedHead.headers.get('content-length'),
+          String(converted.length),
+        );
+        assertEquals(rangedHead.headers.get('content-range'), null);
+        assertEquals((await rangedHead.arrayBuffer()).byteLength, 0);
         const post = await f.request(downloadUrl(song.id), {
           method: 'POST',
           body: new URLSearchParams(optIn),
@@ -182,6 +193,12 @@ Deno.test('OpenSubsonic download opt-in serves ID3v2.3 files, ranges, and ZIP en
         assertNotEquals(etag, raw.headers.get('etag'));
         const cached = await f.get(url, undefined, { 'If-None-Match': etag });
         assertEquals(cached.status, 304);
+        const cachedHead = await f.request(url, {
+          method: 'HEAD',
+          headers: { 'If-None-Match': etag },
+        });
+        assertEquals(cachedHead.status, 304);
+        assertEquals((await cachedHead.arrayBuffer()).byteLength, 0);
         const stale = await f.get(url, undefined, {
           Range: 'bytes=0-9',
           'If-Range': '"stale"',
