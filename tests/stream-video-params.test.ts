@@ -4,6 +4,7 @@ import {
   AV_CODEC_ID_AAC,
   AV_CODEC_ID_H264,
   AV_CODEC_ID_MP3,
+  avRescaleQ,
   Decoder,
   Demuxer,
   type Frame,
@@ -55,6 +56,10 @@ Deno.test('stream play decides HEAD video format and validates size before encod
       converted: true,
     });
     assertEquals(audio?.headers.get('content-type'), 'audio/mpeg');
+    const audioWithSize = await stream.play(request, file, 'mp3', undefined, {
+      videoSize: { width: 9999, height: 9999 },
+    });
+    assertEquals(audioWithSize?.headers.get('content-type'), 'audio/mpeg');
     await assertRejects(
       () =>
         stream.play(request, file, undefined, undefined, {
@@ -105,9 +110,14 @@ async function decodedVideo(bytes: ArrayBuffer, sampleFrame = 0) {
   assert(video);
   using decoder = await Decoder.create(video);
   let count = 0;
+  const timestamps: number[] = [];
   let sample: { width: number; height: number; luma: number[] } | undefined;
   function observe(frame: Frame) {
     using owned = frame;
+    timestamps.push(Number(avRescaleQ(owned.pts, owned.timeBase, {
+      num: 1,
+      den: 1000,
+    })));
     if (count++ !== sampleFrame) return;
     const { width, height } = owned;
     const plane = owned.data?.[0];
@@ -134,8 +144,10 @@ async function decodedVideo(bytes: ArrayBuffer, sampleFrame = 0) {
     ...sample,
     duration: input.duration,
     videoCodec: video.codecpar.codecId,
+    videoTimescale: video.timeBase.den / video.timeBase.num,
     audioCodec: input.audio()?.codecpar.codecId,
     frames: count,
+    timestamps,
   };
 }
 
@@ -172,7 +184,144 @@ Deno.test('media produces fragmented video with a bounded size and trimmed prero
   }
 });
 
-async function videoStreamFixture() {
+async function writeVideoFixture(path: string, args: string[]) {
+  const result = await new Deno.Command('ffmpeg', {
+    args: ['-hide_banner', '-loglevel', 'error', ...args, path],
+  }).output();
+  assertEquals(result.code, 0, new TextDecoder().decode(result.stderr));
+}
+
+Deno.test('a video seek only muxes audio when frames survive the trim', async () => {
+  const directory = await Deno.makeTempDir({
+    prefix: 'progressive-short-audio-',
+  });
+  try {
+    // Matroska has no per-stream duration in AVStream, so the transcoder must
+    // establish whether audio actually survives by decoding and trimming it.
+    const path = `${directory}/short-audio.mkv`;
+    await writeVideoFixture(path, [
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=size=64x48:rate=25:duration=3.4',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=sample_rate=48000:duration=1.25',
+      '-c:v',
+      'libx264',
+      '-g',
+      '85',
+      '-threads',
+      '2',
+      '-c:a',
+      'aac',
+    ]);
+    await using f = await videoStreamFixture(path);
+    const normal = await decodedMp4(
+      await f.request('&format=mp4&converted=true&timeOffset=1'),
+    );
+    assertEquals(normal.audioCodec, AV_CODEC_ID_AAC);
+    // One seek outlasts the staging window; the other reaches EOF within it.
+    for (const [offset, count] of [[2, 35], [3, 10]]) {
+      const afterAudio = await decodedMp4(
+        await f.request(`&format=mp4&converted=true&timeOffset=${offset}`),
+      );
+      assertEquals(afterAudio.videoCodec, AV_CODEC_ID_H264);
+      assertEquals(afterAudio.audioCodec, undefined);
+      assertEquals(afterAudio.frames, count);
+    }
+  } finally {
+    await Deno.remove(directory, { recursive: true });
+  }
+});
+
+Deno.test('progressive video retains audio that starts after the staging window', async () => {
+  const directory = await Deno.makeTempDir({
+    prefix: 'progressive-delayed-audio-',
+  });
+  try {
+    const path = `${directory}/delayed-audio.mkv`;
+    await writeVideoFixture(path, [
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=size=64x48:rate=25:duration=2',
+      '-itsoffset',
+      '1.25',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=sample_rate=48000:duration=0.5',
+      '-c:v',
+      'libx264',
+      '-bf',
+      '0',
+      '-threads',
+      '2',
+      '-c:a',
+      'aac',
+    ]);
+    await using f = await videoStreamFixture(path);
+    const facts = await decodedMp4(
+      await f.request('&format=mp4&converted=true'),
+    );
+    assertEquals(facts.audioCodec, AV_CODEC_ID_AAC);
+    assertEquals(facts.videoCodec, AV_CODEC_ID_H264);
+    assertEquals(facts.frames, 50);
+  } finally {
+    await Deno.remove(directory, { recursive: true });
+  }
+});
+
+Deno.test('progressive video preserves 10 ms VFR and 40 ms CFR frame spacing', async (t) => {
+  const directory = await Deno.makeTempDir({
+    prefix: 'progressive-timestamps-',
+  });
+  const media = createMedia();
+  try {
+    for (const spacing of [10, 40]) {
+      await t.step(`${spacing} ms`, async () => {
+        const path = `${directory}/${spacing}.mp4`;
+        await writeVideoFixture(path, [
+          '-f',
+          'lavfi',
+          '-i',
+          'testsrc2=size=64x48:rate=25',
+          '-frames:v',
+          '6',
+          '-vf',
+          `settb=1/1000,setpts=if(eq(N\\,1)\\,${spacing}\\,N*40)`,
+          '-fps_mode',
+          'passthrough',
+          '-enc_time_base',
+          '1:1000',
+          '-c:v',
+          'libx264',
+          '-bf',
+          '0',
+          '-threads',
+          '2',
+        ]);
+        const expected = [0, spacing, 80, 120, 160];
+        const source = await decodedVideo((await Deno.readFile(path)).buffer);
+        assertEquals(source.timestamps.slice(0, expected.length), expected);
+        const result = await media.transcodeVideo(path);
+        assert(result);
+        const bytes = await new Response(result.stream).arrayBuffer();
+        await result.completion;
+        const output = await decodedVideo(bytes);
+        assertEquals(output.videoTimescale, 90_000);
+        assertEquals(output.timestamps.slice(0, expected.length), expected);
+      });
+    }
+  } finally {
+    await media.close();
+    await Deno.remove(directory, { recursive: true });
+  }
+});
+
+async function videoStreamFixture(clip = CLIP) {
   let media!: Media;
   const fixture = await apiFixture({
     allLayers: true,
@@ -185,7 +334,7 @@ async function videoStreamFixture() {
           undefined,
           function fixtureSource(id) {
             if (id === 'clip') {
-              return Promise.resolve({ path: CLIP, isVideo: true });
+              return Promise.resolve({ path: clip, isVideo: true });
             }
             if (id === 'song') {
               return Promise.resolve({ path: SONG, isVideo: false });
@@ -289,7 +438,7 @@ Deno.test('video stream keeps raw and the unmodified container range-readable', 
   const original = await Deno.readFile(CLIP);
   for (
     const params of [
-      '&format=raw&converted=true&size=80x80&timeOffset=1&maxBitRate=40',
+      '&format=raw&converted=true&size=nope&timeOffset=1&maxBitRate=40',
       '&format=mp4&converted=false',
     ]
   ) {
@@ -305,24 +454,31 @@ Deno.test('video stream keeps raw and the unmodified container range-readable', 
   }
 });
 
-Deno.test('video stream keeps default and explicit audio extraction', async () => {
+Deno.test('video stream keeps default and explicit audio extraction', async (t) => {
   await using f = await videoStreamFixture();
   for (
     const params of [
       '',
       '&format=mp3&converted=true&size=80x80',
+      '&format=mp3&size=nope',
+      '&format=mp3&size=9999x9999',
+      '&format=mp2&converted=true',
       '&format=flac&converted=true',
     ]
   ) {
-    const response = await f.request(params);
-    assertEquals(response.status, 200);
-    assertEquals(response.headers.get('content-type'), 'audio/mpeg');
-    await using audio = await Demuxer.open(
-      Buffer.from(await response.arrayBuffer()),
-    );
-    assertEquals(audio.video(), undefined);
-    assertEquals(audio.audio()?.codecpar.codecId, AV_CODEC_ID_MP3);
+    await t.step(params || 'default', async () => {
+      const response = await f.request(params);
+      assertEquals(response.status, 200);
+      assertEquals(response.headers.get('content-type'), 'audio/mpeg');
+      await using audio = await Demuxer.open(
+        Buffer.from(await response.arrayBuffer()),
+      );
+      assertEquals(audio.video(), undefined);
+      assertEquals(audio.audio()?.codecpar.codecId, AV_CODEC_ID_MP3);
+    });
   }
+  const video = await decodedMp4(await f.request('&format=mp4&converted=true'));
+  assertEquals(video.videoCodec, AV_CODEC_ID_H264);
 });
 
 Deno.test('video stream options stay scoped to video files', async () => {

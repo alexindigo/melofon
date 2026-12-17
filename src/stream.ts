@@ -56,6 +56,7 @@ export class StreamError extends Error {
 }
 export interface StreamService {
   source: FileSource;
+  acceptsVideoOptions(format?: string): boolean;
   file(
     request: Request,
     path: string | StreamFile,
@@ -97,6 +98,7 @@ const offsetSeconds = (value?: number) =>
 
 // Unavailable audio encoders also keep the legacy MP3 fallback.
 const AUDIO_FORMATS = [
+  'mp2',
   'mp3',
   'aac',
   'alac',
@@ -107,13 +109,17 @@ const AUDIO_FORMATS = [
   'wav',
 ];
 
+export function acceptsVideoOptions(format?: string): boolean {
+  return format === undefined ||
+    (format !== 'raw' && !AUDIO_FORMATS.includes(format));
+}
+
 function videoTranscodeRequested(
   format: string | undefined,
   container: string,
   over: boolean,
   options: StreamOptions,
 ) {
-  if (format !== undefined && AUDIO_FORMATS.includes(format)) return false;
   return options.converted === true || options.videoSize !== undefined ||
     ((format === 'mp4' || format === container) &&
       (offsetSeconds(options.timeOffset) > 0 || over));
@@ -358,6 +364,7 @@ export function createStream(
   }
   const service: StreamService = {
     source,
+    acceptsVideoOptions,
     file(request, source) {
       const file = typeof source === 'string'
         ? { path: source, isVideo: false }
@@ -370,7 +377,7 @@ export function createStream(
       const probe = await media.probe(file.path);
       const over = probe.bitrateKbps !== null && probe.bitrateKbps > ceiling;
       const container = extname(file.path).slice(1).toLowerCase();
-      if (file.isVideo) {
+      if (file.isVideo && acceptsVideoOptions(format)) {
         if (options.videoSize) {
           validateVideoSize(
             options.videoSize,

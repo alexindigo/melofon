@@ -1024,7 +1024,9 @@ the same injected core services and canonical state.
 
 On `/rest/stream`, `converted=true` or `size=WxH` requests fragmented MP4
 (H.264/AAC) for a video. `size` is a bounding box: scaling preserves aspect
-ratio and never exceeds the source dimensions or `media.hls.maxDimension`.
+ratio. As with HLS, the requested width and height must each fit within the
+source video's corresponding dimension and `media.hls.maxDimension`.
+Requests outside either limit return OpenSubsonic error 10.
 `timeOffset` starts the conversion at the requested second. With `format=mp4`
 or the source video container, a positive offset or a bitrate limit below
 the source bitrate also requests conversion. `HEAD` returns the stream headers

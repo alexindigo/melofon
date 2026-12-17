@@ -34,6 +34,7 @@ import {
   AVDISCARD_ALL,
   AVERROR_EIO,
   avGetCodecName,
+  avImageGetBufferSize,
   AVMEDIA_TYPE_AUDIO,
   AVMEDIA_TYPE_SUBTITLE,
   AVMEDIA_TYPE_VIDEO,
@@ -63,6 +64,7 @@ import {
   Log as FFmpegLog,
   Muxer,
   pipeline,
+  Rational,
   SoftwareScaleContext,
   type Stream as AvStream,
   SWS_BICUBIC,
@@ -534,29 +536,144 @@ function progressiveVideoFilters(
   };
 }
 
-function trackHasTime(stream: AvStream, target: bigint): boolean {
-  return stream.duration <= 0n || stream.startTime === AV_NOPTS_VALUE ||
-    target < avRescaleQ(
-        stream.startTime + stream.duration,
-        stream.timeBase,
-        AV_TIME_BASE_Q,
-      );
-}
-
-interface ProgressiveTrack {
+interface ProgressiveInputTrack {
   decoder: Decoder;
   filter: FilterAPI;
+}
+
+interface ProgressiveFrame {
+  index: number;
+  frame: Frame;
+}
+
+async function* progressiveFrames(
+  packets: ReturnType<Demuxer['packets']>,
+  tracks: ReadonlyMap<number, ProgressiveInputTrack>,
+  signal: AbortSignal,
+): AsyncGenerator<ProgressiveFrame, void> {
+  async function* filter(
+    index: number,
+    track: ProgressiveInputTrack,
+    frame: Frame | null,
+  ) {
+    signal.throwIfAborted();
+    const frames = await track.filter.processAll(frame);
+    try {
+      for (const item of frames) yield { index, frame: item };
+    } finally {
+      for (const item of frames) item.free();
+    }
+  }
+  async function* decode(
+    index: number,
+    track: ProgressiveInputTrack,
+    packet: Parameters<Decoder['decodeAll']>[0],
+  ) {
+    signal.throwIfAborted();
+    const frames = await track.decoder.decodeAll(packet);
+    try {
+      for (const frame of frames) yield* filter(index, track, frame);
+    } finally {
+      for (const frame of frames) frame.free();
+    }
+  }
+  for await (const packet of packets) {
+    if (!packet) continue;
+    try {
+      const track = tracks.get(packet.streamIndex);
+      if (track) yield* decode(packet.streamIndex, track, packet);
+    } finally {
+      packet.free();
+    }
+  }
+  for (const [index, track] of tracks) {
+    yield* decode(index, track, null);
+    yield* filter(index, track, null);
+  }
+}
+
+const PROGRESSIVE_STAGE_FRAMES = 16;
+const PROGRESSIVE_STAGE_BYTES = 32 * 1024 * 1024;
+
+async function stageProgressiveFrames(
+  frames: ReturnType<typeof progressiveFrames>,
+  audioIndex: number,
+  staged: ProgressiveFrame[],
+  lookAhead: () => Promise<boolean>,
+): Promise<{ withAudio: boolean; pending?: ProgressiveFrame }> {
+  let bytes = 0;
+  for (
+    let next = await frames.next();
+    !next.done;
+    next = await frames.next()
+  ) {
+    const { index, frame } = next.value;
+    if (index === audioIndex) return { withAudio: true, pending: next.value };
+    const size = avImageGetBufferSize(
+      AV_PIX_FMT_YUV420P,
+      frame.width,
+      frame.height,
+      64,
+    );
+    if (
+      staged.length >= PROGRESSIVE_STAGE_FRAMES ||
+      bytes + size > PROGRESSIVE_STAGE_BYTES
+    ) {
+      // Keep the main demuxer suspended at this frame. Looking at audio alone
+      // avoids either unbounded video buffering or dropping a late audio track.
+      return { withAudio: await lookAhead(), pending: next.value };
+    }
+    const copy = frame.clone();
+    if (!copy) throw new Error('Could not retain progressive video frame');
+    staged.push({ index, frame: copy });
+    bytes += size;
+  }
+  return { withAudio: false };
+}
+
+async function progressiveAudioSurvives(
+  path: string,
+  start: number,
+  filterExpression: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  await using input = await Demuxer.open(path, { signal });
+  const video = movingVideoStream(input.streams);
+  const audio = input.audio();
+  if (!video || !audio) return false;
+  await progressiveVideoStart(input, video, start);
+  using decoder = await Decoder.create(audio, { signal });
+  using filter = FilterAPI.create(filterExpression, {
+    signal,
+    graph: { nbThreads: 1 },
+  });
+  const tracks = new Map([[audio.index, { decoder, filter }]]);
+  // A single surviving frame is sufficient; iterator return frees it and
+  // stops reading. If none survives, progressiveFrames drains both stages.
+  const frames = progressiveFrames(input.packets(audio.index), tracks, signal);
+  try {
+    const first = await frames.next();
+    signal.throwIfAborted();
+    return !first.done;
+  } finally {
+    await frames.return(undefined);
+  }
+}
+
+interface ProgressiveOutputTrack {
   encoder: Encoder;
   index: number;
 }
 
-async function muxProgressivePackets(
-  input: Demuxer,
+async function muxProgressiveFrames(
   output: Muxer,
-  tracks: ReadonlyMap<number, ProgressiveTrack>,
+  tracks: ReadonlyMap<number, ProgressiveOutputTrack>,
+  frames: ReturnType<typeof progressiveFrames>,
+  staged: ProgressiveFrame[],
+  pending: ProgressiveFrame | undefined,
   signal: AbortSignal,
 ) {
-  async function encode(track: ProgressiveTrack, frame: Frame | null) {
+  async function encode(track: ProgressiveOutputTrack, frame: Frame | null) {
     signal.throwIfAborted();
     const packets = await track.encoder.encodeAll(frame);
     try {
@@ -567,41 +684,19 @@ async function muxProgressivePackets(
       for (const packet of packets) packet.free();
     }
   }
-  async function filter(track: ProgressiveTrack, frame: Frame | null) {
-    signal.throwIfAborted();
-    const frames = await track.filter.processAll(frame);
-    try {
-      for (const item of frames) await encode(track, item);
-    } finally {
-      for (const item of frames) item.free();
-    }
+  async function write({ index, frame }: ProgressiveFrame) {
+    const track = tracks.get(index);
+    if (track) await encode(track, frame);
   }
-  async function decode(
-    track: ProgressiveTrack,
-    packet: Parameters<Decoder['decodeAll']>[0],
-  ) {
-    signal.throwIfAborted();
-    const frames = await track.decoder.decodeAll(packet);
-    try {
-      for (const frame of frames) await filter(track, frame);
-    } finally {
-      for (const frame of frames) frame.free();
-    }
+  try {
+    for (const frame of staged) await write(frame);
+  } finally {
+    for (const { frame } of staged) frame.free();
+    staged.length = 0;
   }
-  for await (const packet of input.packets()) {
-    if (!packet) continue;
-    try {
-      const track = tracks.get(packet.streamIndex);
-      if (track) await decode(track, packet);
-    } finally {
-      packet.free();
-    }
-  }
-  for (const track of tracks.values()) {
-    await decode(track, null);
-    await filter(track, null);
-    await encode(track, null);
-  }
+  if (pending) await write(pending);
+  for await (const frame of frames) await write(frame);
+  for (const track of tracks.values()) await encode(track, null);
 }
 
 function pcmDecoder(input: Demuxer, signal?: AbortSignal): Promise<Decoder> {
@@ -2126,43 +2221,12 @@ export function createMedia(
         }
         signal.throwIfAborted();
         const target = await progressiveVideoStart(input, video, start);
-        const audioStream = input.audio();
-        const audio = audioStream && trackHasTime(audioStream, target)
-          ? audioStream
-          : undefined;
+        const audio = input.audio();
         const filters = progressiveVideoFilters(dimensions, target, start > 0);
-        const maxKbps = options.maxBitRateKbps ?? Infinity;
-        const audioKbps = audio
-          ? Math.min(128, Math.max(1, Math.floor(maxKbps / 4)))
-          : 0;
-        const videoKbps = Math.max(1, maxKbps - audioKbps);
-        const frameRate = video.avgFrameRate.num > 0
-          ? video.avgFrameRate
-          : video.rFrameRate;
         using videoDecoder = await Decoder.create(video, { signal });
         using videoFilter = FilterAPI.create(filters.video, {
           signal,
           graph: { nbThreads: 2 },
-        });
-        using videoEncoder = await Encoder.create(FF_ENCODER_LIBX264, {
-          signal,
-          context: {
-            threadCount: 2,
-            maxBFrames: 0,
-            // Give rate control the source rate without replacing the frame
-            // time base (which also represents variable frame spacing).
-            ...(frameRate.num > 0 && frameRate.den > 0
-              ? { framerate: frameRate }
-              : {}),
-            ...(Number.isFinite(videoKbps)
-              ? {
-                bitRate: `${videoKbps}k`,
-                rcMaxRate: `${videoKbps}k`,
-                rcBufferSize: `${videoKbps * 2}k`,
-              }
-              : {}),
-          },
-          options: { preset: 'veryfast', tune: 'zerolatency' },
         });
         using audioDecoder = audio
           ? await Decoder.create(audio, { signal })
@@ -2170,46 +2234,105 @@ export function createMedia(
         using audioFilter = audio
           ? FilterAPI.create(filters.audio, { signal, graph: { nbThreads: 1 } })
           : undefined;
-        using audioEncoder = audio
-          ? await Encoder.create(FF_ENCODER_AAC, {
-            signal,
-            autoResample: true,
-            context: { bitRate: `${audioKbps}k` },
-          })
-          : undefined;
-        await using output = await Muxer.open({ write }, {
-          format: 'mp4',
-          signal,
-          useAsyncWrite: false,
-          options: {
-            movflags: 'frag_keyframe+empty_moov+default_base_moof',
-            frag_duration: 2 * AV_TIME_BASE,
-          },
-        });
-        const tracks = new Map<number, ProgressiveTrack>();
-        tracks.set(video.index, {
-          decoder: videoDecoder,
-          filter: videoFilter,
-          encoder: videoEncoder,
-          index: output.addStream(videoEncoder, { inputStream: video }),
-        });
-        if (audio && audioDecoder && audioFilter && audioEncoder) {
-          tracks.set(audio.index, {
+        const inputs = new Map<number, ProgressiveInputTrack>([
+          [video.index, { decoder: videoDecoder, filter: videoFilter }],
+        ]);
+        if (audio && audioDecoder && audioFilter) {
+          inputs.set(audio.index, {
             decoder: audioDecoder,
             filter: audioFilter,
-            encoder: audioEncoder,
-            index: output.addStream(audioEncoder, { inputStream: audio }),
           });
         }
-        started = true;
-        ready.resolve(true);
+        const frames = progressiveFrames(input.packets(), inputs, signal);
+        const staged: ProgressiveFrame[] = [];
         try {
-          await muxProgressivePackets(input, output, tracks, signal);
+          const startup = audio
+            ? await stageProgressiveFrames(
+              frames,
+              audio.index,
+              staged,
+              () =>
+                progressiveAudioSurvives(path, start, filters.audio, signal),
+            )
+            : { withAudio: false, pending: undefined };
           signal.throwIfAborted();
-        } catch (error) {
-          // During disposal the muxer can still attempt its trailer write.
-          stop.abort(error);
-          throw error;
+          if (audio && !startup.withAudio) inputs.delete(audio.index);
+          const maxKbps = options.maxBitRateKbps ?? Infinity;
+          const audioKbps = startup.withAudio
+            ? Math.min(128, Math.max(1, Math.floor(maxKbps / 4)))
+            : 0;
+          const videoKbps = Math.max(1, maxKbps - audioKbps);
+          const frameRate = video.avgFrameRate.num > 0
+            ? video.avgFrameRate
+            : video.rFrameRate;
+          using videoEncoder = await Encoder.create(FF_ENCODER_LIBX264, {
+            signal,
+            context: {
+              threadCount: 2,
+              maxBFrames: 0,
+              ...(frameRate.num > 0 && frameRate.den > 0
+                ? { framerate: frameRate }
+                : {}),
+              // Nominal frame rate guides rate control; fine timestamp ticks
+              // keep closely spaced variable-rate frames distinct.
+              timeBase: new Rational(1, 90_000),
+              ...(Number.isFinite(videoKbps)
+                ? {
+                  bitRate: `${videoKbps}k`,
+                  rcMaxRate: `${videoKbps}k`,
+                  rcBufferSize: `${videoKbps * 2}k`,
+                }
+                : {}),
+            },
+            options: { preset: 'veryfast', tune: 'zerolatency' },
+          });
+          using audioEncoder = startup.withAudio
+            ? await Encoder.create(FF_ENCODER_AAC, {
+              signal,
+              autoResample: true,
+              context: { bitRate: `${audioKbps}k` },
+            })
+            : undefined;
+          await using output = await Muxer.open({ write }, {
+            format: 'mp4',
+            signal,
+            useAsyncWrite: false,
+            options: {
+              movflags: 'frag_keyframe+empty_moov+default_base_moof',
+              frag_duration: 2 * AV_TIME_BASE,
+            },
+          });
+          const tracks = new Map<number, ProgressiveOutputTrack>();
+          tracks.set(video.index, {
+            encoder: videoEncoder,
+            index: output.addStream(videoEncoder, { inputStream: video }),
+          });
+          if (audio && audioEncoder) {
+            tracks.set(audio.index, {
+              encoder: audioEncoder,
+              index: output.addStream(audioEncoder, { inputStream: audio }),
+            });
+          }
+          started = true;
+          ready.resolve(true);
+          try {
+            await muxProgressiveFrames(
+              output,
+              tracks,
+              frames,
+              staged,
+              startup.pending,
+              signal,
+            );
+            signal.throwIfAborted();
+          } catch (error) {
+            // During disposal the muxer can still attempt its trailer write.
+            stop.abort(error);
+            throw error;
+          }
+        } finally {
+          for (const { frame } of staged) frame.free();
+          await frames.return(undefined);
         }
       }
       const completion = run().then(() => {

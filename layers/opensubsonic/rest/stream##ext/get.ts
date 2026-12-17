@@ -24,7 +24,8 @@ export default async (request: HatRequest, context: HatContext) => {
   const source = await context.app.stream.source(id);
   if (source === null) return notFound(context);
   const rawSize = params.get('size');
-  const videoSize = source.isVideo && format !== 'raw' && rawSize !== null
+  const videoSize = source.isVideo && rawSize !== null &&
+      context.app.stream.acceptsVideoOptions(format)
     ? videoSizeParam(rawSize)
     : undefined;
   if (videoSize === null) {

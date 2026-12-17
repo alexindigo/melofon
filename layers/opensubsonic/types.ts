@@ -399,6 +399,7 @@ export interface HatContext {
       nowPlayingView(): Promise<NowPlayingViewRow[]>;
     };
     stream: {
+      acceptsVideoOptions(format?: string): boolean;
       source(
         id: string,
       ): Promise<
