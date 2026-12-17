@@ -157,9 +157,10 @@ function waitForEntry(
   });
 }
 
+export const HLS_MAX_DIMENSION = 4096;
 const ADMISSION_DEFAULTS: HlsAdmissionSettings = {
   maxRenditions: 8,
-  maxDimension: 4096,
+  maxDimension: HLS_MAX_DIMENSION,
   maxKbps: 100000,
 };
 const ENCODING_DEFAULTS: HlsEncodingSettings = {
@@ -188,6 +189,21 @@ export class HlsError extends Error {
   }
 }
 
+export function fitVideoDimensions(
+  source: HlsDimensions,
+  box: HlsDimensions,
+): HlsDimensions {
+  const ratio = Math.min(
+    1,
+    box.width / source.width,
+    box.height / source.height,
+  );
+  return {
+    width: Math.max(2, Math.floor(source.width * ratio / 2) * 2),
+    height: Math.max(2, Math.floor(source.height * ratio / 2) * 2),
+  };
+}
+
 /** One output geometry policy for admission and the native encoder. */
 export function hlsDimensions(
   source: HlsDimensions,
@@ -210,9 +226,7 @@ export function hlsDimensions(
     const box = ladder.find((rung) => rung[0] >= options.kbps!) ??
       ladder.at(-1);
     if (box) {
-      const ratio = Math.min(1, box[1] / width, box[2] / height);
-      width = Math.max(2, Math.floor(width * ratio / 2) * 2);
-      height = Math.max(2, Math.floor(height * ratio / 2) * 2);
+      return fitVideoDimensions(source, { width: box[1], height: box[2] });
     }
   }
   return { width, height };

@@ -80,6 +80,8 @@ import {
 import type { State } from './state.ts';
 import {
   createHlsCache,
+  fitVideoDimensions,
+  HLS_MAX_DIMENSION,
   type HlsDimensions,
   hlsDimensions,
   type HlsEncodingSettings,
@@ -140,11 +142,38 @@ export interface Probe {
   audioCodec: AudioCodecToken | null;
 }
 
-export interface TranscodedAudio {
+interface TranscodedMedia {
   stream: ReadableStream<Uint8Array>;
   contentType: string;
   /** Settles only after all native resources have been released. */
   completion: Promise<void>;
+}
+
+export type TranscodedAudio = TranscodedMedia;
+
+interface VideoTranscodeOptions {
+  width?: number;
+  height?: number;
+  maxBitRateKbps?: number;
+  startSeconds?: number;
+  signal?: AbortSignal;
+}
+
+export function videoStreamDimensions(
+  source: HlsDimensions,
+  requested: Partial<HlsDimensions>,
+  maxDimension: number,
+): HlsDimensions | null {
+  const box = {
+    width: Math.min(requested.width ?? maxDimension, maxDimension),
+    height: Math.min(requested.height ?? maxDimension, maxDimension),
+  };
+  if (
+    ![source.width, source.height, box.width, box.height].every((dimension) =>
+      Number.isSafeInteger(dimension) && dimension >= 2
+    )
+  ) return null;
+  return fitVideoDimensions(source, box);
 }
 
 export interface AudioDetails {
@@ -249,6 +278,11 @@ export interface Media {
       signal?: AbortSignal;
     },
   ): Promise<TranscodedAudio | null>;
+  /** Client-paced H.264/AAC in a non-seekable fragmented MP4. */
+  transcodeVideo(
+    path: string,
+    options?: VideoTranscodeOptions,
+  ): Promise<TranscodedMedia | null>;
   /** Shared VOD output. The signal bounds only this caller's acquisition. */
   hls(
     path: string,
@@ -453,6 +487,120 @@ function inputDuration(input: Demuxer): number | null {
   return Number.isFinite(seconds) && seconds > 0
     ? Math.round(seconds * 1000)
     : null;
+}
+
+async function progressiveVideoStart(
+  input: Demuxer,
+  video: AvStream,
+  start: number,
+): Promise<bigint> {
+  const origin = input.getFormatContext().startTime;
+  const target = (origin === AV_NOPTS_VALUE ? 0n : origin) +
+    BigInt(start) * BigInt(AV_TIME_BASE);
+  if (start > 0) {
+    FFmpegError.throwIfError(
+      await input.getFormatContext().seekFrame(
+        video.index,
+        avRescaleQ(target, AV_TIME_BASE_Q, video.timeBase),
+        AVSEEK_FLAG_BACKWARD,
+      ),
+      'Progressive video seek',
+    );
+  }
+  return target;
+}
+
+/** A backward seek supplies decoding preroll. Trim it before either encoder,
+ * then rebase both tracks to the same origin so they stay synchronized. */
+function progressiveVideoFilters(
+  dimensions: HlsDimensions,
+  target: bigint,
+  seek: boolean,
+) {
+  const seconds = Number(target) / AV_TIME_BASE;
+  const points = `PTS-(${seconds}/TB)`;
+  return {
+    video: [
+      ...(seek ? [`trim=start=${seconds}`] : []),
+      ...(target !== 0n ? [`setpts=${points}`] : []),
+      `scale=${dimensions.width}:${dimensions.height}`,
+      'format=yuv420p',
+    ].join(','),
+    audio: [
+      ...(seek ? [`atrim=start=${seconds}`] : []),
+      target !== 0n ? `asetpts=${points}` : 'anull',
+    ].join(','),
+  };
+}
+
+function trackHasTime(stream: AvStream, target: bigint): boolean {
+  return stream.duration <= 0n || stream.startTime === AV_NOPTS_VALUE ||
+    target < avRescaleQ(
+        stream.startTime + stream.duration,
+        stream.timeBase,
+        AV_TIME_BASE_Q,
+      );
+}
+
+interface ProgressiveTrack {
+  decoder: Decoder;
+  filter: FilterAPI;
+  encoder: Encoder;
+  index: number;
+}
+
+async function muxProgressivePackets(
+  input: Demuxer,
+  output: Muxer,
+  tracks: ReadonlyMap<number, ProgressiveTrack>,
+  signal: AbortSignal,
+) {
+  async function encode(track: ProgressiveTrack, frame: Frame | null) {
+    signal.throwIfAborted();
+    const packets = await track.encoder.encodeAll(frame);
+    try {
+      for (const packet of packets) {
+        await output.writePacket(packet, track.index);
+      }
+    } finally {
+      for (const packet of packets) packet.free();
+    }
+  }
+  async function filter(track: ProgressiveTrack, frame: Frame | null) {
+    signal.throwIfAborted();
+    const frames = await track.filter.processAll(frame);
+    try {
+      for (const item of frames) await encode(track, item);
+    } finally {
+      for (const item of frames) item.free();
+    }
+  }
+  async function decode(
+    track: ProgressiveTrack,
+    packet: Parameters<Decoder['decodeAll']>[0],
+  ) {
+    signal.throwIfAborted();
+    const frames = await track.decoder.decodeAll(packet);
+    try {
+      for (const frame of frames) await filter(track, frame);
+    } finally {
+      for (const frame of frames) frame.free();
+    }
+  }
+  for await (const packet of input.packets()) {
+    if (!packet) continue;
+    try {
+      const track = tracks.get(packet.streamIndex);
+      if (track) await decode(track, packet);
+    } finally {
+      packet.free();
+    }
+  }
+  for (const track of tracks.values()) {
+    await decode(track, null);
+    await filter(track, null);
+    await encode(track, null);
+  }
 }
 
 function pcmDecoder(input: Demuxer, signal?: AbortSignal): Promise<Decoder> {
@@ -1913,6 +2061,171 @@ export function createMedia(
       const completion = run();
 
       return { stream, contentType: profile.contentType, completion };
+    },
+
+    async transcodeVideo(path, options = {}) {
+      const stop = new AbortController();
+      const signal = options.signal
+        ? AbortSignal.any([options.signal, stop.signal])
+        : stop.signal;
+      const ready = Promise.withResolvers<boolean>();
+      let started = false;
+      let cancelled = false;
+      let controller!: ReadableStreamDefaultController<Uint8Array>;
+      let waiting: (() => void) | undefined;
+      function wake() {
+        const resume = waiting;
+        waiting = undefined;
+        resume?.();
+      }
+      signal.addEventListener('abort', wake, { once: true });
+      const stream = new ReadableStream<Uint8Array>({
+        start(value) {
+          controller = value;
+        },
+        pull: wake,
+        cancel(reason) {
+          cancelled = true;
+          stop.abort(reason);
+          return completion;
+        },
+      });
+      async function write(chunk: Uint8Array) {
+        if (signal.aborted) return;
+        controller.enqueue(new Uint8Array(chunk));
+        while (!signal.aborted && (controller.desiredSize ?? 1) <= 0) {
+          await new Promise<void>((resolve) => {
+            waiting = resolve;
+          });
+        }
+      }
+      async function run() {
+        using _heartbeat = acquireHeartbeat();
+        signal.throwIfAborted();
+        await using input = await Demuxer.open(path, { signal });
+        const video = movingVideoStream(input.streams);
+        if (!video) return;
+        const maxDimension = Number(
+          await state?.getTyped('media.hls.maxDimension') ?? HLS_MAX_DIMENSION,
+        );
+        const dimensions = videoStreamDimensions(
+          video.codecpar,
+          options,
+          maxDimension,
+        );
+        if (!dimensions) return;
+        const start = options.startSeconds ?? 0;
+        if (start > 0 && input.duration > 0 && start >= input.duration) {
+          ready.resolve(true);
+          return;
+        }
+        signal.throwIfAborted();
+        const target = await progressiveVideoStart(input, video, start);
+        const audioStream = input.audio();
+        const audio = audioStream && trackHasTime(audioStream, target)
+          ? audioStream
+          : undefined;
+        const filters = progressiveVideoFilters(dimensions, target, start > 0);
+        const maxKbps = options.maxBitRateKbps ?? Infinity;
+        const audioKbps = audio
+          ? Math.min(128, Math.max(1, Math.floor(maxKbps / 4)))
+          : 0;
+        const videoKbps = Math.max(1, maxKbps - audioKbps);
+        const frameRate = video.avgFrameRate.num > 0
+          ? video.avgFrameRate
+          : video.rFrameRate;
+        using videoDecoder = await Decoder.create(video, { signal });
+        using videoFilter = FilterAPI.create(filters.video, {
+          signal,
+          graph: { nbThreads: 2 },
+        });
+        using videoEncoder = await Encoder.create(FF_ENCODER_LIBX264, {
+          signal,
+          context: {
+            threadCount: 2,
+            maxBFrames: 0,
+            // Give rate control the source rate without replacing the frame
+            // time base (which also represents variable frame spacing).
+            ...(frameRate.num > 0 && frameRate.den > 0
+              ? { framerate: frameRate }
+              : {}),
+            ...(Number.isFinite(videoKbps)
+              ? {
+                bitRate: `${videoKbps}k`,
+                rcMaxRate: `${videoKbps}k`,
+                rcBufferSize: `${videoKbps * 2}k`,
+              }
+              : {}),
+          },
+          options: { preset: 'veryfast', tune: 'zerolatency' },
+        });
+        using audioDecoder = audio
+          ? await Decoder.create(audio, { signal })
+          : undefined;
+        using audioFilter = audio
+          ? FilterAPI.create(filters.audio, { signal, graph: { nbThreads: 1 } })
+          : undefined;
+        using audioEncoder = audio
+          ? await Encoder.create(FF_ENCODER_AAC, {
+            signal,
+            autoResample: true,
+            context: { bitRate: `${audioKbps}k` },
+          })
+          : undefined;
+        await using output = await Muxer.open({ write }, {
+          format: 'mp4',
+          signal,
+          useAsyncWrite: false,
+          options: {
+            movflags: 'frag_keyframe+empty_moov+default_base_moof',
+            frag_duration: 2 * AV_TIME_BASE,
+          },
+        });
+        const tracks = new Map<number, ProgressiveTrack>();
+        tracks.set(video.index, {
+          decoder: videoDecoder,
+          filter: videoFilter,
+          encoder: videoEncoder,
+          index: output.addStream(videoEncoder, { inputStream: video }),
+        });
+        if (audio && audioDecoder && audioFilter && audioEncoder) {
+          tracks.set(audio.index, {
+            decoder: audioDecoder,
+            filter: audioFilter,
+            encoder: audioEncoder,
+            index: output.addStream(audioEncoder, { inputStream: audio }),
+          });
+        }
+        started = true;
+        ready.resolve(true);
+        try {
+          await muxProgressivePackets(input, output, tracks, signal);
+          signal.throwIfAborted();
+        } catch (error) {
+          // During disposal the muxer can still attempt its trailer write.
+          stop.abort(error);
+          throw error;
+        }
+      }
+      const completion = run().then(() => {
+        if (!cancelled) controller.close();
+      }, (error) => {
+        if (!options.signal?.aborted) {
+          log.event('media_failed', {
+            operation: 'transcodeVideo',
+            phase: started ? 'stream' : 'preflight',
+            path,
+            error,
+          });
+        }
+        if (!cancelled) controller.error(error);
+      }).finally(() => {
+        signal.removeEventListener('abort', wake);
+        ready.resolve(false);
+      });
+      return await ready.promise
+        ? { stream, contentType: 'video/mp4', completion }
+        : null;
     },
 
     async decodePcm(path, opts = {}) {
