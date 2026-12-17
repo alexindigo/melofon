@@ -22,6 +22,30 @@ async function status(response: Response, expected: number) {
   return await response.json();
 }
 
+function observeNativeProbeRetirement() {
+  const spawnNative = createFfiSpawn();
+  let retired = false;
+  const spawn: AirplaySpawn = (...args) => {
+    retired = false;
+    const driver = spawnNative(...args);
+    const native = driver.transport;
+    return {
+      ...driver,
+      transport: {
+        pcm: (chunk) => native.pcm(chunk),
+        send: (command) => native.send(command),
+        cancelPcm: () => native.cancelPcm(),
+        ownsSharedFeed: () => native.ownsSharedFeed(),
+        async close() {
+          await native.close();
+          retired = true;
+        },
+      },
+    };
+  };
+  return { spawn, stream: createFfiStream, retired: () => retired };
+}
+
 Deno.test('operator PIN HTTP normalizes input and preserves coded versus internal failures', async () => {
   const outputs = createOutputs();
   outputs.register({
@@ -106,9 +130,12 @@ for (const operation of ['pair', 'pin'] as const) {
       await speakerMedia(dir);
       const fake = await startFakeRaop();
       const service = receiver(1, fake.port, { sf: '200' });
+      const probe = operation === 'pair'
+        ? observeNativeProbeRetirement()
+        : undefined;
       let t: Awaited<ReturnType<typeof speakerConsumer>> | undefined;
       try {
-        t = await speakerConsumer(dir, [service]);
+        t = await speakerConsumer(dir, [service], probe);
         t.discover(service);
         if (operation === 'pin') {
           await t.play('1');
@@ -145,11 +172,13 @@ for (const operation of ['pair', 'pin'] as const) {
         await until(() =>
           fake.sessions.some((s) => s.requests.some((r) => r.method === 'POST'))
         );
-        if (operation === 'pair') {
+        if (probe) {
           await until(() =>
             t!.devices.describe('1').session?.pairing?.state === 'awaiting_pin'
           );
           await t.own('/player/stop', 'PUT');
+          // Stop acknowledges the command before native ownership retires.
+          await until(probe.retired);
           await status(await t.write('1', 'pair'), 202);
         } else {
           // The fake rejects fruit setup. Seeing a new RTSP session proves the
