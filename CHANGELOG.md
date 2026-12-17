@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.4.0] - 2026-12-17
+
+### Shuffle (#46)
+
+- Choose a server-wide shuffle method: `melofon` (the default) spreads artists and albums, `preshuffle` shuffles the queue in advance, and `random` picks each next track at random.
+- Set `playback.reshuffleOnAdd` to reshuffle upcoming tracks when appending, or use "Mix into the queue" (`where: "mix"`) to weave new tracks into the upcoming queue.
+- Turning off `melofon` shuffle resumes the original order without repeats. Each player keeps its shuffle order and history across restarts, and gapless playback and crossfade prepare the actual next track.
+
+### Native API and documentation (#47, #48, #50, #51, #53, #54)
+
+- `API.md` documents all 122 routes. The published `/api/v1` contract grows additively, with `api: {version, features}` discovery and WebSocket events named for the collections and aspects that changed.
+- Errors use `{code, message, details?}` with `details.field` for invalid inputs; HTTP 401 is reserved for missing sessions.
+- Writes use opaque string IDs, consistent HTTP statuses and named single-resource responses. Use `null` to reset values and `expectedVersion` for queue edits, including adds and saved queues. `PATCH /players/{id}` applies all changes atomically.
+- Collections use `{<plural>, offset, limit, total}` paging. Timestamps end in `AtMs`, and units are explicit in fields like `durationMs`, `sizeBytes`, `...Kbps` and `startMs`. Playback uses one state vocabulary, settings use typed JSON, and defined response fields are always present.
+- Clients can read `Me.rights` and `Me.auth`, treat media URLs as opaque, anchor positions with `positionAtMs`, insert with `{afterEntry}`, and read `PlaybackMedia.kind` and `speaker.airplay`.
+
+### Video HLS and streaming (#60, #65)
+
+- Video HLS serves a fixed VOD playlist from the first request. Timed keyframes are forced, segment requests wait on demand, and segment URLs are tied to the playlist layout. This fixes pause and resume in Chromium on a cold cache.
+- OpenSubsonic `/rest/stream` honors video `size`, `converted` and `timeOffset` through fragmented MP4 transcoding.
+
+### OpenSubsonic compatibility (#42, #43, #44, #61)
+
+- Songs, albums and artists expose richer credits, display and sort names, and classical metadata. Bookmarks can be read back per user.
+- Opt-in enhanced lyrics include translations, pronunciations, vocal agents and exact line end times.
+- Added `byYear` album ordering and legacy `search`. Unknown `musicFolderId` returns error 70, radio falls back to local genres when the provider has no matches, `getGenres` counts all genre tags, and both play queue endpoints return the required empty payload.
+
+### Library, artwork and downloads (#56, #62, #63)
+
+- For collaboration albums, artist photos come from a dedicated artist folder, then the shared album folder, then external sources. An external image already claimed by another artist is rejected by hash.
+- Opt in to on-the-fly MP3 tag conversion from ID3v2.4 to ID3v2.3 with `id3v23=true` for downloads, including ZIPs, or `id3=v2.3` for direct streams.
+- Lookups skip unreachable addresses without spending retry attempts.
+
+### Release hardening and developer workflow (#45, #49, #52, #55, #57, #58, #59, #64)
+
+- Addressed 15 release review findings (R01-R15). Podcast replacement preserves media in use, cover art is distinguished from video, transcodes honor all constraints together, scans recover fingerprints, and catalog updates record publication before committing.
+- Redirect handling preserves origin, method and body semantics. OwnTone keeps persistent, collision-safe IDs and a stable acting account. Shutdown aborts HTTP requests before cleaning up bodies and native work, queue copies capture the native playback position at cutoff, and accepting multiple lyric variants rolls back on failure. URL media tracks encoded and decoded sizes separately.
+- CI runs `scripts/test-production` against the final image and verifies upgrade and restart from a pinned v0.3.0 image. Test processes keep a runtime heartbeat, the Podman pre-commit hook selects tests from staged paths, and CI timing flakes were fixed.
+
+[Full changes since 0.3.0](https://github.com/alexindigo/melofon/compare/v0.3.0...v0.4.0)
+
 ## [0.3.0] - 2026-11-26
 
 ### Players (#17, #18, #19)
