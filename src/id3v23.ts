@@ -2,6 +2,7 @@
 // frames. Remove unsynchronisation only after finding each frame boundary.
 import { Buffer } from 'node:buffer';
 import { extname } from 'node:path';
+import { ownResponseBody } from './response-body.ts';
 
 const HEADER_BYTES = 10;
 const MAX_TAG_BYTES = 0x0fffffff;
@@ -10,6 +11,11 @@ export interface Id3v23Mp3 {
   header: Uint8Array<ArrayBuffer>;
   audioOffset: number;
   totalBytes: number;
+}
+
+interface OpenId3v23Mp3 extends Id3v23Mp3 {
+  file: Deno.FsFile;
+  info: Deno.FileInfo;
 }
 
 export function isId3v24(header: Uint8Array): boolean {
@@ -268,18 +274,15 @@ async function readFull(
   return true;
 }
 
-/** Inspect only the leading tag, leaving the original audio on disk. */
-export async function downgradeMp3Id3v23(
-  path: string,
+async function readId3v23Mp3(
+  file: Deno.FsFile,
+  size: number,
 ): Promise<Id3v23Mp3 | null> {
-  if (extname(path).toLowerCase() !== '.mp3') return null;
-  using file = await Deno.open(path, { read: true });
   const leading = new Uint8Array(HEADER_BYTES);
   if (!await readFull(file, leading) || !isId3v24(leading)) return null;
   const end = HEADER_BYTES + synchsafe(leading, 6)!;
   const footer = (leading[5] & 0x10) !== 0;
   const audioOffset = end + (footer ? HEADER_BYTES : 0);
-  const { size } = await file.stat();
   if (audioOffset > size) return null;
   const tag = new Uint8Array(audioOffset);
   tag.set(leading);
@@ -292,4 +295,74 @@ export async function downgradeMp3Id3v23(
   const header = convertId3v24TagToV23(tag);
   return header &&
     { header, audioOffset, totalBytes: header.length + size - audioOffset };
+}
+
+/** Inspect only the leading tag, leaving the original audio on disk. */
+export async function downgradeMp3Id3v23(
+  path: string,
+): Promise<Id3v23Mp3 | null> {
+  const mp3 = await openId3v23Mp3(path);
+  if (!mp3) return null;
+  mp3.file.close();
+  return {
+    header: mp3.header,
+    audioOffset: mp3.audioOffset,
+    totalBytes: mp3.totalBytes,
+  };
+}
+
+/** Keep the tag and audio on the same open file even if its path is replaced. */
+export async function openId3v23Mp3(
+  path: string,
+): Promise<OpenId3v23Mp3 | null> {
+  if (extname(path).toLowerCase() !== '.mp3') return null;
+  const file = await Deno.open(path, { read: true });
+  let keepOpen = false;
+  try {
+    const info = await file.stat();
+    if (!info.isFile) return null;
+    const mp3 = await readId3v23Mp3(file, info.size);
+    if (!mp3) return null;
+    keepOpen = true;
+    return { ...mp3, file, info };
+  } finally {
+    if (!keepOpen) file.close();
+  }
+}
+
+/** Read a half-open byte interval in the converted representation. */
+async function* readConvertedMp3(
+  { file, header, audioOffset }: OpenId3v23Mp3,
+  start: number,
+  end: number,
+) {
+  if (start < header.length) yield header.subarray(start, end);
+  const audioStart = Math.max(start, header.length);
+  if (audioStart >= end) return;
+  await file.seek(
+    audioOffset + audioStart - header.length,
+    Deno.SeekMode.Start,
+  );
+  let remaining = end - audioStart;
+  while (remaining > 0) {
+    const bytes = new Uint8Array(Math.min(remaining, 64 * 1024));
+    const count = await file.read(bytes);
+    if (count === null) {
+      throw new Error('MP3 ended before the expected byte range');
+    }
+    remaining -= count;
+    yield bytes.subarray(0, count);
+  }
+}
+
+/** Transfer the open file to the body owner, including on cancellation. */
+export function convertedMp3Body(
+  mp3: OpenId3v23Mp3,
+  start = 0,
+  end = mp3.totalBytes,
+) {
+  return ownResponseBody(
+    ReadableStream.from(readConvertedMp3(mp3, start, end)),
+    () => mp3.file.close(),
+  );
 }

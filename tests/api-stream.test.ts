@@ -384,6 +384,61 @@ Deno.test('API song stream: decoded start landmark, transcode range semantics an
   }
 });
 
+Deno.test('API song stream: ID3v2.3 only changes direct MP3 responses', async () => {
+  const t = await setup();
+  try {
+    await t.register(t.cookie);
+    const before = t.counts().started;
+    const path = t.route(t.song.id, '?id3=v2.3');
+    const original = await t.f.get(t.route(), t.cookie);
+    assertEquals(original.status, 200);
+    const originalBytes = new Uint8Array(await original.arrayBuffer());
+    assertEquals(originalBytes[3], 4);
+
+    const result = await t.f.get(path, t.cookie);
+    assertEquals(result.status, 200);
+    const bytes = new Uint8Array(await result.arrayBuffer());
+    assertEquals(bytes.subarray(0, 5), Uint8Array.of(73, 68, 51, 3, 0));
+    assertEquals(result.headers.get('content-length'), String(bytes.length));
+    assertEquals(t.counts().started, before);
+
+    const head = await t.f.request(path, {
+      method: 'HEAD',
+      headers: { Cookie: t.cookie, Range: 'bytes=0-9' },
+    });
+    assertEquals(head.status, 200);
+    assertEquals(head.headers.get('content-length'), String(bytes.length));
+    assertEquals((await head.arrayBuffer()).byteLength, 0);
+    const range = await t.f.get(path, t.cookie, { Range: 'bytes=0-9' });
+    assertEquals(range.status, 206);
+    assertEquals(
+      new Uint8Array(await range.arrayBuffer()),
+      bytes.subarray(0, 10),
+    );
+    assertEquals(t.counts().started, before);
+
+    for (const query of ['?id3=v2.4', '?id3=', '?id3=v2.3&id3=v2.3']) {
+      await error(
+        await t.f.get(t.route(t.song.id, query), t.cookie),
+        400,
+        'invalid_field',
+        'id3',
+      );
+    }
+    const encoded = await t.f.get(
+      t.route(t.song.id, '?id3=v2.3&format=aac'),
+      t.cookie,
+    );
+    assertEquals(encoded.status, 200);
+    assertEquals(encoded.headers.get('accept-ranges'), 'none');
+    assertEquals(encoded.headers.get('etag'), null);
+    assert((await encoded.arrayBuffer()).byteLength > 0);
+    assertEquals(t.counts().started, before + 1);
+  } finally {
+    await t.close();
+  }
+});
+
 Deno.test('API song stream: native errors reject invalid/auth/unsupported requests before encoding', async () => {
   const t = await setup();
   try {
