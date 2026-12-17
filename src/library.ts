@@ -4,6 +4,7 @@ import { createMedia, type Media } from './media.ts';
 import { convertCaptions } from './video.ts';
 import type { Store } from './store/index.ts';
 import type { CatalogReads, LyricsRow } from './store/catalog.ts';
+import { inLibrary } from './libraries.ts';
 import { createLyrics, type Lyrics, type LyricsEntry } from './lyrics.ts';
 import { type CatalogOrder, createCatalogOrder } from './catalog-order.ts';
 import { createState, type State } from './state.ts';
@@ -47,6 +48,7 @@ export interface Library extends
     | 'coverSongPath'
     | 'albumSongPath'
     | 'albumCoverDirectories'
+    | 'artistFolders'
   > {
   /** Shared browse policy, with a revision for conditional representations. */
   order(): Promise<CatalogOrder>;
@@ -79,6 +81,23 @@ export interface Library extends
   artistPhotoMissing(id: string): Promise<boolean>;
 }
 
+async function localArtistPath(
+  catalog: Pick<CatalogReads, 'artistFolders'>,
+  id: string,
+): Promise<string | null> {
+  for (const folder of await catalog.artistFolders(id)) {
+    try {
+      await inLibrary(folder.directory, folder.libraryPath);
+    } catch {
+      // A stale or redirected directory cannot supply artwork.
+      continue;
+    }
+    const [image] = await artistImagePaths(folder.directory);
+    if (image) return image;
+  }
+  return null;
+}
+
 export function createLibrary(
   store: Store,
   lyrics: Lyrics = createLyrics(store),
@@ -87,12 +106,6 @@ export function createLibrary(
 ): Library {
   const catalog = store.catalog;
   const direct: ReadArtworkSource = (_path, _kind, load) => load();
-  const localArtistPath = async (id: string) => {
-    const folder = await catalog.artistFolder(id);
-    return folder
-      ? (await artistImagePaths(folder.directory))[0] ?? null
-      : null;
-  };
   return {
     order: createCatalogOrder(
       options.state ?? createState(store),
@@ -131,11 +144,11 @@ export function createLibrary(
       }
     },
     async artistPhotoMissing(id) {
-      return !await localArtistPath(id) &&
+      return !await localArtistPath(catalog, id) &&
         !await store.candidates.acceptedArtistPhoto(id);
     },
     async artistPhoto(id, maxBytes = Infinity, read = direct) {
-      const local = await localArtistPath(id);
+      const local = await localArtistPath(catalog, id);
       if (local) {
         try {
           const image = await read(local, 'image-v1', async () => {

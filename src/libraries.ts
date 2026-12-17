@@ -7,13 +7,24 @@
 import { encodeHex } from '@std/encoding/hex';
 import type { Store } from './store/index.ts';
 import type { LibraryRow } from './store/catalog.ts';
-import { isAbsolute, normalize, resolve } from 'node:path';
+import { isAbsolute, normalize, resolve, sep } from 'node:path';
 import { LibraryError } from './library-errors.ts';
 import type { ScanService } from './scan.ts';
 import type { Notify } from './notify.ts';
 import { type Log, scopedLog } from './logging.ts';
 import type { Provenance } from './logging-events.ts';
 export type { LibraryRow } from './store/catalog.ts';
+
+export async function inLibrary(path: string, root: string) {
+  const realRoot = await Deno.realPath(root);
+  const real = await Deno.realPath(path);
+  if (
+    real !== resolve(path) ||
+    (real !== realRoot && !real.startsWith(`${realRoot}${sep}`))
+  ) {
+    throw new Error(`Path escapes library or is a symlink: ${path}`);
+  }
+}
 
 export interface Libraries {
   stats(id: string): ReturnType<Store['scan']['stats']>;

@@ -23,6 +23,7 @@ import { parseManifest } from '../src/lookups/manifest.ts';
 import { parseResult } from '../src/lookups/host.ts';
 import { candidateImagePath, writeCandidateImage } from '../src/images.ts';
 import { resizeImage } from '../src/media.ts';
+import { stableId } from '../src/albums.ts';
 import { pictured } from './helpers/pictured.ts';
 import { eventually, lookupManifest, lookupPlugin } from './helpers/lookup.ts';
 
@@ -69,7 +70,7 @@ async function setup() {
   const request = (op: string, params: Record<string, string> = {}) =>
     http(
       new Request(
-        `http://x/rest/${op}?${new URLSearchParams({
+        `http://melofon.home/rest/${op}?${new URLSearchParams({
           u: 'admin',
           p: 'test',
           v: '1.16.1',
@@ -101,9 +102,7 @@ async function setup() {
     local,
     albumCover,
     artist: async (name: string) =>
-      (await Promise.all(
-        (await library.artistIds()).map((id) => library.artistById(id)),
-      )).find((a) => a?.name === name)!,
+      (await library.artistById(await stableId('artist', name)))!,
     cover: (id: string, size?: number) =>
       request('getCoverArt', { id, ...(size ? { size: String(size) } : {}) }),
     decisions: createDecisions(store, { dataDir }),
@@ -227,6 +226,80 @@ Deno.test('artist folders follow exclusive album ownership across scan, librarie
         'subsonic-response'
       ].artist;
     assertEquals(updatedArtist.coverArt, undefined);
+  } finally {
+    await s.close();
+  }
+});
+
+Deno.test('collab artist photos prefer the dedicated folder, then the shared album, then a proposal', async () => {
+  const s = await setup();
+  try {
+    const shared = `${s.root}/Collaborations/Trio`;
+    await pictured(`${shared}/song.mp3`, undefined, {
+      TALB: 'Trio',
+      TPE2: 'Alpha\0Bravo\0Charlie',
+    });
+    await pictured(`${s.root}/Alpha/Solo/song.mp3`, undefined, {
+      TALB: 'Solo',
+      TPE2: 'Alpha',
+    });
+    const tracks = `${s.root}/Collaborations/Duet`;
+    await pictured(`${tracks}/song.mp3`, undefined, {
+      TALB: 'Duet',
+      TPE1: 'Delta\0Echo',
+      TPE2: '',
+    });
+    await Deno.writeFile(`${s.root}/Alpha/artist.jpg`, s.local);
+    await Deno.writeFile(`${shared}/artist.jpg`, s.albumCover);
+    await Deno.writeFile(`${tracks}/artist.jpg`, s.albumCover);
+    await scanLibrary(s.store);
+
+    const alpha = await s.artist('Alpha');
+    const bravo = await s.artist('Bravo');
+    assert(alpha && bravo);
+    assertEquals(await s.library.artistPhotoMissing(bravo.id), false);
+    const image = await writeCandidateImage(
+      { path: s.dataDir },
+      s.photo,
+      'jpg',
+    );
+    assert(image);
+    await s.store.candidates.addCandidates([{
+      entityType: 'artist',
+      entityId: bravo.id,
+      kind: 'cover',
+      source: 'fixture',
+      confidence: 'strong',
+      imageHash: image.hash,
+      imageExt: image.ext,
+      libraryId: null,
+      origin: 'https://fixture.test/bravo',
+    }]);
+
+    assertEquals(await dimensions(await s.cover(alpha.id)), [30, 20]);
+    const [{ id: libraryId }] = await s.store.catalog.listLibraries();
+    const lookupArtists = await s.library.artistIds(libraryId);
+    for (const name of ['Bravo', 'Charlie', 'Delta', 'Echo']) {
+      const artist = await s.artist(name);
+      assert(artist, `${name} must have an artist row after scanning`);
+      assert(lookupArtists.includes(artist.id));
+      assertEquals(await s.library.artistFolder(artist.id), null);
+      assertEquals(await s.library.artistPhotoMissing(artist.id), false);
+      assertEquals(await dimensions(await s.cover(artist.id)), [18, 12]);
+    }
+    const artist =
+      (await (await s.request('getArtist', { id: alpha.id })).json())[
+        'subsonic-response'
+      ].artist;
+    assertEquals(await dimensions(await s.cover(artist.coverArt)), [30, 20]);
+
+    await Deno.remove(`${s.root}/Alpha/artist.jpg`);
+    assertEquals(await dimensions(await s.cover(alpha.id)), [18, 12]);
+    const outside = `${s.dir}/Outside`;
+    await Deno.rename(shared, outside);
+    await Deno.symlink(outside, shared);
+    assertEquals(await s.library.artistPhotoMissing(bravo.id), true);
+    assertEquals(await dimensions(await s.cover(bravo.id)), [48, 32]);
   } finally {
     await s.close();
   }

@@ -3,12 +3,13 @@
 import { constants } from 'node:fs';
 import { Buffer } from 'node:buffer';
 import { access } from 'node:fs/promises';
-import { dirname, extname, resolve, sep } from 'node:path';
+import { dirname, extname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { type IAudioMetadata, parseFile } from 'music-metadata';
 import type { Store } from './store/index.ts';
 import type { Candidate, LocalVersion } from './store/candidates.ts';
 import type { LookupJob } from './store/lookups.ts';
+import { inLibrary } from './libraries.ts';
 import {
   artistImagePaths,
   candidateImagePath,
@@ -291,17 +292,6 @@ function tagFacts(meta: IAudioMetadata) {
 
 function signature(stat: Deno.FileInfo) {
   return [stat.dev, stat.ino, stat.size, stat.mtime?.getTime(), stat.mode];
-}
-
-async function inLibrary(path: string, root: string) {
-  const realRoot = await Deno.realPath(root);
-  const real = await Deno.realPath(path);
-  if (
-    real !== resolve(path) ||
-    (real !== realRoot && !real.startsWith(`${realRoot}${sep}`))
-  ) {
-    throw new Error(`Path escapes library or is a symlink: ${path}`);
-  }
 }
 
 async function syncFile(path: string) {
