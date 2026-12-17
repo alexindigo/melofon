@@ -7,7 +7,10 @@ import {
   assertExactPcm,
   captureStopSnapshot,
 } from './helpers/terminal-audio-proof.ts';
-import { renderScheduledAudio } from './helpers/raop-scheduled-consumer.ts';
+import {
+  clockSettledAt,
+  renderScheduledAudio,
+} from './helpers/raop-scheduled-consumer.ts';
 
 async function resolverEntry(pending: Promise<void>) {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -98,8 +101,18 @@ function test(name: string, fn: () => Promise<void>) {
     fn,
   });
 }
-for (const frames of [[353, 351], [44100 + 137, 22050 + 19], [441, 351, 353]]) {
-  test(`production gapless ${frames.join('/')} uses one session and no inter-item silence`, async () => {
+for (
+  const { frames, timingReplyDelayMs } of [
+    { frames: [353, 351] },
+    { frames: [44100 + 137, 22050 + 19] },
+    { frames: [441, 351, 353] },
+    { frames: [353, 351], timingReplyDelayMs: 200 },
+  ]
+) {
+  const timing = timingReplyDelayMs
+    ? ` (timing reply delay ${timingReplyDelayMs} ms)`
+    : '';
+  test(`production gapless ${frames.join('/')} uses one session and no inter-item silence${timing}`, async () => {
     const parts = frames.map((count, i) => {
       const bytes = pcm(count);
       new DataView(bytes.buffer).setInt16(0, 7000 + i * 997, true);
@@ -109,6 +122,7 @@ for (const frames of [[353, 351], [44100 + 137, 22050 + 19], [441, 351, 353]]) {
     const f = await nativeHttpFixture({
       pcm: parts[0],
       additionalPcm: parts.slice(1),
+      receiver: { timingReplyDelayMs },
       async append(request, append) {
         const receipt = await append(request);
         if (receipt.acceptedFrames) acceptedSources.add(request.source);
@@ -150,8 +164,15 @@ for (const frames of [[353, 351], [44100 + 137, 22050 + 19], [441, 351, 353]]) {
         at += part.length;
       }
       assertExactPcm(f.audio.realAudio(session), expected, 'gapless arrival');
+      // Keep the wire frozen at stop. Only the replay clock may advance, by
+      // the uncertainty of its mapping from sender time.
+      const settledAt = clockSettledAt(
+        renderScheduledAudio(session, atMs),
+        atMs,
+      );
+      await until(() => f.receiver.nowMs() >= settledAt);
       assertExactPcm(
-        f.audio.scheduledRealAudio(session, atMs),
+        f.audio.scheduledRealAudio(session, settledAt),
         expected,
         'gapless scheduled real PCM',
       );
@@ -171,7 +192,7 @@ for (const frames of [[353, 351], [44100 + 137, 22050 + 19], [441, 351, 353]]) {
         );
         boundary += range.frames;
       }
-      const replay = renderScheduledAudio(session, atMs);
+      const replay = renderScheduledAudio(session, settledAt);
       assertEquals(replay.issues, []);
       assertExactPcm(
         replay.pcm.subarray(0, expected.length),
