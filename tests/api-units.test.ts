@@ -10,7 +10,7 @@ import type { HatRequest } from '../layers/melofon/types.ts';
 Deno.test('native stream options floor milliseconds to whole core seconds', () => {
   assertEquals(
     parseStreamOptions(new URLSearchParams('startMs=83417&maxBitRateKbps=96')),
-    { format: undefined, maxBitRateKbps: 96, timeOffset: 83 },
+    { format: undefined, maxBitRateKbps: 96, timeOffset: 83, id3v23: false },
   );
   for (
     const [value, seconds] of [
@@ -26,6 +26,15 @@ Deno.test('native stream options floor milliseconds to whole core seconds', () =
     );
   }
   assertEquals(parseStreamOptions(new URLSearchParams()).timeOffset, undefined);
+});
+
+Deno.test('native stream options opt in only to ID3v2.3', () => {
+  assertEquals(
+    parseStreamOptions(new URLSearchParams('id3=v2.3')).id3v23,
+    true,
+  );
+  assertEquals(parseStreamOptions(new URLSearchParams()).id3v23, false);
+  assertThrows(() => parseStreamOptions(new URLSearchParams('id3=v2.4')));
 });
 
 Deno.test('native capability mappers convert ceilings and only bitrate limitation values', () => {
