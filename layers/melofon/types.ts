@@ -386,6 +386,37 @@ export interface HatContext {
       }>;
     };
     playlists: {
+      get(
+        username: string,
+        id: string,
+      ): Promise<(PlaylistRow & { trackIds: string[] }) | null>;
+      create(
+        username: string,
+        name: string,
+        trackIds: string[],
+        public_?: boolean,
+        comment?: string | null,
+      ): Promise<PlaylistRow>;
+      update(
+        username: string,
+        id: string,
+        input: {
+          name?: string;
+          comment?: string | null;
+          public?: boolean;
+          addTrackIds?: string[];
+          removeAtPositions?: number[];
+        },
+        access?: 'ownerOrAdmin',
+      ): Promise<PlaylistRow | 'forbidden' | null>;
+      setTracks(
+        username: string,
+        id: string,
+        trackIds: string[],
+        public_?: boolean,
+        access?: 'ownerOrAdmin',
+      ): Promise<PlaylistRow | 'forbidden' | null>;
+      delete(username: string, id: string): Promise<boolean | 'forbidden'>;
       page(
         username: string,
         pageWindow: PageWindow,

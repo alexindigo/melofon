@@ -5,6 +5,7 @@ import { fail } from '#melofon/errors.ts';
 import { apiIdentity } from '#melofon/discovery.ts';
 import {
   mergeEvent,
+  mergeLibraryEvents,
   type PendingEvents,
   projectEvents,
 } from '#melofon/events.ts';
@@ -112,6 +113,7 @@ export default async function (request: HatRequest, context: HatContext) {
     for (const event of projectEvents(names, ids)) {
       mergeEvent(target, event.collection, event.change, maxIds);
     }
+    if (names.includes('library')) mergeLibraryEvents(target, ids, maxIds);
     if (hasPending()) schedule();
   });
   unend = sessions.onSessionsEnded((event) => {

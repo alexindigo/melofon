@@ -41,6 +41,16 @@ export function optionalText(
 ): string | undefined {
   return body[key] === undefined ? undefined : text(body, key);
 }
+export function optionalBoolean(
+  body: Record<string, unknown>,
+  key: string,
+): boolean | undefined {
+  const value = body[key];
+  if (value !== undefined && typeof value !== 'boolean') {
+    invalidField(key, `${key} must be a boolean`);
+  }
+  return value;
+}
 export function nullableText(
   body: Record<string, unknown>,
   key: string,

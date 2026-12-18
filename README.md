@@ -751,7 +751,7 @@ from IDs, even for playback.
 Missing ordinary artwork is `null`. Facts are lazy: a cache miss returns null
 hash/colour fields while computing them; the next read includes the saved facts.
 
-Read-only lists/details are available at `/api/v1/playlists`,
+Lists and details are available at `/api/v1/playlists`,
 `/api/v1/radio-stations` and `/api/v1/podcasts` (append `/{id}` for details).
 Collections use `{<plural>, offset, limit, total}`. Alongside catalog browse,
 playlists, playlist tracks (`/api/v1/playlists/{id}/songs`), podcast episodes,
@@ -761,6 +761,12 @@ episodes at `/api/v1/podcasts/{id}/episodes` and
 `/api/v1/podcast-episodes/{id}` use their channel's artwork. These projections
 expose no server file paths. Cookie and Bearer credentials both work for the
 metadata and image URLs; repeat image requests can use `If-None-Match` for 304.
+
+With `playlists-write`, signed-in users can create playlists. Owners and
+admins can edit metadata, append or replace songs, remove positions with
+`DELETE .../songs?indexes=0,2`, and delete playlists. Export any visible
+playlist at `/api/v1/playlists/{id}/m3u`. Follow `playlists` events to refetch.
+See [the native API reference](API.md#catalog-and-media).
 
 ### Radio artwork uploads
 

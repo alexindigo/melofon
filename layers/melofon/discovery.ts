@@ -1,6 +1,10 @@
 export const apiIdentity = {
   version: 1,
-  features: ['podcasts-write', 'shares'] as readonly string[],
+  features: [
+    'podcasts-write',
+    'shares',
+    'playlists-write',
+  ] as readonly string[],
 } as const;
 
 export function withApiIdentity<T extends object>(status: T) {

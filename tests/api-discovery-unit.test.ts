@@ -2,6 +2,7 @@ import { assertEquals } from '@std/assert';
 import { withApiIdentity } from '../layers/melofon/discovery.ts';
 import {
   mergeEvent,
+  mergeLibraryEvents,
   type PendingEvents,
   projectEvent,
   projectEvents,
@@ -10,7 +11,10 @@ import {
 Deno.test('withApiIdentity adds API discovery separately from the build version', () => {
   assertEquals(withApiIdentity({ version: '0.1.0' }), {
     version: '0.1.0',
-    api: { version: 1, features: ['podcasts-write', 'shares'] },
+    api: {
+      version: 1,
+      features: ['podcasts-write', 'shares', 'playlists-write'],
+    },
   });
 });
 
@@ -43,6 +47,17 @@ Deno.test('projectEvents keeps the catalog event and projects native podcast cha
       },
     ],
   );
+});
+
+Deno.test('mergeLibraryEvents projects only allow-listed entity keys and caps IDs', () => {
+  const pending: PendingEvents = new Map();
+  mergeLibraryEvents(pending, undefined, 2);
+  mergeLibraryEvents(pending, { library: ['source'], unknown: ['id'] }, 2);
+  assertEquals(pending.size, 0);
+  mergeLibraryEvents(pending, { playlists: ['a', 'a'] }, 2);
+  assertEquals(pending.get('playlists'), { ids: ['a'], aspects: [] });
+  mergeLibraryEvents(pending, { playlists: ['b', 'c'] }, 2);
+  assertEquals(pending.get('playlists'), { ids: '*', aspects: [] });
 });
 
 Deno.test('projectEvent uses the native allow-list and a single broad marker', () => {

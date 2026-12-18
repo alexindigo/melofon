@@ -184,7 +184,7 @@ async function catalogBarrier(
   f: Fixture,
   sockets: ReturnType<typeof connect>[],
   expected: boolean[],
-  podcast?: { id: string; episodes: Invalidation['ids'] },
+  resource?: string | { id: string; episodes: Invalidation['ids'] },
 ) {
   const marker = crypto.randomUUID();
   f.notify.emit(['players'], { players: [marker] }, 'all');
@@ -201,12 +201,20 @@ async function catalogBarrier(
     for (const change of changes) {
       assertEquals(change, invalidation('*', 'catalog'));
     }
-    const keys = ['libraries', 'players', 'settings'];
-    if (podcast) {
+    const keys = ['libraries', 'players', 'settings', 'playlists'];
+    if (typeof resource === 'string') {
+      const playlists = socket.frames.flatMap((frame) =>
+        frame.events?.playlists ? [frame.events.playlists] : []
+      );
+      assertEquals(playlists.length > 0, expected[index]);
+      for (const change of playlists) {
+        assertEquals(change, invalidation([resource]));
+      }
+    } else if (resource) {
       keys.push('podcasts', 'podcast-episodes');
       assert(
         socket.frames.some((frame) =>
-          frame.events?.podcasts?.ids.includes(podcast.id)
+          frame.events?.podcasts?.ids.includes(resource.id)
         ),
       );
       const changes = socket.frames.flatMap((frame) =>
@@ -215,7 +223,7 @@ async function catalogBarrier(
       assertEquals(
         new Set(changes),
         new Set(
-          podcast.episodes === '*' ? ['*'] : podcast.episodes,
+          resource.episodes === '*' ? ['*'] : resource.episodes,
         ),
       );
     }
@@ -373,6 +381,53 @@ Deno.test('events: OpenSubsonic playlist mutations invalidate every authorized n
     await catalogBarrier(f, sockets, [false, false, false, true]);
   } finally {
     for (const socket of sockets) await socket.close();
+    await f.close();
+  }
+});
+
+Deno.test('events: native playlist writes invalidate only visible readers and preserve public-to-private notifications', async () => {
+  const f = await apiFixture({
+    services: (f) =>
+      Promise.resolve({
+        playlists: createPlaylists(f.store, f.notify),
+      }),
+  });
+  const sockets: ReturnType<typeof connect>[] = [];
+  try {
+    const owner = (await member(f, 'owner')).credential;
+    const reader = (await member(f, 'reader')).credential;
+    const admin = (await f.login('bearer')).credential;
+    for (const credential of [owner, reader, admin]) {
+      const socket = connect(f, credential);
+      sockets.push(socket);
+      await socket.hello();
+    }
+    const created = await f.json('/api/v1/playlists', 'POST', {
+      name: 'Private',
+    }, owner);
+    assertEquals(created.status, 201);
+    const { playlist: { id } } = await created.json();
+    await catalogBarrier(f, sockets, [true, false, true], id);
+    const path = `/api/v1/playlists/${id}`;
+    for (const isPublic of [true, false]) {
+      const patched = await f.json(path, 'PATCH', { isPublic }, admin);
+      assertEquals(patched.status, 200, await patched.text());
+      await catalogBarrier(f, sockets, [true, true, true], id);
+    }
+    await error(
+      await f.json(path, 'PATCH', { name: 'Denied' }, reader),
+      404,
+      'not_found',
+    );
+    await catalogBarrier(f, sockets, [false, false, false], id);
+    const deleted = await f.request(path, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${admin}` },
+    });
+    assertEquals(deleted.status, 204);
+    await catalogBarrier(f, sockets, [true, false, true], id);
+  } finally {
+    await Promise.all(sockets.map((socket) => socket.close()));
     await f.close();
   }
 });
@@ -1367,12 +1422,14 @@ Deno.test('events: one in-flight validation merges changes, rechecks a demotion 
     });
     f.notify.emit(['settings'], { settings: ['first'] }, 'admins');
     await waitFor(() => waiting > 0);
-    await createPlaylists(f.store, f.notify).create(
+    const playlists = createPlaylists(f.store, f.notify);
+    const own = await playlists.create(
       'pending-admin',
       'Private during demotion',
       [],
       false,
     );
+    await playlists.create('admin', 'Admin-only before demotion', []);
     for (let i = 0; i < 1000; i++) {
       f.notify.emit(['settings'], { settings: [`key-${i}`] }, 'admins');
     }
@@ -1388,6 +1445,7 @@ Deno.test('events: one in-flight validation merges changes, rechecks a demotion 
       events: {
         libraries: invalidation('*', 'catalog'),
         me: invalidation([other.id]),
+        playlists: invalidation([own.id]),
       },
     });
     assertEquals(validations, before + 1);
