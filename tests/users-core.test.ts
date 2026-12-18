@@ -12,6 +12,7 @@ import { facade } from '../src/facade.ts';
 import { pathfinder } from '@pathfinder/pathfinder';
 import { captureLogs } from './helpers/logging.ts';
 import type { Log } from '../src/logging.ts';
+import { pixelPng } from './helpers/pixel-image.ts';
 
 const quote = (s: string) => `'${s.replaceAll("'", "''")}'`;
 
@@ -148,6 +149,32 @@ Deno.test('users core: admin-or-self, fresh permissions and last-admin guard', a
     const rejected = demotions.find((r) => r.status === 'rejected');
     assert(rejected?.status === 'rejected');
     assertEquals(rejected.reason.code, 'last_admin');
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('users core: account deletion retires scoped hat images and leaves global images', async () => {
+  const f = await authFixture();
+  try {
+    const user = await f.auth.users.create(f.admin.id, {
+      username: 'deleted',
+      password: 'password-deleted',
+      role: 'user',
+    });
+    const hat = f.hatData('test');
+    const image = pixelPng(1, 1, new Uint8Array([1, 2, 3, 255]));
+    await hat.put('picture', { kind: 'image', value: image });
+    await hat.put('picture', { kind: 'image', value: image }, {
+      userId: user.id,
+    });
+    await f.auth.users.delete(f.admin.id, user.id);
+    assertEquals(await hat.get('picture', { userId: user.id }), null);
+    assertEquals((await hat.get('picture'))?.value, image);
+    assertEquals(
+      (await Array.fromAsync(Deno.readDir(`${f.dir}/hat-images`))).length,
+      1,
+    );
   } finally {
     await f.close();
   }

@@ -2,6 +2,7 @@ import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { passwordToken } from '../password-crypto.ts';
 import { UserError } from '../user-errors.ts';
 import { endUserSessions } from './sessions.ts';
+import { deleteHatRecordsForUser } from './hat-data.ts';
 
 export interface UserProfile {
   username: string;
@@ -76,6 +77,17 @@ export async function firstAdminId(q: Queries): Promise<string | null> {
     "SELECT id FROM users WHERE role = 'admin' ORDER BY created_at, id LIMIT 1",
   );
   return rows[0]?.id ?? null;
+}
+
+async function countAdmins(q: Queries): Promise<number> {
+  const [{ n }] = await q.all<{ n: number }>(
+    "SELECT count(*) AS n FROM users WHERE role = 'admin'",
+  );
+  return Number(n);
+}
+
+async function requireOtherAdmin(q: Queries): Promise<void> {
+  if (await countAdmins(q) <= 1) throw new UserError('last_admin');
 }
 
 export function noteLogin(q: Queries, id: string, now: number): Promise<void> {
@@ -203,20 +215,11 @@ export function createUsersStore(engine: Engine) {
       });
     },
     adminCount(): Promise<number> {
-      return engine.exclusive(async (q) =>
-        Number(
-          (await q.all<{ n: number }>(
-            "SELECT count(*) AS n FROM users WHERE role = 'admin'",
-          ))[0].n,
-        )
-      );
+      return engine.exclusive(countAdmins);
     },
     createFirstAdmin(input: Omit<NewUser, 'role' | 'email'>) {
       return atomic(engine, async (q) => {
-        const rows = await q.all<{ n: number }>(
-          "SELECT count(*) AS n FROM users WHERE role = 'admin'",
-        );
-        if (Number(rows[0].n) !== 0) throw new UserError('forbidden');
+        if (await countAdmins(q) !== 0) throw new UserError('forbidden');
         return insertUser(q, { ...input, role: 'admin' });
       });
     },
@@ -274,10 +277,7 @@ export function createUsersStore(engine: Engine) {
           actor.role !== 'admin'
         ) throw new UserError('forbidden');
         if (input.role === 'user' && target.role === 'admin') {
-          const admins = await q.all<{ n: number }>(
-            "SELECT count(*) AS n FROM users WHERE role = 'admin'",
-          );
-          if (Number(admins[0].n) <= 1) throw new UserError('last_admin');
+          await requireOtherAdmin(q);
         }
         const changes: string[] = [];
         if (input.username !== undefined) {
@@ -304,6 +304,46 @@ export function createUsersStore(engine: Engine) {
           );
         }
         return (await readUser(q, id))!;
+      });
+    },
+    delete(id: string, actorId?: string) {
+      return atomic(engine, async (q) => {
+        if (actorId !== undefined) {
+          await requireCaller(q, actorId);
+          if (actorId === id) throw new UserError('forbidden');
+        }
+        const target = await readUser(q, id);
+        if (!target) throw new UserError('not_found');
+        if (target.role === 'admin') await requireOtherAdmin(q);
+
+        const sessionIds = await endUserSessions(q, id);
+        const hatRecords = await deleteHatRecordsForUser(q, id);
+        const owned = `user_id = ${esc(id)}`;
+        const appReports = await q.all(
+          `DELETE FROM now_playing WHERE ${owned} RETURNING client`,
+        );
+        await q.run(`DELETE FROM playlist_tracks WHERE playlist_id IN (
+          SELECT id FROM playlists WHERE ${owned}
+        )`);
+        for (
+          const table of [
+            'user_preferences',
+            'listens',
+            'stars',
+            'star_events',
+            'ratings',
+            'playlists',
+            'play_queues',
+            'play_queue_versions',
+            'bookmarks',
+            'client_players',
+            'shares',
+          ]
+        ) {
+          await q.run(`DELETE FROM ${table} WHERE ${owned}`);
+        }
+        await q.run(`DELETE FROM users WHERE id = ${esc(id)}`);
+        return { sessionIds, hatRecords, hadAppReports: appReports.length > 0 };
       });
     },
     credentials(identity: { username: string } | { id: string }) {

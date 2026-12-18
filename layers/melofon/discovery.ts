@@ -8,6 +8,7 @@ export const apiIdentity = {
     'personal',
     'bookmarks',
     'downloads',
+    'admin-users-delete',
   ] as readonly string[],
 } as const;
 

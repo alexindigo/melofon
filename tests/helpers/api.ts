@@ -5,7 +5,6 @@ import { findHats, loadHat } from '../../src/layers.ts';
 import { authFixture } from './authentication.ts';
 import { createHats, type Hats } from '../../src/hats.ts';
 import { createHatServices } from '../../src/hat-service.ts';
-import { createHatData } from '../../src/hat-data.ts';
 import { createArtwork } from '../../src/artwork.ts';
 import { createAnnotation } from '../../src/annotation.ts';
 import { createBookmarks } from '../../src/bookmarks.ts';
@@ -78,7 +77,7 @@ export async function apiFixture(
     annotation: createAnnotation(f.store, notify),
     bookmarks: createBookmarks(f.store, notify),
     hats: createHatServices(f.store, () => hats!),
-    hatData: createHatData(f.store, f.cfg, f.state),
+    hatData: f.hatData,
     radio,
     shares: createShares(f.store, f.state, library, playlists, notify),
     artwork: createArtwork(library, {

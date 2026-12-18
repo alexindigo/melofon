@@ -694,6 +694,7 @@ export interface HatContext {
         email?: string | null;
         role?: 'admin' | 'user';
       }): Promise<User>;
+      delete(caller: string, target: string): Promise<void>;
       setPassword(
         caller: string,
         target: string,

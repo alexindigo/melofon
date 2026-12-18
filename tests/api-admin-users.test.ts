@@ -164,16 +164,6 @@ Deno.test('API admin: create, read, rename, uniqueness, roles and last-admin inv
       'unknown_field',
     );
     await error(
-      await f.json(
-        `/api/v1/admin/users/${user.id}`,
-        'DELETE',
-        undefined,
-        admin.credential,
-      ),
-      405,
-      'method_not_allowed',
-    );
-    await error(
       await f.get('/api/v1/admin/users/missing', admin.credential),
       404,
       'not_found',
@@ -198,6 +188,7 @@ Deno.test('API admin: all admin routes and misses require fresh admin authorizat
         ['POST', '/admin/users'],
         ['GET', `/admin/users/${user.id}`],
         ['PATCH', `/admin/users/${user.id}`],
+        ['DELETE', `/admin/users/${user.id}`],
         ['PUT', `/admin/users/${user.id}/password`],
         ['GET', `/admin/users/${user.id}/sessions`],
         ['DELETE', `/admin/users/${user.id}/sessions`],
@@ -232,6 +223,50 @@ Deno.test('API admin: all admin routes and misses require fresh admin authorizat
     assert(method.headers.get('allow')!.includes('GET'));
     assert(method.headers.get('allow')!.includes('PATCH'));
     await error(method, 405, 'method_not_allowed');
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('API admin: delete another account, reject self-deletion and revoke each credential', async () => {
+  const f = await apiFixture();
+  try {
+    const admin = await f.login('bearer');
+    const user = await f.auth.users.create(f.admin.id, {
+      username: 'reader',
+      password: 'password-reader',
+      role: 'admin',
+    });
+    const phone = await f.login('cookie', user.username, 'password-reader');
+    const tablet = await f.login('bearer', user.username, 'password-reader');
+    const remove = (id: string) =>
+      f.json(
+        `/api/v1/admin/users/${id}`,
+        'DELETE',
+        undefined,
+        admin.credential,
+      );
+    await error(await remove(f.admin.id), 403, 'forbidden');
+    const deleted = await remove(user.id);
+    assertEquals(deleted.status, 204);
+    assertEquals(await deleted.text(), '');
+    await error(await remove(user.id), 404, 'not_found');
+    await error(
+      await f.get(`/api/v1/admin/users/${user.id}`, admin.credential),
+      404,
+      'not_found',
+    );
+    for (const { credential } of [phone, tablet]) {
+      await error(
+        await f.get('/api/v1/me', credential),
+        401,
+        'unauthenticated',
+      );
+    }
+    await error(await remove(f.admin.id), 403, 'forbidden');
+    const response = await f.get('/api/v1/me', admin.credential);
+    assertEquals(response.status, 200);
+    assertEquals((await response.json()).me.id, f.admin.id);
   } finally {
     await f.close();
   }

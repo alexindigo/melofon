@@ -411,7 +411,7 @@ CREATE TABLE IF NOT EXISTS speaker_credentials (
   PRIMARY KEY (speaker_id, kind)
 );
 -- H3 star history: every star and unstar is one appended event. Rows are
--- never updated or deleted. seq (from star_event_seq) orders a user's events
+-- kept until account deletion. seq (from star_event_seq) orders a user's events
 -- for an item. The latest event says whether the item is starred now, and
 -- every star event is one like. The legacy stars table above is read only by
 -- the one-time migration below, which copies existing stars as star events

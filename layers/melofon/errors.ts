@@ -219,7 +219,7 @@ const mappings: Record<string, Record<string, Mapping>> = {
     name_taken: { code: 'name_conflict', message: 'Username is already taken' },
     last_admin: {
       code: 'last_admin',
-      message: 'The last admin cannot be demoted',
+      message: 'At least one admin account must remain',
     },
     password_too_short: {
       code: 'password_too_short',

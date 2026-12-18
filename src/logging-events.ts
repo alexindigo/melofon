@@ -77,6 +77,7 @@ export interface EventFacts {
   lyrics_cleanup_failed: { path: string } & ErrorFacts;
   podcast_failed: ErrorFacts;
   artwork_facts_failed: { sourceHash?: string } & ErrorFacts;
+  hat_image_cleanup_failed: ErrorFacts;
   radio_artwork_unavailable: {
     station: string;
     reason: 'missing' | 'unreadable' | 'too_large' | 'incomplete';
@@ -344,6 +345,12 @@ export const events: Record<EventId, EventDefinition> = {
     'warn',
     'Artwork facts unavailable',
     'sourceHash error',
+  ),
+  hat_image_cleanup_failed: definition(
+    'hatData',
+    'warn',
+    'Deleted account image cleanup failed',
+    'error',
   ),
   radio_artwork_unavailable: definition(
     'radio',

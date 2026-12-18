@@ -133,8 +133,8 @@ export function createSessions(
         listeners.delete(fn);
       };
     },
-    // Used only by core after a password transaction has committed. Hats get
-    // the public port from authentication.ts, never this notification writer.
+    // Core notifies after a password change or account deletion commits.
+    // Hats get the public port from authentication.ts.
     ended,
   };
 }

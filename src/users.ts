@@ -22,6 +22,7 @@ export function createUsers(store: Store, options: {
   state: State;
   now?: () => number;
   notify?: Notify;
+  retireUserImages?: (payloads: string[]) => Promise<void>;
 }) {
   const { cfg, verifier, sessions, state } = options;
   const now = options.now ?? Date.now;
@@ -100,6 +101,18 @@ export function createUsers(store: Store, options: {
       const user = await store.users.update(caller, target, { role });
       changed(user.id);
       return user;
+    },
+    async delete(actorId: string, targetId: string) {
+      const deleted = await store.users.delete(targetId, actorId);
+      sessions.ended({ userId: targetId, sessionIds: deleted.sessionIds });
+      options.notify?.emit(['users'], { users: [targetId] }, 'admins');
+      if (deleted.hadAppReports) {
+        options.notify?.emit(['nowPlaying'], undefined, 'all');
+      }
+      await options.retireUserImages?.(
+        deleted.hatRecords.filter((row) => row.kind === 'image')
+          .map((row) => row.payload),
+      );
     },
     async setPassword(
       caller: string,

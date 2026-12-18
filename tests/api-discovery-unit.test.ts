@@ -21,6 +21,7 @@ Deno.test('withApiIdentity adds API discovery separately from the build version'
         'personal',
         'bookmarks',
         'downloads',
+        'admin-users-delete',
       ],
     },
   });

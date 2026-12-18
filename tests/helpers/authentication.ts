@@ -4,6 +4,7 @@ import { createState } from '../../src/state.ts';
 import { seedFirstUser } from '../../src/users.ts';
 import type { Notify } from '../../src/notify.ts';
 import { restored } from './prepared.ts';
+import { createHatDataService } from '../../src/hat-data.ts';
 
 function config(dir: string) {
   return {
@@ -30,7 +31,19 @@ export async function authFixture(notify?: Notify, storeDir?: string) {
   await seedFirstUser(store, cfg);
   const state = createState(store, undefined, notify);
   let clock = 1800000000000;
-  const auth = createAuthentication(store, cfg, state, () => clock, notify);
+  const { bind: hatData, retireUserImages } = createHatDataService(
+    store,
+    cfg,
+    state,
+  );
+  const auth = createAuthentication(
+    store,
+    cfg,
+    state,
+    () => clock,
+    notify,
+    retireUserImages,
+  );
   const admin = (await store.users.credentials({ username: 'admin' }))!.user;
   return {
     dir,
@@ -38,6 +51,7 @@ export async function authFixture(notify?: Notify, storeDir?: string) {
     store,
     state,
     auth,
+    hatData,
     notify,
     admin,
     now: () => clock,

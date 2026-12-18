@@ -46,7 +46,7 @@ function scope(hat: string, ownerScope: string): string {
   return `hat = ${esc(hat)} AND owner_scope = ${esc(ownerScope)}`;
 }
 
-/** Table-owner primitive for a future user-deletion transaction. Returned
+/** Table-owner primitive for the user-deletion transaction. Returned
  * retired records let core dispose of any type-specific backing after commit. */
 export function deleteHatRecordsForUser(
   q: Queries,

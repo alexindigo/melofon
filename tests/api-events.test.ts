@@ -1455,6 +1455,44 @@ Deno.test('events: revoke, password change and sign-out-everywhere close exact s
   }
 });
 
+Deno.test('events: deleting an account closes its socket and invalidates admin user lists', async () => {
+  const f = await apiFixture();
+  const sockets: ReturnType<typeof connect>[] = [];
+  try {
+    const admin = await f.login('bearer');
+    const reader = await member(f, 'deleted');
+    const peer = await member(f, 'peer');
+    const adminSocket = connect(f, admin.credential);
+    const readerSocket = connect(f, reader.credential);
+    const peerSocket = connect(f, peer.credential);
+    sockets.push(adminSocket, readerSocket, peerSocket);
+    for (const socket of sockets) await socket.hello();
+    const id = reader.body.me.id;
+    const response = await f.json(
+      `/api/v1/admin/users/${id}`,
+      'DELETE',
+      undefined,
+      admin.credential,
+    );
+    assertEquals(response.status, 204);
+    await waitFor(() =>
+      readerSocket.ended() !== undefined &&
+      adminSocket.frames.some((frame) => frame.events?.users)
+    );
+    assertEquals(readerSocket.ended()!.code, 4401);
+    assertEquals(readerSocket.ended()!.reason, 'signed_out');
+    assertEquals(
+      adminSocket.frames.find((frame) => frame.events?.users)!.events!.users,
+      invalidation([id]),
+    );
+    assertEquals(peerSocket.ws.readyState, WebSocket.OPEN);
+    assert(!peerSocket.frames.some((frame) => frame.events?.users));
+  } finally {
+    for (const socket of sockets) await socket.close();
+    await f.close();
+  }
+});
+
 Deno.test('events: default 25s ping rechecks without activity; idle session closes and lastUsedAt stays at connect', async () => {
   const f = await apiFixture();
   const login = await f.login('bearer');

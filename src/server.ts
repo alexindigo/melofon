@@ -58,7 +58,7 @@ import { createSecrets } from './secrets.ts';
 import { createSpeakerCredentials } from './speaker-credentials.ts';
 import { createHats, type Hats } from './hats.ts';
 import { createHatServices } from './hat-service.ts';
-import { createHatData } from './hat-data.ts';
+import { createHatDataService } from './hat-data.ts';
 import { createBinds, createPortMapping } from './binds.ts';
 import { createListenManager } from './listen-manager.ts';
 import { scopedLog } from './logging.ts';
@@ -150,12 +150,18 @@ async function startServerRuntime(
   }
   const stopLoggingSettings = await configureLogging(state);
   own('logging settings', stopLoggingSettings, 80);
+  const { bind: hatData, retireUserImages } = createHatDataService(
+    store,
+    cfg,
+    state,
+  );
   const authentication = createAuthentication(
     store,
     cfg,
     state,
     Date.now,
     notify,
+    retireUserImages,
   );
   const media = createMedia(undefined, state);
   own('media', () => media.close(), 40);
@@ -435,7 +441,7 @@ async function startServerRuntime(
     plugins: createPlugins(store, lookups, settings),
     preferences: createPreferences(store, state, notify),
     hats: createHatServices(store, () => hats!),
-    hatData: createHatData(store, cfg, state),
+    hatData,
     cfg,
     startedAt,
     server: createServerStatus({

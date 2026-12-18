@@ -850,6 +850,8 @@ version as `expectedVersion` when replacing or clearing the queue to avoid
 overwriting a newer save. Refetch on the account-only `saved-queue` event.
 `/api/v1/me` session operations affect only the caller; admins revoke another
 account's sessions through `/api/v1/admin/users/{id}/sessions`.
+`DELETE /api/v1/admin/users/{id}` removes another account and its saved data
+and signs out all of its devices.
 Core expires playing/starting reports after their projected end plus
 `playback.sessionGraceMinutes`, and paused reports after
 `playback.pausedSessionMinutes` since the last report (both default to 30).

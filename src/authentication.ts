@@ -7,6 +7,7 @@ import { createUsers, UserError } from './users.ts';
 import { createUserService } from './user.ts';
 import { createSignInLimiter } from './signin-limiter.ts';
 import type { Notify } from './notify.ts';
+import type { createHatDataService } from './hat-data.ts';
 
 export class SignInError extends Error {
   constructor(
@@ -29,6 +30,9 @@ export function createAuthentication(
   state: State,
   now: () => number = Date.now,
   notify?: Notify,
+  retireUserImages?: ReturnType<
+    typeof createHatDataService
+  >['retireUserImages'],
 ) {
   const verifier = createPasswordVerifier(store, cfg);
   const sessions = createSessions(store, state, now, notify);
@@ -39,6 +43,7 @@ export function createAuthentication(
     state,
     now,
     notify,
+    retireUserImages,
   });
   const limiter = createSignInLimiter(state, now);
   // Same-key attempts are serialized through verification and outcome, so a

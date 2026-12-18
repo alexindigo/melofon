@@ -102,14 +102,14 @@ embedded status diagnostics are not always API error envelopes.
 | `path_not_absolute`, `path_not_found`, `path_not_directory`, `path_unreadable`, `path_overlaps`, `path_duplicate`, `path_in_data_dir`, `path_outside_library` | 400         | Invalid library or scan scope path.                                                                 |
 | `unknown_preference`                                                                                                                                          | 400         | Unknown preference; includes `details.key`.                                                         |
 | `unauthenticated`, `invalid_credentials`                                                                                                                      | 401         | No valid session or incorrect sign-in credentials.                                                  |
-| `forbidden`, `origin`                                                                                                                                         | 403         | Role or ownership failure, admin self-reset, or origin check failed.                                |
+| `forbidden`, `origin`                                                                                                                                         | 403         | Role or ownership failure, admin self-reset or self-delete, or origin check failed.                 |
 | `wrong_password`                                                                                                                                              | 403         | Incorrect current password on a password change.                                                    |
 | `sharing_disabled`                                                                                                                                            | 403         | Share management is disabled by `sharing.enabled`.                                                  |
 | `not_found`, `missing_reference`, `missing_entry`                                                                                                             | 404         | Missing or invisible resource, referenced media, or queue occurrence.                               |
 | `unknown_setting`                                                                                                                                             | 404         | Undeclared setting in a read or write; includes `details.key`.                                      |
 | `method_not_allowed`                                                                                                                                          | 405         | Method not available at this path.                                                                  |
 | `name_conflict`                                                                                                                                               | 409         | Username or player name already in use.                                                             |
-| `last_admin`, `last_player`, `default_player`                                                                                                                 | 409         | Attempt to demote the last admin or delete the last or default player.                              |
+| `last_admin`, `last_player`, `default_player`                                                                                                                 | 409         | Attempt to remove the last admin or delete the last or default player.                              |
 | `queue_limit`, `queue_conflict`                                                                                                                               | 409         | Queue capacity exceeded (`details.limit`) or stale edit (`details.version` is the current version). |
 | `revision_conflict`                                                                                                                                           | 409         | Optimistic settings/preferences write failed; may include `details.key` or `details.revisions`.     |
 | `no_target`, `target_unavailable`, `playback_cancelled`, `playback_conflict`                                                                                  | 409         | No usable speaker target, cancelled playback, or stale client playback report.                      |
@@ -181,6 +181,8 @@ those routes are available at runtime.
 
 `playlists-write` advertises playlist mutations and M3U export.
 `radio-write` advertises creation, updates and deletion of radio stations.
+
+`"admin-users-delete"` advertises account deletion.
 
 ## Events
 
@@ -2521,6 +2523,17 @@ Example from `tests/api-admin-users.test.ts`:
 ```json
 { "username": "Renamed", "role": "admin" }
 ```
+
+#### `DELETE /api/v1/admin/users/{id}`
+
+**Admin** (`admin.users`). Delete an account by ID. No request body.
+204, no response body. This ends all of the target's sessions and
+removes their preferences, saved queue, bookmarks, annotations, listening
+history, playlists, shares, app playback records and hat-private data.
+Emits `users`, ends the target's event sockets, and emits `now-playing`
+if app playback rows were removed. Missing accounts give `not_found`.
+Deleting your own account gives `forbidden`; the last admin is protected
+by `last_admin`.
 
 #### `PUT /api/v1/admin/users/{id}/password`
 

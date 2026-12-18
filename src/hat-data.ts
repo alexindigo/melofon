@@ -3,6 +3,7 @@ import type { Store } from './store/index.ts';
 import type { State } from './state.ts';
 import { createHatDataFiles } from './hat-data-files.ts';
 import { INTEGER_IDS_PREFIX, type IntegerIdCandidate } from './integer-ids.ts';
+import { scopedLog } from './logging.ts';
 
 export type HatDataValue = null | boolean | number | string | HatDataValue[] | {
   [key: string]: HatDataValue;
@@ -21,12 +22,7 @@ export interface HatDataScope {
 }
 export type HatDataServices = ReturnType<typeof createHatData>;
 
-/** Only the loader receives this factory. Hats receive its frozen bound result. */
-export function createHatData(
-  store: Pick<Store, 'hatData'>,
-  cfg: { secret?: string; dataDir?: string },
-  state?: Pick<State, 'declare' | 'getTyped'>,
-): (hat: string) => {
+interface HatDataPort {
   integerIds(
     namespace: string,
     candidates: readonly IntegerIdCandidate[],
@@ -39,7 +35,22 @@ export function createHatData(
   list(
     scope?: HatDataScope,
   ): Promise<{ key: string; kind: HatDataRecord['kind'] }[]>;
-} {
+}
+
+/** Core receives the factory. Hats receive its frozen bound result. */
+export function createHatData(
+  store: Pick<Store, 'hatData'>,
+  cfg: { secret?: string; dataDir?: string },
+  state?: Pick<State, 'declare' | 'getTyped'>,
+) {
+  return createHatDataService(store, cfg, state).bind;
+}
+
+export function createHatDataService(
+  store: Pick<Store, 'hatData'>,
+  cfg: { secret?: string; dataDir?: string },
+  state?: Pick<State, 'declare' | 'getTyped'>,
+) {
   const defaults: Record<string, number> = {
     maxImageBytes: 20971520,
     maxImagePixels: 64000000,
@@ -110,7 +121,7 @@ export function createHatData(
       throw new Error('Invalid hat record key');
     }
   }
-  return (hat: string) => {
+  function bind(hat: string): HatDataPort {
     if (!hat) throw new Error('A hat name is required');
     const aad = (scope: string, key: string) =>
       encoder.encode(JSON.stringify([hat, scope, key, 'credential', 1]));
@@ -254,5 +265,23 @@ export function createHatData(
         );
       },
     });
-  };
+  }
+  async function retireUserImages(payloads: string[]): Promise<void> {
+    if (payloads.length === 0) return;
+    await serial(async () => {
+      try {
+        for (const payload of payloads) {
+          await retire({ kind: 'image', payload });
+        }
+      } catch (error) {
+        // Account deletion already committed. Retry orphan cleanup on the
+        // next hat-data operation (or after restart).
+        ready = false;
+        throw error;
+      }
+    }).catch((error) => {
+      scopedLog('hatData').event('hat_image_cleanup_failed', { error });
+    });
+  }
+  return { bind, retireUserImages };
 }
