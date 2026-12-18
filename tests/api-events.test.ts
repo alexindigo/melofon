@@ -180,6 +180,56 @@ Deno.test('native share invalidations reach the owner and admins, including on a
   }
 });
 
+Deno.test('events: proposal decisions invalidate proposal IDs for admins only', async () => {
+  const f = await apiFixture();
+  const sockets: ReturnType<typeof connect>[] = [];
+  try {
+    const [proposal] = await f.store.candidates.addCandidates([{
+      entityType: 'album',
+      entityId: 'album',
+      kind: 'cover',
+      source: 'local',
+      confidence: null,
+      imageHash: 'cover',
+      imageExt: 'jpg',
+      libraryId: null,
+      origin: 'cover.jpg',
+    }]);
+    const admin = await f.login('bearer');
+    const reader = await member(f, 'proposal-reader');
+    sockets.push(connect(f, admin.credential), connect(f, reader.credential));
+    await Promise.all(sockets.map((socket) => socket.hello()));
+    const response = await f.json(
+      `/api/v1/admin/proposals/${proposal.id}/reject`,
+      'POST',
+      {},
+      admin.credential,
+    );
+    assertEquals(response.status, 200);
+    assertEquals((await response.json()).proposal.state, 'rejected');
+    const marker = 'proposal-review-complete';
+    f.notify.emit(['players'], { players: [marker] }, 'all');
+    await waitFor(() =>
+      sockets.every((socket) =>
+        socket.frames.some((frame) =>
+          frame.events?.players?.ids.includes(marker)
+        )
+      )
+    );
+    assertEquals(
+      sockets.map((socket) =>
+        socket.frames.flatMap((frame) =>
+          frame.events?.proposals ? [frame.events.proposals] : []
+        )
+      ),
+      [[invalidation([proposal.id])], []],
+    );
+  } finally {
+    await Promise.all(sockets.map((socket) => socket.close()));
+    await f.close();
+  }
+});
+
 async function catalogBarrier(
   f: Fixture,
   sockets: ReturnType<typeof connect>[],

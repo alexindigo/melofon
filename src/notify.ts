@@ -51,6 +51,7 @@ const KNOWN = new Set([
   'savedQueue',
   'shares',
   'plugins',
+  'proposals',
 ]);
 
 export function createNotify(

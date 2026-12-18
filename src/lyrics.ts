@@ -415,6 +415,11 @@ export function uniqueLyricsEntries(entries: LyricsEntry[]): LyricsEntry[] {
   });
 }
 
+export class LyricsSelectionError extends Error {
+  override name = 'LyricsSelectionError';
+  readonly code = 'invalid_selection';
+}
+
 export function selectLyricsEntries(
   entries: LyricsEntry[],
   indexes?: number[],
@@ -426,7 +431,7 @@ export function selectLyricsEntries(
     indexes.some((index) =>
       !Number.isSafeInteger(index) || index < 0 || index >= entries.length
     )
-  ) throw new Error('Invalid lyrics entry selection');
+  ) throw new LyricsSelectionError('Invalid lyrics entry selection');
   const selected = new Set(indexes);
   return uniqueLyricsEntries(entries.filter((_, index) => selected.has(index)));
 }

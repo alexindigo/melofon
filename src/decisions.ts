@@ -1,6 +1,7 @@
 import type { Store } from './store/index.ts';
 import type { Notify } from './notify.ts';
-import { lyricsCollectionHash } from './lyrics.ts';
+import { lyricsCollectionHash, LyricsSelectionError } from './lyrics.ts';
+import { type Candidate, CandidateNotFoundError } from './store/candidates.ts';
 import {
   materializeArtistPhoto,
   materializeCandidate,
@@ -11,15 +12,36 @@ export function createDecisions(
   store: Store,
   options: { dataDir?: string; notify?: Notify } = {},
 ) {
+  async function get(id: string): Promise<Candidate> {
+    const candidate = await store.candidates.byId(id);
+    if (!candidate) throw new CandidateNotFoundError();
+    return candidate;
+  }
+
+  function notifyDecision(candidate: Candidate): Candidate {
+    options.notify?.emit(['library'], undefined, 'all');
+    options.notify?.emit(
+      ['proposals'],
+      { proposals: [candidate.id] },
+      'admins',
+    );
+    return candidate;
+  }
+
   return {
+    get,
+    page(options: Parameters<Store['candidates']['page']>[0]) {
+      return store.candidates.page(options);
+    },
     async accept(
       candidateId: string,
       selection: { lyricsEntries?: number[] } = {},
-    ): Promise<void> {
-      const candidate = await store.candidates.byId(candidateId);
-      if (!candidate) throw new Error('Candidate not found');
+    ): Promise<Candidate> {
+      const candidate = await get(candidateId);
       if (candidate.kind !== 'lyrics' && 'lyricsEntries' in selection) {
-        throw new Error('Lyrics selection requires a lyrics candidate');
+        throw new LyricsSelectionError(
+          'Lyrics selection requires a lyrics candidate',
+        );
       }
       // All filesystem checks precede the atomic decision + queue operation.
       if (candidate.entityType === 'artist') {
@@ -30,7 +52,7 @@ export function createDecisions(
           candidate,
           selection.lyricsEntries,
         );
-        await store.candidates.acceptLyricsSelection(
+        const selected = await store.candidates.acceptLyricsSelection(
           candidate,
           entries.length === proposal.length ? undefined : {
             ...candidate,
@@ -42,18 +64,19 @@ export function createDecisions(
             },
           },
         );
-        options.notify?.emit(['library'], undefined, 'all');
-        return;
+        return notifyDecision(selected);
       } else await materializeCandidate(store, candidate);
-      await store.candidates.accept(candidateId);
-      options.notify?.emit(['library'], undefined, 'all');
+      return notifyDecision(await store.candidates.accept(candidateId));
     },
-    async reject(candidateId: string): Promise<void> {
-      if (!await store.candidates.byId(candidateId)) {
-        throw new Error('Candidate not found');
-      }
-      await store.candidates.setState(candidateId, 'rejected');
-      options.notify?.emit(['library'], undefined, 'all');
+    async reject(candidateId: string): Promise<Candidate> {
+      // Only write a known row using its canonical store ID.
+      const candidate = await get(candidateId);
+      const rejected = await store.candidates.setState(
+        candidate.id,
+        'rejected',
+      );
+      if (!rejected) throw new CandidateNotFoundError();
+      return notifyDecision(rejected);
     },
   };
 }

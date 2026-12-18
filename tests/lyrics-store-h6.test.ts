@@ -50,16 +50,16 @@ Deno.test('R14 selections and jobs are atomic immutable snapshots; stale authori
       details: { lyrics: { entries } },
     }]);
     const firstInput = await selectionInput(original, entries.slice(0, 2));
-    const firstId = await store.candidates.acceptLyricsSelection(
+    const first = await store.candidates.acceptLyricsSelection(
       original,
       firstInput,
     );
-    const first = await store.candidates.byId(firstId);
-    assert(first);
+    const firstId = first.id;
+    assertEquals(await store.candidates.byId(firstId), first);
     await rawSql(store).run(
       `UPDATE lookup_jobs SET state='active' WHERE facts_hash='${firstId}'`,
     );
-    const secondId = await store.candidates.acceptLyricsSelection(
+    const { id: secondId } = await store.candidates.acceptLyricsSelection(
       original,
       await selectionInput(original, [entries[1], entries[2]]),
     );
@@ -68,7 +68,7 @@ Deno.test('R14 selections and jobs are atomic immutable snapshots; stale authori
     assertEquals(await store.candidates.byId(original.id), original);
     assertEquals(
       await store.candidates.acceptLyricsSelection(original, firstInput),
-      firstId,
+      first,
     );
     const jobs = await rawSql(store).all<{ facts_hash: string }>(
       "SELECT facts_hash FROM lookup_jobs WHERE plugin='core.unify' ORDER BY seq",
@@ -105,7 +105,7 @@ Deno.test('R14 selections and jobs are atomic immutable snapshots; stale authori
     const current = await store.candidates.byId(original.id);
     assert(current);
     assertEquals(
-      await store.candidates.acceptLyricsSelection(current),
+      (await store.candidates.acceptLyricsSelection(current)).id,
       original.id,
     );
     await store.candidates.accept(original.id);
@@ -142,7 +142,11 @@ Deno.test('R14 duplicate proposals retain their hash and reuse one immutable sel
       details: { lyrics: { entries } },
     }]);
     const input = await selectionInput(original, selectLyricsEntries(entries));
-    const id = await store.candidates.acceptLyricsSelection(original, input);
+    const selected = await store.candidates.acceptLyricsSelection(
+      original,
+      input,
+    );
+    const id = selected.id;
     assertNotEquals(id, original.id);
     assertNotEquals(input.imageHash, original.imageHash);
     assertEquals(
@@ -150,11 +154,10 @@ Deno.test('R14 duplicate proposals retain their hash and reuse one immutable sel
         original,
         await selectionInput(original, selectLyricsEntries(entries, [1, 0])),
       ),
-      id,
+      selected,
     );
     assertEquals(await store.candidates.byId(original.id), original);
-    const selected = await store.candidates.byId(id);
-    assert(selected);
+    assertEquals(await store.candidates.byId(id), selected);
     assertEquals(selected.details, {
       selectedFrom: original.id,
       lyrics: { origin: original.origin, entries: [entry] },
@@ -168,7 +171,7 @@ Deno.test('R14 duplicate proposals retain their hash and reuse one immutable sel
         original,
         await selectionInput(original, selectLyricsEntries(entries, [1])),
       ),
-      id,
+      selected,
     );
     assertEquals(
       await rawSql(store).all(

@@ -170,6 +170,16 @@ const mappings: Record<string, Record<string, Mapping>> = {
     not_found: 'not_found',
     host_not_requested: { code: 'host_not_requested', field: 'hosts' },
   },
+  CandidateNotFoundError: {
+    not_found: { code: 'not_found', message: 'Proposal not found' },
+  },
+  LyricsSelectionError: {
+    invalid_selection: {
+      code: 'invalid_field',
+      field: 'lyricsEntries',
+      message: 'Invalid lyrics entry selection for this proposal',
+    },
+  },
   LibraryError: {
     not_found: 'not_found',
     invalid_field: { code: 'invalid_field', field: 'body' },

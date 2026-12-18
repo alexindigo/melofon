@@ -1,0 +1,25 @@
+import type { HatContext, HatRequest } from '#melofon/types.ts';
+import { browseQuery, offsetLimit } from '#melofon/browse.ts';
+import { proposalFilters, proposalPayload } from '#melofon/proposals.ts';
+
+export default async function listProposals(
+  request: HatRequest,
+  context: HatContext,
+) {
+  const query = browseQuery(request, [
+    'offset',
+    'limit',
+    'state',
+    'kind',
+    'entityType',
+    'entityId',
+  ]);
+  const filters = proposalFilters(query);
+  const page = await offsetLimit(query, context);
+  const result = await context.app.decisions.page({ ...page, ...filters });
+  return {
+    proposals: result.rows.map(proposalPayload),
+    ...page,
+    total: result.total,
+  };
+}

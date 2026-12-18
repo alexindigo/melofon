@@ -1,0 +1,15 @@
+import type { HatContext, HatRequest } from '#melofon/types.ts';
+import { browseQuery } from '#melofon/browse.ts';
+import { core } from '#melofon/errors.ts';
+import { proposalPayload } from '#melofon/proposals.ts';
+
+export default async function getProposal(
+  request: HatRequest,
+  context: HatContext,
+) {
+  browseQuery(request);
+  const proposal = await core(() =>
+    context.app.decisions.get(request.params.id)
+  );
+  return { proposal: proposalPayload(proposal) };
+}

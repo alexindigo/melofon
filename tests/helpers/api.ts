@@ -21,6 +21,7 @@ import { createNotify } from '../../src/notify.ts';
 import { createSettings } from '../../src/settings.ts';
 import { createPublicAddress } from '../../src/public-address.ts';
 import { createPreferences } from '../../src/preferences.ts';
+import { createDecisions } from '../../src/decisions.ts';
 import { configureLogging, type Logger, scopedLog } from '../../src/logging.ts';
 import { createServerStatus } from '../../src/server-status.ts';
 import { loadConfig } from '../../src/config.ts';
@@ -73,6 +74,7 @@ export async function apiFixture(
     publicAddress: createPublicAddress(f.state),
     cfg: f.cfg,
     settings: createSettings(f.store, f.state),
+    decisions: createDecisions(f.store, { dataDir: f.cfg.dataDir, notify }),
     preferences: createPreferences(f.store, f.state, notify),
     annotation: createAnnotation(f.store, notify),
     bookmarks: createBookmarks(f.store, notify),

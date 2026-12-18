@@ -183,6 +183,7 @@ those routes are available at runtime.
 `radio-write` advertises creation, updates and deletion of radio stations.
 
 `"admin-users-delete"` advertises account deletion.
+`"proposals"` advertises lookup proposal review.
 
 ## Events
 
@@ -241,6 +242,7 @@ resume tokens: reconnect and refetch, even if the new `bootId` matches.
 | `hats`             | None            | Admins              | Broad installed/active hat registry change.                                                                                |
 | `settings`         | None            | Admins              | Changed setting keys.                                                                                                      |
 | `plugins`          | None            | Admins              | Changed plugin IDs, including lifecycle state changes.                                                                     |
+| `proposals`        | None            | Admins              | Proposal IDs on lookup results and review decisions; broad invalidation after queued publication.                          |
 | `users`            | None            | Admins              | Changed account IDs.                                                                                                       |
 | `me`               | None            | Affected user       | That user's ID when account facts change.                                                                                  |
 | `sessions`         | None            | Affected user       | Session IDs on login, revocation or detected expiry.                                                                       |
@@ -2882,6 +2884,67 @@ Example from `tests/api-plugins.test.ts` (fixture plugin setting names):
   "settings": { "label": null, "count": null }
 }
 ```
+
+Lookup proposal review requires the `admin.plugins` right. Proposals include
+lookup results and conflicting local versions.
+
+```ts
+type Proposal = {
+  id: string;
+  entityType: 'album' | 'song' | 'artist';
+  entityId: string;
+  kind: 'cover' | 'fields' | 'lyrics';
+  state: 'open' | 'accepted' | 'rejected' | 'edited';
+  source: string;
+  confidence: 'strong' | 'medium' | 'low' | null;
+  libraryId: string | null;
+  origin: string;
+  imageHash: string;
+  imageExt: string;
+  details: Record<string, JSONValue>;
+  foundAtMs: number;
+  decidedAtMs: number | null;
+};
+```
+
+`origin` identifies the source URL, a library-relative reference, or a song
+ID. `imageHash` and `imageExt` identify the stored payload (the extension is
+`lyrics` for lyrics). `details` contains source-specific evidence and payload
+data. For lyrics, index `details.lyrics.entries` in its stored order, or use
+index 0 for a single local `details.lyrics.entry`.
+
+#### `GET /api/v1/admin/proposals`
+
+**Admin.** Returns 200 `Page & {proposals: Proposal[]}`, newest first.
+Accepts `offset`, `limit`, and optional exact filters `state`, `kind`,
+`entityType`, and `entityId`. Filters combine; `total` counts matching
+proposals before pagination. With no `state` filter, includes all states.
+
+#### `GET /api/v1/admin/proposals/{id}`
+
+**Admin.** Returns 200 `{proposal: Proposal}` or 404 `not_found`.
+
+#### `POST /api/v1/admin/proposals/{id}/accept`
+
+**Admin.** Send no body, `{}`, or for lyrics `{lyricsEntries: number[]}`.
+Omit `lyricsEntries` to select the whole proposal. A selection must be a
+nonempty array of distinct zero-based indexes in range. Publication preserves
+proposal order, regardless of the order of the supplied indexes. Invalid
+selections, including selection on a non-lyrics proposal, return 400
+`invalid_field` with `details.field: "lyricsEntries"`.
+
+Returns 200 `{proposal: Proposal}` with the decision receipt. Cover proposals
+become `accepted` when their publication job is queued. A lyrics subset can
+have a different proposal ID and includes `details.selectedFrom` with the
+original ID. Follow the returned ID: lyrics remain `open` until publication
+succeeds, then become `accepted`. Unknown ID: 404 `not_found`. Emits
+`proposals` and a catalog invalidation.
+
+#### `POST /api/v1/admin/proposals/{id}/reject`
+
+**Admin.** Send no body or `{}`. Returns 200 `{proposal: Proposal}` with state
+`rejected`. Does not queue publication. Unknown ID: 404 `not_found`. Emits
+`proposals` and a catalog invalidation.
 
 ```ts
 type Hat = {

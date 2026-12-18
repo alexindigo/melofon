@@ -48,6 +48,7 @@ import { createPublicAddress } from './public-address.ts';
 import { createSettings } from './settings.ts';
 import { createPreferences } from './preferences.ts';
 import { createPlugins } from './plugins.ts';
+import { createDecisions } from './decisions.ts';
 import { createLookupRunner } from './lookups/runner.ts';
 import { createAirplayBoot } from './boots/airplay.ts';
 import { createAirplayDiscovery } from './boots/airplay-mdns.ts';
@@ -439,6 +440,7 @@ async function startServerRuntime(
       : {}),
     settings,
     plugins: createPlugins(store, lookups, settings),
+    decisions: createDecisions(store, { dataDir: cfg.dataDir, notify }),
     preferences: createPreferences(store, state, notify),
     hats: createHatServices(store, () => hats!),
     hatData,

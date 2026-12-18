@@ -25,6 +25,25 @@ export interface PersonalFilter {
   isStarred?: boolean;
   minRating?: number;
 }
+export interface Proposal {
+  id: string;
+  entityType: 'album' | 'song' | 'artist';
+  entityId: string;
+  kind: 'cover' | 'fields' | 'lyrics';
+  state: 'open' | 'accepted' | 'rejected' | 'edited';
+  source: string;
+  confidence: 'strong' | 'medium' | 'low' | null;
+  libraryId: string | null;
+  origin: string;
+  imageHash: string;
+  imageExt: string;
+  details: Record<string, unknown>;
+  foundAtMs: number;
+  decidedAtMs: number | null;
+}
+export type ProposalFilters = Partial<
+  Pick<Proposal, 'state' | 'kind' | 'entityType' | 'entityId'>
+>;
 export type ArtworkRef = {
   kind: 'song' | 'album' | 'artist' | 'playlist' | 'podcast' | 'radio';
   id: string;
@@ -340,6 +359,14 @@ export interface HatContext {
       list(caller: string): Promise<{ plugins: Plugin[] }>;
       get(caller: string, id: string): Promise<PluginDetail>;
       change(caller: string, id: string, input: unknown): Promise<PluginDetail>;
+    };
+    decisions: {
+      page(options: PageWindow & ProposalFilters): Promise<PageRows<Proposal>>;
+      get(id: string): Promise<Proposal>;
+      accept(id: string, selection: { lyricsEntries?: number[] }): Promise<
+        Proposal
+      >;
+      reject(id: string): Promise<Proposal>;
     };
     preferences: {
       get(userId: string): Promise<Preferences>;

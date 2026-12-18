@@ -449,6 +449,7 @@ export async function createLookupRunner(options: {
         signal.throwIfAborted();
         await store.lookups.finish(job.id, { state: 'done' });
         options.notify?.emit(['library'], undefined, 'all');
+        options.notify?.emit(['proposals'], undefined, 'admins');
         return;
       }
       const facts = job.entityType === 'album'
@@ -591,7 +592,14 @@ export async function createLookupRunner(options: {
       }
       signal.throwIfAborted();
       authority.signal.throwIfAborted();
-      await store.candidates.addCandidates(candidates);
+      const added = await store.candidates.addCandidates(candidates);
+      if (added.length) {
+        options.notify?.emit(
+          ['proposals'],
+          { proposals: added.map(({ id }) => id) },
+          'admins',
+        );
+      }
       if (candidates.some((candidate) => candidate.kind === 'cover')) {
         options.notify?.emit(['library'], undefined, 'all');
       }

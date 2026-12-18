@@ -1,5 +1,6 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { enqueueLookups } from './lookups.ts';
+import { type PageWindow, pageWindowSql } from './paging.ts';
 import { isDeepStrictEqual } from 'node:util';
 
 export type EntityType = 'album' | 'song' | 'artist';
@@ -27,6 +28,19 @@ export interface Candidate
   foundAtMs: number;
   decidedAtMs: number | null;
 }
+type CandidateFilters = Partial<
+  Pick<Candidate, 'state' | 'kind' | 'entityType' | 'entityId'>
+>;
+
+export class CandidateNotFoundError extends Error {
+  override name = 'CandidateNotFoundError';
+  readonly code = 'not_found';
+
+  constructor() {
+    super('Candidate not found');
+  }
+}
+
 export type LocalVersion = Pick<
   CandidateInput,
   'imageHash' | 'imageExt' | 'libraryId' | 'origin' | 'details'
@@ -52,11 +66,34 @@ const strongestOrder = 'found_at DESC, seq DESC';
 const accepted = `state IN ('accepted', 'edited')`;
 const acceptedOrder = 'decided_at DESC, seq DESC';
 
-async function read(q: Queries, suffix: string): Promise<Candidate[]> {
+async function read(
+  q: Queries,
+  suffix: string,
+  values?: string[],
+): Promise<Candidate[]> {
   const rows = await q.all<Omit<Candidate, 'details'> & { details: string }>(
     `SELECT ${projection} FROM candidates ${suffix}`,
+    values,
   );
   return rows.map((row) => ({ ...row, details: JSON.parse(row.details) }));
+}
+
+async function byId(q: Queries, id: string): Promise<Candidate | null> {
+  return (await read(q, 'WHERE id = ?', [id]))[0] ?? null;
+}
+
+function candidateWhere(filters: CandidateFilters) {
+  const columns = Object.entries({
+    state: filters.state,
+    kind: filters.kind,
+    entity_type: filters.entityType,
+    entity_id: filters.entityId,
+  }).filter((entry): entry is [string, string] => entry[1] !== undefined);
+  const conditions = columns.map(([column]) => `${column} = ?`);
+  return {
+    where: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '',
+    values: columns.map(([, value]) => value),
+  };
 }
 
 // Private helpers share the caller's transaction, never nest public operations.
@@ -142,10 +179,19 @@ async function add(q: Queries, list: CandidateInput[]): Promise<Candidate[]> {
   return added;
 }
 
-async function acceptInSlot(q: Queries, id: string): Promise<void> {
-  const candidate = (await read(q, `WHERE id = ${esc(id)}`))[0];
+async function writeState(q: Queries, id: string, state: CandidateState) {
+  await q.run(
+    `UPDATE candidates SET state = ${esc(state)},
+    decided_at = ${state === 'open' ? 'NULL' : 'now()'} WHERE id = ${esc(id)}`,
+  );
+  return await byId(q, id);
+}
+
+async function acceptInSlot(q: Queries, id: string): Promise<Candidate> {
+  const candidate = await byId(q, id);
+  if (!candidate) throw new CandidateNotFoundError();
   if (
-    !candidate || !(
+    !(
       (candidate.entityType === 'album' || candidate.entityType === 'artist') &&
         candidate.kind === 'cover' ||
       candidate.entityType === 'song' && candidate.kind === 'lyrics'
@@ -160,13 +206,11 @@ async function acceptInSlot(q: Queries, id: string): Promise<void> {
   }]);
   // Lyrics are confirmed only after publication. In particular an unsupported
   // native write must leave the choice open while its job reports failure.
-  await q.run(
-    `UPDATE candidates SET state = ${
-      esc(candidate.kind === 'lyrics' ? 'open' : 'accepted')
-    }, decided_at = ${
-      candidate.kind === 'lyrics' ? 'NULL' : 'now()'
-    } WHERE id = ${esc(id)}`,
-  );
+  return (await writeState(
+    q,
+    id,
+    candidate.kind === 'lyrics' ? 'open' : 'accepted',
+  ))!;
 }
 
 function sameLyricsCandidate(current: Candidate, expected: Candidate): boolean {
@@ -178,7 +222,7 @@ function sameLyricsCandidate(current: Candidate, expected: Candidate): boolean {
 }
 
 async function requireLyricsSelection(q: Queries, expected: Candidate) {
-  const current = (await read(q, `WHERE id = ${esc(expected.id)}`))[0];
+  const current = await byId(q, expected.id);
   if (
     !current || current.state === 'rejected' ||
     !sameLyricsCandidate(current, expected)
@@ -188,13 +232,26 @@ async function requireLyricsSelection(q: Queries, expected: Candidate) {
 }
 
 export function createCandidatesStore(engine: Engine) {
-  const accept = (id: string): Promise<void> =>
+  const accept = (id: string): Promise<Candidate> =>
     atomic(engine, (q) => acceptInSlot(q, id));
   return {
     byId(id: string): Promise<Candidate | null> {
-      return engine.exclusive(async (q) =>
-        (await read(q, `WHERE id = ${esc(id)}`))[0] ?? null
-      );
+      return engine.exclusive((q) => byId(q, id));
+    },
+    page(options: PageWindow & CandidateFilters) {
+      return engine.exclusive(async (q) => {
+        const { where, values } = candidateWhere(options);
+        const [{ total }] = await q.all<{ total: bigint }>(
+          `SELECT COUNT(*) AS total FROM candidates ${where}`,
+          values,
+        );
+        const rows = await read(
+          q,
+          `${where} ORDER BY ${strongestOrder} ${pageWindowSql(options)}`,
+          values,
+        );
+        return { rows, total: Number(total) };
+      });
     },
     /** The decision and its durable work commit together, with no nested slot. */
     accept,
@@ -204,11 +261,12 @@ export function createCandidatesStore(engine: Engine) {
     acceptLyricsSelection(
       original: Candidate,
       selection?: CandidateInput,
-    ): Promise<string> {
+    ): Promise<Candidate> {
       return atomic(engine, async (q) => {
-        const current = (await read(q, `WHERE id = ${esc(original.id)}`))[0];
+        const current = await byId(q, original.id);
+        if (!current) throw new CandidateNotFoundError();
         if (
-          !current || current.kind !== 'lyrics' ||
+          current.kind !== 'lyrics' ||
           current.entityType !== 'song' || !isDeepStrictEqual(current, original)
         ) throw new Error('Lyrics proposal changed before acceptance');
         let selected = current;
@@ -232,8 +290,7 @@ export function createCandidatesStore(engine: Engine) {
             throw new Error('Stored lyrics selection differs');
           }
         }
-        await acceptInSlot(q, selected.id);
-        return selected.id;
+        return await acceptInSlot(q, selected.id);
       });
     },
     assertLyricsSelectionCurrent(expected: Candidate): Promise<void> {
@@ -301,13 +358,8 @@ export function createCandidatesStore(engine: Engine) {
         return winner;
       });
     },
-    setState(id: string, state: CandidateState): Promise<void> {
-      return engine.exclusive((q) =>
-        q.run(`UPDATE candidates SET state = ${esc(state)},
-        decided_at = ${state === 'open' ? 'NULL' : 'now()'} WHERE id = ${
-          esc(id)
-        }`)
-      );
+    setState(id: string, state: CandidateState): Promise<Candidate | null> {
+      return engine.exclusive((q) => writeState(q, id, state));
     },
     /** Archived pictures remain selectable after scan reconciles live conflicts. */
     preserveLocal(

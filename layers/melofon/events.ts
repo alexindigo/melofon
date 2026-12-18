@@ -15,6 +15,7 @@ const collections = {
   hats: ['hats'],
   settings: ['settings'],
   plugins: ['plugins'],
+  proposals: ['proposals'],
   users: ['users'],
   me: ['me'],
   sessions: ['sessions'],

@@ -8,7 +8,6 @@ import { scanLibrary } from '../src/scan.ts';
 import { createLookupRunner } from '../src/lookups/runner.ts';
 import { eventually } from './helpers/lookup.ts';
 import { lookupLyrics, lyricsLookupPlugin } from './helpers/lyrics-lookup.ts';
-import { createDecisions } from '../src/decisions.ts';
 
 async function lyricsFixture(prepare: (root: string) => Promise<unknown>) {
   const root = await Deno.makeTempDir({ prefix: 'melofon-api-lyrics-' });
@@ -46,7 +45,7 @@ async function lyricsFixture(prepare: (root: string) => Promise<unknown>) {
   }
 }
 
-Deno.test('API lyrics: accepted online same-language variants both reach the native consumer after rescan', async () => {
+Deno.test('API lyrics: variants accepted by the proposal API reach the native consumer after rescan', async () => {
   const f = await lyricsFixture((root) => lyricMp3(`${root}/song.mp3`));
   let runner: Awaited<ReturnType<typeof createLookupRunner>> | undefined;
   try {
@@ -65,14 +64,45 @@ Deno.test('API lyrics: accepted online same-language variants both reach the nat
       (await f.store.lookups.stats('lyrics-fixture')).done === 1
     );
     const [proposal] = await f.store.candidates.candidatesFor('song', song.id);
-    await createDecisions(f.store).accept(proposal.id, {
-      lyricsEntries: [2, 0],
-    });
+    const { credential } = await f.login('bearer');
+    const proposals = '/api/v1/admin/proposals';
+    for (const lyricsEntries of [[], [1, 1], [3], [-1], [0.5], ['1'], null]) {
+      await error(
+        await f.json(`${proposals}/${proposal.id}/accept`, 'POST', {
+          lyricsEntries,
+        }, credential),
+        400,
+        'invalid_field',
+        'lyricsEntries',
+      );
+    }
+    assertEquals((await f.store.lookups.stats('core.unify')).waiting, 0);
+    const receipt = await f.json(
+      `${proposals}/${proposal.id}/accept`,
+      'POST',
+      { lyricsEntries: [2, 0] },
+      credential,
+    );
+    assertEquals(receipt.status, 200, await receipt.clone().text());
+    const { proposal: selected } = await receipt.json();
+    assert(selected.id !== proposal.id);
+    assertEquals(selected.state, 'open');
+    assertEquals(selected.decidedAtMs, null);
+    assertEquals(selected.details.selectedFrom, proposal.id);
+    assertEquals(selected.details.lyrics.entries, [
+      lookupLyrics[0],
+      lookupLyrics[2],
+    ]);
     await eventually(async () => {
       const stats = await f.store.lookups.stats('core.unify');
       return stats.done === 1 || stats.failed === 1;
     });
     assertEquals((await f.store.lookups.stats('core.unify')).done, 1);
+    const decided = await f.get(`${proposals}/${selected.id}`, credential);
+    assertEquals(decided.status, 200);
+    const { proposal: published } = await decided.json();
+    assertEquals(published.state, 'accepted');
+    assertEquals(published.details, selected.details);
     await scanLibrary(f.store);
     for (const credential of await credentials(f)) {
       assertEquals(await read(f, credential, song.id), {

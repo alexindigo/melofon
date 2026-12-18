@@ -58,6 +58,9 @@ future API-key callers.
 `Me` and admin `User` report the account's
 [rights](API.md#account-rights). Gate role-restricted UI on known rights, not
 on `role`; ignore unknown rights. Existing permissions are unchanged.
+With the `proposals` feature and `admin.plugins` right, use
+[`/api/v1/admin/proposals`](API.md#get-apiv1adminproposals) to list, accept or
+reject lookup proposals. Lyrics acceptance can select individual entries.
 See [Errors](API.md#errors) for codes and details.
 HTTP 401 means not signed in (including rejected sign-in credentials).
 Wrong current password and admin self-reset return 403.
