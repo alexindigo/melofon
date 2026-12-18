@@ -8,7 +8,9 @@ import { createHatServices } from '../../src/hat-service.ts';
 import { createHatData } from '../../src/hat-data.ts';
 import { createArtwork } from '../../src/artwork.ts';
 import { createLibrary } from '../../src/library.ts';
+import { createPlaylists } from '../../src/playlists.ts';
 import { createRadio } from '../../src/radio.ts';
+import { createShares } from '../../src/shares.ts';
 import { createPortMapping } from '../../src/binds.ts';
 import {
   createListenManager,
@@ -61,6 +63,8 @@ export async function apiFixture(
     state: f.state,
     notify,
   });
+  const library = createLibrary(f.store);
+  const playlists = createPlaylists(f.store, notify);
   const bag = {
     ...f.auth,
     notify,
@@ -72,7 +76,8 @@ export async function apiFixture(
     hats: createHatServices(f.store, () => hats!),
     hatData: createHatData(f.store, f.cfg, f.state),
     radio,
-    artwork: createArtwork(createLibrary(f.store), {
+    shares: createShares(f.store, f.state, library, playlists, notify),
+    artwork: createArtwork(library, {
       state: f.state,
       dataDir: f.cfg.dataDir,
       facts: f.store.artwork,

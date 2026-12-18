@@ -115,6 +115,71 @@ async function member(
   return { ...login, id: created.id };
 }
 
+async function assertShareInvalidation(
+  f: Fixture,
+  sockets: ReturnType<typeof connect>[],
+  id: string,
+) {
+  const marker = crypto.randomUUID();
+  f.notify.emit(['players'], { players: [marker] }, 'all');
+  await waitFor(() =>
+    sockets.every((socket) =>
+      socket.frames.some((frame) => frame.events?.players?.ids.includes(marker))
+    )
+  );
+  for (const [index, socket] of sockets.entries()) {
+    const changes = socket.frames.flatMap((frame) =>
+      frame.events?.shares ? [frame.events.shares] : []
+    );
+    assertEquals(changes, index < 2 ? [invalidation([id])] : []);
+    socket.frames.length = 0;
+  }
+}
+
+Deno.test('native share invalidations reach the owner and admins, including on admin edits and deletion', async () => {
+  const f = await browseFixture();
+  const sockets: ReturnType<typeof connect>[] = [];
+  try {
+    await f.state.set('sharing.enabled', 'true');
+    const owner = await f.login('bearer', 'listener', 'password-listener');
+    const admin = await f.login('bearer');
+    const other = await member(f, 'other');
+    for (const { credential } of [owner, admin, other]) {
+      const socket = connect(f, credential);
+      sockets.push(socket);
+      const hello = await socket.hello();
+      assert(hello.api?.features.includes('shares'));
+    }
+    const shares = '/api/v1/shares';
+    const response = await f.json(shares, 'POST', {
+      kind: 'song',
+      ids: [f.songs[0].id],
+    }, owner.credential);
+    assertEquals(response.status, 201, await response.clone().text());
+    const { share } = await response.json();
+    const path = `${shares}/${share.id}`;
+    await assertShareInvalidation(f, sockets, share.id);
+    const patched = await f.json(
+      path,
+      'PATCH',
+      { description: 'Admin edit' },
+      admin.credential,
+    );
+    assertEquals(patched.status, 200, await patched.clone().text());
+    assertEquals((await patched.json()).share.description, 'Admin edit');
+    await assertShareInvalidation(f, sockets, share.id);
+    const deleted = await f.request(path, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${admin.credential}` },
+    });
+    assertEquals(deleted.status, 204);
+    await assertShareInvalidation(f, sockets, share.id);
+  } finally {
+    for (const socket of sockets) await socket.close();
+    await f.close();
+  }
+});
+
 async function catalogBarrier(
   f: Fixture,
   sockets: ReturnType<typeof connect>[],

@@ -25,6 +25,7 @@ const statuses = {
   invalid_credentials: 401,
   forbidden: 403,
   origin: 403,
+  sharing_disabled: 403,
   wrong_password: 403,
   not_found: 404,
   missing_reference: 404,

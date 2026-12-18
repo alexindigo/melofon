@@ -30,6 +30,9 @@ The old `/radio` suffix is not supported; `/api/v1/radio-stations` is for
 saved internet stations.
 The native `podcasts-write` feature supports podcast subscriptions, background
 refresh, and episode download management over `/api/v1`.
+The native `shares` feature supports managing public links for songs, albums
+and playlists at `/api/v1/shares` when `sharing.enabled` is on. Owners and
+admins can manage the links; anyone with an active link can open it.
 
 Native JSON errors use `{code, message, details?}` with one HTTP status per
 code. Use `code` for branching and `details.field` to identify an invalid or

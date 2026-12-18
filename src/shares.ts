@@ -3,21 +3,29 @@ import type { Store } from './store/index.ts';
 import type { State } from './state.ts';
 import type { AlbumRow, Library, SongRow } from './library.ts';
 import type { Playlists } from './playlists.ts';
+import type { Notify } from './notify.ts';
+import type { PageWindow } from './store/paging.ts';
 import type { ShareKind, ShareRow } from './store/shares.ts';
 export type { ShareRow } from './store/shares.ts';
 
 export interface ShareOptions {
   description?: string;
+  /** OpenSubsonic timestamp, with 0 clearing an expiry on update. */
   expires?: number;
+  expiresAtMs?: number | null;
+  downloadable?: boolean;
 }
-const validExpiry = (n: number) =>
-  Number.isSafeInteger(n) && Number.isFinite(new Date(n).getTime());
+function validExpiry(value: number | null) {
+  return value === null ||
+    Number.isSafeInteger(value) && Number.isFinite(new Date(value).getTime());
+}
 
 export function createShares(
   store: Store,
   state: State,
   library: Library,
   playlists: Playlists,
+  notify?: Notify,
 ) {
   state.declare('sharing.enabled', { type: 'boolean', default: false });
   state.declare('sharing.defaultExpirationDays', {
@@ -44,6 +52,11 @@ export function createShares(
       'Absolute http/https public URL; its path prefixes public links. Empty uses the request origin.',
   });
   const enabled = async () => await state.getTyped('sharing.enabled') === true;
+  function changed(row: ShareRow) {
+    const ids = { shares: [row.id] };
+    notify?.emit(['shares'], ids, { userId: row.ownerId });
+    notify?.emit(['shares'], ids, 'admins');
+  }
   async function writable(caller: string, id: string) {
     const user = await store.users.profile(caller);
     if (!user) return 'forbidden' as const;
@@ -54,11 +67,27 @@ export function createShares(
       ? row
       : 'forbidden' as const;
   }
-  async function kind(owner: string, id: string): Promise<ShareKind | null> {
-    if (await library.getSong(id)) return 'song';
-    if (await library.getAlbum(id)) return 'album';
-    if (await library.artistById(id)) return 'artist';
-    if (await playlists.get(owner, id)) return 'playlist';
+  async function kind(
+    owner: string,
+    id: string,
+    requested?: ShareKind,
+  ): Promise<ShareKind | null> {
+    if (
+      (requested === undefined || requested === 'song') &&
+      await library.getSong(id)
+    ) return 'song';
+    if (
+      (requested === undefined || requested === 'album') &&
+      await library.getAlbum(id)
+    ) return 'album';
+    if (
+      (requested === undefined || requested === 'artist') &&
+      await library.artistById(id)
+    ) return 'artist';
+    if (
+      (requested === undefined || requested === 'playlist') &&
+      await playlists.get(owner, id)
+    ) return 'playlist';
     return null;
   }
   async function contents(
@@ -135,38 +164,54 @@ export function createShares(
     async create(
       owner: string,
       ids: string[],
-      options: ShareOptions = {},
+      options: ShareOptions & { kind?: ShareKind } = {},
     ): Promise<ShareRow | 'disabled' | null | { invalid: string }> {
       if (!await enabled()) return 'disabled';
       if (!ids.length || !await store.users.profile(owner)) return null;
       let resourceType: ShareKind | null = null;
       for (const id of ids) {
-        const found = await kind(owner, id);
+        const found = await kind(owner, id, options.kind);
         if (!found || (resourceType !== null && resourceType !== found)) {
           return null;
         }
         resourceType = found;
       }
-      const expires = options.expires ??
-        Date.now() +
-          (await state.getTyped('sharing.defaultExpirationDays') as number) *
-            86400000;
+      const expires = options.expiresAtMs !== undefined
+        ? options.expiresAtMs
+        : options.expires ?? Date.now() +
+            (await state.getTyped('sharing.defaultExpirationDays') as number) *
+              86400000;
       if (!validExpiry(expires)) return { invalid: 'Invalid share expiration' };
-      return store.shares.create({
+      const row = await store.shares.create({
         owner,
         resourceIds: [...ids],
         resourceType: resourceType!,
         description: options.description ?? '',
         expiresAtMs: expires,
-        downloadable:
-          await state.getTyped('sharing.downloadableByDefault') === true,
+        downloadable: options.downloadable ??
+          (await state.getTyped('sharing.downloadableByDefault') === true),
       });
+      changed(row);
+      return row;
     },
     async list(caller: string) {
       const user = await store.users.profile(caller);
       return user
         ? store.shares.list(user.role === 'admin' ? undefined : caller)
         : [];
+    },
+    async page(caller: string, pageWindow: PageWindow) {
+      const user = await store.users.profile(caller);
+      return user
+        ? store.shares.page(
+          pageWindow,
+          user.role === 'admin' ? undefined : caller,
+        )
+        : { rows: [], total: 0 };
+    },
+    async get(caller: string, id: string) {
+      const row = await writable(caller, id);
+      return row === 'forbidden' ? null : row;
     },
     async update(
       caller: string,
@@ -175,25 +220,28 @@ export function createShares(
     ): Promise<ShareRow | 'forbidden' | null | { invalid: string }> {
       const row = await writable(caller, id);
       if (row === null || row === 'forbidden') return row;
-      if (options.expires !== undefined && !validExpiry(options.expires)) {
+      const expiresAtMs = options.expiresAtMs !== undefined
+        ? options.expiresAtMs
+        : options.expires === 0
+        ? null
+        : options.expires;
+      if (expiresAtMs !== undefined && !validExpiry(expiresAtMs)) {
         return { invalid: 'Invalid share expiration' };
       }
-      return store.shares.update(id, {
+      const updated = await store.shares.update(id, {
         description: options.description,
-        expiresAtMs: options.expires === undefined
-          ? undefined
-          : options.expires === 0
-          ? null
-          : options.expires,
+        expiresAtMs,
+        downloadable: options.downloadable,
       });
+      if (updated) changed(updated);
+      return updated;
     },
     async delete(caller: string, id: string): Promise<boolean | 'forbidden'> {
       const row = await writable(caller, id);
-      return row === 'forbidden'
-        ? row
-        : row === null
-        ? false
-        : store.shares.delete(id);
+      if (row === 'forbidden') return row;
+      if (!row || !await store.shares.delete(id)) return false;
+      changed(row);
+      return true;
     },
     async open(id: string): Promise<ShareRow | 'expired' | null> {
       return await enabled() ? store.shares.open(id, Date.now()) : null;

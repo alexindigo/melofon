@@ -104,6 +104,7 @@ embedded status diagnostics are not always API error envelopes.
 | `unauthenticated`, `invalid_credentials`                                                                                                                      | 401         | No valid session or incorrect sign-in credentials.                                                  |
 | `forbidden`, `origin`                                                                                                                                         | 403         | Role or ownership failure, admin self-reset, or origin check failed.                                |
 | `wrong_password`                                                                                                                                              | 403         | Incorrect current password on a password change.                                                    |
+| `sharing_disabled`                                                                                                                                            | 403         | Share management is disabled by `sharing.enabled`.                                                  |
 | `not_found`, `missing_reference`, `missing_entry`                                                                                                             | 404         | Missing or invisible resource, referenced media, or queue occurrence.                               |
 | `unknown_setting`                                                                                                                                             | 404         | Undeclared setting in a read or write; includes `details.key`.                                      |
 | `method_not_allowed`                                                                                                                                          | 405         | Method not available at this path.                                                                  |
@@ -173,6 +174,8 @@ list means only the baseline contract is advertised. Requests are still
 validated strictly: check that the server advertises a feature before
 sending its new options. Ignore feature names you do not recognize.
 `podcasts-write` advertises channel management and episode download commands.
+`shares` advertises share management routes. `sharing.enabled` controls whether
+those routes are available at runtime.
 
 ## Events
 
@@ -223,6 +226,7 @@ resume tokens: reconnect and refetch, even if the new `bootId` matches.
 | `libraries`        | `catalog`       | All                 | Broad catalog invalidation: committed catalog, library source, order, reference facts, radio artwork or podcast changes. |
 | `podcasts`         | None            | All                 | Channel IDs on subscription, refresh completion or failure, download status or artwork changes, and removal.             |
 | `podcast-episodes` | None            | All                 | Episode IDs for download or deletion changes; broad invalidation for channel-wide changes.                               |
+| `shares`           | None            | Owner and admins    | Share IDs on creation, update or deletion.                                                                               |
 | `libraries`        | `configuration` | Admins              | Source IDs when library configuration or scan availability changes.                                                      |
 | `scans`            | None            | Admins              | Broad scan start, progress and finish invalidations.                                                                     |
 | `hats`             | None            | Admins              | Broad installed/active hat registry change.                                                                              |
@@ -1011,6 +1015,72 @@ no-store`. Read its tracks from the songs collection below.
 are preserved; missing catalog tracks are omitted before counting and paging.
 Unknown and invisible playlists give `not_found`. `Cache-Control: private,
 no-store`.
+
+#### `GET /api/v1/shares`
+
+**Signed in.** Page through the caller's shares; admins see all shares.
+Accepts `offset` and `limit`. Newest shares come first, with ID as the
+tie-breaker. 200 `Page & {shares: Share[]}`.
+
+All five share management routes return 403 `sharing_disabled` when
+`sharing.enabled` is false. These routes can manage expired shares and do
+not record visits. Treat `url` as opaque: it points to the public share page
+and anyone with the URL can open an active share without signing in. It uses
+`server.publicUrl`, or the default serving address (including any
+`server.baseUrl` prefix) when that setting is empty.
+
+```ts
+type Share = {
+  id: string;
+  url: string;
+  owner: UserRef;
+  kind: 'song' | 'album' | 'playlist' | 'artist';
+  ids: string[];
+  description: string | null;
+  expiresAtMs: number | null;
+  isDownloadable: boolean;
+  createdAtMs: number;
+  updatedAtMs: number;
+  lastVisitedAtMs: number | null;
+  visitCount: number;
+};
+```
+
+Existing artist shares can be managed here. Native creation accepts the
+three kinds below.
+
+#### `POST /api/v1/shares`
+
+**Signed in.** Create a share owned by the caller. Body:
+`{kind: "song" | "album" | "playlist", ids: string[], description?: string | null, expiresAtMs?: number | null, isDownloadable?: boolean}`.
+`ids` must be nonempty. All IDs must refer to visible resources of the
+specified kind, otherwise the route returns 404 `missing_reference`. Order
+and duplicates are preserved.
+
+Omit `expiresAtMs` to use `sharing.defaultExpirationDays`; send `null` for
+no expiry. Omit `isDownloadable` to use `sharing.downloadableByDefault`.
+An omitted or null description means no description. 201 `{share: Share}`.
+Emits `shares` to the owner and admins.
+
+#### `GET /api/v1/shares/{id}`
+
+**Signed in.** 200 `{share: Share}` for the owner or an admin. A missing
+share or a share belonging to another user returns 404 `not_found` for a
+non-admin.
+
+#### `PATCH /api/v1/shares/{id}`
+
+**Owner or admin.** Body:
+`{description?: string | null, expiresAtMs?: number | null, isDownloadable?: boolean}`.
+Omitted fields are unchanged; `null` clears the description or expiration.
+200 `{share: Share}`. 404 `not_found` if missing, 403 `forbidden` if the
+caller is neither the owner nor an admin. Emits `shares` to the owner and admins.
+
+#### `DELETE /api/v1/shares/{id}`
+
+**Owner or admin.** Revoke the public link. 204 with no body. 404 `not_found`
+if missing, 403 `forbidden` if the caller is neither the owner nor an admin.
+Emits `shares` to the owner and admins.
 
 #### `GET /api/v1/podcasts`
 
@@ -2820,7 +2890,7 @@ down, with a minimum of 2.
 | `podcasts.autoDownloadNewest`    | integer >= 0                          | 1                                                                      | Number of newest episodes considered for automatic download; 0 disables it.                |
 | `podcasts.keepEpisodes`          | integer >= 0                          | 0                                                                      | Number of downloaded episodes to retain per channel; 0 keeps all.                          |
 | `podcasts.maxEpisodeMegabytes`   | number >= 0.001                       | 1024                                                                   | Episode download size limit in MiB.                                                        |
-| `sharing.enabled`                | boolean                               | `false`                                                                | Enable creating shares and serving public share media.                                     |
+| `sharing.enabled`                | boolean                               | `false`                                                                | Enable native share management, creating shares and serving public share media.            |
 | `sharing.defaultExpirationDays`  | number >= 0                           | 365                                                                    | Days from creation to expiry when the caller supplies no expiry; 0 means immediate expiry. |
 | `sharing.downloadableByDefault`  | boolean                               | `false`                                                                | Whether newly created shares allow downloads.                                              |
 | `sharing.maxConcurrentStreams`   | integer >= 1                          | 4                                                                      | Maximum simultaneous media streams per share.                                              |

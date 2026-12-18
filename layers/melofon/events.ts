@@ -9,6 +9,7 @@ const collections = {
   library: ['libraries', 'catalog'],
   podcasts: ['podcasts'],
   episodes: ['podcast-episodes'],
+  shares: ['shares'],
   libraries: ['libraries', 'configuration'],
   scan: ['scans'],
   hats: ['hats'],

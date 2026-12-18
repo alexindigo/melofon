@@ -44,7 +44,10 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
     const { server: status } =
       await (await f.get(base, admin, { Origin: f.origin }))
         .json();
-    assertEquals(basic.api, { version: 1, features: ['podcasts-write'] });
+    assertEquals(basic.api, {
+      version: 1,
+      features: ['podcasts-write', 'shares'],
+    });
     assertEquals(status.api, basic.api);
     assertEquals(status.startedAtMs, basic.startedAtMs);
     assert(status.uptimeMs >= basic.uptimeMs);

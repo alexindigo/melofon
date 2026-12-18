@@ -463,7 +463,7 @@ async function startServerRuntime(
     listens: createListens(store),
     playlists,
     radio,
-    shares: createShares(store, state, library, playlists),
+    shares: createShares(store, state, library, playlists, notify),
     podcasts,
     clientQueue: createClientQueue(store, notify),
     bookmarks: createBookmarks(store),

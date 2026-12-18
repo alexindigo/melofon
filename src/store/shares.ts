@@ -1,9 +1,11 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
+import { type PageWindow, pageWindowSql } from './paging.ts';
 import { requireUserId } from './users.ts';
 
 export type ShareKind = 'song' | 'album' | 'artist' | 'playlist';
 export interface ShareRow {
   id: string;
+  ownerId: string;
   owner: string;
   description: string;
   resourceType: ShareKind;
@@ -18,8 +20,9 @@ export interface ShareRow {
 export interface ShareUpdate {
   description?: string;
   expiresAtMs?: number | null;
+  downloadable?: boolean;
 }
-const SELECT = `SELECT s.id, u.name AS owner, s.description,
+const SELECT = `SELECT s.id, u.id AS "ownerId", u.name AS owner, s.description,
   s.resource_type AS "resourceType", s.resource_ids AS "resourceIds", s.downloadable,
   s.expires_ms::DOUBLE AS "expiresAtMs", s.created_ms::DOUBLE AS "createdAtMs",
   s.updated_ms::DOUBLE AS "updatedAtMs", s.last_visited_ms::DOUBLE AS "lastVisitedAtMs",
@@ -31,22 +34,43 @@ async function get(q: Queries, id: string): Promise<ShareRow | null> {
 const nullable = (value: number | null) =>
   value === null ? 'NULL' : String(value);
 
+function ownerFilter(owner?: string) {
+  return owner === undefined ? '' : `WHERE u.name = ${esc(owner)}`;
+}
+
 export function createSharesStore(engine: Engine) {
   return {
     get: (id: string) => engine.exclusive((q) => get(q, id)),
     list: (owner?: string): Promise<ShareRow[]> =>
       engine.exclusive((q) =>
         q.all<ShareRow>(
-          `${SELECT} ${
-            owner === undefined ? '' : `WHERE u.name = ${esc(owner)}`
-          }
-        ORDER BY s.created_ms DESC, s.id`,
+          `${SELECT} ${ownerFilter(owner)} ORDER BY s.created_ms DESC, s.id`,
         )
       ),
+    page(pageWindow: PageWindow, owner?: string) {
+      return engine.exclusive(async (q) => {
+        const filter = ownerFilter(owner);
+        const [{ total }] = await q.all<{ total: number }>(
+          `SELECT count(*)::DOUBLE AS total FROM shares s
+           JOIN users u ON u.id = s.user_id ${filter}`,
+        );
+        const rows = await q.all<ShareRow>(
+          `${SELECT} ${filter} ORDER BY s.created_ms DESC, s.id ${
+            pageWindowSql(pageWindow)
+          }`,
+        );
+        return { rows, total };
+      });
+    },
     create(
       input: Omit<
         ShareRow,
-        'id' | 'createdAtMs' | 'updatedAtMs' | 'lastVisitedAtMs' | 'visitCount'
+        | 'id'
+        | 'ownerId'
+        | 'createdAtMs'
+        | 'updatedAtMs'
+        | 'lastVisitedAtMs'
+        | 'visitCount'
       >,
     ): Promise<ShareRow> {
       return atomic(engine, async (q) => {
@@ -80,6 +104,9 @@ export function createSharesStore(engine: Engine) {
         }
         if (input.expiresAtMs !== undefined) {
           columns.push(`expires_ms = ${nullable(input.expiresAtMs)}`);
+        }
+        if (input.downloadable !== undefined) {
+          columns.push(`downloadable = ${input.downloadable}`);
         }
         await q.run(
           `UPDATE shares SET ${columns.join(', ')} WHERE id = ${esc(id)}`,

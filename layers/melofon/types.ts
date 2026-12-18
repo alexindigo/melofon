@@ -34,6 +34,26 @@ export interface PodcastEpisode {
   duration: number | null;
   status: 'new' | 'downloading' | 'completed' | 'error' | 'deleted' | 'skipped';
 }
+export type ShareKind = 'song' | 'album' | 'playlist' | 'artist';
+export interface ShareRow {
+  id: string;
+  ownerId: string;
+  owner: string;
+  resourceType: ShareKind;
+  resourceIds: string[];
+  description: string;
+  expiresAtMs: number | null;
+  downloadable: boolean;
+  createdAtMs: number;
+  updatedAtMs: number;
+  lastVisitedAtMs: number | null;
+  visitCount: number;
+}
+export interface ShareChanges {
+  description?: string;
+  expiresAtMs?: number | null;
+  downloadable?: boolean;
+}
 export interface ArtworkDescriptor {
   sourceHash: string;
   version: string;
@@ -182,6 +202,23 @@ export interface HatContext {
       ): Promise<PageRows<PodcastEpisode> | null>;
       episode(id: string): Promise<PodcastEpisode | null>;
     };
+    shares: {
+      enabled(): Promise<boolean>;
+      publicUrl(): Promise<string>;
+      page(caller: string, pageWindow: PageWindow): Promise<PageRows<ShareRow>>;
+      get(caller: string, id: string): Promise<ShareRow | null>;
+      create(
+        caller: string,
+        ids: string[],
+        options: ShareChanges & { kind: Exclude<ShareKind, 'artist'> },
+      ): Promise<ShareRow | 'disabled' | null | { invalid: string }>;
+      update(
+        caller: string,
+        id: string,
+        options: ShareChanges,
+      ): Promise<ShareRow | 'forbidden' | null | { invalid: string }>;
+      delete(caller: string, id: string): Promise<boolean | 'forbidden'>;
+    };
     hatData: {
       get(key: string): Promise<{ kind: string; value: unknown } | null>;
       put(key: string, record: { kind: 'data'; value: unknown }): Promise<void>;
@@ -227,6 +264,7 @@ export interface HatContext {
     };
     publicAddress: {
       prefix(): Promise<string>;
+      full(request: Request, path: string): Promise<string>;
       acceptsOrigin(request: Request, origin: string): Promise<boolean>;
       secure(request: Request): Promise<boolean>;
     };

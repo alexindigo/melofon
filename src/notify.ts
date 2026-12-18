@@ -47,6 +47,7 @@ const KNOWN = new Set([
   'sessions',
   'preferences',
   'savedQueue',
+  'shares',
   'plugins',
 ]);
 
