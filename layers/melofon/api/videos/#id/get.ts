@@ -15,10 +15,12 @@ export default async function (request: HatRequest, context: HatContext) {
     snapshot.revision,
     ['video', 1, request.params.id, folderId],
     {
-      video: await browseArtwork(context).video(
-        snapshot.detail.song,
-        snapshot.detail.details,
-      ),
+      video: await browseArtwork(context, { songs: [snapshot.detail.song] })
+        .video(
+          snapshot.detail.song,
+          snapshot.detail.details,
+        ),
     },
+    context,
   );
 }

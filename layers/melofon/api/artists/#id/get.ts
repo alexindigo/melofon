@@ -18,5 +18,7 @@ export default async function (request: HatRequest, context: HatContext) {
     1,
     request.params.id,
     folderId ?? null,
-  ], { artist: await browseArtwork(context).artist(artist) });
+  ], {
+    artist: await browseArtwork(context, { artists: [artist] }).artist(artist),
+  }, context);
 }

@@ -57,6 +57,53 @@ export async function appendListen(
   return true;
 }
 
+export interface PersonalTargetIds {
+  songs?: string[];
+  albums?: string[];
+  artists?: string[];
+}
+
+async function factsForUser(
+  q: Queries,
+  userId: string,
+  ids: PersonalTargetIds,
+) {
+  const user = esc(userId);
+  const aggregate = 'COUNT(*) AS play_count, ' +
+    'epoch_ms(MAX(li.played_at))::BIGINT AS last_ms';
+  return {
+    songs: await plays(
+      q,
+      ids.songs,
+      (list) =>
+        `SELECT li.track_id AS id, ${aggregate}
+             FROM listens li
+             WHERE li.user_id = ${user} AND li.track_id IN (${list})
+             GROUP BY li.track_id`,
+    ),
+    albums: await plays(
+      q,
+      ids.albums,
+      (list) =>
+        `SELECT f.album_id AS id, ${aggregate}
+             FROM files f
+             JOIN listens li ON li.track_id = f.id AND li.user_id = ${user}
+             WHERE f.album_id IN (${list})
+             GROUP BY f.album_id`,
+    ),
+    artists: await plays(
+      q,
+      ids.artists,
+      (list) =>
+        `SELECT f.artist_id AS id, ${aggregate}
+             FROM files f
+             JOIN listens li ON li.track_id = f.id AND li.user_id = ${user}
+             WHERE f.artist_id IN (${list})
+             GROUP BY f.artist_id`,
+    ),
+  };
+}
+
 export function createListensStore(engine: Engine) {
   return {
     record(
@@ -66,46 +113,14 @@ export function createListensStore(engine: Engine) {
     ): Promise<boolean> {
       return atomic(engine, (q) => appendListen(q, username, trackId, opts));
     },
-    facts(
-      username: string,
-      ids: { songs?: string[]; albums?: string[]; artists?: string[] },
-    ) {
-      return atomic(engine, async (q) => {
-        const user = esc(await requireUserId(q, username));
-        const aggregate = 'COUNT(*) AS play_count, ' +
-          'epoch_ms(MAX(li.played_at))::BIGINT AS last_ms';
-        return {
-          songs: await plays(
-            q,
-            ids.songs,
-            (list) =>
-              `SELECT li.track_id AS id, ${aggregate}
-             FROM listens li
-             WHERE li.user_id = ${user} AND li.track_id IN (${list})
-             GROUP BY li.track_id`,
-          ),
-          albums: await plays(
-            q,
-            ids.albums,
-            (list) =>
-              `SELECT f.album_id AS id, ${aggregate}
-             FROM files f
-             JOIN listens li ON li.track_id = f.id AND li.user_id = ${user}
-             WHERE f.album_id IN (${list})
-             GROUP BY f.album_id`,
-          ),
-          artists: await plays(
-            q,
-            ids.artists,
-            (list) =>
-              `SELECT f.artist_id AS id, ${aggregate}
-             FROM files f
-             JOIN listens li ON li.track_id = f.id AND li.user_id = ${user}
-             WHERE f.artist_id IN (${list})
-             GROUP BY f.artist_id`,
-          ),
-        };
-      });
+    facts(username: string, ids: PersonalTargetIds) {
+      return atomic(
+        engine,
+        async (q) => factsForUser(q, await requireUserId(q, username), ids),
+      );
+    },
+    factsForUser(userId: string, ids: PersonalTargetIds) {
+      return engine.exclusive((q) => factsForUser(q, userId, ids));
     },
   };
 }

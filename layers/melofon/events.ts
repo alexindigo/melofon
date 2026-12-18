@@ -19,6 +19,7 @@ const collections = {
   me: ['me'],
   sessions: ['sessions'],
   preferences: ['preferences'],
+  personal: ['personal'],
   savedQueue: ['saved-queue'],
 } as const;
 

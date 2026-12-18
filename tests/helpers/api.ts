@@ -7,6 +7,7 @@ import { createHats, type Hats } from '../../src/hats.ts';
 import { createHatServices } from '../../src/hat-service.ts';
 import { createHatData } from '../../src/hat-data.ts';
 import { createArtwork } from '../../src/artwork.ts';
+import { createAnnotation } from '../../src/annotation.ts';
 import { createLibrary } from '../../src/library.ts';
 import { createPlaylists } from '../../src/playlists.ts';
 import { createRadio } from '../../src/radio.ts';
@@ -73,6 +74,7 @@ export async function apiFixture(
     cfg: f.cfg,
     settings: createSettings(f.store, f.state),
     preferences: createPreferences(f.store, f.state, notify),
+    annotation: createAnnotation(f.store, notify),
     hats: createHatServices(f.store, () => hats!),
     hatData: createHatData(f.store, f.cfg, f.state),
     radio,

@@ -22,8 +22,10 @@ OpenSubsonic and OwnTone keep their existing formats.
 
 Where supported, filter native catalog requests with `libraryId` (one ID
 or a comma-separated list). `genre` is a filter, not a sort. Native album
-lists support `frequent` and `recent`; OpenSubsonic also retains its starring
-and rating sorts.
+lists support `frequent` and `recent`. The native `personal` feature adds
+stars, ratings and play facts to songs, albums and artists. Filter the
+three catalog lists with `isStarred` and `minRating`, star with `PUT` on
+the item's `/star` route, and set or clear a rating with `PUT` on `/rating`.
 For generated song mixes, use `GET /api/v1/songs/{id}/mix`,
 `GET /api/v1/albums/{id}/mix` or `GET /api/v1/artists/{id}/mix`.
 The old `/radio` suffix is not supported; `/api/v1/radio-stations` is for

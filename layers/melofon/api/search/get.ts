@@ -9,7 +9,11 @@ export default async function (request: HatRequest, context: HatContext) {
   const pages = await core(() =>
     context.app.library.searchPages(query.query, query)
   );
-  const payload = browseArtwork(context);
+  const payload = browseArtwork(context, {
+    artists: pages.artists.rows,
+    albums: pages.albums.rows,
+    songs: pages.songs.rows,
+  });
   return catalogResponse(request, pages.revision, ['search', 1, query], {
     artists: {
       artists: await Promise.all(pages.artists.rows.map(payload.artist)),
@@ -26,5 +30,5 @@ export default async function (request: HatRequest, context: HatContext) {
       total: pages.songs.total,
       ...query.songs,
     },
-  });
+  }, context);
 }

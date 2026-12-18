@@ -149,6 +149,7 @@ Deno.test('API artists: album-artist root pages include each present factual pla
           'label',
           'musicBrainzId',
           'name',
+          'personal',
           'sortName',
         ]);
       }
@@ -170,6 +171,13 @@ Deno.test('API artists: album-artist root pages include each present factual pla
           sortName: null,
           albumCount: 2,
           artwork: null,
+          personal: {
+            isStarred: false,
+            starredAtMs: null,
+            rating: null,
+            playCount: 0,
+            lastPlayedAtMs: null,
+          },
         },
       );
       assertEquals(
@@ -183,6 +191,13 @@ Deno.test('API artists: album-artist root pages include each present factual pla
           sortName: null,
           albumCount: 1,
           artwork: null,
+          personal: {
+            isStarred: false,
+            starredAtMs: null,
+            rating: null,
+            playCount: 0,
+            lastPlayedAtMs: null,
+          },
         },
       );
       assert(!JSON.stringify(all).includes(f.root));

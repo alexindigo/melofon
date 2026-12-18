@@ -1,8 +1,111 @@
-import { atomic, type Engine, esc } from './engine.ts';
+import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { requireUserId } from './users.ts';
 import { folderMembership } from './catalog-sql.ts';
 
 export type TargetType = 'song' | 'album' | 'artist';
+
+const targetTables: Record<TargetType, string> = {
+  song: 'files',
+  album: 'albums',
+  artist: 'artists',
+};
+
+export interface PersonalFilter {
+  userId: string;
+  isStarred?: boolean;
+  minRating?: number;
+}
+
+export type AnnotationChange =
+  | { isStarred: boolean }
+  | { rating: number | null };
+
+export interface CurrentAnnotation {
+  starredAtMs: number | null;
+  rating: number | null;
+}
+
+function starredTargets(userId: string, type: TargetType): string {
+  return `SELECT target_id FROM star_events WHERE user_id = ${esc(userId)}
+    GROUP BY target_id HAVING arg_max(action, seq) = 'star'
+      AND arg_max(target_type, seq) = ${esc(type)}`;
+}
+
+/** Eligibility is applied to the unpaged rows, including the index population. */
+export function personalPredicates(
+  column: string,
+  type: TargetType,
+  filter?: PersonalFilter,
+): string[] {
+  const predicates: string[] = [];
+  if (filter?.isStarred !== undefined) {
+    const member = `${column} IN (${starredTargets(filter.userId, type)})`;
+    predicates.push(`COALESCE(${member}, false) = ${filter.isStarred}`);
+  }
+  if (filter?.minRating !== undefined) {
+    predicates.push(`${column} IN (
+      SELECT target_id FROM ratings WHERE user_id = ${esc(filter.userId)}
+        AND rating >= ${filter.minRating}
+    )`);
+  }
+  return predicates;
+}
+
+async function currentAnnotations(q: Queries, userId: string, ids: string[]) {
+  if (ids.length === 0) return {};
+  const targets = [...new Set(ids)].map(esc).join(', ');
+  const user = esc(userId);
+  const rows = await q.all<{
+    id: string;
+    starred_at_ms: bigint | null;
+    rating: number | null;
+  }>(`WITH stars_now AS (
+      SELECT target_id, MAX(epoch_ms(occurred_at)) FILTER (WHERE action = 'star') AS last_star
+      FROM star_events WHERE user_id = ${user} AND target_id IN (${targets})
+      GROUP BY target_id
+      HAVING arg_max(action, seq) = 'star'
+    ), ratings_now AS (
+      SELECT target_id, rating FROM ratings
+      WHERE user_id = ${user} AND target_id IN (${targets})
+    )
+    SELECT coalesce(s.target_id, r.target_id) AS id, s.last_star AS starred_at_ms, r.rating
+    FROM stars_now s FULL OUTER JOIN ratings_now r USING (target_id)`);
+  return Object.fromEntries(rows.map((row) => [row.id, {
+    starredAtMs: row.starred_at_ms === null ? null : Number(row.starred_at_ms),
+    rating: row.rating,
+  }])) as Record<string, CurrentAnnotation>;
+}
+
+async function writeStar(
+  q: Queries,
+  userId: string,
+  targetId: string,
+  type: TargetType,
+  action: StarEvent['action'],
+) {
+  await q.run(
+    `INSERT INTO star_events (user_id, target_id, target_type, action, occurred_at)
+     VALUES (${esc(userId)}, ${esc(targetId)}, ${esc(type)}, ${
+      esc(action)
+    }, now())`,
+  );
+}
+
+async function writeRating(
+  q: Queries,
+  userId: string,
+  targetId: string,
+  rating: number | null,
+) {
+  if (rating === null) {
+    await q.run(`DELETE FROM ratings
+      WHERE user_id = ${esc(userId)} AND target_id = ${esc(targetId)}`);
+  } else {
+    await q.run(`INSERT INTO ratings (user_id, target_id, rating)
+      VALUES (${esc(userId)}, ${esc(targetId)}, ${rating})
+      ON CONFLICT (user_id, target_id) DO UPDATE SET rating = excluded.rating`);
+  }
+}
 
 export interface StarEvent {
   action: 'star' | 'unstar';
@@ -40,6 +143,51 @@ function eventOf(row: EventSqlRow): StarEvent {
 
 export function createAnnotationsStore(engine: Engine) {
   return {
+    current(userId: string, ids: string[]) {
+      return engine.exclusive((q) => currentAnnotations(q, userId, ids));
+    },
+    revision(userId: string): Promise<string> {
+      // Includes legacy writes and existing records without introducing a
+      // second source of truth. Native response hashes separately cover plays.
+      const user = esc(userId);
+      return engine.exclusive(async (q) => {
+        const [row] = await q.all<{ revision: string }>(`SELECT concat(
+          ${user}, ':',
+          (SELECT coalesce(max(seq), 0) FROM star_events WHERE user_id = ${user}),
+          ':',
+          (SELECT sha256(coalesce(to_json(list(
+            struct_pack(id := target_id, value := rating) ORDER BY target_id
+          )), '[]')) FROM ratings WHERE user_id = ${user})
+        ) AS revision`);
+        return row.revision;
+      });
+    },
+    changeForUser(
+      userId: string,
+      type: TargetType,
+      targetId: string,
+      change: AnnotationChange,
+    ): Promise<CurrentAnnotation | null> {
+      return atomic(engine, async (q) => {
+        const target = await q.all(
+          `SELECT 1 FROM ${targetTables[type]} WHERE id = ${esc(targetId)}`,
+        );
+        if (target.length === 0) return null;
+        if ('isStarred' in change) {
+          await writeStar(
+            q,
+            userId,
+            targetId,
+            type,
+            change.isStarred ? 'star' : 'unstar',
+          );
+        } else {
+          await writeRating(q, userId, targetId, change.rating);
+        }
+        return (await currentAnnotations(q, userId, [targetId]))[targetId] ??
+          { starredAtMs: null, rating: null };
+      });
+    },
     classify(username: string, targetId: string): Promise<TargetType | null> {
       return atomic(engine, async (q) => {
         await requireUserId(q, username);
@@ -75,12 +223,12 @@ export function createAnnotationsStore(engine: Engine) {
       action: StarEvent['action'],
     ): Promise<void> {
       return atomic(engine, async (q) => {
-        const userId_ = await requireUserId(q, username);
-        await q.run(
-          `INSERT INTO star_events (user_id, target_id, target_type, action, occurred_at)
-       VALUES (${esc(userId_)}, ${esc(targetId)}, ${esc(targetType)}, ${
-            esc(action)
-          }, now())`,
+        await writeStar(
+          q,
+          await requireUserId(q, username),
+          targetId,
+          targetType,
+          action,
         );
       });
     },
@@ -90,22 +238,17 @@ export function createAnnotationsStore(engine: Engine) {
       rating: number,
     ): Promise<void> {
       return atomic(engine, async (q) => {
-        const userId_ = await requireUserId(q, username);
-        await q.run(
-          `INSERT INTO ratings (user_id, target_id, rating)
-         VALUES (${esc(userId_)}, ${esc(targetId)}, ${rating})
-         ON CONFLICT (user_id, target_id) DO UPDATE SET
-           rating = excluded.rating`,
+        await writeRating(
+          q,
+          await requireUserId(q, username),
+          targetId,
+          rating,
         );
       });
     },
     clearRating(username: string, targetId: string): Promise<void> {
       return atomic(engine, async (q) => {
-        const userId_ = await requireUserId(q, username);
-        await q.run(
-          `DELETE FROM ratings
-           WHERE user_id = ${esc(userId_)} AND target_id = ${esc(targetId)}`,
-        );
+        await writeRating(q, await requireUserId(q, username), targetId, null);
       });
     },
     starred(
@@ -115,20 +258,17 @@ export function createAnnotationsStore(engine: Engine) {
       return atomic(engine, async (q) => {
         const userId_ = await requireUserId(q, username);
         const folder = opts.folderId;
-        const tables: Record<TargetType, string> = {
-          song: 'files',
-          album: 'albums',
-          artist: 'artists',
-        };
-        const liveSql = (Object.keys(tables) as TargetType[]).map((type) => {
-          const exists = `EXISTS (SELECT 1 FROM ${
-            tables[type]
-          } x WHERE x.id = l.target_id)`;
-          const scope = folder === undefined
-            ? ''
-            : ` AND ${folderMembership[type]('l.target_id', folder)}`;
-          return `(l.target_type = '${type}' AND ${exists}${scope})`;
-        }).join(' OR ');
+        const liveSql = (Object.keys(targetTables) as TargetType[]).map(
+          (type) => {
+            const exists = `EXISTS (SELECT 1 FROM ${
+              targetTables[type]
+            } x WHERE x.id = l.target_id)`;
+            const scope = folder === undefined
+              ? ''
+              : ` AND ${folderMembership[type]('l.target_id', folder)}`;
+            return `(l.target_type = '${type}' AND ${exists}${scope})`;
+          },
+        ).join(' OR ');
         const rows = await q.all<EventSqlRow>(
           `WITH latest AS (
            SELECT target_id, arg_max(action, seq) AS action,

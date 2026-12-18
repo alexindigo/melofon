@@ -64,7 +64,7 @@ export async function mixResponse(
     }
   }
   return Response.json({
-    songs: await Promise.all(songs.map(browseArtwork(context).song)),
+    songs: await Promise.all(songs.map(browseArtwork(context, { songs }).song)),
     offset: 0,
     limit,
     total: songs.length,

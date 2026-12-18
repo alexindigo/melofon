@@ -199,14 +199,22 @@ type Song = {
 };
 type Album = { id: string; name: string | null; songCount: number };
 type Artist = { id: string; kind: string; name: string | null };
-type Snapshot = { body: unknown; etag: string };
+type Snapshot = { body: unknown; etag: string; variesByAccount: boolean };
+
+const personalFields = [
+  'isStarred',
+  'lastPlayedAtMs',
+  'playCount',
+  'rating',
+  'starredAtMs',
+];
 
 function publicFacts(value: unknown) {
   const forbidden = new Set([
+    ...personalFields,
     'starred',
     'userRating',
     'averageRating',
-    'playCount',
     'played',
     'lastPlayed',
     'libraryPath',
@@ -217,6 +225,11 @@ function publicFacts(value: unknown) {
   } else if (value !== null && typeof value === 'object') {
     for (const [key, item] of Object.entries(value)) {
       assert(!forbidden.has(key), `private/internal field ${key}`);
+      if (key === 'personal') {
+        assert(item && typeof item === 'object');
+        assertEquals(Object.keys(item).sort(), personalFields);
+        continue;
+      }
       if (typeof item === 'string') {
         if (key === 'streamUrl') {
           assertMatch(item, /^\/api\/v1\/songs\/[^/?#]+\/stream$/);
@@ -229,6 +242,16 @@ function publicFacts(value: unknown) {
       publicFacts(item);
     }
   }
+}
+
+function withoutPersonal(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutPersonal);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value).filter(([key]) => key !== 'personal').map(
+      ([key, item]) => [key, withoutPersonal(item)],
+    ),
+  );
 }
 
 async function read(
@@ -247,7 +270,11 @@ async function read(
   );
   if (stored) assert(res.headers.get('etag'), path);
   else assertEquals(res.headers.get('etag'), null, path);
-  return { body, etag: res.headers.get('etag')! };
+  return {
+    body,
+    etag: res.headers.get('etag')!,
+    variesByAccount: res.headers.get('vary') === 'Cookie, Authorization',
+  };
 }
 
 async function conditional(
@@ -562,19 +589,24 @@ Deno.test('API browse cold main: every route, personal isolation, WS publication
         pending.push({ library, path: folder.path });
       }
     }
-    const snapshots = new Map<string, Snapshot>();
+    const snapshots = new Map<string, { alice: Snapshot; bob: Snapshot }>();
     for (const path of common) {
       const snapshot = await read(server, path, alice);
       assertEquals(await read(server, path, aliceBearer), snapshot, path);
-      assertEquals(await read(server, path, bob), snapshot, path);
-      assertEquals(await read(server, path, admin), snapshot, path);
+      const bobSnapshot = await read(server, path, bob);
+      const adminSnapshot = await read(server, path, admin);
+      for (const other of [bobSnapshot, adminSnapshot]) {
+        assertEquals(other.body, snapshot.body, path);
+        assertEquals(other.variesByAccount, snapshot.variesByAccount, path);
+        assertEquals(other.etag !== snapshot.etag, snapshot.variesByAccount);
+      }
       for (const credential of [alice, aliceBearer]) {
         await conditional(server, path, credential, snapshot.etag);
         const denied = await server.get(path, undefined, snapshot.etag);
         assertEquals(denied.status, 401, path);
         assertEquals((await denied.json()).code, 'unauthenticated');
       }
-      snapshots.set(path, snapshot);
+      snapshots.set(path, { alice: snapshot, bob: bobSnapshot });
     }
     for (const credential of [alice, aliceBearer]) {
       for (const s of songs) {
@@ -660,7 +692,7 @@ Deno.test('API browse cold main: every route, personal isolation, WS publication
         const res = await server.get(
           path,
           credential,
-          snapshots.get('/albums')!.etag,
+          snapshots.get('/albums')!.alice.etag,
         );
         assertEquals(res.status, 200);
         assertEquals(res.headers.get('cache-control'), 'private, no-store');
@@ -669,6 +701,15 @@ Deno.test('API browse cold main: every route, personal isolation, WS publication
         publicFacts(body);
         assertEquals(body.total, 1);
         assertEquals(body.albums.map((a: Album) => a.id), [selected.albumId]);
+        const detail = (await read(
+          server,
+          `/albums/${selected.albumId}`,
+          credential,
+        )).body.album;
+        assertEquals(body.albums[0].personal, detail.personal);
+        assertEquals(detail.personal.isStarred, true);
+        assertEquals(detail.personal.rating, 5);
+        assertEquals(detail.personal.playCount, 1);
       }
       const top = await read(
         server,
@@ -698,13 +739,37 @@ Deno.test('API browse cold main: every route, personal isolation, WS publication
       }
     }
     for (const [path, before] of snapshots) {
-      assertEquals(
-        await read(server, path, bob),
-        before,
-        `personal mutation changed ${path}`,
-      );
-      await conditional(server, path, alice, before.etag);
+      const after = await read(server, path, alice);
+      const afterBob = await read(server, path, bob);
+      assertEquals(await read(server, path, aliceBearer), after, path);
+      for (
+        const [previous, current] of [
+          [before.alice, after],
+          [before.bob, afterBob],
+        ]
+      ) {
+        assertEquals(
+          withoutPersonal(current.body),
+          withoutPersonal(previous.body),
+          path,
+        );
+        assertEquals(
+          current.etag !== previous.etag,
+          previous.variesByAccount,
+          path,
+        );
+      }
+      await conditional(server, path, alice, after.etag);
     }
+    const aliceAlbum =
+      (await read(server, `/albums/${song.albumId}`, bob)).body.album;
+    assertEquals(aliceAlbum.personal, {
+      isStarred: false,
+      starredAtMs: null,
+      rating: null,
+      playCount: 0,
+      lastPlayedAtMs: null,
+    });
 
     const clients = await Promise.all([
       events(server, alice),
@@ -723,12 +788,12 @@ Deno.test('API browse cold main: every route, personal isolation, WS publication
       const res = await server.get(
         `/songs/${song.id}`,
         credential,
-        snapshots.get(`/songs/${song.id}`)!.etag,
+        snapshots.get(`/songs/${song.id}`)!.alice.etag,
       );
       assertEquals(res.status, 200);
       assertNotEquals(
         res.headers.get('etag'),
-        snapshots.get(`/songs/${song.id}`)!.etag,
+        snapshots.get(`/songs/${song.id}`)!.alice.etag,
       );
       assertEquals((await res.json()).song.title, 'Published after cold start');
     }

@@ -10,7 +10,10 @@ export default async function (request: HatRequest, context: HatContext) {
     context.app.library.getAlbumSnapshot(request.params.id, folderId)
   );
   if (detail === null) fail(404, 'not_found', 'Album not found');
-  const payload = browseArtwork(context);
+  const payload = browseArtwork(context, {
+    albums: [detail.album],
+    songs: detail.songs,
+  });
   return catalogResponse(request, revision, [
     'album',
     1,
@@ -21,5 +24,5 @@ export default async function (request: HatRequest, context: HatContext) {
       ...await payload.album(detail.album),
       songs: await Promise.all(detail.songs.map(payload.song)),
     },
-  });
+  }, context);
 }

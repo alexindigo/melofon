@@ -459,7 +459,7 @@ async function startServerRuntime(
       similarArtists: lookups.reference.similarArtists,
       radio: lookups.reference.radio,
     }),
-    annotation: createAnnotation(store),
+    annotation: createAnnotation(store, notify),
     listens: createListens(store),
     playlists,
     radio,

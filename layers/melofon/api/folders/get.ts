@@ -20,10 +20,12 @@ export default async function (request: HatRequest, context: HatContext) {
     },
     songs: {
       songs: await Promise.all(
-        pages.songs.rows.map(browseArtwork(context).song),
+        pages.songs.rows.map(
+          browseArtwork(context, { songs: pages.songs.rows }).song,
+        ),
       ),
       total: pages.songs.total,
       ...query.songs,
     },
-  });
+  }, context);
 }

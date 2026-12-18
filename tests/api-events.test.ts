@@ -228,6 +228,43 @@ async function catalogBarrier(
   }
 }
 
+Deno.test('API events: native personal writes reach only the owner accounts devices', async () => {
+  const f = await browseFixture();
+  const sockets: ReturnType<typeof connect>[] = [];
+  try {
+    const owner = (await f.login('bearer')).credential;
+    const second = (await f.login('cookie')).credential;
+    const other =
+      (await f.login('cookie', 'listener', 'password-listener')).credential;
+    sockets.push(connect(f, owner), connect(f, second), connect(f, other));
+    await Promise.all(sockets.map((socket) => socket.hello()));
+    const id = f.songs[0].id;
+    const response = await f.json(`/api/v1/songs/${id}/star`, 'PUT', {}, owner);
+    assertEquals(response.status, 200);
+    await response.body?.cancel();
+    const marker = crypto.randomUUID();
+    f.notify.emit(['players'], { players: [marker] }, 'all');
+    await waitFor(() =>
+      sockets.every((socket) =>
+        socket.frames.some((frame) =>
+          frame.events?.players?.ids.includes(marker)
+        )
+      )
+    );
+    for (const [index, socket] of sockets.entries()) {
+      assertEquals(
+        socket.frames.flatMap((frame) =>
+          frame.events?.personal ? [frame.events.personal] : []
+        ),
+        index === 2 ? [] : [invalidation([id])],
+      );
+    }
+  } finally {
+    await Promise.all(sockets.map((socket) => socket.close()));
+    await f.close();
+  }
+});
+
 async function catalogMutation(
   f: Fixture,
   operation: string,

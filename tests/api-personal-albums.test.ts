@@ -167,7 +167,7 @@ async function read(
   };
 }
 
-Deno.test('API personal albums: two users select different bounded lists with unchanged unannotated rows', async () => {
+Deno.test('API personal albums: two users select different bounded lists with caller-specific rows', async () => {
   const f = await personalFixture();
   try {
     const tied = [f.b, f.c].sort((a, b) => a.id < b.id ? -1 : 1);
@@ -178,8 +178,6 @@ Deno.test('API personal albums: two users select different bounded lists with un
     for (const use of ['cookie', 'bearer'] as const) {
       const alice = await f.login(use, 'alice', 'password-alice');
       const bob = await f.login(use, 'bob', 'password-bob');
-      const commonResponse = await f.get(base, alice.credential);
-      const common = await commonResponse.json() as { albums: Row[] };
       for (const mode of modes) {
         const all = await read(f, alice.credential, `sort=${mode}`);
         assertEquals(Object.keys(all).sort(), [
@@ -214,25 +212,39 @@ Deno.test('API personal albums: two users select different bounded lists with un
         const other = await read(f, bob.credential, `sort=${mode}`);
         assertEquals(ids(other.albums), [f.d.id]);
         assertEquals(other.total, 1);
-        for (const row of [...all.albums, ...other.albums]) {
-          assertEquals(row, common.albums.find((item) => item.id === row.id));
-          const detail =
-            await (await f.get(`${base}/${row.id}`, alice.credential)).json();
-          const { songs: _songs, ...summary } = detail.album;
-          assertEquals(row, summary);
-          for (
-            const key of [
-              'starred',
-              'userRating',
-              'averageRating',
-              'playCount',
-              'played',
-              'lastPlayed',
-              'path',
-              'libraryPath',
-            ]
-          ) {
-            assert(!(key in row), key);
+        for (
+          const [credential, rows] of [
+            [alice.credential, all.albums],
+            [bob.credential, other.albums],
+          ] as const
+        ) {
+          const common = await (await f.get(base, credential)).json() as {
+            albums: Row[];
+          };
+          for (const row of rows) {
+            assertEquals(row, common.albums.find((item) => item.id === row.id));
+            const detail = await (await f.get(`${base}/${row.id}`, credential))
+              .json();
+            const { songs: _songs, ...summary } = detail.album;
+            assertEquals(row, summary);
+            for (
+              const key of [
+                'isStarred',
+                'starredAtMs',
+                'rating',
+                'lastPlayedAtMs',
+                'starred',
+                'userRating',
+                'averageRating',
+                'playCount',
+                'played',
+                'lastPlayed',
+                'path',
+                'libraryPath',
+              ]
+            ) {
+              assert(!(key in row), key);
+            }
           }
         }
       }
@@ -314,7 +326,23 @@ Deno.test('API personal albums: history changes are immediately visible despite 
         (await read(f, credential, 'sort=frequent', tag)).albums[0].id,
         f.d.id,
       );
-      const unchanged = await f.get(base, credential, { 'If-None-Match': tag });
+      const changed = await f.get(base, credential, { 'If-None-Match': tag });
+      assertEquals(changed.status, 200);
+      const newTag = changed.headers.get('etag')!;
+      assert(newTag);
+      assertNotEquals(newTag, tag);
+      const { albums } = await changed.json() as { albums: Row[] };
+      const row = albums.find((album) => album.id === f.d.id)!;
+      assertEquals(row.personal, {
+        isStarred: false,
+        starredAtMs: null,
+        rating: null,
+        playCount: 5,
+        lastPlayedAtMs: 13000,
+      });
+      const unchanged = await f.get(base, credential, {
+        'If-None-Match': newTag,
+      });
       assertEquals(unchanged.status, 304);
       assertEquals(await unchanged.text(), '');
     } finally {

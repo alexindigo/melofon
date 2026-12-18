@@ -8,9 +8,11 @@ export default async function (request: HatRequest, context: HatContext) {
   const query = await namePageQuery(request, context);
   const page = await core(() => context.app.library.videosPage(query));
   return catalogResponse(request, page.revision, ['videos', 1, query], {
-    videos: await Promise.all(page.rows.map(browseArtwork(context).song)),
+    videos: await Promise.all(
+      page.rows.map(browseArtwork(context, { songs: page.rows }).song),
+    ),
     total: page.total,
     offset: query.offset,
     limit: query.limit,
-  });
+  }, context);
 }

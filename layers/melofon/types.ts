@@ -5,6 +5,18 @@ import type { PlaybackState } from './playback-state.ts';
 export type HatRequest = PathfinderRequest<Record<string, string>>;
 type PageWindow = { offset: number; limit: number };
 type PageRows<T> = { rows: T[]; total: number };
+export type PersonalKind = 'song' | 'album' | 'artist';
+export type PersonalTargets = Partial<Record<`${PersonalKind}s`, string[]>>;
+export type AnnotationFacts = {
+  starredAtMs: number | null;
+  rating: number | null;
+};
+export type PlayFacts = { playCount: number; lastPlayedMs: number | null };
+export interface PersonalFilter {
+  userId: string;
+  isStarred?: boolean;
+  minRating?: number;
+}
 export type ArtworkRef = {
   kind: 'song' | 'album' | 'artist' | 'playlist' | 'podcast' | 'radio';
   id: string;
@@ -150,6 +162,19 @@ export interface HatContext {
   meta: { jsonMaxBytesSetting?: string; allowEmptyJsonBody?: boolean };
   app: {
     cfg: { dataDir?: string };
+    annotation: {
+      current(userId: string, ids: PersonalTargets): Promise<{
+        annotations: Record<string, AnnotationFacts>;
+        plays: Record<`${PersonalKind}s`, Record<string, PlayFacts>>;
+      }>;
+      revision(userId: string): Promise<string>;
+      changeForUser(
+        userId: string,
+        type: PersonalKind,
+        targetId: string,
+        change: { isStarred: boolean } | { rating: number | null },
+      ): Promise<{ annotation: AnnotationFacts; play: PlayFacts } | null>;
+    };
     speakers: {
       list(options?: { includeIgnored?: boolean }): SpeakerListEntry[];
       get(
@@ -991,6 +1016,7 @@ export interface BrowsePageOptions {
   genre?: string;
   fromYear?: number;
   toYear?: number;
+  personalFilter?: PersonalFilter;
 }
 export interface FolderRow {
   libraryId: string;
@@ -1052,6 +1078,7 @@ export interface ArtistPageOptions {
   folderId?: string[];
   offset: number;
   limit: number;
+  personalFilter?: PersonalFilter;
 }
 export type GenrePageOptions =
   & Omit<ArtistPageOptions, 'offset' | 'limit'>

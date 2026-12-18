@@ -24,6 +24,7 @@ import type { AlbumInput } from '../albums.ts';
 import { covered, type ScanCoverage } from '../scan-scope.ts';
 import { type ScanResult, writeScanResult } from './scan.ts';
 import { advanceCatalogRevision, catalogRevision } from './catalog-revision.ts';
+import { type PersonalFilter, personalPredicates } from './annotations.ts';
 import {
   albumMetadataColumns,
   metadataSelect,
@@ -197,6 +198,7 @@ export interface AlbumPageOptions extends NamePageOptions {
   genre?: string;
   fromYear?: number;
   toYear?: number;
+  personalFilter?: PersonalFilter;
 }
 
 export interface SongPageOptions extends NamePageOptions {
@@ -209,6 +211,7 @@ export interface SongPageOptions extends NamePageOptions {
   genre?: string;
   fromYear?: number;
   toYear?: number;
+  personalFilter?: PersonalFilter;
 }
 
 /** Factual groups only: hats own placeholder IDs and labels. */
@@ -227,6 +230,7 @@ export interface ArtistPageOptions extends NamePageOptions {
   folderId?: LibraryFilter;
   offset: number;
   limit: number;
+  personalFilter?: PersonalFilter;
 }
 
 export interface SearchPageOptions extends NameSortOptions {
@@ -573,6 +577,7 @@ interface AlbumQuery extends SongFilter {
   ratedBy?: string; // users.id
   listenAgg?: string; // users.id
   starredBy?: string; // users.id
+  personalFilter?: PersonalFilter;
 }
 
 export type PersonalAlbumSort = 'starred' | 'highest' | 'frequent' | 'recent';
@@ -660,11 +665,14 @@ function albumSelect(q: AlbumQuery = {}, extra = ''): string {
   }
   // Genre and year can be satisfied by different tracks.
   const genres = songPredicates({ genre: q.genre });
-  const genreFilter = genres.length
-    ? `WHERE EXISTS (SELECT 1 FROM ${files} f WHERE f.album_id = al.id AND ${
-      genres.join(' AND ')
-    })`
-    : '';
+  const predicates = personalPredicates('al.id', 'album', q.personalFilter);
+  if (genres.length) {
+    predicates.push(
+      `EXISTS (SELECT 1 FROM ${files} f WHERE f.album_id = al.id AND ${
+        genres.join(' AND ')
+      })`,
+    );
+  }
   return `${withScope}
   SELECT ${extra} al.id, al.name, al.album_artist_id, al.artist_kind, al.folder_name, ar.name AS artist_name,
          COUNT(f.id) AS song_count, COALESCE(SUM(f.duration_ms), 0) AS duration_ms,
@@ -675,7 +683,7 @@ function albumSelect(q: AlbumQuery = {}, extra = ''): string {
   ${scope.length ? 'JOIN' : 'LEFT JOIN'} ${files} f ON f.album_id = al.id
   LEFT JOIN file_identity fi ON fi.id = f.id
   ${joins.join('\n')}
-  ${genreFilter}
+  ${predicates.length ? `WHERE ${predicates.join(' AND ')}` : ''}
   GROUP BY al.id, al.name, al.album_artist_id, al.artist_kind, al.folder_name, ar.name`;
 }
 
@@ -943,6 +951,7 @@ function catalogReads(
     }
     await requireLibrary(opts.folderId);
     const predicates = songPredicates(opts);
+    predicates.push(...personalPredicates('f.id', 'song', opts.personalFilter));
     if (videosOnly) predicates.push('f.is_video');
     const where = predicates.length === 0
       ? ''
@@ -1033,9 +1042,17 @@ function catalogReads(
   return {
     async artistsPage(opts) {
       await requireLibrary(opts.folderId);
-      const select = artistGroups(opts.folderId);
+      const predicates = personalPredicates(
+        'id',
+        'artist',
+        opts.personalFilter,
+      );
+      const groups = `(${artistGroups(opts.folderId)}) groups`;
+      const select = predicates.length
+        ? `(SELECT * FROM ${groups} WHERE ${predicates.join(' AND ')}) groups`
+        : groups;
       const count = await q.all<{ total: bigint }>(
-        `SELECT COUNT(*) AS total FROM (${select}) groups`,
+        `SELECT COUNT(*) AS total FROM ${select}`,
       );
       const key = namePageKey(
         'name',
@@ -1044,7 +1061,7 @@ function catalogReads(
       );
       const order = `${key.order}, kind, id`;
       const rows = await q.all<ArtistGroupSqlRow>(
-        `SELECT * FROM (${select}) groups ORDER BY ${order} LIMIT ${opts.limit} OFFSET ${opts.offset}`,
+        `SELECT * FROM ${select} ORDER BY ${order} LIMIT ${opts.limit} OFFSET ${opts.offset}`,
       );
       return {
         rows: rows.map(artistGroupOf),
@@ -1055,7 +1072,7 @@ function catalogReads(
               q,
               `SELECT ${key.text} AS index_text,
           CASE WHEN kind = 'artist' THEN 'text' ELSE kind END AS index_kind,
-          row_number() OVER (ORDER BY ${order}) - 1 AS index_position FROM (${select}) groups`,
+          row_number() OVER (ORDER BY ${order}) - 1 AS index_position FROM ${select}`,
             ),
           }
           : {}),
@@ -1296,6 +1313,7 @@ function catalogReads(
         genre: opts.genre,
         fromYear: opts.fromYear,
         toYear: opts.toYear,
+        personalFilter: opts.personalFilter,
       };
       const nameKey = namePageKey(
         'COALESCE(al.name, al.folder_name)',

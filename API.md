@@ -148,6 +148,8 @@ embedded status diagnostics are not always API error envelopes.
   or detail and send `If-None-Match` on a later read. After auth, query
   validation and resource lookup, a match gives 304 with no body. Weak
   comparison supports tag lists and `*`; malformed validators are ignored.
+  Representations containing personal catalog facts vary by account and
+  annotation revision and include `Vary: Cookie, Authorization`.
   Artwork bytes and audio use their own HTTP cache behavior.
 - `expectedVersion` is an optional optimistic queue edit precondition on
   the routes that accept it, not an HTTP ETag. A stale edit is rejected
@@ -237,6 +239,7 @@ resume tokens: reconnect and refetch, even if the new `bootId` matches.
 | `sessions`         | None            | Affected user       | Session IDs on login, revocation or detected expiry.                                                                     |
 | `preferences`      | None            | Affected user       | Changed preference keys after a saved update.                                                                            |
 | `saved-queue`      | None            | Affected user       | `"*"` after a saved client queue write. Refetch `/me/queue`.                                                             |
+| `personal`         | None            | Affected user       | Catalog item IDs after a native star, unstar or rating write. Refetch the affected detail and listings.                  |
 
 ## Endpoint reference
 
@@ -584,6 +587,13 @@ own limit. The log uses a cursor and the player queue uses its own window.
 ```ts
 type Page = { total: number; offset: number; limit: number };
 type IndexEntry = { key: string; label: string; offset: number; count: number };
+type Personal = {
+  isStarred: boolean;
+  starredAtMs: number | null;
+  rating: number | null;
+  playCount: number;
+  lastPlayedAtMs: number | null;
+};
 type Artwork = {
   url: string;
   version: string;
@@ -620,6 +630,7 @@ type Song = {
   contentType: string;
   metadata: SongMetadata | null;
   artwork: Artwork | null;
+  personal: Personal;
 };
 type SongMetadata = {
   bitRateKbps: number | null;
@@ -681,6 +692,7 @@ type Album = {
     explicit: 'explicit' | 'clean' | null;
     discTitles: { disc: number; title: string }[];
   } | null;
+  personal: Personal;
 };
 type Artist = {
   id: string;
@@ -691,6 +703,7 @@ type Artist = {
   sortName: string | null;
   albumCount: number;
   artwork: Artwork | null;
+  personal: Personal;
 };
 ```
 
@@ -704,7 +717,12 @@ any path prefix or query. Never construct a media URL from an ID or a route
 template. Artwork dimensions are in pixels; `thumbHash` is base64
 and `dominantColor` is a hex color. These optional facts may become
 available after the image URL first appears. Use the returned `url`.
-The `various` and `unknown` artist groups have null names and artwork.
+`personal` belongs to the calling account. Unstarred items have
+`starredAtMs: null`, unrated items have `rating: null`, and unplayed items
+have `playCount: 0` and `lastPlayedAtMs: null`. The `personal` feature
+advertises the fields, browse filters and mutation routes. The
+`various` and `unknown` artist groups have null names and artwork, empty
+personal facts, and do not accept star or rating writes.
 Index entries use uppercase initials (or `#`) or the keys `various` and
 `unknown`; entry offsets are zero-based in the full result order.
 
@@ -735,14 +753,34 @@ empty list for that category. Catalog cache.
 | `seed`               | Nonempty string required for `sort=random` and rejected for all other sorts. Reuse the seed and filters for subsequent pages of the same random order.            |
 | `genre`              | Nonempty genre name to filter by, independent of sort.                                                                                                            |
 | `fromYear`, `toYear` | Inclusive lower and upper year bounds, each a nonnegative safe integer. If both are provided, `fromYear` must not exceed `toYear`.                                |
+| `isStarred`          | `true` includes only starred items; `false` includes only unstarred items. Omit to include both.                                                                  |
+| `minRating`          | Integer 1-5. Includes items the caller rated at or above this value; unrated items are omitted.                                                                   |
 
 200 `Page & {songs: Song[], ignoredArticles: string[] | null, index:
 IndexEntry[] | null}`. Catalog cache.
+Both personal filters apply before paging and indexing and can be combined.
 
 #### `GET /api/v1/songs/{id}`
 
 **Signed in.** Read the song by ID. 200 `{song: Song}`; unknown ID gives
 `not_found`. Catalog cache.
+
+#### `PUT /api/v1/songs/{id}/star`
+
+**Signed in.** Star the song for the caller. No body or JSON `{}`.
+200 `{personal: Personal}`. Unknown song gives `not_found`. Emits `personal`.
+
+#### `DELETE /api/v1/songs/{id}/star`
+
+**Signed in.** Unstar the song for the caller. 204, no body; unknown
+song gives `not_found`. Emits `personal`.
+
+#### `PUT /api/v1/songs/{id}/rating`
+
+**Signed in.** Set the caller's rating with `{rating: number | null}`.
+Use an integer from 1 to 5, or `null` to clear it. 200 `{personal: Personal}`.
+An invalid or missing value gives `invalid_field` for `rating`; an unknown
+song gives `not_found`. Emits `personal`.
 
 #### `GET /api/v1/songs/{id}/lyrics`
 
@@ -872,6 +910,22 @@ restricts the result to that source. 200 `{album: Album & {songs: Song[]}}`
 with no track paging. Absent or out-of-scope album gives `not_found`.
 Catalog cache.
 
+#### `PUT /api/v1/albums/{id}/star`
+
+**Signed in.** Star the album for the caller. No body or JSON `{}`.
+200 `{personal: Personal}`. Unknown album gives `not_found`. Emits `personal`.
+
+#### `DELETE /api/v1/albums/{id}/star`
+
+**Signed in.** Unstar the album for the caller. 204, no body; unknown
+album gives `not_found`. Emits `personal`.
+
+#### `PUT /api/v1/albums/{id}/rating`
+
+**Signed in.** Set or clear the caller's album rating. Same JSON,
+validation, response and event as the song rating route. Unknown album
+gives `not_found`.
+
 #### `GET /api/v1/albums/{id}/mix`
 
 **Signed in.** Generate a mix from an album seed. Same query parameters,
@@ -881,7 +935,7 @@ identify an album, not a song.
 #### `GET /api/v1/artists`
 
 **Signed in.** Browse album artist groups. Accepts `libraryId`, `offset`,
-`limit`, `natural`, `sortTags`, `index`, and `sort=name` (default) or
+`limit`, `natural`, `sortTags`, `index`, `isStarred`, `minRating`, and `sort=name` (default) or
 `sort=-name`. 200 `Page & {artists: Artist[], ignoredArticles:
 string[] | null, index: IndexEntry[] | null}`. Catalog cache.
 
@@ -891,10 +945,28 @@ string[] | null, index: IndexEntry[] | null}`. Catalog cache.
 `unknown`). Accepts `libraryId` for a scoped view. 200 `{artist: Artist}`;
 unknown or out-of-scope group gives `not_found`. Catalog cache.
 
+#### `PUT /api/v1/artists/{id}/star`
+
+**Signed in.** Star a catalog artist for the caller. No body or JSON `{}`.
+200 `{personal: Personal}`. Unknown IDs and reserved groups give
+`not_found`. Emits `personal`.
+
+#### `DELETE /api/v1/artists/{id}/star`
+
+**Signed in.** Unstar a catalog artist for the caller. 204, no body.
+Unknown IDs and reserved groups give `not_found`. Emits `personal`.
+
+#### `PUT /api/v1/artists/{id}/rating`
+
+**Signed in.** Set or clear the caller's artist rating. Same JSON,
+validation, response and event as the song rating route. Unknown IDs
+and reserved groups give `not_found`.
+
 #### `GET /api/v1/artists/{id}/albums`
 
 **Signed in.** List albums for an artist or reserved group. Same query
-parameters as `GET /api/v1/artists`. 200 `Page & {albums: Album[],
+parameters as `GET /api/v1/artists` except `isStarred` and `minRating`.
+200 `Page & {albums: Album[],
 ignoredArticles: string[] | null, index: IndexEntry[] | null}`. Unknown or
 out-of-scope group gives `not_found`. Catalog cache.
 

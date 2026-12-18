@@ -19,10 +19,12 @@ export default async function (request: HatRequest, context: HatContext) {
     request.params.id,
     query,
   ], {
-    albums: await Promise.all(page.rows.map(browseArtwork(context).album)),
+    albums: await Promise.all(
+      page.rows.map(browseArtwork(context, { albums: page.rows }).album),
+    ),
     total: page.total,
     offset: query.offset,
     limit: query.limit,
     ...indexPayload(page.index, query.ignoredArticles),
-  });
+  }, context);
 }

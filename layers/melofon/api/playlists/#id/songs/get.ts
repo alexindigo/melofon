@@ -12,7 +12,9 @@ export default async function (request: HatRequest, context: HatContext) {
   );
   if (!page) fail(404, 'not_found', 'Playlist not found');
   return Response.json({
-    songs: await Promise.all(page.rows.map(browseArtwork(context).song)),
+    songs: await Promise.all(
+      page.rows.map(browseArtwork(context, { songs: page.rows }).song),
+    ),
     ...query,
     total: page.total,
   }, { headers: { 'Cache-Control': 'private, no-store' } });

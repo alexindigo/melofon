@@ -17,30 +17,54 @@ import type {
 import { artworkFacts } from './artwork-facts.ts';
 import { songMediaUrls } from './media-urls.ts';
 import { instantMs } from './time.ts';
+import { loadPersonal, personalPayload } from './personal.ts';
 
 /** Share one lazy-facts budget and source deduplication across the whole reply. */
-export function browseArtwork(context: HatContext) {
+export function browseArtwork(
+  context: HatContext,
+  rows: {
+    songs?: SongRow[];
+    albums?: AlbumRow[];
+    artists?: ArtistGroupRow[];
+  } = {},
+) {
   const artwork = artworkFacts(context);
   let prefix: Promise<string> | undefined;
+  let personal: ReturnType<typeof loadPersonal> | undefined;
   function mediaPrefix() {
     return prefix ??= context.app.publicAddress.prefix();
   }
+  function personalFacts() {
+    return personal ??= loadPersonal(context, {
+      songs: rows.songs?.map((song) => song.id),
+      albums: rows.albums?.map((album) => album.id),
+      artists: rows.artists?.flatMap((artist) =>
+        artist.id === null ? [] : [artist.id]
+      ),
+    });
+  }
+  async function songPayload(song: SongRow) {
+    return {
+      ...songDetail(song, await mediaPrefix()),
+      personal: (await personalFacts())('song', song.id),
+      artwork: await artwork({ kind: 'song', id: song.id }),
+    };
+  }
   return {
-    async song(song: SongRow) {
-      return {
-        ...songDetail(song, await mediaPrefix()),
-        artwork: await artwork({ kind: 'song', id: song.id }),
-      };
-    },
+    song: songPayload,
     async album(album: AlbumRow) {
       return {
         ...albumSummary(album),
+        personal: (await personalFacts())('album', album.id),
         artwork: await artwork({ kind: 'album', id: album.id }),
       };
     },
     async artist(artist: ArtistGroupRow) {
       return {
         ...artistSummary(artist),
+        personal: artist.id === null
+          ? personalPayload()
+          : (await personalFacts())('artist', artist.id),
         artwork: artist.kind === 'artist'
           ? await artwork({ kind: 'artist', id: artist.id! })
           : null,
@@ -48,8 +72,8 @@ export function browseArtwork(context: HatContext) {
     },
     async video(song: SongRow, details: VideoDetails | null) {
       return {
-        ...videoDetail(song, details, await mediaPrefix()),
-        artwork: await artwork({ kind: 'song', id: song.id }),
+        ...await songPayload(song),
+        details: videoFacts(details),
       };
     },
     async playlist(playlist: PlaylistRow) {
@@ -274,17 +298,6 @@ function mediaTrack(track: MediaTrack) {
     language: track.language,
     title: track.title,
     channels: track.channels ?? null,
-  };
-}
-
-export function videoDetail(
-  song: SongRow,
-  details: VideoDetails | null,
-  prefix: string,
-) {
-  return {
-    ...songDetail(song, prefix),
-    details: videoFacts(details),
   };
 }
 

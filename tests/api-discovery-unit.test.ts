@@ -10,7 +10,7 @@ import {
 Deno.test('withApiIdentity adds API discovery separately from the build version', () => {
   assertEquals(withApiIdentity({ version: '0.1.0' }), {
     version: '0.1.0',
-    api: { version: 1, features: ['podcasts-write', 'shares'] },
+    api: { version: 1, features: ['podcasts-write', 'shares', 'personal'] },
   });
 });
 

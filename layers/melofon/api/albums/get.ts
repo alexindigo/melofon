@@ -12,7 +12,9 @@ export default async function (request: HatRequest, context: HatContext) {
   const query = await browsePageQuery(request, context, 'albums');
   const page = await core(() => context.app.library.albumsPage(query));
   const body = {
-    albums: await Promise.all(page.rows.map(browseArtwork(context).album)),
+    albums: await Promise.all(
+      page.rows.map(browseArtwork(context, { albums: page.rows }).album),
+    ),
     total: page.total,
     offset: query.offset,
     limit: query.limit,
@@ -23,5 +25,11 @@ export default async function (request: HatRequest, context: HatContext) {
       headers: { 'Cache-Control': 'private, no-store' },
     });
   }
-  return catalogResponse(request, page.revision, ['albums', 1, query], body);
+  return catalogResponse(
+    request,
+    page.revision,
+    ['albums', 1, query],
+    body,
+    context,
+  );
 }

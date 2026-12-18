@@ -88,7 +88,7 @@ Deno.test('API browse cache: cookie/Bearer weak validators, lists, wildcard and 
     const cross = await cached(
       await f.get(paths[1], admin.credential, { 'If-None-Match': tags[0] }),
     );
-    assertEquals(cross.etag, tags[1]);
+    assertNotEquals(cross.etag, tags[1]);
   } finally {
     await f.close();
   }

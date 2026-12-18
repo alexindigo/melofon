@@ -5,6 +5,7 @@ import type {
   CatalogIndexEntry,
   HatContext,
   HatRequest,
+  PersonalFilter,
   PlaylistPageOptions,
   SongRow,
 } from './types.ts';
@@ -57,6 +58,22 @@ function booleanOption(params: URLSearchParams, key: string) {
     invalidField(key, `Invalid ${key}`);
   }
   return { [key]: raw === 'true' };
+}
+
+const personalKeys = ['isStarred', 'minRating'];
+
+export function personalFilter(
+  params: URLSearchParams,
+  userId: string,
+): PersonalFilter | undefined {
+  if (!personalKeys.some((key) => params.has(key))) return undefined;
+  return {
+    userId,
+    ...booleanOption(params, 'isStarred'),
+    ...(params.has('minRating')
+      ? { minRating: browseInteger(params, 'minRating', 0, 1, 5) }
+      : {}),
+  };
 }
 
 function nameOptions(params: URLSearchParams) {
@@ -220,6 +237,7 @@ export async function namePageQuery(
   request: HatRequest,
   context: HatContext,
   extended = false,
+  withPersonalFilter = false,
 ): Promise<ArtistPageOptions> {
   const params = browseQuery(request, [
     'libraryId',
@@ -228,6 +246,7 @@ export async function namePageQuery(
     'sort',
     'natural',
     ...(extended ? ['sortTags', 'index'] : []),
+    ...(withPersonalFilter ? personalKeys : []),
   ]);
   const sort = params.get('sort') ?? 'name';
   if (sort !== 'name' && !(extended && sort === '-name')) {
@@ -238,6 +257,9 @@ export async function namePageQuery(
     ...(extended
       ? pageOptions(params, 'name')
       : booleanOption(params, 'natural')),
+    ...(withPersonalFilter
+      ? { personalFilter: personalFilter(params, context.state.user.id) }
+      : {}),
   };
 }
 
@@ -287,6 +309,7 @@ export async function browsePageQuery(
     'natural',
     'sortTags',
     'index',
+    ...personalKeys,
   ]);
   const rawSort = params.get('sort') ?? 'name';
   const sort = rawSort.startsWith('-') ? rawSort.slice(1) : rawSort;
@@ -326,6 +349,7 @@ export async function browsePageQuery(
     genre,
     fromYear,
     toYear,
+    personalFilter: personalFilter(params, context.state.user.id),
   };
 }
 
