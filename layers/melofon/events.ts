@@ -24,7 +24,16 @@ const collections = {
   savedQueue: ['saved-queue'],
 } as const;
 
-type Collection = typeof collections[keyof typeof collections][0];
+// Core already publishes entity keys with library changes. Project only the
+// allow-listed keys, using the same audience as the source library event.
+const libraryCollections = {
+  playlists: 'playlists',
+  radioStations: 'radio-stations',
+} as const;
+
+type Collection =
+  | typeof collections[keyof typeof collections][0]
+  | typeof libraryCollections[keyof typeof libraryCollections];
 
 export interface Invalidation {
   ids: string[] | '*';
@@ -54,6 +63,19 @@ export function projectEvents(
     events.push(projectEvent('episodes', ids.episodes)!);
   }
   return events;
+}
+
+export function mergeLibraryEvents(
+  target: PendingEvents,
+  keys: Record<string, string[]> | undefined,
+  maxIds: number,
+) {
+  for (const [key, collection] of Object.entries(libraryCollections)) {
+    const ids = keys?.[key];
+    if (ids?.length) {
+      mergeEvent(target, collection, { ids, aspects: [] }, maxIds);
+    }
+  }
 }
 
 export function mergeEvent(

@@ -1,5 +1,5 @@
 import { assert, assertEquals } from '@std/assert';
-import { apiFixture, error } from './helpers/api.ts';
+import { apiFixture, error, unixMs } from './helpers/api.ts';
 import { tagged } from './helpers/tagged.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { createLibrary } from '../src/library.ts';
@@ -91,6 +91,281 @@ async function fixture() {
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
+
+async function playlistWrite(response: Response, status: number) {
+  assertEquals(response.status, status, await response.clone().text());
+  assertEquals(response.headers.get('cache-control'), 'private, no-store');
+  const body = await response.json();
+  assertEquals(Object.keys(body), ['playlist']);
+  assertEquals(typeof body.playlist.id, 'string');
+  unixMs(body.playlist.createdAtMs);
+  unixMs(body.playlist.updatedAtMs);
+  return body.playlist;
+}
+
+async function removePlaylistOccurrence(
+  f: Fixture,
+  path: string,
+  credential: string,
+) {
+  return await f.request(path, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${credential}` },
+  });
+}
+
+async function emptyPlaylistWrite(response: Response) {
+  assertEquals(response.status, 204, await response.clone().text());
+  assertEquals(response.headers.get('cache-control'), 'private, no-store');
+  assertEquals(await response.text(), '');
+}
+
+Deno.test('API playlist writes: create, patch metadata, append, remove, replace and delete persist', async () => {
+  const f = await fixture();
+  try {
+    const owner = await f.login('bearer', 'alice', 'password-alice');
+    const { credential } = owner;
+    const admin = (await f.login('bearer')).credential;
+    const root = '/api/v1/playlists';
+    const { id } = await playlistWrite(
+      await f.json(
+        root,
+        'POST',
+        {
+          name: 'My mix',
+          comment: 'First note',
+          songIds: [f.one.id, 'missing', f.two.id, f.one.id],
+        },
+        credential,
+        null,
+      ),
+      201,
+    );
+    const path = `${root}/${id}`;
+    const detail = await playlistWrite(await f.get(path, credential), 200);
+    assertEquals(detail.owner, { id: owner.body.me.id, username: 'alice' });
+    assertEquals(
+      [detail.name, detail.comment, detail.isPublic, detail.songCount],
+      ['My mix', 'First note', false, 3],
+    );
+    assertEquals(
+      await playlistWrite(
+        await f.json(path, 'PATCH', {
+          name: 'Renamed',
+          isPublic: true,
+          comment: null,
+        }, admin),
+        200,
+      ),
+      {
+        ...detail,
+        name: 'Renamed',
+        comment: null,
+        isPublic: true,
+        updatedAtMs:
+          (await (await f.get(path, credential)).json()).playlist.updatedAtMs,
+      },
+    );
+    const songsPath = `${path}/songs`;
+    const appended = await playlistWrite(
+      await f.json(songsPath, 'POST', {
+        songIds: [f.two.id],
+      }, admin),
+      200,
+    );
+    assertEquals(appended.songCount, 4);
+    await emptyPlaylistWrite(
+      await removePlaylistOccurrence(f, `${songsPath}?indexes=0,2`, admin),
+    );
+    assertEquals(
+      ids((await (await f.get(songsPath, credential)).json()).songs),
+      [
+        f.two.id,
+        f.two.id,
+      ],
+    );
+    const replaced = await playlistWrite(
+      await f.json(songsPath, 'POST', {
+        songIds: [f.one.id, f.one.id, f.two.id],
+        replace: true,
+      }, admin),
+      200,
+    );
+    assertEquals(replaced.songCount, 3);
+    assertEquals(
+      ids((await (await f.get(songsPath, credential)).json()).songs),
+      [
+        f.one.id,
+        f.one.id,
+        f.two.id,
+      ],
+    );
+    const cleared = await playlistWrite(
+      await f.json(songsPath, 'PATCH', {
+        songIds: [],
+      }, admin),
+      200,
+    );
+    assertEquals(cleared.songCount, 0);
+    assertEquals((await (await f.get(songsPath, credential)).json()).songs, []);
+    await emptyPlaylistWrite(await removePlaylistOccurrence(f, path, admin));
+    await error(await f.get(path, credential), 404, 'not_found');
+    await error(
+      await removePlaylistOccurrence(f, path, admin),
+      404,
+      'not_found',
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('API playlist writes validate fields and distinguish invisible from visible read-only playlists', async () => {
+  const f = await fixture();
+  try {
+    const root = '/api/v1/playlists';
+    const alice =
+      (await f.login('bearer', 'alice', 'password-alice')).credential;
+    const own = `${root}/${f.own.id}`;
+    const songs = `${own}/songs`;
+    await error(
+      await f.json(root, 'POST', { name: 'Anon' }),
+      401,
+      'unauthenticated',
+    );
+    for (
+      const [body, field] of [
+        [{ name: ' ' }, 'name'],
+        [{ name: 'bad\0name' }, 'name'],
+        [{ name: 'Mix', isPublic: 'true' }, 'isPublic'],
+        [{ name: 'Mix', comment: 10 }, 'comment'],
+        [{ name: 'Mix', comment: 'bad\0comment' }, 'comment'],
+        [{ name: 'Mix', songIds: null }, 'songIds'],
+        [{ name: 'Mix', songIds: [12] }, 'songIds'],
+      ] as const
+    ) {
+      await error(
+        await f.json(root, 'POST', body, alice),
+        400,
+        'invalid_field',
+        field,
+      );
+    }
+    await error(
+      await f.json(own, 'PATCH', { owner: 'bob' }, alice),
+      400,
+      'unknown_field',
+      'owner',
+    );
+    await error(
+      await f.json(songs, 'POST', { songIds: [], replace: 1 }, alice),
+      400,
+      'invalid_field',
+      'replace',
+    );
+    for (
+      const search of [
+        '',
+        '?indexes=-1',
+        '?indexes=',
+        '?indexes=0,',
+        '?indexes=0&indexes=1',
+        '?indexes=9007199254740992',
+      ]
+    ) {
+      await error(
+        await removePlaylistOccurrence(f, songs + search, alice),
+        400,
+        'invalid_field',
+        'indexes',
+      );
+    }
+    await error(
+      await removePlaylistOccurrence(f, songs + '?index=0', alice),
+      400,
+      'unknown_field',
+      'index',
+    );
+    for (
+      const [id, status, code] of [
+        [f.publicOne.id, 403, 'forbidden'],
+        [f.privateOther.id, 404, 'not_found'],
+        ['missing', 404, 'not_found'],
+        ['%00', 404, 'not_found'],
+      ] as const
+    ) {
+      const path = `${root}/${id}`;
+      await error(
+        await f.json(path, 'PATCH', { name: 'Denied' }, alice),
+        status,
+        code,
+      );
+      await error(
+        await f.json(`${path}/songs`, 'POST', { songIds: [] }, alice),
+        status,
+        code,
+      );
+      await error(
+        await f.json(`${path}/songs`, 'PATCH', { songIds: [] }, alice),
+        status,
+        code,
+      );
+      await error(
+        await removePlaylistOccurrence(f, `${path}/songs?indexes=0`, alice),
+        status,
+        code,
+      );
+      await error(await removePlaylistOccurrence(f, path, alice), status, code);
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('API playlist M3U: visible occurrences use credential-free prefixed stream URLs', async () => {
+  const f = await fixture();
+  try {
+    await f.state.set('server.baseUrl', `${f.origin}/music`);
+    const alice =
+      (await f.login('cookie', 'alice', 'password-alice')).credential;
+    const root = '/music/api/v1';
+    const { song } = await (await f.get(`${root}/songs/${f.one.id}`, alice))
+      .json();
+    const path = `${root}/playlists/${f.own.id}/m3u`;
+    await error(await f.get(path), 401, 'unauthenticated');
+    const response = await f.get(path, alice, { 'If-None-Match': '*' });
+    assertEquals(response.status, 200);
+    assertEquals(
+      response.headers.get('content-type'),
+      'audio/x-mpegurl; charset=utf-8',
+    );
+    assertEquals(response.headers.get('cache-control'), 'private, no-store');
+    assertEquals(
+      await response.text(),
+      [
+        '#EXTM3U',
+        `${f.origin}${song.streamUrl}`,
+        `${f.origin}${song.streamUrl}`,
+        '',
+      ].join('\n'),
+    );
+    const empty = await f.get(`${root}/playlists/${f.empty.id}/m3u`, alice);
+    assertEquals(await empty.text(), '#EXTM3U\n');
+    await error(
+      await f.get(`${root}/playlists/${f.privateOther.id}/m3u`, alice),
+      404,
+      'not_found',
+    );
+    await error(
+      await f.get(`${path}?offset=0`, alice),
+      400,
+      'unknown_field',
+      'offset',
+    );
+  } finally {
+    await f.close();
+  }
+});
 
 Deno.test('API playlists: page visible playlists and ordered song occurrences', async () => {
   const f = await fixture();

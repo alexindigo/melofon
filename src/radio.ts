@@ -10,21 +10,33 @@ import { type Log, scopedLog } from './logging.ts';
 import type { LookupNetwork } from './lookups/net.ts';
 import { createCommandLane } from './command-authority.ts';
 
-export type StationResult = StationRow | { invalid: string };
+type InvalidStation = { invalid: string; field: keyof StationInput };
+export type StationResult = StationRow | InvalidStation;
 
-function validate(input: StationInput): StationInput | { invalid: string } {
+function validate(input: StationInput): StationInput | InvalidStation {
   const name = input.name.trim();
-  if (!name) return { invalid: 'Station name must not be empty' };
+  if (!name) {
+    return { invalid: 'Station name must not be empty', field: 'name' };
+  }
+  if (name.includes('\0')) {
+    return { invalid: 'Station name must not contain NUL', field: 'name' };
+  }
   for (const key of ['streamUrl', 'homePageUrl'] as const) {
     const value = input[key];
     if (value === null && key === 'homePageUrl') continue;
     try {
       const url = new URL(value!);
-      if (!['http:', 'https:'].includes(url.protocol) || !url.hostname) {
+      if (
+        !['http:', 'https:'].includes(url.protocol) || !url.hostname ||
+        value?.includes('\0')
+      ) {
         throw new Error();
       }
     } catch {
-      return { invalid: `${key} must be an absolute http or https URL` };
+      return {
+        invalid: `${key} must be an absolute http or https URL`,
+        field: key,
+      };
     }
   }
   return { ...input, name };
@@ -79,6 +91,18 @@ export function createRadio(store: Store, options: {
     tail = result.catch(() => {});
     return result;
   }
+
+  async function saveStation(before: StationRow, input: StationInput) {
+    const { id, streamUrl } = before;
+    const moved = streamUrl !== input.streamUrl;
+    const old = moved ? await store.radio.streamArtwork(id) : null;
+    if (moved) revoke(id);
+    const updated = await store.radio.update(id, input);
+    if (updated && old && files) await files.retire(old);
+    if (updated) changed(id);
+    return updated;
+  }
+
   return {
     list: () => store.radio.list(),
     page: store.radio.page,
@@ -286,13 +310,26 @@ export function createRadio(store: Store, options: {
       if ('invalid' in checked) return checked;
       return await serial(async () => {
         const before = await store.radio.get(id);
-        const moved = before && before.streamUrl !== checked.streamUrl;
-        const old = moved ? await store.radio.streamArtwork(id) : null;
-        if (moved) revoke(id);
-        const updated = await store.radio.update(id, checked);
-        if (updated && old && files) await files.retire(old);
-        if (updated) changed(id);
-        return updated;
+        return before && await saveStation(before, checked);
+      });
+    },
+    patch(
+      id: string,
+      changes: Partial<StationInput>,
+    ): Promise<StationResult | null> {
+      // Merge omitted fields in the same lane as station and artwork writes.
+      return serial(async () => {
+        const before = await store.radio.get(id);
+        if (!before) return null;
+        const checked = validate({
+          name: changes.name ?? before.name,
+          streamUrl: changes.streamUrl ?? before.streamUrl,
+          homePageUrl: changes.homePageUrl === undefined
+            ? before.homePageUrl
+            : changes.homePageUrl,
+        });
+        if ('invalid' in checked) return checked;
+        return await saveStation(before, checked);
       });
     },
     async delete(id: string): Promise<boolean> {

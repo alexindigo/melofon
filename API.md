@@ -179,6 +179,9 @@ sending its new options. Ignore feature names you do not recognize.
 `shares` advertises share management routes. `sharing.enabled` controls whether
 those routes are available at runtime.
 
+`playlists-write` advertises playlist mutations and M3U export.
+`radio-write` advertises creation, updates and deletion of radio stations.
+
 ## Events
 
 ### `GET /api/v1/events`
@@ -216,31 +219,33 @@ role. A revocation, password change, or detected expiry can close a
 socket with code 4401 and reason `signed_out`. There are no replay or
 resume tokens: reconnect and refetch, even if the new `bootId` matches.
 
-| Name               | Aspect          | Audience            | Payload and trigger                                                                                                      |
-| ------------------ | --------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `players`          | `list`          | All signed-in users | Player IDs on create, rename, delete or default change. Refetch the list (a default change affects other rows too).      |
-| `players`          | `state`         | All                 | Player IDs on transport, position anchor, current item or default changes.                                               |
-| `players`          | `options`       | All                 | Player IDs on playback mode writes, shuffle method changes on shuffled players, copied modes or default changes.         |
-| `players`          | `volume`        | All                 | Player IDs on player/speaker level or default changes.                                                                   |
-| `queue`            | None            | All                 | Player IDs on queue edits, changed media facts or queue version, or default changes.                                     |
-| `speakers`         | None            | All                 | Broad output invalidation, e.g. discovery, configuration, membership, pairing or preparation changes.                    |
-| `now-playing`      | None            | All                 | Broad household view invalidation: client reports, expiry, current item/clock/attribution or displayed speaker changes.  |
-| `libraries`        | `catalog`       | All                 | Broad catalog invalidation: committed catalog, library source, order, reference facts, radio artwork or podcast changes. |
-| `podcasts`         | None            | All                 | Channel IDs on subscription, refresh completion or failure, download status or artwork changes, and removal.             |
-| `podcast-episodes` | None            | All                 | Episode IDs for download or deletion changes; broad invalidation for channel-wide changes.                               |
-| `shares`           | None            | Owner and admins    | Share IDs on creation, update or deletion.                                                                               |
-| `libraries`        | `configuration` | Admins              | Source IDs when library configuration or scan availability changes.                                                      |
-| `scans`            | None            | Admins              | Broad scan start, progress and finish invalidations.                                                                     |
-| `hats`             | None            | Admins              | Broad installed/active hat registry change.                                                                              |
-| `settings`         | None            | Admins              | Changed setting keys.                                                                                                    |
-| `plugins`          | None            | Admins              | Changed plugin IDs, including lifecycle state changes.                                                                   |
-| `users`            | None            | Admins              | Changed account IDs.                                                                                                     |
-| `me`               | None            | Affected user       | That user's ID when account facts change.                                                                                |
-| `sessions`         | None            | Affected user       | Session IDs on login, revocation or detected expiry.                                                                     |
-| `preferences`      | None            | Affected user       | Changed preference keys after a saved update.                                                                            |
-| `saved-queue`      | None            | Affected user       | `"*"` after a saved client queue write. Refetch `/me/queue`.                                                             |
-| `personal`         | None            | Affected user       | Catalog item IDs after a native star, unstar or rating write. Refetch the affected detail and listings.                  |
-| `bookmarks`        | None            | Affected user       | Song IDs after a native bookmark write or deletion. Refetch `/me/bookmarks`.                                             |
+| Name               | Aspect          | Audience            | Payload and trigger                                                                                                        |
+| ------------------ | --------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `players`          | `list`          | All signed-in users | Player IDs on create, rename, delete or default change. Refetch the list (a default change affects other rows too).        |
+| `players`          | `state`         | All                 | Player IDs on transport, position anchor, current item or default changes.                                                 |
+| `players`          | `options`       | All                 | Player IDs on playback mode writes, shuffle method changes on shuffled players, copied modes or default changes.           |
+| `players`          | `volume`        | All                 | Player IDs on player/speaker level or default changes.                                                                     |
+| `queue`            | None            | All                 | Player IDs on queue edits, changed media facts or queue version, or default changes.                                       |
+| `speakers`         | None            | All                 | Broad output invalidation, e.g. discovery, configuration, membership, pairing or preparation changes.                      |
+| `now-playing`      | None            | All                 | Broad household view invalidation: client reports, expiry, current item/clock/attribution or displayed speaker changes.    |
+| `libraries`        | `catalog`       | Affected readers    | Broad catalog invalidation: committed catalog, library source, order, reference facts, radio, playlist or podcast changes. |
+| `playlists`        | None            | Visible readers     | Playlist IDs after creation, edits or deletion. Public before or after the write: all. Otherwise: owner and admins.        |
+| `radio-stations`   | None            | All                 | Station IDs on creation, edits, deletion or artwork changes.                                                               |
+| `podcasts`         | None            | All                 | Channel IDs on subscription, refresh completion or failure, download status or artwork changes, and removal.               |
+| `podcast-episodes` | None            | All                 | Episode IDs for download or deletion changes; broad invalidation for channel-wide changes.                                 |
+| `shares`           | None            | Owner and admins    | Share IDs on creation, update or deletion.                                                                                 |
+| `libraries`        | `configuration` | Admins              | Source IDs when library configuration or scan availability changes.                                                        |
+| `scans`            | None            | Admins              | Broad scan start, progress and finish invalidations.                                                                       |
+| `hats`             | None            | Admins              | Broad installed/active hat registry change.                                                                                |
+| `settings`         | None            | Admins              | Changed setting keys.                                                                                                      |
+| `plugins`          | None            | Admins              | Changed plugin IDs, including lifecycle state changes.                                                                     |
+| `users`            | None            | Admins              | Changed account IDs.                                                                                                       |
+| `me`               | None            | Affected user       | That user's ID when account facts change.                                                                                  |
+| `sessions`         | None            | Affected user       | Session IDs on login, revocation or detected expiry.                                                                       |
+| `preferences`      | None            | Affected user       | Changed preference keys after a saved update.                                                                              |
+| `saved-queue`      | None            | Affected user       | `"*"` after a saved client queue write. Refetch `/me/queue`.                                                               |
+| `personal`         | None            | Affected user       | Catalog item IDs after a native star, unstar or rating write. Refetch the affected detail and listings.                    |
+| `bookmarks`        | None            | Affected user       | Song IDs after a native bookmark write or deletion. Refetch `/me/bookmarks`.                                               |
 
 ## Endpoint reference
 
@@ -1119,6 +1124,61 @@ are preserved; missing catalog tracks are omitted before counting and paging.
 Unknown and invisible playlists give `not_found`. `Cache-Control: private,
 no-store`.
 
+#### `POST /api/v1/playlists`
+
+**Signed in.** Create a playlist owned by the caller. Send
+`{name: string, isPublic?: boolean, comment?: string | null, songIds?: string[]}`.
+Name must be nonblank. The defaults are private, no comment and no songs.
+Song IDs are stored in the supplied order with duplicates kept. Missing
+catalog songs are omitted on read. 201 `{playlist: Playlist}`.
+Emits `playlists` and `libraries` (`catalog`), with the playlist audience.
+
+#### `PATCH /api/v1/playlists/{id}`
+
+**Owner or admin.** Send `{name?: string, isPublic?: boolean, comment?: string | null}`.
+Omitted fields stay unchanged; `comment: null` clears the comment.
+200 `{playlist: Playlist}`. A visible playlist owned by another account gives
+403 `forbidden` to a non-admin. A missing or invisible playlist gives 404
+`not_found`. Emits `playlists` and `libraries` (`catalog`).
+
+#### `DELETE /api/v1/playlists/{id}`
+
+**Owner or admin.** Delete the playlist. No request body. 204, no response
+body. Same ownership and visibility errors as playlist PATCH.
+Emits `playlists` and `libraries` (`catalog`).
+
+#### `POST /api/v1/playlists/{id}/songs`
+
+**Owner or admin.** Send `{songIds: string[], replace?: boolean}`. Appends
+by default; `replace: true` replaces the entire order. Duplicates are kept.
+200 `{playlist: Playlist}`. Same ownership and visibility errors as playlist
+PATCH. Emits `playlists` and `libraries` (`catalog`).
+
+#### `PATCH /api/v1/playlists/{id}/songs`
+
+**Owner or admin.** Send `{songIds: string[]}` to replace the entire order.
+An empty array clears the playlist. 200 `{playlist: Playlist}`.
+Same ownership and visibility errors as playlist PATCH.
+Emits `playlists` and `libraries` (`catalog`).
+
+#### `DELETE /api/v1/playlists/{id}/songs`
+
+**Owner or admin.** Send `?indexes=0,2` with no body. Positions are
+nonnegative safe integers in the full, unpaged visible song list before any
+removal. Repeats remove an occurrence once, out-of-range positions are
+ignored, and missing catalog occurrences are kept. 204, no body.
+Same ownership and visibility errors as playlist PATCH.
+Emits `playlists` and `libraries` (`catalog`).
+
+#### `GET /api/v1/playlists/{id}/m3u`
+
+**Signed in.** Export a visible playlist as `audio/x-mpegurl; charset=utf-8`.
+The M3U contains absolute native stream URLs in playlist order, preserves
+duplicates and skips missing catalog songs. The URLs include the serving
+prefix and no credentials; authenticate each stream request separately.
+Missing and invisible playlists give 404 `not_found`.
+`Cache-Control: private, no-store`.
+
 #### `GET /api/v1/shares`
 
 **Signed in.** Page through the caller's shares; admins see all shares.
@@ -1296,6 +1356,28 @@ type RadioStation = {
 **Signed in.** Read a saved station. 200 `{radioStation: RadioStation}`;
 unknown station gives `not_found`. Catalog cache.
 
+#### `POST /api/v1/radio-stations`
+
+**Signed in (either role).** Create a shared station. Send
+`{name: string, streamUrl: string, homePageUrl?: string | null}`.
+The name is trimmed and must be nonblank. URLs must be absolute HTTP or
+HTTPS URLs; a missing home page defaults to `null`. 201
+`{radioStation: RadioStation}`. Emits `radio-stations` and `libraries` (`catalog`).
+
+#### `PATCH /api/v1/radio-stations/{id}`
+
+**Signed in (either role).** Send
+`{name?: string, streamUrl?: string, homePageUrl?: string | null}`.
+Omitted fields are unchanged. `homePageUrl: null` clears the home page.
+200 `{radioStation: RadioStation}`. An unknown station gives `not_found`.
+Emits `radio-stations` and `libraries` (`catalog`).
+
+#### `DELETE /api/v1/radio-stations/{id}`
+
+**Signed in (either role).** Delete the shared station and its artwork.
+No request body. 204, no response body; an unknown station gives
+`not_found`. Emits `radio-stations` and `libraries` (`catalog`).
+
 #### `PUT /api/v1/radio-stations/{id}/artwork`
 
 **Signed in (either role).** Replace the station's artwork with raw
@@ -1318,14 +1400,14 @@ The uploaded source normally has `sourceKind: "radioUpload"`. Other known
 source kinds are `embedded`, `albumFile`, `albumCandidate`, `artistPhoto`,
 `playlist`, `podcast`, `radioStream` and `radioName`. This
 write returns more descriptor fields than the browse `Artwork` shape.
-Emits `libraries` (`catalog`).
+Emits `radio-stations` and `libraries` (`catalog`).
 
 #### `DELETE /api/v1/radio-stations/{id}/artwork`
 
 **Signed in (either role).** Remove the uploaded image, revealing the
 station's fallback artwork. 204, no body, even if there was no upload;
-unknown station gives `not_found`. Emits `libraries` (`catalog`) if an upload was
-removed.
+unknown station gives `not_found`. Emits `radio-stations` and `libraries`
+(`catalog`) if an upload was removed.
 
 #### `GET /api/v1/artwork/{id}`
 

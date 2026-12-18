@@ -49,7 +49,7 @@ export type PlaylistMutation = PlaylistPublication<
 
 export interface PlaylistUpdate {
   name?: string;
-  comment?: string;
+  comment?: string | null;
   public?: boolean;
   addTrackIds?: string[];
   removeAtPositions?: number[];
@@ -282,6 +282,7 @@ export function createPlaylistsStore(engine: Engine) {
       name: string,
       trackIds: string[],
       public_ = false,
+      comment: string | null = null,
     ): Promise<PlaylistPublication<null, PlaylistWithTracks>> {
       return engine.exclusive(async (q) => {
         const userId_ = await requireUserId(q, username);
@@ -289,10 +290,12 @@ export function createPlaylistsStore(engine: Engine) {
         await q.run('BEGIN TRANSACTION');
         try {
           await q.run(
-            `INSERT INTO playlists (id, user_id, name, created_at, changed_at, public)
+            `INSERT INTO playlists (id, user_id, name, created_at, changed_at, public, comment)
            VALUES (${esc(id)}, ${esc(userId_)}, ${
               esc(name)
-            }, now(), now(), ${public_})`,
+            }, now(), now(), ${public_}, ${
+              comment === null ? 'NULL' : esc(comment)
+            })`,
           );
           await rewriteTracks(q, id, trackIds);
           const after = (await getOwned(q, userId_, id))!;
@@ -354,9 +357,9 @@ export function createPlaylistsStore(engine: Engine) {
           }
           if (opts.comment !== undefined) {
             await q.run(
-              `UPDATE playlists SET comment = ${esc(opts.comment)} WHERE id = ${
-                esc(id)
-              }`,
+              `UPDATE playlists SET comment = ${
+                opts.comment === null ? 'NULL' : esc(opts.comment)
+              } WHERE id = ${esc(id)}`,
             );
           }
           if (opts.public !== undefined) {

@@ -40,6 +40,7 @@ export interface Playlists {
     name: string,
     trackIds: string[],
     public_?: boolean,
+    comment?: string | null,
   ): Promise<PlaylistWithTracks>;
   /** Replace the whole track list (Subsonic createPlaylist-by-playlistId). */
   setTracks(
@@ -47,12 +48,14 @@ export interface Playlists {
     id: string,
     trackIds: string[],
     public_?: boolean,
+    access?: 'ownerOrAdmin',
   ): Promise<PlaylistWithTracks | null | 'forbidden'>;
   /** Metadata edits + incremental adds/removes (Subsonic updatePlaylist). */
   update(
     username: string,
     id: string,
     opts: PlaylistUpdate,
+    access?: 'ownerOrAdmin',
   ): Promise<PlaylistWithTracks | null | 'forbidden'>;
   delete(username: string, id: string): Promise<boolean | 'forbidden'>;
 }
@@ -86,13 +89,18 @@ export function createPlaylists(store: Store, notify?: Notify): Playlists {
   function get(username: string, id: string) {
     return visibleRow(username, id, store.playlists.find);
   }
-  async function writable(username: string, id: string) {
+  async function writable(
+    username: string,
+    id: string,
+    access?: 'ownerOrAdmin',
+  ) {
     const row = await get(username, id);
-    return row === null
-      ? null
-      : row.owner === username
-      ? row
-      : 'forbidden' as const;
+    if (row === null || row.owner === username) return row;
+    if (
+      access === 'ownerOrAdmin' &&
+      (await store.users.profile(username))?.role === 'admin'
+    ) return row;
+    return 'forbidden' as const;
   }
   return {
     async containingSong(username, songId, opts) {
@@ -139,21 +147,22 @@ export function createPlaylists(store: Store, notify?: Notify): Playlists {
         user.role === 'admin' ? undefined : username,
       );
     },
-    async create(username, name, trackIds, public_) {
+    async create(username, name, trackIds, public_, comment) {
       const result = await store.playlists.create(
         username,
         name,
         trackIds,
         public_,
+        comment,
       );
       changed(result);
       return result.after;
     },
-    async setTracks(username, id, trackIds, public_) {
-      const row = await writable(username, id);
+    async setTracks(username, id, trackIds, public_, access) {
+      const row = await writable(username, id, access);
       if (row === null || row === 'forbidden') return row;
       const result = await store.playlists.setTracks(
-        username,
+        row.owner,
         id,
         trackIds,
         public_,
@@ -161,20 +170,17 @@ export function createPlaylists(store: Store, notify?: Notify): Playlists {
       if (result) changed(result);
       return result?.after ?? null;
     },
-    async update(username, id, opts) {
-      const row = await writable(username, id);
+    async update(username, id, opts, access) {
+      const row = await writable(username, id, access);
       if (row === null || row === 'forbidden') return row;
-      const result = await store.playlists.update(username, id, opts);
+      const result = await store.playlists.update(row.owner, id, opts);
       if (result) changed(result);
       return result?.after ?? null;
     },
     async delete(username, id) {
-      const row = await get(username, id);
+      const row = await writable(username, id, 'ownerOrAdmin');
       if (row === null) return false;
-      if (
-        row.owner !== username &&
-        (await store.users.profile(username))?.role !== 'admin'
-      ) return 'forbidden';
+      if (row === 'forbidden') return row;
       const deleted = await store.playlists.delete(row.owner, id);
       if (deleted) changed(deleted);
       return deleted !== null;

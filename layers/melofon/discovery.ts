@@ -3,6 +3,8 @@ export const apiIdentity = {
   features: [
     'podcasts-write',
     'shares',
+    'playlists-write',
+    'radio-write',
     'personal',
     'bookmarks',
     'downloads',
