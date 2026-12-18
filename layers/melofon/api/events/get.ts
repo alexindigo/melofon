@@ -6,7 +6,7 @@ import { apiIdentity } from '#melofon/discovery.ts';
 import {
   mergeEvent,
   type PendingEvents,
-  projectEvent,
+  projectEvents,
 } from '#melofon/events.ts';
 
 export default async function (request: HatRequest, context: HatContext) {
@@ -109,9 +109,8 @@ export default async function (request: HatRequest, context: HatContext) {
       audience?.userId !== user.id
     ) return;
     const target = audience === 'admins' ? adminPending : pending;
-    for (const name of names) {
-      const event = projectEvent(name, ids?.[name]);
-      if (event) mergeEvent(target, event.collection, event.change, maxIds);
+    for (const event of projectEvents(names, ids)) {
+      mergeEvent(target, event.collection, event.change, maxIds);
     }
     if (hasPending()) schedule();
   });

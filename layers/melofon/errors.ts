@@ -181,6 +181,14 @@ const mappings: Record<string, Record<string, Mapping>> = {
     path_in_data_dir: 'path_in_data_dir',
     path_outside_library: 'path_outside_library',
   },
+  PodcastFeedUrlError: {
+    invalid_feed_url: {
+      code: 'invalid_field',
+      field: 'feedUrl',
+      message:
+        'feedUrl must be an absolute HTTP or HTTPS URL without credentials',
+    },
+  },
   SettingsError: {
     unknown_setting: 'unknown_setting',
     invalid_value: { code: 'invalid_field', field: 'changes' },

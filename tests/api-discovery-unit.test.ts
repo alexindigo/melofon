@@ -4,13 +4,45 @@ import {
   mergeEvent,
   type PendingEvents,
   projectEvent,
+  projectEvents,
 } from '../layers/melofon/events.ts';
 
 Deno.test('withApiIdentity adds API discovery separately from the build version', () => {
   assertEquals(withApiIdentity({ version: '0.1.0' }), {
     version: '0.1.0',
-    api: { version: 1, features: [] },
+    api: { version: 1, features: ['podcasts-write'] },
   });
+});
+
+Deno.test('projectEvents keeps the catalog event and projects native podcast changes', () => {
+  const catalog = {
+    collection: 'libraries',
+    change: { ids: '*', aspects: ['catalog'] },
+  } satisfies NonNullable<ReturnType<typeof projectEvent>>;
+  const podcasts = {
+    collection: 'podcasts',
+    change: { ids: ['podcast-1'], aspects: [] },
+  } satisfies NonNullable<ReturnType<typeof projectEvent>>;
+  assertEquals(projectEvents(['library'], { radio: ['station'] }), [catalog]);
+  assertEquals(projectEvents(['library'], { podcasts: ['podcast-1'] }), [
+    catalog,
+    podcasts,
+    { collection: 'podcast-episodes', change: { ids: '*', aspects: [] } },
+  ]);
+  assertEquals(
+    projectEvents(['library'], {
+      podcasts: ['podcast-1'],
+      episodes: ['episode-1'],
+    }),
+    [
+      catalog,
+      podcasts,
+      {
+        collection: 'podcast-episodes',
+        change: { ids: ['episode-1'], aspects: [] },
+      },
+    ],
+  );
 });
 
 Deno.test('projectEvent uses the native allow-list and a single broad marker', () => {

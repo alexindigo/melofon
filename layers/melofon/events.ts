@@ -7,6 +7,8 @@ const collections = {
   outputs: ['speakers'],
   nowPlaying: ['now-playing'],
   library: ['libraries', 'catalog'],
+  podcasts: ['podcasts'],
+  episodes: ['podcast-episodes'],
   libraries: ['libraries', 'configuration'],
   scan: ['scans'],
   hats: ['hats'],
@@ -36,6 +38,19 @@ export function projectEvent(name: string, ids?: string[]) {
     aspects: aspect ? [aspect] : [],
   };
   return { collection, change };
+}
+
+export function projectEvents(
+  names: string[],
+  ids: Record<string, string[]> | undefined,
+) {
+  const events = names.flatMap((name) => projectEvent(name, ids?.[name]) ?? []);
+  if (names.includes('library') && ids?.podcasts?.length) {
+    events.push(projectEvent('podcasts', ids.podcasts)!);
+    // A feed refresh or artwork change can affect any episode in a channel.
+    events.push(projectEvent('episodes', ids.episodes)!);
+  }
+  return events;
 }
 
 export function mergeEvent(

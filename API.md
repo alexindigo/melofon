@@ -172,6 +172,7 @@ string. An empty `features`
 list means only the baseline contract is advertised. Requests are still
 validated strictly: check that the server advertises a feature before
 sending its new options. Ignore feature names you do not recognize.
+`podcasts-write` advertises channel management and episode download commands.
 
 ## Events
 
@@ -210,26 +211,28 @@ role. A revocation, password change, or detected expiry can close a
 socket with code 4401 and reason `signed_out`. There are no replay or
 resume tokens: reconnect and refetch, even if the new `bootId` matches.
 
-| Name          | Aspect          | Audience            | Payload and trigger                                                                                                      |
-| ------------- | --------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `players`     | `list`          | All signed-in users | Player IDs on create, rename, delete or default change. Refetch the list (a default change affects other rows too).      |
-| `players`     | `state`         | All                 | Player IDs on transport, position anchor, current item or default changes.                                               |
-| `players`     | `options`       | All                 | Player IDs on playback mode writes, shuffle method changes on shuffled players, copied modes or default changes.         |
-| `players`     | `volume`        | All                 | Player IDs on player/speaker level or default changes.                                                                   |
-| `queue`       | None            | All                 | Player IDs on queue edits, changed media facts or queue version, or default changes.                                     |
-| `speakers`    | None            | All                 | Broad output invalidation, e.g. discovery, configuration, membership, pairing or preparation changes.                    |
-| `now-playing` | None            | All                 | Broad household view invalidation: client reports, expiry, current item/clock/attribution or displayed speaker changes.  |
-| `libraries`   | `catalog`       | All                 | Broad catalog invalidation: committed catalog, library source, order, reference facts, radio artwork or podcast changes. |
-| `libraries`   | `configuration` | Admins              | Source IDs when library configuration or scan availability changes.                                                      |
-| `scans`       | None            | Admins              | Broad scan start, progress and finish invalidations.                                                                     |
-| `hats`        | None            | Admins              | Broad installed/active hat registry change.                                                                              |
-| `settings`    | None            | Admins              | Changed setting keys.                                                                                                    |
-| `plugins`     | None            | Admins              | Changed plugin IDs, including lifecycle state changes.                                                                   |
-| `users`       | None            | Admins              | Changed account IDs.                                                                                                     |
-| `me`          | None            | Affected user       | That user's ID when account facts change.                                                                                |
-| `sessions`    | None            | Affected user       | Session IDs on login, revocation or detected expiry.                                                                     |
-| `preferences` | None            | Affected user       | Changed preference keys after a saved update.                                                                            |
-| `saved-queue` | None            | Affected user       | `"*"` after a saved client queue write. Refetch `/me/queue`.                                                             |
+| Name               | Aspect          | Audience            | Payload and trigger                                                                                                      |
+| ------------------ | --------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `players`          | `list`          | All signed-in users | Player IDs on create, rename, delete or default change. Refetch the list (a default change affects other rows too).      |
+| `players`          | `state`         | All                 | Player IDs on transport, position anchor, current item or default changes.                                               |
+| `players`          | `options`       | All                 | Player IDs on playback mode writes, shuffle method changes on shuffled players, copied modes or default changes.         |
+| `players`          | `volume`        | All                 | Player IDs on player/speaker level or default changes.                                                                   |
+| `queue`            | None            | All                 | Player IDs on queue edits, changed media facts or queue version, or default changes.                                     |
+| `speakers`         | None            | All                 | Broad output invalidation, e.g. discovery, configuration, membership, pairing or preparation changes.                    |
+| `now-playing`      | None            | All                 | Broad household view invalidation: client reports, expiry, current item/clock/attribution or displayed speaker changes.  |
+| `libraries`        | `catalog`       | All                 | Broad catalog invalidation: committed catalog, library source, order, reference facts, radio artwork or podcast changes. |
+| `podcasts`         | None            | All                 | Channel IDs on subscription, refresh completion or failure, download status or artwork changes, and removal.             |
+| `podcast-episodes` | None            | All                 | Episode IDs for download or deletion changes; broad invalidation for channel-wide changes.                               |
+| `libraries`        | `configuration` | Admins              | Source IDs when library configuration or scan availability changes.                                                      |
+| `scans`            | None            | Admins              | Broad scan start, progress and finish invalidations.                                                                     |
+| `hats`             | None            | Admins              | Broad installed/active hat registry change.                                                                              |
+| `settings`         | None            | Admins              | Changed setting keys.                                                                                                    |
+| `plugins`          | None            | Admins              | Changed plugin IDs, including lifecycle state changes.                                                                   |
+| `users`            | None            | Admins              | Changed account IDs.                                                                                                     |
+| `me`               | None            | Affected user       | That user's ID when account facts change.                                                                                |
+| `sessions`         | None            | Affected user       | Session IDs on login, revocation or detected expiry.                                                                     |
+| `preferences`      | None            | Affected user       | Changed preference keys after a saved update.                                                                            |
+| `saved-queue`      | None            | Affected user       | `"*"` after a saved client queue write. Refetch `/me/queue`.                                                             |
 
 ## Endpoint reference
 
@@ -1040,10 +1043,37 @@ Episodes use channel artwork. Episode status describes the latest download
 attempt. A previously downloaded copy remains playable while its replacement
 is downloading or has failed; explicit deletion removes that copy.
 
+#### `POST /api/v1/podcasts`
+
+**Signed in.** Subscribe with `{feedUrl: string}`. The URL must be absolute
+HTTP or HTTPS without credentials. The server removes fragments, reuses an
+existing subscription to the same feed URL, and attempts a refresh before
+responding. 201 `{podcast: Podcast}`; a feed that could not be read is kept
+with `status: "error"`. Invalid input gives `invalid_field` for `feedUrl`.
+Writes issue `podcasts`, `podcast-episodes` and `libraries` invalidations.
+
 #### `GET /api/v1/podcasts/{id}`
 
 **Signed in.** Read a channel by ID. 200 `{podcast: Podcast}`; unknown
 channel gives `not_found`. Catalog cache.
+
+#### `DELETE /api/v1/podcasts/{id}`
+
+**Signed in.** Remove a channel and its episodes, including downloaded files.
+204; unknown channel gives `not_found`. Issues `podcasts`, `podcast-episodes`
+and `libraries` invalidations.
+
+#### `POST /api/v1/podcasts/refresh`
+
+**Signed in.** Refresh all channels in the background. Send no body or `{}`.
+202 `{accepted: true}`. Follow `podcasts`, `podcast-episodes` and `libraries`
+invalidations for results.
+
+#### `POST /api/v1/podcasts/{id}/refresh`
+
+**Signed in.** Refresh one channel in the background. Send no body or `{}`.
+202 `{accepted: true}`; unknown channel gives `not_found`. Follow the same
+events as for refreshing all channels.
 
 #### `GET /api/v1/podcasts/{id}/episodes`
 
@@ -1055,6 +1085,20 @@ channel gives `not_found`. Catalog cache.
 
 **Signed in.** Read an episode by episode ID (not channel ID). 200
 `{episode: Episode}`; unknown episode gives `not_found`. Catalog cache.
+
+#### `POST /api/v1/podcast-episodes/{id}/download`
+
+**Signed in.** Queue an episode download, or return the already queued
+episode. Send no body or `{}`. 202 `{episode: Episode}`; unknown episode
+gives `not_found`. Follow `podcast-episodes`, `podcasts` and `libraries`
+invalidations for download status.
+
+#### `DELETE /api/v1/podcast-episodes/{id}/download`
+
+**Signed in.** Cancel a pending download and remove the local copy, if any,
+keeping the episode in the feed with `status: "deleted"`. 204; unknown
+episode gives `not_found`. Issues `podcast-episodes`, `podcasts` and
+`libraries` invalidations when the status changes.
 
 #### `GET /api/v1/radio-stations`
 

@@ -16,12 +16,13 @@ import { createPlaylists } from '../src/playlists.ts';
 import { createUserService } from '../src/user.ts';
 import { createPodcasts, type Podcasts } from '../src/podcasts.ts';
 import { createNetwork } from '../src/lookups/net.ts';
+import { apiIdentity } from '../layers/melofon/discovery.ts';
 
 type Fixture = Awaited<ReturnType<typeof apiFixture>>;
 interface Frame {
   type: string;
   version?: number;
-  api?: { version: number; features: string[] };
+  api?: { version: number; features: readonly string[] };
   heartbeatMs?: number;
   bootId?: string;
   events?: Record<string, Invalidation>;
@@ -67,7 +68,7 @@ function connect(
       const frame = frames.shift()!;
       assertEquals(frame.type, 'hello');
       assertEquals(frame.version, 1);
-      assertEquals(frame.api, { version: 1, features: [] });
+      assertEquals(frame.api, apiIdentity);
       assertEquals(frame.heartbeatMs, heartbeatMs);
       assert(/^[0-9a-f-]{36}$/.test(frame.bootId!));
       assertEquals(Object.keys(frame).sort(), [
@@ -118,6 +119,7 @@ async function catalogBarrier(
   f: Fixture,
   sockets: ReturnType<typeof connect>[],
   expected: boolean[],
+  podcast?: { id: string; episodes: Invalidation['ids'] },
 ) {
   const marker = crypto.randomUUID();
   f.notify.emit(['players'], { players: [marker] }, 'all');
@@ -134,12 +136,27 @@ async function catalogBarrier(
     for (const change of changes) {
       assertEquals(change, invalidation('*', 'catalog'));
     }
-    // Domain keys never become private entity details or new wire collections.
+    const keys = ['libraries', 'players', 'settings'];
+    if (podcast) {
+      keys.push('podcasts', 'podcast-episodes');
+      assert(
+        socket.frames.some((frame) =>
+          frame.events?.podcasts?.ids.includes(podcast.id)
+        ),
+      );
+      const changes = socket.frames.flatMap((frame) =>
+        frame.events?.['podcast-episodes']?.ids ?? []
+      );
+      assertEquals(
+        new Set(changes),
+        new Set(
+          podcast.episodes === '*' ? ['*'] : podcast.episodes,
+        ),
+      );
+    }
     assert(
       socket.frames.every((frame) =>
-        Object.keys(frame.events ?? {}).every((key) =>
-          ['libraries', 'players', 'settings'].includes(key)
-        )
+        Object.keys(frame.events ?? {}).every((key) => keys.includes(key))
       ),
     );
     socket.frames.length = 0;
@@ -388,8 +405,11 @@ Deno.test('events: image-free podcast lifecycle and OpenSubsonic radio deletion 
       })).status,
       'ok',
     );
-    await catalogBarrier(f, sockets, [true, true, true]);
     const [channel] = await podcasts!.channels();
+    await catalogBarrier(f, sockets, [true, true, true], {
+      id: channel.id,
+      episodes: '*',
+    });
     for (const credential of credentials) {
       const response = await f.get(
         `/api/v1/podcasts/${channel.id}`,
@@ -402,7 +422,10 @@ Deno.test('events: image-free podcast lifecycle and OpenSubsonic radio deletion 
       title = 'Refreshed feed';
       feedStatus = failed ? 503 : 200;
       assertEquals((await catalogMutation(f, 'refreshPodcasts')).status, 'ok');
-      await catalogBarrier(f, sockets, [true, true, true]);
+      await catalogBarrier(f, sockets, [true, true, true], {
+        id: channel.id,
+        episodes: '*',
+      });
       for (const credential of credentials) {
         const response = await f.get(
           `/api/v1/podcasts/${channel.id}`,
@@ -434,7 +457,10 @@ Deno.test('events: image-free podcast lifecycle and OpenSubsonic radio deletion 
         'ok',
       );
       await started.promise;
-      await catalogBarrier(f, sockets, [true, true, true]);
+      await catalogBarrier(f, sockets, [true, true, true], {
+        id: channel.id,
+        episodes: [id],
+      });
       await assertPodcastReaders(f, credentials, channel.id, id, 'downloading');
       assertEquals(
         (await catalogMutation(f, 'downloadPodcastEpisode', { id })).status,
@@ -443,7 +469,10 @@ Deno.test('events: image-free podcast lifecycle and OpenSubsonic radio deletion 
       await catalogBarrier(f, sockets, [false, false, false]);
       release();
       await podcasts!.idle();
-      await catalogBarrier(f, sockets, [true, true, true]);
+      await catalogBarrier(f, sockets, [true, true, true], {
+        id: channel.id,
+        episodes: [id],
+      });
       await assertPodcastReaders(
         f,
         credentials,
@@ -455,7 +484,10 @@ Deno.test('events: image-free podcast lifecycle and OpenSubsonic radio deletion 
     }
     await f.state.set('podcasts.keepEpisodes', '1');
     await podcasts!.idle();
-    await catalogBarrier(f, sockets, [true, true, true]);
+    await catalogBarrier(f, sockets, [true, true, true], {
+      id: channel.id,
+      episodes: [episodes[1].id],
+    });
     await assertPodcastReaders(
       f,
       credentials,
@@ -469,7 +501,10 @@ Deno.test('events: image-free podcast lifecycle and OpenSubsonic radio deletion 
       })).status,
       'ok',
     );
-    await catalogBarrier(f, sockets, [true, true, true]);
+    await catalogBarrier(f, sockets, [true, true, true], {
+      id: channel.id,
+      episodes: [episodes[0].id],
+    });
     await assertPodcastReaders(
       f,
       credentials,
@@ -483,7 +518,10 @@ Deno.test('events: image-free podcast lifecycle and OpenSubsonic radio deletion 
       })).status,
       'ok',
     );
-    await catalogBarrier(f, sockets, [true, true, true]);
+    await catalogBarrier(f, sockets, [true, true, true], {
+      id: channel.id,
+      episodes: episodes.map(({ id }) => id),
+    });
     for (const credential of credentials) {
       const response = await f.get('/api/v1/podcasts', credential);
       assertEquals(response.status, 200);

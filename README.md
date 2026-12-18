@@ -28,6 +28,8 @@ For generated song mixes, use `GET /api/v1/songs/{id}/mix`,
 `GET /api/v1/albums/{id}/mix` or `GET /api/v1/artists/{id}/mix`.
 The old `/radio` suffix is not supported; `/api/v1/radio-stations` is for
 saved internet stations.
+The native `podcasts-write` feature supports podcast subscriptions, background
+refresh, and episode download management over `/api/v1`.
 
 Native JSON errors use `{code, message, details?}` with one HTTP status per
 code. Use `code` for branching and `details.field` to identify an invalid or

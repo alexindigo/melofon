@@ -1,9 +1,26 @@
-import { assert, assertEquals, assertRejects } from '@std/assert';
+import { assert, assertEquals, assertRejects, assertThrows } from '@std/assert';
 import { openStore } from '../src/store/index.ts';
 import { rawSql } from '../src/store/testing.ts';
 import { createState } from '../src/state.ts';
-import { createPodcasts, type PodcastClock } from '../src/podcasts.ts';
+import {
+  createPodcasts,
+  type PodcastClock,
+  podcastFeedUrl,
+} from '../src/podcasts.ts';
 import { createNetwork } from '../src/lookups/net.ts';
+
+Deno.test('podcastFeedUrl accepts HTTP(S), removes fragments and rejects credentials', () => {
+  assertEquals(
+    podcastFeedUrl('https://example.test/show?type=rss#fragment'),
+    'https://example.test/show?type=rss',
+  );
+  assertEquals(podcastFeedUrl('http://podcasts.home'), 'http://podcasts.home/');
+  for (
+    const url of ['/feed', 'ftp://example.test', 'https://u:p@example.test']
+  ) {
+    assertThrows(() => podcastFeedUrl(url), Error);
+  }
+});
 
 Deno.test('opening an existing pre-podcast store creates kept podcast tables without changing prior state', async () => {
   const dir = await Deno.makeTempDir();

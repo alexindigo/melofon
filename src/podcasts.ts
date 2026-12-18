@@ -22,6 +22,26 @@ export interface PodcastClock {
   clearTimeout(timer: unknown): void;
 }
 
+class PodcastFeedUrlError extends Error {
+  override name = 'PodcastFeedUrlError';
+  readonly code = 'invalid_feed_url';
+}
+
+export function podcastFeedUrl(input: string): string {
+  let url: URL;
+  try {
+    url = new URL(input);
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    throw new PodcastFeedUrlError(error.message);
+  }
+  if (
+    !['http:', 'https:'].includes(url.protocol) || url.username || url.password
+  ) throw new PodcastFeedUrlError('Feed must be an absolute http or https URL');
+  url.hash = '';
+  return url.href;
+}
+
 const podcastMediaTypes = new Map([
   ['mp3', 'audio/mpeg'],
   ['m4a', 'audio/mp4'],
@@ -424,6 +444,22 @@ export async function createPodcasts(
     }
     await schedule();
   }
+  function refresh(id?: string) {
+    return serial(async () => {
+      const rows = id
+        ? [id]
+        : (await store.podcasts.channels()).map((row) => row.id);
+      for (const key of rows) await refreshOne(key);
+      await schedule();
+    });
+  }
+  async function requestRefresh(id?: string) {
+    if (id !== undefined && !await store.podcasts.channel(id)) return false;
+    // The same lifecycle queue owns manual and scheduled refreshes and drains
+    // admitted work on close, even after the HTTP caller has returned.
+    void refresh(id).catch(scheduledError);
+    return true;
+  }
   const unsubscribe = state.onChange((key) => {
     if (key === 'podcasts.refreshHours') {
       void serial(refreshDue).catch(scheduledError);
@@ -466,17 +502,12 @@ export async function createPodcasts(
   kick();
   return {
     async addChannel(input: string) {
-      const url = new URL(input);
-      if (
-        !['http:', 'https:'].includes(url.protocol) || url.username ||
-        url.password
-      ) throw new Error('Feed must be an absolute http or https URL');
-      url.hash = '';
+      const url = podcastFeedUrl(input);
       return await serial(async () => {
         const existing = (await store.podcasts.channels()).some((row) =>
-          row.feedUrl === url.href
+          row.feedUrl === url
         );
-        const row = await store.podcasts.add(url.href);
+        const row = await store.podcasts.add(url);
         if (!existing) changed(row.id);
         const refreshed = await refreshOne(row.id);
         await schedule();
@@ -516,14 +547,8 @@ export async function createPodcasts(
         return true;
       });
     },
-    refresh: (id?: string) =>
-      serial(async () => {
-        const rows = id
-          ? [id]
-          : (await store.podcasts.channels()).map((row) => row.id);
-        for (const key of rows) await refreshOne(key);
-        await schedule();
-      }),
+    refresh,
+    requestRefresh,
     channels: store.podcasts.channels,
     episodes: async (id: string) =>
       (await store.podcasts.episodes(id)).map(view),

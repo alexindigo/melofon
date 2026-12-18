@@ -171,6 +171,11 @@ export interface HatContext {
     };
     podcasts: {
       channels(): Promise<PodcastChannel[]>;
+      addChannel(url: string): Promise<PodcastChannel>;
+      deleteChannel(id: string): Promise<boolean>;
+      requestRefresh(id?: string): Promise<boolean>;
+      download(id: string): Promise<PodcastEpisode | null>;
+      deleteEpisode(id: string): Promise<boolean>;
       episodePage(
         id: string,
         pageWindow: PageWindow,
