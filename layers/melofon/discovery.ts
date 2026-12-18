@@ -4,6 +4,7 @@ export const apiIdentity = {
     'podcasts-write',
     'shares',
     'playlists-write',
+    'radio-write',
   ] as readonly string[],
 } as const;
 

@@ -178,6 +178,7 @@ sending its new options. Ignore feature names you do not recognize.
 those routes are available at runtime.
 
 `playlists-write` advertises playlist mutations and M3U export.
+`radio-write` advertises creation, updates and deletion of radio stations.
 
 ## Events
 
@@ -227,6 +228,7 @@ resume tokens: reconnect and refetch, even if the new `bootId` matches.
 | `now-playing`      | None            | All                 | Broad household view invalidation: client reports, expiry, current item/clock/attribution or displayed speaker changes.    |
 | `libraries`        | `catalog`       | Affected readers    | Broad catalog invalidation: committed catalog, library source, order, reference facts, radio, playlist or podcast changes. |
 | `playlists`        | None            | Visible readers     | Playlist IDs after creation, edits or deletion. Public before or after the write: all. Otherwise: owner and admins.        |
+| `radio-stations`   | None            | All                 | Station IDs on creation, edits, deletion or artwork changes.                                                               |
 | `podcasts`         | None            | All                 | Channel IDs on subscription, refresh completion or failure, download status or artwork changes, and removal.               |
 | `podcast-episodes` | None            | All                 | Episode IDs for download or deletion changes; broad invalidation for channel-wide changes.                                 |
 | `shares`           | None            | Owner and admins    | Share IDs on creation, update or deletion.                                                                                 |
@@ -1251,6 +1253,28 @@ type RadioStation = {
 **Signed in.** Read a saved station. 200 `{radioStation: RadioStation}`;
 unknown station gives `not_found`. Catalog cache.
 
+#### `POST /api/v1/radio-stations`
+
+**Signed in (either role).** Create a shared station. Send
+`{name: string, streamUrl: string, homePageUrl?: string | null}`.
+The name is trimmed and must be nonblank. URLs must be absolute HTTP or
+HTTPS URLs; a missing home page defaults to `null`. 201
+`{radioStation: RadioStation}`. Emits `radio-stations` and `libraries` (`catalog`).
+
+#### `PATCH /api/v1/radio-stations/{id}`
+
+**Signed in (either role).** Send
+`{name?: string, streamUrl?: string, homePageUrl?: string | null}`.
+Omitted fields are unchanged. `homePageUrl: null` clears the home page.
+200 `{radioStation: RadioStation}`. An unknown station gives `not_found`.
+Emits `radio-stations` and `libraries` (`catalog`).
+
+#### `DELETE /api/v1/radio-stations/{id}`
+
+**Signed in (either role).** Delete the shared station and its artwork.
+No request body. 204, no response body; an unknown station gives
+`not_found`. Emits `radio-stations` and `libraries` (`catalog`).
+
 #### `PUT /api/v1/radio-stations/{id}/artwork`
 
 **Signed in (either role).** Replace the station's artwork with raw
@@ -1273,14 +1297,14 @@ The uploaded source normally has `sourceKind: "radioUpload"`. Other known
 source kinds are `embedded`, `albumFile`, `albumCandidate`, `artistPhoto`,
 `playlist`, `podcast`, `radioStream` and `radioName`. This
 write returns more descriptor fields than the browse `Artwork` shape.
-Emits `libraries` (`catalog`).
+Emits `radio-stations` and `libraries` (`catalog`).
 
 #### `DELETE /api/v1/radio-stations/{id}/artwork`
 
 **Signed in (either role).** Remove the uploaded image, revealing the
 station's fallback artwork. 204, no body, even if there was no upload;
-unknown station gives `not_found`. Emits `libraries` (`catalog`) if an upload was
-removed.
+unknown station gives `not_found`. Emits `radio-stations` and `libraries`
+(`catalog`) if an upload was removed.
 
 #### `GET /api/v1/artwork/{id}`
 

@@ -24,7 +24,10 @@ const collections = {
 
 // Core already publishes entity keys with library changes. Project only the
 // allow-listed keys, using the same audience as the source library event.
-const libraryCollections = { playlists: 'playlists' } as const;
+const libraryCollections = {
+  playlists: 'playlists',
+  radioStations: 'radio-stations',
+} as const;
 
 type Collection =
   | typeof collections[keyof typeof collections][0]

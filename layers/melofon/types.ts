@@ -9,14 +9,20 @@ export type ArtworkRef = {
   kind: 'song' | 'album' | 'artist' | 'playlist' | 'podcast' | 'radio';
   id: string;
 };
-export interface StationRow {
-  id: string;
+export interface StationInput {
   name: string;
   streamUrl: string;
   homePageUrl: string | null;
+}
+export interface StationRow extends StationInput {
+  id: string;
   createdAtMs: number;
   updatedAtMs: number;
 }
+export type StationResult = StationRow | {
+  invalid: string;
+  field: keyof StationInput;
+};
 export interface PodcastChannel {
   id: string;
   feedUrl: string;
@@ -183,6 +189,12 @@ export interface HatContext {
     radio: {
       page(pageWindow: PageWindow): Promise<PageRows<StationRow>>;
       get(id: string): Promise<StationRow | null>;
+      create(input: StationInput): Promise<StationResult>;
+      patch(
+        id: string,
+        changes: Partial<StationInput>,
+      ): Promise<StationResult | null>;
+      delete(id: string): Promise<boolean>;
       artworkMaxBytes(): Promise<number>;
       putArtwork(id: string, bytes: Uint8Array): Promise<
         { ok: true } | { invalid: 'too_large' | 'invalid_image' } | null

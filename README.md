@@ -768,6 +768,10 @@ admins can edit metadata, append or replace songs, remove positions with
 playlist at `/api/v1/playlists/{id}/m3u`. Follow `playlists` events to refetch.
 See [the native API reference](API.md#catalog-and-media).
 
+With `radio-write`, either signed-in role can create shared stations at
+`/api/v1/radio-stations` and update or delete a station at `/{id}` under that
+collection. Follow `radio-stations` events to refetch.
+
 ### Radio artwork uploads
 
 Signed-in users can send raw PNG, JPEG, GIF or WebP bytes to

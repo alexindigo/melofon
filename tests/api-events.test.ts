@@ -184,7 +184,9 @@ async function catalogBarrier(
   f: Fixture,
   sockets: ReturnType<typeof connect>[],
   expected: boolean[],
-  resource?: string | { id: string; episodes: Invalidation['ids'] },
+  resource?:
+    | { id: string; episodes: Invalidation['ids'] }
+    | { collection: 'playlists' | 'radio-stations'; id: string },
 ) {
   const marker = crypto.randomUUID();
   f.notify.emit(['players'], { players: [marker] }, 'all');
@@ -201,14 +203,21 @@ async function catalogBarrier(
     for (const change of changes) {
       assertEquals(change, invalidation('*', 'catalog'));
     }
-    const keys = ['libraries', 'players', 'settings', 'playlists'];
-    if (typeof resource === 'string') {
-      const playlists = socket.frames.flatMap((frame) =>
-        frame.events?.playlists ? [frame.events.playlists] : []
-      );
-      assertEquals(playlists.length > 0, expected[index]);
-      for (const change of playlists) {
-        assertEquals(change, invalidation([resource]));
+    const keys = [
+      'libraries',
+      'players',
+      'settings',
+      'playlists',
+      'radio-stations',
+    ];
+    if (resource && 'collection' in resource) {
+      const invalidations = socket.frames.flatMap((frame) => {
+        const change = frame.events?.[resource.collection];
+        return change ? [change] : [];
+      });
+      assertEquals(invalidations.length > 0, expected[index]);
+      for (const change of invalidations) {
+        assertEquals(change, invalidation([resource.id]));
       }
     } else if (resource) {
       keys.push('podcasts', 'podcast-episodes');
@@ -407,25 +416,70 @@ Deno.test('events: native playlist writes invalidate only visible readers and pr
     }, owner);
     assertEquals(created.status, 201);
     const { playlist: { id } } = await created.json();
-    await catalogBarrier(f, sockets, [true, false, true], id);
+    const resource = { collection: 'playlists', id } as const;
+    await catalogBarrier(f, sockets, [true, false, true], resource);
     const path = `/api/v1/playlists/${id}`;
     for (const isPublic of [true, false]) {
       const patched = await f.json(path, 'PATCH', { isPublic }, admin);
       assertEquals(patched.status, 200, await patched.text());
-      await catalogBarrier(f, sockets, [true, true, true], id);
+      await catalogBarrier(f, sockets, [true, true, true], resource);
     }
     await error(
       await f.json(path, 'PATCH', { name: 'Denied' }, reader),
       404,
       'not_found',
     );
-    await catalogBarrier(f, sockets, [false, false, false], id);
+    await catalogBarrier(f, sockets, [false, false, false], resource);
     const deleted = await f.request(path, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${admin}` },
     });
     assertEquals(deleted.status, 204);
-    await catalogBarrier(f, sockets, [true, false, true], id);
+    await catalogBarrier(f, sockets, [true, false, true], resource);
+  } finally {
+    await Promise.all(sockets.map((socket) => socket.close()));
+    await f.close();
+  }
+});
+
+Deno.test('events: native station writes invalidate all signed-in readers', async () => {
+  const f = await apiFixture();
+  const sockets: ReturnType<typeof connect>[] = [];
+  try {
+    const reader = (await member(f, 'reader')).credential;
+    const admin = (await f.login('bearer')).credential;
+    for (const credential of [reader, admin]) {
+      const socket = connect(f, credential);
+      sockets.push(socket);
+      await socket.hello();
+    }
+    const root = '/api/v1/radio-stations';
+    const created = await f.json(root, 'POST', {
+      name: 'Station',
+      streamUrl: 'http://station.home/live',
+    }, reader);
+    assertEquals(created.status, 201);
+    const { radioStation: { id } } = await created.json();
+    const resource = { collection: 'radio-stations', id } as const;
+    await catalogBarrier(f, sockets, [true, true], resource);
+    const updated = await f.json(`${root}/${id}`, 'PATCH', {
+      name: 'Updated',
+    }, reader);
+    assertEquals(updated.status, 200, await updated.text());
+    await catalogBarrier(f, sockets, [true, true], resource);
+    await error(
+      await f.json(`${root}/${id}`, 'PATCH', { streamUrl: '/invalid' }, reader),
+      400,
+      'invalid_field',
+      'streamUrl',
+    );
+    await catalogBarrier(f, sockets, [false, false], resource);
+    const deleted = await f.request(`${root}/${id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${reader}` },
+    });
+    assertEquals(deleted.status, 204);
+    await catalogBarrier(f, sockets, [true, true], resource);
   } finally {
     await Promise.all(sockets.map((socket) => socket.close()));
     await f.close();

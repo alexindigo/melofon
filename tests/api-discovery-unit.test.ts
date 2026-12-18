@@ -13,7 +13,7 @@ Deno.test('withApiIdentity adds API discovery separately from the build version'
     version: '0.1.0',
     api: {
       version: 1,
-      features: ['podcasts-write', 'shares', 'playlists-write'],
+      features: ['podcasts-write', 'shares', 'playlists-write', 'radio-write'],
     },
   });
 });
@@ -56,8 +56,15 @@ Deno.test('mergeLibraryEvents projects only allow-listed entity keys and caps ID
   assertEquals(pending.size, 0);
   mergeLibraryEvents(pending, { playlists: ['a', 'a'] }, 2);
   assertEquals(pending.get('playlists'), { ids: ['a'], aspects: [] });
-  mergeLibraryEvents(pending, { playlists: ['b', 'c'] }, 2);
+  mergeLibraryEvents(pending, {
+    playlists: ['b', 'c'],
+    radioStations: ['radio-a'],
+  }, 2);
   assertEquals(pending.get('playlists'), { ids: '*', aspects: [] });
+  assertEquals(pending.get('radio-stations'), {
+    ids: ['radio-a'],
+    aspects: [],
+  });
 });
 
 Deno.test('projectEvent uses the native allow-list and a single broad marker', () => {
