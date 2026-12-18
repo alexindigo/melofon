@@ -30,6 +30,7 @@ import { createNowPlaying } from './nowplaying.ts';
 import { createStream } from './stream.ts';
 import { createFileSource } from './file-source.ts';
 import { createZip } from './zip.ts';
+import { ownResponseBody } from './response-body.ts';
 import { createMedia } from './media.ts';
 import { createArtwork } from './artwork.ts';
 import { createArtworkBackground } from './artwork/background.ts';
@@ -478,6 +479,7 @@ async function startServerRuntime(
       authentication.sessions,
     ),
     zip: createZip(),
+    ownResponseBody,
     artwork,
     outputs: players.defaultOutputs,
     speakers,

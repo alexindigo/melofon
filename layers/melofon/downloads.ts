@@ -116,23 +116,24 @@ export async function collectionDownload(
   const id3v23 = id3v23Option(browseQuery(request, ['id3']));
   const result = await downloadCollection(context, kind, request.params.id);
   if (result === null) fail(404, 'not_found', 'Collection not found');
-  let archive: Blob;
-  try {
-    archive = await context.app.zip.archive(archiveEntries(result.songs), {
-      id3v23,
-    });
-  } catch (err) {
-    if (err instanceof Deno.errors.NotFound) {
-      fail(404, 'not_found', 'Collection file not found');
-    }
-    throw err;
+  const headers = {
+    'Cache-Control': 'private, no-store',
+    'Content-Type': 'application/zip',
+    'Content-Disposition': attachment(`${downloadName(result.name)}.zip`),
+  };
+  // A null body makes the HTTP server advertise a known length of zero.
+  if (request.method === 'HEAD') {
+    return new Response(ReadableStream.from([]), { headers });
   }
-  return new Response(request.method === 'HEAD' ? null : archive, {
-    headers: {
-      'Cache-Control': 'private, no-store',
-      'Content-Type': 'application/zip',
-      'Content-Length': String(archive.size),
-      'Content-Disposition': attachment(`${downloadName(result.name)}.zip`),
-    },
+  const signal = request._raw.signal;
+  const zip = context.app.zip.stream(archiveEntries(result.songs), {
+    id3v23,
+    signal,
   });
+  const body = context.app.ownResponseBody(
+    zip.stream,
+    () => zip.completion,
+    signal,
+  );
+  return new Response(body.stream, { headers });
 }

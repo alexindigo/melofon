@@ -1436,37 +1436,39 @@ GET, without a response body. Ignores `Range`.
 
 **Signed in.** Download the album as an `application/zip` attachment. Uses
 `id3=v2.3` on MP3 entries if requested, as for song downloads. The ZIP
-contains numbered filenames in album order. A missing album or file
-returns `not_found`. ZIP downloads do not support byte ranges or validators.
+contains numbered filenames in album order. A missing album returns
+`not_found`. Collection ZIP downloads stream files incrementally with bounded
+memory for file contents and omit `Content-Length`. A file read error ends
+the transfer. ZIP downloads do not support byte ranges or validators.
 
 #### `HEAD /api/v1/albums/{id}/download`
 
-**Signed in.** The same status and attachment headers as the album download,
-including the ZIP's `Content-Length`, without a response body.
+**Signed in.** Returns the album download's attachment headers without reading
+the files or building a ZIP. No response body or `Content-Length`.
 
 #### `GET /api/v1/artists/{id}/download`
 
 **Signed in.** Download an artist's albums and tracks credited to that artist
 as an `application/zip` attachment. Reserved artist groups contain the tracks
 on their albums. Uses the same ZIP and `id3` options as album downloads.
-A missing artist or file returns `not_found`.
+A missing artist returns `not_found`.
 
 #### `HEAD /api/v1/artists/{id}/download`
 
-**Signed in.** The same status and attachment headers as the artist download,
-including the ZIP's `Content-Length`, without a response body.
+**Signed in.** Returns the artist download's attachment headers without reading
+the files or building a ZIP. No response body or `Content-Length`.
 
 #### `GET /api/v1/playlists/{id}/download`
 
 **Signed in.** Download a visible playlist as an `application/zip` attachment.
 Entries follow playlist order, including repeated songs. Uses the same ZIP
 and `id3` options as album downloads. A missing or invisible playlist
-or a missing file returns `not_found`.
+returns `not_found`.
 
 #### `HEAD /api/v1/playlists/{id}/download`
 
-**Signed in.** The same status and attachment headers as the playlist download,
-including the ZIP's `Content-Length`, without a response body.
+**Signed in.** Returns the playlist download's attachment headers without
+reading the files or building a ZIP. No response body or `Content-Length`.
 
 #### `GET /api/v1/videos`
 

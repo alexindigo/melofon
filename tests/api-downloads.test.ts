@@ -1,4 +1,9 @@
-import { assert, assertEquals, assertNotEquals } from '@std/assert';
+import {
+  assert,
+  assertEquals,
+  assertNotEquals,
+  assertRejects,
+} from '@std/assert';
 import { BlobReader, Uint8ArrayWriter, ZipReader } from '@zip-js/zip-js';
 import { basename } from 'node:path';
 import {
@@ -10,6 +15,7 @@ import { createLibraries } from '../src/libraries.ts';
 import { createLibrary } from '../src/library.ts';
 import { createMedia } from '../src/media.ts';
 import { createPlaylists } from '../src/playlists.ts';
+import { ownResponseBody } from '../src/response-body.ts';
 import { scanLibrary } from '../src/scan.ts';
 import { createStream } from '../src/stream.ts';
 import { createZip } from '../src/zip.ts';
@@ -49,7 +55,7 @@ Deno.test('download names have safe headers, Unicode filenames and distinct ZIP 
   );
 });
 
-async function downloadFixture() {
+async function downloadFixture(zip = createZip()) {
   const f = await apiFixture({
     async services(f) {
       const library = createLibrary(f.store);
@@ -62,7 +68,8 @@ async function downloadFixture() {
         library,
         playlists: createPlaylists(f.store),
         stream: createStream(createMedia(), f.cfg),
-        zip: createZip(),
+        zip,
+        ownResponseBody,
       };
     },
   });
@@ -281,6 +288,7 @@ Deno.test('native collection downloads package album, artist and visible playlis
       assertEquals(get.headers.get('content-type'), 'application/zip');
       assertEquals(get.headers.get('content-disposition'), disposition);
       assertEquals(get.headers.get('cache-control'), 'private, no-store');
+      assertEquals(get.headers.get('content-length'), null);
       const head = await f.request(`${url}?id3=v2.3`, {
         method: 'HEAD',
         headers: { Cookie: owner },
@@ -317,5 +325,94 @@ Deno.test('native collection downloads package album, artist and visible playlis
     assertEquals((await zipContents(visible)).size, 1);
   } finally {
     await f.close();
+  }
+});
+
+Deno.test('native collection HEAD returns attachment metadata without opening a ZIP', async () => {
+  let archiveCalls = 0;
+  const f = await downloadFixture({
+    archive() {
+      archiveCalls++;
+      return Promise.resolve(new Blob());
+    },
+    stream() {
+      throw new Error('HEAD must not start streaming a ZIP');
+    },
+  });
+  try {
+    const { credential } = await f.login('bearer');
+    const [song] = await f.library.listSongs({ size: 1, offset: 0 });
+    const head = await f.request(
+      `/api/v1/albums/${song.albumId}/download?id3=v2.3`,
+      {
+        method: 'HEAD',
+        headers: { Authorization: `Bearer ${credential}` },
+      },
+    );
+    assertEquals(head.status, 200);
+    assertEquals(head.headers.get('content-type'), 'application/zip');
+    assertEquals(
+      head.headers.get('content-disposition'),
+      'attachment; filename="Fixture Album.zip"',
+    );
+    assertEquals(archiveCalls, 0);
+    assertEquals(head.headers.get('content-length'), null);
+    assertEquals(head.body, null);
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('aborting an HTTP ZIP download joins the producer before reading later files', async () => {
+  const dir = await Deno.makeTempDir();
+  const path = `${dir}/first.mp3`;
+  await Deno.writeFile(path, new Uint8Array());
+  await Deno.truncate(path, 16 * 1024 * 1024);
+  const zip = createZip();
+  let completion: Promise<void> | undefined;
+  const f = await downloadFixture({
+    ...zip,
+    stream(_entries, options) {
+      const archive = zip.stream([
+        { name: 'first.mp3', path },
+        { name: 'next.mp3', path: `${dir}/missing.mp3` },
+      ], options);
+      completion = archive.completion;
+      return archive;
+    },
+  });
+  const controller = new AbortController();
+  try {
+    const { credential } = await f.login('bearer');
+    const [song] = await f.library.listSongs({ size: 1, offset: 0 });
+    const response = await f.request(
+      `/api/v1/albums/${song.albumId}/download`,
+      {
+        headers: { Authorization: `Bearer ${credential}` },
+        signal: controller.signal,
+      },
+    );
+    assertEquals(response.status, 200);
+    const reader = response.body!.getReader();
+    try {
+      const first = await reader.read();
+      assert(!first.done);
+      assertEquals(first.value.subarray(0, 4), Uint8Array.of(80, 75, 3, 4));
+      controller.abort();
+      await assertRejects(async () => {
+        while (!(await reader.read()).done) {
+          // Consume any HTTP data already queued before abort.
+        }
+      }, DOMException);
+    } finally {
+      controller.abort();
+      reader.releaseLock();
+    }
+    assert(completion);
+    await completion;
+  } finally {
+    controller.abort();
+    await f.close();
+    await Deno.remove(dir, { recursive: true });
   }
 });

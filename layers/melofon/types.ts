@@ -417,11 +417,16 @@ export interface HatContext {
       ): Promise<Response>;
     };
     zip: {
-      archive(
+      stream(
         entries: { name: string; path: string }[],
-        options?: { id3v23?: boolean },
-      ): Promise<Blob>;
+        options?: { id3v23?: boolean; signal?: AbortSignal },
+      ): { stream: ReadableStream<Uint8Array>; completion: Promise<void> };
     };
+    ownResponseBody(
+      stream: ReadableStream<Uint8Array>,
+      cleanup: () => Promise<void>,
+      signal: AbortSignal,
+    ): { stream: ReadableStream<Uint8Array> };
     libraries: {
       stats(id: string): Promise<LibraryStats | null>;
       list(): Promise<Library[]>;
