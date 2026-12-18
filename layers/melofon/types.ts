@@ -12,6 +12,14 @@ export type AnnotationFacts = {
   rating: number | null;
 };
 export type PlayFacts = { playCount: number; lastPlayedMs: number | null };
+export interface SongBookmark {
+  trackId: string;
+  positionMs: number;
+  comment: string | null;
+  createdAtMs: number;
+  changedAtMs: number;
+  song: SongRow;
+}
 export interface PersonalFilter {
   userId: string;
   isStarred?: boolean;
@@ -174,6 +182,19 @@ export interface HatContext {
         targetId: string,
         change: { isStarred: boolean } | { rating: number | null },
       ): Promise<{ annotation: AnnotationFacts; play: PlayFacts } | null>;
+    };
+    bookmarks: {
+      page(
+        userId: string,
+        pageWindow: PageWindow,
+      ): Promise<PageRows<SongBookmark>>;
+      setForUser(
+        userId: string,
+        trackId: string,
+        positionMs: number,
+        comment: string | null,
+      ): Promise<SongBookmark | null>;
+      removeForUser(userId: string, trackId: string): Promise<boolean>;
     };
     speakers: {
       list(options?: { includeIgnored?: boolean }): SpeakerListEntry[];

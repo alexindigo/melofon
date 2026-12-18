@@ -240,6 +240,7 @@ resume tokens: reconnect and refetch, even if the new `bootId` matches.
 | `preferences`      | None            | Affected user       | Changed preference keys after a saved update.                                                                            |
 | `saved-queue`      | None            | Affected user       | `"*"` after a saved client queue write. Refetch `/me/queue`.                                                             |
 | `personal`         | None            | Affected user       | Catalog item IDs after a native star, unstar or rating write. Refetch the affected detail and listings.                  |
+| `bookmarks`        | None            | Affected user       | Song IDs after a native bookmark write or deletion. Refetch `/me/bookmarks`.                                             |
 
 ## Endpoint reference
 
@@ -407,6 +408,36 @@ same snapshot as GET. Returns `unknown_preference` for unknown keys,
 an expected revision differs, or 413 `too_large` if serialized `ui.*`
 preferences exceed `preferences.uiMaxBytes` (default 65536). Emits
 `preferences` for the changed keys.
+
+#### `GET /api/v1/me/bookmarks`
+
+**Signed in.** The `bookmarks` feature lists the caller's saved song positions
+with `offset` and `limit`. 200 `{bookmarks: Bookmark[], offset, limit, total}`.
+Most recently updated first; removed songs do not appear or count toward `total`.
+
+```ts
+type Bookmark = {
+  songId: string;
+  positionMs: number;
+  comment: string | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+  song: Song;
+};
+```
+
+#### `PUT /api/v1/me/bookmarks/{songId}`
+
+**Signed in.** Save or update the caller's bookmark. JSON
+`{positionMs: number, comment?: string | null}`. Position must be a
+nonnegative safe integer in milliseconds. Omit `comment` or pass `null` to
+clear it. 200 `{bookmark: Bookmark}`; an update preserves `createdAtMs`.
+An unknown song returns `not_found`. Emits `bookmarks`.
+
+#### `DELETE /api/v1/me/bookmarks/{songId}`
+
+**Signed in.** Remove the caller's bookmark. 204 on deletion; returns
+`not_found` when the caller has no bookmark for the song. Emits `bookmarks`.
 
 #### `GET /api/v1/me/queue`
 

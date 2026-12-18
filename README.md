@@ -26,6 +26,9 @@ lists support `frequent` and `recent`. The native `personal` feature adds
 stars, ratings and play facts to songs, albums and artists. Filter the
 three catalog lists with `isStarred` and `minRating`, star with `PUT` on
 the item's `/star` route, and set or clear a rating with `PUT` on `/rating`.
+The `bookmarks` feature saves per-account song positions: list them with
+`GET /api/v1/me/bookmarks` and save or remove them with `PUT` or `DELETE` on
+`/api/v1/me/bookmarks/{songId}`.
 For generated song mixes, use `GET /api/v1/songs/{id}/mix`,
 `GET /api/v1/albums/{id}/mix` or `GET /api/v1/artists/{id}/mix`.
 The old `/radio` suffix is not supported; `/api/v1/radio-stations` is for

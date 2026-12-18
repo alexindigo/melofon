@@ -10,7 +10,10 @@ import {
 Deno.test('withApiIdentity adds API discovery separately from the build version', () => {
   assertEquals(withApiIdentity({ version: '0.1.0' }), {
     version: '0.1.0',
-    api: { version: 1, features: ['podcasts-write', 'shares', 'personal'] },
+    api: {
+      version: 1,
+      features: ['podcasts-write', 'shares', 'personal', 'bookmarks'],
+    },
   });
 });
 
@@ -68,6 +71,10 @@ Deno.test('projectEvent uses the native allow-list and a single broad marker', (
   assertEquals(projectEvent('shares', ['share-1']), {
     collection: 'shares',
     change: { ids: ['share-1'], aspects: [] },
+  });
+  assertEquals(projectEvent('bookmarks', ['song']), {
+    collection: 'bookmarks',
+    change: { ids: ['song'], aspects: [] },
   });
 });
 

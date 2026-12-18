@@ -46,7 +46,7 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
         .json();
     assertEquals(basic.api, {
       version: 1,
-      features: ['podcasts-write', 'shares', 'personal'],
+      features: ['podcasts-write', 'shares', 'personal', 'bookmarks'],
     });
     assertEquals(status.api, basic.api);
     assertEquals(status.startedAtMs, basic.startedAtMs);

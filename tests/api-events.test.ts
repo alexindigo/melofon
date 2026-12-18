@@ -228,7 +228,7 @@ async function catalogBarrier(
   }
 }
 
-Deno.test('API events: native personal writes reach only the owner accounts devices', async () => {
+Deno.test('API events: native personal and bookmark writes reach only the owner account devices', async () => {
   const f = await browseFixture();
   const sockets: ReturnType<typeof connect>[] = [];
   try {
@@ -242,6 +242,11 @@ Deno.test('API events: native personal writes reach only the owner accounts devi
     const response = await f.json(`/api/v1/songs/${id}/star`, 'PUT', {}, owner);
     assertEquals(response.status, 200);
     await response.body?.cancel();
+    const bookmark = await f.json(`/api/v1/me/bookmarks/${id}`, 'PUT', {
+      positionMs: 5,
+    }, owner);
+    assertEquals(bookmark.status, 200);
+    await bookmark.body?.cancel();
     const marker = crypto.randomUUID();
     f.notify.emit(['players'], { players: [marker] }, 'all');
     await waitFor(() =>
@@ -252,12 +257,14 @@ Deno.test('API events: native personal writes reach only the owner accounts devi
       )
     );
     for (const [index, socket] of sockets.entries()) {
-      assertEquals(
-        socket.frames.flatMap((frame) =>
-          frame.events?.personal ? [frame.events.personal] : []
-        ),
-        index === 2 ? [] : [invalidation([id])],
-      );
+      for (const name of ['personal', 'bookmarks']) {
+        assertEquals(
+          socket.frames.flatMap((frame) =>
+            frame.events?.[name] ? [frame.events[name]] : []
+          ),
+          index === 2 ? [] : [invalidation([id])],
+        );
+      }
     }
   } finally {
     await Promise.all(sockets.map((socket) => socket.close()));
