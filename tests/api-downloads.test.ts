@@ -200,12 +200,17 @@ Deno.test('native song download sends original or ID3v2.3 bytes with ranges and 
 });
 
 async function zipContents(response: Response) {
-  const zip = new ZipReader(new BlobReader(await response.blob()));
+  const zip = new ZipReader(new BlobReader(await response.blob()), {
+    useWebWorkers: false,
+  });
   try {
     const contents = new Map<string, Uint8Array>();
     for (const entry of await zip.getEntries()) {
       assert(!entry.directory);
-      contents.set(entry.filename, await entry.getData(new Uint8ArrayWriter()));
+      contents.set(
+        entry.filename,
+        await entry.getData(new Uint8ArrayWriter(), { checkSignature: true }),
+      );
     }
     return contents;
   } finally {
@@ -243,6 +248,13 @@ Deno.test('native collection downloads package album, artist and visible playlis
       [first.id],
       true,
     );
+    const empty = await f.playlists.create('admin', 'Empty', []);
+    const emptyDownload = await f.get(
+      `/api/v1/playlists/${empty.id}/download`,
+      owner,
+    );
+    assertEquals(emptyDownload.status, 200);
+    assertEquals((await zipContents(emptyDownload)).size, 0);
     const cases = [
       [
         'albums',
@@ -414,5 +426,109 @@ Deno.test('aborting an HTTP ZIP download joins the producer before reading later
     controller.abort();
     await f.close();
     await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('a thirteenth HTTP ZIP download finishes and a stalled client cancels while the others remain stalled', async () => {
+  const dir = await Deno.makeTempDir();
+  const path = `${dir}/large.mp3`;
+  await Deno.writeFile(path, new Uint8Array());
+  // Sparse fixture larger than the HTTP transport can queue for a stopped reader.
+  await Deno.truncate(path, 64 * 1024 * 1024);
+  const zip = createZip();
+  const stalledCount = 12;
+  const completions: Promise<void>[] = [];
+  const settled = new Set<number>();
+  const f = await downloadFixture({
+    ...zip,
+    stream(entries, options) {
+      const index = completions.length;
+      const archive = zip.stream(
+        index < stalledCount
+          ? [{ name: 'large.mp3', path }, {
+            name: 'next.mp3',
+            path: `${dir}/missing.mp3`,
+          }]
+          : entries,
+        options,
+      );
+      completions.push(archive.completion.then(function recordCompletion() {
+        settled.add(index);
+      }));
+      // Test cleanup joins all receipts, including failures on stalled requests.
+      void completions[index].catch(() => {});
+      return archive;
+    },
+  });
+  const stalled = Array.from(
+    { length: stalledCount },
+    () => new AbortController(),
+  );
+  const fast = new AbortController();
+  const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
+  try {
+    const { credential } = await f.login('bearer');
+    const [song] = await f.library.listSongs({ size: 1, offset: 0 });
+    const album = (await f.library.getAlbum(song.albumId!))!;
+    const url = `/api/v1/albums/${song.albumId}/download`;
+    const headers = {
+      Authorization: `Bearer ${credential}`,
+      Connection: 'close',
+    };
+    // Only a hang guard: the assertions are about which requests complete
+    // before any of the other readers are released.
+    const bound = AbortSignal.timeout(120_000);
+    const guard = Promise.withResolvers<never>();
+    void guard.promise.catch(() => {});
+    const hung = function hung() {
+      guard.reject(
+        new Error('HTTP ZIP work waited for a different stalled client'),
+      );
+    };
+    bound.addEventListener('abort', hung, { once: true });
+    try {
+      for (const { signal } of stalled) {
+        const response = await f.request(url, {
+          headers,
+          signal: AbortSignal.any([signal, bound]),
+        });
+        assertEquals(response.status, 200);
+        const reader = response.body!.getReader();
+        readers.push(reader);
+        const first = await reader.read();
+        assert(!first.done);
+        assertEquals(first.value.subarray(0, 4), Uint8Array.of(80, 75, 3, 4));
+      }
+      assertEquals(completions.length, stalledCount);
+      assertEquals([...settled], []);
+
+      const response = await f.request(url, {
+        headers,
+        signal: AbortSignal.any([fast.signal, bound]),
+      });
+      assertEquals(response.status, 200);
+      const contents = await zipContents(response);
+      for (const entry of archiveEntries(album.songs)) {
+        assertEquals(contents.get(entry.name), await Deno.readFile(entry.path));
+      }
+      await Promise.race([completions[stalledCount], guard.promise]);
+      assertEquals([...settled], [stalledCount]);
+
+      stalled[stalledCount - 1].abort();
+      await Promise.race([completions[stalledCount - 1], guard.promise]);
+      assertEquals([...settled], [stalledCount, stalledCount - 1]);
+    } finally {
+      bound.removeEventListener('abort', hung);
+    }
+  } finally {
+    fast.abort();
+    for (const controller of stalled) controller.abort();
+    for (const reader of readers) reader.releaseLock();
+    try {
+      await f.close();
+      await Promise.all(completions);
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
   }
 });
