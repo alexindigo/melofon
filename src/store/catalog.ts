@@ -258,6 +258,12 @@ export interface CatalogReads {
     artist: ArtistGroupRow | null;
     revision: string;
   }>;
+  getArtistSongs(ref: ArtistGroupRef): Promise<
+    {
+      artist: ArtistGroupRow;
+      songs: SongRow[];
+    } | null
+  >;
   artistAlbumsPage(ref: ArtistGroupRef, opts: ArtistPageOptions): Promise<{
     index?: CatalogIndexEntry[];
     artist: ArtistGroupRow | null;
@@ -755,6 +761,12 @@ function artistGroups(folderId?: LibraryFilter, trackOnly = false): string {
     AND artist_kind IN ('various', 'unknown') GROUP BY artist_kind`;
 }
 
+function artistAlbumMembership(ref: ArtistGroupRef): string {
+  return ref.kind === 'artist'
+    ? `al.album_artist_id = ${esc(ref.id)}`
+    : `al.album_artist_id IS NULL AND al.artist_kind = ${esc(ref.kind)}`;
+}
+
 function artistGroupPredicate(ref: ArtistGroupRef): string {
   return ref.kind === 'artist'
     ? `kind = 'artist' AND id = ${esc(ref.id)}`
@@ -1088,12 +1100,23 @@ function catalogReads(
       };
     },
 
+    async getArtistSongs(ref) {
+      const artist = await artistGroup(ref);
+      if (artist === null) return null;
+      const albums = artistAlbumMembership(ref);
+      const songs = await catalogSongRows(
+        q,
+        `WHERE (${albums}${
+          ref.kind === 'artist' ? ` OR f.artist_id = ${esc(ref.id)}` : ''
+        }) ORDER BY al.name, al.id, f.disc, f.track, f.path, f.id`,
+      );
+      return { artist, songs };
+    },
+
     async artistAlbumsPage(ref, opts) {
       await requireLibrary(opts.folderId);
       const artist = await artistGroup(ref, opts.folderId);
-      const membership = ref.kind === 'artist'
-        ? `al.album_artist_id = ${esc(ref.id)}`
-        : `al.album_artist_id IS NULL AND al.artist_kind = ${esc(ref.kind)}`;
+      const membership = artistAlbumMembership(ref);
       const key = namePageKey(
         'COALESCE(al.name, al.folder_name)',
         opts,
@@ -1837,6 +1860,8 @@ function createCatalogReadStore(engine: Engine): CatalogReads {
       engine.exclusive((q) => catalogReads(q).artistsPage(opts)),
     getArtistSnapshot: (...args) =>
       engine.exclusive((q) => catalogReads(q).getArtistSnapshot(...args)),
+    getArtistSongs: (ref) =>
+      engine.exclusive((q) => catalogReads(q).getArtistSongs(ref)),
     artistAlbumsPage: (...args) =>
       engine.exclusive((q) => catalogReads(q).artistAlbumsPage(...args)),
     listArtists: (...args) =>

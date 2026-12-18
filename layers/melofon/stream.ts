@@ -6,6 +6,12 @@ export function streamOptions(request: HatRequest) {
   return parseStreamOptions(new URL(request._raw.url).searchParams);
 }
 
+export function id3v23Option(params: URLSearchParams): boolean {
+  const id3 = params.get('id3');
+  if (id3 !== null && id3 !== 'v2.3') invalidField('id3', 'Expected v2.3');
+  return id3 === 'v2.3';
+}
+
 /** Convert the native millisecond seek to the core's whole seconds. */
 export function parseStreamOptions(query: URLSearchParams) {
   const params = queryFields(query, [
@@ -18,8 +24,7 @@ export function parseStreamOptions(query: URLSearchParams) {
   if (format !== undefined && !['mp3', 'aac', 'opus', 'ogg'].includes(format)) {
     invalidField('format', 'Invalid format');
   }
-  const id3 = params.get('id3');
-  if (id3 !== null && id3 !== 'v2.3') invalidField('id3', 'Expected v2.3');
+  const id3v23 = id3v23Option(params);
   const integer = (key: string, min: number, max: number) => {
     const raw = params.get(key);
     if (raw === null) return undefined;
@@ -37,6 +42,6 @@ export function parseStreamOptions(query: URLSearchParams) {
     format,
     maxBitRateKbps: integer('maxBitRateKbps', 1, 9007199254740),
     timeOffset: startMs === undefined ? undefined : Math.floor(startMs / 1000),
-    id3v23: id3 === 'v2.3',
+    id3v23,
   };
 }

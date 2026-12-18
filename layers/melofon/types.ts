@@ -399,6 +399,11 @@ export interface HatContext {
       }, source?: Source): Promise<void>;
     };
     stream: {
+      file(
+        request: Request,
+        file: { path: string; isVideo: boolean },
+        options?: { id3v23?: boolean },
+      ): Promise<Response>;
       session(
         request: Request,
         file: { path: string; isVideo: boolean; release?(): Promise<void> },
@@ -410,6 +415,12 @@ export interface HatContext {
           timeOffset?: number;
         },
       ): Promise<Response>;
+    };
+    zip: {
+      archive(
+        entries: { name: string; path: string }[],
+        options?: { id3v23?: boolean },
+      ): Promise<Blob>;
     };
     libraries: {
       stats(id: string): Promise<LibraryStats | null>;
@@ -496,6 +507,12 @@ export interface HatContext {
         artist: ArtistGroupRow | null;
         revision: string;
       }>;
+      getArtistSongs(ref: ArtistGroupRef): Promise<
+        {
+          artist: ArtistGroupRow;
+          songs: SongRow[];
+        } | null
+      >;
       artistAlbumsPage(ref: ArtistGroupRef, opts: ArtistPageOptions): Promise<{
         index?: CatalogIndexEntry[];
         artist: ArtistGroupRow | null;
@@ -513,6 +530,9 @@ export interface HatContext {
         detail: { album: AlbumRow; songs: SongRow[] } | null;
         revision: string;
       }>;
+      getAlbum(
+        id: string,
+      ): Promise<{ album: AlbumRow; songs: SongRow[] } | null>;
       getSong(id: string): Promise<SongRow | null>;
       lyricsBySongId(id: string): Promise<LyricsEntry[]>;
       getSongSnapshot(

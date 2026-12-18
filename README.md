@@ -29,6 +29,9 @@ the item's `/star` route, and set or clear a rating with `PUT` on `/rating`.
 The `bookmarks` feature saves per-account song positions: list them with
 `GET /api/v1/me/bookmarks` and save or remove them with `PUT` or `DELETE` on
 `/api/v1/me/bookmarks/{songId}`.
+With `downloads`, use `GET` or `HEAD` on the `/download` route of a song,
+album, artist, or playlist. Songs are served as files with byte-range support;
+collections are ZIPs. Add `?id3=v2.3` to opt into rewriting ID3v2.4 MP3 tags.
 For generated song mixes, use `GET /api/v1/songs/{id}/mix`,
 `GET /api/v1/albums/{id}/mix` or `GET /api/v1/artists/{id}/mix`.
 The old `/radio` suffix is not supported; `/api/v1/radio-stations` is for

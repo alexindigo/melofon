@@ -1417,6 +1417,57 @@ return only status and headers. For originals, read file metadata and
 validators; for a transcode, inspect the selected type and range support
 without starting an encoder. No response body.
 
+#### `GET /api/v1/songs/{id}/download`
+
+**Signed in.** The `downloads` feature returns the original song file as an
+attachment. No transcoding or playback report. Optional `id3=v2.3` rewrites
+ID3v2.4 tags on MP3 files without changing audio; other files are unchanged.
+Other `id3` values return `invalid_field` with `details.field: "id3"`.
+The filename is included in `Content-Disposition`. Byte ranges, validators
+and `Content-Length` describe the bytes actually sent. GET returns 200, 206,
+304 or 416 as applicable. Missing songs or files return `not_found`.
+
+#### `HEAD /api/v1/songs/{id}/download`
+
+**Signed in.** The same song download metadata and conditional validation as
+GET, without a response body. Ignores `Range`.
+
+#### `GET /api/v1/albums/{id}/download`
+
+**Signed in.** Download the album as an `application/zip` attachment. Uses
+`id3=v2.3` on MP3 entries if requested, as for song downloads. The ZIP
+contains numbered filenames in album order. A missing album or file
+returns `not_found`. ZIP downloads do not support byte ranges or validators.
+
+#### `HEAD /api/v1/albums/{id}/download`
+
+**Signed in.** The same status and attachment headers as the album download,
+including the ZIP's `Content-Length`, without a response body.
+
+#### `GET /api/v1/artists/{id}/download`
+
+**Signed in.** Download an artist's albums and tracks credited to that artist
+as an `application/zip` attachment. Reserved artist groups contain the tracks
+on their albums. Uses the same ZIP and `id3` options as album downloads.
+A missing artist or file returns `not_found`.
+
+#### `HEAD /api/v1/artists/{id}/download`
+
+**Signed in.** The same status and attachment headers as the artist download,
+including the ZIP's `Content-Length`, without a response body.
+
+#### `GET /api/v1/playlists/{id}/download`
+
+**Signed in.** Download a visible playlist as an `application/zip` attachment.
+Entries follow playlist order, including repeated songs. Uses the same ZIP
+and `id3` options as album downloads. A missing or invisible playlist
+or a missing file returns `not_found`.
+
+#### `HEAD /api/v1/playlists/{id}/download`
+
+**Signed in.** The same status and attachment headers as the playlist download,
+including the ZIP's `Content-Length`, without a response body.
+
 #### `GET /api/v1/videos`
 
 **Signed in.** Browse catalog videos. Accepts `libraryId`, `offset`,

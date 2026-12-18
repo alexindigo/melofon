@@ -12,7 +12,13 @@ Deno.test('withApiIdentity adds API discovery separately from the build version'
     version: '0.1.0',
     api: {
       version: 1,
-      features: ['podcasts-write', 'shares', 'personal', 'bookmarks'],
+      features: [
+        'podcasts-write',
+        'shares',
+        'personal',
+        'bookmarks',
+        'downloads',
+      ],
     },
   });
 });

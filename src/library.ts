@@ -190,6 +190,7 @@ export function createLibrary(
     listArtists: catalog.listArtists,
     artistsPage: catalog.artistsPage,
     getArtistSnapshot: catalog.getArtistSnapshot,
+    getArtistSongs: catalog.getArtistSongs,
     artistAlbumsPage: catalog.artistAlbumsPage,
     getArtist: catalog.getArtist,
     artistById: catalog.artistById,

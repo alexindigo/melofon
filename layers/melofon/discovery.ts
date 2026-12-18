@@ -5,6 +5,7 @@ export const apiIdentity = {
     'shares',
     'personal',
     'bookmarks',
+    'downloads',
   ] as readonly string[],
 } as const;
 
