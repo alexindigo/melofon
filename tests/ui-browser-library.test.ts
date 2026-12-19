@@ -127,9 +127,14 @@ function hasSeedCover(albumNumber: number): boolean {
 }
 
 async function seedMusic(root: string): Promise<void> {
-  const covers = await Promise.all(
+  // Join every encoder before teardown can remove their output directory.
+  const coverResults = await Promise.allSettled(
     Array.from({ length: 8 }, (_, index) => makeCover(root, index)),
   );
+  const covers = coverResults.map(function coverPath(result) {
+    if (result.status === 'rejected') throw result.reason;
+    return result.value;
+  });
   const titles = [
     'Aperture',
     'Blue Hour',
@@ -440,15 +445,13 @@ async function probeGeometry(browser: Browser) {
   );
   const segment = 'button[aria-label="Artwork"]';
   for (const hover of [false, true]) {
-    if (hover) {
-      await browser.send('Input.dispatchMouseEvent', {
-        ...await point(browser, segment),
-        type: 'mouseMoved',
-      });
-      await browser.poll(
-        `document.querySelector(${q(segment)}).matches(':hover')`,
-      );
-    }
+    await browser.send('Input.dispatchMouseEvent', {
+      ...(hover ? await point(browser, segment) : { x: 0, y: 0 }),
+      type: 'mouseMoved',
+    });
+    await browser.poll(
+      `document.querySelector(${q(segment)}).matches(':hover') === ${hover}`,
+    );
     const gaps = await browser.evaluate<number[]>(`(() => {
       const control = document.querySelector(${
       q(segment)
@@ -948,7 +951,8 @@ for (const prefix of ['', '/music']) {
             assert(playing.current?.kind === 'song');
             assertEquals(playing.current.song.label, firstSong);
             const queue = () => request<QueuePage>(`${player}/queue?view=all`);
-            assertEquals((await queue()).items.length, 2);
+            const initial = await queue();
+            assertEquals(initial.items.length, 2);
             await click(page, opener);
             const queuePath = `${prefix}/api/v1${player}/queue?view=all`;
             await menuAction(page, 'Add to queue');
@@ -960,15 +964,20 @@ for (const prefix of ['', '/music']) {
             const appended = await queue();
             assertEquals(appended.currentEntryId, playing.current?.entryId);
             assertEquals(
+              appended.items.slice(0, 2).map((item) => item.entryId),
+              initial.items.map((item) => item.entryId),
+            );
+            assertEquals(
               appended.items.slice(0, 2).map((item) => item.reference),
               appended.items.slice(2).map((item) => item.reference),
             );
-            assert(
-              receiver.sessions.some((session) =>
-                session.audioPayloads.length > 0
-              ),
-              'Test receiver got audio',
-            );
+            const audioDeadline = Date.now() + 5000;
+            while (
+              !receiver.sessions.some((session) => session.audioPayloads.length)
+            ) {
+              assert(Date.now() < audioDeadline, 'Test receiver got audio');
+              await new Promise<void>((resolve) => setTimeout(resolve, 20));
+            }
             await page.evaluate(
               `document.querySelector(${q(grid)}).scrollTop = 0`,
             );
