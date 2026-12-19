@@ -3,7 +3,7 @@
 ## TLDR
 
 - Use `/api/v1` under the server's configured serving prefix, if any.
-- Sign in with `POST /api/v1/session`, then send the session cookie or a Bearer key.
+- Send a session cookie, a Bearer session key, or a Bearer API key.
 - Most operations take or return JSON; media routes return bytes or playlists.
 - Use the authenticated `/api/v1/events` WebSocket to know when to refetch.
 
@@ -28,7 +28,7 @@ URL of the response containing the link. Encode each path parameter as a
 path segment.
 
 Sign-in is the only public route in this reference. **Signed in** means
-either role (`user` or `admin`); **Admin** means `admin` only. A login is a
+either role (`user` or `admin`); **Admin** requires effective admin access. A login is a
 device session, not an API key shared by the account. The session ID is
 not its credential. Send `Cookie: melofon_session=<key>` or
 `Authorization: Bearer <key>`. If any Authorization header is present,
@@ -37,6 +37,16 @@ the server will not fall back to the cookie. The cookie is `HttpOnly`,
 when the request is HTTPS or the configured HTTPS URL matches its host.
 Its default maximum lifetime is 400 days; independently,
 `auth.sessionIdleDays` defaults to 0 (no server-side idle expiration).
+
+An account API key (`mfk_...`) is accepted only in `Authorization: Bearer
+<key>`. `readonly` permits GET and HEAD on non-admin routes, including
+media and events. `full` adds ordinary writes, including playback reports
+and the saved queue. `admin` adds admin access while the account is an
+admin; an account demotion reduces an `admin` key to `full`. `readonly`
+and `full` keys cannot inspect someone else's private playlists or
+shares, read admin diagnostics, or receive admin-only events.
+Password changes, session and API key management, and per-device playback
+capabilities require a session even with an `admin` key.
 
 For requests other than GET, HEAD and OPTIONS, send an `Origin` matching
 the request URL's origin or the configured absolute `server.baseUrl`'s
@@ -184,6 +194,7 @@ those routes are available at runtime.
 
 `"admin-users-delete"` advertises account deletion.
 `"proposals"` advertises lookup proposal review.
+`"api-keys"` advertises scoped API keys and session-only key management.
 
 ## Events
 
@@ -217,8 +228,10 @@ parts of the collection that changed (`[]` if none are named). For example:
 `ids: "*"` means refetch the collection. It is sent for broad changes or
 when the ID cap is exceeded (default 100). Coalesced IDs and aspects are
 unions: they do not say which aspect changed for which ID. The server
-rechecks the session before sends and at heartbeat time; admin events use its current
-role. A revocation, password change, or detected expiry can close a
+rechecks the credential before sends and at heartbeat time; admin events use its current
+effective access. Key expiry, revocation or account deletion can close a
+socket even when it is idle. A session revocation, password change, or detected
+session expiry can also close a
 socket with code 4401 and reason `signed_out`. There are no replay or
 resume tokens: reconnect and refetch, even if the new `bootId` matches.
 
@@ -246,6 +259,7 @@ resume tokens: reconnect and refetch, even if the new `bootId` matches.
 | `users`            | None            | Admins              | Changed account IDs.                                                                                                       |
 | `me`               | None            | Affected user       | That user's ID when account facts change.                                                                                  |
 | `sessions`         | None            | Affected user       | Session IDs on login, revocation or detected expiry.                                                                       |
+| `api-keys`         | None            | Affected user       | API key IDs on creation, revocation or detected expiry.                                                                    |
 | `preferences`      | None            | Affected user       | Changed preference keys after a saved update.                                                                              |
 | `saved-queue`      | None            | Affected user       | `"*"` after a saved client queue write. Refetch `/me/queue`.                                                               |
 | `personal`         | None            | Affected user       | Catalog item IDs after a native star, unstar or rating write. Refetch the affected detail and listings.                    |
@@ -257,7 +271,10 @@ resume tokens: reconnect and refetch, even if the new `bootId` matches.
 
 ```ts
 type SessionLabel = { id: string; deviceName: string };
-type MeAuth = { kind: 'session'; sessionId: string }; // Open union
+type ApiKeyLevel = 'readonly' | 'full' | 'admin';
+type MeAuth =
+  | { kind: 'session'; sessionId: string }
+  | { kind: 'apiKey'; apiKeyId: string; level: ApiKeyLevel }; // Open union
 type Me = {
   id: string;
   username: string;
@@ -281,14 +298,15 @@ type SessionList = Page & {
 
 `Me.auth` is an open union keyed by `kind`. Both Cookie and Bearer logins use
 `"session"`: `auth.sessionId` matches `session.id`, and `session` is always
-present and non-null for those callers. `"apiKey"` is reserved for future
-API-key callers, for whom `session` will be `null`. API keys are not supported
-yet. Clients must tolerate unknown `auth.kind` values.
+present and non-null for those callers. For `"apiKey"`, `session` is `null`
+and `auth.level` is the key's current effective level.
+Clients must tolerate unknown `auth.kind` values.
 
 ##### Account rights
 
-`Me.rights` and `User.rights` list the depicted account's role-gated
-capabilities in the native API. The set is open and unordered. Ignore unknown
+`Me.rights` lists the calling credential's effective role-gated capabilities.
+`User.rights` lists the depicted account's role-gated capabilities.
+The set is open and unordered. Ignore unknown
 rights and gate UI for these capabilities on the presence of the specific
 right, not on `role`. The server still checks authorization on each request.
 
@@ -337,14 +355,14 @@ Example from `tests/api-signin.test.ts` (test credentials):
 
 #### `DELETE /api/v1/session`
 
-**Signed in.** Revoke the calling session. 204, no body; clears the cookie
+**Session.** Revoke the calling session. 204, no body; clears the cookie
 (even when authenticated with a Bearer key). Emits `sessions` and closes
 that session's events sockets.
 
 #### `GET /api/v1/me`
 
-**Signed in.** Read the calling account and device label. 200 `{me: Me}`,
-with the same `me` as the login response. A concurrently revoked
+**Signed in.** Read the calling account and credential kind. 200 `{me: Me}`.
+For sessions this has the same shape as the login response. A concurrently revoked
 session can return `unauthenticated`.
 
 #### `PATCH /api/v1/me`
@@ -357,7 +375,7 @@ Emits `me` and `users`. A concurrent revocation can return `unauthenticated`.
 
 #### `PUT /api/v1/me/password`
 
-**Signed in.** Change your password; JSON `{current: string, new: string}`.
+**Session.** Change your password; JSON `{current: string, new: string}`.
 Wrong proof returns 403 `wrong_password`; a new password below
 `auth.passwordMinLength` (default 8 Unicode code points) returns
 `password_too_short`. 200 `{user: User}`, clears the cookie and revokes every
@@ -372,12 +390,12 @@ Example from `tests/api-sessions.test.ts`:
 
 #### `GET /api/v1/me/sessions`
 
-**Signed in.** List this account's devices, without credentials. 200
+**Session.** List this account's devices, without credentials. 200
 `SessionList`; `isCurrent` is true only for the calling session.
 
 #### `DELETE /api/v1/me/sessions/{id}`
 
-**Signed in.** Revoke one of the caller's sessions by string ID. Unknown
+**Session.** Revoke one of the caller's sessions by string ID. Unknown
 IDs and sessions belonging to another account return 404 `not_found`,
 even for admins. Admins revoke other accounts' sessions through
 `DELETE /api/v1/admin/users/{id}/sessions`. 204, no body; clears the cookie
@@ -385,8 +403,44 @@ only when revoking the calling session. Emits `sessions` to the owner.
 
 #### `DELETE /api/v1/me/sessions`
 
-**Signed in.** Revoke all sessions for the calling account. 204, no body;
+**Session.** Revoke all sessions for the calling account. 204, no body;
 clears the cookie. Emits `sessions`.
+
+```ts
+type ApiKey = {
+  id: string;
+  name: string;
+  prefix: string;
+  level: ApiKeyLevel;
+  effectiveLevel: ApiKeyLevel;
+  createdAtMs: number;
+  lastUsedAtMs: number | null;
+  expiresAtMs: number | null;
+};
+```
+
+#### `GET /api/v1/me/api-keys`
+
+**Session.** List your keys, ordered by creation time then ID. 200
+`Page & {apiKeys: ApiKey[]}`. The 12-character `prefix` identifies a key
+for display; neither its secret nor its hash is returned.
+`lastUsedAtMs` is null until use and is updated at most once per
+`auth.sessionUpdateSeconds` interval.
+
+#### `POST /api/v1/me/api-keys`
+
+**Session.** Send `{name: string, level: ApiKeyLevel, expiresAtMs?: number | null}`.
+The trimmed name must have 1 to 120 characters. Use a future safe integer
+timestamp or omit `expiresAtMs` (or set it to `null`) for no expiry.
+Invalid input gives `invalid_field`; only admins can create `admin` keys.
+201 `{apiKey: ApiKey, key: string}`. Save the secret from this response;
+it cannot be retrieved again. Emits `api-keys` to the account.
+
+#### `DELETE /api/v1/me/api-keys/{id}`
+
+**Session.** Revoke one of your keys. 204, no body; missing or
+other accounts' keys give `not_found`. Emits `api-keys` and ends the key's
+events sockets and reported playback.
 
 #### `GET /api/v1/me/preferences`
 
@@ -478,7 +532,7 @@ queue is cleared and stays empty.
 Duplicates are kept; an empty array clears the queue. Index and position
 are nonnegative safe integers, defaulting to 0. For a nonempty array the
 index must select a supplied occurrence. `changedBy` is the session's
-device name. 200 same shape as GET, including its read-side filtering.
+device name or the API key's name. 200 same shape as GET, including its read-side filtering.
 Uses the separate saved-queue JSON byte cap. If `expectedVersion` is supplied
 and no longer matches, returns 409 `queue_conflict` with `details.version`
 and leaves the queue unchanged. A successful save (including a clear or an
@@ -487,12 +541,12 @@ owner's sockets.
 
 #### `GET /api/v1/me/playback-capabilities`
 
-**Signed in.** Read the calling device's audio declaration. 200
+**Session.** Read the calling device's audio declaration. 200
 `{capabilities: Capabilities | null}`. A new login starts with `null`.
 
 #### `PUT /api/v1/me/playback-capabilities`
 
-**Signed in.** Replace the current session's audio declaration. Send the
+**Session.** Replace the current session's audio declaration. Send the
 object below directly, without a `capabilities` wrapper. 200
 `{capabilities: Capabilities}` with normalized values. `Capabilities` has
 the same fields as `CapabilitiesInput` below, but all fields are present:
@@ -1465,7 +1519,7 @@ Example for an empty library from `tests/api-catalog-statistics.test.ts`:
 **Signed in.** Stream a catalog item's audio in the client. Video IDs
 return audio only; podcast episode IDs are not song IDs. The server uses
 the calling session's `/api/v1/me/playback-capabilities` declaration.
-Without one it tries MP3 transcoding, not arbitrary original bytes.
+With API keys or without a session declaration, it tries MP3 transcoding.
 
 | Query parameter  | Meaning                                                                                                                                                                 |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2130,7 +2184,7 @@ time. Refetch on `now-playing`; paused and starting app rows do not advance loca
 
 #### `POST /api/v1/me/playback`
 
-**Signed in.** Report local playback for the calling session, separate
+**Signed in.** Report local playback for the calling session or `full` or `admin` API key, separate
 from server player control and from fetching media. Send JSON:
 
 | Field          | Type                                                           | Meaning                                                             |
@@ -2529,7 +2583,7 @@ Example from `tests/api-admin-users.test.ts`:
 #### `DELETE /api/v1/admin/users/{id}`
 
 **Admin** (`admin.users`). Delete an account by ID. No request body.
-204, no response body. This ends all of the target's sessions and
+204, no response body. This ends all of the target's sessions and API keys and
 removes their preferences, saved queue, bookmarks, annotations, listening
 history, playlists, shares, app playback records and hat-private data.
 Emits `users`, ends the target's event sockets, and emits `now-playing`
@@ -2539,7 +2593,7 @@ by `last_admin`.
 
 #### `PUT /api/v1/admin/users/{id}/password`
 
-**Admin.** Reset another account's password. JSON `{new: string}`. The
+**Admin session.** Reset another account's password. JSON `{new: string}`. The
 same password policy as on create applies. For your own account, use
 `PUT /api/v1/me/password` instead; this route returns 403 `forbidden`
 for self-resets. A missing account returns `not_found`. 200 `{user: User}` without
@@ -2554,15 +2608,27 @@ Example from `tests/api-admin-users.test.ts`:
 
 #### `GET /api/v1/admin/users/{id}/sessions`
 
-**Admin.** List the target account's devices. 200 `SessionList` (see
+**Admin session.** List the target account's devices. 200 `SessionList` (see
 [Session and me](#session-and-me)). All entries have `isCurrent: false`
 when the target is another user. Missing account: `not_found`.
 
 #### `DELETE /api/v1/admin/users/{id}/sessions`
 
-**Admin.** Revoke all sessions for the target account. No request body. 204,
+**Admin session.** Revoke all sessions for the target account. No request body. 204,
 no response body; clears the cookie if the target is the caller. Missing account:
 `not_found`. Emits `sessions` to the affected account and ends its sockets.
+
+#### `GET /api/v1/admin/users/{id}/api-keys`
+
+**Admin session.** List the target account's keys. 200
+`Page & {apiKeys: ApiKey[]}` with the same ordering and metadata as
+`GET /api/v1/me/api-keys`. An unknown account gives `not_found`.
+
+#### `DELETE /api/v1/admin/users/{id}/api-keys/{keyId}`
+
+**Admin session.** Revoke one key belonging to the target account.
+204, no body. An unknown account or key gives `not_found`. Emits `api-keys`
+to the affected account and ends that key's events sockets and reported playback.
 
 ```ts
 type Library = { id: string; name: string; path: string; isAvailable: boolean };

@@ -193,6 +193,8 @@ function activationCandidates(
 }
 
 export interface QueueAddOptions {
+  /** Whether collection expansion can use the caller's admin visibility. */
+  asAdmin?: boolean;
   /** Core resolves destinations against the queue at the mutation boundary. */
   where?: 'end' | 'mix' | 'next' | { position: number } | {
     afterEntry: number;
@@ -446,6 +448,7 @@ export function createPlayback(deps: {
     reference: QueueAddReference,
     username: string | undefined,
     limit: number,
+    access?: { asAdmin?: boolean },
   ) => Promise<QueueReference[]>;
   prepareQueueMedia?: (
     media: QueueMedia,
@@ -2388,7 +2391,12 @@ export function createPlayback(deps: {
           const media: QueueMedia[] = [];
           for (const input of references) {
             const expanded = deps.expandQueueReference
-              ? await deps.expandQueueReference(input, source?.user, limit)
+              ? await deps.expandQueueReference(
+                input,
+                source?.user,
+                limit,
+                opts,
+              )
               : input.kind === 'song' || input.kind === 'station' ||
                   input.kind === 'url'
               ? [input]

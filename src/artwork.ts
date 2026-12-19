@@ -82,6 +82,7 @@ export type ArtworkPixels = { kind: 'unknown' | 'unavailable' } | {
 interface Options {
   size?: number;
   username?: string;
+  asAdmin?: boolean;
 }
 type Image = ArtworkImage;
 interface Source extends Image {
@@ -103,11 +104,11 @@ export interface ArtworkService {
   /** Plain facts and owned encoded bytes from one authorized source resolution. */
   snapshot(
     ref: ArtworkRef,
-    options?: Pick<Options, 'username'>,
+    options?: Pick<Options, 'username' | 'asAdmin'>,
   ): Promise<ArtworkSnapshot>;
   describe(
     ref: ArtworkRef,
-    options?: Pick<Options, 'username'>,
+    options?: Pick<Options, 'username' | 'asAdmin'>,
   ): Promise<ArtworkDescription>;
   /** First-frame aspect fit, no upscale; never encoded bytes or a stand-in tile. */
   pixels(
@@ -332,13 +333,13 @@ export function createArtwork(library: Library, options: {
     });
   async function playlist(
     id: string,
-    username: string | undefined,
+    { username, asAdmin }: Options,
     maxBytes: number,
     maxPixels: number,
   ): Promise<Source | null | 'unknown'> {
     // Always authorize BEFORE resolving any bytes or reading any cached cover.
     if (!username || !options.playlists) return 'unknown';
-    const list = await options.playlists.get(username, id);
+    const list = await options.playlists.get(username, id, { asAdmin });
     if (!list) return 'unknown';
     const albums = new Set<string>();
     for (const id of list.trackIds) {
@@ -409,7 +410,7 @@ export function createArtwork(library: Library, options: {
         : null
       : ref;
     const source = typed?.kind === 'playlist'
-      ? await playlist(typed.id, opts.username, rules.maxBytes, rules.maxPixels)
+      ? await playlist(typed.id, opts, rules.maxBytes, rules.maxPixels)
       : await resolve(typed?.id ?? ref as string, rules.maxBytes, typed?.kind);
     if (source === 'unknown') return { kind: 'unknown' };
     if (source === null) return { kind: 'missing' };

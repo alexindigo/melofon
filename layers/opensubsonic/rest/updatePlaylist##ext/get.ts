@@ -5,6 +5,7 @@ import {
   optionalBool,
   requiredParam,
 } from '#opensubsonic/params.ts';
+import { credentialAccess } from '#opensubsonic/scopes.ts';
 import type { HatContext, HatRequest } from '#opensubsonic/types.ts';
 
 export default async (_request: HatRequest, context: HatContext) => {
@@ -24,6 +25,8 @@ export default async (_request: HatRequest, context: HatContext) => {
       addTrackIds: params.getAll('songIdToAdd'),
       removeAtPositions,
     },
+    undefined,
+    credentialAccess(context.state.effectiveLevel),
   );
   if (updated === 'forbidden') {
     return fail(context, 50, 'User is not authorized for the given operation');

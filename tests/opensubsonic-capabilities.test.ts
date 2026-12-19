@@ -36,6 +36,7 @@ const EXPECTED = [
   { name: 'playbackReport', versions: [1] },
   { name: 'topSongsByArtistId', versions: [1] },
   { name: 'getPodcastEpisode', versions: [1] },
+  { name: 'apiKeyAuthentication', versions: [1] },
 ];
 const OP = 'getOpenSubsonicExtensions';
 const AUTH = new URLSearchParams({
@@ -324,7 +325,7 @@ Deno.test('H1 all existing POST operations reexport their corresponding GET cons
     }
   }
   await visit('layers/opensubsonic/rest');
-  assertEquals(count, 79);
+  assertEquals(count, 80);
 });
 
 Deno.test('H1 semantic projection preserves repeated extensions and versions without changing advertised facts', async () => {

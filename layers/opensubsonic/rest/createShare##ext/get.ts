@@ -1,5 +1,6 @@
 import { fail, notFound, ok } from '#opensubsonic/envelope.ts';
 import { requiredParam } from '#opensubsonic/params.ts';
+import { credentialAccess } from '#opensubsonic/scopes.ts';
 import {
   requireSharing,
   shareForbidden,
@@ -18,7 +19,7 @@ export default async (request: HatRequest, context: HatContext) => {
   const row = await context.app.shares.create(
     context.state.user!.username,
     context.state.params!.getAll('id'),
-    options,
+    { ...options, ...credentialAccess(context.state.effectiveLevel) },
   );
   if (row === 'disabled') return shareForbidden(context);
   if (row === null) return notFound(context);

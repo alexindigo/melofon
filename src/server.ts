@@ -277,6 +277,7 @@ async function startServerRuntime(
     nowPlaying,
     library,
     sessions: authentication.sessions,
+    apiKeys: authentication.apiKeys,
     notify,
     serverRows: () => players.serverRows(),
   });

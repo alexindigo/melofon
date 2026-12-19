@@ -65,7 +65,7 @@ export async function hlsCore<T>(
 }
 export function hlsQuery(params: URLSearchParams, options: HlsOptions): string {
   const q = new URLSearchParams();
-  for (const key of ['u', 'p', 't', 's', 'v', 'c']) {
+  for (const key of ['u', 'p', 't', 's', 'apiKey', 'v', 'c']) {
     const value = params.get(key);
     if (value !== null) q.set(key, value);
   }

@@ -23,14 +23,14 @@ export function createServerStatus(opts: {
     return user;
   }
   return Object.freeze({
-    async get(id: string) {
+    async get(id: string, { admin = true } = {}) {
       const user = await caller(id);
       const basic = {
         version: opts.version,
         startedAt: opts.startedAt,
         uptimeMs: Math.max(0, Date.now() - Date.parse(opts.startedAt)),
       };
-      if (user.role !== 'admin') return basic;
+      if (!admin || user.role !== 'admin') return basic;
       const views = opts.hats().list();
       const active = views.filter((h) => h.state === 'active').map((h) =>
         h.name

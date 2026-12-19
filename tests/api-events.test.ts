@@ -136,6 +136,77 @@ async function assertShareInvalidation(
   }
 }
 
+Deno.test('API key events clamp admin audiences and end on revoke, expiry or user deletion', async () => {
+  const f = await apiFixture();
+  const sockets: ReturnType<typeof connect>[] = [];
+  try {
+    const owner = await member(f, 'key-owner', 'admin');
+    const full = await f.auth.apiKeys.create(owner.id, {
+      name: 'Full',
+      level: 'full',
+    });
+    const admin = await f.auth.apiKeys.create(owner.id, {
+      name: 'Admin',
+      level: 'admin',
+    });
+    const expiring = await f.auth.apiKeys.create(owner.id, {
+      name: 'Expiring',
+      level: 'readonly',
+      expiresAtMs: f.now() + 60000,
+    });
+    for (const credential of [full.key, admin.key, expiring.key]) {
+      const socket = connect(f, credential, '/api/v1/events', null);
+      sockets.push(socket);
+      await socket.hello();
+    }
+    const observe = async (adminAllowed: boolean) => {
+      const marker = crypto.randomUUID();
+      f.notify.emit(['settings'], { settings: [marker] }, 'admins');
+      f.notify.emit(['players'], { players: [marker] }, 'all');
+      await waitFor(() =>
+        sockets.every((socket) =>
+          socket.frames.some((frame) =>
+            frame.events?.players?.ids.includes(marker)
+          )
+        )
+      );
+      for (const [i, socket] of sockets.entries()) {
+        assertEquals(
+          socket.frames.some((frame) =>
+            frame.events?.settings?.ids.includes(marker)
+          ),
+          adminAllowed && i === 1,
+        );
+      }
+    };
+    await observe(true);
+    await f.auth.users.setRole(f.admin.id, owner.id, 'user');
+    await observe(false);
+    await f.auth.apiKeys.revokeOwn(owner.id, full.apiKey.id);
+    await waitFor(() =>
+      sockets[2].frames.some((frame) =>
+        frame.events?.['api-keys']?.ids.includes(full.apiKey.id)
+      )
+    );
+    f.advance(60000);
+    f.notify.emit(['players'], undefined, 'all');
+    await waitFor(() => Boolean(sockets[0].ended() && sockets[2].ended()));
+    await f.auth.users.delete(f.admin.id, owner.id);
+    await waitFor(() => Boolean(sockets[1].ended()));
+    assertEquals(
+      sockets.map((socket) => [socket.ended()?.code, socket.ended()?.reason]),
+      [
+        [4401, 'signed_out'],
+        [4401, 'signed_out'],
+        [4401, 'signed_out'],
+      ],
+    );
+  } finally {
+    await Promise.all(sockets.map((socket) => socket.close()));
+    await f.close();
+  }
+});
+
 Deno.test('native share invalidations reach the owner and admins, including on admin edits and deletion', async () => {
   const f = await browseFixture();
   const sockets: ReturnType<typeof connect>[] = [];

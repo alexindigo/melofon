@@ -1,5 +1,6 @@
 import type { ArtworkDescriptor, ArtworkRef, HatContext } from './types.ts';
 import { artworkUrl } from './artwork.ts';
+import { isEffectiveAdmin } from './auth.ts';
 
 const sourceKinds = {
   'album-file': 'albumFile',
@@ -29,6 +30,7 @@ export function artworkFacts(context: HatContext) {
   return async (ref: ArtworkRef) => {
     const result = await context.app.artwork.describe(ref, {
       username: context.state.user.username,
+      asAdmin: isEffectiveAdmin(context),
     });
     if (result.kind !== 'image') return null;
     const descriptor = result.descriptor;

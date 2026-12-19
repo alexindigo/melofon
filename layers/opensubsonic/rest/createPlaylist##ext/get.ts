@@ -3,6 +3,7 @@
 import { fail, notFound, ok } from '#opensubsonic/envelope.ts';
 import { entriesFor, playlistOf } from '#opensubsonic/id3.ts';
 import { optionalBool, requiredParam } from '#opensubsonic/params.ts';
+import { credentialAccess } from '#opensubsonic/scopes.ts';
 import type { HatContext, HatRequest } from '#opensubsonic/types.ts';
 
 export default async (_request: HatRequest, context: HatContext) => {
@@ -16,6 +17,8 @@ export default async (_request: HatRequest, context: HatContext) => {
       playlistId,
       trackIds,
       optionalBool(params.get('public')),
+      undefined,
+      credentialAccess(context.state.effectiveLevel),
     );
     if (updated === 'forbidden') {
       return fail(

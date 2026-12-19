@@ -9,6 +9,7 @@ import {
   shareOf,
 } from '#melofon/shares.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
+import { isEffectiveAdmin } from '#melofon/auth.ts';
 
 export default async function updateShare(
   request: HatRequest,
@@ -22,7 +23,7 @@ export default async function updateShare(
   const row = await context.app.shares.update(
     context.state.user.username,
     request.params.id,
-    changes,
+    { ...changes, asAdmin: isEffectiveAdmin(context) },
   );
   if (row === 'forbidden') shareForbidden();
   if (!row) shareNotFound();

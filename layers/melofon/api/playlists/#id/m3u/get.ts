@@ -1,4 +1,5 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
+import { isEffectiveAdmin } from '#melofon/auth.ts';
 import { browseQuery } from '#melofon/browse.ts';
 import {
   playlistId,
@@ -12,6 +13,7 @@ export default async function (request: HatRequest, context: HatContext) {
     await context.app.playlists.get(
       context.state.user.username,
       playlistId(request),
+      { asAdmin: isEffectiveAdmin(context) },
     ),
   );
   const base = await context.app.publicAddress.full(request._raw, '');

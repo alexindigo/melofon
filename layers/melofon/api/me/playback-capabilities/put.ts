@@ -1,11 +1,13 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core } from '#melofon/errors.ts';
+import { requireSession } from '#melofon/auth.ts';
 import {
   capabilitiesInput,
   capabilitiesPayload,
 } from '#melofon/playback-capabilities.ts';
 
 export default async function (_request: HatRequest, context: HatContext) {
+  const sessionId = requireSession(context);
   const maxBytes = Number(
     await context.app.state.getTyped('stream.capabilitiesMaxBytes'),
   );
@@ -15,7 +17,7 @@ export default async function (_request: HatRequest, context: HatContext) {
       await core(() =>
         context.app.sessions.replacePlaybackCapabilities(
           context.state.user.id,
-          context.state.sessionId,
+          sessionId,
           input,
         )
       ),

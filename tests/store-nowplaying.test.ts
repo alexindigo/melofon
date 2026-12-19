@@ -51,7 +51,9 @@ Deno.test('store.nowPlaying native order and atomic finish retain terminal run w
     const update = { reportedAtMs: 1000, playbackRate: 1, durationMs: 1000 };
     const expiry = { plannedBeforeMs: 0, pausedBeforeMs: 0 };
     const send = (
-      extra: Partial<Parameters<typeof t.domain.reportSession>[0]> = {},
+      extra: Partial<
+        Omit<Parameters<typeof t.domain.reportSession>[0], 'apiKeyId'>
+      > = {},
     ) =>
       t.domain.reportSession(
         { ...report, ...extra },

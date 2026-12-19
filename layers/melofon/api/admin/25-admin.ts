@@ -1,5 +1,6 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { fail } from '#melofon/errors.ts';
+import { isEffectiveAdmin } from '#melofon/auth.ts';
 export default function (_request: HatRequest, context: HatContext) {
-  if (context.state.user.role !== 'admin') fail(403, 'forbidden', 'Forbidden');
+  if (!isEffectiveAdmin(context)) fail(403, 'forbidden', 'Forbidden');
 }

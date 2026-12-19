@@ -2,6 +2,7 @@ import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { passwordToken } from '../password-crypto.ts';
 import { UserError } from '../user-errors.ts';
 import { endUserSessions } from './sessions.ts';
+import { endUserApiKeys } from './api-keys.ts';
 import { deleteHatRecordsForUser } from './hat-data.ts';
 
 export interface UserProfile {
@@ -317,6 +318,7 @@ export function createUsersStore(engine: Engine) {
         if (target.role === 'admin') await requireOtherAdmin(q);
 
         const sessionIds = await endUserSessions(q, id);
+        const apiKeyIds = await endUserApiKeys(q, id);
         const hatRecords = await deleteHatRecordsForUser(q, id);
         const owned = `user_id = ${esc(id)}`;
         const appReports = await q.all(
@@ -343,7 +345,12 @@ export function createUsersStore(engine: Engine) {
           await q.run(`DELETE FROM ${table} WHERE ${owned}`);
         }
         await q.run(`DELETE FROM users WHERE id = ${esc(id)}`);
-        return { sessionIds, hatRecords, hadAppReports: appReports.length > 0 };
+        return {
+          sessionIds,
+          apiKeyIds,
+          hatRecords,
+          hadAppReports: appReports.length > 0,
+        };
       });
     },
     credentials(identity: { username: string } | { id: string }) {

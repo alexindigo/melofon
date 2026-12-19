@@ -1,6 +1,7 @@
 import { browseQuery, offsetLimit } from '#melofon/browse.ts';
 import { shareLinkBase, shareOf } from '#melofon/shares.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
+import { isEffectiveAdmin } from '#melofon/auth.ts';
 
 export default async function listShares(
   request: HatRequest,
@@ -11,6 +12,7 @@ export default async function listShares(
   const { rows, total } = await context.app.shares.page(
     context.state.user.username,
     page,
+    { asAdmin: isEffectiveAdmin(context) },
   );
   const linkBase = await shareLinkBase(request, context);
   return Response.json({

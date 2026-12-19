@@ -16,12 +16,12 @@ export interface PlaybackReport {
   ignoreScrobble: boolean;
 }
 
-export interface SessionPlaybackReport extends NativeReport {
+export type SessionPlaybackReport = NativeReport & {
   // Identity comes from authenticated core context; labels and source are derived.
   // run is a positive safe integer, sequence a nonnegative safe integer. Persist
   // the counters per login; a stopped/expired run cannot be resumed or replayed.
   ignoreScrobble: boolean;
-}
+};
 
 function eligibleListen(
   report: { ignoreScrobble: boolean; positionMs: number },
@@ -70,6 +70,7 @@ export function createNowPlaying(store: Store, options: {
     state.declare(key, { type: 'number', minimum: 0, default: 30 });
   }
   const expiry = async (at: number) => ({
+    nowMs: at,
     plannedBeforeMs: at -
       (await state.getTyped('playback.sessionGraceMinutes') as number) * 60000,
     pausedBeforeMs: at -
@@ -132,7 +133,8 @@ export function createNowPlaying(store: Store, options: {
         !['starting', 'playing', 'paused', 'stopped'].includes(report.state) ||
         typeof report.ignoreScrobble !== 'boolean' ||
         typeof report.userId !== 'string' ||
-        typeof report.sessionId !== 'string'
+        (typeof report.sessionId !== 'string' &&
+          typeof report.apiKeyId !== 'string')
       ) throw new Error('Invalid session playback report');
       const at = now();
       return store.nowPlaying.reportSession(

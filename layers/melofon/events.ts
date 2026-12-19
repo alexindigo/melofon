@@ -19,6 +19,7 @@ const collections = {
   users: ['users'],
   me: ['me'],
   sessions: ['sessions'],
+  'api-keys': ['api-keys'],
   preferences: ['preferences'],
   personal: ['personal'],
   bookmarks: ['bookmarks'],

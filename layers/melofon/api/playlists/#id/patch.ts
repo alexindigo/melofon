@@ -1,4 +1,5 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
+import { isEffectiveAdmin } from '#melofon/auth.ts';
 import { browseQuery } from '#melofon/browse.ts';
 import {
   playlistFields,
@@ -14,6 +15,7 @@ export default async function (request: HatRequest, context: HatContext) {
     id,
     playlistFields(context),
     'ownerOrAdmin',
+    { asAdmin: isEffectiveAdmin(context) },
   );
   return playlistResponse(context, result);
 }

@@ -83,7 +83,7 @@ export interface StreamService {
     request: Request,
     file: StreamFile,
     caller: string,
-    sessionId: string,
+    sessionId: string | null,
     options?: SessionStreamOptions,
   ): Promise<Response>;
   negotiated(
@@ -444,13 +444,13 @@ export function createStream(
       return { ...result, transcodeParams: token };
     },
     async session(request, file, caller, sessionId, options = {}) {
-      if (!sessions) throw new Error('Session streaming is not configured');
       // Resolve for every read: declaration replacement, revocation, live
       // encoder settings and source facts must not be cached in a token.
-      const registered = await sessions.playbackCapabilities(
-        caller,
-        sessionId,
-      );
+      let registered = null;
+      if (sessionId !== null) {
+        if (!sessions) throw new Error('Session streaming is not configured');
+        registered = await sessions.playbackCapabilities(caller, sessionId);
+      }
       let capabilities: ClientCapabilities = registered ?? {
         name: 'Default audio',
         platform: 'http',

@@ -81,12 +81,14 @@ export async function apiFixture(
     hats: createHatServices(f.store, () => hats!),
     hatData: f.hatData,
     radio,
+    playlists,
     shares: createShares(f.store, f.state, library, playlists, notify),
     artwork: createArtwork(library, {
       state: f.state,
       dataDir: f.cfg.dataDir,
       facts: f.store.artwork,
       radio,
+      playlists,
     }),
     signIn(input: Parameters<typeof f.auth.signIn>[0]) {
       peers.push(input.clientAddress);

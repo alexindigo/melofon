@@ -1,4 +1,5 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
+import { isEffectiveAdmin } from '#melofon/auth.ts';
 import {
   playlistId,
   playlistIndexes,
@@ -13,6 +14,7 @@ export default async function (request: HatRequest, context: HatContext) {
       id,
       { removeAtPositions: playlistIndexes(request) },
       'ownerOrAdmin',
+      { asAdmin: isEffectiveAdmin(context) },
     ),
   );
   return new Response(null, {

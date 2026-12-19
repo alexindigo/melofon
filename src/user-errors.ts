@@ -4,6 +4,7 @@ export type UserErrorCode =
   | 'forbidden'
   | 'not_found'
   | 'password_too_short'
+  | 'invalid_input'
   | 'invalid_credentials';
 
 export class UserError extends Error {

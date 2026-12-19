@@ -16,6 +16,7 @@ export interface EventFacts {
   restart_requested: { reason: string };
   user_name_collision: { userId: string };
   session_listener_failed: ErrorFacts;
+  api_key_listener_failed: ErrorFacts;
   hat_found: { hat: string };
   hat_loaded: { hat: string };
   hat_failed: { hat: string; phase: string; code: string } & ErrorFacts;
@@ -231,6 +232,12 @@ export const events: Record<EventId, EventDefinition> = {
     'sessions',
     'error',
     'Session listener failed',
+    'error',
+  ),
+  api_key_listener_failed: definition(
+    'api-keys',
+    'error',
+    'API key listener failed',
     'error',
   ),
   hat_activated: definition('hats', 'info', 'Hat activated', 'hat'),

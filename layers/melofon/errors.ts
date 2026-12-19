@@ -222,6 +222,7 @@ const mappings: Record<string, Record<string, Mapping>> = {
     },
   },
   UserError: {
+    invalid_input: { code: 'invalid_field', message: 'Invalid API key field' },
     invalid_credentials: {
       code: 'wrong_password',
       message: 'Wrong current password',

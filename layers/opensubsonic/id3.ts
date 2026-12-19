@@ -24,6 +24,7 @@ import {
   loadPersonal,
   type Personal,
 } from '#opensubsonic/personal.ts';
+import { credentialAccess } from '#opensubsonic/scopes.ts';
 import type {
   AlbumRow,
   ArtistRow,
@@ -346,6 +347,7 @@ export async function zipEntriesFor(
   const playlist = await context.app.playlists.get(
     context.state.user!.username,
     id,
+    credentialAccess(context.state.effectiveLevel),
   );
   if (playlist !== null) {
     const songs: SongRow[] = [];

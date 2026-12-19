@@ -8,6 +8,7 @@ import type { Config } from './config.ts';
 import type { Store } from './store/index.ts';
 import type { PasswordVerifier } from './password-verifier.ts';
 import type { Sessions } from './sessions.ts';
+import type { KeysEnded } from './api-keys.ts';
 import type { State } from './state.ts';
 import { UserError } from './user-errors.ts';
 import type { Notify } from './notify.ts';
@@ -19,6 +20,7 @@ export function createUsers(store: Store, options: {
   cfg: Pick<Config, 'secret'>;
   verifier: PasswordVerifier;
   sessions: Sessions;
+  endApiKeys: (event: KeysEnded) => void;
   state: State;
   now?: () => number;
   notify?: Notify;
@@ -105,6 +107,7 @@ export function createUsers(store: Store, options: {
     async delete(actorId: string, targetId: string) {
       const deleted = await store.users.delete(targetId, actorId);
       sessions.ended({ userId: targetId, sessionIds: deleted.sessionIds });
+      options.endApiKeys({ userId: targetId, keyIds: deleted.apiKeyIds });
       options.notify?.emit(['users'], { users: [targetId] }, 'admins');
       if (deleted.hadAppReports) {
         options.notify?.emit(['nowPlaying'], undefined, 'all');

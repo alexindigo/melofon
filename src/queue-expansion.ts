@@ -1,7 +1,7 @@
 // Core collection expansion, including caller-owned playlist visibility. Hats
 // translate their reference language; saved occurrences retain leaf identities.
 import type { Library } from './library.ts';
-import type { Playlists } from './playlists.ts';
+import type { PlaylistAccess, Playlists } from './playlists.ts';
 import type { createFolders } from './folders.ts';
 import type { QueueAddReference, QueueReference } from './queue-source.ts';
 import { PlaybackError, QueueLimitError } from './playback-errors.ts';
@@ -15,6 +15,7 @@ export function createQueueExpansion(deps: {
     reference: QueueAddReference,
     username: string | undefined,
     limit: number,
+    access?: PlaylistAccess,
   ): Promise<QueueReference[]> => {
     const references: QueueReference[] = [];
     const append = (ids: string[]) => {
@@ -44,7 +45,7 @@ export function createQueueExpansion(deps: {
       for (const row of page.rows) await album(row.id);
     } else if (reference.kind === 'playlist') {
       const row = username
-        ? await deps.playlists.get(username, reference.id)
+        ? await deps.playlists.get(username, reference.id, access)
         : null;
       if (!row) return missing();
       // Playlist reads already discard missing songs and keep duplicate order.

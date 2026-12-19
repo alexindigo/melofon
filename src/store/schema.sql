@@ -27,6 +27,17 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 -- A declaration belongs to the login itself and disappears on every end path.
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS playback_capabilities VARCHAR;
+CREATE TABLE IF NOT EXISTS api_keys (
+  id VARCHAR PRIMARY KEY,
+  user_id VARCHAR NOT NULL,
+  name VARCHAR NOT NULL,
+  prefix VARCHAR NOT NULL,
+  key_hash VARCHAR UNIQUE NOT NULL,
+  level VARCHAR NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL,
+  last_used_at TIMESTAMPTZ,
+  expires_at TIMESTAMPTZ
+);
 -- M3 scan sources: disjoint folders, one OpenSubsonic music folder per row.
 -- Preferences survive rescans and upgrades. NULL is a reset revision tombstone.
 CREATE TABLE IF NOT EXISTS user_preferences (
@@ -318,6 +329,7 @@ ALTER TABLE now_playing ADD COLUMN IF NOT EXISTS protocol VARCHAR;
 ALTER TABLE client_players ADD COLUMN IF NOT EXISTS protocol VARCHAR;
 ALTER TABLE client_players ADD COLUMN IF NOT EXISTS display_name VARCHAR;
 ALTER TABLE client_players ADD COLUMN IF NOT EXISTS auth_session_id VARCHAR;
+ALTER TABLE client_players ADD COLUMN IF NOT EXISTS auth_api_key_id VARCHAR;
 ALTER TABLE client_players ADD COLUMN IF NOT EXISTS playback_run BIGINT;
 ALTER TABLE client_players ADD COLUMN IF NOT EXISTS report_sequence BIGINT;
 -- M6: internal state (app.state) — operator-owned live config. The /_/config

@@ -14,6 +14,7 @@ export interface ShareOptions {
   expires?: number;
   expiresAtMs?: number | null;
   downloadable?: boolean;
+  asAdmin?: boolean;
 }
 function validExpiry(value: number | null) {
   return value === null ||
@@ -57,13 +58,13 @@ export function createShares(
     notify?.emit(['shares'], ids, { userId: row.ownerId });
     notify?.emit(['shares'], ids, 'admins');
   }
-  async function writable(caller: string, id: string) {
+  async function writable(caller: string, id: string, { asAdmin = true } = {}) {
     const user = await store.users.profile(caller);
     if (!user) return 'forbidden' as const;
     const row = await store.shares.get(id);
     return !row
       ? null
-      : row.owner === caller || user.role === 'admin'
+      : row.owner === caller || (asAdmin && user.role === 'admin')
       ? row
       : 'forbidden' as const;
   }
@@ -71,6 +72,7 @@ export function createShares(
     owner: string,
     id: string,
     requested?: ShareKind,
+    asAdmin?: boolean,
   ): Promise<ShareKind | null> {
     if (
       (requested === undefined || requested === 'song') &&
@@ -86,7 +88,7 @@ export function createShares(
     ) return 'artist';
     if (
       (requested === undefined || requested === 'playlist') &&
-      await playlists.get(owner, id)
+      await playlists.get(owner, id, { asAdmin })
     ) return 'playlist';
     return null;
   }
@@ -170,7 +172,7 @@ export function createShares(
       if (!ids.length || !await store.users.profile(owner)) return null;
       let resourceType: ShareKind | null = null;
       for (const id of ids) {
-        const found = await kind(owner, id, options.kind);
+        const found = await kind(owner, id, options.kind, options.asAdmin);
         if (!found || (resourceType !== null && resourceType !== found)) {
           return null;
         }
@@ -194,23 +196,33 @@ export function createShares(
       changed(row);
       return row;
     },
-    async list(caller: string) {
+    async list(caller: string, { asAdmin = true } = {}) {
       const user = await store.users.profile(caller);
       return user
-        ? store.shares.list(user.role === 'admin' ? undefined : caller)
+        ? store.shares.list(
+          asAdmin && user.role === 'admin' ? undefined : caller,
+        )
         : [];
     },
-    async page(caller: string, pageWindow: PageWindow) {
+    async page(
+      caller: string,
+      pageWindow: PageWindow,
+      { asAdmin = true } = {},
+    ) {
       const user = await store.users.profile(caller);
       return user
         ? store.shares.page(
           pageWindow,
-          user.role === 'admin' ? undefined : caller,
+          asAdmin && user.role === 'admin' ? undefined : caller,
         )
         : { rows: [], total: 0 };
     },
-    async get(caller: string, id: string) {
-      const row = await writable(caller, id);
+    async get(
+      caller: string,
+      id: string,
+      access?: Pick<ShareOptions, 'asAdmin'>,
+    ) {
+      const row = await writable(caller, id, access);
       return row === 'forbidden' ? null : row;
     },
     async update(
@@ -218,7 +230,7 @@ export function createShares(
       id: string,
       options: ShareOptions,
     ): Promise<ShareRow | 'forbidden' | null | { invalid: string }> {
-      const row = await writable(caller, id);
+      const row = await writable(caller, id, options);
       if (row === null || row === 'forbidden') return row;
       const expiresAtMs = options.expiresAtMs !== undefined
         ? options.expiresAtMs
@@ -236,8 +248,12 @@ export function createShares(
       if (updated) changed(updated);
       return updated;
     },
-    async delete(caller: string, id: string): Promise<boolean | 'forbidden'> {
-      const row = await writable(caller, id);
+    async delete(
+      caller: string,
+      id: string,
+      access?: Pick<ShareOptions, 'asAdmin'>,
+    ): Promise<boolean | 'forbidden'> {
+      const row = await writable(caller, id, access);
       if (row === 'forbidden') return row;
       if (!row || !await store.shares.delete(id)) return false;
       changed(row);

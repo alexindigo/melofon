@@ -14,6 +14,7 @@ export const CAPABILITIES: readonly Capability[] = Object.freeze([
   Object.freeze({ name: 'playbackReport', versions: Object.freeze([1]) }),
   Object.freeze({ name: 'topSongsByArtistId', versions: Object.freeze([1]) }),
   Object.freeze({ name: 'getPodcastEpisode', versions: Object.freeze([1]) }),
+  Object.freeze({ name: 'apiKeyAuthentication', versions: Object.freeze([1]) }),
 ]);
 
 // One semantic projection for JSON and the envelope's repeated-array XML.
