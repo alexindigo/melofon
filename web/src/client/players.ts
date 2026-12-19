@@ -204,6 +204,24 @@ export function createPlayers(ports: {
     });
   }
 
+  /** Snapshot the destination before asynchronous catalog expansion. */
+  function captureQueueTarget() {
+    if (!isCurrent() || !store.state.player) return null;
+    const at = selection;
+    return function enqueueIfSelected(
+      references: readonly MediaReference[],
+      options: EnqueueOptions,
+    ): Promise<void> {
+      if (!isCurrent() || at !== selection || !store.state.player) {
+        throw new Error('The selected player changed. Try again.');
+      }
+      if (store.state.busy) {
+        throw new Error('The player is busy. Try again.');
+      }
+      return enqueue(references, options);
+    };
+  }
+
   function start(): Promise<void> | undefined {
     if (isCurrent()) return;
     reset();
@@ -239,6 +257,7 @@ export function createPlayers(ports: {
     select,
     command,
     enqueue,
+    captureQueueTarget,
     refresh: refreshList,
     dispose,
   };

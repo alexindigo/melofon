@@ -1,4 +1,4 @@
-import { assert, assertEquals, assertRejects } from '@std/assert';
+import { assert, assertEquals, assertRejects, assertThrows } from '@std/assert';
 import type { ApiClient, ApiOptions, ApiReply } from '../web/src/client/api.ts';
 import { createCatalog, groupDiscs } from '../web/src/client/catalog.ts';
 import { artworkUrl } from '../web/src/client/catalog-query.ts';
@@ -621,6 +621,49 @@ Deno.test('Web players: conflict refreshes without replay and enqueue intent sen
     take('players/default').reply({ player: player('default') });
     await transport;
   }
+  players.dispose();
+});
+
+Deno.test('Web players: a prepared queue action cannot follow a player switch, even back to the same ID', async () => {
+  const { take, calls, api, events } = fixture();
+  const players = createPlayers({
+    api,
+    events,
+    remembered: () => null,
+    remember: () => {},
+  });
+  const started = players.start();
+  take('players').reply({ players: [player('default'), player('other')] });
+  await settle();
+  take('players/default').reply({ player: player('default') });
+  await started;
+  const target = players.captureQueueTarget();
+  assert(target);
+  players.select('other');
+  take('players/other').reply({ player: player('other') });
+  await settle();
+  players.select('default');
+  take('players/default').reply({ player: player('default') });
+  await settle();
+  const references = [{ kind: 'song', id: 'seed' }] as const;
+  assertThrows(
+    () => target(references, { where: 'next' }),
+    Error,
+    'selected player changed',
+  );
+  assertEquals(calls.length, 0);
+  const current = players.captureQueueTarget();
+  assert(current);
+  const queued = current(references, { where: 'next' });
+  const write = take('players/default/queue/items');
+  assertEquals(write.options.body, {
+    references: [...references],
+    where: 'next',
+  });
+  write.reply();
+  await settle();
+  take('players/default').reply({ player: player('default') });
+  await queued;
   players.dispose();
 });
 
