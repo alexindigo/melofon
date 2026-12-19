@@ -1,6 +1,7 @@
 import { browseQuery } from '#melofon/browse.ts';
 import { shareLinkBase, shareNotFound, shareOf } from '#melofon/shares.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
+import { isEffectiveAdmin } from '#melofon/auth.ts';
 
 export default async function getShare(
   request: HatRequest,
@@ -10,6 +11,7 @@ export default async function getShare(
   const row = await context.app.shares.get(
     context.state.user.username,
     request.params.id,
+    { asAdmin: isEffectiveAdmin(context) },
   );
   if (!row) shareNotFound();
   return Response.json({

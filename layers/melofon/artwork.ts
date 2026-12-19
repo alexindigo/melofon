@@ -2,6 +2,7 @@ import type { ArtworkRef, HatContext, HatRequest } from './types.ts';
 import { browseInteger, browseQuery } from './browse.ts';
 import { matches } from './cache.ts';
 import { fail } from './errors.ts';
+import { isEffectiveAdmin } from './auth.ts';
 
 /** Typed native ids keep entity namespaces separate from legacy hat aliases. */
 export function artworkUrl(
@@ -39,6 +40,7 @@ export async function artworkResponse(
   const result = await context.app.artwork.get(ref, {
     size,
     username: context.state.user.username,
+    asAdmin: isEffectiveAdmin(context),
   });
   if (result.kind === 'unknown') fail(404, 'not_found', 'Artwork not found');
   if (result.kind === 'placeholder') {

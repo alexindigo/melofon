@@ -5,6 +5,7 @@ import type {
 } from '#melofon/types.ts';
 import { core, invalidField, unknownField } from '#melofon/errors.ts';
 import { fields } from '#melofon/input.ts';
+import { isEffectiveAdmin } from '#melofon/auth.ts';
 import { source } from '#melofon/libraries.ts';
 import { playerId, queueEntryPayload } from '#melofon/players.ts';
 import { addQueueDestination, expectedVersion } from '#melofon/queue-edit.ts';
@@ -72,6 +73,7 @@ export default async function (request: HatRequest, context: HatContext) {
       clear: body.clear as boolean | undefined,
       startPlaying: body.startPlaying as boolean | undefined,
       expectedVersion: version,
+      asAdmin: isEffectiveAdmin(context),
     }, source(request, context));
     const queue = playback.queueView();
     const positions = new Map(

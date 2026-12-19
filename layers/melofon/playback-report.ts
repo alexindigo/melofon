@@ -56,9 +56,13 @@ export function playbackReport(context: HatContext): SessionPlaybackReport {
       'playbackRate must be a finite positive number',
     );
   }
+  const auth = context.state.auth;
+  const identity = auth.kind === 'session'
+    ? { sessionId: auth.sessionId }
+    : { apiKeyId: auth.apiKeyId };
   return {
     userId: context.state.user.id,
-    sessionId: context.state.sessionId,
+    ...identity,
     trackId,
     run: body.run as number,
     sequence: body.sequence as number,

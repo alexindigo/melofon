@@ -1,4 +1,5 @@
 import { posix } from 'node:path';
+import { isEffectiveAdmin } from './auth.ts';
 import {
   albumSummary,
   artistReference,
@@ -99,12 +100,13 @@ async function downloadCollection(
       { name: artistSummary(result.artist).label, songs: result.songs };
   }
   const caller = context.state.user.username;
-  const playlist = await context.app.playlists.summary(caller, id);
+  const access = { asAdmin: isEffectiveAdmin(context) };
+  const playlist = await context.app.playlists.summary(caller, id, access);
   if (playlist === null) return null;
   const page = await context.app.playlists.songPage(caller, id, {
     offset: 0,
     limit: Number.MAX_SAFE_INTEGER,
-  });
+  }, access);
   return page && { name: playlist.name, songs: page.rows };
 }
 

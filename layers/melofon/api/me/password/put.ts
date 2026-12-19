@@ -1,8 +1,10 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { fields, text } from '#melofon/input.ts';
 import { core } from '#melofon/errors.ts';
+import { requireSession } from '#melofon/auth.ts';
 import { cookie, userPayload } from '#melofon/payloads.ts';
 export default async function (request: HatRequest, context: HatContext) {
+  requireSession(context);
   const body = fields(context, ['current', 'new']);
   await core(() =>
     context.app.users.setPassword(

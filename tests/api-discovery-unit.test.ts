@@ -23,6 +23,7 @@ Deno.test('withApiIdentity adds API discovery separately from the build version'
         'downloads',
         'admin-users-delete',
         'proposals',
+        'api-keys',
       ],
     },
   });
@@ -108,6 +109,10 @@ Deno.test('projectEvent uses the native allow-list and a single broad marker', (
   assertEquals(projectEvent('proposals', ['proposal-id']), {
     collection: 'proposals',
     change: { ids: ['proposal-id'], aspects: [] },
+  });
+  assertEquals(projectEvent('api-keys', ['key-id']), {
+    collection: 'api-keys',
+    change: { ids: ['key-id'], aspects: [] },
   });
 });
 

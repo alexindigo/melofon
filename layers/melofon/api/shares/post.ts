@@ -10,6 +10,7 @@ import {
   sharingDisabled,
 } from '#melofon/shares.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
+import { isEffectiveAdmin } from '#melofon/auth.ts';
 
 export default async function createShare(
   request: HatRequest,
@@ -33,6 +34,7 @@ export default async function createShare(
     {
       ...changes,
       kind,
+      asAdmin: isEffectiveAdmin(context),
     },
   );
   if (row === 'disabled') sharingDisabled();

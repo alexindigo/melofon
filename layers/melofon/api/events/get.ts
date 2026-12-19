@@ -1,5 +1,9 @@
-import type { HatContext, HatRequest } from '#melofon/types.ts';
-import { sessionKey } from '#melofon/auth.ts';
+import type { Authentication, HatContext, HatRequest } from '#melofon/types.ts';
+import {
+  authenticateCredential,
+  effectiveAdmin,
+  requestCredential,
+} from '#melofon/auth.ts';
 import { checkOrigin } from '#melofon/origin.ts';
 import { fail } from '#melofon/errors.ts';
 import { apiIdentity } from '#melofon/discovery.ts';
@@ -10,14 +14,19 @@ import {
   projectEvents,
 } from '#melofon/events.ts';
 
+function credentialId(auth: Authentication) {
+  return auth.kind === 'session' ? auth.sessionId : auth.apiKeyId;
+}
+
 export default async function (request: HatRequest, context: HatContext) {
   if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
     fail(426, 'upgrade_required', 'WebSocket upgrade required');
   }
   await checkOrigin(request, context);
-  const { sessions, notify, state } = context.app;
-  const key = sessionKey(request)!;
-  const { sessionId, user } = context.state;
+  const { sessions, apiKeys, notify, state } = context.app;
+  const credential = requestCredential(request)!;
+  const { auth: initialAuth, user } = context.state;
+  const id = credentialId(initialAuth);
   const heartbeatMs = Number(await state.getTyped('melofon.eventsHeartbeatMs'));
   const maxIds = Number(await state.getTyped('melofon.eventsMaxIds'));
   const drainMs = Number(await state.getTyped('melofon.eventsDrainMs'));
@@ -28,6 +37,7 @@ export default async function (request: HatRequest, context: HatContext) {
   let sending = false;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let expiry: ReturnType<typeof setTimeout> | undefined;
   const pending: PendingEvents = new Map();
   // Keep restricted ids separate until the fresh send-time role check. A
   // public and admin emit of the same name must not change each other's access.
@@ -41,6 +51,7 @@ export default async function (request: HatRequest, context: HatContext) {
     adminPending.clear();
     clearInterval(heartbeat);
     clearTimeout(retry);
+    clearTimeout(expiry);
     unsubscribe();
     unend();
   }
@@ -51,12 +62,23 @@ export default async function (request: HatRequest, context: HatContext) {
     }
   }
   async function current() {
-    const auth = await sessions.authenticate(key, { touch: false });
-    if (!auth || auth.sessionId !== sessionId) {
+    const auth = await authenticateCredential(context.app, credential, {
+      touch: false,
+    });
+    if (!auth || auth.user.id !== user.id || credentialId(auth.auth) !== id) {
       signedOut();
       return null;
     }
     return closed ? null : auth;
+  }
+  function checkAtExpiry(expiresAtMs: number) {
+    // setTimeout cannot represent all valid key lifetimes in one interval.
+    const delay = Math.min(Math.max(0, expiresAtMs - Date.now()), 2147483647);
+    expiry = setTimeout(() => {
+      void current().then((auth) => {
+        if (auth) checkAtExpiry(expiresAtMs);
+      }).catch(signedOut);
+    }, delay);
   }
   function schedule() {
     if (!ready || closed || scheduled || sending || retry !== undefined) return;
@@ -85,7 +107,7 @@ export default async function (request: HatRequest, context: HatContext) {
     try {
       const auth = await current();
       if (!auth || socket.readyState !== WebSocket.OPEN) return;
-      if (auth.user.role === 'admin') {
+      if (effectiveAdmin(auth.user, auth.auth)) {
         for (const [collection, change] of adminPending) {
           mergeEvent(pending, collection, change, maxIds);
         }
@@ -116,9 +138,13 @@ export default async function (request: HatRequest, context: HatContext) {
     if (names.includes('library')) mergeLibraryEvents(target, ids, maxIds);
     if (hasPending()) schedule();
   });
-  unend = sessions.onSessionsEnded((event) => {
-    if (event.sessionIds.includes(sessionId)) signedOut();
-  });
+  unend = initialAuth.kind === 'session'
+    ? sessions.onSessionsEnded((event) => {
+      if (event.sessionIds.includes(id)) signedOut();
+    })
+    : apiKeys.onKeysEnded((event) => {
+      if (event.keyIds.includes(id)) signedOut();
+    });
   try {
     const upgrade = request.upgrade({}); // Keep Deno's default idleTimeout on.
     void upgrade.socket.then((ws) => {
@@ -131,7 +157,9 @@ export default async function (request: HatRequest, context: HatContext) {
             ws.close(4401, 'signed_out');
             return;
           }
-          if (!await current()) return;
+          const auth = await current();
+          if (!auth) return;
+          if (auth.expiresAtMs !== null) checkAtExpiry(auth.expiresAtMs);
           ws.send(JSON.stringify({
             type: 'hello',
             version: 1,

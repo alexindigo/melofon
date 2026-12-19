@@ -5,6 +5,27 @@ import type { PlaybackState } from './playback-state.ts';
 export type HatRequest = PathfinderRequest<Record<string, string>>;
 type PageWindow = { offset: number; limit: number };
 type PageRows<T> = { rows: T[]; total: number };
+type AdminAccess = { asAdmin?: boolean };
+export type ApiKeyLevel = 'readonly' | 'full' | 'admin';
+export interface ApiKey {
+  id: string;
+  name: string;
+  prefix: string;
+  level: ApiKeyLevel;
+  effectiveLevel: ApiKeyLevel;
+  createdAtMs: number;
+  lastUsedAtMs: number | null;
+  expiresAtMs: number | null;
+}
+export type Authentication =
+  | { kind: 'session'; sessionId: string }
+  | {
+    kind: 'apiKey';
+    apiKeyId: string;
+    apiKeyName: string;
+    level: ApiKeyLevel;
+    effectiveLevel: ApiKeyLevel;
+  };
 export type PersonalKind = 'song' | 'album' | 'artist';
 export type PersonalTargets = Partial<Record<`${PersonalKind}s`, string[]>>;
 export type AnnotationFacts = {
@@ -282,19 +303,33 @@ export interface HatContext {
     shares: {
       enabled(): Promise<boolean>;
       publicUrl(): Promise<string>;
-      page(caller: string, pageWindow: PageWindow): Promise<PageRows<ShareRow>>;
-      get(caller: string, id: string): Promise<ShareRow | null>;
+      page(
+        caller: string,
+        pageWindow: PageWindow,
+        access?: AdminAccess,
+      ): Promise<PageRows<ShareRow>>;
+      get(
+        caller: string,
+        id: string,
+        access?: AdminAccess,
+      ): Promise<ShareRow | null>;
       create(
         caller: string,
         ids: string[],
-        options: ShareChanges & { kind: Exclude<ShareKind, 'artist'> },
+        options: ShareChanges & AdminAccess & {
+          kind: Exclude<ShareKind, 'artist'>;
+        },
       ): Promise<ShareRow | 'disabled' | null | { invalid: string }>;
       update(
         caller: string,
         id: string,
-        options: ShareChanges,
+        options: ShareChanges & AdminAccess,
       ): Promise<ShareRow | 'forbidden' | null | { invalid: string }>;
-      delete(caller: string, id: string): Promise<boolean | 'forbidden'>;
+      delete(
+        caller: string,
+        id: string,
+        access?: AdminAccess,
+      ): Promise<boolean | 'forbidden'>;
     };
     hatData: {
       get(key: string): Promise<{ kind: string; value: unknown } | null>;
@@ -307,7 +342,7 @@ export interface HatContext {
       ): Promise<ArtworkPixels>;
       describe(
         ref: ArtworkRef,
-        options?: { username?: string },
+        options?: { username?: string } & AdminAccess,
       ): Promise<ArtworkDescription>;
       snapshot(
         ref: ArtworkRef,
@@ -315,7 +350,7 @@ export interface HatContext {
       ): Promise<ArtworkSnapshot>;
       get(
         ref: string | ArtworkRef,
-        options?: { username?: string; size?: number },
+        options?: { username?: string; size?: number } & AdminAccess,
       ): Promise<
         { kind: 'unknown' } | { kind: 'placeholder'; response: Response } | {
           kind: 'image';
@@ -377,7 +412,7 @@ export interface HatContext {
       ): Promise<Preferences>;
     };
     server: {
-      get(caller: string): Promise<{
+      get(caller: string, options?: { admin?: boolean }): Promise<{
         version: string;
         startedAt: string;
         uptimeMs: number;
@@ -447,7 +482,7 @@ export interface HatContext {
         request: Request,
         file: { path: string; isVideo: boolean; release?(): Promise<void> },
         caller: string,
-        sessionId: string,
+        sessionId: string | null,
         options?: {
           format?: string;
           maxBitRateKbps?: number;
@@ -490,6 +525,7 @@ export interface HatContext {
       get(
         username: string,
         id: string,
+        options?: AdminAccess,
       ): Promise<(PlaylistRow & { trackIds: string[] }) | null>;
       create(
         username: string,
@@ -509,6 +545,7 @@ export interface HatContext {
           removeAtPositions?: number[];
         },
         access?: 'ownerOrAdmin',
+        options?: AdminAccess,
       ): Promise<PlaylistRow | 'forbidden' | null>;
       setTracks(
         username: string,
@@ -516,22 +553,34 @@ export interface HatContext {
         trackIds: string[],
         public_?: boolean,
         access?: 'ownerOrAdmin',
+        options?: AdminAccess,
       ): Promise<PlaylistRow | 'forbidden' | null>;
-      delete(username: string, id: string): Promise<boolean | 'forbidden'>;
+      delete(
+        username: string,
+        id: string,
+        options?: AdminAccess,
+      ): Promise<boolean | 'forbidden'>;
       page(
         username: string,
         pageWindow: PageWindow,
+        options?: AdminAccess,
       ): Promise<PageRows<PlaylistRow> | null>;
-      summary(username: string, id: string): Promise<PlaylistRow | null>;
+      summary(
+        username: string,
+        id: string,
+        options?: AdminAccess,
+      ): Promise<PlaylistRow | null>;
       songPage(
         username: string,
         id: string,
         pageWindow: PageWindow,
+        options?: AdminAccess,
       ): Promise<PageRows<SongRow> | null>;
       containingSong(
         username: string,
         songId: string,
         options: PlaylistPageOptions,
+        access?: AdminAccess,
       ): Promise<PageRows<PlaylistRow> | null>;
     };
     reference: {
@@ -705,6 +754,29 @@ export interface HatContext {
       revokeOwn(caller: string, id: string): Promise<void>;
       revokeAll(caller: string, target?: string): Promise<void>;
     };
+    apiKeys: {
+      authenticate(
+        key: string,
+        options?: { touch?: boolean },
+      ): Promise<
+        {
+          user: User;
+          apiKey: Omit<ApiKey, 'effectiveLevel'>;
+          effectiveLevel: ApiKeyLevel;
+        } | null
+      >;
+      create(userId: string, input: {
+        name: string;
+        level: ApiKeyLevel;
+        expiresAtMs?: number | null;
+      }): Promise<{ apiKey: ApiKey; key: string }>;
+      list(userId: string, caller?: string): Promise<ApiKey[]>;
+      revokeOwn(caller: string, id: string): Promise<void>;
+      revoke(caller: string, userId: string, id: string): Promise<void>;
+      onKeysEnded(
+        fn: (event: { userId: string; keyIds: string[] }) => void,
+      ): () => void;
+    };
     users: {
       get(caller: string, target: string): Promise<User>;
       list(caller: string): Promise<User[]>;
@@ -732,25 +804,30 @@ export interface HatContext {
   };
   state: {
     user: User;
-    sessionId: string;
+    sessionId: string | null;
+    auth: Authentication;
     json: Record<string, unknown>;
   };
   miss?: unknown;
 }
 
-export interface SessionPlaybackReport {
-  userId: string;
-  sessionId: string;
-  trackId: string;
-  /** Positive increasing counter per login, including repeats of a song. */
-  run: number;
-  /** Nonnegative increasing counter within the run; reuse on retry. */
-  sequence: number;
-  state: PlaybackState;
-  positionMs: number;
-  playbackRate: number;
-  ignoreScrobble: boolean;
-}
+export type SessionPlaybackReport =
+  & (
+    | { sessionId: string; apiKeyId?: never }
+    | { sessionId?: never; apiKeyId: string }
+  )
+  & {
+    userId: string;
+    trackId: string;
+    /** Positive increasing counter per login, including repeats of a song. */
+    run: number;
+    /** Nonnegative increasing counter within the run; reuse on retry. */
+    sequence: number;
+    state: PlaybackState;
+    positionMs: number;
+    playbackRate: number;
+    ignoreScrobble: boolean;
+  };
 
 export interface SpeakerPairingView {
   state:
@@ -894,6 +971,7 @@ export interface PlayerPlayback {
       clear?: boolean;
       startPlaying?: boolean;
       expectedVersion?: number;
+      asAdmin?: boolean;
     },
     source?: Source,
   ): Promise<PlayerQueueEntry[]>;

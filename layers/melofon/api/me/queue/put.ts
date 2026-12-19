@@ -1,5 +1,6 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
-import { core, fail, invalidField } from '#melofon/errors.ts';
+import { core, invalidField } from '#melofon/errors.ts';
+import { credentialLabel } from '#melofon/auth.ts';
 import { fields } from '#melofon/input.ts';
 import { savedQueue } from '#melofon/queue.ts';
 import { expectedVersion } from '#melofon/queue-edit.ts';
@@ -31,17 +32,13 @@ export default async function (_request: HatRequest, context: HatContext) {
       'currentIndex must identify an entry in the queue',
     );
   }
-  const session =
-    (await core(() => context.app.sessions.list(context.state.user.id))).find((
-      s,
-    ) => s.id === context.state.sessionId);
-  if (!session) fail(401, 'unauthenticated', 'Sign in required');
+  const changedBy = await credentialLabel(context);
   const saved = await core(() =>
     context.app.clientQueue.saveByUserId(context.state.user.id, {
       trackIds: songIds,
       currentIndex,
       positionMs: body.positionMs as number | undefined,
-      changedBy: session.deviceName,
+      changedBy,
       expectedVersion: version,
     })
   );

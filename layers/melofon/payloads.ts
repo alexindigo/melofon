@@ -1,4 +1,11 @@
-import type { HatContext, HatRequest, Session, User } from './types.ts';
+import type {
+  ApiKeyLevel,
+  HatContext,
+  HatRequest,
+  Session,
+  User,
+} from './types.ts';
+import { isEffectiveAdmin } from './auth.ts';
 import { core, fail } from './errors.ts';
 import { onePage } from './list.ts';
 import { instantMs } from './time.ts';
@@ -32,29 +39,58 @@ export function userPayload(
   };
 }
 
-export function me(user: User, session: Pick<Session, 'id' | 'deviceName'>) {
+function meAccount(user: User, admin: boolean) {
   return {
     id: user.id,
     username: user.username,
     displayName: user.displayName,
     email: user.email,
     role: user.role,
-    rights: rightsForRole(user.role),
+    rights: rightsForRole(admin ? 'admin' : 'user'),
     lastLoginAtMs: instantMs(user.lastLoginAt),
+  };
+}
+
+export function me(user: User, session: Pick<Session, 'id' | 'deviceName'>) {
+  return {
+    ...meAccount(user, user.role === 'admin'),
     auth: { kind: 'session' as const, sessionId: session.id },
     session: { id: session.id, deviceName: session.deviceName },
   };
 }
+
+function apiKeyMe(
+  user: User,
+  apiKeyId: string,
+  level: ApiKeyLevel,
+  admin: boolean,
+) {
+  return {
+    ...meAccount(user, admin),
+    auth: { kind: 'apiKey' as const, apiKeyId, level },
+    session: null,
+  };
+}
+
 export async function current(context: HatContext) {
-  const sessions = await core(() =>
-    context.app.sessions.list(context.state.user.id)
-  );
-  const session = sessions.find((item) => item.id === context.state.sessionId);
+  const { auth, user } = context.state;
+  if (auth.kind === 'apiKey') {
+    return {
+      me: apiKeyMe(
+        user,
+        auth.apiKeyId,
+        auth.effectiveLevel,
+        isEffectiveAdmin(context),
+      ),
+    };
+  }
+  const sessions = await core(() => context.app.sessions.list(user.id));
+  const session = sessions.find((item) => item.id === auth.sessionId);
   if (!session) {
     // A concurrent revocation may happen after the authentication middleware.
     fail(401, 'unauthenticated', 'Sign in required');
   }
-  return { me: me(context.state.user, session) };
+  return { me: me(user, session) };
 }
 export async function cookie(
   request: HatRequest,
