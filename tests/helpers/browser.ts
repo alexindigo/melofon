@@ -16,10 +16,69 @@ export async function browserTestsIgnored() {
       'MELOFON_BROWSER_TESTS=1 requires chromium on PATH',
     );
     console.log(
-      'SKIP browser media tests: chromium is not installed (MELOFON_BROWSER_TESTS=1 requires it)',
+      'SKIP browser tests: chromium is not installed (MELOFON_BROWSER_TESTS=1 requires it)',
     );
     return true;
   }
+}
+
+// Public HTTP ingress without rewriting URLs or injecting credentials.
+export async function browserIngress(
+  origin: string,
+  root: string,
+  locations = '',
+) {
+  const config = `${root}/nginx.conf`;
+  await Deno.writeTextFile(
+    config,
+    `
+pid ${root}/nginx.pid;
+error_log ${root}/nginx-error.log;
+user tester;
+worker_processes 1;
+events { worker_connections 128; }
+http {
+  map $http_cookie $cookie_seen { "" 0; default 1; }
+  log_format proof '$request_method $request_uri $status cookie=$cookie_seen';
+  access_log ${root}/requests.log proof;
+  client_body_temp_path ${root}/body;
+  proxy_temp_path ${root}/proxy;
+  server {
+    listen 80;
+    server_name melofon.home;
+    ${locations}
+    location / {
+      proxy_pass ${origin};
+      proxy_set_header Host $http_host;
+      proxy_http_version 1.1;
+      proxy_set_header Upgrade $http_upgrade;
+      proxy_set_header Connection "upgrade";
+      proxy_buffering off;
+    }
+  }
+}
+`,
+  );
+  const args = ['-n', 'nginx', '-p', root, '-c', config];
+  const start = await new Deno.Command('sudo', { args }).output();
+  assert(start.success, new TextDecoder().decode(start.stderr));
+  return async function stopIngress() {
+    const stop = await new Deno.Command('sudo', {
+      args: [...args, '-s', 'quit'],
+    }).output();
+    assert(stop.success, new TextDecoder().decode(stop.stderr));
+    const deadline = Date.now() + 5000;
+    while (true) {
+      try {
+        await Deno.stat(`${root}/nginx.pid`);
+      } catch (error) {
+        if (error instanceof Deno.errors.NotFound) break;
+        throw error;
+      }
+      assert(Date.now() < deadline, 'owned nginx stopped');
+      await sleep(20);
+    }
+  };
 }
 
 /** Raw CDP, like the existing Kosmozoo driver; no browser package dependency. */

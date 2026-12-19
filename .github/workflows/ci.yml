@@ -38,12 +38,13 @@ jobs:
           cache-to: type=gha,scope=melofon-dev,mode=max
       - name: Check and build once
         run: scripts/test --shards 8 --prepare-only .test-tmp/ci
-      - name: Save the exact image, native outputs and offline dependencies
+      - name: Save the exact image, native outputs, WebUI and offline dependencies
         run: |
           docker save "$MELOFON_TEST_IMAGE" -o .test-tmp/ci/dev-image.tar
           find helper/raop -type f \( -name '*.o' -o -name '*.so' -o -name driver -o -name .dev-image-id \) -print0 |
             tar --null -T - -cf .test-tmp/ci/native.tar
           tar -cf .test-tmp/ci/dependencies.tar .test-tmp/deno node_modules
+          tar -cf .test-tmp/ci/web-dist.tar web/dist
       - uses: actions/upload-artifact@v4
         with:
           name: test-preparation
@@ -52,6 +53,7 @@ jobs:
             .test-tmp/ci/dev-image.tar
             .test-tmp/ci/native.tar
             .test-tmp/ci/dependencies.tar
+            .test-tmp/ci/web-dist.tar
           include-hidden-files: true
           compression-level: 1
           retention-days: 1
@@ -72,12 +74,13 @@ jobs:
         with:
           name: test-preparation
           path: .test-tmp/ci
-      - name: Restore prepared image, native outputs and offline dependencies
+      - name: Restore prepared image, native outputs, WebUI and offline dependencies
         run: |
           docker load -i .test-tmp/ci/dev-image.tar
           tar -xf .test-tmp/ci/native.tar
           tar -xf .test-tmp/ci/dependencies.tar
-          rm .test-tmp/ci/dev-image.tar .test-tmp/ci/native.tar .test-tmp/ci/dependencies.tar
+          tar -xf .test-tmp/ci/web-dist.tar
+          rm .test-tmp/ci/{dev-image,native,dependencies,web-dist}.tar
       - name: Test in a single-CPU container
         run: scripts/test --prepared .test-tmp/ci --shard "${{ matrix.shard }}/8"
       - uses: actions/upload-artifact@v4
@@ -91,7 +94,7 @@ jobs:
           retention-days: 3
 
   browser:
-    name: Real Chromium media tests
+    name: Real Chromium media and WebUI tests
     needs: [prepare, test]
     runs-on: *runner
     timeout-minutes: 15
@@ -103,19 +106,20 @@ jobs:
         with:
           name: test-preparation
           path: .test-tmp/ci
-      - name: Restore prepared image, native outputs and offline dependencies
+      - name: Restore prepared image, native outputs, WebUI and offline dependencies
         run: |
           docker load -i .test-tmp/ci/dev-image.tar
           tar -xf .test-tmp/ci/native.tar
           tar -xf .test-tmp/ci/dependencies.tar
-          rm .test-tmp/ci/dev-image.tar .test-tmp/ci/native.tar .test-tmp/ci/dependencies.tar
+          tar -xf .test-tmp/ci/web-dist.tar
+          rm .test-tmp/ci/{dev-image,native,dependencies,web-dist}.tar
       - name: Add pinned Chromium and Nginx to the prepared dev image
         run: |
           docker build --builder default --target browser \
             --build-arg "BROWSER_BASE=$MELOFON_TEST_IMAGE" \
             --build-arg "BROWSER_UID=$(id -u)" --build-arg "BROWSER_GID=$(id -g)" \
             -t localhost/melofon-browser:ci .
-      - name: Run both native browser media cases
+      - name: Run native browser media and WebUI cases
         run: scripts/test-browser localhost/melofon-browser:ci
 
   production:
@@ -168,7 +172,7 @@ jobs:
         env:
           BROWSER_RESULT: ${{ needs.browser.result }}
         run: |
-          printf '\nReal Chromium media tests (/, /music): %s\n' "$BROWSER_RESULT" | tee -a "$GITHUB_STEP_SUMMARY"
+          printf '\nReal Chromium media and WebUI tests (/, /music/): %s\n' "$BROWSER_RESULT" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$BROWSER_RESULT" = success
       - name: Include the final-image gate in the combined summary
         if: always()

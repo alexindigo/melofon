@@ -4,6 +4,12 @@ cd "$(dirname "$0")/.."
 export CONTAINER_ENGINE=${CONTAINER_ENGINE:-podman}
 engine="$PWD/.devcontainer/engine"
 image=${1:?Usage: scripts/test-browser BROWSER-IMAGE}
+shopt -s nullglob
+files=(tests/*-browser-*.test.ts)
+if ((${#files[@]} == 0)); then
+  echo 'No browser test files found' >&2
+  exit 1
+fi
 
 mkdir -p .test-tmp
 run_dir=$(mktemp -d .test-tmp/browser.XXXXXX)
@@ -17,10 +23,10 @@ trap '"$engine" network rm "$network" >/dev/null' EXIT
   -e NO_COLOR=1 -e MELOFON_BROWSER_TESTS=1 --entrypoint deno "$image" \
   test --frozen --cached-only --env --allow-all --node-modules-dir=auto \
   --preload=./tests/helpers/test-heartbeat.ts \
-  tests/api-browser-media.test.ts 2>&1 | tee "$run_dir/browser.log"
+   "${files[@]}" 2>&1 | tee "$run_dir/browser.log"
 
-# Deno exits zero with ignored tests; this job requires both cases to run.
-if ! grep -q '^ok | 2 passed | 0 failed (' "$run_dir/browser.log"; then
-  echo 'Expected two passing browser cases and no skips' >&2
+# Deno may exit zero with ignored or filtered tests. Only accept an all-run summary.
+if ! grep -Eq '^ok \| [1-9][0-9]* passed( \([0-9]+ steps?\))? \| 0 failed( \| 0 ignored)?( \| 0 filtered out)? \([^()]+\)$' "$run_dir/browser.log"; then
+  echo 'Expected a positive browser case count with zero failures and skips' >&2
   exit 1
 fi
