@@ -1,0 +1,359 @@
+import { ApiError } from '../protocol/errors.ts';
+import type {
+  Artwork,
+  PlayerDetails,
+  QueueItem,
+  QueuePage,
+} from '../protocol/types.ts';
+import type { ApiClient, ApiOptions } from './api.ts';
+import { resolveArtwork } from './catalog-query.ts';
+import type { EventBus } from './events.ts';
+import { createState, type StateFactory } from './state.ts';
+
+export type MediaReference =
+  | { kind: 'song' | 'album' | 'artist' | 'playlist' | 'station'; id: string }
+  | { kind: 'folder'; libraryId: string; path: string }
+  | { kind: 'url'; url: string };
+
+export interface EnqueueOptions {
+  where?: 'end' | 'next' | 'mix' | { position: number } | {
+    afterEntry: string;
+  };
+  clear?: boolean;
+  startPlaying?: boolean;
+}
+
+export function enqueueBody(
+  references: readonly MediaReference[],
+  options: EnqueueOptions,
+  version: number,
+) {
+  const { where, clear, startPlaying } = options;
+  return {
+    references: references.map((reference) => ({ ...reference })),
+    ...(where === undefined ? {} : { where }),
+    ...(clear === undefined ? {} : { clear }),
+    ...(startPlaying === undefined ? {} : { startPlaying }),
+    ...(clear || (typeof where === 'object' && 'position' in where)
+      ? { expectedVersion: version }
+      : {}),
+  };
+}
+
+export function queueRows(page: QueuePage | null): QueueItem[] {
+  return page?.items.filter((item) =>
+    page.view === 'all' || item.entryId !== page.currentEntryId
+  ) ?? [];
+}
+
+export function queueLabel(
+  player: Pick<PlayerDetails, 'isShuffleEnabled' | 'shuffleMethod'> | null,
+): string {
+  return player?.isShuffleEnabled && player.shuffleMethod === 'random'
+    ? 'Queue'
+    : 'Up next';
+}
+
+function sameSnapshot(left: QueuePage, right: QueuePage): boolean {
+  return left.version === right.version &&
+    left.currentEntryId === right.currentEntryId;
+}
+
+type QueueView = QueuePage['view'];
+type ArtReference = Extract<QueueItem['reference'], { id: string }>;
+interface QueueState {
+  page: QueuePage | null;
+  loading: boolean;
+  writing: boolean;
+  dragging: string | null;
+  error: unknown;
+  conflicted: boolean;
+}
+const empty: QueueState = {
+  page: null,
+  loading: false,
+  writing: false,
+  dragging: null,
+  error: null,
+  conflicted: false,
+};
+
+export function createQueue(ports: {
+  api: ApiClient;
+  events: Pick<EventBus, 'onChanged' | 'onReconnect'>;
+  cachedArtwork?(reference: ArtReference): Artwork | null | undefined;
+  factory?: StateFactory;
+}) {
+  const { api } = ports;
+  const store = (ports.factory ?? createState)(empty);
+  const covers = new Map<string, Artwork | null>();
+  let artGeneration = api.generation;
+  let generation = api.generation;
+  let playerId: string | null = null;
+  let view: QueueView = 'upNext';
+  let selection = 0;
+  let read: AbortController | undefined;
+
+  function path(id: string): string {
+    return `/players/${encodeURIComponent(id)}/queue`;
+  }
+
+  function getPage(id: string, offset: number, signal: AbortSignal) {
+    return api.request<QueuePage>(`${path(id)}?view=${view}&offset=${offset}`, {
+      signal,
+    });
+  }
+
+  async function load(append = false): Promise<void> {
+    const id = playerId;
+    if (!id || generation !== api.generation) return;
+    const before = store.state.page;
+    if (append && (!before || before.items.length >= before.total || read)) {
+      return;
+    }
+    read?.abort();
+    const request = read = new AbortController();
+    const current = () => read === request && generation === api.generation;
+    store.update({ loading: true, error: null });
+    try {
+      const { data } = await getPage(
+        id,
+        append ? before!.items.length : 0,
+        request.signal,
+      );
+      if (!current()) return;
+      if (before && !sameSnapshot(before, data)) {
+        store.update({ page: null, dragging: null });
+        if (append) {
+          await load();
+          return;
+        }
+      }
+      // An invalidation that leaves version and current untouched need not discard loaded rows.
+      const page = append
+        ? { ...before!, items: [...before!.items, ...data.items] }
+        : before && sameSnapshot(before, data) &&
+            before.items.length > data.items.length
+        ? before
+        : data;
+      store.update({ page });
+    } catch (error) {
+      if (current()) store.update({ error });
+    } finally {
+      if (current()) {
+        read = undefined;
+        store.update({ loading: false });
+      }
+    }
+  }
+
+  function show(
+    id: string | null,
+    nextView: QueueView = 'upNext',
+  ): Promise<void> | undefined {
+    if (playerId === id && view === nextView && generation === api.generation) {
+      return;
+    }
+    read?.abort();
+    read = undefined;
+    selection++;
+    generation = api.generation;
+    playerId = id;
+    view = nextView;
+    store.update(empty);
+    if (id) return load();
+  }
+
+  async function write(suffix: string, options: ApiOptions): Promise<void> {
+    if (!playerId || store.state.writing || generation !== api.generation) {
+      return;
+    }
+    const at = selection;
+    const current = () => selection === at && generation === api.generation;
+    const pending = api.request(`${path(playerId)}${suffix}`, {
+      ...options,
+      priority: 'interactive',
+    });
+    store.update({ writing: true, conflicted: false });
+    try {
+      await pending;
+    } catch (error) {
+      if (!current()) return;
+      if (
+        !(error instanceof ApiError && error.status === 409 &&
+          error.code === 'queue_conflict')
+      ) throw error;
+      store.update({ conflicted: true, page: null, dragging: null });
+    } finally {
+      if (current()) {
+        await load();
+        if (current()) store.update({ writing: false });
+      }
+    }
+  }
+
+  function move(entryId: string, position: number): Promise<void> | undefined {
+    const page = store.state.page;
+    if (!page?.items.some((item) => item.entryId === entryId)) return;
+    return write(`/items/${encodeURIComponent(entryId)}`, {
+      method: 'PATCH',
+      body: { position, expectedVersion: page.version },
+    });
+  }
+
+  function remove(entryId: string): Promise<void> {
+    return write(`/items/${encodeURIComponent(entryId)}`, { method: 'DELETE' });
+  }
+
+  function clear(): Promise<void> | undefined {
+    const page = store.state.page;
+    if (page) {
+      return write(`?expectedVersion=${page.version}`, { method: 'DELETE' });
+    }
+  }
+
+  function insert(
+    references: readonly MediaReference[],
+    options: EnqueueOptions = {},
+  ): Promise<void> | undefined {
+    const page = store.state.page;
+    if (page) {
+      return write('/items', {
+        method: 'POST',
+        body: enqueueBody(references, options, page.version),
+      });
+    }
+  }
+
+  async function copyTargetVersion(
+    targetPlayerId: string,
+    signal?: AbortSignal,
+  ): Promise<number> {
+    const { data } = await api.request<QueuePage>(
+      `${path(targetPlayerId)}?view=all&limit=1`,
+      { signal, priority: 'interactive' },
+    );
+    return data.version;
+  }
+
+  function copyAdd(
+    targetPlayerId: string,
+    options: { where?: 'end' | 'next'; startPlaying?: boolean } = {},
+  ): Promise<void> {
+    return write('/copy/add', {
+      method: 'POST',
+      body: { targetPlayerId, ...options },
+    });
+  }
+
+  function copyReplace(
+    targetPlayerId: string,
+    expectedVersion: number,
+    startPlaying?: boolean,
+  ): Promise<void> {
+    return write('/copy/replace', {
+      method: 'POST',
+      body: {
+        targetPlayerId,
+        expectedVersion,
+        ...(startPlaying === undefined ? {} : { startPlaying }),
+      },
+    });
+  }
+
+  function beginDrag(entryId: string): void {
+    if (
+      !store.state.writing &&
+      queueRows(store.state.page).some((item) => item.entryId === entryId)
+    ) {
+      store.update({ dragging: entryId });
+    }
+  }
+
+  function cancelDrag(): void {
+    store.update({ dragging: null });
+  }
+
+  function drop(position: number): Promise<void> | undefined {
+    const { dragging } = store.state;
+    cancelDrag();
+    if (dragging) return move(dragging, position);
+  }
+
+  async function artwork(
+    reference: QueueItem['reference'],
+    signal?: AbortSignal,
+  ): Promise<Artwork | null> {
+    if (!('id' in reference)) return null;
+    const at = api.generation;
+    if (artGeneration !== at) {
+      artGeneration = at;
+      covers.clear();
+    }
+    const known = ports.cachedArtwork?.(reference);
+    if (known !== undefined) return known;
+    const key = `${reference.kind}:${reference.id}`;
+    if (covers.has(key)) return covers.get(key) ?? null;
+    const song = reference.kind === 'song';
+    const { data, url } = await api.request<
+      Record<string, { artwork: Artwork | null }>
+    >(
+      `/${song ? 'songs' : 'radio-stations'}/${
+        encodeURIComponent(reference.id)
+      }`,
+      { signal, priority: 'normal' },
+    );
+    const art =
+      resolveArtwork(data[song ? 'song' : 'radioStation'], url).artwork;
+    if (api.generation === at) {
+      covers.set(key, art);
+      if (covers.size > 256) covers.delete(covers.keys().next().value!);
+    }
+    return art;
+  }
+
+  const unwatch = ports.events.onChanged((changes) => {
+    if (
+      changes.libraries?.aspects.includes('catalog') ||
+      changes['radio-stations']
+    ) covers.clear();
+    const id = playerId;
+    if (
+      id &&
+      [changes.queue, changes.players].some((event) =>
+        event?.ids === '*' || event?.ids.includes(id)
+      )
+    ) void load();
+  });
+  const unlisten = ports.events.onReconnect(() => void load());
+
+  function dispose(): void {
+    show(null);
+    covers.clear();
+    unwatch();
+    unlisten();
+  }
+
+  return {
+    get state() {
+      return store.state;
+    },
+    show,
+    refresh: load,
+    more: () => load(true),
+    move,
+    remove,
+    insert,
+    clear,
+    copyTargetVersion,
+    copyAdd,
+    copyReplace,
+    beginDrag,
+    cancelDrag,
+    drop,
+    artwork,
+    dispose,
+  };
+}
+
+export type Queue = ReturnType<typeof createQueue>;

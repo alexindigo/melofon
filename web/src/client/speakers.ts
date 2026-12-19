@@ -1,0 +1,424 @@
+import { ApiError } from '../protocol/errors.ts';
+import type {
+  ConnectionStrategy,
+  PlayerDetails,
+  Speaker,
+  SpeakerEntry,
+  SpeakerError,
+  SpeakerPairing,
+} from '../protocol/types.ts';
+import type { ApiClient, ApiOptions } from './api.ts';
+import type { EventBus } from './events.ts';
+import { playerPath, volumeLevel } from './players.ts';
+import { createState, type StateFactory } from './state.ts';
+
+export function isSpeaker(entry: SpeakerEntry): entry is Speaker {
+  return 'protocol' in entry;
+}
+
+export function joinedRooms(
+  player: PlayerDetails | null,
+  entries: readonly SpeakerEntry[],
+) {
+  const inventory = new Map(
+    entries.filter(isSpeaker).map((speaker) => [speaker.id, speaker]),
+  );
+  return (player?.speakers ?? []).map((member) => ({
+    member,
+    speaker: inventory.get(member.id),
+  }));
+}
+
+export function isRoomError(error: unknown): error is ApiError {
+  return error instanceof ApiError &&
+    ['target_unavailable', 'speaker_busy'].includes(error.code);
+}
+
+export function acceptsPin(speaker: Speaker | undefined): boolean {
+  const airplay = speaker?.airplay;
+  return !!airplay && (airplay.pairing?.state === 'awaitingPin' ||
+    (!airplay.pairing && airplay.authentication === 'pinRequired'));
+}
+
+function inProgress(pairing: SpeakerPairing | null | undefined): boolean {
+  return pairing?.state === 'preparing' || pairing?.state === 'awaitingPin' ||
+    pairing?.state === 'pairing';
+}
+
+export type AttachResult = { transferFrom: string } | undefined;
+
+interface SpeakersState {
+  entries: SpeakerEntry[];
+  pairingSpeaker: Speaker | null;
+  pairingId: string | null;
+  pairingBusy: boolean;
+  pairingError: unknown;
+  loading: boolean;
+  error: unknown;
+  roomErrors: Readonly<Record<string, SpeakerError>>;
+}
+
+const empty: SpeakersState = {
+  entries: [],
+  pairingSpeaker: null,
+  pairingId: null,
+  pairingBusy: false,
+  pairingError: null,
+  loading: false,
+  error: null,
+  roomErrors: {},
+};
+
+export function createSpeakers(ports: {
+  api: ApiClient;
+  events: Pick<EventBus, 'onChanged' | 'onReconnect'>;
+  refreshPlayers(ids: readonly string[]): Promise<unknown>;
+  factory?: StateFactory;
+}) {
+  const { api } = ports;
+  const store = (ports.factory ?? createState)(empty);
+  let generation: number | null = null;
+  let visible = false;
+  let pairingVisible = false;
+  let listRead: AbortController | undefined;
+  let detailRead: AbortController | undefined;
+
+  function current(): boolean {
+    return generation === api.generation;
+  }
+
+  function speakerPath(id: string): string {
+    return `/speakers/${encodeURIComponent(id)}`;
+  }
+
+  async function refresh(): Promise<void> {
+    if (!current()) return;
+    listRead?.abort();
+    const read = listRead = new AbortController();
+    store.update({ loading: true });
+    try {
+      const { data } = await api.request<{ speakers: SpeakerEntry[] }>(
+        '/speakers?includeIgnored=true',
+        { signal: read.signal },
+      );
+      if (current() && listRead === read) {
+        store.update({ entries: data.speakers, error: null });
+      }
+    } catch (error) {
+      if (current() && listRead === read) store.update({ error });
+    } finally {
+      if (current() && listRead === read) {
+        listRead = undefined;
+        store.update({ loading: false });
+      }
+    }
+  }
+
+  async function detail(id: string, signal?: AbortSignal): Promise<Speaker> {
+    const { data } = await api.request<{ speaker: Speaker }>(speakerPath(id), {
+      signal,
+    });
+    return data.speaker;
+  }
+
+  async function refreshPairing(): Promise<void> {
+    const id = store.state.pairingId;
+    if (!current() || !id || store.state.pairingBusy) return;
+    detailRead?.abort();
+    const read = detailRead = new AbortController();
+    try {
+      const speaker = await detail(id, read.signal);
+      if (current() && detailRead === read) {
+        store.update({ pairingSpeaker: speaker });
+      }
+    } catch (error) {
+      if (current() && detailRead === read) {
+        store.update({ pairingError: error });
+      }
+    } finally {
+      if (detailRead === read) detailRead = undefined;
+    }
+  }
+
+  function reset(): void {
+    generation = null;
+    visible = false;
+    pairingVisible = false;
+    listRead?.abort();
+    detailRead?.abort();
+    listRead = detailRead = undefined;
+    store.update(empty);
+  }
+
+  function show(next: boolean): Promise<void> | undefined {
+    if (next && !current()) {
+      reset();
+      generation = api.generation;
+    }
+    if (visible === next) return;
+    visible = next;
+    if (visible) return refresh();
+  }
+
+  function setRoomError(id: string, error: SpeakerError | null): void {
+    const roomErrors = { ...store.state.roomErrors };
+    if (error) roomErrors[id] = { code: error.code, message: error.message };
+    else delete roomErrors[id];
+    store.update({ roomErrors });
+  }
+
+  function reportRoomError(
+    error: unknown,
+    player: PlayerDetails | null,
+  ): boolean {
+    if (!isRoomError(error)) return false;
+    const affected = error.details?.speakerId;
+    const id = typeof affected === 'string'
+      ? affected
+      : player?.speakers.length === 1
+      ? player.speakers[0].id
+      : null;
+    if (!id) return false;
+    setRoomError(id, error);
+    if (visible) void refresh();
+    return true;
+  }
+
+  async function mutate(
+    path: string,
+    options: ApiOptions,
+    speakerId?: string,
+    players: readonly string[] = [],
+  ): Promise<void> {
+    if (!current()) return;
+    const at = generation;
+    const applies = () => current() && at === generation;
+    if (speakerId) setRoomError(speakerId, null);
+    try {
+      await api.request(path, { ...options, priority: 'interactive' });
+    } catch (error) {
+      if (!applies()) return;
+      if (speakerId && isRoomError(error)) setRoomError(speakerId, error);
+      else throw error;
+    } finally {
+      if (applies()) {
+        await Promise.all([
+          refresh(),
+          players.length && ports.refreshPlayers(players),
+        ]);
+      }
+    }
+  }
+
+  function membership(playerId: string, id: string): string {
+    return `${playerPath(playerId)}${speakerPath(id)}`;
+  }
+
+  async function attach(
+    playerId: string,
+    id: string,
+    confirmedOwner?: string,
+  ): Promise<AttachResult> {
+    if (!current()) return;
+    const at = generation;
+    const speaker = await detail(id);
+    if (!current() || generation !== at || speaker.playerId === playerId) {
+      return;
+    }
+    if (speaker.playerId && speaker.playerId !== confirmedOwner) {
+      return { transferFrom: speaker.playerId };
+    }
+    await mutate(
+      membership(playerId, id),
+      { method: 'PUT' },
+      id,
+      speaker.playerId ? [playerId, speaker.playerId] : [playerId],
+    );
+  }
+
+  function detach(playerId: string, id: string): Promise<void> {
+    return mutate(membership(playerId, id), { method: 'DELETE' }, id, [
+      playerId,
+    ]);
+  }
+
+  function link(
+    playerId: string,
+    id: string,
+    isLinked: boolean,
+  ): Promise<void> {
+    return mutate(
+      membership(playerId, id),
+      { method: 'PATCH', body: { isLinked } },
+      id,
+      [playerId],
+    );
+  }
+
+  function setVolume(id: string, value: number): Promise<void> | undefined {
+    const speaker = store.state.entries.find((entry) => entry.id === id);
+    if (
+      !speaker || !isSpeaker(speaker) ||
+      speaker.abilities?.isVolumeSupported === false || !Number.isFinite(value)
+    ) return;
+    return mutate(`${speakerPath(id)}/volume`, {
+      method: 'PUT',
+      body: { volume: volumeLevel(value) },
+    }, id);
+  }
+
+  function add(address: string): Promise<void> {
+    return mutate('/speakers', {
+      method: 'POST',
+      body: { protocol: 'airplay', address },
+    });
+  }
+
+  function speakerAction(
+    id: string,
+    action: 'adopt' | 'ignore' | 'unignore' | 'forget' | 'retry',
+  ): Promise<void> {
+    const speaker = store.state.entries.find((entry) => entry.id === id);
+    const owner = speaker && isSpeaker(speaker) ? speaker.playerId : null;
+    const suffix = action === 'forget'
+      ? ''
+      : `/${action === 'unignore' ? 'ignore' : action}`;
+    const method = action === 'forget' || action === 'unignore'
+      ? 'DELETE'
+      : 'POST';
+    return mutate(
+      `${speakerPath(id)}${suffix}`,
+      { method },
+      id,
+      owner ? [owner] : [],
+    );
+  }
+
+  function setStrategy(
+    id: string,
+    connectionStrategy: ConnectionStrategy,
+  ): Promise<void> {
+    return mutate(speakerPath(id), {
+      method: 'PATCH',
+      body: { connectionStrategy },
+    }, id);
+  }
+
+  function setPassword(id: string, password: string | null): Promise<void> {
+    return mutate(
+      `${speakerPath(id)}/password`,
+      password === null
+        ? { method: 'DELETE' }
+        : { method: 'PUT', body: { password } },
+      id,
+    );
+  }
+
+  function showPairing(id: string): Promise<void> | undefined {
+    if (!current()) return;
+    pairingVisible = true;
+    if (store.state.pairingId !== id) {
+      const speaker = store.state.entries.find((item) => item.id === id);
+      store.update({
+        pairingId: id,
+        pairingSpeaker: speaker && isSpeaker(speaker) ? speaker : null,
+        pairingBusy: false,
+        pairingError: null,
+      });
+    }
+    return refreshPairing();
+  }
+
+  function closePairing(): void {
+    pairingVisible = false;
+  }
+
+  async function pairingAction(
+    action: 'pair' | 'pin',
+    pin?: string,
+  ): Promise<void> {
+    const { pairingId: id, pairingBusy, pairingSpeaker } = store.state;
+    if (!current() || !id || !pairingSpeaker?.airplay || pairingBusy) return;
+    if (action === 'pair' && inProgress(pairingSpeaker.airplay.pairing)) return;
+    if (
+      action === 'pin' &&
+      (!pin || !/^[0-9]{4}$/.test(pin) || !acceptsPin(pairingSpeaker))
+    ) return;
+    detailRead?.abort();
+    detailRead = undefined;
+    const at = generation;
+    const applies = () =>
+      current() && generation === at && store.state.pairingId === id;
+    store.update({ pairingBusy: true, pairingError: null });
+    try {
+      const { data: { pairing } } = await api.request<
+        { pairing: SpeakerPairing }
+      >(`${speakerPath(id)}/${action}`, {
+        method: 'POST',
+        priority: 'interactive',
+        ...(pin === undefined ? {} : { body: { pin } }),
+      });
+      if (applies()) {
+        store.update({
+          pairingSpeaker: {
+            ...pairingSpeaker,
+            airplay: { ...pairingSpeaker.airplay, pairing },
+          },
+        });
+      }
+    } catch (error) {
+      if (applies()) store.update({ pairingError: error });
+    } finally {
+      if (applies()) {
+        store.update({ pairingBusy: false });
+        await refreshPairing();
+      }
+    }
+  }
+
+  function refreshVisible(): void {
+    if (visible) void refresh();
+    if (
+      pairingVisible || inProgress(store.state.pairingSpeaker?.airplay?.pairing)
+    ) void refreshPairing();
+  }
+
+  const unwatch = ports.events.onChanged((changes) => {
+    if (changes.speakers) refreshVisible();
+    else if (changes.players?.aspects.includes('volume') && visible) {
+      void refresh();
+    }
+  });
+  const unlisten = ports.events.onReconnect(refreshVisible);
+
+  function dispose(): void {
+    reset();
+    unwatch();
+    unlisten();
+  }
+
+  return {
+    get state() {
+      return store.state;
+    },
+    show,
+    reset,
+    dispose,
+    refresh,
+    attach,
+    detach,
+    link,
+    setVolume,
+    add,
+    speakerAction,
+    setStrategy,
+    setPassword,
+    reportRoomError,
+    showPairing,
+    closePairing,
+    startPairing: () => pairingAction('pair'),
+    submitPin: (pin: string) => pairingAction('pin', pin),
+  };
+}
+
+export type Speakers = ReturnType<typeof createSpeakers>;

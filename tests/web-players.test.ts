@@ -1,0 +1,134 @@
+import { assertEquals } from '@std/assert';
+import { createPlayers, isNoTarget } from '../web/src/client/players.ts';
+import { ApiError } from '../web/src/protocol/errors.ts';
+import type { PlayerDetails } from '../web/src/protocol/types.ts';
+import {
+  playbackFixture,
+  settled,
+  testPlayer,
+} from './helpers/web-playback.ts';
+
+const detail = '/players/home';
+async function setup(player = testPlayer()) {
+  const fixture = playbackFixture();
+  const players = createPlayers({
+    ...fixture,
+    remembered: () => null,
+    remember() {},
+  });
+  async function reply(state: PlayerDetails) {
+    fixture.take(detail).reply({ player: state });
+    await settled();
+    fixture.take(`${detail}/queue?view=all&limit=1`).reply({ total: 1 });
+    await settled();
+  }
+  const start = players.start();
+  fixture.take('/players').reply({ players: [player] });
+  await settled();
+  await reply(player);
+  await start;
+  return { ...fixture, reply, players };
+}
+
+Deno.test('Web player modes and seek use exact payloads and independent capabilities', async () => {
+  const player = testPlayer({
+    capabilities: { isLive: true, isSeekable: true },
+    durationMs: 0,
+  });
+  const { players, take, reply, calls } = await setup(player);
+  for (
+    const [pending, path, method, expected] of [
+      [() => players.setShuffle(true), detail, 'PATCH', {
+        isShuffleEnabled: true,
+      }],
+      [() => players.setRepeat('single'), detail, 'PATCH', {
+        repeat: 'single',
+      }],
+      [() => players.seek(42.4), `${detail}/seek`, 'POST', { positionMs: 42 }],
+    ] as const
+  ) {
+    const completion = pending();
+    const write = take(path, method);
+    assertEquals(write.options.body, expected);
+    write.reply({ player });
+    await settled();
+    await reply(player);
+    await completion;
+  }
+  const refresh = players.refreshDetail();
+  await reply(testPlayer());
+  await refresh;
+  const notSeekable = players.seek(42);
+  await settled();
+  await reply(testPlayer());
+  await notSeekable;
+  assertEquals(calls.length, 0);
+  assertEquals(isNoTarget(new ApiError(409, { code: 'no_target' })), true);
+  assertEquals(isNoTarget(new ApiError(400, { code: 'no_target' })), false);
+});
+
+Deno.test('Web player keeps pointer-down volume across WS; one PUT in flight, latest intent wins', async () => {
+  const { players, take, reply, change, calls } = await setup();
+  players.beginVolume();
+  change({ players: { ids: ['home'], aspects: ['volume'] } });
+  await reply(testPlayer({ volume: 25 }));
+  assertEquals(players.state.volumeIntent, 50);
+  players.setVolume(60);
+  const first = take(`${detail}/volume`, 'PUT');
+  assertEquals(first.options.body, { volume: 60 });
+  players.setVolume(70);
+  players.setVolume(80.3);
+  players.endVolume();
+  assertEquals(calls.length, 0);
+  assertEquals(players.state.volumeIntent, 80);
+  first.reply({ player: testPlayer({ volume: 60 }) });
+  await settled();
+  assertEquals(players.state.volumeIntent, 80);
+  const last = take(`${detail}/volume`, 'PUT');
+  assertEquals(last.options.body, { volume: 80 });
+  last.reply({ player: testPlayer({ volume: 80 }) });
+  await settled();
+  await reply(testPlayer({ volume: 80 }));
+  assertEquals(players.state.volumeIntent, null);
+  assertEquals(players.state.player?.volume, 80);
+});
+
+Deno.test('Web player management refetches household and selected state after each write', async () => {
+  const { players, take, reply } = await setup();
+  const player = testPlayer();
+  for (
+    const [run, path, method, body] of [
+      [() => players.create('Bedroom'), '/players', 'POST', {
+        name: 'Bedroom',
+      }],
+      [
+        () =>
+          players.patch('home', {
+            name: 'Household',
+            isConsumeEnabled: true,
+            crossfadeMs: 13000,
+          }),
+        detail,
+        'PATCH',
+        { name: 'Household', isConsumeEnabled: true, crossfadeMs: 13000 },
+      ],
+      [
+        () => players.setDefault('home'),
+        `${detail}/default`,
+        'POST',
+        undefined,
+      ],
+      [() => players.remove('bed'), '/players/bed', 'DELETE', undefined],
+    ] as const
+  ) {
+    const completion = run();
+    const request = take(path, method);
+    assertEquals(request.options.body, body);
+    request.reply(undefined);
+    await settled();
+    take('/players').reply({ players: [player] });
+    await settled();
+    await reply(player);
+    await completion;
+  }
+});

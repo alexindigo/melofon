@@ -1,0 +1,83 @@
+import type {
+  AppNowPlaying,
+  Page,
+  ServerNowPlaying,
+} from '../protocol/types.ts';
+import type { ApiClient } from './api.ts';
+import type { EventBus } from './events.ts';
+import { createState, type StateFactory } from './state.ts';
+
+export type HouseholdPlayback = ServerNowPlaying | AppNowPlaying;
+
+interface HouseholdState {
+  entries: HouseholdPlayback[];
+  loading: boolean;
+  error: unknown;
+}
+
+const empty: HouseholdState = { entries: [], loading: false, error: null };
+
+export function createNowPlaying(ports: {
+  api: ApiClient;
+  events: Pick<EventBus, 'onChanged' | 'onReconnect'>;
+  factory?: StateFactory;
+}) {
+  const { api } = ports;
+  const store = (ports.factory ?? createState)(empty);
+  let generation = api.generation;
+  let visible = false;
+  let read: AbortController | undefined;
+
+  async function refresh(): Promise<void> {
+    if (!visible || generation !== api.generation) return;
+    read?.abort();
+    const request = read = new AbortController();
+    const current = () => read === request && generation === api.generation;
+    store.update({ loading: true, error: null });
+    try {
+      const { data } = await api.request<
+        Page & { nowPlaying: HouseholdPlayback[]; observedAtMs: number }
+      >('/now-playing', { signal: request.signal });
+      if (current()) store.update({ entries: data.nowPlaying });
+    } catch (error) {
+      if (current()) store.update({ error });
+    } finally {
+      if (current()) {
+        read = undefined;
+        store.update({ loading: false });
+      }
+    }
+  }
+
+  function show(next: boolean): Promise<void> | undefined {
+    if (visible === next && generation === api.generation) return;
+    read?.abort();
+    read = undefined;
+    visible = next;
+    generation = api.generation;
+    store.update(empty);
+    if (next) return refresh();
+  }
+
+  const unwatch = ports.events.onChanged((changes) => {
+    if (changes['now-playing']) void refresh();
+  });
+  const unlisten = ports.events.onReconnect(refresh);
+
+  function dispose(): void {
+    show(false);
+    unwatch();
+    unlisten();
+  }
+
+  return {
+    get state() {
+      return store.state;
+    },
+    show,
+    refresh,
+    dispose,
+  };
+}
+
+export type NowPlaying = ReturnType<typeof createNowPlaying>;
