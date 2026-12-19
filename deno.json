@@ -10,6 +10,7 @@
     "frozen": true
   },
   "tasks": {
+    "build:web": "deno task --config web/deno.json --cwd web build",
     "check": "deno fmt --check && deno lint && deno check main.ts src/*.ts core/health/get.ts tests/*.ts \"layers/**/*.ts\"",
     "fmt": "deno fmt",
     "dev": "deno run --env --allow-net --allow-env --allow-read --allow-write --allow-ffi --allow-sys --node-modules-dir=auto --watch main.ts",
@@ -34,10 +35,26 @@
   },
   "nodeModulesDir": "auto",
   "lint": {
-    "plugins": ["./lint/hat-definitions.ts"]
+    "plugins": ["./lint/hat-definitions.ts"],
+    "exclude": [
+      "web/dist",
+      "web/node_modules",
+      "web/src/ui",
+      "web/src/platform",
+      "web/src/main.tsx",
+      "web/vite.config.ts"
+    ]
   },
   "fmt": {
     "singleQuote": true,
-    "proseWrap": "preserve"
+    "proseWrap": "preserve",
+    "exclude": [
+      "web/dist",
+      "web/node_modules",
+      "web/src/ui",
+      "web/src/platform",
+      "web/src/main.tsx",
+      "web/vite.config.ts"
+    ]
   }
 }
