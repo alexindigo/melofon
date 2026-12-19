@@ -9,6 +9,7 @@ import {
 } from './client/events.ts';
 import { createPreferences } from './client/preferences.ts';
 import { librarySelection, playerMessage } from './client/library-display.ts';
+import { createNowPlaying } from './client/now-playing.ts';
 import { createPlayers, playingSong } from './client/players.ts';
 import { createRouter } from './client/router.ts';
 import { createSession, type Session } from './client/session.ts';
@@ -122,6 +123,7 @@ function mountApp(): void {
       preferences.reset();
       catalog.reset();
       players.reset();
+      household.show(false);
       setLibrary('');
       setNotice(null);
       router.showOverlay('closed');
@@ -145,7 +147,9 @@ function mountApp(): void {
     factory: solidState,
     remembered: () => preferences.state.selectedPlayerId,
     remember: preferences.selectPlayer,
+    reportError: (error) => setNotice(playerMessage(error)),
   });
+  const household = createNowPlaying({ api, events, factory: solidState });
   const signIn = createSignIn({
     clock,
     factory: solidState,
@@ -195,6 +199,9 @@ function mountApp(): void {
       favoritesAvailable: () => hasFeature(session.state.server, 'personal'),
       catalog,
       players,
+      household,
+      overlay: () => router.state.overlay,
+      showOverlay: router.showOverlay,
       playing: () => playingSong(players.state.player),
       source,
       setSource: setLibrary,

@@ -1,5 +1,12 @@
-import { createEffect, createSignal, For, Match, Show, Switch } from 'solid-js';
-import type { JSX } from '@solidjs/web';
+import {
+  createEffect,
+  createSignal,
+  For,
+  Match,
+  onCleanup,
+  Show,
+  Switch,
+} from 'solid-js';
 import {
   activeSection,
   formatShellRoute,
@@ -12,10 +19,12 @@ import {
 } from '../client/shell.ts';
 import { useApp } from './context.ts';
 import { EmptyLibraryOnboarding } from './components/EmptyLibraryOnboarding.tsx';
-import { MinimalPlaybackBar } from './components/MinimalPlaybackBar.tsx';
+import { PlaybackBar } from './components/PlaybackBar.tsx';
+import { NowPlayingCompact } from './components/NowPlayingCompact.tsx';
 import { ResultsStatus } from './components/LibraryParts.tsx';
 import { Crystal, Icon, type IconName } from './primitives/Icon.tsx';
 import { Screen } from './primitives/Screen.tsx';
+import { useOverlays } from './primitives/Surface.tsx';
 import { ToastHost } from './primitives/ToastHost.tsx';
 import { AlbumsView } from './views/AlbumsView.tsx';
 import { AlbumDetailView } from './views/AlbumDetailView.tsx';
@@ -318,6 +327,21 @@ function RouteOutlet(props: { route: ShellRoute }) {
 
 export function Shell() {
   const app = useApp();
+  const overlays = useOverlays();
+  let playbackOpener: HTMLElement | undefined;
+  const compact = () => app.overlay() === 'compact';
+  function openCompact(opener: HTMLElement): void {
+    if (!compact()) playbackOpener = opener;
+    app.showOverlay('compact');
+  }
+  function closeCompact(): void {
+    app.showOverlay('closed');
+    playbackOpener?.focus();
+  }
+  function toggleCompact(opener: HTMLElement): void {
+    if (compact()) closeCompact();
+    else openCompact(opener);
+  }
   const [drawer, setDrawer] = createSignal(false);
   function toggleDrawer(): void {
     setDrawer(!drawer());
@@ -328,15 +352,24 @@ export function Shell() {
   function navigate(route: ShellRoute): void {
     if (app.navigate(route)) closeDrawer();
   }
-  const handleEscape: JSX.EventHandler<HTMLDivElement, KeyboardEvent> =
-    function handleEscape(event) {
-      if (event.key !== 'Escape' || !drawer()) return;
+  function handleEscape(event: KeyboardEvent): void {
+    if (event.key !== 'Escape' || event.defaultPrevented || overlays.isOpen()) {
+      return;
+    }
+    if (drawer()) {
       event.preventDefault();
       closeDrawer();
-    };
+    } else if (compact()) {
+      event.preventDefault();
+      closeCompact();
+    }
+  }
+  // A focused control can become disabled during a write, sending Escape to body.
+  document.addEventListener('keydown', handleEscape);
+  onCleanup(() => document.removeEventListener('keydown', handleEscape));
 
   return (
-    <div class='app-shell' onKeyDown={handleEscape}>
+    <div class='app-shell'>
       <TopBar open={drawer()} toggle={toggleDrawer} navigate={navigate} />
       <Show when={drawer()}>
         <button
@@ -349,7 +382,14 @@ export function Shell() {
       </Show>
       <Sidebar open={drawer()} navigate={navigate} close={closeDrawer} />
       <RouteOutlet route={app.route()} />
-      <MinimalPlaybackBar />
+      <PlaybackBar
+        compact={compact()}
+        openCompact={openCompact}
+        toggleCompact={toggleCompact}
+      />
+      <Show when={compact()}>
+        <NowPlayingCompact close={closeCompact} />
+      </Show>
       <ToastHost message={app.notice()} dismiss={() => app.setNotice(null)} />
     </div>
   );

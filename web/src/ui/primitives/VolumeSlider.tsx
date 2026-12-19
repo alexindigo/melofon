@@ -1,0 +1,27 @@
+import { RangeLane } from './RangeLane.tsx';
+
+export function VolumeSlider(props: {
+  label: string;
+  value: number;
+  disabled?: boolean;
+  begin?(): void;
+  change(value: number): void;
+  end?(): void;
+}) {
+  function percent(value: number): string {
+    return `${value}%`;
+  }
+  return (
+    <RangeLane
+      label={props.label}
+      value={props.value}
+      max={100}
+      step={1}
+      disabled={props.disabled}
+      valueText={percent}
+      onBegin={props.begin}
+      onEnd={props.end}
+      onPreview={props.change}
+    />
+  );
+}

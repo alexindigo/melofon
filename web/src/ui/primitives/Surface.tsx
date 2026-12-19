@@ -40,7 +40,11 @@ function createOverlays() {
     if (active?.element === element) active = undefined;
   }
 
-  return { close, didClose, toggle };
+  function isOpen(): boolean {
+    return !!active?.element.matches(':modal, :popover-open');
+  }
+
+  return { close, didClose, isOpen, toggle };
 }
 
 const Overlays = createContext<ReturnType<typeof createOverlays>>();

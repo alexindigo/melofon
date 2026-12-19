@@ -17,6 +17,7 @@ import {
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { airplayAnswer } from './mdns-builder.ts';
+import { verifyPlaybackBar } from './helpers/browser-playback.ts';
 
 type Browser = Awaited<ReturnType<typeof chromium>>;
 const origin = 'http://melofon.home';
@@ -1003,6 +1004,27 @@ for (const prefix of ['', '/music']) {
             await waitForVisibleCovers(page, list);
             await capture(page, fixture, 'list');
             await verifyElapsedClock(page, `${prefix}/api/v1${player}`);
+            await click(page, 'button[aria-label="Artwork"]');
+            await text(page, grid, albumTitle);
+            const { player: other } = await request<{ player: PlayerDetails }>(
+              '/players',
+              'POST',
+              { name: 'Bedroom' },
+            );
+            await verifyPlaybackBar({
+              browser: page,
+              base: `${prefix}/api/v1`,
+              active,
+              other,
+              track: firstSong,
+              click: (selector) => click(page, selector),
+              text: (selector, wanted) => text(page, selector, wanted),
+              resize: (width, height) => resize(page, width, height),
+              escape: () => key(page, 'Escape'),
+              readPlayer: async () =>
+                (await request<{ player: PlayerDetails }>(player)).player,
+              capture: (name) => capture(page, fixture, name),
+            });
           },
         ),
       );

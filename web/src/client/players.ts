@@ -1,5 +1,6 @@
 import type {
   Invalidation,
+  PlaybackMedia,
   PlayerDetails,
   PlayerSummary,
 } from '../protocol/types.ts';
@@ -85,11 +86,21 @@ export function playingSong(player: PlayerDetails | null) {
 }
 
 export function playbackTitle(
-  current: PlayerDetails['current'] | undefined,
+  current: PlaybackMedia | null | undefined,
 ): string {
   if (!current) return 'Nothing playing';
   if (current.kind === 'song') return current.song.label;
   return current.media.streamTitle || current.media.title || 'Now playing';
+}
+
+export function playbackArtist(item: PlayerDetails['current'] | undefined) {
+  return item?.kind === 'song' ? item.song.artistLabel : item?.media.artistName;
+}
+
+export function nextRepeat(
+  repeat: PlayerDetails['repeat'],
+): PlayerDetails['repeat'] {
+  return repeat === 'off' ? 'all' : repeat === 'all' ? 'single' : 'off';
 }
 
 function affected(change: Invalidation | undefined, id: string): boolean {
@@ -344,8 +355,7 @@ export function createPlayers(ports: {
     showVolume(player.id, lane, volumeIntent ?? player.volume);
   }
 
-  function endVolume(): void {
-    const id = store.state.selectedId;
+  function endVolume(id = store.state.selectedId): void {
     const lane = id ? volumes.get(id) : undefined;
     if (!id || !lane) return;
     lane.pressed = false;

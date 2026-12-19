@@ -1,5 +1,9 @@
 import { assertEquals } from '@std/assert';
-import { createPlayers, isNoTarget } from '../web/src/client/players.ts';
+import {
+  createPlayers,
+  isNoTarget,
+  nextRepeat,
+} from '../web/src/client/players.ts';
 import { ApiError } from '../web/src/protocol/errors.ts';
 import type { PlayerDetails } from '../web/src/protocol/types.ts';
 import {
@@ -9,6 +13,13 @@ import {
 } from './helpers/web-playback.ts';
 
 const detail = '/players/home';
+
+Deno.test('Web player repeat advances through off, all and single', () => {
+  assertEquals(nextRepeat('off'), 'all');
+  assertEquals(nextRepeat('all'), 'single');
+  assertEquals(nextRepeat('single'), 'off');
+});
+
 async function setup(player = testPlayer()) {
   const fixture = playbackFixture();
   const players = createPlayers({

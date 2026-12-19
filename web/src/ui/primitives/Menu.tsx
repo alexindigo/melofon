@@ -1,13 +1,18 @@
 import { createSignal, createUniqueId, onCleanup } from 'solid-js';
 import { IconButton } from './Button.tsx';
 import type { IconName } from './Icon.tsx';
+import type { JSX } from '@solidjs/web';
 import { useOverlays } from './Surface.tsx';
 
 export function Menu(
   props: {
     label: string;
     title: string;
-    icon: IconName;
+    icon?: IconName;
+    triggerClass?: string;
+    trigger?: JSX.Element;
+    panelClass?: string;
+    onOpenChange?(open: boolean): void;
     children: (close: () => void) => import('@solidjs/web').JSX.Element;
   },
 ) {
@@ -21,6 +26,7 @@ export function Menu(
   function syncOpen(): void {
     const visible = panel.matches(':popover-open');
     setOpen(visible);
+    props.onOpenChange?.(visible);
     if (!visible) overlays.didClose(panel);
   }
   function toggle(
@@ -32,16 +38,31 @@ export function Menu(
 
   return (
     <>
-      <IconButton
-        icon={props.icon}
-        label={props.label}
-        aria-controls={id}
-        aria-expanded={open() ? 'true' : 'false'}
-        onClick={toggle}
-      />
+      {props.icon
+        ? (
+          <IconButton
+            icon={props.icon}
+            label={props.label}
+            aria-controls={id}
+            aria-expanded={open() ? 'true' : 'false'}
+            onClick={toggle}
+          />
+        )
+        : (
+          <button
+            type='button'
+            class={props.triggerClass}
+            aria-label={props.label}
+            aria-controls={id}
+            aria-expanded={open() ? 'true' : 'false'}
+            onClick={toggle}
+          >
+            {props.trigger}
+          </button>
+        )}
       <div
         ref={panel}
-        class='surface surface-popover'
+        class={['surface surface-popover', props.panelClass]}
         popover='auto'
         id={id}
         onToggle={syncOpen}

@@ -2,7 +2,7 @@
   .app-shell {
     display: grid;
     grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
-    grid-template-rows: 56px minmax(0, 1fr) 78px;
+    grid-template-rows: 56px minmax(0, 1fr) auto;
     block-size: 100dvh;
     --control-size: 36px;
     --shell-nav-type: 1rem;
@@ -203,55 +203,6 @@
     font-size: 1.125rem;
   }
 
-  .playback-bar {
-    grid-row: 3;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--shell-gutter);
-    padding-inline: var(--shell-gutter);
-    border-block-start: 1px solid var(--border-subtle);
-    color: var(--fg-secondary);
-  }
-  .transport,
-  .playback-output {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-  }
-  .transport-play {
-    border-radius: 50%;
-    background: var(--bg-row-active);
-    color: var(--fg-primary);
-  }
-  .transport-play .icon {
-    fill: currentColor;
-  }
-  .playback-track {
-    display: grid;
-    gap: 4px;
-    text-align: center;
-    flex: 1 1 12rem;
-    min-inline-size: 0;
-  }
-  .playback-track > span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .timeline {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: 0.75rem;
-  }
-  .track-lane {
-    flex: 1;
-    block-size: 3px;
-    border-radius: 2px;
-    background: var(--border-subtle);
-  }
-
   .drawer-toggle,
   .drawer-close,
   .drawer-backdrop {
@@ -290,7 +241,7 @@
   @media (width < 768px) {
     .app-shell {
       grid-template-columns: minmax(0, 1fr);
-      grid-template-rows: auto minmax(0, 1fr) 78px;
+      grid-template-rows: auto minmax(0, 1fr) auto;
       --shell-gutter: 12px;
       --shell-tab-type: 0.875rem;
       --shell-brand-type: 1.375rem;
@@ -348,17 +299,6 @@
     }
     .sidebar.is-open {
       visibility: visible;
-    }
-    .playback-bar {
-      --control-size: 32px;
-      gap: 6px;
-    }
-    .playback-output {
-      display: none;
-    }
-    .transport-button:first-child,
-    .transport-button:last-child {
-      display: none;
     }
   }
 }
