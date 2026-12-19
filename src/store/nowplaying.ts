@@ -20,6 +20,7 @@ export interface NowPlayingRow {
 export interface SessionExpiry {
   plannedBeforeMs: number;
   pausedBeforeMs: number;
+  nowMs?: number;
 }
 
 export interface SessionUpdate {
@@ -30,21 +31,22 @@ export interface SessionUpdate {
   restart: boolean;
 }
 
-export interface SessionReference {
-  userId: string;
-  sessionId: string;
-}
-
-export interface NativeReport extends SessionReference {
-  /** Increasing per login, including repeat plays of the same song. */
-  run: number;
-  /** Increasing within a run; retries reuse their sequence. */
-  sequence: number;
-  trackId: string;
-  positionMs: number;
-  state: NowPlayingRow['state'] | 'stopped';
-  playbackRate: number;
-}
+export type NativeReport =
+  & (
+    | { sessionId: string; apiKeyId?: never }
+    | { sessionId?: never; apiKeyId: string }
+  )
+  & {
+    userId: string;
+    /** Increasing per credential, including repeat plays of the same song. */
+    run: number;
+    /** Increasing within a run; retries reuse their sequence. */
+    sequence: number;
+    trackId: string;
+    positionMs: number;
+    state: NowPlayingRow['state'] | 'stopped';
+    playbackRate: number;
+  };
 
 /** Existing sessions gain real, retained player identities on upgrade. */
 export async function upgradeNowPlaying(q: Queries): Promise<void> {
@@ -81,14 +83,25 @@ export async function upgradeNowPlaying(q: Queries): Promise<void> {
   }
 }
 
+function activeKeyExpiry(alias: string, nowMs?: number): string {
+  const at = nowMs === undefined ? 'now()' : `epoch_ms(${nowMs}::BIGINT)`;
+  return `(${alias}.expires_at IS NULL OR ${alias}.expires_at > ${at})`;
+}
+
+function joinCredentials(nowMs?: number): string {
+  return `LEFT JOIN sessions s ON s.id = p.auth_session_id AND s.user_id = n.user_id
+    LEFT JOIN api_keys k ON k.id = p.auth_api_key_id AND k.user_id = n.user_id
+      AND ${activeKeyExpiry('k', nowMs)}`;
+}
+
 function expiredKeys(expiry: SessionExpiry): string {
   // Core supplies the policy cutoffs. Legacy rows use their original timestamp
   // and catalog duration, so a restart cannot give an old session a new lease.
   return `SELECT n.user_id, n.client FROM now_playing n
     LEFT JOIN files f ON f.id = n.track_id
     LEFT JOIN client_players p ON p.user_id = n.user_id AND p.client = n.client
-    LEFT JOIN sessions s ON s.id = p.auth_session_id AND s.user_id = n.user_id
-    WHERE (n.protocol = 'melofon' AND s.id IS NULL) OR CASE WHEN n.state = 'paused' THEN
+    ${joinCredentials(expiry.nowMs)}
+    WHERE (n.protocol = 'melofon' AND s.id IS NULL AND k.id IS NULL) OR CASE WHEN n.state = 'paused' THEN
       epoch_ms(coalesce(n.reported_at, n.started_at)) <= ${expiry.pausedBeforeMs}
     ELSE epoch_ms(coalesce(n.reported_at, n.started_at)) +
       greatest(0, coalesce(n.duration_ms, f.duration_ms, 0) - coalesce(n.position_ms, 0)) /
@@ -114,7 +127,7 @@ async function rows(
     playback_rate: number;
     player_id: number;
   }>(`SELECT u.id AS user_id, u.name AS username,
-    CASE WHEN p.protocol = 'melofon' THEN s.device_name ELSE p.display_name END AS client,
+    coalesce(s.device_name, k.name, p.display_name) AS client,
     n.track_id, n.stream_id,
     n.position_ms, epoch_ms(n.started_at)::BIGINT AS started_ms,
     epoch_ms(coalesce(n.reported_at, n.started_at))::BIGINT AS reported_ms,
@@ -122,9 +135,9 @@ async function rows(
     n.state, n.playback_rate, p.player_id
     FROM now_playing n JOIN users u ON u.id = n.user_id
     JOIN client_players p ON p.user_id = n.user_id AND p.client = n.client
-    LEFT JOIN sessions s ON s.id = p.auth_session_id AND s.user_id = n.user_id
+    ${joinCredentials(expiry?.nowMs)}
     LEFT JOIN files f ON f.id = n.track_id
-    WHERE (p.protocol <> 'melofon' OR s.id IS NOT NULL)
+    WHERE (p.protocol <> 'melofon' OR s.id IS NOT NULL OR k.id IS NOT NULL)
     ${protocol ? `AND p.protocol = ${esc(protocol)}` : ''}
     ${expiry ? `AND (n.user_id, n.client) NOT IN (${expiredKeys(expiry)})` : ''}
     ORDER BY coalesce(n.reported_at, n.started_at) DESC, p.player_id DESC`);
@@ -169,6 +182,25 @@ async function writeRow(
       position_ms = excluded.position_ms, reported_at = excluded.reported_at,
       state = excluded.state, playback_rate = excluded.playback_rate,
       duration_ms = excluded.duration_ms`);
+}
+
+async function reportCredential(
+  q: Queries,
+  report: NativeReport,
+  nowMs: number,
+) {
+  const source = report.apiKeyId === undefined ? 'sessions' : 'api_keys';
+  const id = report.apiKeyId ?? report.sessionId;
+  const label = report.apiKeyId === undefined ? 'NULL' : 'c.name';
+  const keyCondition = report.apiKeyId === undefined
+    ? ''
+    : `AND c.level <> 'readonly' AND ${activeKeyExpiry('c', nowMs)}`;
+  return (await q.all<{ username: string; label: string | null }>(
+    `SELECT u.name AS username, ${label} AS label FROM users u JOIN ${source} c ON u.id = c.user_id
+    WHERE c.id = ${esc(id)} AND c.user_id = ${
+      esc(report.userId)
+    } ${keyCondition}`,
+  ))[0];
 }
 
 export function createNowPlayingStore(engine: Engine) {
@@ -258,14 +290,15 @@ export function createNowPlayingStore(engine: Engine) {
       listen?: ListenAppend,
     ): Promise<boolean> {
       return atomic(engine, async (q) => {
-        const session =
-          (await q.all<{ username: string }>(`SELECT u.name AS username
-          FROM sessions s JOIN users u ON u.id = s.user_id
-          WHERE s.id = ${esc(report.sessionId)} AND s.user_id = ${
-            esc(report.userId)
-          }`))[0];
-        if (!session) return false;
-        const key = `melofon:${report.sessionId}`;
+        const credential = await reportCredential(
+          q,
+          report,
+          update.reportedAtMs,
+        );
+        if (!credential) return false;
+        const key = report.apiKeyId === undefined
+          ? `melofon:${report.sessionId}`
+          : `melofon:key:${report.apiKeyId}`;
         const where = `user_id = ${esc(report.userId)} AND client = ${
           esc(key)
         }`;
@@ -294,9 +327,11 @@ export function createNowPlayingStore(engine: Engine) {
           return false;
         }
         await q.run(`INSERT INTO client_players
-          (user_id, client, protocol, auth_session_id, playback_run, report_sequence)
+          (user_id, client, protocol, auth_session_id, auth_api_key_id, display_name, playback_run, report_sequence)
           VALUES (${esc(report.userId)}, ${esc(key)}, 'melofon', ${
-          esc(report.sessionId)
+          report.sessionId === undefined ? 'NULL' : esc(report.sessionId)
+        }, ${report.apiKeyId === undefined ? 'NULL' : esc(report.apiKeyId)}, ${
+          credential.label === null ? 'NULL' : esc(credential.label)
         }, ${report.run}, ${report.sequence})
           ON CONFLICT (user_id, client) DO UPDATE SET
             playback_run = excluded.playback_run, report_sequence = excluded.report_sequence`);
@@ -304,7 +339,7 @@ export function createNowPlayingStore(engine: Engine) {
           await q.run(`DELETE FROM now_playing WHERE ${where}`);
           if (
             listen &&
-            !await appendListen(q, session.username, report.trackId, listen)
+            !await appendListen(q, credential.username, report.trackId, listen)
           ) {
             throw new Error('Unknown track for reported finish');
           }

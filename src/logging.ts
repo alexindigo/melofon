@@ -392,6 +392,7 @@ export function createLogger(options: LoggerOptions = {}): Logger {
         /\b(authorization(?: header)?|(?:set-)?cookie|password|pin|secret|api[_-]?key|token)\s*:\s*[^\n]+/gi,
         `$1: ${REDACTED}`,
       );
+      value = value.replace(/mfk_[A-Za-z0-9_-]{43}/g, REDACTED);
       if (value.length > MAX_STRING) {
         metadata.truncated++;
         value = value.slice(0, MAX_STRING).toWellFormed();

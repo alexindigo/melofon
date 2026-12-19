@@ -45,6 +45,7 @@ const KNOWN = new Set([
   'users',
   'me',
   'sessions',
+  'api-keys',
   'preferences',
   'personal',
   'bookmarks',

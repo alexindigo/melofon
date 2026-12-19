@@ -7,6 +7,7 @@ import type {
   SessionPlaybackReport,
 } from './nowplaying.ts';
 import type { Sessions } from './sessions.ts';
+import type { ApiKeys } from './api-keys.ts';
 import type { Notify } from './notify.ts';
 import type { State } from './state.ts';
 import { type Log, scopedLog } from './logging.ts';
@@ -78,6 +79,7 @@ export function createPlaybackReports(deps: {
   /** One current row per engine, supplied by composition, never a cached view. */
   serverRows(): readonly ServerNowPlayingRow[];
   sessions?: Pick<Sessions, 'onSessionsEnded'>;
+  apiKeys?: Pick<ApiKeys, 'onKeysEnded'>;
   notify?: Notify;
   log?: Log;
 }): PlaybackReports {
@@ -107,7 +109,7 @@ export function createPlaybackReports(deps: {
     operations.closed ? Promise.resolve(false) : sweep(true);
   // Revoke follows any sweep already in flight. Only committed removal emits.
   let sessionCleanup = Promise.resolve();
-  const unsubscribeSessions = deps.sessions?.onSessionsEnded(() => {
+  function cleanEndedReports() {
     if (operations.closed) return;
     const previous = sessionCleanup;
     sessionCleanup = operations.run(async () => {
@@ -119,7 +121,9 @@ export function createPlaybackReports(deps: {
         log.event('playback_expiry_failed', { error });
       }
     });
-  });
+  }
+  const unsubscribeSessions = deps.sessions?.onSessionsEnded(cleanEndedReports);
+  const unsubscribeApiKeys = deps.apiKeys?.onKeysEnded(cleanEndedReports);
   let intervalMs = 1000;
   const cycle = (state: State) =>
     operations.run(async () => {
@@ -218,6 +222,7 @@ export function createPlaybackReports(deps: {
       // including queued session cleanup and settings reads, is in the scope.
       if (!alreadyClosed) {
         unsubscribeSessions?.();
+        unsubscribeApiKeys?.();
         clearTimeout(expiryTimer);
       }
       return settled;

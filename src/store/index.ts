@@ -21,6 +21,7 @@ import { createReferenceStore } from './reference.ts';
 import { createReferenceMatcherStore } from './reference-matcher.ts';
 import { createHatsStore } from './hats.ts';
 import { createSessionsStore } from './sessions.ts';
+import { createApiKeysStore } from './api-keys.ts';
 import { createPreferencesStore } from './preferences.ts';
 import { createScanStore } from './scan.ts';
 import { createFoldersStore } from './folders.ts';
@@ -34,6 +35,7 @@ export interface Store {
   scan: ReturnType<typeof createScanStore>;
   preferences: ReturnType<typeof createPreferencesStore>;
   sessions: ReturnType<typeof createSessionsStore>;
+  apiKeys: ReturnType<typeof createApiKeysStore>;
   hats: ReturnType<typeof createHatsStore>;
   users: ReturnType<typeof createUsersStore>;
   state: ReturnType<typeof createStateStore>;
@@ -71,6 +73,7 @@ export async function openStore(
     scan: createScanStore(engine),
     preferences: createPreferencesStore(engine),
     sessions: createSessionsStore(engine),
+    apiKeys: createApiKeysStore(engine),
     hats: createHatsStore(engine),
     users: createUsersStore(engine),
     state: createStateStore(engine),

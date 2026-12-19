@@ -3,6 +3,7 @@ import type { Store } from './store/index.ts';
 import type { State } from './state.ts';
 import { createPasswordVerifier } from './password-verifier.ts';
 import { createSessions } from './sessions.ts';
+import { createApiKeys } from './api-keys.ts';
 import { createUsers, UserError } from './users.ts';
 import { createUserService } from './user.ts';
 import { createSignInLimiter } from './signin-limiter.ts';
@@ -36,10 +37,17 @@ export function createAuthentication(
 ) {
   const verifier = createPasswordVerifier(store, cfg);
   const sessions = createSessions(store, state, now, notify);
+  const { ended: endApiKeys, ...apiKeys } = createApiKeys(
+    store,
+    state,
+    now,
+    notify,
+  );
   const users = createUsers(store, {
     cfg,
     verifier,
     sessions,
+    endApiKeys,
     state,
     now,
     notify,
@@ -101,6 +109,7 @@ export function createAuthentication(
       noteAccess: users.noteAccess,
     }),
     signIn,
+    apiKeys,
     // Privileged primitives (create/revokeAll/ended) stay core-only. Public
     // operations accept the caller ID and enforce ownership themselves.
     sessions: {
