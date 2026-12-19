@@ -20,6 +20,8 @@
     --glass-expanded-bg: #cbe6f9;
     --glass-card-highlight: rgba(130, 198, 248, 0.42);
     --glass-edge: rgba(255, 255, 255, 0.72);
+    /* Glass metadata only. Provisional pending user review. */
+    --fg-glass-secondary: #344c68;
     --space-2: 0.5rem;
     --space-6: 1.5rem;
   }
