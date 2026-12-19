@@ -1,0 +1,215 @@
+import type { SearchResults } from '../protocol/catalog.ts';
+import type { ApiClient } from './api.ts';
+import {
+  catalogUrl,
+  libraryParam,
+  type LibraryScope,
+  type QueryParams,
+  resolveArtwork,
+} from './catalog-query.ts';
+import type { Clock } from './events.ts';
+import type { StateFactory } from './state.ts';
+
+export const searchGroups = ['artists', 'albums', 'songs'] as const;
+export type SearchGroup = typeof searchGroups[number];
+
+interface SearchState {
+  data: SearchResults | null;
+  busy: boolean;
+  loading: Partial<Record<SearchGroup, boolean>>;
+  error: unknown;
+}
+
+const empty: SearchState = {
+  data: null,
+  busy: false,
+  loading: {},
+  error: null,
+};
+
+function resolveResults(data: SearchResults, url: string): SearchResults {
+  return {
+    artists: {
+      ...data.artists,
+      artists: data.artists.artists.map((item) => resolveArtwork(item, url)),
+    },
+    albums: {
+      ...data.albums,
+      albums: data.albums.albums.map((item) => resolveArtwork(item, url)),
+    },
+    songs: {
+      ...data.songs,
+      songs: data.songs.songs.map((item) => resolveArtwork(item, url)),
+    },
+  };
+}
+
+function appendResults(
+  previous: SearchResults,
+  next: SearchResults,
+  group: SearchGroup,
+): SearchResults {
+  switch (group) {
+    case 'artists':
+      return {
+        ...previous,
+        artists: {
+          ...next.artists,
+          offset: 0,
+          artists: [...previous.artists.artists, ...next.artists.artists],
+        },
+      };
+    case 'albums':
+      return {
+        ...previous,
+        albums: {
+          ...next.albums,
+          offset: 0,
+          albums: [...previous.albums.albums, ...next.albums.albums],
+        },
+      };
+    case 'songs':
+      return {
+        ...previous,
+        songs: {
+          ...next.songs,
+          offset: 0,
+          songs: [...previous.songs.songs, ...next.songs.songs],
+        },
+      };
+  }
+}
+
+function loadedCount(data: SearchResults, group: SearchGroup): number {
+  switch (group) {
+    case 'artists':
+      return data.artists.artists.length;
+    case 'albums':
+      return data.albums.albums.length;
+    case 'songs':
+      return data.songs.songs.length;
+  }
+}
+
+export function createSearch(ports: {
+  api: ApiClient;
+  factory: StateFactory;
+  watch(read: () => void, reset: () => void): () => void;
+  clock: Pick<Clock, 'after'>;
+}) {
+  const store = ports.factory(empty);
+  const { api } = ports;
+  type RequestKey = 'all' | SearchGroup;
+  const requests = new Map<RequestKey, AbortController>();
+  let cancelTimer: (() => void) | undefined;
+  let query = '';
+  let libraryId: string | undefined;
+
+  function cancel(): void {
+    cancelTimer?.();
+    cancelTimer = undefined;
+    for (const request of requests.values()) request.abort();
+    requests.clear();
+  }
+
+  function reset(): void {
+    cancel();
+    query = '';
+    libraryId = undefined;
+    store.update(empty);
+  }
+
+  async function request(key: RequestKey, params: QueryParams): Promise<void> {
+    const read = new AbortController();
+    const generation = api.generation;
+    requests.set(key, read);
+    function current(): boolean {
+      return generation === api.generation && requests.get(key) === read;
+    }
+    try {
+      const { data, url } = await api.request<SearchResults>(
+        catalogUrl('/search', {
+          query,
+          libraryId,
+          ...params,
+        }),
+        { signal: read.signal },
+      );
+      if (!current()) return;
+      const result = resolveResults(data, url);
+      const previous = store.state.data;
+      store.update({
+        data: key === 'all' || !previous
+          ? result
+          : appendResults(previous, result, key),
+      });
+    } catch (error) {
+      if (current()) store.update({ error });
+    } finally {
+      if (current()) {
+        requests.delete(key);
+        if (key === 'all') store.update({ busy: false });
+        else {store.update({
+            loading: { ...store.state.loading, [key]: false },
+          });}
+      }
+    }
+  }
+
+  function refresh(): Promise<void> | undefined {
+    if (!query) return;
+    cancel();
+    store.update({ busy: true, loading: {}, error: null });
+    return request('all', {});
+  }
+
+  function set(queryText: string, libraries: LibraryScope = []): void {
+    const trimmed = queryText.trim();
+    const scope = libraryParam(libraries);
+    if (query === trimmed && libraryId === scope) return;
+    cancel();
+    query = trimmed;
+    libraryId = scope;
+    store.update({ ...empty, busy: !!query });
+    if (query) {
+      const generation = api.generation;
+      cancelTimer = ports.clock.after(250, function debounce() {
+        if (generation === api.generation) void refresh();
+      });
+    }
+  }
+
+  function more(group: SearchGroup): Promise<void> | undefined {
+    const { data, busy } = store.state;
+    if (!data || busy || requests.has(group)) return;
+    const offset = loadedCount(data, group);
+    if (offset >= data[group].total) return;
+    const params: QueryParams = {};
+    for (const name of searchGroups) {
+      const prefix = name.slice(0, -1);
+      if (name === group) params[`${prefix}Offset`] = offset;
+      else params[`${prefix}Limit`] = 1;
+    }
+    store.update({
+      loading: { ...store.state.loading, [group]: true },
+      error: null,
+    });
+    return request(group, params);
+  }
+
+  const unwatch = ports.watch(refresh, reset);
+  function dispose(): void {
+    unwatch();
+    reset();
+  }
+
+  return {
+    get state() {
+      return store.state;
+    },
+    set,
+    more,
+    refresh,
+    dispose,
+  };
+}
