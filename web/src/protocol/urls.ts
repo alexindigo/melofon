@@ -3,7 +3,7 @@ export function apiUrl(baseUri: string, path: string): URL {
   const url = new URL(path.replace(/^\//, ''), root);
   if (
     url.origin !== root.origin || !url.pathname.startsWith(root.pathname) ||
-    url.hash
+    url.href.includes('#')
   ) {
     throw new TypeError('Expected a path within the native API');
   }
