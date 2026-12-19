@@ -13,6 +13,7 @@ export function Select<T extends string>(props: {
   onChange(value: T): void;
   prefix?: string;
   disabled?: boolean;
+  appearance?: 'plain';
 }) {
   function change(event: Event & { currentTarget: HTMLSelectElement }): void {
     const value = event.currentTarget.value;
@@ -20,7 +21,9 @@ export function Select<T extends string>(props: {
     if (option) props.onChange(option.value);
   }
   return (
-    <label class='select-control'>
+    <label
+      class={['select-control', { 'is-plain': props.appearance === 'plain' }]}
+    >
       <span class='select-label' aria-hidden='true'>
         <Show when={props.prefix}>
           <span>{props.prefix}</span>

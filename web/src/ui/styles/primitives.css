@@ -10,6 +10,16 @@
     box-shadow: inset 0 0 0 1px var(--border-subtle);
     font-size: 0.875rem;
   }
+  .select-control.is-plain {
+    background: transparent;
+    box-shadow: none;
+  }
+  .select-control.is-plain .select-label > :last-child {
+    font-weight: 400;
+  }
+  .select-control.is-plain .select-chevron {
+    color: var(--fg-secondary);
+  }
   .select-control:has(select:enabled:hover) {
     background: var(--bg-surface-hover);
   }
@@ -46,6 +56,13 @@
     place-items: center;
     inline-size: var(--control-size);
     aspect-ratio: 1;
+  }
+
+  .icon-dots {
+    inline-size: var(--action-glyph-size, 24px);
+    block-size: var(--action-glyph-size, 24px);
+    color: var(--fg-primary);
+    stroke-width: 3.5;
   }
 
   .segmented-control {

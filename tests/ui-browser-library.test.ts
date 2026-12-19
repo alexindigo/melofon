@@ -1,4 +1,4 @@
-import { assert, assertEquals } from '@std/assert';
+import { assert, assertEquals, assertNotEquals } from '@std/assert';
 import { decodeBase64 } from '@std/encoding/base64';
 import dgram from 'node:dgram';
 import { dnsQuestions } from '../src/mdns.ts';
@@ -27,12 +27,15 @@ const albumTitle = '01 - Aperture';
 const firstSong = 'Light through glass';
 const secondSong = 'Afterimage';
 const artistName = 'Paper Observatory';
+const albumCount = 54;
 const sortSelect = 'select[aria-label="Sort albums"]';
 const grid = '.virtual-scrollport[aria-label="Album artwork"]';
 const list = '.virtual-scrollport[aria-label="Album list"]';
 const panel = '.surface-popover:popover-open';
 const opener = `button[aria-label="Actions for ${albumTitle}"]`;
 const favorite = `${panel} button[aria-label="Favorite"]`;
+const elapsed = '.timeline [aria-label="Elapsed time"]';
+const transport = '.playback-bar .transport-play';
 
 async function advertiseSink(port: number) {
   // Manual speaker registration uses legacy unicast DNS-SD before RTSP.
@@ -112,6 +115,10 @@ async function makeCover(directory: string, index: number): Promise<string> {
   return path;
 }
 
+function hasSeedCover(albumNumber: number): boolean {
+  return albumNumber % 8 !== 0;
+}
+
 async function seedMusic(root: string): Promise<void> {
   const covers = await Promise.all(
     Array.from({ length: 8 }, (_, index) => makeCover(root, index)),
@@ -130,7 +137,7 @@ async function seedMusic(root: string): Promise<void> {
     'Kite String',
     'Low Tide',
   ];
-  for (let i = 0; i < 54; i++) {
+  for (let i = 0; i < albumCount; i++) {
     const title = `${String(i + 1).padStart(2, '0')} - ${
       titles[i % titles.length]
     }`;
@@ -178,7 +185,7 @@ async function seedMusic(root: string): Promise<void> {
       assert(process.success, new TextDecoder().decode(process.stderr));
     }
     // Use the committed catalog cover and deliberately keep some missing covers.
-    if (i % 8 !== 7) {
+    if (hasSeedCover(i + 1)) {
       await Deno.copyFile(covers[i % covers.length]!, `${directory}/cover.jpg`);
     }
   }
@@ -300,6 +307,66 @@ async function capture(browser: Browser, fixture: string, name: string) {
   );
 }
 
+async function waitForVisibleCovers(browser: Browser, scroll: string) {
+  const missing = Array.from({ length: albumCount }, (_, i) => i + 1)
+    .filter((number) => !hasSeedCover(number));
+  await browser.poll(`(() => {
+    const port = document.querySelector(${q(scroll)});
+    if (!port?.clientHeight) return false;
+    const clip = port.getBoundingClientRect();
+    const visible = [...port.querySelectorAll('.artwork-image')].filter(art => {
+      const r = art.getBoundingClientRect();
+      return r.bottom > clip.top && r.top < clip.bottom &&
+        r.right > clip.left && r.left < clip.right;
+    });
+    // Start from each visible artwork slot, not just existing cover images:
+    // an image hidden after an error must not make the assertion pass.
+    return visible.length > 0 && visible.every(art => {
+      const album = Number(art.closest('.album-card, .album-table-row')
+        ?.querySelector('a[href^="#/library/albums/"]')?.title.split(' - ')[0]);
+      const cover = art.querySelector('.artwork-cover');
+      return album > 0 && (${q(missing)}.includes(album) ? !cover : !!cover) &&
+        [...art.querySelectorAll('img')].every(img => img.complete && img.naturalWidth > 0);
+    });
+  })()`);
+}
+
+async function verifyElapsedClock(browser: Browser, playerApiPath: string) {
+  const elapsedText = `document.querySelector(${q(elapsed)})?.textContent`;
+  const value =
+    `(${elapsedText} ?? '').split(':').reduce((s, n) => s * 60 + Number(n), 0)`;
+  const before = await browser.evaluate<number>(value);
+  await browser.poll(
+    `document.querySelector(${
+      q(transport)
+    })?.ariaLabel === 'Pause' && (${value}) > ${before}`,
+    5_000,
+  );
+  await click(browser, `${transport}[aria-label="Pause"]:enabled`);
+  await browser.poll(
+    `document.querySelector(${
+      q(transport)
+    })?.matches('[aria-label="Play"]:enabled')`,
+  );
+  await browser.poll(
+    `fetch(${
+      q(playerApiPath)
+    }).then(r => r.json()).then(r => r.player.state === 'paused')`,
+  );
+  // Sample the entire window (> one displayed second), not just its end.
+  const frozen = await browser.evaluate<boolean>(`new Promise(resolve => {
+    const initial = ${elapsedText};
+    const end = performance.now() + 1200;
+    function sample() {
+      if (!initial || ${elapsedText} !== initial) resolve(false);
+      else if (performance.now() >= end) resolve(true);
+      else requestAnimationFrame(sample);
+    }
+    requestAnimationFrame(sample);
+  })`);
+  assert(frozen, 'Displayed elapsed time stays fixed while paused');
+}
+
 function visibleAlbumAtTop(scroll: string): string {
   return `(() => {
     const port = document.querySelector(${q(scroll)});
@@ -406,6 +473,51 @@ async function sortByName(browser: Browser) {
   })()`);
 }
 
+async function verifySortAppearance(browser: Browser, fixture: string) {
+  const style = `(() => {
+    const control = document.querySelector(${
+    q(sortSelect)
+  }).closest('.select-control');
+    const s = getComputedStyle(control);
+    return {background: s.backgroundColor, shadow: s.boxShadow, outline: s.outlineStyle,
+      weight: getComputedStyle(control.querySelector('.select-label > :last-child')).fontWeight};
+  })()`;
+  await browser.send('Input.dispatchMouseEvent', {
+    x: 0,
+    y: 0,
+    type: 'mouseMoved',
+  });
+  const rest = {
+    background: 'rgba(0, 0, 0, 0)',
+    shadow: 'none',
+    weight: '400',
+  };
+  assertEquals(await browser.evaluate(style), { ...rest, outline: 'none' });
+  await browser.send('Input.dispatchMouseEvent', {
+    ...await point(browser, sortSelect),
+    type: 'mouseMoved',
+  });
+  await browser.poll(
+    `document.querySelector(${q(sortSelect)}).matches(':hover')`,
+  );
+  const hover = await browser.evaluate<{ background: string }>(style);
+  assertNotEquals(hover.background, rest.background);
+  await capture(browser, fixture, 'sort-hover');
+  await browser.send('Input.dispatchMouseEvent', {
+    x: 0,
+    y: 0,
+    type: 'mouseMoved',
+  });
+  await key(browser, 'Tab');
+  await browser.evaluate(`document.querySelector(${q(sortSelect)}).focus()`);
+  await browser.poll(
+    `document.querySelector(${q(sortSelect)}).matches(':focus-visible')`,
+  );
+  assertEquals(await browser.evaluate(style), { ...rest, outline: 'solid' });
+  await capture(browser, fixture, 'sort-focus');
+  await browser.evaluate(`document.querySelector(${q(sortSelect)}).blur()`);
+}
+
 async function probeButtonPadding(browser: Browser, selector: string) {
   for (const hover of [false, true]) {
     await browser.send('Input.dispatchMouseEvent', {
@@ -477,6 +589,7 @@ async function verifyModes(browser: Browser, prefix: string) {
       JSON.stringify(outgoing)
     } -> ${JSON.stringify(await scrollEvidence(browser, list))}`,
   );
+  await waitForVisibleCovers(browser, list);
   assertEquals(
     await browser.evaluate(`document.querySelector(${q(sortSelect)}).value`),
     'name',
@@ -506,6 +619,7 @@ async function verifyModes(browser: Browser, prefix: string) {
     before,
     'Reverse switch preserves the original grid row',
   );
+  await waitForVisibleCovers(browser, grid);
   assertEquals(
     await browser.evaluate('window.albumReads.length'),
     count,
@@ -724,6 +838,7 @@ for (const prefix of ['', '/music']) {
           async () => {
             await verifyModes(page, prefix);
             await probeGeometry(page);
+            await verifySortAppearance(page, fixture);
           },
         ),
       );
@@ -867,6 +982,13 @@ for (const prefix of ['', '/music']) {
                 JSON.stringify(scroll)
               }`,
             );
+            await waitForVisibleCovers(page, grid);
+            await page.poll(`(() => {
+              const rendered = document.querySelector(${
+              q(elapsed)
+            })?.textContent;
+              return !!rendered && rendered !== '0:00';
+            })()`);
             await capture(page, fixture, 'artwork');
             await click(page, 'button[aria-label="List"]');
             await page.poll(
@@ -878,7 +1000,9 @@ for (const prefix of ['', '/music']) {
               y: 0,
               type: 'mouseMoved',
             });
+            await waitForVisibleCovers(page, list);
             await capture(page, fixture, 'list');
+            await verifyElapsedClock(page, `${prefix}/api/v1${player}`);
           },
         ),
       );

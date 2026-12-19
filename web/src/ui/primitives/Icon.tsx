@@ -49,7 +49,7 @@ export function Crystal() {
 export function Icon(props: { name: IconName }) {
   return (
     <svg
-      class='icon'
+      class={`icon icon-${props.name}`}
       viewBox='0 0 24 24'
       fill='none'
       stroke='currentColor'

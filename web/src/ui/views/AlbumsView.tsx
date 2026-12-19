@@ -249,6 +249,7 @@ export function AlbumsView() {
           </Show>
           <Select
             label='Sort albums'
+            appearance='plain'
             options={sorts}
             value={sort()}
             onChange={setSort}

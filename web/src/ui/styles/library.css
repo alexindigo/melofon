@@ -16,6 +16,9 @@
     --playing-slot: 1.5rem;
     --album-card-gap: clamp(12px, 2.6cqi, 40px);
     --album-caption-height: 3.3rem;
+    --album-caption-type: clamp(0.875rem, 1.65cqi, 1.5rem);
+    --album-caption-leading: 1.25;
+    --album-caption-inset: 0.65rem;
   }
   .screen-header {
     display: flex;
@@ -129,11 +132,12 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: start;
-    padding-block-start: 0.65rem;
-    line-height: 1.25;
-    font-size: clamp(0.875rem, 1.65cqi, 1.5rem);
+    padding-block-start: var(--album-caption-inset);
+    line-height: var(--album-caption-leading);
+    font-size: var(--album-caption-type);
+    font-weight: 400;
   }
-  .album-card-caption div > :nth-child(2),
+  .album-card-caption .line-label + .line-label,
   .album-table-time,
   .album-table-header {
     color: var(--fg-secondary);
@@ -426,6 +430,8 @@
     .album-card,
     .card-probe {
       --album-caption-height: 5.4rem;
+      --album-caption-leading: 1.4;
+      --album-caption-inset: 0.875rem;
     }
     .album-table-row {
       --album-row-height: 104px;
@@ -467,12 +473,6 @@
     }
   }
   @media (width >= 1600px) {
-    .app-shell {
-      --sidebar-width: 20vw;
-      --shell-gutter: clamp(24px, 2.85vw, 56px);
-      --control-size: 52px;
-      grid-template-rows: 78px minmax(0, 1fr) 128px;
-    }
     .main-region {
       padding-block-start: 2rem;
     }
