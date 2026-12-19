@@ -48,14 +48,16 @@ export const BINARY_OPERATIONS: ReadonlySet<string> = new Set([
   'hls.m3u8',
 ]);
 
-/** The routed operation: the repathed URL without its leading `/`, and
- * without `.view` only when the route captured exactly that suffix. */
+/** The routed operation: Pathfinder accepts one trailing slash and decodes
+ * captures, so strip a captured `.view` even when it was percent-encoded. */
 export function operationName(
   pathname: string,
   ext: string | undefined,
 ): string {
-  const name = pathname.startsWith('/') ? pathname.slice(1) : pathname;
-  return ext === '.view' && name.endsWith('.view') ? name.slice(0, -5) : name;
+  const name = pathname.replace(/^\//, '').replace(/\/$/, '');
+  return ext === '.view'
+    ? decodeURIComponent(name).replace(/\.view$/, '')
+    : name;
 }
 
 /** The synchronous json/xml choice (never JSONP) for unresolved requests. */

@@ -4,6 +4,7 @@
 import { intParam, requiredParam } from '#opensubsonic/params.ts';
 import { notFound } from '#opensubsonic/envelope.ts';
 import { resolveArtist } from '#opensubsonic/id3.ts';
+import { credentialAccess } from '#opensubsonic/scopes.ts';
 import type { HatContext, HatRequest } from '#opensubsonic/types.ts';
 
 export default async (_request: HatRequest, context: HatContext) => {
@@ -12,6 +13,7 @@ export default async (_request: HatRequest, context: HatContext) => {
   const result = await context.app.artwork.get(id, {
     size: intParam(context.state.params!, 'size', 0),
     username: context.state.user!.username,
+    ...credentialAccess(context.state.effectiveLevel),
   });
   if (result.kind !== 'unknown') return result.response;
   // The hat owns derived artists (Various/Unknown), including their existence.

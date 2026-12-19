@@ -2,10 +2,9 @@
 // route: one ordered decision. First the response format and operation are
 // resolved once (JSONP callback errors render as plain JSON before anything
 // else); exact public capability discovery then returns; otherwise login
-// mechanism errors (43 conflicting, 42 API key unsupported), missing u/v/c or
-// incomplete credentials (10), the client version (20/30) and finally
-// verification through app.user (40, generic: unknown user and bad password
-// are indistinguishable). `p` is clear or `enc:`+hex; `t`+`s` is the md5
+// mechanism conflicts (43), missing fields (10), client version (20/30),
+// and verification through app.user (40) or app.apiKeys (44, then scope 50).
+// `p` is clear or `enc:`+hex; `t`+`s` is the md5
 // token. Values are the first (form, then query) value; an empty one is
 // absent. Errors ride HTTP 200. Success sets context.state.user.
 import { fail } from '#opensubsonic/envelope.ts';
@@ -19,6 +18,11 @@ import {
   operationName,
   resolveFormat,
 } from '#opensubsonic/protocol.ts';
+import {
+  API_KEY_DENIED,
+  apiKeyAllowsOperation,
+  INVALID_API_KEY,
+} from '#opensubsonic/scopes.ts';
 import type { HatContext, HatRequest } from '#opensubsonic/types.ts';
 
 // Subsonic POSTs are small form bodies — the middleware reads them.
@@ -29,10 +33,9 @@ export default async function (request: HatRequest, context: HatContext) {
   context.state.params = p;
   // The facade has already stripped force/mount prefixes. The operation is
   // the complete repathed name, not a prefix or the caller's external URL.
-  context.state.operation = operationName(
-    new URL(request._raw.url).pathname,
-    request.params.ext,
-  );
+  const pathname = new URL(request._raw.url).pathname;
+  const operation = operationName(pathname, request.params.ext);
+  context.state.operation = operation;
   const format = await resolveFormat(p, (key) => context.app.state.get(key));
   if ('error' in format) {
     context.state.format = { type: 'json' };
@@ -45,7 +48,8 @@ export default async function (request: HatRequest, context: HatContext) {
   // rendering are identical for public discovery.
   if (
     (request.method === 'GET' || request.method === 'POST') &&
-    context.state.operation === 'getOpenSubsonicExtensions'
+    (pathname === '/getOpenSubsonicExtensions' ||
+      pathname === '/getOpenSubsonicExtensions.view')
   ) return;
   const credentials = classifyCredentials({
     u: winningValue(p, 'u'),
@@ -59,13 +63,6 @@ export default async function (request: HatRequest, context: HatContext) {
       context,
       43,
       'Multiple conflicting authentication mechanisms provided.',
-    );
-  }
-  if (credentials.kind === 'unsupported') {
-    return fail(
-      context,
-      42,
-      'Provided authentication mechanism not supported.',
     );
   }
   const version = winningValue(p, 'v');
@@ -88,6 +85,17 @@ export default async function (request: HatRequest, context: HatContext) {
         30,
         'Incompatible Subsonic REST protocol version. Server must upgrade.',
       );
+  }
+  if (credentials.kind === 'apiKey') {
+    const auth = await context.app.apiKeys.authenticate(credentials.apiKey);
+    if (auth === null) return fail(context, 44, INVALID_API_KEY);
+    if (!apiKeyAllowsOperation(auth.effectiveLevel, operation)) {
+      return fail(context, 50, API_KEY_DENIED);
+    }
+    context.state.user = auth.user;
+    context.state.apiKey = auth.apiKey;
+    context.state.effectiveLevel = auth.effectiveLevel;
+    return;
   }
   let user = null;
   if (credentials.kind === 'password') {

@@ -52,9 +52,10 @@ and 204 with no body for `DELETE` and transport commands. Single JSON
 resources use named envelopes. Sign-in returns 201 `{me, key?}`; only
 Bearer sign-in includes `key`. See [Conventions](API.md#conventions).
 Both Cookie and Bearer sign-in report `Me.auth.kind: "session"` with
-`auth.sessionId` matching `session.id`. Clients should tolerate new auth kinds;
-`"apiKey"` is reserved but not implemented. `Me.session` will be `null` for
-future API-key callers.
+`auth.sessionId` matching `session.id`. Bearer API keys report
+`Me.auth.kind: "apiKey"` with `auth.apiKeyId`, the effective `auth.level`, and
+`Me.session: null`. Clients should tolerate new auth kinds. Manage your keys
+using a session at [`/api/v1/me/api-keys`](API.md#get-apiv1meapi-keys).
 `Me` and admin `User` report the account's
 [rights](API.md#account-rights). Gate role-restricted UI on known rights, not
 on `role`; ignore unknown rights. Existing permissions are unchanged.
@@ -1036,16 +1037,17 @@ an array of `{name, versions}` objects. XML repeats `openSubsonicExtensions`
 elements with a `name` attribute and `versions` children. The registry in
 `layers/opensubsonic/capabilities.ts` advertises:
 
-| # | Extension            | Versions |
-| - | -------------------- | -------- |
-| 1 | `formPost`           | 1        |
-| 2 | `transcodeOffset`    | 1        |
-| 3 | `transcoding`        | 1        |
-| 4 | `songLyrics`         | 1, 2     |
-| 5 | `indexBasedQueue`    | 1        |
-| 6 | `playbackReport`     | 1        |
-| 7 | `topSongsByArtistId` | 1        |
-| 8 | `getPodcastEpisode`  | 1        |
+| # | Extension              | Versions |
+| - | ---------------------- | -------- |
+| 1 | `formPost`             | 1        |
+| 2 | `transcodeOffset`      | 1        |
+| 3 | `transcoding`          | 1        |
+| 4 | `songLyrics`           | 1, 2     |
+| 5 | `indexBasedQueue`      | 1        |
+| 6 | `playbackReport`       | 1        |
+| 7 | `topSongsByArtistId`   | 1        |
+| 8 | `getPodcastEpisode`    | 1        |
+| 9 | `apiKeyAuthentication` | 1        |
 
 Existing GET/POST operations accept `application/x-www-form-urlencoded` arguments,
 including percent-encoded credentials/text and repeated fields such as star `id`.
@@ -1123,14 +1125,23 @@ older major gets code20, a newer major or a newer minor within major 1 gets code
 A `v` that is not `digits.digits[.digits…]` is accepted without comparison.
 
 Logins follow the specification. A password `p` together with a token `t` or salt
-`s` is code43. API keys are not supported: `apiKey` alone is code42, and together
-with any of `u`/`p`/`t`/`s` it is code43. Missing `u`, `v` or `c`, or no `p` and not
-both `t` and `s`, is code10. Then comes the version check, then verification
-(code40). The first value wins as above, but an empty `u`, `v`, `c`, `p`, `t`, `s`
-or `apiKey` counts as not sent and never falls back to a later query value.
+`s` is error 43, as is `apiKey` together with any of `u`/`p`/`t`/`s`.
+Use `apiKey` in the query or form body in place of `u` and the password or token.
+Both mechanisms require `v` and `c`. Missing fields return error 10. Then comes
+the version check, then verification (error 40 for incorrect username/password
+or token, error 44 for an invalid, revoked, or expired API key).
+The first value wins as above, but an empty `u`, `v`, `c`, `p`, `t`, `s` or
+`apiKey` counts as not sent and never falls back to a later query value.
 Public capability discovery is unaffected. Errors stay HTTP 200 envelopes.
 XML errors from `stream`, `download`, `getCoverArt`, `getAvatar` and `hls.m3u8`
 use `text/xml; charset=utf-8`; JSON errors there still follow `f`.
+
+With `apiKeyAuthentication` v1, `GET` or form `POST /rest/tokenInfo` (also
+`.view`) returns `tokenInfo.username` in JSON and `<tokenInfo username="..."/>`
+in XML. Password and MD5-token callers receive error 44, `Invalid API key.`
+`readonly` keys can browse and play; `full` keys can also write user data;
+`admin` keys can administer the server while their owner is an admin.
+Operations outside the key's scope return error 50.
 
 JSONP is off by default. With it off, `f=jsonp` is an unrecognized format and
 answers XML. Enable it with

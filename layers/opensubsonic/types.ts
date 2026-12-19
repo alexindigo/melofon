@@ -9,6 +9,16 @@ export interface StateUser {
   displayName: string;
 }
 
+export type ApiKeyLevel = 'readonly' | 'full' | 'admin';
+
+interface ApiKey {
+  id: string;
+}
+
+interface OwnershipAccess {
+  asAdmin?: boolean;
+}
+
 /** How this request's envelopes render (resolved once by 10-auth). */
 export type ResponseFormat =
   | { type: 'xml' }
@@ -88,6 +98,15 @@ export interface HatContext {
         token: string,
         salt: string,
       ): Promise<StateUser | null>;
+    };
+    apiKeys: {
+      authenticate(key: string): Promise<
+        {
+          user: StateUser;
+          apiKey: ApiKey;
+          effectiveLevel: ApiKeyLevel;
+        } | null
+      >;
     };
     libraries: {
       list(): Promise<LibraryFolderRow[]>;
@@ -286,8 +305,13 @@ export interface HatContext {
       visible(
         username: string,
         forUsername?: string,
+        access?: OwnershipAccess,
       ): Promise<PlaylistRow[] | null | 'forbidden'>;
-      get(username: string, id: string): Promise<PlaylistWithTracks | null>;
+      get(
+        username: string,
+        id: string,
+        access?: OwnershipAccess,
+      ): Promise<PlaylistWithTracks | null>;
       create(
         username: string,
         name: string,
@@ -299,6 +323,8 @@ export interface HatContext {
         id: string,
         trackIds: string[],
         public_?: boolean,
+        access?: 'ownerOrAdmin',
+        policy?: OwnershipAccess,
       ): Promise<PlaylistWithTracks | null | 'forbidden'>;
       update(
         username: string,
@@ -310,8 +336,14 @@ export interface HatContext {
           addTrackIds?: string[];
           removeAtPositions?: number[];
         },
+        access?: 'ownerOrAdmin',
+        policy?: OwnershipAccess,
       ): Promise<PlaylistWithTracks | null | 'forbidden'>;
-      delete(username: string, id: string): Promise<boolean | 'forbidden'>;
+      delete(
+        username: string,
+        id: string,
+        policy?: OwnershipAccess,
+      ): Promise<boolean | 'forbidden'>;
     };
     radio: {
       list(): Promise<StationRow[]>;
@@ -330,13 +362,17 @@ export interface HatContext {
         ids: string[],
         options: ShareOptions,
       ): Promise<ShareRow | 'disabled' | null | { invalid: string }>;
-      list(caller: string): Promise<ShareRow[]>;
+      list(caller: string, access?: OwnershipAccess): Promise<ShareRow[]>;
       update(
         caller: string,
         id: string,
         options: ShareOptions,
       ): Promise<ShareRow | 'forbidden' | null | { invalid: string }>;
-      delete(caller: string, id: string): Promise<boolean | 'forbidden'>;
+      delete(
+        caller: string,
+        id: string,
+        access?: OwnershipAccess,
+      ): Promise<boolean | 'forbidden'>;
       contents(
         share: ShareRow,
       ): Promise<{ albums: AlbumRow[]; tracks: SongRow[] }>;
@@ -499,7 +535,10 @@ export interface HatContext {
     };
     artwork: {
       hasArtistPhoto(id: string): Promise<boolean>;
-      get(id: string, options?: { size?: number; username?: string }): Promise<
+      get(
+        id: string,
+        options?: OwnershipAccess & { size?: number; username?: string },
+      ): Promise<
         { kind: 'unknown' } | {
           kind: 'image' | 'placeholder';
           response: Response;
@@ -511,6 +550,8 @@ export interface HatContext {
   };
   state: {
     user?: StateUser;
+    apiKey?: ApiKey;
+    effectiveLevel?: ApiKeyLevel;
     params?: URLSearchParams;
     format?: ResponseFormat;
     /** Routed operation name (`stream`, `hls.m3u8`, …). */
@@ -519,7 +560,7 @@ export interface HatContext {
 }
 
 // Domain rows, declared structurally (the hat does not import src/).
-export interface ShareOptions {
+export interface ShareOptions extends OwnershipAccess {
   description?: string;
   expires?: number;
 }

@@ -19,6 +19,7 @@ const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
 interface Calls {
   auth: string[][];
   authMd5: string[][];
+  apiKeys: string[];
   state: string[];
 }
 
@@ -26,10 +27,16 @@ async function router(
   jsonp: string | null = null,
   version = VERSION,
 ) {
-  const calls: Calls = { auth: [], authMd5: [], state: [] };
+  const calls: Calls = { auth: [], authMd5: [], apiKeys: [], state: [] };
   const none = () => Promise.resolve(null);
   const app = {
     cfg: { version },
+    apiKeys: {
+      authenticate(key: string) {
+        calls.apiKeys.push(key);
+        return none();
+      },
+    },
     user: {
       auth(username: string, password: string) {
         calls.auth.push([username, password]);
@@ -143,7 +150,7 @@ async function json(app: App, op: string, values: Record<string, string>) {
 }
 
 const CONFLICT = 'Multiple conflicting authentication mechanisms provided.';
-const UNSUPPORTED = 'Provided authentication mechanism not supported.';
+const INVALID_API_KEY = 'Invalid API key.';
 const MISSING = 'Required parameter is missing';
 const WRONG = 'Wrong username or password';
 
@@ -195,10 +202,10 @@ Deno.test('H1C versions: an empty v is missing', async () => {
   assertEquals([value.code, value.message], [10, MISSING]);
 });
 
-Deno.test('H1C API keys alone are unsupported (42); with u/p/t/s they conflict (43)', async () => {
+Deno.test('H1C invalid API keys return 44; with u/p/t/s they conflict (43)', async () => {
   const { app, calls } = await router();
   const alone = await json(app, 'ping', { apiKey: 'key', v: '1.16.1', c: 'h' });
-  assertEquals([alone.code, alone.message], [42, UNSUPPORTED]);
+  assertEquals([alone.code, alone.message], [44, INVALID_API_KEY]);
   const combos: Record<string, string>[] = [
     { u: 'fixture' },
     { p: 'secret' },
@@ -218,6 +225,7 @@ Deno.test('H1C API keys alone are unsupported (42); with u/p/t/s they conflict (
     assertEquals([value.code, value.message], [43, CONFLICT], query(combo));
   }
   assertEquals([calls.auth, calls.authMd5], [[], []]);
+  assertEquals(calls.apiKeys, ['key']);
 });
 
 Deno.test('H1C a password together with token or salt conflicts (43)', async () => {
@@ -313,7 +321,14 @@ Deno.test('H1C decision order: mechanism errors, then missing fields, then versi
   });
   assertEquals(conflict.code, 43);
   const apiKey = await json(app, 'ping', { apiKey: 'key', c: 'h' });
-  assertEquals(apiKey.code, 42);
+  assertEquals(apiKey.code, 10);
+  const newerKey = await json(app, 'ping', {
+    apiKey: 'key',
+    v: '2.0.0',
+    c: 'h',
+  });
+  assertEquals(newerKey.code, 30);
+  assertEquals(calls.apiKeys, []);
   const missingC = await json(app, 'ping', {
     u: 'fixture',
     p: 'secret',
@@ -378,6 +393,7 @@ Deno.test('H1C discovery stays public with conflicting credentials and f=jsonp',
     { name: 'playbackReport', versions: [1] },
     { name: 'topSongsByArtistId', versions: [1] },
     { name: 'getPodcastEpisode', versions: [1] },
+    { name: 'apiKeyAuthentication', versions: [1] },
   ]);
   assertEquals(on.calls.auth, []);
 });
@@ -692,7 +708,10 @@ Deno.test('unit: credential classification of winning values', async () => {
   const none: Values = { u: null, p: null, t: null, s: null, apiKey: null };
   const kind = (values: Partial<Values>) =>
     classifyCredentials({ ...none, ...values }).kind;
-  assertEquals(kind({ apiKey: 'k' }), 'unsupported');
+  assertEquals(classifyCredentials({ ...none, apiKey: 'k' }), {
+    kind: 'apiKey',
+    apiKey: 'k',
+  });
   for (const extra of ['u', 'p', 't', 's']) {
     assertEquals(kind({ apiKey: 'k', [extra]: 'x' }), 'conflict', extra);
   }
@@ -731,7 +750,9 @@ Deno.test('unit: operation names strip only a routed .view suffix', async () => 
   assertEquals(operationName('/stream.view', '.view'), 'stream');
   assertEquals(operationName('/stream.view', undefined), 'stream.view');
   assertEquals(operationName('/streamXYZ', 'XYZ'), 'streamXYZ');
-  assertEquals(operationName('/stream.view/', '.view'), 'stream.view/');
+  assertEquals(operationName('/stream.view/', '.view'), 'stream');
+  assertEquals(operationName('/stream%2Eview/', '.view'), 'stream');
+  assertEquals(operationName('/stream/', undefined), 'stream');
   assertEquals(operationName('/hls.m3u8', undefined), 'hls.m3u8');
   assertEquals(operationName('/hls/segment.ts', undefined), 'hls/segment.ts');
   assertEquals(
