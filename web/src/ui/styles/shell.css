@@ -26,6 +26,9 @@
     padding: var(--space-2);
     min-inline-size: 0;
   }
+  .shell-browsing {
+    display: contents;
+  }
 
   .sidebar-heading {
     display: flex;

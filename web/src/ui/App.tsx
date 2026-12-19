@@ -1,8 +1,83 @@
-import { Match, Switch } from 'solid-js';
+import {
+  createEffect,
+  createSignal,
+  Match,
+  onCleanup,
+  Show,
+  Switch,
+} from 'solid-js';
+import { NowPlayingCompact } from './components/NowPlayingCompact.tsx';
 import { type AppBindings, AppContext, useApp } from './context.ts';
 import { Shell } from './Shell.tsx';
 import { SignIn } from './SignIn.tsx';
-import { OverlayScope } from './primitives/Surface.tsx';
+import { OverlayScope, useOverlays } from './primitives/Surface.tsx';
+
+function SignedInApp() {
+  const app = useApp();
+  const overlays = useOverlays();
+  const [drawer, setDrawer] = createSignal(false);
+  const expanded = () => app.overlay() === 'expanded';
+  const compact = () => app.overlay() === 'compact';
+  const visible = () => app.overlay() !== 'closed';
+  let opener: HTMLElement | undefined;
+
+  function openCompact(from: HTMLElement): void {
+    if (!visible()) opener = from;
+    app.showOverlay('compact');
+  }
+  function close(): void {
+    app.showOverlay('closed');
+    queueMicrotask(() => {
+      if (!visible()) opener?.focus({ preventScroll: true });
+    });
+  }
+  function toggleCompact(from: HTMLElement): void {
+    if (compact()) close();
+    else openCompact(from);
+  }
+  function handleEscape(event: KeyboardEvent): void {
+    if (
+      event.key !== 'Escape' || event.defaultPrevented || overlays.isOpen()
+    ) return;
+    if (drawer() && !expanded()) {
+      event.preventDefault();
+      setDrawer(false);
+    } else if (visible()) {
+      event.preventDefault();
+      close();
+    }
+  }
+  document.addEventListener('keydown', handleEscape);
+  onCleanup(() => {
+    document.removeEventListener('keydown', handleEscape);
+    app.queue.show(null);
+    app.speakers.show(false);
+  });
+
+  createEffect(() => visible() ? app.players.state.selectedId : null, (id) => {
+    void app.queue.show(id);
+  });
+  createEffect(visible, (shown) => void app.speakers.show(shown));
+
+  return (
+    <Shell
+      expanded={expanded()}
+      compact={compact()}
+      drawer={drawer()}
+      setDrawer={setDrawer}
+      openCompact={openCompact}
+      toggleCompact={toggleCompact}
+    >
+      <Show when={visible()}>
+        <NowPlayingCompact
+          expanded={expanded()}
+          close={close}
+          resize={() => app.showOverlay(expanded() ? 'compact' : 'expanded')}
+        />
+      </Show>
+    </Shell>
+  );
+}
 
 function AppScreen() {
   const app = useApp();
@@ -13,7 +88,7 @@ function AppScreen() {
     <Switch>
       <Match when={app.session.state.status === 'signed-in'}>
         <OverlayScope>
-          <Shell />
+          <SignedInApp />
         </OverlayScope>
       </Match>
       <Match when={app.session.state.status === 'signed-out'}>

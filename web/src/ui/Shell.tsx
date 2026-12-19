@@ -1,12 +1,5 @@
-import {
-  createEffect,
-  createSignal,
-  For,
-  Match,
-  onCleanup,
-  Show,
-  Switch,
-} from 'solid-js';
+import { createEffect, createSignal, For, Match, Show, Switch } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import {
   activeSection,
   formatShellRoute,
@@ -20,11 +13,9 @@ import {
 import { useApp } from './context.ts';
 import { EmptyLibraryOnboarding } from './components/EmptyLibraryOnboarding.tsx';
 import { PlaybackBar } from './components/PlaybackBar.tsx';
-import { NowPlayingCompact } from './components/NowPlayingCompact.tsx';
 import { ResultsStatus } from './components/LibraryParts.tsx';
 import { Crystal, Icon, type IconName } from './primitives/Icon.tsx';
 import { Screen } from './primitives/Screen.tsx';
-import { useOverlays } from './primitives/Surface.tsx';
 import { ToastHost } from './primitives/ToastHost.tsx';
 import { AlbumsView } from './views/AlbumsView.tsx';
 import { AlbumDetailView } from './views/AlbumDetailView.tsx';
@@ -325,71 +316,47 @@ function RouteOutlet(props: { route: ShellRoute }) {
   );
 }
 
-export function Shell() {
+export function Shell(props: {
+  expanded: boolean;
+  compact: boolean;
+  drawer: boolean;
+  setDrawer(open: boolean): void;
+  openCompact(opener: HTMLElement): void;
+  toggleCompact(opener: HTMLElement): void;
+  children: JSX.Element;
+}) {
   const app = useApp();
-  const overlays = useOverlays();
-  let playbackOpener: HTMLElement | undefined;
-  const compact = () => app.overlay() === 'compact';
-  function openCompact(opener: HTMLElement): void {
-    if (!compact()) playbackOpener = opener;
-    app.showOverlay('compact');
-  }
-  function closeCompact(): void {
-    app.showOverlay('closed');
-    playbackOpener?.focus();
-  }
-  function toggleCompact(opener: HTMLElement): void {
-    if (compact()) closeCompact();
-    else openCompact(opener);
-  }
-  const [drawer, setDrawer] = createSignal(false);
   function toggleDrawer(): void {
-    setDrawer(!drawer());
+    props.setDrawer(!props.drawer);
   }
   function closeDrawer(): void {
-    setDrawer(false);
+    props.setDrawer(false);
   }
   function navigate(route: ShellRoute): void {
     if (app.navigate(route)) closeDrawer();
   }
-  function handleEscape(event: KeyboardEvent): void {
-    if (event.key !== 'Escape' || event.defaultPrevented || overlays.isOpen()) {
-      return;
-    }
-    if (drawer()) {
-      event.preventDefault();
-      closeDrawer();
-    } else if (compact()) {
-      event.preventDefault();
-      closeCompact();
-    }
-  }
-  // A focused control can become disabled during a write, sending Escape to body.
-  document.addEventListener('keydown', handleEscape);
-  onCleanup(() => document.removeEventListener('keydown', handleEscape));
-
   return (
     <div class='app-shell'>
-      <TopBar open={drawer()} toggle={toggleDrawer} navigate={navigate} />
-      <Show when={drawer()}>
-        <button
-          class='drawer-backdrop'
-          type='button'
-          aria-label='Dismiss navigation'
-          tabindex={-1}
-          onClick={closeDrawer}
+      <div class='shell-browsing' inert={props.expanded}>
+        <TopBar open={props.drawer} toggle={toggleDrawer} navigate={navigate} />
+        <Show when={props.drawer}>
+          <button
+            class='drawer-backdrop'
+            type='button'
+            aria-label='Dismiss navigation'
+            tabindex={-1}
+            onClick={closeDrawer}
+          />
+        </Show>
+        <Sidebar open={props.drawer} navigate={navigate} close={closeDrawer} />
+        <RouteOutlet route={app.route()} />
+        <PlaybackBar
+          compact={props.compact}
+          openCompact={props.openCompact}
+          toggleCompact={props.toggleCompact}
         />
-      </Show>
-      <Sidebar open={drawer()} navigate={navigate} close={closeDrawer} />
-      <RouteOutlet route={app.route()} />
-      <PlaybackBar
-        compact={compact()}
-        openCompact={openCompact}
-        toggleCompact={toggleCompact}
-      />
-      <Show when={compact()}>
-        <NowPlayingCompact close={closeCompact} />
-      </Show>
+      </div>
+      {props.children}
       <ToastHost message={app.notice()} dismiss={() => app.setNotice(null)} />
     </div>
   );

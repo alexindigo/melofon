@@ -93,7 +93,7 @@ export function playbackTitle(
   return current.media.streamTitle || current.media.title || 'Now playing';
 }
 
-export function playbackArtist(item: PlayerDetails['current'] | undefined) {
+export function playbackArtist(item: PlaybackMedia | null | undefined) {
   return item?.kind === 'song' ? item.song.artistLabel : item?.media.artistName;
 }
 

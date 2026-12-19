@@ -54,6 +54,15 @@ export function queueLabel(
     : 'Up next';
 }
 
+export function queueMovePosition(
+  rows: readonly Pick<QueueItem, 'position'>[],
+  index: number,
+  to: 'up' | 'down' | 'next',
+): number | undefined {
+  const target = to === 'next' ? 0 : index + (to === 'up' ? -1 : 1);
+  return rows[index] && target !== index ? rows[target]?.position : undefined;
+}
+
 function sameSnapshot(left: QueuePage, right: QueuePage): boolean {
   return left.version === right.version &&
     left.currentEntryId === right.currentEntryId;
@@ -164,7 +173,7 @@ export function createQueue(ports: {
     if (id) return load();
   }
 
-  async function write(suffix: string, options: ApiOptions): Promise<void> {
+  async function write(suffix: string, options: ApiOptions) {
     if (!playerId || store.state.writing || generation !== api.generation) {
       return;
     }
@@ -177,6 +186,7 @@ export function createQueue(ports: {
     store.update({ writing: true, conflicted: false });
     try {
       await pending;
+      return current() ? 'applied' : undefined;
     } catch (error) {
       if (!current()) return;
       if (
@@ -184,6 +194,7 @@ export function createQueue(ports: {
           error.code === 'queue_conflict')
       ) throw error;
       store.update({ conflicted: true, page: null, dragging: null });
+      return 'conflict';
     } finally {
       if (current()) {
         await load();
@@ -192,7 +203,7 @@ export function createQueue(ports: {
     }
   }
 
-  function move(entryId: string, position: number): Promise<void> | undefined {
+  function move(entryId: string, position: number) {
     const page = store.state.page;
     if (!page?.items.some((item) => item.entryId === entryId)) return;
     return write(`/items/${encodeURIComponent(entryId)}`, {
@@ -201,11 +212,11 @@ export function createQueue(ports: {
     });
   }
 
-  function remove(entryId: string): Promise<void> {
+  function remove(entryId: string) {
     return write(`/items/${encodeURIComponent(entryId)}`, { method: 'DELETE' });
   }
 
-  function clear(): Promise<void> | undefined {
+  function clear() {
     const page = store.state.page;
     if (page) {
       return write(`?expectedVersion=${page.version}`, { method: 'DELETE' });
@@ -215,7 +226,7 @@ export function createQueue(ports: {
   function insert(
     references: readonly MediaReference[],
     options: EnqueueOptions = {},
-  ): Promise<void> | undefined {
+  ) {
     const page = store.state.page;
     if (page) {
       return write('/items', {
@@ -239,7 +250,8 @@ export function createQueue(ports: {
   function copyAdd(
     targetPlayerId: string,
     options: { where?: 'end' | 'next'; startPlaying?: boolean } = {},
-  ): Promise<void> {
+  ) {
+    if (targetPlayerId === playerId) return;
     return write('/copy/add', {
       method: 'POST',
       body: { targetPlayerId, ...options },
@@ -250,7 +262,8 @@ export function createQueue(ports: {
     targetPlayerId: string,
     expectedVersion: number,
     startPlaying?: boolean,
-  ): Promise<void> {
+  ) {
+    if (targetPlayerId === playerId) return;
     return write('/copy/replace', {
       method: 'POST',
       body: {
@@ -274,7 +287,7 @@ export function createQueue(ports: {
     store.update({ dragging: null });
   }
 
-  function drop(position: number): Promise<void> | undefined {
+  function drop(position: number) {
     const { dragging } = store.state;
     cancelDrag();
     if (dragging) return move(dragging, position);

@@ -11,6 +11,7 @@ import { createPreferences } from './client/preferences.ts';
 import { librarySelection, playerMessage } from './client/library-display.ts';
 import { createNowPlaying } from './client/now-playing.ts';
 import { createPlayers, playingSong } from './client/players.ts';
+import { createQueue } from './client/queue.ts';
 import { createRouter } from './client/router.ts';
 import { createSession, type Session } from './client/session.ts';
 import {
@@ -19,6 +20,7 @@ import {
   parseShellRoute,
   screenTitle,
 } from './client/shell.ts';
+import { createSpeakers } from './client/speakers.ts';
 import { deviceName } from './platform/device.ts';
 import { createStorage } from './platform/storage.ts';
 import { createTitle } from './platform/title.ts';
@@ -124,6 +126,8 @@ function mountApp(): void {
       catalog.reset();
       players.reset();
       household.show(false);
+      queue.show(null);
+      speakers.reset();
       setLibrary('');
       setNotice(null);
       router.showOverlay('closed');
@@ -150,6 +154,19 @@ function mountApp(): void {
     reportError: (error) => setNotice(playerMessage(error)),
   });
   const household = createNowPlaying({ api, events, factory: solidState });
+  const queue = createQueue({
+    api,
+    events,
+    factory: solidState,
+    cachedArtwork: (ref) =>
+      ref.kind === 'song' ? catalog.cachedSongArtwork(ref.id) : undefined,
+  });
+  const speakers = createSpeakers({
+    api,
+    events,
+    factory: solidState,
+    refreshPlayers: () => players.refresh(),
+  });
   const signIn = createSignIn({
     clock,
     factory: solidState,
@@ -200,6 +217,8 @@ function mountApp(): void {
       catalog,
       players,
       household,
+      queue,
+      speakers,
       overlay: () => router.state.overlay,
       showOverlay: router.showOverlay,
       playing: () => playingSong(players.state.player),

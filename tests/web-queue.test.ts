@@ -3,6 +3,7 @@ import {
   createQueue,
   enqueueBody,
   queueLabel,
+  queueMovePosition,
   queueRows,
 } from '../web/src/client/queue.ts';
 import { ApiError } from '../web/src/protocol/errors.ts';
@@ -33,6 +34,24 @@ function page(currentEntryId = 'current', version = 1): QueuePage {
     } as QueueItem)),
   };
 }
+
+Deno.test('Web queue moves use whole-queue positions at visible boundaries', () => {
+  const rows = queueRows({
+    ...page(),
+    total: 12,
+    items: [
+      ...page().items,
+      { ...page().items[1], entryId: 'last loaded', position: 8 },
+    ],
+  });
+  assertEquals(queueMovePosition(rows, 0, 'up'), undefined);
+  assertEquals(queueMovePosition(rows, 0, 'next'), undefined);
+  assertEquals(queueMovePosition(rows, 0, 'down'), 8);
+  assertEquals(queueMovePosition(rows, 1, 'next'), 3);
+  assertEquals(queueMovePosition(rows, 1, 'up'), 3);
+  assertEquals(queueMovePosition(rows, 1, 'down'), undefined);
+  assertEquals(queueMovePosition([], 0, 'down'), undefined);
+});
 
 Deno.test('Web queue preserves later duplicates and plays intent inserts without a version', () => {
   assertEquals(queueRows(page()).map((row) => [row.entryId, row.position]), [[
@@ -147,7 +166,9 @@ Deno.test('Web queue copy add is an intent; replace checks the destination versi
   addCall.reply(undefined);
   await settled();
   fixture.take(first).reply(page());
-  await add;
+  assertEquals(await add, 'applied');
+  assertEquals(queue.copyAdd('home'), undefined);
+  assertEquals(queue.copyReplace('home', 1), undefined);
 
   const version = queue.copyTargetVersion('other room');
   fixture.take('/players/other%20room/queue?view=all&limit=1').reply(
@@ -163,7 +184,26 @@ Deno.test('Web queue copy add is an intent; replace checks the destination versi
   replaceCall.reject(new ApiError(409, { code: 'queue_conflict' }));
   await settled();
   fixture.take(first).reply(page());
-  await replace;
+  assertEquals(await replace, 'conflict');
   assert(queue.state.conflicted);
+  assertEquals(fixture.calls.length, 0);
+});
+
+Deno.test('Web queue ignores a copy completion after switching source players', async () => {
+  const fixture = playbackFixture();
+  const queue = createQueue(fixture);
+  const start = queue.show('home');
+  fixture.take(first).reply(page());
+  await start;
+  const pending = queue.copyReplace('destination', 3);
+  const request = fixture.take(`${path}/copy/replace`, 'POST');
+  const switched = queue.show('another');
+  fixture.take('/players/another/queue?view=upNext&offset=0').reply(
+    page('new', 7),
+  );
+  await switched;
+  request.reply(undefined);
+  assertEquals(await pending, undefined);
+  assertEquals(queue.state.page?.version, 7);
   assertEquals(fixture.calls.length, 0);
 });

@@ -2,6 +2,7 @@ import { assert, assertEquals } from '@std/assert';
 import type {
   PlayerDetails,
   PlayerSummary,
+  QueuePage,
 } from '../../web/src/protocol/types.ts';
 import type { chromium } from './browser.ts';
 
@@ -30,6 +31,12 @@ interface Fixture {
   readPlayer(): Promise<PlayerDetails>;
   capture(name: string): Promise<void>;
 }
+
+type CompactFixture = Fixture & {
+  room: string;
+  artworkGrid: string;
+  request<T = void>(path: string, method?: string, body?: unknown): Promise<T>;
+};
 
 async function intercept(f: Fixture) {
   const detail = `${f.base}/players/${encodeURIComponent(f.active.id)}`;
@@ -303,4 +310,261 @@ export async function verifyPlaybackBar(f: Fixture) {
   } finally {
     await f.browser.evaluate('window.playbackProbe.restore()');
   }
+}
+
+async function verifyQueueCopy(f: CompactFixture, sourcePath: string) {
+  const { browser } = f;
+  const targetPath = `/players/${encodeURIComponent(f.other.id)}/queue`;
+  const readTarget = () => f.request<QueuePage>(`${targetPath}?view=all`);
+  const opener = '.playback-queue button[aria-label="Queue actions"]';
+  const copyPanel = '.queue-copy-menu:popover-open';
+  const select = `${copyPanel} select`;
+  const add = `${copyPanel} .menu-action:nth-of-type(2):enabled`;
+  const startReplace = `${copyPanel} .menu-action:nth-of-type(3):enabled`;
+  const replace = `${copyPanel} .menu-action:nth-of-type(1):enabled`;
+  const back = `${copyPanel} .menu-action:nth-of-type(2):enabled`;
+  const source = (await f.request<QueuePage>(`${sourcePath}?view=all`)).items;
+  await browser.evaluate(`(() => {
+    const original = window.fetch;
+    const target = ${q(`${f.base}${targetPath}`)};
+    const source = ${q(`${f.base}${sourcePath}`)};
+    const calls = window.copyCalls = [];
+    window.fetch = async (input, init) => {
+      const url = new URL(input, location.href);
+      const mode = url.pathname === target && url.searchParams.get('limit') === '1'
+        ? 'read' : url.pathname.startsWith(source + '/copy/')
+        ? url.pathname.split('/').at(-1) : null;
+      const response = await original(input, init);
+      if (mode) calls.push({mode, status: response.status,
+        body: mode === 'read' ? (await response.clone().json()).version : JSON.parse(init.body)});
+      return response;
+    };
+    window.restoreCopy = () => { window.fetch = original; };
+    return true;
+  })()`);
+  async function open(): Promise<void> {
+    await f.click(opener);
+    await browser.poll(`!!document.querySelector(${q(select)})`);
+    assertEquals(
+      await browser.evaluate(
+        `[...document.querySelector(${q(select)}).options].map(o => o.value)`,
+      ),
+      ['', f.other.id],
+    );
+    await browser.evaluate(`(() => {
+      const select = document.querySelector(${q(select)});
+      select.value = ${q(f.other.id)};
+      select.dispatchEvent(new Event('change', {bubbles:true}));
+    })()`);
+  }
+  try {
+    await open();
+    await f.click(add);
+    await browser.poll(`!document.querySelector(${q(copyPanel)})`);
+    const references = source.map((item) => item.reference);
+    const initial = await readTarget();
+    assertEquals(initial.items.map((item) => item.reference), references);
+    await open();
+    await f.click(startReplace);
+    await f.text(copyPanel, `This replaces the queue on ${f.other.name}.`);
+    await browser.poll(`document.activeElement.matches(${q(back)})`);
+    await f.request(`${targetPath}/items`, 'POST', {
+      references: [references[0]],
+      where: 'end',
+    });
+    const changed = await readTarget();
+    assert(changed.version > initial.version);
+    await f.click(replace);
+    await f.text(copyPanel, 'The destination queue changed.');
+    await browser.poll(`document.activeElement.matches(${q(startReplace)})`);
+    assertEquals(await readTarget(), changed);
+    await f.click(startReplace);
+    await f.text(copyPanel, `This replaces the queue on ${f.other.name}.`);
+    await f.click(replace);
+    await browser.poll(`!document.querySelector(${q(copyPanel)})`);
+    assertEquals(
+      (await readTarget()).items.map((item) => item.reference),
+      references,
+    );
+    assertEquals(await browser.evaluate('window.copyCalls'), [
+      {
+        mode: 'add',
+        status: 204,
+        body: { targetPlayerId: f.other.id, where: 'next' },
+      },
+      { mode: 'read', status: 200, body: initial.version },
+      {
+        mode: 'replace',
+        status: 409,
+        body: { targetPlayerId: f.other.id, expectedVersion: initial.version },
+      },
+      { mode: 'read', status: 200, body: changed.version },
+      {
+        mode: 'replace',
+        status: 204,
+        body: { targetPlayerId: f.other.id, expectedVersion: changed.version },
+      },
+    ]);
+  } finally {
+    await browser.evaluate('window.restoreCopy()');
+  }
+}
+
+export async function verifyCompact(f: CompactFixture) {
+  const { browser } = f;
+  const source = `/players/${encodeURIComponent(f.active.id)}/queue`;
+  const path = `${f.base}${source}`;
+  const before = await browser.evaluate<{ hash: string; top: number }>(`(() => {
+    const view = document.querySelector(${q(f.artworkGrid)});
+    view.scrollTop = 400;
+    return {hash: location.hash, top: view.scrollTop};
+  })()`);
+  assert(
+    before.top > 0,
+    'The browsing scroll port moved before opening Compact',
+  );
+  await f.click(queue);
+  const rows =
+    'Array.from(document.querySelectorAll(".queue-row")).map(el => el.dataset.entry)';
+  await browser.poll(`${rows}.length >= 3`);
+  const ids = await browser.evaluate<string[]>(rows);
+  assertEquals(
+    await browser.evaluate(
+      'document.querySelector(".queue-row.is-up-next")?.dataset.entry',
+    ),
+    ids[0],
+  );
+  await f.text('.speaker-room', f.room);
+  const slider = `${compact} [aria-label=${q(`Volume for ${f.room}`)}]`;
+  await browser.poll(
+    `!!document.querySelector(${q(`${slider}[role=slider]`)})`,
+  );
+  await probeRange(browser, slider);
+  await sendPointer(browser, slider, 0.48, 'mousePressed');
+  await sendPointer(browser, slider, 0.43, 'mouseMoved');
+  await browser.poll(`${field(slider, 'aria-valuenow')} === '43'`);
+  await sendPointer(browser, slider, 0.43, 'mouseReleased');
+  const speaker = (await f.readPlayer()).speakers[0];
+  await browser.poll(
+    `fetch(${
+      q(`${f.base}/speakers/${encodeURIComponent(speaker.id)}`)
+    }).then(r => r.json()).then(r => r.speaker.volume === 43)`,
+  );
+  const link = `${compact} .room-link`;
+  await f.click(link);
+  await browser.poll(
+    `${field(link, 'aria-pressed')} === ${q(String(!speaker.isLinked))}`,
+  );
+  assertEquals((await f.readPlayer()).speakers[0].isLinked, !speaker.isLinked);
+
+  async function itemAction(id: string, name: string) {
+    await f.click(`.queue-row[data-entry=${q(id)}] .icon-button`);
+    const item = `.queue-row-menu:popover-open .menu-action`;
+    const index = await browser.evaluate<number>(
+      `[...document.querySelectorAll(${
+        q(item)
+      })].findIndex(el => el.textContent.trim() === ${q(name)}) + 1`,
+    );
+    assert(index > 0, `Missing queue action ${name}`);
+    await f.click(`${item}:nth-of-type(${index})`);
+  }
+  await itemAction(ids[0], 'Move down');
+  const swapped = [ids[1], ids[0], ...ids.slice(2)];
+  await browser.poll(`JSON.stringify(${rows}) === ${q(q(swapped))}`);
+  await browser.evaluate(`(() => {
+    const original = window.fetch;
+    const probe = window.queueConflict = {count: 0, reads: 0, status: 0};
+    window.fetch = async (url, init) => {
+      const route = new URL(url, location.href).pathname;
+      if (route.startsWith(${
+    q(`${path}/items/`)
+  }) && init?.method === 'PATCH') {
+        const body = JSON.parse(init.body);
+        probe.count++;
+        const response = await original(url, {...init, body: JSON.stringify({...body, expectedVersion: body.expectedVersion - 1})});
+        probe.status = response.status;
+        return response;
+      }
+      if (route === ${q(path)} && probe.status === 409) probe.reads++;
+      return original(url, init);
+    };
+    probe.restore = () => { window.fetch = original; };
+    return true;
+  })()`);
+  try {
+    await itemAction(ids[0], 'Move up');
+    await f.text('.playback-queue [role=status]', 'The queue changed');
+    await browser.poll(
+      `window.queueConflict.reads > 0 && JSON.stringify(${rows}) === ${
+        q(q(swapped))
+      }`,
+    );
+    assertEquals(await browser.evaluate('window.queueConflict.count'), 1);
+  } finally {
+    await browser.evaluate('window.queueConflict.restore()');
+  }
+
+  await verifyQueueCopy(f, source);
+
+  await itemAction(ids.at(-1)!, 'Remove from queue');
+  await browser.poll(`${rows}.length === ${ids.length - 1}`);
+  await browser.poll(
+    `fetch(${
+      q(`${path}?view=all`)
+    }).then(r => r.json()).then(r => !r.items.some(i => i.entryId === ${
+      q(ids.at(-1)!)
+    }))`,
+  );
+  await f.click('button[aria-label="Dismiss notice"]');
+  // Compact's temporary expanded presentation still uses the same inert boundary.
+  await f.click('button[aria-label="Expand now playing"]');
+  await browser.poll(`document.querySelector('.shell-browsing').inert`);
+  assert(
+    await browser.evaluate(`(() => {
+    document.querySelector('.library-search input').focus();
+    return !document.activeElement.closest('.shell-browsing');
+  })()`),
+  );
+  await f.click('button[aria-label="Collapse now playing"]');
+  await f.escape();
+  await browser.poll(
+    `!document.querySelector(${q(compact)}) && document.activeElement.matches(${
+      q(queue)
+    })`,
+  );
+  assertEquals(
+    await browser.evaluate(
+      `({hash: location.hash, top: document.querySelector(${
+        q(f.artworkGrid)
+      }).scrollTop})`,
+    ),
+    before,
+  );
+}
+
+export async function captureCompact(f: CompactFixture) {
+  const { browser } = f;
+  await browser.evaluate(
+    `document.querySelector(${q(f.artworkGrid)}).scrollTop = 0`,
+  );
+  await f.click(queue);
+  await browser.poll(`(() => {
+    const list = [...document.querySelectorAll('.queue-row')].slice(0, 4);
+    const images = list.map(row => row.querySelector('.artwork-cover'));
+    return images.length === 4 && images.every(img => img?.complete && img.naturalWidth > 0);
+  })()`);
+  await browser.poll(`(() => {
+    const rows = [...document.querySelectorAll('.speaker-room')];
+    return rows.length === 2 && rows.every(row => {
+      const label = row.querySelector('.line-label');
+      return label.scrollWidth <= label.clientWidth;
+    });
+  })()`);
+  await browser.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: 0,
+    y: 0,
+  });
+  await f.capture('compact');
+  await f.escape();
 }

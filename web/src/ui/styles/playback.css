@@ -193,24 +193,6 @@
     min-inline-size: 0;
     font-size: 0.85rem;
   }
-  .compact-preview {
-    grid-column: 2;
-    grid-row: 2;
-    align-self: end;
-    justify-self: end;
-    z-index: 1;
-    inline-size: min(24rem, 100%);
-    margin: 0 var(--playback-gutter, var(--shell-gutter)) var(--space-2);
-    padding: var(--space-3);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-control);
-    background: var(--bg-bar);
-  }
-  .compact-preview header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
   @media (width >= 1600px) {
     .app-shell {
       --playback-gutter: 18px;
@@ -245,12 +227,6 @@
     }
     .player-speaker-count {
       font-size: 1.125rem;
-    }
-  }
-  @media (width < 768px) {
-    .compact-preview {
-      grid-column: 1;
-      inline-size: min(24rem, calc(100% - 2 * var(--shell-gutter)));
     }
   }
   @media (width < 690px) {

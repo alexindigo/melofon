@@ -2,9 +2,11 @@ import { createContext, useContext } from 'solid-js';
 import type { Catalog, LibraryScope } from '../client/catalog.ts';
 import type { NowPlaying } from '../client/now-playing.ts';
 import type { createPlayers } from '../client/players.ts';
+import type { Queue } from '../client/queue.ts';
 import type { Overlay } from '../client/router.ts';
 import type { Session } from '../client/session.ts';
 import type { createSignIn, ShellRoute } from '../client/shell.ts';
+import type { Speakers } from '../client/speakers.ts';
 import type { Me, PlaybackSong } from '../protocol/types.ts';
 
 export interface AppBindings {
@@ -17,6 +19,8 @@ export interface AppBindings {
   catalog: Catalog;
   players: ReturnType<typeof createPlayers>;
   household: NowPlaying;
+  queue: Queue;
+  speakers: Speakers;
   overlay(): Overlay;
   showOverlay(overlay: Overlay): void;
   playing(): PlaybackSong | null;
