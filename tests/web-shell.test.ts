@@ -22,6 +22,19 @@ Deno.test('Web shell routes round trip prefix-independent opaque IDs and search 
   assertEquals(parseShellRoute(formatShellRoute(album)), album);
   const search = { section: 'search', query: 'Air & Friends??' } as const;
   assertEquals(parseShellRoute(formatShellRoute(search)), search);
+  const folder = {
+    section: 'library',
+    view: 'folders',
+    libraryId: 'source/1&2',
+    path: 'Fixture Artist/Album #1 & 2?',
+  } as const;
+  assertEquals(parseShellRoute(formatShellRoute(folder)), folder);
+  const genre = {
+    section: 'library',
+    view: 'genres',
+    id: 'Jazz/Funk?',
+  } as const;
+  assertEquals(parseShellRoute(formatShellRoute(genre)), genre);
   assertEquals(activeSection(search), 'library');
   assertEquals(activeSection({ section: 'podcasts' }), 'podcasts');
   assertEquals(activeSection({ section: 'settings' }), null);

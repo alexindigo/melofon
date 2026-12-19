@@ -118,17 +118,17 @@ async function verifyShellGeometry(browser: Browser): Promise<void> {
     };
   })()`);
   for (
-    const offset of [
-      result.edge,
-      result.top,
-      result.main,
-      result.pad,
-      result.topBottom,
-      result.barTop,
-      result.titleOffset,
-    ]
+    const key of [
+      'edge',
+      'top',
+      'main',
+      'pad',
+      'topBottom',
+      'barTop',
+      'titleOffset',
+    ] as const
   ) {
-    assertAlmostEquals(offset, 0, 0.5);
+    assertAlmostEquals(result[key], 0, 0.5, key);
   }
   assertEquals(result.sidebarHeight, result.viewportHeight);
   assertEquals(result.topHeight, 56);

@@ -23,6 +23,7 @@ interface PlayersState {
   players: PlayerSummary[];
   selectedId: string | null;
   player: PlayerDetails | null;
+  hasQueueItems: boolean;
   busy: boolean;
   error: unknown;
 }
@@ -31,6 +32,7 @@ const empty: PlayersState = {
   players: [],
   selectedId: null,
   player: null,
+  hasQueueItems: false,
   busy: false,
   error: null,
 };
@@ -55,6 +57,14 @@ export function playingSong(player: PlayerDetails | null) {
   return player?.state === 'playing' && player.current?.kind === 'song'
     ? player.current.song
     : null;
+}
+
+export function playbackTitle(
+  current: PlayerDetails['current'] | undefined,
+): string {
+  if (!current) return 'Nothing playing';
+  if (current.kind === 'song') return current.song.label;
+  return current.media.streamTitle || current.media.title || 'Now playing';
 }
 
 function affected(change: Invalidation | undefined, id: string): boolean {
@@ -91,7 +101,13 @@ export function createPlayers(ports: {
     selection++;
     detailRead?.abort();
     detailRead = undefined;
-    store.update({ selectedId: id, player: null, busy: false, error: null });
+    store.update({
+      selectedId: id,
+      player: null,
+      hasQueueItems: false,
+      busy: false,
+      error: null,
+    });
   }
 
   function select(id: string): void {
@@ -145,8 +161,22 @@ export function createPlayers(ports: {
           signal: read.signal,
         },
       );
+      if (read !== detailRead || !isCurrent()) return;
+      // A stopped player can still have queued media; current alone cannot
+      // distinguish that from an empty queue. Only read one record when idle.
+      let hasQueueItems = true;
+      if (player.current === null) {
+        const { data } = await api.request<{ total: number }>(
+          `${playerPath(id)}/queue?view=all&limit=1`,
+          {
+            priority: 'interactive',
+            signal: read.signal,
+          },
+        );
+        hasQueueItems = data.total > 0;
+      }
       if (read === detailRead && isCurrent()) {
-        store.update({ player, error: null });
+        store.update({ player, hasQueueItems, error: null });
       }
     } catch (error) {
       if (read === detailRead && isCurrent()) store.update({ error });

@@ -1,7 +1,9 @@
 import { createContext, useContext } from 'solid-js';
+import type { Catalog, LibraryScope } from '../client/catalog.ts';
+import type { createPlayers } from '../client/players.ts';
 import type { Session } from '../client/session.ts';
 import type { createSignIn, ShellRoute } from '../client/shell.ts';
-import type { Me } from '../protocol/types.ts';
+import type { Me, PlaybackSong } from '../protocol/types.ts';
 
 export interface AppBindings {
   session: Pick<Session, 'state' | 'boot' | 'signOut'>;
@@ -10,6 +12,21 @@ export interface AppBindings {
   navigate(route: ShellRoute): boolean;
   favoritesAvailable(): boolean;
   account(): Me | null;
+  catalog: Catalog;
+  players: ReturnType<typeof createPlayers>;
+  playing(): PlaybackSong | null;
+  source(): string;
+  setSource(id: string): void;
+  scope(): LibraryScope;
+  viewMode(): 'grid' | 'list';
+  setViewMode(mode: 'grid' | 'list'): void;
+  preferencesReady(): boolean;
+  guardNavigation(dirty: () => boolean): () => void;
+  now(): number;
+  every(ms: number, tick: () => void): () => void;
+  notice(): string | null;
+  setNotice(text: string | null): void;
+  reportError(error: unknown): void;
 }
 
 export const AppContext = createContext<AppBindings>();

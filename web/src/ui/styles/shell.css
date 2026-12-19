@@ -172,16 +172,8 @@
     background: var(--bg-canvas);
     padding: var(--space-6) var(--shell-gutter);
   }
-  .route-content {
+  .screen-header {
     padding-inline: var(--nav-pad);
-  }
-  .route-content h1 {
-    font-size: 2rem;
-    line-height: 1.2;
-    letter-spacing: -0.025em;
-  }
-  .route-content > p {
-    margin-block-start: var(--space-2);
   }
   .settings-account {
     display: grid;
@@ -259,7 +251,7 @@
     .playback-bar {
       grid-column: 1;
     }
-    .route-content {
+    .screen-header {
       padding-inline: 0;
     }
     .top-bar {

@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from 'solid-js';
+import { createEffect, createSignal, For, Match, Show, Switch } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import {
   activeSection,
@@ -11,7 +11,21 @@ import {
   type ShellRoute,
 } from '../client/shell.ts';
 import { useApp } from './context.ts';
+import { EmptyLibraryOnboarding } from './components/EmptyLibraryOnboarding.tsx';
+import { MinimalPlaybackBar } from './components/MinimalPlaybackBar.tsx';
+import { ResultsStatus } from './components/LibraryParts.tsx';
 import { Crystal, Icon, type IconName } from './primitives/Icon.tsx';
+import { Screen } from './primitives/Screen.tsx';
+import { ToastHost } from './primitives/ToastHost.tsx';
+import { AlbumsView } from './views/AlbumsView.tsx';
+import { AlbumDetailView } from './views/AlbumDetailView.tsx';
+import { ArtistsView } from './views/ArtistsView.tsx';
+import { ArtistDetailView } from './views/ArtistDetailView.tsx';
+import { FavoritesView } from './views/FavoritesView.tsx';
+import { FoldersView } from './views/FoldersView.tsx';
+import { GenresView } from './views/GenresView.tsx';
+import { SearchView } from './views/SearchView.tsx';
+import { SongsView } from './views/SongsView.tsx';
 
 function NavLink(props: {
   route: ShellRoute;
@@ -178,56 +192,6 @@ function TopBar(
   );
 }
 
-const transport = [
-  { icon: 'shuffle', label: 'Shuffle' },
-  { icon: 'prev', label: 'Previous' },
-  { icon: 'play', label: 'Play' },
-  { icon: 'next', label: 'Next' },
-  { icon: 'repeat', label: 'Repeat' },
-] as const;
-
-function PlaybackBar() {
-  return (
-    <footer class='playback-bar' aria-label='Playback'>
-      <div class='transport'>
-        <For each={transport}>
-          {(item) => (
-            <button
-              type='button'
-              class={['icon-button transport-button', {
-                'transport-play': item.icon === 'play',
-              }]}
-              aria-label={item.label}
-              disabled
-            >
-              <Icon name={item.icon} />
-            </button>
-          )}
-        </For>
-      </div>
-      <div class='playback-track'>
-        <span>Nothing playing</span>
-        <div class='timeline' aria-hidden='true'>
-          <span class='tnum'>0:00</span>
-          <span class='track-lane' />
-          <span class='tnum'>0:00</span>
-        </div>
-      </div>
-      <div class='playback-output'>
-        <button type='button' class='icon-button' aria-label='Volume' disabled>
-          <Icon name='volume' />
-        </button>
-        <button type='button' class='icon-button' aria-label='Player' disabled>
-          <Icon name='airplay' />
-        </button>
-        <button type='button' class='icon-button' aria-label='Queue' disabled>
-          <Icon name='queue' />
-        </button>
-      </div>
-    </footer>
-  );
-}
-
 function Settings() {
   const app = useApp();
   const [failed, setFailed] = createSignal(false);
@@ -262,20 +226,92 @@ function Settings() {
 }
 
 function RouteOutlet(props: { route: ShellRoute }) {
+  const { catalog, favoritesAvailable } = useApp();
+  const libraries = catalog.libraries;
+  function libraryRoute() {
+    return props.route.section === 'library' ? props.route : undefined;
+  }
+  function folderRoute() {
+    const route = libraryRoute();
+    return route?.view === 'folders' ? route : undefined;
+  }
+  function searchRoute() {
+    return props.route.section === 'search' ? props.route : undefined;
+  }
   return (
     <main class='main-region' aria-labelledby='screen-heading'>
-      <div class='route-content'>
-        <h1 id='screen-heading'>{screenTitle(props.route)}</h1>
-        <Show when={props.route.section === 'settings'}>
-          <Settings />
-        </Show>
-        <Show
-          when={props.route.section === 'search' ? props.route : undefined}
-          keyed
+      <Switch fallback={<Screen title={screenTitle(props.route)} />}>
+        <Match when={props.route.section === 'settings'}>
+          <Screen title='Settings'>
+            <Settings />
+          </Screen>
+        </Match>
+        <Match when={searchRoute()}>
+          {(route) => <SearchView query={route().query} />}
+        </Match>
+        <Match when={libraryRoute()?.view === 'albums'}>
+          <Show
+            when={libraryRoute()?.id}
+            fallback={
+              <Show
+                when={libraries.state.data}
+                fallback={
+                  <Screen title='Albums'>
+                    <ResultsStatus
+                      busy={libraries.state.busy}
+                      error={libraries.state.error}
+                      empty={false}
+                      label='libraries'
+                      retry={libraries.refresh}
+                    />
+                  </Screen>
+                }
+              >
+                {(data) => (
+                  <Show
+                    when={data().length}
+                    fallback={<EmptyLibraryOnboarding />}
+                  >
+                    <AlbumsView />
+                  </Show>
+                )}
+              </Show>
+            }
+          >
+            {(id) => <AlbumDetailView id={id()} />}
+          </Show>
+        </Match>
+        <Match when={libraryRoute()?.view === 'artists'}>
+          <Show when={libraryRoute()?.id} fallback={<ArtistsView />}>
+            {(id) => <ArtistDetailView id={id()} />}
+          </Show>
+        </Match>
+        <Match when={libraryRoute()?.view === 'songs'}>
+          <SongsView />
+        </Match>
+        <Match when={libraryRoute()?.view === 'genres'}>
+          <Show when={libraryRoute()?.id} fallback={<GenresView />}>
+            {(genre) => <SongsView genre={genre()} />}
+          </Show>
+        </Match>
+        <Match when={folderRoute()} keyed>
+          {(route) => (
+            <FoldersView libraryId={route.libraryId} path={route.path} />
+          )}
+        </Match>
+        <Match
+          when={libraryRoute()?.view === 'favorites' && favoritesAvailable()}
         >
-          {(search) => <p>Search: {search.query}</p>}
-        </Show>
-      </div>
+          <FavoritesView />
+        </Match>
+        <Match when={libraryRoute()?.view === 'favorites'}>
+          <Screen title='Favorites'>
+            <p class='detail-body'>
+              Favorites are not available on this server.
+            </p>
+          </Screen>
+        </Match>
+      </Switch>
     </main>
   );
 }
@@ -313,7 +349,8 @@ export function Shell() {
       </Show>
       <Sidebar open={drawer()} navigate={navigate} close={closeDrawer} />
       <RouteOutlet route={app.route()} />
-      <PlaybackBar />
+      <MinimalPlaybackBar />
+      <ToastHost message={app.notice()} dismiss={() => app.setNotice(null)} />
     </div>
   );
 }

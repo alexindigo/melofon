@@ -5,6 +5,12 @@ export interface WindowRange {
   after: number;
 }
 
+/** Scroll positions may be quantized even when a row CSS height is fractional. */
+export function firstVisibleRow(top: number, rowHeight: number): number {
+  const row = Math.floor(top / rowHeight);
+  return top >= Math.round((row + 1) * rowHeight) ? row + 1 : row;
+}
+
 /** Fixed-height rows; a grid groups its items into rows before windowing. */
 export function createWindow(options: {
   count: number;

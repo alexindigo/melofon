@@ -4,10 +4,17 @@ import {
   decodeThumbHash,
   thumbHashDataUrl,
 } from '../web/src/client/thumbhash.ts';
-import { createWindow } from '../web/src/client/window.ts';
+import { createWindow, firstVisibleRow } from '../web/src/client/window.ts';
 import reference from './fixtures/thumbhash-reference.json' with {
   type: 'json',
 };
+
+Deno.test('Web window: round a row boundary like the scrollport does', () => {
+  assertEquals(firstVisibleRow(598, 299.125), 2);
+  assertEquals(firstVisibleRow(597, 299.125), 1);
+  assertEquals(firstVisibleRow(600, 300), 2);
+  assertEquals(firstVisibleRow(0, 300), 0);
+});
 
 // [width, height, digest of every RGBA byte] from the unmodified upstream
 // decoder pinned in thumbhash-reference.md, using each fixture's hash.

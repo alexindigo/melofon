@@ -80,7 +80,7 @@ function appendResults(
   }
 }
 
-function loadedCount(data: SearchResults, group: SearchGroup): number {
+export function loadedCount(data: SearchResults, group: SearchGroup): number {
   switch (group) {
     case 'artists':
       return data.artists.artists.length;

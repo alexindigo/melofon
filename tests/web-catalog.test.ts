@@ -9,6 +9,7 @@ import type {
 } from '../web/src/client/events.ts';
 import {
   createPlayers,
+  playbackTitle,
   playingSong,
   projectedPosition,
 } from '../web/src/client/players.ts';
@@ -665,6 +666,46 @@ Deno.test('Web players: a prepared queue action cannot follow a player switch, e
   take('players/default').reply({ player: player('default') });
   await queued;
   players.dispose();
+});
+
+Deno.test('Web players: empty and populated idle queues have distinct transport availability', async () => {
+  const { take, api, events, change } = fixture();
+  const players = createPlayers({
+    api,
+    events,
+    remembered: () => null,
+    remember: () => {},
+  });
+  const idle = { ...player('default'), current: null };
+  const started = players.start();
+  take('players').reply({ players: [idle] });
+  await settle();
+  take('players/default').reply({ player: idle });
+  await settle();
+  take('players/default/queue', { view: 'all', limit: '1' }).reply({
+    total: 0,
+  });
+  await started;
+  assertEquals(players.state.hasQueueItems, false);
+  change({ queue: { ids: ['default'], aspects: ['items'] } });
+  take('players/default').reply({ player: idle });
+  await settle();
+  take('players/default/queue', { view: 'all', limit: '1' }).reply({
+    total: 1,
+  });
+  await settle();
+  assertEquals(players.state.hasQueueItems, true);
+  players.dispose();
+});
+
+Deno.test('Web playback title uses media facts, not the server player label', () => {
+  const current = {
+    label: 'melofon',
+    kind: 'song',
+    song: { label: 'Music track' },
+  } as NonNullable<PlayerDetails['current']>;
+  assertEquals(playbackTitle(current), 'Music track');
+  assertEquals(playbackTitle(null), 'Nothing playing');
 });
 
 Deno.test('Web playback clock: offset, playback rate, pause and duration', () => {

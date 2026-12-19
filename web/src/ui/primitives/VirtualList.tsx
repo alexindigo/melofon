@@ -1,12 +1,6 @@
 import type { JSX } from '@solidjs/web';
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  onCleanup,
-} from 'solid-js';
-import { createWindow } from '../../client/window.ts';
+import { createEffect, createMemo, createSignal, For } from 'solid-js';
+import { createWindow, firstVisibleRow } from '../../client/window.ts';
 import { windowRows } from './window-rows.ts';
 
 /** Rows fill one scrollport. For grids, pass one group of cards per row. */
@@ -18,6 +12,8 @@ export function VirtualList<T>(props: {
   class?: string;
   header?: JSX.Element;
   footer?: JSX.Element;
+  scroll?: { initialRow(): number; connect(readRow: () => number): () => void };
+  rowCount?: number;
   row(item: T, index: () => number): JSX.Element;
 }) {
   const [top, setTop] = createSignal(0);
@@ -34,8 +30,17 @@ export function VirtualList<T>(props: {
     }
     const observer = new ResizeObserver(measure);
     observer.observe(element);
+    if (props.scroll) {
+      element.scrollTop = props.scroll.initialRow() * props.rowHeight;
+    }
     measure();
-    onCleanup(() => observer.disconnect());
+    const detach = props.scroll?.connect(() =>
+      firstVisibleRow(element.scrollTop, props.rowHeight)
+    );
+    return () => {
+      observer.disconnect();
+      detach?.();
+    };
   });
   const range = createMemo(() =>
     createWindow({
@@ -60,16 +65,24 @@ export function VirtualList<T>(props: {
     setFocused(undefined);
   }
 
+  function scroll(event: Event & { currentTarget: HTMLDivElement }): void {
+    setTop(event.currentTarget.scrollTop);
+  }
+
   return (
-    <div class={['virtual-list', props.class]}>
+    <div
+      class={['virtual-list', props.class]}
+      role={props.rowCount === undefined ? undefined : 'table'}
+      aria-rowcount={props.rowCount}
+    >
       {props.header}
       <div
         ref={setPort}
         class='virtual-scrollport'
-        role='region'
+        role={props.rowCount === undefined ? 'region' : 'rowgroup'}
         aria-label={props.label}
         tabindex={0}
-        onScroll={(event) => setTop(event.currentTarget.scrollTop)}
+        onScroll={scroll}
       >
         <For each={rows()}>
           {(row, position) => {
@@ -85,6 +98,9 @@ export function VirtualList<T>(props: {
                 />
                 <div
                   class='virtual-row'
+                  role={props.rowCount === undefined
+                    ? undefined
+                    : 'presentation'}
                   style={{ 'block-size': `${props.rowHeight}px` }}
                   onFocusIn={() => setFocused(index())}
                   onFocusOut={loseRowFocus}

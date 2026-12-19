@@ -2,6 +2,7 @@ import { Match, Switch } from 'solid-js';
 import { type AppBindings, AppContext, useApp } from './context.ts';
 import { Shell } from './Shell.tsx';
 import { SignIn } from './SignIn.tsx';
+import { OverlayScope } from './primitives/Surface.tsx';
 
 function AppScreen() {
   const app = useApp();
@@ -11,7 +12,9 @@ function AppScreen() {
   return (
     <Switch>
       <Match when={app.session.state.status === 'signed-in'}>
-        <Shell />
+        <OverlayScope>
+          <Shell />
+        </OverlayScope>
       </Match>
       <Match when={app.session.state.status === 'signed-out'}>
         <SignIn model={app.signIn} />

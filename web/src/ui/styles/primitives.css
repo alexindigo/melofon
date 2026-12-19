@@ -73,7 +73,12 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .segment:hover {
+  .segment.is-icon-only {
+    justify-content: center;
+    inline-size: var(--control-size);
+    padding-inline: 0;
+  }
+  .segment:enabled:hover {
     background: var(--bg-surface-hover);
   }
   .segment.is-on {
@@ -196,6 +201,7 @@
     min-block-size: 0;
   }
   .virtual-scrollport {
+    position: relative;
     min-block-size: 0;
     flex: 1;
     overflow: auto;

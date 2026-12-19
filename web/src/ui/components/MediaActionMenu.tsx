@@ -61,6 +61,7 @@ export function MediaActionMenu(props: {
                 <button
                   type='button'
                   class='menu-action'
+                  autofocus={action === 'play'}
                   onClick={() => void perform(action, close)}
                 >
                   {mediaActions[action].label}
