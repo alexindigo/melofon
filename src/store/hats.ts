@@ -15,6 +15,12 @@ export async function seedMelofonHat(q: Queries): Promise<void> {
   );
 }
 
+export async function seedUiHat(q: Queries): Promise<void> {
+  await q.run(
+    "INSERT INTO hats (name, active) VALUES ('ui', true) ON CONFLICT (name) DO NOTHING",
+  );
+}
+
 export function createHatsStore(engine: Engine) {
   return {
     list: (): Promise<{ name: string; active: boolean }[]> =>

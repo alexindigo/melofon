@@ -31,6 +31,27 @@ import { createPortMapping, type PortMapping } from './binds.ts';
 import { type Log, scopedLog } from './logging.ts';
 import type { PublicAddress } from './public-address.ts';
 
+/** Wildcards do not opt API callers into HTML. Prefer explicit HTML on ties. */
+export function acceptsHtml(request: Pick<Request, 'headers'>): boolean {
+  let html = 0;
+  let json = 0;
+  for (const range of (request.headers.get('accept') ?? '').split(',')) {
+    const [type, ...parameters] = range.toLowerCase().split(';');
+    const media = type.trim();
+    if (media !== 'text/html' && media !== 'application/json') continue;
+    const quality = parameters.find((parameter) => /^\s*q\s*=/.test(parameter));
+    const value = quality?.slice(quality.indexOf('=') + 1).trim();
+    const q = value === undefined
+      ? 1
+      : /^(?:0?(?:\.\d{1,3})?|1(?:\.0{0,3})?)$/.test(value)
+      ? Number(value)
+      : 0;
+    if (media === 'text/html') html = Math.max(html, q);
+    else json = Math.max(json, q);
+  }
+  return html > 0 && html >= json;
+}
+
 function headersMatch(request: Request, layer: Layer): boolean {
   return layer.headers.length > 0 &&
     layer.headers.every((h) =>
@@ -51,6 +72,7 @@ function layerDispatch(
   method: string,
   path: string,
   claimedOnly = false,
+  viaAlias = false,
 ): { app: PathfinderApp; path: string } | null {
   for (const mount of layer.mounts) {
     if (claims(mount, path)) {
@@ -59,9 +81,15 @@ function layerDispatch(
   }
   if (claimedOnly) return null;
   for (const mount of layer.mounts) {
-    if (mount.app.lookup(method, path).kind === 'match') {
-      return { app: mount.app, path };
+    const result = mount.app.lookup(method, path);
+    if (result.kind !== 'match') continue;
+    // Unclaimed routes can opt into one ingress through Pathfinder route metadata.
+    const route = (result.data as { meta?: { hatRoute?: string } })?.meta
+      ?.hatRoute;
+    if (route === 'alias' && !viaAlias || route === 'direct' && viaAlias) {
+      continue;
     }
+    return { app: mount.app, path };
   }
   return null;
 }
@@ -111,7 +139,7 @@ export function facade(
     debugLogHeaders?: boolean;
     log?: Log;
     setupMode?: boolean;
-    publicAddress?: PublicAddress;
+    publicAddress?: Pick<PublicAddress, 'prefix'>;
   } = {},
 ): (request: Request, info?: unknown) => Promise<Response> {
   const mapping = opts.mapping ?? createPortMapping(opts.env ?? {});
@@ -130,7 +158,8 @@ export function facade(
         : mapping.actual(layer).includes(opts.listenPort!)
     );
     const debug = opts.debugLogRequests === true;
-    let path = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    let path = url.pathname;
     let reqId = 0;
     const started = performance.now();
     if (debug) {
@@ -194,6 +223,17 @@ export function facade(
       ? await opts.publicAddress?.prefix() ?? ''
       : '';
     if (prefix) {
+      if (
+        path === prefix &&
+        (request.method === 'GET' || request.method === 'HEAD')
+      ) {
+        return respond(Promise.resolve(
+          new Response(null, {
+            status: 302,
+            headers: { location: `${prefix}/${url.search}` },
+          }),
+        ));
+      }
       if (path === prefix || path.startsWith(`${prefix}/`)) {
         path = path.slice(prefix.length) || '/';
       } else if (path === '/' && request.method === 'GET') {
@@ -225,25 +265,15 @@ export function facade(
       return app(repath(request, path), info);
     };
 
-    // Amperfy-style reachability probes GET the server root before login and
-    // abort on any >= 400 — answer 200 on the default listen (the M5 UI
-    // replaces this stub on branch `owntone`; master keeps the plain-text
-    // hello). Extra binds leave `/` to their hats.
-    if (isDefaultListen && path === '/') {
-      if (opts.setupMode) {
-        return respond(
-          Promise.resolve(
-            Response.json({ detail: 'Not Found' }, { status: 404 }),
-          ),
-        );
-      }
-      return respond(
-        Promise.resolve(
-          new Response('Hello World!\n', {
-            headers: { 'content-type': 'text/plain; charset=utf-8' },
-          }),
-        ),
-      );
+    if (isDefaultListen && path === '/' && opts.setupMode) {
+      const headers = { vary: 'Accept', 'cache-control': 'no-store' };
+      const response = request.method === 'GET' && acceptsHtml(request)
+        ? new Response(null, {
+          status: 302,
+          headers: { ...headers, location: `${prefix}/setup` },
+        })
+        : Response.json({ detail: 'Not Found' }, { status: 404, headers });
+      return respond(Promise.resolve(response));
     }
 
     // /_/ — the "no layer" prefix: core's own tree.
@@ -268,7 +298,7 @@ export function facade(
       const prefix = `/_${layer.name}`;
       if (path === prefix || path.startsWith(`${prefix}/`)) {
         const rest = path.slice(prefix.length) || '/';
-        const target = layerDispatch(layer, request.method, rest);
+        const target = layerDispatch(layer, request.method, rest, false, true);
         if (target !== null) {
           return await respond(
             dispatch(target.app, target.path),
@@ -303,6 +333,19 @@ export function facade(
       if (match) {
         return await respond(dispatch(match.app, match.path));
       }
+    }
+    // Keep protocol clients' unauthenticated reachability probe on the default
+    // listen when no hat handles the root.
+    if (
+      hits.length === 0 && isDefaultListen && path === '/' && !opts.setupMode &&
+      (request.method === 'GET' || request.method === 'HEAD')
+    ) {
+      return respond(Promise.resolve(
+        new Response(
+          request.method === 'HEAD' ? null : 'Hello World!\n',
+          { headers: { 'content-type': 'text/plain; charset=utf-8' } },
+        ),
+      ));
     }
     return respond(
       Promise.resolve(Response.json({ detail: 'Not Found' }, { status: 404 })),

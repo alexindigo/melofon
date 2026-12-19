@@ -8,7 +8,7 @@
 // endpoint, never by a fake product route.
 import { assert, assertEquals } from '@std/assert';
 import { pathfinder } from '@pathfinder/pathfinder';
-import { facade } from '../src/facade.ts';
+import { acceptsHtml, facade } from '../src/facade.ts';
 import { loadLayers } from '../src/layers.ts';
 import { openStore } from '../src/store/index.ts';
 import { captureLogs, parseLogfmt } from './helpers/logging.ts';
@@ -90,7 +90,7 @@ Deno.test('/_/ answers the core tree even when no layers exist', async () => {
   }
 });
 
-Deno.test('/ answers 200 (client reachability probes; UI lands with M5)', async () => {
+Deno.test('/ without a matching hat answers 200 for client reachability probes', async () => {
   const { core, layers, close } = await makeApps();
   try {
     const res = await facade(core, layers)(new Request('http://x/'));
@@ -102,6 +102,32 @@ Deno.test('/ answers 200 (client reachability probes; UI lands with M5)', async 
     assertEquals(await res.text(), 'Hello World!\n');
   } finally {
     await close();
+  }
+});
+
+Deno.test('HTML negotiation requires an explicit preference over JSON', () => {
+  for (
+    const [accept, html] of [
+      ['', false],
+      ['*/*', false],
+      ['text/*', false],
+      ['application/json', false],
+      ['text/html;q=0, */*;q=1', false],
+      ['application/json, text/html;q=0.4', false],
+      ['text/html;q=2', false],
+      ['TEXT/HTML; q=0.7, application/json;q=0.4', true],
+      ['text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', true],
+    ] as const
+  ) {
+    assertEquals(
+      acceptsHtml(
+        new Request('http://melofon.home/', {
+          headers: accept ? { Accept: accept } : {},
+        }),
+      ),
+      html,
+      accept,
+    );
   }
 });
 

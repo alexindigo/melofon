@@ -67,6 +67,8 @@ import { appLogger, configureLogging } from './logging.ts';
 import { createServerStatus } from './server-status.ts';
 import { shutdownNativeLogging } from './boots/raop-ffi.ts';
 import { createSetup } from './setup.ts';
+import { acceptsHtml } from './facade.ts';
+import { createWebAssets } from './web-assets.ts';
 import { createTermination } from './restart.ts';
 import type { Log } from './logging.ts';
 import { acquireHeartbeat } from './heartbeat.ts';
@@ -428,14 +430,18 @@ async function startServerRuntime(
   const bag = {
     log,
     publicAddress,
+    webAssets: await createWebAssets(),
     ...(setupMode
       ? {
-        setup: createSetup({
-          users: authentication.users,
-          state,
-          restartAfter: (completed) => termination.restartAfter(completed),
-          log: options.setupLog,
-        }),
+        setup: {
+          ...createSetup({
+            users: authentication.users,
+            state,
+            restartAfter: (completed) => termination.restartAfter(completed),
+            log: options.setupLog,
+          }),
+          acceptsHtml,
+        },
       }
       : {}),
     settings,

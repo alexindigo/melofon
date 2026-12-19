@@ -186,6 +186,7 @@ Deno.test('hats: shipped migration runs once; deactivation keeps serving until r
         ['owntone', 'active', true],
         ['setup', 'found', false],
         ['share', 'active', true],
+        ['ui', 'active', true],
       ]);
       const discovery = await first.request(
         '/rest/getOpenSubsonicExtensions?f=json',
@@ -575,6 +576,7 @@ Deno.test('hats: pre-ledger database receives shipped flags once on upgrade', as
       { name: 'opensubsonic', active: true },
       { name: 'owntone', active: true },
       { name: 'share', active: true },
+      { name: 'ui', active: true },
     ]);
     using reserved = reservePorts(3);
     const [, own, ws] = reserved.ports;
@@ -613,6 +615,45 @@ Deno.test('hats: pre-ledger database receives shipped flags once on upgrade', as
     assertEquals(
       await rawSql(store).all('SELECT id, applied_at FROM migrations'),
       applied,
+    );
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('hats-003 activates UI on upgrade and preserves a later admin deactivation', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'melofon-hats-ui-' });
+  let store = await openStore(dir);
+  try {
+    const q = rawSql(store);
+    assertEquals(
+      (await store.hats.list()).find(({ name }) => name === 'ui')?.active,
+      true,
+    );
+    // Reproduce a pre-UI database with the earlier migrations still applied.
+    await q.run("DELETE FROM hats WHERE name = 'ui'");
+    await q.run("DELETE FROM migrations WHERE id = 'hats-003'");
+    await store.close();
+    store = await openStore(dir);
+    assertEquals(
+      (await store.hats.list()).find(({ name }) => name === 'ui')?.active,
+      true,
+    );
+    await store.hats.set('ui', false);
+    await store.close();
+    store = await openStore(dir);
+    assertEquals(
+      (await store.hats.list()).find(({ name }) => name === 'ui')?.active,
+      false,
+    );
+    assertEquals(
+      await rawSql(store).all(
+        "SELECT id FROM migrations WHERE id = 'hats-003'",
+      ),
+      [
+        { id: 'hats-003' },
+      ],
     );
   } finally {
     await store.close();
