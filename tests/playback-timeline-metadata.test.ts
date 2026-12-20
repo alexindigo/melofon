@@ -1,4 +1,9 @@
-import { assert, assertEquals } from '@std/assert';
+import {
+  assert,
+  assertEquals,
+  AssertionError,
+  assertThrows,
+} from '@std/assert';
 import { nativeHttpFixture } from './helpers/playback-native-http.ts';
 import {
   concatenate,
@@ -8,8 +13,10 @@ import {
   timelineUntil,
 } from './helpers/timeline-proof.ts';
 import {
+  frameAt,
   rangeFrom,
   renderScheduledAudio,
+  type ScheduledAudio,
 } from './helpers/raop-scheduled-consumer.ts';
 import { icyBlock } from './helpers/http-radio.ts';
 
@@ -50,6 +57,61 @@ function anchor(session: Session) {
 function target(parameter: { rtpInfo?: string }) {
   assert(parameter.rtpInfo);
   return Number(/^rtptime=(\d+)$/.exec(parameter.rtpInfo)![1]);
+}
+function assertMarkerNotEarly(
+  session: Session,
+  replay: ScheduledAudio,
+  epoch: number,
+  marker: { atMs: number; rtpInfo?: string },
+) {
+  const timestamp = target(marker);
+  const frame = frameAt(replay, epoch, timestamp);
+  assert(frame && replay.clockUncertaintyMs !== null);
+  const earliest = frame.atMs - replay.clockUncertaintyMs;
+  if (!(marker.atMs >= earliest)) {
+    const next = rangeFrom(replay, timestamp);
+    const clock = session.wire.flatMap<Record<string, unknown>>((event) => {
+      if (event.kind === 'timing-request' || event.kind === 'timing-reply') {
+        return [{ kind: event.kind, atMs: event.atMs }];
+      }
+      if (
+        event.kind === 'control' && event.data.length === 20 &&
+        (event.data[1] & 0x7f) === 0x54
+      ) {
+        const data = new DataView(event.data.buffer, event.data.byteOffset);
+        return [{
+          kind: 'sync',
+          atMs: event.atMs,
+          current: data.getUint32(4),
+          ntp: String(data.getBigUint64(8)),
+          next: data.getUint32(16),
+        }];
+      }
+      return [];
+    });
+    assert(
+      false,
+      `early RTP marker: ${
+        JSON.stringify({
+          timestamp,
+          epoch,
+          arrivalMs: marker.atMs,
+          earliest,
+          frameAtMs: frame.atMs,
+          containingRange: [
+            frame.range.timestamp,
+            frame.range.frames,
+            frame.offset,
+          ],
+          followingRange: next &&
+            [next.epoch, next.timestamp, next.frames, next.atMs],
+          clockUncertaintyMs: replay.clockUncertaintyMs,
+          clock,
+        })
+      }`,
+    );
+  }
+  return earliest;
 }
 function progressParameters(session: Session) {
   return session.parameters.map((p) => ({
@@ -152,22 +214,39 @@ async function naturalMarkers(timingReplyDelayMs: number) {
       b = messages.find((m) => m.value.includes('Marker B'))!;
     assertEquals(target(a), anchor(session));
     assertEquals(target(b), (anchor(session) + parts[0].length / 4) % 2 ** 32);
+    const epoch = session.wire.filter((event) =>
+      (event.kind === 'record' || event.kind === 'flush') &&
+      event.atMs <= b.atMs
+    ).length;
+    assertEquals(epoch, 1, 'natural markers share the initial wire epoch');
     // The sender publishes B when its clock reaches B. The replay maps that
     // through its measured clock and may place B up to clockUncertaintyMs
     // after the marker arrived, so wait for B to play before bounding it.
     await timelineUntil(
       'B presented by the receiver replay',
       () =>
-        rangeFrom(
+        frameAt(
           renderScheduledAudio(session, f.receiver.nowMs()),
+          epoch,
           target(b),
         ) !== undefined,
     );
     const replay = renderScheduledAudio(session, f.receiver.nowMs());
-    const bStart = rangeFrom(replay, target(b));
-    assert(bStart && replay.clockUncertaintyMs !== null);
-    assert(b.atMs >= bStart.atMs - replay.clockUncertaintyMs);
-    assert(events.some((e) => e.type === 'changed' && e.events));
+    const earliest = assertMarkerNotEarly(session, replay, epoch, b);
+    // The same timestamp arriving early must fail the same oracle. A correct
+    // RTP-Info header is not evidence of on-time publication.
+    assertThrows(
+      () =>
+        assertMarkerNotEarly(session, replay, epoch, {
+          ...b,
+          atMs: earliest - 1,
+        }),
+      AssertionError,
+      'early RTP marker',
+    );
+    assert(events.some((e) =>
+      e.type === 'changed' && e.events
+    ));
     await timelineUntil(
       'final scheduled media',
       () => f.playback.playerView().state === 'stop',
