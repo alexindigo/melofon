@@ -7,6 +7,7 @@ import { useOverlays } from './Surface.tsx';
 export function Menu(
   props: {
     label: string;
+    description?: string;
     title: string;
     icon?: IconName;
     triggerClass?: string;
@@ -59,6 +60,7 @@ export function Menu(
             type='button'
             class={props.triggerClass}
             aria-label={props.label}
+            aria-description={props.description}
             aria-controls={id}
             aria-expanded={open() ? 'true' : 'false'}
             onClick={toggle}

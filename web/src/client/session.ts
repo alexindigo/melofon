@@ -25,6 +25,7 @@ export function createSession(ports: {
   events: Pick<EventBus, 'start' | 'stop' | 'onChanged' | 'onReconnect'>;
   clock: Pick<Clock, 'now'>;
   clearPersonal?: () => void;
+  beforeSignOut?: () => Promise<void>;
   factory?: StateFactory;
 }) {
   const { api, events } = ports;
@@ -160,9 +161,10 @@ export function createSession(ports: {
     if (cookieWrite || store.state.status !== 'signed-in') return;
     cookieWrite = true;
     store.update({ isSigningOut: true });
-    api.advanceGeneration();
-    events.stop();
     try {
+      if (ports.beforeSignOut) await ports.beforeSignOut();
+      api.advanceGeneration();
+      events.stop();
       await api.request('/session', {
         method: 'DELETE',
         priority: 'interactive',

@@ -63,8 +63,10 @@ http {
   const start = await new Deno.Command('sudo', { args }).output();
   assert(start.success, new TextDecoder().decode(start.stderr));
   return async function stopIngress() {
+    // Assertions are finished. Don't wait for outstanding media or WebSocket
+    // traffic to drain before releasing this fixture's listener.
     const stop = await new Deno.Command('sudo', {
-      args: [...args, '-s', 'quit'],
+      args: [...args, '-s', 'stop'],
     }).output();
     assert(stop.success, new TextDecoder().decode(stop.stderr));
     const deadline = Date.now() + 5000;
@@ -109,13 +111,17 @@ export async function chromium() {
     reject: (error: Error) => void;
   }>();
   let id = 0;
-  const exceptions: unknown[] = [];
-  async function send<T>(method: string, params = {}): Promise<T> {
+  const targetErrors = new Map<string | undefined, unknown[]>();
+  async function send<T>(
+    method: string,
+    params = {},
+    sessionId?: string,
+  ): Promise<T> {
     assert(ws?.readyState === WebSocket.OPEN, 'CDP is connected');
     const requestId = ++id;
     const result = new Promise<unknown>((resolve, reject) => {
       pending.set(requestId, { resolve, reject });
-      ws!.send(JSON.stringify({ id: requestId, method, params }));
+      ws!.send(JSON.stringify({ id: requestId, method, params, sessionId }));
     });
     const timer = setTimeout(() => {
       pending.get(requestId)?.reject(new Error(`CDP timeout: ${method}`));
@@ -127,24 +133,46 @@ export async function chromium() {
       clearTimeout(timer);
     }
   }
-  async function evaluate<T>(expression: string): Promise<T> {
-    const result = await send<{
-      result: { value: T };
-      exceptionDetails?: unknown;
-    }>('Runtime.evaluate', {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-    });
-    assert(!result.exceptionDetails, JSON.stringify(result.exceptionDetails));
-    return result.result.value;
-  }
-  async function poll(expression: string, ms = 20000) {
-    const deadline = Date.now() + ms;
-    while (!await evaluate(expression)) {
-      assert(Date.now() < deadline, `Browser timeout: ${expression}`);
-      await sleep(50);
+  function tab(sessionId?: string) {
+    const exceptions: unknown[] = [];
+    targetErrors.set(sessionId, exceptions);
+    function dispatch<T>(method: string, params = {}) {
+      return send<T>(method, params, sessionId);
     }
+    async function evaluate<T>(expression: string): Promise<T> {
+      const result = await dispatch<{
+        result: { value: T };
+        exceptionDetails?: unknown;
+      }>('Runtime.evaluate', {
+        expression,
+        awaitPromise: true,
+        returnByValue: true,
+      });
+      assert(!result.exceptionDetails, JSON.stringify(result.exceptionDetails));
+      return result.result.value;
+    }
+    async function poll(expression: string, ms = 20000) {
+      const deadline = Date.now() + ms;
+      while (!await evaluate(expression)) {
+        assert(Date.now() < deadline, `Browser timeout: ${expression}`);
+        await sleep(50);
+      }
+    }
+    return { send: dispatch, evaluate, poll, exceptions };
+  }
+  async function openTab() {
+    const { targetId } = await send<{ targetId: string }>(
+      'Target.createTarget',
+      { url: 'about:blank' },
+    );
+    const { sessionId } = await send<{ sessionId: string }>(
+      'Target.attachToTarget',
+      { targetId, flatten: true },
+    );
+    const page = tab(sessionId);
+    await page.send('Runtime.enable');
+    await page.send('Page.enable');
+    return page;
   }
   async function close() {
     if (ws?.readyState === WebSocket.OPEN) {
@@ -180,7 +208,7 @@ export async function chromium() {
     ws.onmessage = (event) => {
       const message = JSON.parse(String(event.data));
       if (message.method === 'Runtime.exceptionThrown') {
-        exceptions.push(message.params);
+        targetErrors.get(message.sessionId)?.push(message.params);
       }
       if (!message.id) return;
       const request = pending.get(message.id);
@@ -208,9 +236,10 @@ export async function chromium() {
         reject(new Error('CDP error'));
       };
     });
-    await send('Runtime.enable');
-    await send('Page.enable');
-    return { send, evaluate, poll, exceptions, close };
+    const page = tab();
+    await page.send('Runtime.enable');
+    await page.send('Page.enable');
+    return { ...page, close, openTab };
   } catch (error) {
     await close();
     throw error;

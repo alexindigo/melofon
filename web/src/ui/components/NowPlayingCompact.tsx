@@ -2,6 +2,7 @@ import { createEffect, Show } from 'solid-js';
 import { playbackArtist, playbackTitle } from '../../client/players.ts';
 import { useApp } from '../context.ts';
 import { IconButton } from '../primitives/Button.tsx';
+import { BookmarksControl } from './BookmarksControl.tsx';
 import { PlaybackArtwork } from './PlaybackArtwork.tsx';
 import { QueueList } from './QueueList.tsx';
 import { SpeakerControls } from './SpeakerControls.tsx';
@@ -29,8 +30,8 @@ export function NowPlayingCompact(props: {
   expand(): void;
   focusExpand: boolean;
 }) {
-  const { players } = useApp();
-  const track = () => players.state.player?.current;
+  const { playback, bookmarksAvailable } = useApp();
+  const track = () => playback().state.player?.current;
   const song = () => {
     const current = track();
     return current?.kind === 'song' ? current.song : null;
@@ -80,9 +81,14 @@ export function NowPlayingCompact(props: {
               )}
             </Show>
           </div>
+          <Show when={bookmarksAvailable() && song()?.id} keyed>
+            {(id) => <BookmarksControl songId={id} />}
+          </Show>
         </div>
         <QueueList />
-        <SpeakerControls />
+        <Show when={playback().kind === 'household'}>
+          <SpeakerControls />
+        </Show>
       </div>
     </section>
   );

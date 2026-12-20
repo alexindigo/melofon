@@ -8,6 +8,7 @@ import {
 } from '../../client/queue.ts';
 import type { QueueItem } from '../../protocol/types.ts';
 import { useApp } from '../context.ts';
+import type { PlaybackQueue, PlaybackTarget } from '../../protocol/playback.ts';
 import { Icon } from '../primitives/Icon.tsx';
 import { Menu } from '../primitives/Menu.tsx';
 import { PlaybackArtwork } from './PlaybackArtwork.tsx';
@@ -20,13 +21,15 @@ function QueueRow(
     index: number;
     rows: QueueItem[];
     reorder?: boolean;
+    queue: PlaybackQueue;
     target: string | undefined;
     aim(id?: string): void;
     registerGrip(id: string, grip: HTMLButtonElement): () => void;
     moveByKeyboard(id: string, position: number, grip: HTMLButtonElement): void;
   },
 ) {
-  const { queue, reportError } = useApp();
+  const { reportError } = useApp();
+  const queue = props.queue;
   const title = () => playbackTitle(props.item);
   const artist = () => playbackArtist(props.item);
   const duration = () =>
@@ -186,9 +189,22 @@ function QueueRow(
 }
 
 export function QueueList(props: { reorder?: boolean }) {
-  const { queue, players, reportError } = useApp();
+  const { playback } = useApp();
+  return (
+    <Show when={playback()} keyed>
+      {(target) => <TargetQueueList target={target} reorder={props.reorder} />}
+    </Show>
+  );
+}
+
+function TargetQueueList(props: {
+  target: PlaybackTarget;
+  reorder?: boolean;
+}) {
+  const { reportError } = useApp();
+  const { queue } = props.target;
   const rows = createMemo(() => queueRows(queue.state.page));
-  const label = () => queueLabel(players.state.player);
+  const label = () => queueLabel(props.target.state.player);
   const [target, setTarget] = createSignal<string>();
   const grips = new Map<string, HTMLButtonElement>();
   let heading!: HTMLHeadingElement;
@@ -211,7 +227,7 @@ export function QueueList(props: { reorder?: boolean }) {
     grip: HTMLButtonElement,
   ): Promise<void> {
     cancelFocusRestore?.();
-    const player = players.state.selectedId;
+    const player = props.target.state.selectedId;
     const intent = queueFocusIntent<Element>(
       id,
       grip,
@@ -248,7 +264,7 @@ export function QueueList(props: { reorder?: boolean }) {
         requestAnimationFrame(function restoreGripFocus() {
           if (cancelFocusRestore !== cancelRestore) return;
           const active = document.activeElement;
-          const element = players.state.selectedId === player
+          const element = props.target.state.selectedId === player
             ? intent.destination(
               active === document.body ? null : active,
               findGrip,
@@ -274,7 +290,11 @@ export function QueueList(props: { reorder?: boolean }) {
     >
       <header class='playback-section-heading'>
         <h3 ref={heading} tabindex={-1}>{label()}</h3>
-        <Show when={players.state.selectedId} keyed>
+        <Show
+          when={props.target.kind === 'household' &&
+            props.target.state.selectedId}
+          keyed
+        >
           {(_) => <QueueMenu hasItems={!!queue.state.page?.total} />}
         </Show>
       </header>
@@ -311,6 +331,7 @@ export function QueueList(props: { reorder?: boolean }) {
                   <Show when={item()}>
                     {(entry) => (
                       <QueueRow
+                        queue={queue}
                         item={entry()}
                         index={index()}
                         rows={rows()}

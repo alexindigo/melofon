@@ -11,7 +11,7 @@ export function playbackFixture() {
   const calls: {
     path: string;
     options: ApiOptions;
-    reply(value: unknown): void;
+    reply(value: unknown, headers?: HeadersInit): void;
     reject(error: unknown): void;
   }[] = [];
   const changed = new Set<(changes: Invalidations) => void>();
@@ -30,10 +30,10 @@ export function playbackFixture() {
         path,
         options,
         reject,
-        reply(value) {
+        reply(value, headers) {
           resolve({
             data: value as T,
-            headers: new Headers(),
+            headers: new Headers(headers),
             url: `http://melofon.home/music/api/v1${path}`,
           });
         },

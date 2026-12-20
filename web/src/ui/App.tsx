@@ -62,14 +62,37 @@ function SignedInApp() {
   onCleanup(() => {
     document.removeEventListener('keydown', handleEscape);
     app.queue.show(null);
+    app.localPlayback.queue.show(null);
+    void app.bookmarks.show(null);
     app.speakers.show(false);
   });
 
-  createEffect(() => visible() ? app.players.state.selectedId : null, (id) => {
-    void app.queue.show(id);
-  });
   createEffect(
-    () => visible() || management()?.kind === 'speakers',
+    () =>
+      visible() && app.playback().kind === 'household'
+        ? app.players.state.selectedId
+        : null,
+    (id) => void app.queue.show(id),
+  );
+  createEffect(
+    () =>
+      visible() && app.playback().kind === 'local'
+        ? app.localPlayback.state.selectedId
+        : null,
+    (id) => void app.localPlayback.queue.show(id),
+  );
+  createEffect(
+    () => {
+      if (!visible() || !app.bookmarksAvailable()) return null;
+      const current = app.playback().state.player?.current;
+      return current?.kind === 'song' ? current.song.id : null;
+    },
+    (id) => void app.bookmarks.show(id),
+  );
+  createEffect(
+    () =>
+      (visible() && app.playback().kind === 'household') ||
+      management()?.kind === 'speakers',
     (shown) => void app.speakers.show(shown),
   );
 

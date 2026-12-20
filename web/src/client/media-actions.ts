@@ -1,4 +1,5 @@
 import type { LibraryScope, MediaKind } from './catalog.ts';
+import type { Enqueue } from '../protocol/playback.ts';
 import type { EnqueueOptions, MediaReference } from './players.ts';
 
 export type MediaAction = 'play' | 'next' | 'end' | 'mix' | 'instant';
@@ -83,12 +84,7 @@ function songReference(song: { id: string }): MediaReference {
 export async function runMediaAction(
   ports: {
     catalog: MediaActionCatalog;
-    capturePlayer():
-      | ((
-        references: MediaReference[],
-        options: EnqueueOptions,
-      ) => Promise<void>)
-      | null;
+    capturePlayer(): Enqueue | null;
   },
   action: MediaAction,
   item: MediaReference,
@@ -112,5 +108,5 @@ export async function runMediaAction(
   if (!references.length) {
     throw new Error('No songs are available for this action.');
   }
-  await enqueue(references, mediaActions[action].options);
+  await enqueue(references, mediaActions[action].options, signal);
 }

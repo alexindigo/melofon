@@ -1,8 +1,14 @@
 import { render } from '@solidjs/web';
 import { createMemo, createSignal } from 'solid-js';
 import { createApiClient } from './client/api.ts';
+import { createCapabilities } from './client/capabilities.ts';
+import { createBookmarks } from './client/bookmarks.ts';
 import { createCatalog, type LibraryScope } from './client/catalog.ts';
 import { createLyrics } from './client/lyrics.ts';
+import { createLocalPlayer } from './client/local-player.ts';
+import { localQueueReferences } from './client/local-queue-references.ts';
+import { createPlaybackReporter } from './client/playback-reporter.ts';
+import { createSavedQueue } from './client/saved-queue.ts';
 import {
   type Clock,
   createEventBus,
@@ -11,6 +17,7 @@ import {
 import { createPreferences } from './client/preferences.ts';
 import { librarySelection, playerMessage } from './client/library-display.ts';
 import { createNowPlaying } from './client/now-playing.ts';
+import { createPlayersTarget } from './client/players-target.ts';
 import { createPlayers, isNoTarget, playingSong } from './client/players.ts';
 import { createQueue } from './client/queue.ts';
 import { createRouter } from './client/router.ts';
@@ -22,7 +29,10 @@ import {
   screenTitle,
 } from './client/shell.ts';
 import { createSpeakers } from './client/speakers.ts';
+import { createAudio } from './platform/audio.ts';
+import { openPlaybackChannel } from './platform/broadcast.ts';
 import { deviceName } from './platform/device.ts';
+import { createMediaSession } from './platform/media-session.ts';
 import { createStorage } from './platform/storage.ts';
 import { createTitle } from './platform/title.ts';
 import { hasFeature } from './protocol/capabilities.ts';
@@ -122,7 +132,11 @@ function mountApp(): void {
     events,
     clock,
     factory: solidState,
+    beforeSignOut: () => local.pageHide(false),
     clearPersonal() {
+      local.reset();
+      void bookmarks.show(null);
+      setPlaybackKind('household');
       preferences.reset();
       catalog.reset();
       players.reset();
@@ -137,6 +151,9 @@ function mountApp(): void {
     },
   });
   const [library, setLibrary] = createSignal('');
+  const [playbackKind, setPlaybackKind] = createSignal<'household' | 'local'>(
+    'household',
+  );
   const [notice, setNotice] = createSignal<string | null>(null);
   const [management, setManagement] = createSignal<Management | null>(null);
   let randomSeed = '';
@@ -159,6 +176,7 @@ function mountApp(): void {
   });
   const household = createNowPlaying({ api, events, factory: solidState });
   const lyrics = createLyrics({ api, factory: solidState });
+  const bookmarks = createBookmarks({ api, events, factory: solidState });
   const queue = createQueue({
     api,
     events,
@@ -172,6 +190,45 @@ function mountApp(): void {
     factory: solidState,
     refreshPlayers: players.refreshAffected,
   });
+  const householdTarget = createPlayersTarget(
+    players,
+    queue,
+    () => session.state.clockOffsetMs,
+  );
+  const audio = createAudio(document);
+  const label = deviceName(navigator.userAgent);
+  const capabilities = createCapabilities(api, label, audio.supports);
+  const local = createLocalPlayer({
+    api,
+    clock,
+    audio,
+    factory: solidState,
+    saved: createSavedQueue({ api, events, factory: solidState }),
+    reporter: createPlaybackReporter(api, clock),
+    channel: openPlaybackChannel,
+    tabId: [...crypto.getRandomValues(new Uint32Array(4))].join('-'),
+    capabilitiesReady: capabilities.start,
+    readSong: catalog.song,
+    resolveReferences: (refs, signal) =>
+      localQueueReferences(catalog, refs, signal),
+    gainMode() {
+      const mode = preferences.state.snapshot?.preferences.replayGainMode;
+      return mode === 'album' || mode === 'track' ? mode : 'off';
+    },
+    random: Math.random,
+    reportError: (error) => setNotice(playerMessage(error)),
+  });
+  const mediaSession = createMediaSession(navigator.mediaSession, {
+    command: (command) => void local.target.command(command).catch(reportError),
+    seek: (position) => void local.target.seek(position).catch(reportError),
+    position: () => local.target.position(clock.now()),
+  });
+  local.subscribe(({ player }) => mediaSession(player, local.artwork()));
+  addEventListener('pagehide', () => {
+    void local.pageHide();
+  });
+  const playback = () =>
+    playbackKind() === 'local' ? local.target : householdTarget;
   function reportError(error: unknown): void {
     const opener = document.activeElement instanceof HTMLElement
       ? document.activeElement
@@ -219,6 +276,10 @@ function mountApp(): void {
       signIn.reset();
       void catalog.start();
       void players.start();
+      if (!state.isSigningOut && state.me) {
+        local.start(state.me.id);
+        void capabilities.start().catch(reportError);
+      }
     } else randomSeed = '';
     updateTitle();
   });
@@ -240,6 +301,14 @@ function mountApp(): void {
       favoritesAvailable: () => hasFeature(session.state.server, 'personal'),
       catalog,
       players,
+      playback,
+      localPlayback: local.target,
+      selectPlayback(target, id) {
+        if (target === 'household' && id) players.select(id);
+        setPlaybackKind(target);
+      },
+      bookmarksAvailable: () => hasFeature(session.state.server, 'bookmarks'),
+      bookmarks,
       household,
       lyrics,
       queue,
@@ -248,7 +317,7 @@ function mountApp(): void {
       showOverlay: router.showOverlay,
       management,
       showManagement: setManagement,
-      playing: () => playingSong(players.state.player),
+      playing: () => playingSong(playback().state.player),
       source,
       setSource: setLibrary,
       scope,

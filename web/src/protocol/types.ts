@@ -164,6 +164,15 @@ export interface Song extends PlaybackSong {
   personal: Personal;
 }
 
+export interface Bookmark {
+  songId: string;
+  positionMs: number;
+  comment: string | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+  song: Song;
+}
+
 export interface SongMetadata {
   bitRateKbps: number | null;
   bitDepth: number | null;

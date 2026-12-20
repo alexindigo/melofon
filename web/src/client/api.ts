@@ -7,6 +7,7 @@ export interface ApiOptions {
   method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   priority?: Priority;
   body?: JsonValue;
+  keepalive?: boolean;
   signal?: AbortSignal;
   /** Public sign-in and explicit session probes own their own 401 handling. */
   handleUnauthorized?: boolean;
@@ -177,6 +178,7 @@ export function createApiClient(ports: {
             redirect: 'error',
             cache: isCatalogRead(path, method) ? 'no-cache' : 'no-store',
             signal,
+            keepalive: options.keepalive,
             ...(options.body === undefined ? {} : {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(options.body),
@@ -221,8 +223,15 @@ export function createApiClient(ports: {
       }
       options.signal?.addEventListener('abort', forwardAbort, { once: true });
       signal.addEventListener('abort', abandon, { once: true });
-      queued[priority].push(job);
-      drain();
+      if (options.keepalive) {
+        // Hand unload requests to fetch before returning to the event loop.
+        // They still count as active and remain fenced by session generation.
+        active.add(job);
+        void run(job);
+      } else {
+        queued[priority].push(job);
+        drain();
+      }
     });
   }
 

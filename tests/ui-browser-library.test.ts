@@ -5,6 +5,7 @@ import { dnsQuestions } from '../src/mdns.ts';
 import { startServer } from '../src/server.ts';
 import type {
   Album,
+  Bookmark,
   PlayerDetails,
   PlayerSummary,
   QueuePage,
@@ -27,9 +28,11 @@ import {
   verifyCompact,
   verifyExpanded,
   verifyPlaybackBar,
+  waitForQueueCovers,
 } from './helpers/browser-playback.ts';
 
 type Browser = Awaited<ReturnType<typeof chromium>>;
+type BrowserPage = Pick<Browser, 'send' | 'evaluate' | 'poll'>;
 const origin = 'http://melofon.home';
 const username = 'library-admin';
 const password = 'browser-library-password';
@@ -215,7 +218,7 @@ async function seedMusic(root: string): Promise<void> {
   }
 }
 
-async function resize(browser: Browser, width: number, height: number) {
+async function resize(browser: BrowserPage, width: number, height: number) {
   await browser.send('Emulation.setDeviceMetricsOverride', {
     width,
     height,
@@ -225,7 +228,7 @@ async function resize(browser: Browser, width: number, height: number) {
   await browser.poll(`innerWidth === ${width} && innerHeight === ${height}`);
 }
 
-async function point(browser: Browser, selector: string) {
+async function point(browser: BrowserPage, selector: string) {
   await browser.poll(`(() => {
     const target = document.querySelector(${q(selector)});
     if (!target?.getBoundingClientRect().width) return false;
@@ -244,7 +247,7 @@ async function point(browser: Browser, selector: string) {
   })()`);
 }
 
-async function click(browser: Browser, selector: string) {
+async function click(browser: BrowserPage, selector: string) {
   const at = await point(browser, selector);
   for (const type of ['mousePressed', 'mouseReleased']) {
     await browser.send('Input.dispatchMouseEvent', {
@@ -257,11 +260,11 @@ async function click(browser: Browser, selector: string) {
 }
 
 async function key(
-  browser: Browser,
-  key: 'Tab' | 'Escape' | 'Enter' | 'ArrowUp' | 'ArrowDown',
+  browser: BrowserPage,
+  key: 'Tab' | 'Escape' | 'Enter' | 'ArrowUp' | 'ArrowDown' | 'End',
 ) {
   const virtual =
-    { Tab: 9, Escape: 27, Enter: 13, ArrowUp: 38, ArrowDown: 40 }[key];
+    { Tab: 9, Escape: 27, Enter: 13, ArrowUp: 38, ArrowDown: 40, End: 35 }[key];
   for (const type of [key === 'Enter' ? 'keyDown' : 'rawKeyDown', 'keyUp']) {
     await browser.send('Input.dispatchKeyEvent', {
       type,
@@ -283,7 +286,7 @@ async function fill(browser: Browser, selector: string, text: string) {
   );
 }
 
-async function text(browser: Browser, selector: string, wanted: string) {
+async function text(browser: BrowserPage, selector: string, wanted: string) {
   await browser.poll(
     `document.querySelector(${q(selector)})?.textContent.includes(${
       q(wanted)
@@ -322,7 +325,12 @@ function api(prefix: string, client: Deno.HttpClient, token?: string) {
   ) => Promise<T>;
 }
 
-async function capture(browser: Browser, fixture: string, name: string) {
+async function capture(
+  browser: BrowserPage,
+  fixture: string,
+  name: string,
+  phase = 'p1',
+) {
   const directory = Deno.env.get('TMPDIR');
   assert(directory?.startsWith('/app/.test-tmp/'));
   await browser.evaluate(`document.fonts.ready.then(() => true)`);
@@ -330,7 +338,7 @@ async function capture(browser: Browser, fixture: string, name: string) {
     format: 'png',
   });
   await Deno.writeFile(
-    `${directory}/p1-${fixture}-${name}.png`,
+    `${directory}/${phase}-${fixture}-${name}.png`,
     decodeBase64(png.data),
   );
 }
@@ -486,7 +494,7 @@ async function probeGeometry(browser: Browser) {
   }
 }
 
-async function sortByName(browser: Browser) {
+async function sortByName(browser: BrowserPage) {
   await browser.poll(
     `document.querySelector(${q(sortSelect)})?.matches(':enabled')`,
   );
@@ -659,7 +667,7 @@ async function verifyModes(browser: Browser, prefix: string) {
   await text(browser, grid, albumTitle);
 }
 
-async function menuAction(browser: Browser, label: string) {
+async function menuAction(browser: BrowserPage, label: string) {
   const action = `${panel} .menu-action`;
   await browser.poll(
     `[...document.querySelectorAll(${
@@ -673,6 +681,313 @@ async function menuAction(browser: Browser, label: string) {
   );
   await click(browser, `${action}:nth-child(${index + 1})`);
   await browser.poll(`!document.querySelector(${q(panel)})`);
+}
+
+async function verifyLocalPlayback(
+  prefix: string,
+  active: PlayerSummary,
+  request: ReturnType<typeof api>,
+) {
+  const browser = await chromium();
+  const base = `${prefix}/api/v1`;
+  const url = `${origin}${prefix}/`;
+  const transcode = prefix === '/music';
+  const fixture = prefix ? 'music' : 'root';
+  const picker = '.playback-bar .player-picker';
+  const local = `${panel} .picker-local button`;
+  const openCompact = '.playback-bar [aria-label="Now playing and queue"]';
+  const progress = '.playback-bar [role="slider"][aria-label="Track progress"]';
+  const bookmarkControl =
+    '.now-playing-compact [aria-label="Bookmark position"]';
+  const readQueue = `fetch(${q(`${base}/me/queue`)}).then(r => r.json())`;
+  const audio = 'document.querySelector("audio")';
+  const pause = `${transport}[aria-label="Pause"]`;
+
+  async function selectLocal(page: BrowserPage) {
+    await click(page, picker);
+    await click(page, local);
+    await text(page, picker, 'This browser');
+  }
+  async function bookmarkAction(label: string) {
+    const actions = `${panel} .surface-body > button`;
+    const matches = `() => [...document.querySelectorAll(${
+      q(actions)
+    })].findIndex(b => !b.disabled && b.textContent.trim().startsWith(${
+      q(label)
+    }))`;
+    await browser.poll(`(${matches})() >= 0`);
+    const index = await browser.evaluate<number>(`(${matches})()`);
+    await click(browser, `${actions}:nth-of-type(${index + 1})`);
+  }
+  async function seekFraction(fraction: number) {
+    await point(browser, progress);
+    const at = await browser.evaluate<{ x: number; y: number }>(`(() => {
+      const rect = document.querySelector(${
+      q(`${progress} .range-rail`)
+    }).getBoundingClientRect();
+      return {x: rect.x + rect.width * ${fraction}, y: rect.y + rect.height / 2};
+    })()`);
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await browser.send('Input.dispatchMouseEvent', {
+        ...at,
+        type,
+        button: 'left',
+        clickCount: 1,
+      });
+    }
+  }
+  try {
+    // Both cases play an actual server stream. The subfolder case asks for a
+    // real encoder through HEAD; the app must use that URL for GET and seeking.
+    await browser.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `{
+        const fetchOriginal = window.fetch.bind(window);
+        window.streamRanges = [];
+        window.fetch = async (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : input, location.href);
+          if (!url.pathname.startsWith(${
+        q(`${base}/songs/`)
+      }) || !url.pathname.endsWith('/stream') || init?.method !== 'HEAD') {
+            return fetchOriginal(input, init);
+          }
+          if (window.holdStreamHead) {
+            window.holdStreamHead = false;
+            await new Promise((_resolve, reject) => {
+              window.streamHeadPending = true;
+              init.signal.addEventListener('abort', () => {
+                window.streamHeadAborted = true;
+                reject(init.signal.reason);
+              }, { once: true });
+            });
+          }
+          if (${transcode}) url.searchParams.set('format', 'mp3');
+          const response = await fetchOriginal(url.href, init);
+          window.streamRanges.push(response.headers.get('Accept-Ranges'));
+          return response;
+        };
+      }`,
+    });
+    await resize(browser, 1920, 1200);
+    await browser.send('Page.navigate', { url });
+    await text(browser, '.sign-in h2', 'Sign in');
+    await fill(browser, 'input[name=username]', username);
+    await fill(browser, 'input[name=password]', password);
+    await click(browser, 'form button[type=submit]');
+    await sortByName(browser);
+    await text(browser, grid, albumTitle);
+    assertEquals(await browser.evaluate('isSecureContext'), false);
+    await selectLocal(browser);
+    await click(browser, opener);
+    await menuAction(browser, 'Play now (replaces queue)');
+    await text(browser, '.playback-title', firstSong);
+    await browser.poll(`${audio}.currentTime > 0 && !${audio}.paused`);
+    assertEquals(await browser.evaluate('window.streamRanges'), [
+      transcode ? 'none' : 'bytes',
+    ]);
+    assertEquals(
+      await browser.evaluate(
+        `new URL(${audio}.currentSrc).pathname.startsWith(${
+          q(`${base}/songs/`)
+        })`,
+      ),
+      true,
+    );
+
+    await click(browser, picker);
+    await browser.poll(
+      `document.querySelector(${
+        q(local)
+      })?.getAttribute('aria-pressed') === 'true'`,
+    );
+    assertEquals(
+      await browser.evaluate(`(() => {
+      const trigger = document.querySelector(${q(picker)});
+      const name = trigger.querySelector('.player-picker-name .line-label');
+      const menu = document.querySelector('.player-picker-panel:popover-open');
+      const rows = [...menu.querySelectorAll('.picker-group button[aria-pressed]')];
+      const centerY = ({top, height}) => top + height / 2;
+      const labelBounds = rows.map(row => row.querySelector('.line-label').getBoundingClientRect());
+      const icons = rows.map(row => row.querySelector('svg')?.getBoundingClientRect());
+      const font = element => getComputedStyle(element).fontSize;
+      return {
+        fullName: name.scrollWidth <= name.clientWidth && name.textContent === 'This browser',
+        accessibleName: trigger.getAttribute('aria-label'),
+        aligned: rows.length >= 2 && labelBounds.every((label, i) =>
+          icons[i]?.right < label.left && Math.abs(centerY(icons[i]) - centerY(label)) < 1 &&
+          Math.abs(label.left - labelBounds[0].left) < 1),
+        shellType: [...rows, ...menu.querySelectorAll('h2, h3, .household-track')].every(
+          element => font(element) === font(trigger)),
+      };
+    })()`),
+      {
+        fullName: true,
+        accessibleName: 'Playback player: This browser',
+        aligned: true,
+        shellType: true,
+      },
+    );
+    await capture(browser, fixture, 'picker', 'p3');
+    await click(
+      browser,
+      `${panel} .picker-group[aria-label="Household players"] button[aria-pressed="false"]`,
+    );
+    await text(browser, picker, active.name);
+    await browser.poll(
+      `!!document.querySelector(${
+        q(`${picker} .local-playing-badge`)
+      }) && !${audio}.paused`,
+    );
+    assertEquals(
+      (await request<{ player: PlayerDetails }>(`/players/${active.id}`)).player
+        .state,
+      'playing',
+    );
+    await selectLocal(browser);
+
+    await seekFraction(0.25);
+    if (transcode) {
+      await browser.poll(`(() => {
+        const url = new URL(${audio}.currentSrc);
+        const start = +(url.searchParams.get('startMs') ?? '0');
+        return url.searchParams.get('format') === 'mp3' && start >= 30000 && start < 40000 && start % 1000 === 0 && ${audio}.currentTime > 0;
+      })()`);
+    } else {await browser.poll(
+        `${audio}.currentTime >= 30 && ${audio}.currentTime < 40`,
+      );}
+    await click(browser, openCompact);
+    await text(browser, '.now-playing-compact .playback-queue', secondSong);
+    await browser.poll(
+      `!document.querySelector('.now-playing-compact .speaker-controls, .now-playing-compact [aria-label="Queue actions"]')`,
+    );
+    await waitForQueueCovers(browser, 1);
+    await capture(browser, fixture, 'compact', 'p3');
+    await click(browser, bookmarkControl);
+    await bookmarkAction('Save current position');
+    const bookmarks = `fetch(${q(`${base}/me/bookmarks`)}).then(r => r.json())`;
+    await browser.poll(
+      `${bookmarks}.then(data => data.bookmarks.some(b => b.positionMs >= 30000 && b.positionMs < 50000))`,
+    );
+    await key(browser, 'Escape');
+    await seekFraction(0.10);
+    await browser.poll(
+      `+document.querySelector(${
+        q(progress)
+      })?.getAttribute('aria-valuenow') < 22000`,
+    );
+    await click(browser, bookmarkControl);
+    await bookmarkAction('Jump to');
+    await browser.poll(
+      `+document.querySelector(${
+        q(progress)
+      })?.getAttribute('aria-valuenow') >= 30000`,
+    );
+    await click(browser, bookmarkControl);
+    await bookmarkAction('Remove bookmark');
+    await browser.poll(
+      `${bookmarks}.then(data => data.bookmarks.length === 0)`,
+    );
+    assertEquals(
+      (await request<{ bookmarks: Bookmark[] }>('/me/bookmarks')).bookmarks,
+      [],
+    );
+    await key(browser, 'Escape');
+    await click(
+      browser,
+      '.now-playing-compact [aria-label="Expand now playing"]',
+    );
+    await text(browser, '.now-playing-expanded .playback-queue', secondSong);
+    await browser.poll(
+      `!document.querySelector('.now-playing-expanded .speaker-controls, .now-playing-expanded [aria-label="Queue actions"]')`,
+    );
+    await click(browser, '.expanded-library');
+
+    // Sign in by sharing the same profile/session, but use an actual second
+    // top-level tab, not a distinct browser profile or a mocked channel.
+    const observer = await browser.openTab();
+    await resize(observer, 1280, 900);
+    await observer.send('Page.navigate', { url });
+    await selectLocal(observer);
+    await text(observer, '.playback-title', firstSong);
+    await click(observer, transport);
+    await text(observer, '.toast-host', 'playing in another tab');
+    assertEquals(
+      await observer.evaluate(`${audio}.paused && !${audio}.currentSrc`),
+      true,
+    );
+    await click(observer, picker);
+
+    // End the first track through the audio element's actual playback clock.
+    // A transcode still plays local audio from the rounded final second.
+    await browser.send('Page.bringToFront');
+    await browser.evaluate(`document.querySelector(${q(progress)}).focus()`);
+    await key(browser, 'End');
+    await text(browser, '.playback-title', secondSong);
+    await browser.poll(`!${audio}.paused && ${audio}.currentTime > 0`);
+    await observer.send('Page.bringToFront');
+    await text(observer, `${panel} .household-playing`, secondSong);
+    await browser.send('Page.bringToFront');
+
+    await seekFraction(0.20);
+    await browser.poll(
+      `+document.querySelector(${
+        q(progress)
+      })?.getAttribute('aria-valuenow') > 24000`,
+    );
+    await click(browser, transport);
+    await browser.poll(`${audio}.paused`);
+    await browser.poll(
+      `${readQueue}.then(data => data.queue?.currentIndex === 1 && data.queue?.positionMs > 24000 && data.queue?.songIds?.length === 2)`,
+    );
+    const position = await browser.evaluate<number>(
+      `${readQueue}.then(data => data.queue.positionMs)`,
+    );
+    await browser.send('Page.reload');
+    await selectLocal(browser);
+    await text(browser, '.playback-title', secondSong);
+    await browser.poll(
+      `+document.querySelector(${
+        q(progress)
+      })?.getAttribute('aria-valuenow') === ${position}`,
+    );
+    await click(browser, openCompact);
+    await click(browser, bookmarkControl);
+    await browser.poll(
+      `[...document.querySelectorAll(${q(`${panel} button`)})].some(
+        button => button.textContent.trim() === 'Save current position' && !button.disabled
+      )`,
+    );
+    await key(browser, 'Escape');
+    await key(browser, 'Escape');
+
+    await browser.evaluate('window.holdStreamHead = true');
+    await click(browser, transport);
+    await browser.poll(
+      `window.streamHeadPending && document.querySelector(${
+        q(pause)
+      })?.matches(':enabled')`,
+    );
+    await click(browser, pause);
+    await browser.poll(
+      `window.streamHeadAborted && ${audio}.paused && !${audio}.currentSrc`,
+    );
+    await browser.poll(
+      `document.querySelector(${
+        q(transport)
+      })?.matches('[aria-label="Play"]:enabled')`,
+    );
+    await click(browser, transport);
+    await browser.poll(
+      `!${audio}.paused && ${
+        transcode
+          ? `+new URL(${audio}.currentSrc).searchParams.get('startMs') >= 24000`
+          : `${audio}.currentTime > 24`
+      }`,
+    );
+    assertEquals(browser.exceptions, []);
+    assertEquals(observer.exceptions, []);
+  } finally {
+    await browser.close();
+  }
 }
 
 async function verifyMenus(browser: Browser, fixture: string) {
@@ -1048,6 +1363,9 @@ for (const prefix of ['', '/music']) {
               return !!rendered && rendered !== '0:00';
             })()`);
             await capture(page, fixture, 'artwork');
+            // Start while the shared Artwork preference and household audio
+            // are both still active, before the List and pause checks below.
+            await verifyLocalPlayback(prefix, active, request);
             await click(page, 'button[aria-label="List"]');
             await page.poll(
               `!!document.querySelector('.album-table-row.is-playing .playing-indicator')`,

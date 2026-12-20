@@ -119,7 +119,7 @@ export function MediaItemActions(props: {
         runMediaAction(
           {
             catalog: app.catalog,
-            capturePlayer: app.players.captureQueueTarget,
+            capturePlayer: app.playback().captureQueueTarget,
           },
           action,
           props.item,

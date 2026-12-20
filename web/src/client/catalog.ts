@@ -473,6 +473,15 @@ export function createCatalog(ports: {
     );
   }
 
+  function playlistSongs(id: string): PageReader<Song> {
+    return browse(
+      `/playlists/${encodeURIComponent(id)}/songs`,
+      'songs',
+      {},
+      resolveSong,
+    );
+  }
+
   async function folders(
     libraryIds: LibraryScope,
     path: string,
@@ -585,6 +594,7 @@ export function createCatalog(ports: {
     song,
     cachedSongArtwork: (id: string) => songArtwork.get(id),
     songPlaylists,
+    playlistSongs,
     mix,
     search,
     setStar,

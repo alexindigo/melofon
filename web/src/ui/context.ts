@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'solid-js';
+import type { createBookmarks } from '../client/bookmarks.ts';
 import type { Catalog, LibraryScope } from '../client/catalog.ts';
 import type { Lyrics } from '../client/lyrics.ts';
 import type { NowPlaying } from '../client/now-playing.ts';
@@ -8,6 +9,7 @@ import type { Overlay } from '../client/router.ts';
 import type { Session } from '../client/session.ts';
 import type { createSignIn, ShellRoute } from '../client/shell.ts';
 import type { Speakers } from '../client/speakers.ts';
+import type { PlaybackTarget } from '../protocol/playback.ts';
 import type { Me, PlaybackSong } from '../protocol/types.ts';
 
 export type Management =
@@ -26,6 +28,11 @@ export interface AppBindings {
   account(): Me | null;
   catalog: Catalog;
   players: ReturnType<typeof createPlayers>;
+  playback(): PlaybackTarget;
+  localPlayback: PlaybackTarget;
+  selectPlayback(target: 'local' | 'household', playerId?: string): void;
+  bookmarksAvailable(): boolean;
+  bookmarks: ReturnType<typeof createBookmarks>;
   household: NowPlaying;
   lyrics: Lyrics;
   queue: Queue;
