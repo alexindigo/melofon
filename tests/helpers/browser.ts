@@ -63,8 +63,10 @@ http {
   const start = await new Deno.Command('sudo', { args }).output();
   assert(start.success, new TextDecoder().decode(start.stderr));
   return async function stopIngress() {
+    // Assertions are finished. Don't wait for outstanding media or WebSocket
+    // traffic to drain before releasing this fixture's listener.
     const stop = await new Deno.Command('sudo', {
-      args: [...args, '-s', 'quit'],
+      args: [...args, '-s', 'stop'],
     }).output();
     assert(stop.success, new TextDecoder().decode(stop.stderr));
     const deadline = Date.now() + 5000;
