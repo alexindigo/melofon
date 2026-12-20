@@ -81,11 +81,13 @@ function songReference(song: { id: string }): MediaReference {
   return { kind: 'song', id: song.id };
 }
 
+type MediaActionPorts = {
+  catalog: MediaActionCatalog;
+  capturePlayer(): Enqueue | null;
+};
+
 export async function runMediaAction(
-  ports: {
-    catalog: MediaActionCatalog;
-    capturePlayer(): Enqueue | null;
-  },
+  ports: MediaActionPorts,
   action: MediaAction,
   item: MediaReference,
   scope: LibraryScope,
@@ -109,4 +111,51 @@ export async function runMediaAction(
     throw new Error('No songs are available for this action.');
   }
   await enqueue(references, mediaActions[action].options, signal);
+}
+
+/** Admitted queue intents belong to the session, not to the presenting menu. */
+export function createMediaActions(
+  ports: MediaActionPorts & { reportError(error: unknown): void },
+) {
+  const pending = new Map<string, AbortController>();
+
+  async function run(
+    action: MediaAction,
+    item: MediaReference,
+    scope: LibraryScope,
+  ): Promise<void> {
+    const key = JSON.stringify([
+      item.kind,
+      ...(item.kind === 'folder' ? [item.libraryId, item.path] : [item.id]),
+      scope,
+    ]);
+    if (pending.has(key)) {
+      ports.reportError(
+        new Error('A queue action for this item is still in progress.'),
+      );
+      return;
+    }
+    const request = new AbortController();
+    pending.set(key, request);
+    try {
+      await runMediaAction(
+        ports,
+        action,
+        { ...item },
+        [...scope],
+        request.signal,
+      );
+    } catch (error) {
+      if (!request.signal.aborted) ports.reportError(error);
+    } finally {
+      if (pending.get(key) === request) pending.delete(key);
+    }
+  }
+
+  function reset(): void {
+    for (const request of pending.values()) request.abort();
+    pending.clear();
+  }
+
+  return { run, reset };
 }

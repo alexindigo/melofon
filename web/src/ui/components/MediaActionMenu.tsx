@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, Show } from 'solid-js';
+import { For, Show } from 'solid-js';
 import { type MediaAction, mediaActions } from '../../client/media-actions.ts';
 import type { Personal } from '../../protocol/types.ts';
 import { Menu } from '../primitives/Menu.tsx';
@@ -10,46 +10,29 @@ const actions = Object.keys(mediaActions) as MediaAction[];
 export function MediaActionMenu(props: {
   title: string;
   instantMix: boolean;
-  run(action: MediaAction, signal: AbortSignal): Promise<void>;
+  run(action: MediaAction): void;
   error(error: unknown): void;
   personal?: Personal | null;
+  personalWriting: boolean;
   onStar?(starred: boolean): Promise<void>;
   onRate?(rating: number | null): Promise<void>;
 }) {
-  const [writing, setWriting] = createSignal(false);
-  let current: AbortController | undefined;
-
-  async function perform(
-    action: MediaAction,
-    close: () => void,
-  ): Promise<void> {
-    if (current) return;
-    const request = current = new AbortController();
-    try {
-      // Closing first hands focus back before the queue operation can refresh the view.
-      close();
-      await props.run(action, request.signal);
-    } catch (error) {
-      if (!request.signal.aborted) props.error(error);
-    } finally {
-      current = undefined;
-    }
+  function perform(action: MediaAction, close: () => void): void {
+    // Hand focus back before the queue operation can refresh the view.
+    close();
+    props.run(action);
   }
 
   async function write(
     operation: () => Promise<void> | undefined,
   ): Promise<void> {
-    if (writing()) return;
-    setWriting(true);
+    if (props.personalWriting) return;
     try {
       await operation();
     } catch (error) {
       props.error(error);
-    } finally {
-      setWriting(false);
     }
   }
-  onCleanup(() => current?.abort());
 
   return (
     <Menu icon='dots' label={`Actions for ${props.title}`} title={props.title}>
@@ -62,7 +45,7 @@ export function MediaActionMenu(props: {
                   type='button'
                   class='menu-action'
                   autofocus={action === 'play'}
-                  onClick={() => void perform(action, close)}
+                  onClick={() => perform(action, close)}
                 >
                   {mediaActions[action].label}
                 </button>
@@ -73,7 +56,7 @@ export function MediaActionMenu(props: {
             <div class='media-personal'>
               <StarButton
                 starred={props.personal!.isStarred}
-                disabled={writing()}
+                disabled={props.personalWriting}
                 onChange={(starred) =>
                   void write(() =>
                     props.onStar?.(starred)
@@ -81,7 +64,7 @@ export function MediaActionMenu(props: {
               />
               <RatingStars
                 rating={props.personal!.rating}
-                disabled={writing()}
+                disabled={props.personalWriting}
                 onChange={(rating) => void write(() => props.onRate?.(rating))}
               />
             </div>

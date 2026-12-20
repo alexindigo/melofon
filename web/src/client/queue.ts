@@ -7,6 +7,7 @@ import type {
   QueuePage,
 } from '../protocol/types.ts';
 import type { ApiClient, ApiOptions } from './api.ts';
+import type { ArtworkCache } from './artwork-cache.ts';
 import { resolveArtwork } from './catalog-query.ts';
 import type { EventBus } from './events.ts';
 import { createState, type StateFactory } from './state.ts';
@@ -69,7 +70,6 @@ function appendPage(before: QueuePage, next: QueuePage): QueuePage | undefined {
 }
 
 type QueueView = QueuePage['view'];
-type ArtReference = Extract<QueueItem['reference'], { id: string }>;
 interface QueueState {
   page: QueuePage | null;
   loading: boolean;
@@ -90,13 +90,11 @@ const empty: QueueState = {
 export function createQueue(ports: {
   api: ApiClient;
   events: Pick<EventBus, 'onChanged' | 'onReconnect'>;
-  cachedArtwork?(reference: ArtReference): Artwork | null | undefined;
+  covers: ArtworkCache;
   factory?: StateFactory;
 }) {
-  const { api } = ports;
+  const { api, covers } = ports;
   const store = (ports.factory ?? createState)(empty);
-  const covers = new Map<string, Artwork | null>();
-  let artGeneration = api.generation;
   let generation = api.generation;
   let playerId: string | null = null;
   let view: QueueView = 'upNext';
@@ -342,16 +340,10 @@ export function createQueue(ports: {
     reference: QueueItem['reference'],
     signal?: AbortSignal,
   ): Promise<Artwork | null> {
-    if (!('id' in reference)) return null;
-    const at = api.generation;
-    if (artGeneration !== at) {
-      artGeneration = at;
-      covers.clear();
-    }
-    const known = ports.cachedArtwork?.(reference);
+    if (!('id' in reference) || signal?.aborted) return null;
+    const admission = covers.capture(signal);
+    const known = covers.known(reference);
     if (known !== undefined) return known;
-    const key = `${reference.kind}:${reference.id}`;
-    if (covers.has(key)) return covers.get(key) ?? null;
     const song = reference.kind === 'song';
     const { data, url } = await api.request<
       Record<string, { artwork: Artwork | null }>
@@ -363,18 +355,10 @@ export function createQueue(ports: {
     );
     const art =
       resolveArtwork(data[song ? 'song' : 'radioStation'], url).artwork;
-    if (api.generation === at) {
-      covers.set(key, art);
-      if (covers.size > 256) covers.delete(covers.keys().next().value!);
-    }
-    return art;
+    return admission.detail(reference, art);
   }
 
   const unwatch = ports.events.onChanged((changes) => {
-    if (
-      changes.libraries?.aspects.includes('catalog') ||
-      changes['radio-stations']
-    ) covers.clear();
     const id = playerId;
     if (
       id &&
@@ -387,7 +371,6 @@ export function createQueue(ports: {
 
   function dispose(): void {
     show(null);
-    covers.clear();
     unwatch();
     unlisten();
   }
@@ -410,6 +393,7 @@ export function createQueue(ports: {
     cancelDrag,
     drop,
     artwork,
+    artworkRevision: covers.revision,
     dispose,
   };
 }

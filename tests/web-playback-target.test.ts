@@ -1,4 +1,5 @@
 import { assert, assertEquals, assertThrows } from '@std/assert';
+import { createArtworkCache } from '../web/src/client/artwork-cache.ts';
 import { createPlayersTarget } from '../web/src/client/players-target.ts';
 import { createPlayers } from '../web/src/client/players.ts';
 import { createQueue } from '../web/src/client/queue.ts';
@@ -15,7 +16,10 @@ Deno.test('household target exposes the live player, server clock and queue', as
     remembered: () => null,
     remember() {},
   });
-  const queue = createQueue(fixture);
+  const queue = createQueue({
+    ...fixture,
+    covers: createArtworkCache(fixture),
+  });
   let clockOffset = 100;
   const target = createPlayersTarget(players, queue, () => clockOffset);
   assertEquals(target.position(1000), 0);

@@ -12,14 +12,13 @@ import { hasFeature, hasRight } from '../protocol/capabilities.ts';
 import type {
   Album,
   Artist,
-  Artwork,
   Me,
-  Personal,
   Playlist,
   Server,
   Song,
 } from '../protocol/types.ts';
 import type { ApiClient } from './api.ts';
+import type { ArtworkCache } from './artwork-cache.ts';
 import {
   catalogUrl,
   libraryParam,
@@ -28,6 +27,7 @@ import {
   resolveArtwork,
 } from './catalog-query.ts';
 import type { Clock, EventBus } from './events.ts';
+import { createRefreshSettlement } from './refresh-settlement.ts';
 import { createSearch } from './search.ts';
 import { createState, type StateFactory } from './state.ts';
 
@@ -75,7 +75,8 @@ type PageReader<T> = (
   signal: AbortSignal,
 ) => Promise<CatalogPage<T>>;
 type Reader<T> = (signal: AbortSignal) => Promise<T>;
-type Watcher = (read: () => void, reset: () => void) => () => void;
+type Refresh = () => Promise<void> | undefined;
+type Watcher = (read: Refresh, reset: () => void) => () => void;
 
 export function mediaPath(kind: MediaKind, id: string): string {
   return `/${kind}s/${encodeURIComponent(id)}`;
@@ -106,12 +107,14 @@ export function groupDiscs(album: AlbumDetail) {
 function createRead<T>(factory: StateFactory, api: ApiClient, watch: Watcher) {
   const empty = { data: null as T | null, busy: false, error: null as unknown };
   const store = factory(empty);
+  const settlement = createRefreshSettlement();
   let pending: AbortController | undefined;
   let retry: Reader<T> | undefined;
 
   function cancel(): void {
     pending?.abort();
     pending = undefined;
+    settlement.settle();
     store.update(empty);
   }
 
@@ -131,6 +134,7 @@ function createRead<T>(factory: StateFactory, api: ApiClient, watch: Watcher) {
     } finally {
       if (current()) {
         pending = undefined;
+        settlement.settle();
         store.update({ busy: false });
       }
     }
@@ -143,7 +147,10 @@ function createRead<T>(factory: StateFactory, api: ApiClient, watch: Watcher) {
   }
 
   function refresh(): Promise<void> | undefined {
-    if (retry) return run(retry);
+    if (!retry) return;
+    const done = settlement.wait();
+    void run(retry);
+    return done;
   }
 
   function clear(): void {
@@ -233,6 +240,7 @@ function createPager<T>(factory: StateFactory, api: ApiClient, watch: Watcher) {
 
 export function createCatalog(ports: {
   api: ApiClient;
+  artwork: ArtworkCache;
   events: Pick<EventBus, 'onChanged' | 'onReconnect'>;
   clock: Pick<Clock, 'after'>;
   server(): Server | null;
@@ -240,23 +248,25 @@ export function createCatalog(ports: {
   seed(): string;
   factory?: StateFactory;
 }) {
-  const { api } = ports;
+  const { api, artwork } = ports;
   const factory = ports.factory ?? createState;
-  const watchers = new Map<() => void, () => void>();
-  const songArtwork = new Map<string, Artwork | null>();
+  const watchers = new Map<Refresh, () => void>();
+  const personalWrites = factory({
+    pending: new Map<string, AbortController>(),
+  });
   let generation: number | null = null;
 
-  function resolveSong(song: Song, url: string): Song {
+  function resolveSong(
+    song: Song,
+    url: string,
+    admission: ReturnType<ArtworkCache['capture']>,
+  ): Song {
     const resolved = resolveArtwork(song, url);
-    songArtwork.delete(song.id);
-    songArtwork.set(song.id, resolved.artwork);
-    if (songArtwork.size > 256) {
-      songArtwork.delete(songArtwork.keys().next().value!);
-    }
+    admission.song(song.id, resolved.artwork);
     return resolved;
   }
 
-  function watch(read: () => void, reset: () => void): () => void {
+  function watch(read: Refresh, reset: () => void): () => void {
     watchers.set(read, reset);
     return () => watchers.delete(read);
   }
@@ -269,9 +279,9 @@ export function createCatalog(ports: {
     return createPager<T>(factory, api, watch);
   }
 
-  function refresh(): void {
+  async function refresh(): Promise<void> {
     if (generation !== api.generation) return;
-    for (const read of watchers.keys()) read();
+    await Promise.all([...watchers.keys()].map((read) => read()));
   }
 
   const libraries = resource<Library[]>();
@@ -292,7 +302,10 @@ export function createCatalog(ports: {
 
   function reset(): void {
     generation = null;
-    songArtwork.clear();
+    for (const request of personalWrites.state.pending.values()) {
+      request.abort();
+    }
+    personalWrites.update({ pending: new Map() });
     for (const clear of watchers.values()) clear();
   }
 
@@ -300,16 +313,21 @@ export function createCatalog(ports: {
     path: string,
     key: K,
     params: QueryParams,
-    resolve?: (item: T, url: string) => T,
+    resolve?: (
+      item: T,
+      url: string,
+      admission: ReturnType<ArtworkCache['capture']>,
+    ) => T,
   ): PageReader<T> {
     return async function readPage(offset, signal) {
+      const admission = artwork.capture(signal);
       const { data, url } = await api.request<IndexedPage<K, T>>(
         catalogUrl(path, { ...params, offset }),
         { signal },
       );
       return {
         items: resolve
-          ? data[key].map((item) => resolve(item, url))
+          ? data[key].map((item) => resolve(item, url, admission))
           : data[key],
         offset: data.offset,
         total: data.total,
@@ -378,6 +396,7 @@ export function createCatalog(ports: {
     libraryIds: LibraryScope,
     signal?: AbortSignal,
   ): Promise<AlbumDetail> {
+    const admission = artwork.capture(signal);
     const { data, url } = await api.request<{ album: AlbumDetail }>(
       catalogUrl(mediaPath('album', id), {
         libraryId: libraryParam(libraryIds),
@@ -386,7 +405,7 @@ export function createCatalog(ports: {
     );
     return {
       ...resolveArtwork(data.album, url),
-      songs: data.album.songs.map((song) => resolveSong(song, url)),
+      songs: data.album.songs.map((song) => resolveSong(song, url, admission)),
     };
   }
 
@@ -428,11 +447,12 @@ export function createCatalog(ports: {
     libraryIds: LibraryScope,
     signal?: AbortSignal,
   ): Promise<Song[]> {
+    const admission = artwork.capture(signal);
     const { data, url } = await api.request<CollectionPage<'songs', Song>>(
       catalogUrl(path, { libraryId: libraryParam(libraryIds) }),
       { signal },
     );
-    return data.songs.map((song) => resolveSong(song, url));
+    return data.songs.map((song) => resolveSong(song, url, admission));
   }
 
   function topSongs(
@@ -457,11 +477,12 @@ export function createCatalog(ports: {
   }
 
   async function song(id: string, signal?: AbortSignal): Promise<Song> {
+    const admission = artwork.capture(signal);
     const { data, url } = await api.request<{ song: Song }>(
       mediaPath('song', id),
       { signal },
     );
-    return resolveSong(data.song, url);
+    return resolveSong(data.song, url, admission);
   }
 
   function songPlaylists(id: string): PageReader<Playlist> {
@@ -488,6 +509,7 @@ export function createCatalog(ports: {
     offsets: { folderOffset?: number; songOffset?: number },
     signal?: AbortSignal,
   ): Promise<FolderResults> {
+    const admission = artwork.capture(signal);
     const params = {
       libraryId: libraryParam(libraryIds),
       path: path || undefined,
@@ -501,45 +523,69 @@ export function createCatalog(ports: {
       ...data,
       songs: {
         ...data.songs,
-        songs: data.songs.songs.map((row) => resolveSong(row, url)),
+        songs: data.songs.songs.map((row) => resolveSong(row, url, admission)),
       },
     };
   }
 
-  async function setStar(
+  function personalWriting(kind: MediaKind, id: string): boolean {
+    return personalWrites.state.pending.has(mediaPath(kind, id));
+  }
+
+  async function writePersonal(
+    kind: MediaKind,
+    id: string,
+    field: 'star' | 'rating',
+    method: 'PUT' | 'DELETE',
+    body?: { rating: number | null },
+  ): Promise<void> {
+    const at = api.generation;
+    const key = mediaPath(kind, id);
+    if (
+      generation !== at || personalWriting(kind, id) ||
+      !hasFeature(ports.server(), 'personal') || !supportsPersonal(kind, id)
+    ) return;
+    const request = new AbortController();
+    personalWrites.update({
+      pending: new Map(personalWrites.state.pending).set(key, request),
+    });
+    function current(): boolean {
+      return api.generation === at &&
+        personalWrites.state.pending.get(key) === request;
+    }
+    try {
+      await api.request(`${key}/${field}`, {
+        method,
+        body,
+        priority: 'interactive',
+        signal: request.signal,
+      });
+      if (current()) await refresh();
+    } catch (error) {
+      if (current()) throw error;
+    } finally {
+      if (personalWrites.state.pending.get(key) === request) {
+        const pending = new Map(personalWrites.state.pending);
+        pending.delete(key);
+        personalWrites.update({ pending });
+      }
+    }
+  }
+
+  function setStar(
     kind: MediaKind,
     id: string,
     starred: boolean,
   ): Promise<void> {
-    if (
-      generation !== api.generation ||
-      !hasFeature(ports.server(), 'personal') || !supportsPersonal(kind, id)
-    ) return;
-    await api.request<{ personal: Personal } | undefined>(
-      `${mediaPath(kind, id)}/star`,
-      {
-        method: starred ? 'PUT' : 'DELETE',
-        priority: 'interactive',
-      },
-    );
-    refresh();
+    return writePersonal(kind, id, 'star', starred ? 'PUT' : 'DELETE');
   }
 
-  async function setRating(
+  function setRating(
     kind: MediaKind,
     id: string,
     rating: number | null,
   ): Promise<void> {
-    if (
-      generation !== api.generation ||
-      !hasFeature(ports.server(), 'personal') || !supportsPersonal(kind, id)
-    ) return;
-    await api.request<{ personal: Personal }>(`${mediaPath(kind, id)}/rating`, {
-      method: 'PUT',
-      body: { rating },
-      priority: 'interactive',
-    });
-    refresh();
+    return writePersonal(kind, id, 'rating', 'PUT', { rating });
   }
 
   async function addLibrary(name: string, path: string): Promise<void> {
@@ -552,7 +598,7 @@ export function createCatalog(ports: {
       body: { name, path },
       priority: 'interactive',
     });
-    refresh();
+    void refresh();
   }
 
   function search() {
@@ -560,9 +606,8 @@ export function createCatalog(ports: {
   }
 
   const releaseChanges = ports.events.onChanged(function invalidate(changes) {
-    if (changes.libraries?.aspects.includes('catalog')) songArtwork.clear();
     if (changes.personal || changes.libraries?.aspects.includes('catalog')) {
-      refresh();
+      void refresh();
     }
   });
   const releaseReconnect = ports.events.onReconnect(refresh);
@@ -592,11 +637,11 @@ export function createCatalog(ports: {
     artistInfo,
     topSongs,
     song,
-    cachedSongArtwork: (id: string) => songArtwork.get(id),
     songPlaylists,
     playlistSongs,
     mix,
     search,
+    personalWriting,
     setStar,
     setRating,
     addLibrary,
