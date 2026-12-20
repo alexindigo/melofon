@@ -532,6 +532,13 @@ export function createLocalPlayer(ports: {
       positionMs: currentIndex < 0 ? 0 : position(),
     };
   }
+  async function editQueue(entries: SavedOccurrence[]) {
+    const result = await saved.write(selection(entries));
+    if (result === undefined) {
+      throw new Error('The saved queue could not be updated. Try again.');
+    }
+    return result;
+  }
   async function move(id: string, index: number) {
     const entries = [...saved.state.entries];
     const from = entries.findIndex((entry) => entry.id === id);
@@ -539,7 +546,7 @@ export function createLocalPlayer(ports: {
       return;
     }
     entries.splice(index, 0, ...entries.splice(from, 1));
-    return await saved.write(selection(entries));
+    return await editQueue(entries);
   }
 
   const queue: PlaybackQueue = {
@@ -596,9 +603,7 @@ export function createLocalPlayer(ports: {
     },
     move,
     remove(id) {
-      return saved.write(
-        selection(saved.state.entries.filter((entry) => entry.id !== id)),
-      );
+      return editQueue(saved.state.entries.filter((entry) => entry.id !== id));
     },
     beginDrag(id) {
       if (saved.state.writing || view.state.dragging) return false;

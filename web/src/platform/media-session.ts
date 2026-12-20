@@ -2,7 +2,7 @@ import type {
   PlaybackDetails,
   TransportCommand,
 } from '../protocol/playback.ts';
-import type { Artwork } from '../protocol/types.ts';
+import type { Artwork, PlaybackSong } from '../protocol/types.ts';
 
 export function createMediaSession(session: MediaSession | undefined, ports: {
   command(command: TransportCommand): void;
@@ -28,29 +28,32 @@ export function createMediaSession(session: MediaSession | undefined, ports: {
         ports.seek(ports.position() + (seekOffset ?? 10) * 1000),
     ],
   ];
-  let current: string | undefined;
+  let current: PlaybackSong | null = null;
+  let artworkUrl: string | undefined;
   return (player: PlaybackDetails | null, art: Artwork | null) => {
     if (!session) return;
     const song = player?.current?.kind === 'song' ? player.current.song : null;
-    if (song?.id !== current) {
+    const cover = song ? art?.url : undefined;
+    if (song !== current || cover !== artworkUrl) {
       if (typeof MediaMetadata !== 'undefined') {
         session.metadata = song
           ? new MediaMetadata({
             title: song.label,
             album: song.albumLabel ?? '',
             artist: song.artistLabel,
-            artwork: art ? [{ src: art.url }] : [],
+            artwork: cover ? [{ src: cover }] : [],
           })
           : null;
       }
-      if (!song || !current) {
+      if (!!song !== !!current) {
         for (const [action, handler] of handlers) {
           try {
             session.setActionHandler(action, song ? handler : null);
           } catch { /* optional action */ }
         }
       }
-      current = song?.id;
+      current = song;
+      artworkUrl = cover;
     }
     session.playbackState = player?.state === 'playing'
       ? 'playing'

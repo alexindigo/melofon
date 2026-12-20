@@ -89,7 +89,7 @@ export function TransportControls() {
         class='transport-play'
         icon={active() ? 'pause' : 'play'}
         label={active() ? 'Pause' : 'Play'}
-        disabled={blocked()}
+        disabled={blocked() && !(target().kind === 'local' && active())}
         onClick={() => command(active() ? 'pause' : 'play')}
       />
       <IconButton

@@ -207,6 +207,47 @@ Deno.test('Web API: queue priorities, reserved interactive slots, cache policy a
   await Promise.all([...bg, ...actions]);
 });
 
+Deno.test('Web API: an unload keepalive reaches fetch immediately under load', async () => {
+  const calls: { init: RequestInit; respond: (response: Response) => void }[] =
+    [];
+  const api = createApiClient({
+    baseUri: BASE,
+    onUnauthorized() {},
+    fetch(_url, init) {
+      const reply = Promise.withResolvers<Response>();
+      calls.push({ init, respond: reply.resolve });
+      return reply.promise;
+    },
+  });
+  const active = Array.from(
+    { length: 6 },
+    () => api.request('/me', { priority: 'interactive' }),
+  );
+  assertEquals(calls.length, 6);
+  const queued = api.request('/me', { priority: 'interactive' });
+  const save = api.request('/me/queue', {
+    method: 'PUT',
+    priority: 'interactive',
+    body: { positionMs: 1234 },
+    keepalive: true,
+  });
+  assertEquals(calls.length, 7);
+  assertEquals(calls[6].init.keepalive, true);
+  assertEquals(calls[6].init.body, '{"positionMs":1234}');
+  calls[6].respond(new Response(null, { status: 204 }));
+  await save;
+  await settle();
+  assertEquals(calls.length, 7);
+  calls[0].respond(new Response(null, { status: 204 }));
+  await active[0];
+  await settle();
+  assertEquals(calls.length, 8);
+  for (const call of calls.slice(1)) {
+    call.respond(new Response(null, { status: 204 }));
+  }
+  await Promise.all([...active, queued]);
+});
+
 Deno.test('Web API: stale completions cannot leak data or trigger a current session loss', async () => {
   const late = Promise.withResolvers<Response>();
   let unauthorized = 0;

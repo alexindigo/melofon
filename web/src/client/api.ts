@@ -223,8 +223,15 @@ export function createApiClient(ports: {
       }
       options.signal?.addEventListener('abort', forwardAbort, { once: true });
       signal.addEventListener('abort', abandon, { once: true });
-      queued[priority].push(job);
-      drain();
+      if (options.keepalive) {
+        // Hand unload requests to fetch before returning to the event loop.
+        // They still count as active and remain fenced by session generation.
+        active.add(job);
+        void run(job);
+      } else {
+        queued[priority].push(job);
+        drain();
+      }
     });
   }
 

@@ -700,6 +700,7 @@ async function verifyLocalPlayback(
     '.now-playing-compact [aria-label="Bookmark position"]';
   const readQueue = `fetch(${q(`${base}/me/queue`)}).then(r => r.json())`;
   const audio = 'document.querySelector("audio")';
+  const pause = `${transport}[aria-label="Pause"]`;
 
   async function selectLocal(page: BrowserPage) {
     await click(page, picker);
@@ -747,6 +748,16 @@ async function verifyLocalPlayback(
         q(`${base}/songs/`)
       }) || !url.pathname.endsWith('/stream') || init?.method !== 'HEAD') {
             return fetchOriginal(input, init);
+          }
+          if (window.holdStreamHead) {
+            window.holdStreamHead = false;
+            await new Promise((_resolve, reject) => {
+              window.streamHeadPending = true;
+              init.signal.addEventListener('abort', () => {
+                window.streamHeadAborted = true;
+                reject(init.signal.reason);
+              }, { once: true });
+            });
           }
           if (${transcode}) url.searchParams.set('format', 'mp3');
           const response = await fetchOriginal(url.href, init);
@@ -908,6 +919,32 @@ async function verifyLocalPlayback(
       `+document.querySelector(${
         q(progress)
       })?.getAttribute('aria-valuenow') === ${position}`,
+    );
+    await click(browser, openCompact);
+    await click(browser, bookmarkControl);
+    await browser.poll(
+      `[...document.querySelectorAll(${q(`${panel} button`)})].some(
+        button => button.textContent.trim() === 'Save current position' && !button.disabled
+      )`,
+    );
+    await key(browser, 'Escape');
+    await key(browser, 'Escape');
+
+    await browser.evaluate('window.holdStreamHead = true');
+    await click(browser, transport);
+    await browser.poll(
+      `window.streamHeadPending && document.querySelector(${
+        q(pause)
+      })?.matches(':enabled')`,
+    );
+    await click(browser, pause);
+    await browser.poll(
+      `window.streamHeadAborted && ${audio}.paused && !${audio}.currentSrc`,
+    );
+    await browser.poll(
+      `document.querySelector(${
+        q(transport)
+      })?.matches('[aria-label="Play"]:enabled')`,
     );
     await click(browser, transport);
     await browser.poll(

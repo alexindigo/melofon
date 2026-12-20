@@ -38,7 +38,10 @@ export function createAudio(
   }
 
   function ungained() {
-    if (!graph) return;
+    if (!graph) {
+      applyGain();
+      return;
+    }
     const previous = element;
     const url = previous.getAttribute('src');
     const position = previous.readyState

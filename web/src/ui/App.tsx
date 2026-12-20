@@ -82,8 +82,11 @@ function SignedInApp() {
     (id) => void app.localPlayback.queue.show(id),
   );
   createEffect(
-    () =>
-      visible() && app.bookmarksAvailable() ? app.playing()?.id ?? null : null,
+    () => {
+      if (!visible() || !app.bookmarksAvailable()) return null;
+      const current = app.playback().state.player?.current;
+      return current?.kind === 'song' ? current.song.id : null;
+    },
     (id) => void app.bookmarks.show(id),
   );
   createEffect(

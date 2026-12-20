@@ -71,6 +71,8 @@ for (const direct of [true, false]) {
     let url = '';
     let playing = false;
     let deferPosition: ((complete: () => void) => void) | undefined;
+    let finishRead: (() => void) | undefined;
+    let holdRead = false;
     let ended: (() => void) | undefined;
     const saves: { position: number; keepalive: boolean }[] = [];
     const api = {
@@ -102,7 +104,8 @@ for (const direct of [true, false]) {
               queue: body ??
                 { songIds: ['a', 'a'], currentIndex: 1, positionMs: 3456 },
             });
-          if (body && deferPosition) deferPosition(complete);
+          if (!body && holdRead) finishRead = complete;
+          else if (body && deferPosition) deferPosition(complete);
           else complete();
         } else if (options?.method === 'HEAD') {
           request.reply(undefined, {
@@ -162,6 +165,34 @@ for (const direct of [true, false]) {
     local.start('user');
     await queue.start();
     assertEquals(local.target.position(clock.now()), 3456);
+    const [first, second] = queue.state.entries;
+    const localQueue = local.target.queue;
+    holdRead = true;
+    const refreshing = localQueue.refresh();
+    holdRead = false;
+    try {
+      await assertRejects(
+        () => localQueue.remove(first.id),
+        Error,
+        'Try again',
+      );
+      await assertRejects(
+        async () => await localQueue.move(first.id, 1),
+        Error,
+        'Try again',
+      );
+      assertEquals(localQueue.beginDrag(first.id), true);
+      await assertRejects(
+        async () => await localQueue.drop(second.id),
+        Error,
+        'Try again',
+      );
+      assertEquals(localQueue.state.dragging, null);
+      assertEquals(saves.length, 0);
+    } finally {
+      finishRead!();
+      await refreshing;
+    }
     const claiming = local.target.command('play');
     await local.target.command('pause');
     clock.tick(150);
