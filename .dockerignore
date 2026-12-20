@@ -1,5 +1,6 @@
 .git
-node_modules
+**/node_modules
+web/dist
 .test-tmp
 data
 .env

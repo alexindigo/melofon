@@ -472,7 +472,7 @@ Deno.test('base URL setup Origin: configured full origin accepted, path-only and
     }
   }));
 
-Deno.test('base URL: real default listen strips once before mounts, aliases, core and hello; own ports stay at root', () =>
+Deno.test('base URL: real default listen canonicalizes the UI root and strips once; own ports stay at root', () =>
   temp(async (dir) => {
     const f = await boot(dir, { MELOFON_BASE_URL: '/music' });
     try {
@@ -480,9 +480,22 @@ Deno.test('base URL: real default listen strips once before mounts, aliases, cor
       assertEquals(redirect.status, 302);
       assertEquals(redirect.headers.get('location'), '/music/');
       await redirect.body?.cancel();
-      for (const path of ['/music', '/music/']) {
-        assertEquals(await (await f.request(path)).text(), 'Hello World!\n');
+      for (const method of ['GET', 'HEAD']) {
+        const canonical = await f.request('/music?source=probe', { method });
+        assertEquals(canonical.status, 302);
+        assertEquals(canonical.headers.get('location'), '/music/?source=probe');
+        await canonical.body?.cancel();
       }
+      const page = await f.request('/music/');
+      assertEquals(page.status, 200);
+      const built = await Deno.readTextFile('web/dist/index.html').catch(
+        (error) => {
+          if (error instanceof Deno.errors.NotFound) return 'Hello World!\n';
+          throw error;
+        },
+      );
+      assertEquals(await page.text(), built);
+      await missing(await f.request('/music', { method: 'POST' }));
       for (const path of ['/_/health', '/music/_/health']) {
         const response = await f.request(path, {
           headers: { Forwarded: 'for=127.0.0.1' },
@@ -800,6 +813,18 @@ Deno.test('base URL: setup is reachable under the seeded prefix and survives the
     });
     try {
       assert(f.server.setupMode);
+      const headers = { Accept: 'text/html' };
+      const root = await f.request('/music/', { headers });
+      assertEquals(root.status, 302);
+      assertEquals(root.headers.get('location'), '/music/setup');
+      await root.body?.cancel();
+      await missing(await f.request('/music/'));
+      const html = await f.request('/music/setup', { headers });
+      assertEquals(
+        html.headers.get('content-type'),
+        'text/html; charset=utf-8',
+      );
+      assertStringIncludes(await html.text(), '<h1>Melofon setup</h1>');
       const probe = await f.request('/music/setup');
       assertEquals(probe.status, 200);
       assertEquals(await probe.json(), { setupRequired: true });

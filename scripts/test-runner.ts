@@ -68,12 +68,17 @@ export function parseSummary(text: string) {
     : undefined;
 }
 
-async function command(cmd: string, args: string[]) {
+async function command(
+  cmd: string,
+  args: string[],
+  options: { cwd?: string; env?: Record<string, string> } = {},
+) {
   const status = await new Deno.Command(cmd, {
     args,
     stdout: 'inherit',
     stderr: 'inherit',
-    env: { NO_COLOR: '1' },
+    cwd: options.cwd,
+    env: { NO_COLOR: '1', ...options.env },
   }).spawn().status;
   if (!status.success) {
     throw new Error(`${cmd} ${args.join(' ')}: exit ${status.code}`);
@@ -92,6 +97,10 @@ export async function cacheEntries(root = '.'): Promise<string[]> {
         (directory === '' && entry.name === 'data')
       ) continue;
       const path = directory ? `${directory}/${entry.name}` : entry.name;
+      if (
+        path.startsWith('web/') && path !== 'web/src' &&
+        !/^web\/src\/(?:protocol|client)(?:\/|$)/.test(path)
+      ) continue;
       if (entry.isDirectory) await visit(path);
       else if (entry.isFile && /\.(?:[cm]?ts|tsx)$/.test(entry.name)) {
         entries.push(path);
@@ -199,11 +208,26 @@ type Result = {
 async function testFiles(): Promise<string[]> {
   const files: string[] = [];
   for await (const entry of Deno.readDir('tests')) {
-    if (entry.isFile && entry.name.endsWith('.ts')) {
+    if (
+      entry.isFile && entry.name.endsWith('.ts') &&
+      !/-browser-.*\.test\.ts$/.test(entry.name)
+    ) {
       files.push(`tests/${entry.name}`);
     }
   }
   return files.sort();
+}
+
+async function prepareWeb() {
+  // Only the backend cache is archived for the offline shards and Chromium.
+  const env = { DENO_DIR: `${Deno.cwd()}/.test-tmp/web-deno` };
+  const deno = Deno.execPath();
+  const config = ['--config', 'web/deno.json'];
+  await command(deno, ['install', '--frozen'], { cwd: 'web', env });
+  await command(deno, ['fmt', ...config, '--check', 'web'], { env });
+  await command(deno, ['lint', ...config, 'web'], { env });
+  await command(deno, ['task', ...config, '--cwd', 'web', 'check'], { env });
+  await command(deno, ['task', 'build:web'], { env });
 }
 
 async function prepare(
@@ -214,11 +238,10 @@ async function prepare(
 ) {
   await command(Deno.execPath(), ['task', 'check']);
   await command(Deno.execPath(), ['check', 'scripts/test-runner.ts']);
+  await prepareWeb();
   if (Deno.args.includes('--check-only')) return;
-  // The browser job runs this file separately; still check and cache it.
-  const files = (await testFiles()).filter((file) =>
-    file !== 'tests/api-browser-media.test.ts'
-  );
+  // Browser cases are checked and cached above/below, but have their own gate.
+  const files = await testFiles();
   const changes = changesFile
     ? (await Deno.readTextFile(changesFile)).split('\0').filter(Boolean)
     : undefined;

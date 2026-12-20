@@ -10,6 +10,7 @@ export interface SetupContext {
     };
     state: { getTyped(key: string): Promise<unknown> };
     setup: {
+      acceptsHtml(request: Pick<Request, 'headers'>): boolean;
       create(
         input: {
           code: string;

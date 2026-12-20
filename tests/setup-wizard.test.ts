@@ -1,4 +1,9 @@
-import { assert, assertEquals, assertRejects } from '@std/assert';
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from '@std/assert';
 import { startServer } from '../src/server.ts';
 import { createLogger } from '../src/logging.ts';
 import { createTermination } from '../src/restart.ts';
@@ -126,9 +131,45 @@ Deno.test('setup: only setup hats serve, log-only code, completed response then 
           h.state === 'found'
         ),
       );
-      assertEquals((await first.request('/setup')).body, {
-        setupRequired: true,
+      const probe = await first.request('/setup');
+      assertEquals(probe.body, { setupRequired: true });
+      assertEquals(probe.headers.get('vary'), 'Accept');
+      const acceptHtml = {
+        Accept: 'text/html,application/xml;q=0.9,*/*;q=0.8',
+      };
+      const redirect = await first.request('/', {
+        headers: acceptHtml,
+        redirect: 'manual',
       });
+      assertEquals(redirect.status, 302);
+      assertEquals(redirect.headers.get('location'), '/setup');
+      assertEquals(redirect.headers.get('vary'), 'Accept');
+      const page = await first.request('/setup', { headers: acceptHtml });
+      assertEquals(page.status, 200);
+      assertEquals(
+        page.headers.get('content-type'),
+        'text/html; charset=utf-8',
+      );
+      assertEquals(page.headers.get('vary'), 'Accept');
+      assertEquals(page.headers.get('cache-control'), 'no-store');
+      assertEquals(page.headers.get('x-content-type-options'), 'nosniff');
+      assertStringIncludes(page.raw, '<h1>Melofon setup</h1>');
+      const csp = page.headers.get('content-security-policy')!;
+      assert(!csp.includes('unsafe-inline'));
+      assertStringIncludes(csp, "frame-ancestors 'none'");
+      for (const tag of ['script', 'style']) {
+        const source = new RegExp(`<${tag}>([\\s\\S]+)</${tag}>`).exec(page.raw)
+          ?.[1];
+        assert(source, `Expected inline ${tag}`);
+        const hash = await crypto.subtle.digest(
+          'SHA-256',
+          new TextEncoder().encode(source),
+        );
+        assertStringIncludes(
+          csp,
+          `${tag}-src 'sha256-${new Uint8Array(hash).toBase64()}'`,
+        );
+      }
       for (
         const path of [
           '/',
@@ -231,6 +272,7 @@ Deno.test('setup: only setup hats serve, log-only code, completed response then 
         { name: 'opensubsonic', active: true },
         { name: 'owntone', active: true },
         { name: 'share', active: true },
+        { name: 'ui', active: true },
       ]);
     } finally {
       await store.close();

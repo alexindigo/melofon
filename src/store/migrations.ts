@@ -1,5 +1,5 @@
 import type { Queries } from './engine.ts';
-import { seedMelofonHat, seedShippedHats } from './hats.ts';
+import { seedMelofonHat, seedShippedHats, seedUiHat } from './hats.ts';
 import { migrateUserNames } from './users.ts';
 import { migrateSettings } from './state.ts';
 import { migrateAdoptedSpeakers } from './speakers.ts';
@@ -37,6 +37,9 @@ export async function migrate(q: Queries): Promise<string[]> {
   }, {
     id: 'players-shuffle-001',
     apply: migrateShuffle,
+  }, {
+    id: 'hats-003',
+    apply: seedUiHat,
   }];
   for (const migration of migrations) {
     await q.run('BEGIN TRANSACTION');

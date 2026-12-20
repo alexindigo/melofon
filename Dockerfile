@@ -1,4 +1,4 @@
-# Melofon — LAN run. Scan sources are rows in the database, added once via
+# Melofon - LAN run. Scan sources are rows in the database, added once via
 # the admin API (POST /api/v1/admin/libraries {"name", "path"}) against the bind-mounted
 # music path inside the container.
 #
@@ -27,7 +27,7 @@
 #
 # Pick the published port so it does not steal Navidrome's 4533 (dual-run).
 #
-# AirPlay: streaming works on plain bridged networking (manual registration —
+# AirPlay: streaming works on plain bridged networking (manual registration -
 # POST /_/outputs or MELOFON_AIRPLAY_HOST=<ip>[:port]). Discovery (mDNS, on by
 # default; PUT /_/config/airplay.mdns to toggle) needs LAN multicast: run
 # with --network host or a macvlan network, or turn discovery off.
@@ -77,10 +77,17 @@ USER tester
 
 # --- Build stage: compile the RAOP FFI library (users never see a compiler).
 FROM native-base AS build
-COPY . .
+COPY helper/raop/ helper/raop/
 RUN make -C helper/raop
 
-# --- Final image: runtime libs only, plus the built .so.
+# Frontend toolchain is never copied into the runtime image.
+FROM denoland/deno:2.9.6 AS web-build
+WORKDIR /app
+COPY web/ web/
+RUN cd web && deno install --frozen
+RUN deno task --config web/deno.json --cwd web build
+
+# --- Final image: runtime libs, backend sources and built WebUI.
 FROM denoland/deno:2.9.6
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libevent-2.1-7t64 libevent-pthreads-2.1-7t64 \
@@ -89,8 +96,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libplist-2.0-4 libunistring5 libuuid1 libcurl4t64 \
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY . .
+COPY deno.json deno.lock main.ts ./
+COPY core/ core/
+COPY layers/ layers/
+COPY lookups/ lookups/
+COPY src/ src/
+COPY scripts/production-native.ts scripts/production-native.ts
 COPY --from=build /app/helper/raop/libmelofon_raop.so helper/raop/libmelofon_raop.so
+COPY --from=web-build /app/web/dist web/dist
 # Warm the dependency cache (jsr + npm, incl. the DuckDB native binding).
 RUN deno install --entrypoint main.ts
 

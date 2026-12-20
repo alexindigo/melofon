@@ -1,0 +1,26 @@
+@layer tokens, base;
+
+@layer tokens {
+  :root {
+    color-scheme: light;
+    --bg-canvas: #ffffff;
+    --bg-sidebar: #f3f7fe;
+    --bg-bar: #f8fbff;
+    --bg-row-alt: #f6f8fc;
+    --bg-row-active: #e3eefc;
+    --bg-surface-hover: #eaf2fd;
+    --fg-primary: #0f223d;
+    --fg-secondary: #475a73;
+    --fg-applied: #596b82;
+    --accent: #166ee0;
+    --accent-strong: #0f223d;
+    --border-subtle: #dce6f2;
+    --danger: #b82323;
+    --glass-compact-bg: rgba(206, 234, 252, 0.86);
+    --glass-expanded-bg: #cbe6f9;
+    --glass-card-highlight: rgba(130, 198, 248, 0.42);
+    --glass-edge: rgba(255, 255, 255, 0.72);
+    --space-2: 0.5rem;
+    --space-6: 1.5rem;
+  }
+}

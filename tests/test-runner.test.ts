@@ -100,6 +100,13 @@ Deno.test('test runner: offline preparation includes independent subprocess and 
       '.test-tmp/generated.ts',
       'node_modules/ambient.ts',
       'data/runtime.ts',
+      'web/src/protocol/api.ts',
+      'web/src/client/nested/player.ts',
+      'web/src/ui/App.tsx',
+      'web/src/main.tsx',
+      'web/src/platform/browser.ts',
+      'web/vite.config.ts',
+      'web/dist/assets/built.ts',
     ];
     for (const path of files) {
       await Deno.mkdir(`${root}/${path.slice(0, path.lastIndexOf('/') + 1)}`, {
@@ -113,6 +120,8 @@ Deno.test('test runner: offline preparation includes independent subprocess and 
       'main.ts',
       'src/worker.ts',
       'tests/fixtures/child.ts',
+      'web/src/client/nested/player.ts',
+      'web/src/protocol/api.ts',
     ]);
     const calls: string[][] = [];
     await prepareCache(entries, (_cmd, args) => {

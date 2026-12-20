@@ -336,6 +336,31 @@ function client(profile: Profile) {
 }
 
 type Consumer = ReturnType<typeof client>;
+
+async function proveWebUi(c: Consumer) {
+  const page = await c.http.request('/', { headers: { Accept: 'text/html' } });
+  assert.equal(page.status, 200);
+  assert.equal(page.headers.get('content-type'), 'text/html; charset=utf-8');
+  assert.equal(page.headers.get('x-content-type-options'), 'nosniff');
+  const html = await page.text();
+  assert.match(html, /<div id="app"><\/div>/);
+  const entry = /<script\b[^>]*\bsrc="\.\/(_ui\/assets\/[^"\s]+\.js)"/.exec(
+    html,
+  )?.[1];
+  assert(entry, 'Built HTML must reference the manifest-listed entry module');
+  const asset = await c.http.request(`/${entry}`);
+  assert.equal(asset.status, 200);
+  assert.match(asset.headers.get('content-type') ?? '', /^text\/javascript\b/);
+  assert.equal(asset.headers.get('x-content-type-options'), 'nosniff');
+  assert(
+    (await asset.arrayBuffer()).byteLength > 0,
+    'Built entry must not be empty',
+  );
+  console.log(
+    'PASS WebUI: final image serves the HTML and its JavaScript entry',
+  );
+}
+
 export type Saved = {
   userId: string;
   libraryId: string;
@@ -421,6 +446,7 @@ async function mediaProof(
 }
 
 async function exercise(c: Consumer, runDir: string, scenario: string) {
+  if (c.profile === 'current') await proveWebUi(c);
   const me = await c.login();
   const { library } = await c.json('/api/v1/admin/libraries', 'POST', {
     name: 'Production fixture',
@@ -466,6 +492,7 @@ async function exercise(c: Consumer, runDir: string, scenario: string) {
 }
 
 async function verify(c: Consumer, runDir: string, scenario: string) {
+  if (c.profile === 'current') await proveWebUi(c);
   const receipt = scenario === 'upgrade' ? 'upgrade-old' : scenario;
   const saved: Saved = JSON.parse(
     await Deno.readTextFile(`${runDir}/${receipt}.json`),
