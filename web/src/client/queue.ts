@@ -1,4 +1,5 @@
 import { ApiError } from '../protocol/errors.ts';
+import type { EnqueueOptions, MediaReference } from '../protocol/playback.ts';
 import type {
   Artwork,
   PlayerDetails,
@@ -11,18 +12,7 @@ import { resolveArtwork } from './catalog-query.ts';
 import type { EventBus } from './events.ts';
 import { createState, type StateFactory } from './state.ts';
 
-export type MediaReference =
-  | { kind: 'song' | 'album' | 'artist' | 'playlist' | 'station'; id: string }
-  | { kind: 'folder'; libraryId: string; path: string }
-  | { kind: 'url'; url: string };
-
-export interface EnqueueOptions {
-  where?: 'end' | 'next' | 'mix' | { position: number } | {
-    afterEntry: string;
-  };
-  clear?: boolean;
-  startPlaying?: boolean;
-}
+export type { EnqueueOptions, MediaReference } from '../protocol/playback.ts';
 
 export function enqueueBody(
   references: readonly MediaReference[],

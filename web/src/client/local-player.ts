@@ -1,0 +1,744 @@
+import { ApiError } from '../protocol/errors.ts';
+import type { AudioPort, PlaybackChannel } from '../protocol/local-playback.ts';
+import type {
+  Enqueue,
+  MediaReference,
+  PlaybackDetails,
+  PlaybackQueue,
+  PlaybackTarget,
+  TransportCommand,
+} from '../protocol/playback.ts';
+import type {
+  PlaybackSong,
+  PlaybackState,
+  QueueItem,
+  Song,
+} from '../protocol/types.ts';
+import type { ApiClient } from './api.ts';
+import type { Clock } from './events.ts';
+import {
+  createPlaybackLeadership,
+  type createPlaybackReporter,
+} from './playback-reporter.ts';
+import type {
+  createSavedQueue,
+  SavedOccurrence,
+  SavedSelection,
+} from './saved-queue.ts';
+import { createState, type StateFactory } from './state.ts';
+
+export const localPlayerId = 'this-browser';
+const pageSize = 50;
+const emptyPlayer: PlaybackDetails = {
+  id: localPlayerId,
+  current: null,
+  state: 'stopped',
+  positionMs: 0,
+  positionAtMs: 0,
+  durationMs: 0,
+  repeat: 'off',
+  isShuffleEnabled: false,
+  shuffleMethod: 'random',
+  volume: 100,
+  capabilities: { isSeekable: false, isLive: false },
+};
+
+export type ReplayGainMode = 'off' | 'track' | 'album';
+
+export function replayGain(song: Song, mode: ReplayGainMode): number {
+  const metadata = song.metadata;
+  if (!metadata || mode === 'off') return 1;
+  const album = mode === 'album' && metadata.albumGain !== null;
+  const db = album ? metadata.albumGain : metadata.trackGain;
+  const peak = album ? metadata.albumPeak : metadata.trackPeak;
+  const gain = 10 ** ((db ?? 0) / 20);
+  return Math.min(
+    Number.isFinite(gain) ? gain : 1,
+    peak && peak > 0 ? 1 / peak : Infinity,
+  );
+}
+
+function placeholder(songId: string): PlaybackSong {
+  return {
+    id: songId,
+    label: 'Loading track',
+    title: null,
+    artistId: null,
+    artistName: null,
+    artistLabel: '',
+    albumId: null,
+    albumName: null,
+    albumLabel: null,
+    durationMs: null,
+    hlsUrl: null,
+    isVideo: false,
+    streamUrl: '',
+  };
+}
+
+function streamDurationMs(
+  headers: Headers,
+  catalogMs: number | null,
+  direct: boolean,
+) {
+  const sourceMs = Number(headers.get('X-Content-Duration')) * 1000;
+  const knownSourceMs = Number.isFinite(sourceMs) && sourceMs > 0
+    ? sourceMs
+    : 0;
+  // The encoder uses the source duration, not the catalog duration, to
+  // decide whether a rounded startMs produces an empty response.
+  return direct ? catalogMs || knownSourceMs : knownSourceMs || catalogMs || 0;
+}
+
+export function createLocalPlayer(ports: {
+  api: ApiClient;
+  saved: ReturnType<typeof createSavedQueue>;
+  reporter: ReturnType<typeof createPlaybackReporter>;
+  audio: AudioPort;
+  clock: Clock;
+  channel(account: string): PlaybackChannel;
+  tabId: string;
+  capabilitiesReady(): Promise<void>;
+  readSong(id: string, signal: AbortSignal): Promise<Song>;
+  resolveReferences(
+    references: readonly MediaReference[],
+    signal: AbortSignal,
+  ): Promise<string[]>;
+  gainMode(): ReplayGainMode;
+  random(): number;
+  reportError(error: unknown): void;
+  factory?: StateFactory;
+}) {
+  const { audio, saved, reporter, api, clock } = ports;
+  const factory = ports.factory ?? createState;
+  const store = factory({
+    player: null as PlaybackDetails | null,
+    busy: false,
+  });
+  const view = factory({
+    visible: false,
+    limit: pageSize,
+    dragging: null as string | null,
+    songs: new Map<string, Song>(),
+  });
+  let lifetime: AbortController | undefined;
+  let generation: number | undefined;
+  let election: ReturnType<typeof createPlaybackLeadership> | undefined;
+  let active: SavedOccurrence | undefined;
+  let media: { url: string; direct: boolean; offset: number } | undefined;
+  let operation: AbortController | undefined;
+  let intent = 0;
+  let reads = new Map<string, Promise<Song>>();
+  let cancelSave: (() => void) | undefined;
+  let history: string[] = [];
+  let visited = new Set<string>();
+
+  function applies(at = lifetime) {
+    return !!at && at === lifetime && generation === api.generation;
+  }
+  function update(patch: Partial<PlaybackDetails>) {
+    store.update({
+      player: { ...(store.state.player ?? emptyPlayer), ...patch },
+    });
+  }
+  function attachSong(entry: SavedOccurrence, song: PlaybackSong) {
+    update({
+      current: { kind: 'song', song, entryId: entry.id, playbackRate: 1 },
+      durationMs: song.durationMs ?? 0,
+    });
+  }
+  function song(id: string): Promise<Song> {
+    const cached = view.state.songs.get(id);
+    if (cached) return Promise.resolve(cached);
+    const pending = reads.get(id);
+    if (pending) return pending;
+    const at = lifetime!;
+    const cache = reads;
+    const read = ports.readSong(id, at.signal).then((value) => {
+      if (applies(at)) {
+        view.update({ songs: new Map(view.state.songs).set(id, value) });
+        if (active?.songId === id && !media) attachSong(active, value);
+      }
+      return value;
+    }).finally(() => cache.delete(id));
+    reads.set(id, read);
+    return read;
+  }
+  function hydrate() {
+    if (!view.state.visible || !applies()) return;
+    const { entries, currentIndex } = saved.state;
+    const start = store.state.player?.isShuffleEnabled ? 0 : currentIndex + 1;
+    for (const entry of entries.slice(start, start + view.state.limit)) {
+      void song(entry.songId).catch(() => {});
+    }
+  }
+  function position(): number {
+    const value = media
+      ? media.offset + audio.position()
+      : store.state.player?.positionMs ?? 0;
+    const duration = store.state.player?.durationMs;
+    return Math.max(0, duration ? Math.min(duration, value) : value);
+  }
+  function persist(critical = false, keepalive = false) {
+    const entry = active;
+    const at = lifetime;
+    const requested = intent;
+    const positionMs = position();
+    function savePosition() {
+      const selection = saved.state;
+      if (
+        !entry || selection.entries[selection.currentIndex] !== entry ||
+        !applies(at) || requested !== intent || selection.conflicted
+      ) return Promise.resolve();
+      return saved.write({ ...selection, positionMs }, keepalive).then(
+        () => {},
+      );
+    }
+    // An ordinary tick can be skipped. A pause/exit captures its position now
+    // and waits for the in-flight version, never replaying after a conflict.
+    return critical && saved.busy
+      ? saved.idle().then(savePosition)
+      : savePosition();
+  }
+  function scheduleSave() {
+    cancelSave?.();
+    cancelSave = clock.after(15_000, () => {
+      if (store.state.player?.state !== 'playing' || !election?.held) return;
+      void persist().catch(ports.reportError);
+      scheduleSave();
+    });
+  }
+  function report(state: Exclude<PlaybackState, 'stopped'>) {
+    if (active && election?.held && applies()) {
+      void reporter.report(active.songId, state, position);
+    }
+  }
+  function cancelOperation() {
+    operation?.abort();
+    operation = undefined;
+    cancelSave?.();
+    cancelSave = undefined;
+  }
+  function stop(keepalive = false) {
+    cancelOperation();
+    const at = position();
+    audio.clear();
+    media = undefined;
+    if (store.state.player) update({ state: 'stopped', positionMs: at });
+    return reporter.stop(at, keepalive);
+  }
+  function adopt(restorePosition: boolean) {
+    if (!applies()) return;
+    const { entries, currentIndex, positionMs } = saved.state;
+    const entry = entries[currentIndex];
+    if (entry !== active) {
+      void stop();
+      active = entry;
+      if (entry) {
+        attachSong(
+          entry,
+          view.state.songs.get(entry.songId) ?? placeholder(entry.songId),
+        );
+        void song(entry.songId).catch(() => {});
+      } else update({ current: null, durationMs: 0 });
+      update({
+        positionMs,
+        capabilities: { isSeekable: !!entry, isLive: false },
+      });
+    } else if (restorePosition && !media && !operation) update({ positionMs });
+    hydrate();
+  }
+  saved.subscribeKey('version', () => adopt(true));
+  saved.subscribeKey('conflicted', (value) => {
+    if (value) queue.cancelDrag();
+  });
+
+  function reset() {
+    lifetime?.abort();
+    lifetime = undefined;
+    election?.close();
+    election = undefined;
+    void stop();
+    audio.prepareGain(false);
+    reporter.reset();
+    saved.reset();
+    active = undefined;
+    reads = new Map();
+    history = [];
+    visited = new Set();
+    view.update({
+      visible: false,
+      dragging: null,
+      limit: pageSize,
+      songs: new Map(),
+    });
+    store.update({ player: null, busy: false });
+  }
+  function start(account: string) {
+    if (applies()) return;
+    reset();
+    lifetime = new AbortController();
+    generation = api.generation;
+    election = createPlaybackLeadership(
+      ports.channel(account),
+      ports.tabId,
+      clock,
+      () => {
+        intent++;
+        void stop(true);
+      },
+    );
+    audio.volume(emptyPlayer.volume);
+    update(emptyPlayer);
+    void saved.start();
+  }
+
+  function isIntent(at: typeof lifetime, requested: number) {
+    return applies(at) && intent === requested;
+  }
+  async function acquire(at: typeof lifetime, requested: number) {
+    if (!isIntent(at, requested)) return false;
+    const held = await election?.acquire();
+    if (!isIntent(at, requested)) return false;
+    if (!held) {
+      throw new Error('This browser is already playing in another tab.');
+    }
+    return !!election?.held;
+  }
+
+  function loadStream(positionMs: number) {
+    if (!media) return;
+    const url = new URL(media.url);
+    media.offset = media.direct ? 0 : Math.floor(positionMs / 1000) * 1000;
+    if (media.offset > 0) url.searchParams.set('startMs', String(media.offset));
+    audio.load(url.href, media.direct ? positionMs : 0);
+  }
+
+  async function play(selectedPosition?: number) {
+    const at = lifetime;
+    if (!active || !applies(at) || !election?.held) return;
+    const entry = active;
+    const read = new AbortController();
+    operation?.abort();
+    operation = read;
+    function owns() {
+      return applies(at) && !!election?.held && active === entry &&
+        operation === read;
+    }
+    const positionMs = selectedPosition ?? position();
+    try {
+      update({ state: 'starting' });
+      report('starting');
+      if (!media) {
+        await ports.capabilitiesReady();
+        if (!owns()) return;
+        const [track, head] = await Promise.all([
+          song(entry.songId),
+          api.request(`/songs/${encodeURIComponent(entry.songId)}/stream`, {
+            method: 'HEAD',
+            priority: 'interactive',
+            signal: read.signal,
+          }),
+        ]);
+        if (!owns()) return;
+        const direct = head.headers.get('Accept-Ranges') === 'bytes';
+        const durationMs = streamDurationMs(
+          head.headers,
+          track.durationMs,
+          direct,
+        );
+        media = {
+          url: head.url,
+          direct,
+          offset: 0,
+        };
+        audio.gain(replayGain(track, ports.gainMode()));
+        update({ durationMs });
+        loadStream(durationMs && positionMs >= durationMs ? 0 : positionMs);
+      }
+      await audio.play();
+      if (!owns()) return;
+      update({ state: 'playing' });
+      visited.add(entry.id);
+      report('playing');
+      scheduleSave();
+    } catch (error) {
+      if (owns()) {
+        void stop();
+        election?.release();
+        throw error;
+      }
+    } finally {
+      if (operation === read) operation = undefined;
+    }
+  }
+
+  function prepareGain() {
+    audio.prepareGain(ports.gainMode() !== 'off');
+  }
+  function pause() {
+    intent++;
+    cancelOperation();
+    if (!election?.held) {
+      election?.release();
+      return Promise.resolve();
+    }
+    audio.pause();
+    update({ state: 'paused', positionMs: position() });
+    report('paused');
+    return persist(true);
+  }
+
+  function nextOccurrence(
+    previous: boolean,
+    ended: boolean,
+  ): SavedOccurrence | undefined {
+    const { entries, currentIndex } = saved.state;
+    const player = store.state.player;
+    if (!player || !entries.length) return;
+    if (ended && player.repeat === 'single') return entries[currentIndex];
+    if (player.isShuffleEnabled) {
+      if (previous) {
+        while (history.length) {
+          const id = history.pop();
+          const found = entries.find((entry) => entry.id === id);
+          if (found) return found;
+        }
+        return;
+      }
+      let choices = entries.filter((entry) =>
+        entry !== active && !visited.has(entry.id)
+      );
+      if (!choices.length && player.repeat === 'all') {
+        visited = new Set();
+        choices = entries.length === 1
+          ? entries
+          : entries.filter((entry) => entry !== active);
+      }
+      return choices[Math.floor(ports.random() * choices.length)];
+    }
+    const index = currentIndex + (previous ? -1 : 1);
+    return entries[index] ??
+      (player.repeat === 'all'
+        ? entries[previous ? entries.length - 1 : 0]
+        : undefined);
+  }
+
+  async function advance(previous = false, ended = false) {
+    const at = lifetime;
+    const requested = intent;
+    await saved.idle();
+    if (!isIntent(at, requested)) return;
+    const next = nextOccurrence(previous, ended);
+    if (!next) {
+      if (ended) {
+        await persist(true);
+        if (isIntent(at, requested)) {
+          void stop();
+          election?.release();
+        }
+      }
+      return;
+    }
+    if (!await acquire(at, requested)) return;
+    const { entries } = saved.state;
+    const index = entries.indexOf(next);
+    if (index < 0) return;
+    const prior = active;
+    if (
+      await saved.write({ entries, currentIndex: index, positionMs: 0 }) !==
+        'applied' ||
+      !isIntent(at, requested) || !election?.held || active !== next
+    ) return;
+    if (!previous && prior && prior !== next) history.push(prior.id);
+    void stop();
+    prepareGain();
+    await play(0);
+  }
+
+  async function run(action: () => Promise<void>) {
+    const at = lifetime;
+    if (!applies(at) || store.state.busy) return;
+    store.update({ busy: true });
+    try {
+      await action();
+    } finally {
+      if (applies(at)) store.update({ busy: false });
+    }
+  }
+  function command(command: TransportCommand) {
+    if (!applies()) return Promise.resolve();
+    if (command === 'pause') return pause();
+    return run(async () => {
+      if (!active) return;
+      if (command === 'play' && store.state.player?.state === 'playing') return;
+      prepareGain();
+      if (command === 'play') {
+        if (await acquire(lifetime, intent)) await play();
+        return;
+      }
+      return advance(command === 'previous');
+    });
+  }
+  function seek(request: number) {
+    return run(async () => {
+      if (!active || !Number.isFinite(request)) return;
+      const at = lifetime;
+      const requested = intent;
+      const entry = active;
+      const duration = store.state.player?.durationMs || Infinity;
+      const target = Math.max(0, Math.min(request, duration - 1));
+      if (!media) {
+        update({ positionMs: target });
+      } else if (media.direct) {
+        audio.seek(target);
+      } else {
+        const playing = store.state.player?.state === 'playing';
+        loadStream(target);
+        if (playing) await audio.play();
+      }
+      if (!isIntent(at, requested) || active !== entry) return;
+      update({ positionMs: position() });
+      const state = store.state.player?.state;
+      if (state === 'playing' || state === 'paused') report(state);
+      if (state !== 'playing') await persist(true);
+    });
+  }
+
+  function pageHide(keepalive = true) {
+    intent++;
+    const persistence = election?.held ? persist(true, keepalive) : undefined;
+    const stopping = stop(keepalive);
+    election?.release();
+    return Promise.allSettled([persistence, stopping]).then(() => {});
+  }
+  audio.listen((event) => {
+    if (!media || !election?.held) return;
+    if (event === 'ended') {
+      void run(() => advance(false, true)).catch(ports.reportError);
+    } else if (!operation) {
+      intent++;
+      void stop();
+      election.release();
+      ports.reportError(new Error('Could not play this track in the browser.'));
+    }
+  });
+
+  function selection(entries: SavedOccurrence[]): SavedSelection {
+    const currentIndex = active ? entries.indexOf(active) : -1;
+    return {
+      entries,
+      currentIndex: Math.max(0, currentIndex),
+      positionMs: currentIndex < 0 ? 0 : position(),
+    };
+  }
+  async function editQueue(entries: SavedOccurrence[]) {
+    const result = await saved.write(selection(entries));
+    if (result === undefined) {
+      throw new Error('The saved queue could not be updated. Try again.');
+    }
+    return result;
+  }
+  async function move(id: string, index: number) {
+    const entries = [...saved.state.entries];
+    const from = entries.findIndex((entry) => entry.id === id);
+    if (from < 0 || index < 0 || index >= entries.length || index === from) {
+      return;
+    }
+    entries.splice(index, 0, ...entries.splice(from, 1));
+    return await editQueue(entries);
+  }
+
+  const queue: PlaybackQueue = {
+    get state(): PlaybackQueue['state'] {
+      const {
+        entries,
+        currentIndex,
+        version,
+        error,
+        conflicted,
+        writing,
+        loading,
+      } = saved.state;
+      const all = !!store.state.player?.isShuffleEnabled;
+      const startIndex = all || !entries.length ? 0 : currentIndex + 1;
+      const items: QueueItem[] = entries.slice(
+        startIndex,
+        startIndex + view.state.limit,
+      ).map((entry, i) => ({
+        kind: 'song',
+        song: view.state.songs.get(entry.songId) ?? placeholder(entry.songId),
+        entryId: entry.id,
+        position: startIndex + i,
+        reference: { kind: 'song', id: entry.songId },
+      }));
+      return {
+        page: version === null ? null : {
+          items,
+          version,
+          view: all ? 'all' : 'upNext',
+          currentEntryId: entries[currentIndex]?.id ?? null,
+          startIndex,
+          total: entries.length - startIndex,
+          offset: 0,
+          limit: view.state.limit,
+        },
+        loading,
+        error,
+        conflicted,
+        writing,
+        dragging: view.state.dragging,
+      };
+    },
+    show(id) {
+      view.update({ visible: !!id, limit: pageSize, dragging: null });
+      hydrate();
+      if (id && saved.state.version === null) return saved.refresh();
+    },
+    refresh: saved.refresh,
+    more() {
+      view.update({ limit: view.state.limit + pageSize });
+      hydrate();
+      return Promise.resolve();
+    },
+    move,
+    remove(id) {
+      return editQueue(saved.state.entries.filter((entry) => entry.id !== id));
+    },
+    beginDrag(id) {
+      if (saved.state.writing || view.state.dragging) return false;
+      view.update({ dragging: id });
+      return true;
+    },
+    cancelDrag() {
+      view.update({ dragging: null });
+    },
+    drop(id) {
+      const from = view.state.dragging;
+      queue.cancelDrag();
+      if (from) {
+        return move(
+          from,
+          saved.state.entries.findIndex((entry) => entry.id === id),
+        );
+      }
+    },
+    async artwork(reference, signal) {
+      if (!applies() || reference.kind !== 'song') return null;
+      signal?.throwIfAborted();
+      try {
+        return (await song(reference.id)).artwork;
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) return null;
+        throw error;
+      }
+    },
+  };
+
+  function captureQueueTarget(): Enqueue | null {
+    const at = lifetime;
+    if (!applies(at)) return null;
+    return async (references, options, signal) => {
+      if (!applies(at)) {
+        throw new Error('The playback session changed. Try again.');
+      }
+      if (options.startPlaying) prepareGain();
+      const requested = intent;
+      const combined = signal
+        ? AbortSignal.any([signal, at!.signal])
+        : at!.signal;
+      await saved.start();
+      if (options.startPlaying && !await acquire(at, requested)) return;
+      const ids = await ports.resolveReferences(references, combined);
+      await saved.idle();
+      combined.throwIfAborted();
+      if (!applies(at)) return;
+      if (
+        options.startPlaying && (!isIntent(at, requested) || !election?.held)
+      ) return;
+      if (!ids.length) {
+        throw new Error('No songs are available for this action.');
+      }
+      const entries = options.clear ? [] : [...saved.state.entries];
+      const where = options.where;
+      const next = active ? entries.indexOf(active) + 1 : 0;
+      const additions = ids.map(saved.occurrence);
+      if (where === 'mix') {
+        for (const entry of additions) {
+          entries.splice(
+            next + Math.floor(ports.random() * (entries.length - next + 1)),
+            0,
+            entry,
+          );
+        }
+      } else {
+        const index = where === 'next'
+          ? next
+          : !where || where === 'end'
+          ? entries.length
+          : 'position' in where
+          ? where.position
+          : entries.findIndex((entry) => entry.id === where.afterEntry) + 1;
+        entries.splice(index, 0, ...additions);
+      }
+      const result = await saved.write(selection(entries));
+      if (result === 'conflict') {
+        throw new Error('The saved queue changed elsewhere. Try again.');
+      }
+      if (
+        result === 'applied' && options.startPlaying &&
+        isIntent(at, requested) && election?.held && !combined.aborted
+      ) {
+        prepareGain();
+        await run(() => play());
+      }
+    };
+  }
+
+  function setVolume(value: number) {
+    const volume = Math.max(0, Math.min(100, value));
+    audio.volume(volume);
+    update({ volume });
+  }
+
+  const target: PlaybackTarget = {
+    kind: 'local',
+    queue,
+    get state() {
+      return {
+        ...store.state,
+        selectedId: localPlayerId,
+        hasQueueItems: saved.state.entries.length > 0,
+        volumeIntent: null,
+      };
+    },
+    position,
+    command,
+    seek,
+    captureQueueTarget,
+    setShuffle(enabled) {
+      history = [];
+      visited = new Set(active ? [active.id] : []);
+      update({ isShuffleEnabled: enabled });
+      hydrate();
+      return Promise.resolve();
+    },
+    setRepeat(repeat) {
+      update({ repeat });
+      return Promise.resolve();
+    },
+    beginVolume() {},
+    endVolume() {},
+    previewVolume: setVolume,
+    setVolume,
+  };
+  return {
+    target,
+    start,
+    reset,
+    pageHide,
+    subscribe: store.subscribe,
+    artwork: () =>
+      active ? view.state.songs.get(active.songId)?.artwork ?? null : null,
+  };
+}

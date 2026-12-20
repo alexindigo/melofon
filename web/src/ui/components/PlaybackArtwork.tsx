@@ -7,12 +7,12 @@ export function PlaybackArtwork(props: {
   media?: QueueItem['reference'];
   size: number;
 }) {
-  const { queue } = useApp();
+  const { playback, queue } = useApp();
   const [artwork, setArtwork] = createSignal<Artwork | null>(null);
   let slot!: HTMLSpanElement;
   createEffect(
-    () => [props.media, queue.artworkRevision()] as const,
-    ([reference]) => {
+    () => [props.media, playback().queue, queue.artworkRevision()] as const,
+    ([reference, targetQueue]) => {
       setArtwork(null);
       if (!reference) return;
       const controller = new AbortController();
@@ -22,7 +22,7 @@ export function PlaybackArtwork(props: {
           !entries.some((entry) => entry.isIntersecting)
         ) return;
         observer.disconnect();
-        void queue.artwork(reference, controller.signal).then((art) => {
+        void targetQueue.artwork(reference, controller.signal).then((art) => {
           if (!controller.signal.aborted) setArtwork(art);
         }).catch(() => {
           // ArtworkImage already renders the missing-cover state.

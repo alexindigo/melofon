@@ -372,7 +372,7 @@ for (const prefix of ['', '/music']) {
       try {
         await browser?.close();
       } finally {
-        // Close the WebSocket upstream before draining the reverse proxy.
+        // Close the upstream before stopping the test ingress.
         try {
           await server?.shutdown();
         } finally {
