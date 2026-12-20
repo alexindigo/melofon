@@ -1,4 +1,4 @@
-@layer tokens, base;
+@layer tokens, base, shell, auth;
 
 @layer tokens {
   :root {
@@ -20,7 +20,16 @@
     --glass-expanded-bg: #cbe6f9;
     --glass-card-highlight: rgba(130, 198, 248, 0.42);
     --glass-edge: rgba(255, 255, 255, 0.72);
+    /* Glass metadata only. Provisional pending user review. */
+    --fg-glass-secondary: #344c68;
     --space-2: 0.5rem;
     --space-6: 1.5rem;
+    --border-control: #73859b;
+    --drawer-backdrop: rgba(15, 34, 61, 0.35);
+    --sidebar-width: 224px;
+    --shell-gutter: 24px;
+    --nav-pad: 12px;
+    --radius-control: 8px;
+    --control-size: 36px;
   }
 }
