@@ -3,6 +3,7 @@ import { playbackArtist, playbackTitle } from '../../client/players.ts';
 import { useApp } from '../context.ts';
 import { Button, IconButton } from '../primitives/Button.tsx';
 import { Icon } from '../primitives/Icon.tsx';
+import { BookmarksControl } from './BookmarksControl.tsx';
 import { MediaItemActions } from './LibraryParts.tsx';
 import { LyricsView } from './LyricsView.tsx';
 import { PlaybackArtwork } from './PlaybackArtwork.tsx';
@@ -58,7 +59,7 @@ function CrystalStage() {
 export function NowPlayingExpanded(
   props: { library(): void; collapse(): void },
 ) {
-  const { playback } = useApp();
+  const { playback, bookmarksAvailable } = useApp();
   const player = () => playback().state.player;
   const position = usePlaybackPosition();
   const current = () => player()?.current;
@@ -131,14 +132,19 @@ export function NowPlayingExpanded(
                 </span>
               </Show>
             </div>
-            <Show when={song()}>
-              {(track) => (
-                <MediaItemActions
-                  title={title()}
-                  item={{ kind: 'song', id: track().id }}
-                />
-              )}
-            </Show>
+            <div class='now-playing-track-actions'>
+              <Show when={bookmarksAvailable() && song()?.id} keyed>
+                {(id) => <BookmarksControl songId={id} />}
+              </Show>
+              <Show when={song()}>
+                {(track) => (
+                  <MediaItemActions
+                    title={title()}
+                    item={{ kind: 'song', id: track().id }}
+                  />
+                )}
+              </Show>
+            </div>
           </div>
           <Show when={player()?.id} keyed>
             {(_id) => (
@@ -160,7 +166,9 @@ export function NowPlayingExpanded(
         </div>
         <div class='expanded-side'>
           <QueueList reorder />
-          <SpeakerControls />
+          <Show when={playback().kind === 'household'}>
+            <SpeakerControls />
+          </Show>
         </div>
       </div>
     </section>

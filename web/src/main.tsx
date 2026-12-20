@@ -2,6 +2,7 @@ import { render } from '@solidjs/web';
 import { createMemo, createSignal } from 'solid-js';
 import { createApiClient } from './client/api.ts';
 import { createCapabilities } from './client/capabilities.ts';
+import { createBookmarks } from './client/bookmarks.ts';
 import { createCatalog, type LibraryScope } from './client/catalog.ts';
 import { createLyrics } from './client/lyrics.ts';
 import { createLocalPlayer } from './client/local-player.ts';
@@ -134,6 +135,8 @@ function mountApp(): void {
     beforeSignOut: () => local.pageHide(false),
     clearPersonal() {
       local.reset();
+      void bookmarks.show(null);
+      setPlaybackKind('household');
       preferences.reset();
       catalog.reset();
       players.reset();
@@ -148,6 +151,9 @@ function mountApp(): void {
     },
   });
   const [library, setLibrary] = createSignal('');
+  const [playbackKind, setPlaybackKind] = createSignal<'household' | 'local'>(
+    'household',
+  );
   const [notice, setNotice] = createSignal<string | null>(null);
   const [management, setManagement] = createSignal<Management | null>(null);
   let randomSeed = '';
@@ -170,6 +176,7 @@ function mountApp(): void {
   });
   const household = createNowPlaying({ api, events, factory: solidState });
   const lyrics = createLyrics({ api, factory: solidState });
+  const bookmarks = createBookmarks({ api, events, factory: solidState });
   const queue = createQueue({
     api,
     events,
@@ -220,7 +227,8 @@ function mountApp(): void {
   addEventListener('pagehide', () => {
     void local.pageHide();
   });
-  const playback = () => householdTarget;
+  const playback = () =>
+    playbackKind() === 'local' ? local.target : householdTarget;
   function reportError(error: unknown): void {
     const opener = document.activeElement instanceof HTMLElement
       ? document.activeElement
@@ -294,6 +302,13 @@ function mountApp(): void {
       catalog,
       players,
       playback,
+      localPlayback: local.target,
+      selectPlayback(target, id) {
+        if (target === 'household' && id) players.select(id);
+        setPlaybackKind(target);
+      },
+      bookmarksAvailable: () => hasFeature(session.state.server, 'bookmarks'),
+      bookmarks,
       household,
       lyrics,
       queue,

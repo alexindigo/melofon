@@ -5,27 +5,39 @@ import { Icon } from '../primitives/Icon.tsx';
 import { Menu } from '../primitives/Menu.tsx';
 
 export function PlayerPicker() {
-  const { household, players, showManagement } = useApp();
+  const app = useApp();
+  const { household, players, showManagement } = app;
+  const isLocal = () => app.playback().kind === 'local';
+  const playingHere = () => app.localPlayback.state.player?.state === 'playing';
+  const localBadge = () => !isLocal() && playingHere();
   const name = () =>
-    players.state.players.find((p) => p.id === players.state.selectedId)
-      ?.name ?? 'No player';
-  const rooms = () => players.state.player?.speakers.length;
-  function pick(id: string, close: () => void): void {
-    players.select(id);
-    close();
-  }
+    isLocal()
+      ? 'This browser'
+      : players.state.players.find((p) => p.id === players.state.selectedId)
+        ?.name ?? 'No player';
+  const rooms = () =>
+    isLocal() ? undefined : players.state.player?.speakers.length;
   return (
     <Menu
       label='Playback player'
-      title='Household players'
+      description={localBadge() ? 'Playing on this browser' : undefined}
+      title='Playback player'
       triggerClass='player-picker'
       panelClass='player-picker-panel'
       onOpenChange={(open) => void household.show(open)}
       trigger={
         <>
-          <Icon name='airplay' />
+          <Icon name={isLocal() ? 'computer' : 'airplay'} />
           <span class='player-picker-labels'>
-            <span class='line-label' title={name()}>{name()}</span>
+            <span class='player-picker-name'>
+              <span class='line-label' title={name()}>{name()}</span>
+              <Show when={localBadge()}>
+                <span
+                  class='local-playing-badge'
+                  title='Playing on this browser'
+                />
+              </Show>
+            </span>
             <Show when={rooms() !== undefined}>
               <span class='player-speaker-count line-label tnum'>
                 {rooms()} {rooms() === 1 ? 'speaker' : 'speakers'}
@@ -40,29 +52,56 @@ export function PlayerPicker() {
     >
       {(close, opener) => (
         <>
-          <For each={players.state.players} fallback={<p>No players</p>}>
-            {(player) => (
+          <section class='picker-group' aria-label='Household players'>
+            <h3>Household players</h3>
+            <For each={players.state.players} fallback={<p>No players</p>}>
+              {(player) => (
+                <button
+                  type='button'
+                  class='menu-action'
+                  aria-pressed={!isLocal() &&
+                      players.state.selectedId === player.id
+                    ? 'true'
+                    : 'false'}
+                  onClick={() => {
+                    app.selectPlayback('household', player.id);
+                    close();
+                  }}
+                >
+                  <span class='line-label'>{player.name}</span>
+                </button>
+              )}
+            </For>
+            <Show when={players.state.error}>
               <button
                 type='button'
                 class='menu-action'
-                aria-pressed={players.state.selectedId === player.id
-                  ? 'true'
-                  : 'false'}
-                onClick={() => pick(player.id, close)}
+                onClick={() => void players.refresh()}
               >
-                <span class='line-label'>{player.name}</span>
+                Retry players
               </button>
-            )}
-          </For>
-          <Show when={players.state.error}>
+            </Show>
+          </section>
+          <section class='picker-group picker-local' aria-label='This browser'>
             <button
               type='button'
               class='menu-action'
-              onClick={() => void players.refresh()}
+              aria-pressed={isLocal() ? 'true' : 'false'}
+              onClick={() => {
+                app.selectPlayback('local');
+                close();
+              }}
             >
-              Retry players
+              <Icon name='computer' />
+              <span class='line-label'>This browser</span>
+              <Show when={playingHere()}>
+                <span
+                  class='local-playing-badge'
+                  title='Playing on this browser'
+                />
+              </Show>
             </button>
-          </Show>
+          </section>
           <section class='household-playing' aria-label='Household now playing'>
             <h3>Now playing</h3>
             <Show

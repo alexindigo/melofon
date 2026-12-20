@@ -193,6 +193,37 @@
     min-inline-size: 0;
     font-size: 0.85rem;
   }
+  .player-picker-name {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-inline-size: 0;
+  }
+  .local-playing-badge {
+    flex: none;
+    inline-size: 0.5rem;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .picker-group {
+    display: grid;
+    gap: var(--space-1);
+  }
+  .picker-group h3 {
+    margin: 0;
+    padding-inline: var(--space-2);
+    color: var(--fg-secondary);
+    font-size: 0.9rem;
+  }
+  .picker-local {
+    padding-block-start: var(--space-1);
+    border-block-start: 1px solid var(--border-subtle);
+  }
+  .picker-group .menu-action[aria-pressed='true'] {
+    background: var(--bg-row-active);
+    font-weight: 600;
+  }
   @media (width >= 1600px) {
     .app-shell {
       --playback-gutter: 18px;

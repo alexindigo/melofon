@@ -76,6 +76,20 @@ function placeholder(songId: string): PlaybackSong {
   };
 }
 
+function streamDurationMs(
+  headers: Headers,
+  catalogMs: number | null,
+  direct: boolean,
+) {
+  const sourceMs = Number(headers.get('X-Content-Duration')) * 1000;
+  const knownSourceMs = Number.isFinite(sourceMs) && sourceMs > 0
+    ? sourceMs
+    : 0;
+  // The encoder uses the source duration, not the catalog duration, to
+  // decide whether a rounded startMs produces an empty response.
+  return direct ? catalogMs || knownSourceMs : knownSourceMs || catalogMs || 0;
+}
+
 export function createLocalPlayer(ports: {
   api: ApiClient;
   saved: ReturnType<typeof createSavedQueue>;
@@ -327,12 +341,15 @@ export function createLocalPlayer(ports: {
           }),
         ]);
         if (!owns()) return;
-        const duration = Number(head.headers.get('X-Content-Duration')) * 1000;
-        const durationMs = track.durationMs ||
-          (Number.isFinite(duration) ? duration : 0);
+        const direct = head.headers.get('Accept-Ranges') === 'bytes';
+        const durationMs = streamDurationMs(
+          head.headers,
+          track.durationMs,
+          direct,
+        );
         media = {
           url: head.url,
-          direct: head.headers.get('Accept-Ranges') === 'bytes',
+          direct,
           offset: 0,
         };
         audio.gain(replayGain(track, ports.gainMode()));

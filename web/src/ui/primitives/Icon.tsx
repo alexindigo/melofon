@@ -40,6 +40,8 @@ const paths = {
   dots: 'M5 12h.01M12 12h.01M19 12h.01',
   menu: 'M4 6h16M4 12h16M4 18h16',
   signOut: 'M10 5H4v14h6m-2-7h13m-4-4 4 4-4 4',
+  computer: 'M3 4h18v12H3zm9 12v4m-4 0h8',
+  bookmark: 'M6 4h12v16l-6-4-6 4z',
 } as const;
 
 export type IconName = keyof typeof paths;

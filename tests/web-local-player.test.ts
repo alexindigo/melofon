@@ -107,6 +107,7 @@ for (const direct of [true, false]) {
         } else if (options?.method === 'HEAD') {
           request.reply(undefined, {
             'Accept-Ranges': direct ? 'bytes' : 'none',
+            'X-Content-Duration': '89',
           });
         } else request.reply({ accepted: true });
         return pending;
@@ -209,6 +210,14 @@ for (const direct of [true, false]) {
         ended!();
       });
     }
+    // The catalog can include padding beyond the source duration used to
+    // decide whether a transcode is empty. End must still load playable audio.
+    await local.target.seek(song.durationMs!);
+    assertEquals(
+      new URL(url).searchParams.get('startMs'),
+      direct ? null : '88000',
+    );
+    assertEquals(local.target.position(clock.now()), direct ? 89_999 : 88_000);
     await finishTrack();
     assertEquals(playing, true);
     assertEquals(queue.state.currentIndex, 1);
