@@ -334,6 +334,37 @@ async function text(browser: BrowserPage, selector: string, wanted: string) {
   );
 }
 
+async function assertButtonName(
+  browser: BrowserPage,
+  selector: string,
+  expected: string,
+) {
+  await browser.poll(`!!document.querySelector(${q(selector)})`);
+  const { root } = await browser.send<{ root: { nodeId: number } }>(
+    'DOM.getDocument',
+    { depth: 0 },
+  );
+  const { nodeId } = await browser.send<{ nodeId: number }>(
+    'DOM.querySelector',
+    { nodeId: root.nodeId, selector },
+  );
+  const { nodes } = await browser.send<{
+    nodes: {
+      ignored: boolean;
+      role?: { value: string };
+      name?: { value: string };
+    }[];
+  }>('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+  const button = nodes.find((node) =>
+    !node.ignored && node.role?.value === 'button'
+  );
+  assertEquals(
+    button?.name?.value,
+    expected,
+    `Accessible name for ${selector}`,
+  );
+}
+
 function api(prefix: string, client: Deno.HttpClient, token?: string) {
   async function request(
     path: string,
@@ -1088,11 +1119,23 @@ async function verifyRoutes(browser: Browser) {
   await click(browser, `.album-card-caption a[title=${q(albumTitle)}]`);
   await text(browser, '#screen-heading', albumTitle);
   await text(browser, '.song-table', firstSong);
+  const inspector = '.song-table tbody tr:first-child button.secondary-action';
+  await text(browser, inspector, 'Details');
+  await assertButtonName(browser, inspector, `Inspect ${firstSong}`);
+  await click(browser, inspector);
+  await assertButtonName(browser, 'dialog:modal .icon-button', 'Close dialog');
+  await key(browser, 'Escape');
   await click(browser, `.media-summary a[title=${q(artistName)}]`);
   await text(browser, '#screen-heading', artistName);
   await text(browser, '.album-card-row', albumTitle);
   await click(browser, 'a[href="#/library/artists"]');
   await text(browser, '.artist-grid', artistName);
+  const index = '.artist-index button';
+  const letter = await browser.evaluate<string>(
+    `document.querySelector(${q(index)}).textContent.trim()`,
+  );
+  assert(letter);
+  await assertButtonName(browser, index, `Jump to ${letter}`);
   await click(browser, 'a[href="#/library/songs"]');
   await text(browser, '.song-table', firstSong);
   await click(browser, 'a[href="#/library/genres"]');
@@ -1322,6 +1365,11 @@ for (const prefix of ['', '/music']) {
               page,
               '.onboarding-form label:nth-child(2) input',
               `${root}/media`,
+            );
+            await assertButtonName(
+              page,
+              '.onboarding-form button[type=submit]',
+              'Add music library',
             );
             await click(page, '.onboarding-form button[type=submit]');
             // Recently played legitimately has no rows on the new account.
