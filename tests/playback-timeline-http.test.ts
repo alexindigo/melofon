@@ -2,7 +2,11 @@
 // Natural boundaries keep the same transport epoch and attachment sessions.
 import { assert, assertEquals } from '@std/assert';
 import type { PlaybackSource } from '../src/player.ts';
-import { nativeHttpFixture } from './helpers/playback-native-http.ts';
+import type { AirplayTimelineStream } from '../src/boots/airplay-profile.ts';
+import {
+  holdOccurrenceAppend,
+  nativeHttpFixture,
+} from './helpers/playback-native-http.ts';
 import {
   assertExactPcm,
   captureStopSnapshot,
@@ -221,13 +225,68 @@ for (
     }
   });
 }
+async function assertCompletedOccurrences(
+  f: Awaited<ReturnType<typeof nativeHttpFixture>>,
+  bytes: Uint8Array,
+  completed: number,
+) {
+  assertEquals(
+    f.audio.epochs.length,
+    1,
+    'natural boundaries share one continuous transport epoch',
+  );
+  const expectedPcm = new Uint8Array(completed * bytes.length);
+  for (let i = 0; i < completed; i++) {
+    expectedPcm.set(bytes, i * bytes.length);
+  }
+  const session = f.receiver.sessions[0];
+  const snapshot = { ...session, wire: session.wire.slice() };
+  const at = f.receiver.nowMs();
+  const settledAt = clockSettledAt(renderScheduledAudio(snapshot, at), at);
+  await until(() => f.receiver.nowMs() >= settledAt);
+  assertEquals(f.audio.realAudio(snapshot, 0, true), expectedPcm);
+  assertEquals(
+    f.audio.scheduledRealAudio(snapshot, settledAt, 0, true),
+    expectedPcm,
+  );
+}
+
+Deno.test('occurrence append gate holds only its source in the first epoch', async () => {
+  const gate = holdOccurrenceAppend(2n, 3n);
+  const append: AirplayTimelineStream['appendSource'] = (request) =>
+    Promise.resolve({
+      ...request,
+      streamId: 1n,
+      sourceOffset: 0n,
+      inputOffset: 0n,
+      status: 'accepted',
+      // Simulate a partial append: only half of the offered PCM is accepted.
+      acceptedFrames: BigInt(Math.ceil(request.pcm.length / 8)),
+    });
+  const accepted = async (source: bigint, epoch = 10n) =>
+    (await gate.append({ epoch, source, segment: 1n, pcm: pcm(8) }, append))
+      .acceptedFrames;
+  assertEquals(await accepted(1n), 4n);
+  assertEquals(await accepted(2n), 2n);
+  assertEquals(await accepted(2n), 1n);
+  assertEquals(await accepted(2n), 0n);
+  assertEquals(await accepted(3n), 4n);
+  assertEquals(await accepted(2n, 11n), 4n);
+  gate.release();
+  assertEquals(await accepted(2n), 4n);
+});
+
 for (const repeat of ['off', 'all', 'single'] as const) {
   for (const consume of [false, true]) {
     test(`natural ${repeat} consume=${consume} preserves duplicate occurrences and rendered tails`, async () => {
       const opened: PlaybackSource[] = [], bytes = pcm(44100 + 353);
+      const second = holdOccurrenceAppend(2n, 352n);
+      const third = holdOccurrenceAppend(3n, 352n);
       const f = await nativeHttpFixture({
         pcm: bytes,
         sourceOpened: (source) => opened.push(source),
+        append: (request, append) =>
+          second.append(request, (request) => third.append(request, append)),
       });
       try {
         const c = await control(f);
@@ -243,6 +302,9 @@ for (const repeat of ['off', 'all', 'single'] as const) {
         assertEquals(opened[1].entryId, expected);
         assert(opened[0].signal.aborted);
         assert(opened[1].generation > opened[0].generation);
+        // Take the GET late, once the held head has played. Even if this
+        // observer is descheduled, nothing can complete this occurrence.
+        await until(() => second.presented(f.native));
         assertEquals((await c.current()).current.entryId, String(expected));
         assertEquals(
           f.playback.queueView().items.map((e) => e.id),
@@ -250,43 +312,33 @@ for (const repeat of ['off', 'all', 'single'] as const) {
             ? [entries[1].id]
             : entries.map((e) => e.id),
         );
-        if (repeat === 'all') {
+        // The original repeat-single proof observes exactly one complete copy
+        // while the same entry ID is playing as a fresh occurrence.
+        if (repeat === 'single') {
+          await assertCompletedOccurrences(f, bytes, 1);
+        }
+        second.release();
+        if (repeat !== 'off') {
           await until(() => opened.length >= 3);
           assertEquals(
             opened[2].entryId,
             entries[0].id,
-            'natural tail wraps, unlike manual next',
+            'natural tail wraps or repeats, unlike manual next',
           );
-        } else if (repeat === 'off') {
+          assertEquals(
+            f.playback.queueView().items.map((e) => e.id),
+            entries.map((e) => e.id),
+          );
+        } else {
           await until(() => f.playback.playerView().state === 'stop');
           assertEquals((await c.current()).state, 'stopped');
           assertEquals(f.playback.queueView().items.length, consume ? 0 : 2);
         }
-        const completed = repeat === 'single' ? 1 : 2;
-        assertEquals(
-          f.audio.epochs.length,
-          1,
-          'natural boundaries share one continuous transport epoch',
-        );
-        const expectedPcm = new Uint8Array(completed * bytes.length);
-        for (let i = 0; i < completed; i++) {
-          expectedPcm.set(bytes, i * bytes.length);
-        }
-        assertEquals(
-          f.audio.realAudio(f.receiver.sessions[0], 0, true),
-          expectedPcm,
-        );
-        assertEquals(
-          f.audio.scheduledRealAudio(
-            f.receiver.sessions[0],
-            f.receiver.nowMs(),
-            0,
-            true,
-          ),
-          expectedPcm,
-        );
+        await assertCompletedOccurrences(f, bytes, 2);
         await libraryProof();
       } finally {
+        second.release();
+        third.release();
         await f.close();
       }
     });

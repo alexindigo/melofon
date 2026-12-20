@@ -37,6 +37,38 @@ import type {
   AirplaySourceCutoff,
 } from '../../src/boots/airplay-profile.ts';
 
+// Hold an occurrence, not a queue entry: repeats can reuse the same entry ID.
+// Admit a head so the reader can hand off, but withhold the tail and EOF.
+export function holdOccurrenceAppend(source: bigint, frames: bigint) {
+  let epoch: bigint | undefined;
+  let accepted = 0n;
+  let released = false;
+  return {
+    release() {
+      released = true;
+    },
+    async append(
+      request: Parameters<AirplayTimelineStream['appendSource']>[0],
+      append: AirplayTimelineStream['appendSource'],
+    ) {
+      epoch ??= request.epoch;
+      if (released || request.epoch !== epoch || request.source !== source) {
+        return await append(request);
+      }
+      const receipt = await append({
+        ...request,
+        pcm: request.pcm.subarray(0, Number(frames - accepted) * 4),
+      });
+      accepted += receipt.acceptedFrames;
+      return receipt;
+    },
+    async presented(native: AirplayTimelineStream) {
+      return epoch !== undefined && accepted === frames &&
+        (await native.progress(epoch, source))?.sourceFrames === frames;
+    },
+  };
+}
+
 export async function nativeHttpFixture(options: {
   pcm: Uint8Array;
   additionalPcm?: Uint8Array[];
