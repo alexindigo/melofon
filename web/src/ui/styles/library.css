@@ -394,38 +394,6 @@
     border: 1px solid var(--border-control);
     border-radius: var(--radius-control);
   }
-  .phase-one-playback {
-    display: grid;
-    grid-template-columns: minmax(max-content, 1fr) minmax(0, 2fr)
-      minmax(max-content, 1fr);
-  }
-  .phase-one-playback .playback-output {
-    display: flex;
-    justify-content: flex-end;
-  }
-  .phase-one-playback .transport-play {
-    color: var(--bg-canvas);
-    background: var(--accent-strong);
-    inline-size: calc(var(--control-size) * 1.4);
-    block-size: calc(var(--control-size) * 1.4);
-  }
-  .phase-one-playback .transport-play:hover {
-    background: var(--fg-secondary);
-  }
-  .playback-title {
-    font-weight: 600;
-    color: var(--fg-primary);
-  }
-  .player-badge {
-    padding: 0.35em 0.85em;
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-control);
-    max-inline-size: 6em;
-  }
-  progress.track-lane {
-    min-inline-size: 0;
-    accent-color: var(--accent);
-  }
   @container library (width >= 1120px) {
     .album-card,
     .card-probe {
@@ -478,14 +446,6 @@
     }
     .library-screen {
       gap: 2rem;
-    }
-  }
-  @media (width < 560px) {
-    .phase-one-playback {
-      grid-template-columns: auto minmax(0, 1fr) auto;
-    }
-    .phase-one-playback .player-badge {
-      max-inline-size: 4.5em;
     }
   }
 }

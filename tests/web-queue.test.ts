@@ -1,0 +1,236 @@
+import { assert, assertEquals } from '@std/assert';
+import {
+  createQueue,
+  enqueueBody,
+  queueLabel,
+  queueMovePosition,
+  queueRows,
+} from '../web/src/client/queue.ts';
+import { ApiError } from '../web/src/protocol/errors.ts';
+import type { QueueItem, QueuePage } from '../web/src/protocol/types.ts';
+import {
+  playbackFixture,
+  settled,
+  testPlayer,
+} from './helpers/web-playback.ts';
+
+const path = '/players/home/queue';
+const first = `${path}?view=upNext&offset=0`;
+
+function page(currentEntryId = 'current', version = 1): QueuePage {
+  return {
+    currentEntryId,
+    version,
+    view: 'upNext',
+    startIndex: 2,
+    total: 4,
+    limit: 2,
+    offset: 0,
+    items: ['current', 'duplicate'].map((entryId, index) => ({
+      entryId,
+      kind: 'song',
+      position: 2 + index,
+      reference: { kind: 'song', id: 'same' },
+    } as QueueItem)),
+  };
+}
+
+Deno.test('Web queue moves use whole-queue positions at visible boundaries', () => {
+  const rows = queueRows({
+    ...page(),
+    total: 12,
+    items: [
+      ...page().items,
+      { ...page().items[1], entryId: 'last loaded', position: 8 },
+    ],
+  });
+  assertEquals(queueMovePosition(rows, 0, 'up'), undefined);
+  assertEquals(queueMovePosition(rows, 0, 'next'), undefined);
+  assertEquals(queueMovePosition(rows, 0, 'down'), 8);
+  assertEquals(queueMovePosition(rows, 1, 'next'), 3);
+  assertEquals(queueMovePosition(rows, 1, 'up'), 3);
+  assertEquals(queueMovePosition(rows, 1, 'down'), undefined);
+  assertEquals(queueMovePosition([], 0, 'down'), undefined);
+});
+
+Deno.test('Web queue preserves later duplicates and plays intent inserts without a version', () => {
+  assertEquals(queueRows(page()).map((row) => [row.entryId, row.position]), [[
+    'duplicate',
+    3,
+  ]]);
+  assertEquals(queueRows({ ...page(), view: 'all' }).length, 2);
+  const player = testPlayer({ shuffleMethod: 'random' });
+  assertEquals(queueLabel(player), 'Up next');
+  assertEquals(queueLabel({ ...player, isShuffleEnabled: true }), 'Queue');
+  const references = [{ kind: 'song' as const, id: 'same' }];
+  for (
+    const where of ['end', 'next', 'mix', { afterEntry: 'current' }] as const
+  ) {
+    assertEquals(enqueueBody(references, { where }, 3), { references, where });
+  }
+  assertEquals(enqueueBody(references, { where: { position: 5 } }, 3), {
+    references,
+    where: { position: 5 },
+    expectedVersion: 3,
+  });
+  assertEquals(
+    enqueueBody(references, { clear: true, startPlaying: true }, 3),
+    { references, clear: true, startPlaying: true, expectedVersion: 3 },
+  );
+});
+
+Deno.test('Web queue drops drifted pages including current-only changes; no stale drag survives', async () => {
+  const fixture = playbackFixture();
+  const queue = createQueue(fixture);
+  const start = queue.show('home');
+  fixture.take(first).reply(page());
+  await start;
+  queue.beginDrag('duplicate');
+  assertEquals(queue.state.dragging, 'duplicate');
+  const more = queue.more();
+  fixture.take(`${path}?view=upNext&offset=2`).reply({
+    ...page('new'),
+    offset: 2,
+    items: [],
+  });
+  await settled();
+  assertEquals(queue.state.dragging, null);
+  fixture.take(first).reply(page('new'));
+  await more;
+  assertEquals(queue.state.page?.currentEntryId, 'new');
+  fixture.reconnect();
+  fixture.take(first).reply(page('new', 7));
+  await settled();
+  assertEquals(queue.state.page?.version, 7);
+});
+
+Deno.test('Web queue versioned move and clear, ID-only delete, and 409 reload without replay', async () => {
+  const fixture = playbackFixture();
+  const queue = createQueue(fixture);
+  const start = queue.show('home');
+  fixture.take(first).reply(page());
+  await start;
+  queue.beginDrag('duplicate');
+  const move = queue.move('duplicate', 4);
+  const request = fixture.take(`${path}/items/duplicate`, 'PATCH');
+  assertEquals(request.options.body, { position: 4, expectedVersion: 1 });
+  request.reject(new ApiError(409, { code: 'queue_conflict' }));
+  await settled();
+  assert(queue.state.conflicted);
+  assertEquals(queue.state.dragging, null);
+  fixture.take(first).reply(page('current', 2));
+  await move;
+  const remove = queue.remove('duplicate');
+  fixture.take(`${path}/items/duplicate`, 'DELETE').reply(undefined);
+  await settled();
+  fixture.take(first).reply(page('current', 3));
+  await remove;
+  const clear = queue.clear();
+  fixture.take(`${path}?expectedVersion=3`, 'DELETE').reply(undefined);
+  await settled();
+  fixture.take(first).reply({ ...page(), total: 0, items: [] });
+  await clear;
+  assertEquals(fixture.calls.length, 0);
+});
+
+Deno.test('Web queue grip drops on a visible occurrence, with its actual position and original version', async () => {
+  const fixture = playbackFixture();
+  const queue = createQueue(fixture);
+  const start = queue.show('home');
+  const initial = page('current', 7);
+  const target = { ...initial.items[1], entryId: 'target', position: 8 };
+  initial.items.push(target);
+  fixture.take(first).reply(initial);
+  await start;
+  assertEquals(queue.beginDrag('current'), false);
+  assertEquals(queue.beginDrag('duplicate'), true);
+  assertEquals(queue.drop('current'), undefined);
+  assertEquals(queue.state.dragging, null);
+  assertEquals(queue.beginDrag('duplicate'), true);
+  assertEquals(queue.drop('duplicate'), undefined);
+  assertEquals(queue.beginDrag('duplicate'), true);
+  const drop = queue.drop('target');
+  const request = fixture.take(`${path}/items/duplicate`, 'PATCH');
+  assertEquals(request.options.body, { position: 8, expectedVersion: 7 });
+  request.reject(new ApiError(409, { code: 'queue_conflict' }));
+  await settled();
+  fixture.take(first).reply({ ...initial, version: 8 });
+  assertEquals(await drop, 'conflict');
+  assertEquals(queue.drop('target'), undefined);
+  assertEquals(fixture.calls.length, 0);
+});
+
+Deno.test('Web queue artwork reuses catalog facts and reads visible station details at normal priority', async () => {
+  const fixture = playbackFixture();
+  const queue = createQueue({
+    ...fixture,
+    cachedArtwork: (ref) => ref.id === 'known' ? null : undefined,
+  });
+  assertEquals(await queue.artwork({ kind: 'song', id: 'known' }), null);
+  const ref = { kind: 'station', id: '1' } as const;
+  const pending = queue.artwork(ref);
+  const request = fixture.take('/radio-stations/1');
+  assertEquals(request.options.priority, 'normal');
+  request.reply({ radioStation: { artwork: null } });
+  assertEquals(await pending, null);
+  assertEquals(await queue.artwork(ref), null);
+  assertEquals(fixture.calls.length, 0);
+});
+
+Deno.test('Web queue copy add is an intent; replace checks the destination version and never retries', async () => {
+  const fixture = playbackFixture();
+  const queue = createQueue(fixture);
+  const start = queue.show('home');
+  fixture.take(first).reply(page());
+  await start;
+
+  const add = queue.copyAdd('other room', { where: 'next' });
+  const addCall = fixture.take(`${path}/copy/add`, 'POST');
+  assertEquals(addCall.options.body, {
+    targetPlayerId: 'other room',
+    where: 'next',
+  });
+  addCall.reply(undefined);
+  await settled();
+  fixture.take(first).reply(page());
+  assertEquals(await add, 'applied');
+  assertEquals(queue.copyAdd('home'), undefined);
+  assertEquals(queue.copyReplace('home', 1), undefined);
+
+  const version = queue.copyTargetVersion('other room');
+  fixture.take('/players/other%20room/queue?view=all&limit=1').reply(
+    page('r', 9),
+  );
+  const replace = queue.copyReplace('other room', await version, false);
+  const replaceCall = fixture.take(`${path}/copy/replace`, 'POST');
+  assertEquals(replaceCall.options.body, {
+    targetPlayerId: 'other room',
+    startPlaying: false,
+    expectedVersion: 9,
+  });
+  replaceCall.reject(new ApiError(409, { code: 'queue_conflict' }));
+  await settled();
+  fixture.take(first).reply(page());
+  assertEquals(await replace, 'conflict');
+  assert(queue.state.conflicted);
+  assertEquals(fixture.calls.length, 0);
+});
+
+Deno.test('Web queue ignores a copy completion after switching source players', async () => {
+  const fixture = playbackFixture();
+  const queue = createQueue(fixture);
+  const start = queue.show('home');
+  fixture.take(first).reply(page());
+  await start;
+  const pending = queue.copyReplace('destination', 3);
+  const request = fixture.take(`${path}/copy/replace`, 'POST');
+  const switched = queue.show('another');
+  fixture.take('/players/another/queue?view=upNext&offset=0').reply(
+    page('new', 7),
+  );
+  await switched;
+  request.reply(undefined);
+  assertEquals(await pending, undefined);
+  assertEquals(queue.state.page?.version, 7);
+  assertEquals(fixture.calls.length, 0);
+});

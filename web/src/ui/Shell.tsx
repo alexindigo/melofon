@@ -12,9 +12,10 @@ import {
 } from '../client/shell.ts';
 import { useApp } from './context.ts';
 import { EmptyLibraryOnboarding } from './components/EmptyLibraryOnboarding.tsx';
-import { MinimalPlaybackBar } from './components/MinimalPlaybackBar.tsx';
+import { PlaybackBar } from './components/PlaybackBar.tsx';
 import { ResultsStatus } from './components/LibraryParts.tsx';
-import { Crystal, Icon, type IconName } from './primitives/Icon.tsx';
+import { Wordmark } from './components/Wordmark.tsx';
+import { Icon, type IconName } from './primitives/Icon.tsx';
 import { Screen } from './primitives/Screen.tsx';
 import { ToastHost } from './primitives/ToastHost.tsx';
 import { AlbumsView } from './views/AlbumsView.tsx';
@@ -71,8 +72,7 @@ function Sidebar(
       aria-label='Melofon'
     >
       <header class='sidebar-heading'>
-        <Crystal />
-        <span>melofon</span>
+        <Wordmark />
         <button
           ref={closeButton}
           class='drawer-close icon-button'
@@ -316,40 +316,47 @@ function RouteOutlet(props: { route: ShellRoute }) {
   );
 }
 
-export function Shell() {
+export function Shell(props: {
+  expanded: boolean;
+  compact: boolean;
+  drawer: boolean;
+  setDrawer(open: boolean): void;
+  openCompact(opener: HTMLElement): void;
+  toggleCompact(opener: HTMLElement): void;
+  children: JSX.Element;
+}) {
   const app = useApp();
-  const [drawer, setDrawer] = createSignal(false);
   function toggleDrawer(): void {
-    setDrawer(!drawer());
+    props.setDrawer(!props.drawer);
   }
   function closeDrawer(): void {
-    setDrawer(false);
+    props.setDrawer(false);
   }
   function navigate(route: ShellRoute): void {
     if (app.navigate(route)) closeDrawer();
   }
-  const handleEscape: JSX.EventHandler<HTMLDivElement, KeyboardEvent> =
-    function handleEscape(event) {
-      if (event.key !== 'Escape' || !drawer()) return;
-      event.preventDefault();
-      closeDrawer();
-    };
-
   return (
-    <div class='app-shell' onKeyDown={handleEscape}>
-      <TopBar open={drawer()} toggle={toggleDrawer} navigate={navigate} />
-      <Show when={drawer()}>
-        <button
-          class='drawer-backdrop'
-          type='button'
-          aria-label='Dismiss navigation'
-          tabindex={-1}
-          onClick={closeDrawer}
+    <div class='app-shell'>
+      <div class='shell-browsing' inert={props.expanded}>
+        <TopBar open={props.drawer} toggle={toggleDrawer} navigate={navigate} />
+        <Show when={props.drawer}>
+          <button
+            class='drawer-backdrop'
+            type='button'
+            aria-label='Dismiss navigation'
+            tabindex={-1}
+            onClick={closeDrawer}
+          />
+        </Show>
+        <Sidebar open={props.drawer} navigate={navigate} close={closeDrawer} />
+        <RouteOutlet route={app.route()} />
+        <PlaybackBar
+          compact={props.compact}
+          openCompact={props.openCompact}
+          toggleCompact={props.toggleCompact}
         />
-      </Show>
-      <Sidebar open={drawer()} navigate={navigate} close={closeDrawer} />
-      <RouteOutlet route={app.route()} />
-      <MinimalPlaybackBar />
+      </div>
+      {props.children}
       <ToastHost message={app.notice()} dismiss={() => app.setNotice(null)} />
     </div>
   );

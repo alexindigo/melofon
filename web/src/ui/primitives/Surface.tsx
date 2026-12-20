@@ -21,7 +21,7 @@ function createOverlays() {
   function toggle(
     element: HTMLElement,
     mode: TopLayer,
-    opener: HTMLElement,
+    opener?: HTMLElement | null,
   ): void {
     if (
       active?.element === element &&
@@ -33,14 +33,18 @@ function createOverlays() {
     close();
     active = { element, mode };
     if (mode === 'dialog') (element as HTMLDialogElement).showModal();
-    else element.showPopover({ source: opener });
+    else element.showPopover({ source: opener ?? undefined });
   }
 
   function didClose(element: HTMLElement): void {
     if (active?.element === element) active = undefined;
   }
 
-  return { close, didClose, toggle };
+  function isOpen(): boolean {
+    return !!active?.element.matches(':modal, :popover-open');
+  }
+
+  return { close, didClose, isOpen, toggle };
 }
 
 const Overlays = createContext<ReturnType<typeof createOverlays>>();

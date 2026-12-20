@@ -1,0 +1,135 @@
+@layer management {
+  .management-dialog {
+    font-size: 0.875rem;
+  }
+  .management-dialog[open] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .management-dialog > .surface-body {
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 16px;
+  }
+  .manager-flow,
+  .manager-form,
+  .manager-section,
+  .manager-field {
+    display: grid;
+    gap: var(--space-2);
+    min-inline-size: 0;
+  }
+  .manager-flow {
+    gap: 12px;
+  }
+  .manager-form > button,
+  .manager-flow > button {
+    justify-self: start;
+  }
+  .manager-field {
+    gap: 4px;
+  }
+  .manager-field input {
+    min-inline-size: 0;
+    min-block-size: var(--control-size);
+    padding: 6px 10px;
+    border: 1px solid var(--border-control);
+    border-radius: var(--radius-control);
+    background: var(--bg-canvas);
+  }
+  .manager-check {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-block-size: var(--control-size);
+  }
+  .manager-check input {
+    margin: 0;
+    accent-color: var(--accent);
+  }
+  .manager-section + .manager-section {
+    border-block-start: 1px solid var(--border-subtle);
+    padding-block-start: 12px;
+  }
+  .manager-section h3 {
+    margin: 0;
+    font-size: inherit;
+  }
+  .manager-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .manager-actions:empty {
+    display: none;
+  }
+  .management-dialog :is(.secondary-action, .primary-action) {
+    min-block-size: var(--control-size);
+    padding: 6px 12px;
+  }
+  .managed-speakers {
+    display: grid;
+    gap: 6px;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .managed-speaker {
+    display: grid;
+    gap: var(--space-2);
+    padding: 10px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-control);
+    background: var(--bg-bar);
+  }
+  .managed-speaker.has-room-issue {
+    border-color: var(--danger);
+  }
+  .managed-speaker-heading {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .managed-speaker-heading > .icon {
+    color: var(--accent);
+  }
+  .managed-speaker-name {
+    display: grid;
+  }
+  .managed-speaker details[open] {
+    border-block-start: 1px solid var(--border-subtle);
+    padding-block-start: 8px;
+  }
+  .managed-speaker summary {
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .managed-speaker details[open] > :not(summary) {
+    margin-block-start: 8px;
+  }
+  .manager-confirm {
+    display: grid;
+    gap: var(--space-2);
+    padding: 12px;
+    border-radius: var(--radius-control);
+    background: var(--bg-row-active);
+  }
+  .manager-error,
+  .manager-danger {
+    color: var(--danger);
+  }
+  .speaker-issue {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    min-inline-size: 0;
+  }
+  .speaker-issue .secondary-action {
+    min-block-size: var(--control-size);
+    padding: 4px 10px;
+    color: var(--fg-primary);
+  }
+}

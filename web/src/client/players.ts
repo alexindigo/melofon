@@ -1,41 +1,79 @@
 import type {
   Invalidation,
+  PlaybackMedia,
   PlayerDetails,
   PlayerSummary,
 } from '../protocol/types.ts';
+import { ApiError } from '../protocol/errors.ts';
 import type { ApiClient } from './api.ts';
 import type { EventBus } from './events.ts';
+import {
+  enqueueBody,
+  type EnqueueOptions,
+  type MediaReference as QueueReference,
+} from './queue.ts';
 import { createState, type StateFactory } from './state.ts';
 
+export type { EnqueueOptions } from './queue.ts';
+
+// Library actions do not accept every reference that the queue endpoint does.
 export type MediaReference =
   | { kind: 'song' | 'album' | 'artist'; id: string }
-  | { kind: 'folder'; libraryId: string; path: string };
+  | Extract<QueueReference, { kind: 'folder' }>;
 
-export interface EnqueueOptions {
-  where?: 'end' | 'next' | 'mix';
-  clear?: boolean;
-  startPlaying?: boolean;
-}
+export type PlayerOptions = Partial<
+  Pick<
+    PlayerDetails,
+    'name' | 'repeat' | 'isConsumeEnabled' | 'isShuffleEnabled' | 'crossfadeMs'
+  >
+>;
 
 export type TransportCommand = 'play' | 'pause' | 'previous' | 'next';
 
 interface PlayersState {
   players: PlayerSummary[];
+  managedId: string | null;
+  managed: PlayerDetails | null;
+  managedError: unknown;
   selectedId: string | null;
   player: PlayerDetails | null;
   hasQueueItems: boolean;
   busy: boolean;
   error: unknown;
+  volumeIntent: number | null;
 }
 
 const empty: PlayersState = {
   players: [],
+  managedId: null,
+  managed: null,
+  managedError: null,
   selectedId: null,
   player: null,
   hasQueueItems: false,
   busy: false,
   error: null,
+  volumeIntent: null,
 };
+
+export function isNoTarget(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 &&
+    error.code === 'no_target';
+}
+
+export function playerPath(id: string): string {
+  return `/players/${encodeURIComponent(id)}`;
+}
+
+export function volumeLevel(value: number): number {
+  return Math.round(Math.min(100, Math.max(0, value)));
+}
+
+export function crossfadeFromField(seconds: string): number | undefined {
+  if (!/^(?:\d+(?:\.\d{1,3})?|\.\d{1,3})$/.test(seconds)) return;
+  const ms = Math.round(Number(seconds) * 1000);
+  if (ms <= 13000) return ms;
+}
 
 export function projectedPosition(
   player: PlayerDetails,
@@ -60,11 +98,21 @@ export function playingSong(player: PlayerDetails | null) {
 }
 
 export function playbackTitle(
-  current: PlayerDetails['current'] | undefined,
+  current: PlaybackMedia | null | undefined,
 ): string {
   if (!current) return 'Nothing playing';
   if (current.kind === 'song') return current.song.label;
   return current.media.streamTitle || current.media.title || 'Now playing';
+}
+
+export function playbackArtist(item: PlaybackMedia | null | undefined) {
+  return item?.kind === 'song' ? item.song.artistLabel : item?.media.artistName;
+}
+
+export function nextRepeat(
+  repeat: PlayerDetails['repeat'],
+): PlayerDetails['repeat'] {
+  return repeat === 'off' ? 'all' : repeat === 'all' ? 'single' : 'off';
 }
 
 function affected(change: Invalidation | undefined, id: string): boolean {
@@ -76,6 +124,7 @@ export function createPlayers(ports: {
   events: Pick<EventBus, 'onChanged' | 'onReconnect'>;
   remembered(): string | null;
   remember(id: string): void;
+  reportError?(error: unknown): void;
   factory?: StateFactory;
 }) {
   const { api } = ports;
@@ -83,7 +132,15 @@ export function createPlayers(ports: {
   let generation: number | null = null;
   let listRead: AbortController | undefined;
   let detailRead: AbortController | undefined;
+  let managedRead: AbortController | undefined;
   let selection = 0;
+  interface VolumeLane {
+    intent: number | null;
+    pressed: boolean;
+    busy: boolean;
+    pending: number | null;
+  }
+  const volumes = new Map<string, VolumeLane>();
 
   function isCurrent(): boolean {
     return generation === api.generation;
@@ -91,13 +148,17 @@ export function createPlayers(ports: {
 
   function reset(): void {
     generation = null;
+    volumes.clear();
     listRead?.abort();
     listRead = undefined;
+    closeManaged();
     changeSelection(null);
     store.update(empty);
   }
 
   function changeSelection(id: string | null): void {
+    const old = store.state.selectedId;
+    if (old) endVolume();
     selection++;
     detailRead?.abort();
     detailRead = undefined;
@@ -107,6 +168,7 @@ export function createPlayers(ports: {
       hasQueueItems: false,
       busy: false,
       error: null,
+      volumeIntent: id ? volumes.get(id)?.intent ?? null : null,
     });
   }
 
@@ -136,7 +198,16 @@ export function createPlayers(ports: {
         players.find((item) => item.isDefault) ?? players[0])?.id ?? null;
       store.update({ players });
       if (id !== store.state.selectedId) changeSelection(id);
-      await refreshDetail();
+      const managed = store.state.managedId;
+      await Promise.all([
+        refreshDetail(),
+        managed &&
+        (players.some((player) => player.id === managed)
+          ? refreshManaged()
+          : id
+          ? showManaged(id)
+          : closeManaged()),
+      ]);
     } catch (error) {
       if (read === listRead && isCurrent()) store.update({ error });
     } finally {
@@ -144,8 +215,57 @@ export function createPlayers(ports: {
     }
   }
 
-  function playerPath(id: string): string {
-    return `/players/${encodeURIComponent(id)}`;
+  async function readPlayer(
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<PlayerDetails> {
+    const { data } = await api.request<{ player: PlayerDetails }>(
+      playerPath(id),
+      {
+        priority: 'interactive',
+        signal,
+      },
+    );
+    return data.player;
+  }
+
+  function closeManaged(): void {
+    managedRead?.abort();
+    managedRead = undefined;
+    store.update({ managedId: null, managed: null, managedError: null });
+  }
+
+  function showManaged(id: string): Promise<void> | undefined {
+    if (!isCurrent() || store.state.managedId === id) return;
+    closeManaged();
+    store.update({ managedId: id });
+    return refreshManaged();
+  }
+
+  async function refreshManaged(): Promise<void> {
+    const id = store.state.managedId;
+    if (!id || !isCurrent()) return;
+    managedRead?.abort();
+    const read = managedRead = new AbortController();
+    try {
+      const managed = await readPlayer(id, read.signal);
+      if (read === managedRead && isCurrent()) {
+        store.update({ managed, managedError: null });
+      }
+    } catch (managedError) {
+      if (read === managedRead && isCurrent()) store.update({ managedError });
+    } finally {
+      if (read === managedRead) managedRead = undefined;
+    }
+  }
+
+  function refreshAffected(ids: readonly string[]): Promise<unknown> {
+    const selected = store.state.selectedId;
+    const managed = store.state.managedId;
+    return Promise.all([
+      selected && ids.includes(selected) && refreshDetail(),
+      managed && ids.includes(managed) && refreshManaged(),
+    ]);
   }
 
   async function refreshDetail(): Promise<void> {
@@ -154,13 +274,7 @@ export function createPlayers(ports: {
     detailRead?.abort();
     const read = detailRead = new AbortController();
     try {
-      const { data: { player } } = await api.request<{ player: PlayerDetails }>(
-        playerPath(id),
-        {
-          priority: 'interactive',
-          signal: read.signal,
-        },
-      );
+      const player = await readPlayer(id, read.signal);
       if (read !== detailRead || !isCurrent()) return;
       // A stopped player can still have queued media; current alone cannot
       // distinguish that from an empty queue. Only read one record when idle.
@@ -217,19 +331,152 @@ export function createPlayers(ports: {
     });
   }
 
+  function seek(value: number): Promise<void> {
+    return write(function send(player) {
+      if (!player.capabilities.isSeekable || !Number.isFinite(value)) {
+        return Promise.resolve();
+      }
+      const maximum = player.durationMs > 0
+        ? player.durationMs
+        : Number.MAX_SAFE_INTEGER;
+      const positionMs = Math.round(Math.max(0, Math.min(maximum, value)));
+      return api.request(`${playerPath(player.id)}/seek`, {
+        method: 'POST',
+        priority: 'interactive',
+        body: { positionMs },
+      });
+    });
+  }
+
+  function sendPatch(id: string, options: PlayerOptions) {
+    return api.request<{ player: PlayerDetails }>(playerPath(id), {
+      method: 'PATCH',
+      priority: 'interactive',
+      body: { ...options },
+    });
+  }
+
+  function setShuffle(isShuffleEnabled: boolean): Promise<void> {
+    return write((player) => sendPatch(player.id, { isShuffleEnabled }));
+  }
+
+  function setRepeat(repeat: PlayerDetails['repeat']): Promise<void> {
+    return write((player) => sendPatch(player.id, { repeat }));
+  }
+
+  async function manage(run: () => Promise<unknown>): Promise<void> {
+    if (!isCurrent()) return;
+    const at = generation;
+    await run();
+    if (at === generation && isCurrent()) await refreshList();
+  }
+
+  function create(name: string): Promise<void> {
+    return manage(() =>
+      api.request('/players', { method: 'POST', body: { name } })
+    );
+  }
+
+  function patch(id: string, options: PlayerOptions): Promise<void> {
+    return manage(() => sendPatch(id, options));
+  }
+
+  function remove(id: string): Promise<void> {
+    return manage(() => api.request(playerPath(id), { method: 'DELETE' }));
+  }
+
+  function setDefault(id: string): Promise<void> {
+    return manage(() =>
+      api.request(`${playerPath(id)}/default`, { method: 'POST' })
+    );
+  }
+
+  function volumeLane(id: string): VolumeLane {
+    let lane = volumes.get(id);
+    if (!lane) {
+      lane = { intent: null, pressed: false, busy: false, pending: null };
+      volumes.set(id, lane);
+    }
+    return lane;
+  }
+
+  function showVolume(
+    id: string,
+    lane: VolumeLane,
+    intent: number | null,
+  ): void {
+    lane.intent = intent;
+    if (store.state.selectedId === id) store.update({ volumeIntent: intent });
+  }
+
+  function beginVolume(): void {
+    const { player, volumeIntent } = store.state;
+    if (!player || !isCurrent()) return;
+    const lane = volumeLane(player.id);
+    lane.pressed = true;
+    showVolume(player.id, lane, volumeIntent ?? player.volume);
+  }
+
+  function endVolume(id = store.state.selectedId): void {
+    const lane = id ? volumes.get(id) : undefined;
+    if (!id || !lane) return;
+    lane.pressed = false;
+    if (!lane.busy) showVolume(id, lane, null);
+  }
+
+  async function drainVolume(id: string, lane: VolumeLane): Promise<void> {
+    lane.busy = true;
+    while (lane.pending !== null && volumes.get(id) === lane && isCurrent()) {
+      const volume = lane.pending;
+      lane.pending = null;
+      try {
+        const { data } = await api.request<{ player: PlayerDetails }>(
+          `${playerPath(id)}/volume`,
+          {
+            method: 'PUT',
+            priority: 'interactive',
+            body: { volume },
+          },
+        );
+        const player = store.state.player;
+        if (volumes.get(id) === lane && isCurrent() && player?.id === id) {
+          store.update({ player: { ...player, volume: data.player.volume } });
+        }
+      } catch (error) {
+        if (
+          volumes.get(id) === lane && isCurrent() &&
+          store.state.selectedId === id && lane.pending === null
+        ) {
+          ports.reportError?.(error);
+        }
+      }
+    }
+    lane.busy = false;
+    if (volumes.get(id) !== lane || !isCurrent()) return;
+    if (!lane.pressed) showVolume(id, lane, null);
+    if (store.state.selectedId === id) await refreshDetail();
+  }
+
+  function setVolume(value: number): void {
+    const { player } = store.state;
+    if (!player || !isCurrent() || !Number.isFinite(value)) return;
+    const volume = volumeLevel(value);
+    const lane = volumeLane(player.id);
+    if (volume === (lane.intent ?? player.volume)) return;
+    showVolume(player.id, lane, volume);
+    lane.pending = volume;
+    if (!lane.busy) void drainVolume(player.id, lane);
+  }
+
   function enqueue(
-    references: readonly MediaReference[],
+    references: readonly QueueReference[],
     options: EnqueueOptions = {},
   ): Promise<void> {
     return write(function send(player) {
       return api.request(`${playerPath(player.id)}/queue/items`, {
         method: 'POST',
         priority: 'interactive',
-        body: {
-          references: references.map((reference) => ({ ...reference })),
-          ...options,
-          ...(options.clear ? { expectedVersion: player.queueVersion } : {}),
-        },
+        body: enqueueBody(references, options, player.queueVersion),
       });
     });
   }
@@ -239,7 +486,7 @@ export function createPlayers(ports: {
     if (!isCurrent() || !store.state.player) return null;
     const at = selection;
     return function enqueueIfSelected(
-      references: readonly MediaReference[],
+      references: readonly QueueReference[],
       options: EnqueueOptions,
     ): Promise<void> {
       if (!isCurrent() || at !== selection || !store.state.player) {
@@ -261,13 +508,20 @@ export function createPlayers(ports: {
 
   const releaseChanges = ports.events.onChanged(function invalidate(changes) {
     const id = store.state.selectedId;
-    if (changes.players?.aspects.includes('list')) void refreshList();
-    else if (
+    const managed = store.state.managedId;
+    if (changes.players?.aspects.includes('list')) {
+      void refreshList();
+      return;
+    }
+    if (
       id &&
       (affected(changes.players, id) || affected(changes.queue, id) ||
         changes.speakers)
     ) {
       void refreshDetail();
+    }
+    if (managed && (affected(changes.players, managed) || changes.speakers)) {
+      void refreshManaged();
     }
   });
   const releaseReconnect = ports.events.onReconnect(refreshList);
@@ -286,6 +540,22 @@ export function createPlayers(ports: {
     reset,
     select,
     command,
+    seek,
+    setShuffle,
+    setRepeat,
+    beginVolume,
+    setVolume,
+    endVolume,
+    create,
+    patch,
+    remove,
+    setDefault,
+    showManaged,
+    closeManaged,
+    refreshManaged,
+    readPlayer,
+    refreshDetail,
+    refreshAffected,
     enqueue,
     captureQueueTarget,
     refresh: refreshList,

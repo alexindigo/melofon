@@ -114,7 +114,8 @@ async function verifyShellGeometry(browser: Browser): Promise<void> {
       labelPad: link.getBoundingClientRect().right - label.right,
       topBottom: main.top - header.bottom, barTop: bar.top - main.bottom,
       titleOffset: box('#screen-heading').left - box('.section-tabs .nav-label').left,
-      disabled: Array.from(document.querySelectorAll('.playback-bar button')).every((button) => button.disabled),
+      disabled: ['Previous', 'Play', 'Next'].every(label => select('.playback-bar button[aria-label="' + label + '"]')?.disabled) &&
+        ['.player-picker', '.queue-toggle'].every(control => select('.playback-bar ' + control)?.matches(':enabled')),
     };
   })()`);
   for (

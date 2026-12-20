@@ -19,6 +19,8 @@ export function Select<T extends string>(props: {
     const value = event.currentTarget.value;
     const option = props.options.find((candidate) => candidate.value === value);
     if (option) props.onChange(option.value);
+    // A rejected or pending intent must not leave the native value out of sync.
+    event.currentTarget.value = props.value;
   }
   return (
     <label

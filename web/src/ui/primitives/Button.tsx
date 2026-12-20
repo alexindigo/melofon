@@ -34,10 +34,15 @@ export function Button(
 }
 
 export function IconButton(
-  props: ButtonProps & { icon: IconName; label: string },
+  props: ButtonProps & {
+    icon: IconName;
+    label: string;
+    ref?: (element: HTMLButtonElement) => void;
+  },
 ) {
   return (
     <button
+      ref={props.ref}
       type='button'
       disabled={props.disabled}
       onClick={props.onClick}

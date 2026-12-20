@@ -15,8 +15,19 @@ import {
   chromium,
 } from './helpers/browser.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
+import {
+  verifyAttachRecovery,
+  verifyManagePlayers,
+  verifySpeakerManagement,
+} from './helpers/browser-management.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { airplayAnswer } from './mdns-builder.ts';
+import {
+  captureCompact,
+  verifyCompact,
+  verifyExpanded,
+  verifyPlaybackBar,
+} from './helpers/browser-playback.ts';
 
 type Browser = Awaited<ReturnType<typeof chromium>>;
 const origin = 'http://melofon.home';
@@ -37,22 +48,24 @@ const favorite = `${panel} button[aria-label="Favorite"]`;
 const elapsed = '.timeline [aria-label="Elapsed time"]';
 const transport = '.playback-bar .transport-play';
 
-async function advertiseSink(port: number) {
+async function advertiseSink(port: number, second = false) {
   // Manual speaker registration uses legacy unicast DNS-SD before RTSP.
   // Match the existing native consumer fixture, confined to this container.
   const dns = dgram.createSocket({ type: 'udp4', reuseAddr: true });
   await new Promise<void>((resolve, reject) => {
     dns.once('error', reject);
-    dns.bind(5353, '127.0.0.1', resolve);
+    dns.bind(5353, second ? '127.0.0.2' : '127.0.0.1', resolve);
   });
   dns.on('message', (message, peer) => {
     const questions = dnsQuestions(message);
     if (!questions || (message[2] & 0x80) !== 0) return;
     dns.send(
       airplayAnswer({
-        instance: '001122334455@Test Speaker._raop._tcp.local',
-        host: 'library-sink.local',
-        address: [127, 0, 0, 1],
+        instance: second
+          ? '001122334466@Test Kitchen._raop._tcp.local'
+          : '001122334455@Test Speaker._raop._tcp.local',
+        host: second ? 'kitchen-sink.local' : 'library-sink.local',
+        address: [127, 0, 0, second ? 2 : 1],
         port,
         ttl: 120,
         txt: ['tp=UDP', 'am=AppleTV3,1', 'sr=44100', 'ss=16', 'ch=2'],
@@ -193,6 +206,12 @@ async function seedMusic(root: string): Promise<void> {
     if (hasSeedCover(i + 1)) {
       await Deno.copyFile(covers[i % covers.length]!, `${directory}/cover.jpg`);
     }
+    if (i === 0) {
+      await Deno.writeTextFile(
+        `${directory}/1.lrc`,
+        '[00:00.000]The prism opens\n[01:00.000]The light bends\n[02:00.000]After the last reflection\n',
+      );
+    }
   }
 }
 
@@ -237,8 +256,12 @@ async function click(browser: Browser, selector: string) {
   }
 }
 
-async function key(browser: Browser, key: 'Tab' | 'Escape' | 'Enter') {
-  const virtual = { Tab: 9, Escape: 27, Enter: 13 }[key];
+async function key(
+  browser: Browser,
+  key: 'Tab' | 'Escape' | 'Enter' | 'ArrowUp' | 'ArrowDown',
+) {
+  const virtual =
+    { Tab: 9, Escape: 27, Enter: 13, ArrowUp: 38, ArrowDown: 40 }[key];
   for (const type of [key === 'Enter' ? 'keyDown' : 'rawKeyDown', 'keyUp']) {
     await browser.send('Input.dispatchKeyEvent', {
       type,
@@ -757,7 +780,9 @@ for (const prefix of ['', '/music']) {
     let stopIngress: (() => Promise<void>) | undefined;
     let browser: Browser | undefined;
     let receiver: Awaited<ReturnType<typeof startFakeRaop>> | undefined;
+    let kitchen: Awaited<ReturnType<typeof startFakeRaop>> | undefined;
     let stopAdvertisement: (() => Promise<void>) | undefined;
+    let stopKitchenAdvertisement: (() => Promise<void>) | undefined;
     const observer = Deno.createHttpClient({ poolMaxIdlePerHost: 0 });
     try {
       await seedMusic(root);
@@ -912,6 +937,23 @@ for (const prefix of ['', '/music']) {
             const active = players.find((player) => player.isDefault);
             assert(active);
             const player = `/players/${encodeURIComponent(active.id)}`;
+            const management = {
+              browser: page,
+              base: `${prefix}/api/v1`,
+              request,
+              click: (selector: string) => click(page, selector),
+              text: (selector: string, wanted: string) =>
+                text(page, selector, wanted),
+              fill: (selector: string, value: string) =>
+                fill(page, selector, value),
+              resize: (width: number, height: number) =>
+                resize(page, width, height),
+              escape: () => key(page, 'Escape'),
+              capture: (name: string) => capture(page, fixture, name),
+            };
+            await click(page, opener);
+            await menuAction(page, 'Play now (replaces queue)');
+            await verifyAttachRecovery(management, player);
             const { speaker } = await request<{ speaker: { id: string } }>(
               '/speakers',
               'POST',
@@ -1012,6 +1054,74 @@ for (const prefix of ['', '/music']) {
             await waitForVisibleCovers(page, list);
             await capture(page, fixture, 'list');
             await verifyElapsedClock(page, `${prefix}/api/v1${player}`);
+            await click(page, 'button[aria-label="Artwork"]');
+            await text(page, grid, albumTitle);
+            const { player: other } = await request<{ player: PlayerDetails }>(
+              '/players',
+              'POST',
+              { name: 'Bedroom' },
+            );
+            const playback = {
+              browser: page,
+              base: `${prefix}/api/v1`,
+              active,
+              other,
+              track: firstSong,
+              click: (selector: string) => click(page, selector),
+              text: (selector: string, wanted: string) =>
+                text(page, selector, wanted),
+              resize: (width: number, height: number) =>
+                resize(page, width, height),
+              escape: () => key(page, 'Escape'),
+              arrow: (name: 'ArrowUp' | 'ArrowDown') => key(page, name),
+              readPlayer: async () =>
+                (await request<{ player: PlayerDetails }>(player)).player,
+              capture: (name: string) => capture(page, fixture, name),
+            };
+            await verifyPlaybackBar(playback);
+            const compact = {
+              ...playback,
+              artworkGrid: grid,
+              room: 'Listening Room',
+              request,
+            };
+            await verifyCompact(compact);
+            const { albums } = await request<{ albums: Album[] }>(
+              '/albums?limit=4&sort=name',
+            );
+            await request(`${player}/queue/items`, 'POST', {
+              references: albums.slice(1).map(({ id }) => ({
+                kind: 'album',
+                id,
+              })),
+              where: 'next',
+            });
+            kitchen = await startFakeRaop({ bindAddress: '127.0.0.2' });
+            stopKitchenAdvertisement = await advertiseSink(kitchen.port, true);
+            const { speaker: kitchenSpeaker } = await request<{
+              speaker: { id: string };
+            }>('/speakers', 'POST', {
+              protocol: 'airplay',
+              address: '127.0.0.2',
+              port: kitchen.port,
+              name: 'Kitchen',
+            });
+            await request(
+              `${player}/speakers/${encodeURIComponent(kitchenSpeaker.id)}`,
+              'PUT',
+              {},
+            );
+            await waitForVisibleCovers(page, grid);
+            await captureCompact(compact);
+            await verifyExpanded(compact);
+            await request(`${player}/pause`, 'POST');
+            await verifyManagePlayers(management, active);
+            await verifySpeakerManagement(
+              management,
+              active,
+              other,
+              kitchenSpeaker.id,
+            );
           },
         ),
       );
@@ -1025,7 +1135,9 @@ for (const prefix of ['', '/music']) {
         try {
           await server?.shutdown();
         } finally {
+          kitchen?.close();
           receiver?.close();
+          await stopKitchenAdvertisement?.();
           await stopAdvertisement?.();
           await stopIngress?.();
           await Deno.remove(root, { recursive: true });

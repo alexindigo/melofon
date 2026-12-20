@@ -1,39 +1,69 @@
 import type { JSX } from '@solidjs/web';
-import { createUniqueId, onCleanup } from 'solid-js';
+import { createEffect, createUniqueId, onCleanup } from 'solid-js';
 import { IconButton } from './Button.tsx';
 import { useOverlays } from './Surface.tsx';
 
 export function Dialog(props: {
   title: string;
-  trigger(open: (opener: HTMLElement) => void): JSX.Element;
+  trigger?(open: (opener: HTMLElement) => void): JSX.Element;
+  opener?: HTMLElement | null;
+  panelClass?: string;
+  beforeClose?(): boolean;
+  onDismiss?(): void;
   children(close: () => void): JSX.Element;
 }) {
   const overlays = useOverlays();
   const titleId = createUniqueId();
   let dialog!: HTMLDialogElement;
-  function open(opener: HTMLElement): void {
+  let heading!: HTMLHeadingElement;
+  function open(opener?: HTMLElement | null): void {
     overlays.toggle(dialog, 'dialog', opener);
   }
   function close(): void {
-    overlays.close(dialog);
+    if (props.beforeClose?.() !== false) overlays.close(dialog);
   }
   function backDrop(event: MouseEvent): void {
     if (event.target === dialog) close();
   }
-  onCleanup(close);
+  function didClose(): void {
+    overlays.didClose(dialog);
+    if (document.activeElement === document.body && props.opener?.isConnected) {
+      props.opener.focus({ preventScroll: true });
+    }
+    props.onDismiss?.();
+  }
+  createEffect(() => true, () => {
+    if (!props.trigger) open(props.opener);
+  });
+  createEffect(() => props.title, () => {
+    if (dialog.open && !props.trigger) heading.focus({ preventScroll: true });
+  });
+  onCleanup(() => overlays.close(dialog));
 
   return (
     <>
-      {props.trigger(open)}
+      {props.trigger?.(open)}
       <dialog
         ref={dialog}
-        class='surface surface-dialog'
+        class={['surface surface-dialog', props.panelClass]}
         aria-labelledby={titleId}
         onClick={backDrop}
-        onClose={() => overlays.didClose(dialog)}
+        onCancel={(event) => {
+          event.preventDefault();
+          close();
+        }}
+        onClose={didClose}
       >
         <header class='surface-heading'>
-          <h2 class='surface-title' id={titleId}>{props.title}</h2>
+          <h2
+            ref={heading}
+            class='surface-title'
+            id={titleId}
+            tabindex={props.trigger ? undefined : -1}
+            autofocus={!props.trigger}
+          >
+            {props.title}
+          </h2>
           <IconButton icon='close' label='Close dialog' onClick={close} />
         </header>
         <div class='surface-body'>{props.children(close)}</div>

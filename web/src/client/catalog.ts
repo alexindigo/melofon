@@ -12,6 +12,7 @@ import { hasFeature, hasRight } from '../protocol/capabilities.ts';
 import type {
   Album,
   Artist,
+  Artwork,
   Me,
   Personal,
   Playlist,
@@ -242,7 +243,18 @@ export function createCatalog(ports: {
   const { api } = ports;
   const factory = ports.factory ?? createState;
   const watchers = new Map<() => void, () => void>();
+  const songArtwork = new Map<string, Artwork | null>();
   let generation: number | null = null;
+
+  function resolveSong(song: Song, url: string): Song {
+    const resolved = resolveArtwork(song, url);
+    songArtwork.delete(song.id);
+    songArtwork.set(song.id, resolved.artwork);
+    if (songArtwork.size > 256) {
+      songArtwork.delete(songArtwork.keys().next().value!);
+    }
+    return resolved;
+  }
 
   function watch(read: () => void, reset: () => void): () => void {
     watchers.set(read, reset);
@@ -280,6 +292,7 @@ export function createCatalog(ports: {
 
   function reset(): void {
     generation = null;
+    songArtwork.clear();
     for (const clear of watchers.values()) clear();
   }
 
@@ -344,7 +357,7 @@ export function createCatalog(ports: {
       toYear,
       seed: sort === 'random' ? ports.seed() : undefined,
       ...personal(filters),
-    }, resolveArtwork);
+    }, resolveSong);
   }
 
   function genres(libraryIds?: LibraryScope): PageReader<Genre> {
@@ -373,7 +386,7 @@ export function createCatalog(ports: {
     );
     return {
       ...resolveArtwork(data.album, url),
-      songs: data.album.songs.map((song) => resolveArtwork(song, url)),
+      songs: data.album.songs.map((song) => resolveSong(song, url)),
     };
   }
 
@@ -419,7 +432,7 @@ export function createCatalog(ports: {
       catalogUrl(path, { libraryId: libraryParam(libraryIds) }),
       { signal },
     );
-    return data.songs.map((song) => resolveArtwork(song, url));
+    return data.songs.map((song) => resolveSong(song, url));
   }
 
   function topSongs(
@@ -448,7 +461,7 @@ export function createCatalog(ports: {
       mediaPath('song', id),
       { signal },
     );
-    return resolveArtwork(data.song, url);
+    return resolveSong(data.song, url);
   }
 
   function songPlaylists(id: string): PageReader<Playlist> {
@@ -479,7 +492,7 @@ export function createCatalog(ports: {
       ...data,
       songs: {
         ...data.songs,
-        songs: data.songs.songs.map((row) => resolveArtwork(row, url)),
+        songs: data.songs.songs.map((row) => resolveSong(row, url)),
       },
     };
   }
@@ -538,6 +551,7 @@ export function createCatalog(ports: {
   }
 
   const releaseChanges = ports.events.onChanged(function invalidate(changes) {
+    if (changes.libraries?.aspects.includes('catalog')) songArtwork.clear();
     if (changes.personal || changes.libraries?.aspects.includes('catalog')) {
       refresh();
     }
@@ -569,6 +583,7 @@ export function createCatalog(ports: {
     artistInfo,
     topSongs,
     song,
+    cachedSongArtwork: (id: string) => songArtwork.get(id),
     songPlaylists,
     mix,
     search,
