@@ -225,6 +225,64 @@ Deno.test('Web queue grip drops on a visible occurrence, with its actual positio
   assertEquals(fixture.calls.length, 0);
 });
 
+for (const conflict of [false, true]) {
+  Deno.test(`Web queue move waits for an invalidation that supersedes its ${conflict ? 'conflict' : 'success'} reread`, async () => {
+    const fixture = playbackFixture();
+    const queue = createQueue(fixture);
+    const start = queue.show('home');
+    const initial = page();
+    const tail = {
+      ...initial,
+      offset: 2,
+      items: [
+        { ...initial.items[1], entryId: 'other', position: 4 },
+        { ...initial.items[1], entryId: 'last', position: 5 },
+      ],
+    };
+    fixture.take(first).reply(initial);
+    await start;
+    const more = queue.more();
+    const later = `${path}?view=upNext&offset=2`;
+    fixture.take(later).reply(tail);
+    await more;
+    const move = queue.move('duplicate', 4);
+    const patch = fixture.take(`${path}/items/duplicate`, 'PATCH');
+    if (conflict) patch.reject(new ApiError(409, { code: 'queue_conflict' }));
+    else patch.reply(undefined);
+    await settled();
+    const oldRead = fixture.take(first);
+    fixture.change({ queue: { ids: ['home'], aspects: [] } });
+    const wsRead = fixture.take(first);
+    assert(oldRead.options.signal?.aborted);
+    oldRead.reply(initial);
+    await settled();
+    assert(
+      queue.state.writing,
+      'write settled while the socket read was pending',
+    );
+
+    wsRead.reply({
+      ...initial,
+      version: 2,
+      items: [initial.items[0], { ...tail.items[0], position: 3 }],
+    });
+    await settled();
+    assert(queue.state.writing, 'write settled before the loaded tail');
+    fixture.take(later).reply({
+      ...tail,
+      version: 2,
+      items: [{ ...initial.items[1], position: 4 }, tail.items[1]],
+    });
+    assertEquals(await move, conflict ? 'conflict' : 'applied');
+    assertEquals(queue.state.writing, false);
+    assertEquals(queueRows(queue.state.page).map((row) => row.entryId), [
+      'other',
+      'duplicate',
+      'last',
+    ]);
+  });
+}
+
 Deno.test('Web queue artwork reuses catalog facts and reads visible station details at normal priority', async () => {
   const fixture = playbackFixture();
   const queue = createQueue({

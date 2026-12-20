@@ -816,6 +816,13 @@ for (const prefix of ['', '/music']) {
       const page = browser = await chromium();
       await page.send('Page.addScriptToEvaluateOnNewDocument', {
         source: `
+        const NativeSocket = window.WebSocket;
+        window.WebSocket = class ObservedSocket extends NativeSocket {
+          constructor(url) {
+            super(url);
+            window.librarySocket = this;
+          }
+        };
         window.albumReads = [];
         const originalFetch = window.fetch.bind(window);
         window.fetch = function(input, init) {

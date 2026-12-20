@@ -11,6 +11,7 @@ import { useApp } from '../context.ts';
 import { Icon } from '../primitives/Icon.tsx';
 import { Menu } from '../primitives/Menu.tsx';
 import { PlaybackArtwork } from './PlaybackArtwork.tsx';
+import { queueFocusIntent } from './queue-focus.ts';
 import { QueueMenu } from './QueueMenu.tsx';
 
 function QueueRow(
@@ -21,6 +22,8 @@ function QueueRow(
     reorder?: boolean;
     target: string | undefined;
     aim(id?: string): void;
+    registerGrip(id: string, grip: HTMLButtonElement): () => void;
+    moveByKeyboard(id: string, position: number, grip: HTMLButtonElement): void;
   },
 ) {
   const { queue, reportError } = useApp();
@@ -32,6 +35,12 @@ function QueueRow(
       : props.item.media.durationMs;
   const positionFor = (to: 'up' | 'down' | 'next') =>
     queueMovePosition(props.rows, props.index, to);
+  let releaseGrip: (() => void) | undefined;
+  function bindGrip(grip: HTMLButtonElement): void {
+    releaseGrip?.();
+    releaseGrip = props.registerGrip(props.item.entryId, grip);
+  }
+  onCleanup(() => releaseGrip?.());
   function move(to: 'up' | 'down' | 'next', close: () => void): void {
     const position = positionFor(to);
     if (position === undefined) return;
@@ -63,7 +72,7 @@ function QueueRow(
     if (queue.state.dragging === props.item.entryId) queue.cancelDrag();
     props.aim();
   }
-  async function reorderKey(event: KeyboardEvent): Promise<void> {
+  function reorderKey(event: KeyboardEvent): void {
     if (event.key === 'Escape' && queue.state.dragging === props.item.entryId) {
       event.preventDefault();
       cancelDrag();
@@ -79,23 +88,11 @@ function QueueRow(
     if (queue.state.writing || queue.state.dragging) return;
     const position = positionFor(to);
     if (position === undefined) return;
-    const grip = event.currentTarget as HTMLButtonElement;
-    const hadFocus = document.activeElement === grip;
-    try {
-      await queue.move(props.item.entryId, position);
-    } catch (error) {
-      reportError(error);
-    } finally {
-      // Let the keyed DOM reorder render before checking focus. The model's
-      // write can finish before Solid moves the node and Chromium blurs it.
-      if (hadFocus) {
-        requestAnimationFrame(function restoreGripFocus() {
-          if (grip.isConnected && document.activeElement === document.body) {
-            grip.focus({ preventScroll: true });
-          }
-        });
-      }
-    }
+    props.moveByKeyboard(
+      props.item.entryId,
+      position,
+      event.currentTarget as HTMLButtonElement,
+    );
   }
   return (
     <li
@@ -168,6 +165,7 @@ function QueueRow(
       </Menu>
       <Show when={props.reorder}>
         <button
+          ref={bindGrip}
           class='queue-grip icon-button'
           type='button'
           aria-label={`Reorder ${title()}`}
@@ -188,11 +186,83 @@ function QueueRow(
 }
 
 export function QueueList(props: { reorder?: boolean }) {
-  const { queue, players } = useApp();
+  const { queue, players, reportError } = useApp();
   const rows = createMemo(() => queueRows(queue.state.page));
   const label = () => queueLabel(players.state.player);
   const [target, setTarget] = createSignal<string>();
-  onCleanup(() => queue.cancelDrag());
+  const grips = new Map<string, HTMLButtonElement>();
+  let heading!: HTMLHeadingElement;
+  let cancelFocusRestore: (() => void) | undefined;
+  onCleanup(() => {
+    cancelFocusRestore?.();
+    queue.cancelDrag();
+  });
+
+  function registerGrip(id: string, grip: HTMLButtonElement): () => void {
+    grips.set(id, grip);
+    return function unregisterGrip(): void {
+      if (grips.get(id) === grip) grips.delete(id);
+    };
+  }
+
+  async function moveByKeyboard(
+    id: string,
+    position: number,
+    grip: HTMLButtonElement,
+  ): Promise<void> {
+    cancelFocusRestore?.();
+    const player = players.state.selectedId;
+    const intent = queueFocusIntent<Element>(
+      id,
+      grip,
+      document.activeElement,
+    );
+    function cancelRestore(): void {
+      intent.cancel();
+      document.removeEventListener('focusin', trackFocus);
+      if (cancelFocusRestore === cancelRestore) cancelFocusRestore = undefined;
+    }
+    function trackFocus(event: FocusEvent): void {
+      const target = event.target;
+      if (target instanceof Element && target !== document.body) {
+        intent.focusChanged(target);
+      }
+    }
+    function findGrip(id: string): HTMLButtonElement | undefined {
+      const replacement = grips.get(id);
+      return replacement?.isConnected ? replacement : undefined;
+    }
+    if (document.activeElement === grip) {
+      cancelFocusRestore = cancelRestore;
+      document.addEventListener('focusin', trackFocus);
+    }
+
+    try {
+      if (await queue.move(id, position) === undefined) cancelRestore();
+    } catch (error) {
+      reportError(error);
+    } finally {
+      // The list survives a conflict reload, but its rows (and grips) don't.
+      // Resolve the occurrence in the rendered list, not the old DOM node.
+      if (cancelFocusRestore === cancelRestore) {
+        requestAnimationFrame(function restoreGripFocus() {
+          if (cancelFocusRestore !== cancelRestore) return;
+          const active = document.activeElement;
+          const element = players.state.selectedId === player
+            ? intent.destination(
+              active === document.body ? null : active,
+              findGrip,
+              heading,
+            )
+            : undefined;
+          cancelRestore();
+          if (element instanceof HTMLElement) {
+            element.focus({ preventScroll: true });
+          }
+        });
+      }
+    }
+  }
   const more = () => {
     const page = queue.state.page;
     return page && page.items.length < page.total;
@@ -203,7 +273,7 @@ export function QueueList(props: { reorder?: boolean }) {
       aria-label={label()}
     >
       <header class='playback-section-heading'>
-        <h3>{label()}</h3>
+        <h3 ref={heading} tabindex={-1}>{label()}</h3>
         <Show when={players.state.selectedId} keyed>
           {(_) => <QueueMenu hasItems={!!queue.state.page?.total} />}
         </Show>
@@ -247,6 +317,8 @@ export function QueueList(props: { reorder?: boolean }) {
                         reorder={props.reorder}
                         target={target()}
                         aim={setTarget}
+                        registerGrip={registerGrip}
+                        moveByKeyboard={moveByKeyboard}
                       />
                     )}
                   </Show>

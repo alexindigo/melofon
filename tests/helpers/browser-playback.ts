@@ -605,8 +605,21 @@ export async function verifyExpanded(f: CompactFixture) {
     const original = window.fetch;
     window.expandedMoves = [];
     window.expandedConflict = false;
+    const readGate = window.queueReadGate = {reads: 0, aborted: false};
     window.fetch = async (url, init) => {
       const route = new URL(url, location.href).pathname;
+      if (route === ${
+    q(`${f.base}${queuePath}`)
+  } && init?.method === 'GET' && readGate.wait) {
+        const first = ++readGate.reads === 1;
+        const signal = init.signal;
+        await Promise.race([readGate.wait, new Promise((_, reject) => {
+          signal.addEventListener('abort', () => {
+            if (first) readGate.aborted = true;
+            reject(signal.reason);
+          }, {once: true});
+        })]);
+      }
       if (!route.startsWith(${
     q(`${f.base}${queuePath}/items/`)
   }) || init?.method !== 'PATCH') return original(url, init);
@@ -617,9 +630,17 @@ export async function verifyExpanded(f: CompactFixture) {
         ? {...init, body: JSON.stringify({...body, expectedVersion: body.expectedVersion - 1})}
         : init);
       call.status = response.status;
+      if (window.expandedMoves.length === 2) {
+        const gate = Promise.withResolvers();
+        readGate.wait = gate.promise;
+        readGate.release = () => { readGate.wait = undefined; gate.resolve(); };
+      }
       return response;
     };
-    window.restoreExpandedFetch = () => { window.fetch = original; };
+    window.restoreExpandedFetch = () => {
+      readGate.release?.();
+      window.fetch = original;
+    };
   })()`);
   async function drag(from: string, to: string, count: number) {
     const source = await rectPoint(grip(from));
@@ -675,6 +696,31 @@ export async function verifyExpanded(f: CompactFixture) {
       `document.querySelector(${q(grip(ids[0]))}).focus()`,
     );
     await f.arrow('ArrowUp');
+    await browser.poll('window.queueReadGate.reads > 0');
+    // Deliver an invalidation while the post-PATCH read is blocked. Release
+    // only the surviving read after the aborted operation has unwound.
+    await browser.evaluate(
+      `window.librarySocket.dispatchEvent(new MessageEvent('message', {
+      data: ${
+        q(q({
+          type: 'changed',
+          events: { queue: { ids: [f.active.id], aspects: [] } },
+        }))
+      }
+    }))`,
+    );
+    await browser.poll(
+      'window.queueReadGate.aborted && window.queueReadGate.reads > 1',
+    );
+    assertEquals(
+      await browser.evaluate(
+        `document.querySelector(${
+          q(grip(ids[0]))
+        }).getAttribute('aria-disabled')`,
+      ),
+      'true',
+    );
+    await browser.evaluate('window.queueReadGate.release()');
     await browser.poll(
       `JSON.stringify(${rows}) === ${q(q(ids))} && document.querySelector(${
         q(grip(ids[0]))
@@ -702,6 +748,19 @@ export async function verifyExpanded(f: CompactFixture) {
       [200, 200, 409],
     );
     assertEquals(await readQueue(), restored);
+
+    await browser.evaluate(`(() => {
+      window.oldQueueGrip = document.querySelector(${q(grip(ids[0]))});
+      window.oldQueueGrip.focus();
+    })()`);
+    await f.arrow('ArrowDown');
+    await browser.poll(
+      `window.expandedMoves[3]?.status === 409 && !window.oldQueueGrip.isConnected &&
+        JSON.stringify(${rows}) === ${q(q(ids))} && document.querySelector(${
+        q(grip(ids[0]))
+      }).getAttribute('aria-disabled') === 'false'`,
+    );
+    await browser.poll(`document.activeElement.matches(${q(grip(ids[0]))})`);
   } finally {
     await browser.evaluate('window.restoreExpandedFetch()');
   }

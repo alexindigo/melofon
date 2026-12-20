@@ -111,7 +111,11 @@ export function createQueue(ports: {
   let playerId: string | null = null;
   let view: QueueView = 'upNext';
   let selection = 0;
-  let read: AbortController | undefined;
+  let read: {
+    controller: AbortController;
+    depth: number;
+    done: Promise<void>;
+  } | undefined;
 
   function path(id: string): string {
     return `/players/${encodeURIComponent(id)}/queue`;
@@ -130,18 +134,26 @@ export function createQueue(ports: {
     if (append && (!before || before.items.length >= before.total || read)) {
       return;
     }
-    read?.abort();
-    const request = read = new AbortController();
+    const depth = before?.items.length ??
+      Math.max(retainedDepth, read?.depth ?? 0);
+    read?.controller.abort();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    const request = read = { controller, depth, done: promise };
     const current = () => read === request && generation === api.generation;
     async function readWindow(depth: number): Promise<QueuePage | undefined> {
-      const initial = await getPage(id!, 0, request.signal);
+      const initial = await getPage(id!, 0, controller.signal);
       if (!current()) return;
       let page = initial.data;
       if (before && !sameSnapshot(before, page)) {
         store.update({ dragging: null });
       }
       while (page.items.length < Math.min(depth, page.total)) {
-        const { data } = await getPage(id!, page.items.length, request.signal);
+        const { data } = await getPage(
+          id!,
+          page.items.length,
+          controller.signal,
+        );
         if (!current()) return;
         const joined = appendPage(page, data);
         if (!joined) return;
@@ -151,9 +163,8 @@ export function createQueue(ports: {
     }
     store.update({ loading: true, error: null });
     try {
-      const depth = before?.items.length ?? retainedDepth;
       if (append && before) {
-        const { data } = await getPage(id, depth, request.signal);
+        const { data } = await getPage(id, depth, controller.signal);
         if (!current()) return;
         const page = appendPage(before, data);
         if (page) {
@@ -183,6 +194,7 @@ export function createQueue(ports: {
         read = undefined;
         store.update({ loading: false });
       }
+      resolve();
     }
   }
 
@@ -193,7 +205,7 @@ export function createQueue(ports: {
     if (playerId === id && view === nextView && generation === api.generation) {
       return;
     }
-    read?.abort();
+    read?.controller.abort();
     read = undefined;
     selection++;
     generation = api.generation;
@@ -214,25 +226,29 @@ export function createQueue(ports: {
       priority: 'interactive',
     });
     store.update({ writing: true, conflicted: false, dragging: null });
-    let retainedDepth = 0;
+    const retainedDepth = store.state.page?.items.length ?? 0;
+    let result: 'applied' | 'conflict' | { error: unknown } = 'applied';
     try {
       await pending;
-      return current() ? 'applied' : undefined;
     } catch (error) {
       if (!current()) return;
       if (
-        !(error instanceof ApiError && error.status === 409 &&
-          error.code === 'queue_conflict')
-      ) throw error;
-      retainedDepth = store.state.page?.items.length ?? 0;
-      store.update({ conflicted: true, page: null, dragging: null });
-      return 'conflict';
-    } finally {
-      if (current()) {
-        await load(false, retainedDepth);
-        if (current()) store.update({ writing: false });
-      }
+        error instanceof ApiError && error.status === 409 &&
+        error.code === 'queue_conflict'
+      ) {
+        result = 'conflict';
+        store.update({ conflicted: true, page: null, dragging: null });
+      } else result = { error };
     }
+    if (!current()) return;
+    await load(false, retainedDepth);
+    // An invalidation can supersede the write's reread. Settle only after
+    // the current read has published its whole window.
+    while (current() && read) await read.done;
+    if (!current()) return;
+    store.update({ writing: false });
+    if (typeof result === 'object') throw result.error;
+    return result;
   }
 
   function move(entryId: string, position: number) {
