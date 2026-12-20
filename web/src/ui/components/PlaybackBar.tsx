@@ -157,7 +157,9 @@ export function PlaybackBar(props: {
                   value={output.state.volumeIntent ??
                     output.state.player?.volume ?? 0}
                   begin={output.beginVolume}
-                  change={output.setVolume}
+                  change={output.previewVolume}
+                  commit={output.setVolume}
+                  commitUnchanged={output.commitUnchangedVolume}
                   end={() => output.endVolume(id)}
                 />
               );

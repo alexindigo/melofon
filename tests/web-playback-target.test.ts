@@ -21,6 +21,10 @@ Deno.test('household target exposes the live player, server clock and queue', as
   assertEquals(target.position(1000), 0);
   assertEquals(target.captureQueueTarget(), null);
   assert(target.queue === queue);
+  assertEquals(target.previewVolume, players.previewVolume);
+  assertEquals(target.setVolume, players.setVolume);
+  assertEquals(target.commitUnchangedVolume?.(0), true);
+  assertEquals(target.commitUnchangedVolume?.(50), false);
 
   const player = testPlayer({
     state: 'playing',

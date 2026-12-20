@@ -85,7 +85,9 @@ export interface PlaybackTarget {
   setShuffle(enabled: boolean): Promise<void>;
   setRepeat(repeat: PlaybackDetails['repeat']): Promise<void>;
   beginVolume(): void;
+  previewVolume(volume: number): void;
   setVolume(volume: number): void;
+  commitUnchangedVolume?(volume: number): boolean;
   endVolume(id: string): void;
   captureQueueTarget(): Enqueue | null;
 }

@@ -22,7 +22,11 @@ export function createPlayersTarget(
     setShuffle: players.setShuffle,
     setRepeat: players.setRepeat,
     beginVolume: players.beginVolume,
+    previewVolume: players.previewVolume,
     setVolume: players.setVolume,
+    commitUnchangedVolume(volume) {
+      return volume === 0;
+    },
     endVolume: players.endVolume,
     captureQueueTarget: players.captureQueueTarget,
   };

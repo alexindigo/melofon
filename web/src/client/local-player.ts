@@ -690,6 +690,12 @@ export function createLocalPlayer(ports: {
     };
   }
 
+  function setVolume(value: number) {
+    const volume = Math.max(0, Math.min(100, value));
+    audio.volume(volume);
+    update({ volume });
+  }
+
   const target: PlaybackTarget = {
     kind: 'local',
     queue,
@@ -718,11 +724,8 @@ export function createLocalPlayer(ports: {
     },
     beginVolume() {},
     endVolume() {},
-    setVolume(value) {
-      const volume = Math.max(0, Math.min(100, value));
-      audio.volume(volume);
-      update({ volume });
-    },
+    previewVolume: setVolume,
+    setVolume,
   };
   return {
     target,

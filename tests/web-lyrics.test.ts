@@ -75,6 +75,30 @@ Deno.test('Web lyrics preserve untimed words and split cues at UTF-8 byte offset
   );
 });
 
+Deno.test('Web lyrics select the latest covering cue, even after a nested cue ends', () => {
+  const long = { startMs: 0, endMs: 10000, text: 'Long' };
+  const short = { startMs: 2000, endMs: 3000, text: 'Short' };
+  assertEquals(currentCue([short, long], 2999), 0);
+  assertEquals(currentCue([long, short], 3000), 0);
+  assertEquals(currentCue([short, long], 3000), 1);
+  assertEquals(currentCue([short, long], 10000), -1);
+});
+
+Deno.test('Web lyrics preserve literal BOM characters at the start of untimed slices', () => {
+  assertEquals(
+    lyricFragments('a\uFEFFbc\uFEFFd', [
+      { ...cue, text: 'a', byteStart: 0, byteEnd: 0 },
+      { ...cue, text: 'c', byteStart: 5, byteEnd: 5 },
+    ]),
+    [
+      { text: 'a', cue: 0 },
+      { text: '\uFEFFb', cue: null },
+      { text: 'c', cue: 1 },
+      { text: '\uFEFFd', cue: null },
+    ],
+  );
+});
+
 Deno.test('Web lyrics fence song switches and preserve full vocal and variant data', async () => {
   const fixture = playbackFixture();
   const lyrics = createLyrics(fixture);
