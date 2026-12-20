@@ -10,6 +10,13 @@ import type { createSignIn, ShellRoute } from '../client/shell.ts';
 import type { Speakers } from '../client/speakers.ts';
 import type { Me, PlaybackSong } from '../protocol/types.ts';
 
+export type Management =
+  & { opener: HTMLElement | null }
+  & (
+    | { kind: 'players' }
+    | { kind: 'speakers'; speakerId?: string; needsSpeaker?: boolean }
+  );
+
 export interface AppBindings {
   session: Pick<Session, 'state' | 'boot' | 'signOut'>;
   signIn: ReturnType<typeof createSignIn>;
@@ -25,6 +32,8 @@ export interface AppBindings {
   speakers: Speakers;
   overlay(): Overlay;
   showOverlay(overlay: Overlay): void;
+  management(): Management | null;
+  showManagement(request: Management | null): void;
   playing(): PlaybackSong | null;
   source(): string;
   setSource(id: string): void;

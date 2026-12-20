@@ -1,5 +1,11 @@
 import { assertEquals } from '@std/assert';
-import { createSpeakers, joinedRooms } from '../web/src/client/speakers.ts';
+import {
+  createSpeakers,
+  joinedRooms,
+  pairingProgress,
+  speakerRecovery,
+  validPin,
+} from '../web/src/client/speakers.ts';
 import { ApiError } from '../web/src/protocol/errors.ts';
 import type { Speaker, SpeakerPairing } from '../web/src/protocol/types.ts';
 import {
@@ -59,6 +65,10 @@ Deno.test('Web speakers join membership, confirm exclusive transfer, refresh bot
   const check = speakers.attach('home', 'room');
   take(entry).reply({ speaker: speaker() });
   assertEquals(await check, { transferFrom: 'old' });
+  assertEquals(calls.length, 0);
+  const changedOwner = speakers.attach('home', 'room', 'old');
+  take(entry).reply({ speaker: { ...speaker(), playerId: 'new' } });
+  assertEquals(await changedOwner, { transferFrom: 'new' });
   assertEquals(calls.length, 0);
   const transfer = speakers.attach('home', 'room', 'old');
   take(entry).reply({ speaker: speaker() });
@@ -127,12 +137,16 @@ Deno.test('Web pairing stays live while closed; preserves leading zeros, tempora
   take(entry).reply({ speaker: speaker(pairing('awaitingPin')) });
   await settled();
   const open = speakers.showPairing('room');
+  assertEquals(speakers.state.checkingPairing, true);
+  await speakers.submitPin('0042');
+  assertEquals(calls.length, 1);
   assertEquals(
     speakers.state.pairingSpeaker?.airplay?.pairing?.state,
     'awaitingPin',
   );
   take(entry).reply({ speaker: speaker(pairing('awaitingPin')) });
   await open;
+  assertEquals(speakers.state.checkingPairing, false);
   await speakers.submitPin('42');
   assertEquals(calls.length, 0);
   const submit = speakers.submitPin('0042');
@@ -159,5 +173,28 @@ Deno.test('Web pairing stays live while closed; preserves leading zeros, tempora
   assertEquals(
     speakers.state.pairingSpeaker?.airplay?.pairing,
     pairing('failed', timeout),
+  );
+});
+
+Deno.test('Web speaker recovery chooses the active challenge and describes terminal pairing states', () => {
+  const room = speaker();
+  assertEquals(speakerRecovery(undefined), null);
+  assertEquals(speakerRecovery(room), 'retry');
+  room.airplay!.authentication = 'passwordRequired';
+  assertEquals(speakerRecovery(room), 'password');
+  assertEquals(speakerRecovery(speaker(pairing('awaitingPin'))), 'pin');
+  assertEquals(validPin('0042'), true);
+  for (const pin of ['42', '04212', '00 4', '１２３４']) {
+    assertEquals(validPin(pin), false);
+  }
+  assertEquals(
+    pairingProgress(speaker(pairing('complete'))).includes('Adopt the speaker'),
+    true,
+  );
+  assertEquals(
+    pairingProgress(
+      speaker(pairing('failed', { code: 'pairing_timeout', message: '' })),
+    ).includes('timed out'),
+    true,
   );
 });

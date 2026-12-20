@@ -32,6 +32,9 @@ export type TransportCommand = 'play' | 'pause' | 'previous' | 'next';
 
 interface PlayersState {
   players: PlayerSummary[];
+  managedId: string | null;
+  managed: PlayerDetails | null;
+  managedError: unknown;
   selectedId: string | null;
   player: PlayerDetails | null;
   hasQueueItems: boolean;
@@ -42,6 +45,9 @@ interface PlayersState {
 
 const empty: PlayersState = {
   players: [],
+  managedId: null,
+  managed: null,
+  managedError: null,
   selectedId: null,
   player: null,
   hasQueueItems: false,
@@ -61,6 +67,12 @@ export function playerPath(id: string): string {
 
 export function volumeLevel(value: number): number {
   return Math.round(Math.min(100, Math.max(0, value)));
+}
+
+export function crossfadeFromField(seconds: string): number | undefined {
+  if (!/^(?:\d+(?:\.\d{1,3})?|\.\d{1,3})$/.test(seconds)) return;
+  const ms = Math.round(Number(seconds) * 1000);
+  if (ms <= 13000) return ms;
 }
 
 export function projectedPosition(
@@ -120,6 +132,7 @@ export function createPlayers(ports: {
   let generation: number | null = null;
   let listRead: AbortController | undefined;
   let detailRead: AbortController | undefined;
+  let managedRead: AbortController | undefined;
   let selection = 0;
   interface VolumeLane {
     intent: number | null;
@@ -138,6 +151,7 @@ export function createPlayers(ports: {
     volumes.clear();
     listRead?.abort();
     listRead = undefined;
+    closeManaged();
     changeSelection(null);
     store.update(empty);
   }
@@ -184,7 +198,16 @@ export function createPlayers(ports: {
         players.find((item) => item.isDefault) ?? players[0])?.id ?? null;
       store.update({ players });
       if (id !== store.state.selectedId) changeSelection(id);
-      await refreshDetail();
+      const managed = store.state.managedId;
+      await Promise.all([
+        refreshDetail(),
+        managed &&
+        (players.some((player) => player.id === managed)
+          ? refreshManaged()
+          : id
+          ? showManaged(id)
+          : closeManaged()),
+      ]);
     } catch (error) {
       if (read === listRead && isCurrent()) store.update({ error });
     } finally {
@@ -204,6 +227,45 @@ export function createPlayers(ports: {
       },
     );
     return data.player;
+  }
+
+  function closeManaged(): void {
+    managedRead?.abort();
+    managedRead = undefined;
+    store.update({ managedId: null, managed: null, managedError: null });
+  }
+
+  function showManaged(id: string): Promise<void> | undefined {
+    if (!isCurrent() || store.state.managedId === id) return;
+    closeManaged();
+    store.update({ managedId: id });
+    return refreshManaged();
+  }
+
+  async function refreshManaged(): Promise<void> {
+    const id = store.state.managedId;
+    if (!id || !isCurrent()) return;
+    managedRead?.abort();
+    const read = managedRead = new AbortController();
+    try {
+      const managed = await readPlayer(id, read.signal);
+      if (read === managedRead && isCurrent()) {
+        store.update({ managed, managedError: null });
+      }
+    } catch (managedError) {
+      if (read === managedRead && isCurrent()) store.update({ managedError });
+    } finally {
+      if (read === managedRead) managedRead = undefined;
+    }
+  }
+
+  function refreshAffected(ids: readonly string[]): Promise<unknown> {
+    const selected = store.state.selectedId;
+    const managed = store.state.managedId;
+    return Promise.all([
+      selected && ids.includes(selected) && refreshDetail(),
+      managed && ids.includes(managed) && refreshManaged(),
+    ]);
   }
 
   async function refreshDetail(): Promise<void> {
@@ -446,13 +508,20 @@ export function createPlayers(ports: {
 
   const releaseChanges = ports.events.onChanged(function invalidate(changes) {
     const id = store.state.selectedId;
-    if (changes.players?.aspects.includes('list')) void refreshList();
-    else if (
+    const managed = store.state.managedId;
+    if (changes.players?.aspects.includes('list')) {
+      void refreshList();
+      return;
+    }
+    if (
       id &&
       (affected(changes.players, id) || affected(changes.queue, id) ||
         changes.speakers)
     ) {
       void refreshDetail();
+    }
+    if (managed && (affected(changes.players, managed) || changes.speakers)) {
+      void refreshManaged();
     }
   });
   const releaseReconnect = ports.events.onReconnect(refreshList);
@@ -481,8 +550,12 @@ export function createPlayers(ports: {
     patch,
     remove,
     setDefault,
+    showManaged,
+    closeManaged,
+    refreshManaged,
     readPlayer,
     refreshDetail,
+    refreshAffected,
     enqueue,
     captureQueueTarget,
     refresh: refreshList,

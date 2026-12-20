@@ -1,6 +1,7 @@
 import { assertEquals } from '@std/assert';
 import {
   createPlayers,
+  crossfadeFromField,
   isNoTarget,
   nextRepeat,
 } from '../web/src/client/players.ts';
@@ -18,6 +19,22 @@ Deno.test('Web player repeat advances through off, all and single', () => {
   assertEquals(nextRepeat('off'), 'all');
   assertEquals(nextRepeat('all'), 'single');
   assertEquals(nextRepeat('single'), 'off');
+});
+
+Deno.test('Web player crossfade converts decimal seconds without clamping or losing precision', () => {
+  for (
+    const [input, ms] of [['0', 0], ['.001', 1], ['1.005', 1005], [
+      '13.000',
+      13000,
+    ]] as const
+  ) {
+    assertEquals(crossfadeFromField(input), ms);
+  }
+  for (
+    const input of ['', ' ', '-0.001', '13.001', '0.0009', '1e0', 'Infinity']
+  ) {
+    assertEquals(crossfadeFromField(input), undefined);
+  }
 });
 
 async function setup(player = testPlayer()) {
@@ -40,6 +57,30 @@ async function setup(player = testPlayer()) {
   await start;
   return { ...fixture, reply, players };
 }
+
+Deno.test('Web editing a player fences stale details without changing the playback target', async () => {
+  const { players, take, change, calls } = await setup();
+  const first = players.showManaged('bedroom');
+  const stale = take('/players/bedroom');
+  const second = players.showManaged('kitchen');
+  take('/players/kitchen').reply({
+    player: testPlayer({ id: 'kitchen', name: 'Kitchen' }),
+  });
+  await second;
+  assertEquals(stale.options.signal?.aborted, true);
+  stale.reply({ player: testPlayer({ id: 'bedroom', name: 'Bedroom' }) });
+  await first;
+  assertEquals(players.state.managed?.name, 'Kitchen');
+  assertEquals(players.state.selectedId, 'home');
+  change({ players: { ids: ['kitchen'], aspects: ['options'] } });
+  const refresh = take('/players/kitchen');
+  players.closeManaged();
+  assertEquals(refresh.options.signal?.aborted, true);
+  refresh.reply({ player: testPlayer({ id: 'kitchen', crossfadeMs: 1000 }) });
+  await settled();
+  assertEquals(players.state.managed, null);
+  assertEquals(calls.length, 0);
+});
 
 Deno.test('Web player modes and seek use exact payloads and independent capabilities', async () => {
   const player = testPlayer({

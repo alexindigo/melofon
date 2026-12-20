@@ -1,49 +1,9 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import { isSpeaker, joinedRooms } from '../../client/speakers.ts';
+import { joinedRooms, speakerRecovery } from '../../client/speakers.ts';
 import { useApp } from '../context.ts';
-import { IconButton } from '../primitives/Button.tsx';
-import { Dialog } from '../primitives/Dialog.tsx';
+import { Button, IconButton } from '../primitives/Button.tsx';
 import { Icon } from '../primitives/Icon.tsx';
 import { VolumeSlider } from '../primitives/VolumeSlider.tsx';
-
-function Inventory() {
-  const app = useApp();
-  const available = () =>
-    app.speakers.state.entries.filter(isSpeaker).filter((speaker) =>
-      !speaker.isIgnored && speaker.playerId !== app.players.state.selectedId
-    );
-  return (
-    <Dialog
-      title='Available AirPlay speakers'
-      trigger={(open) => (
-        <IconButton
-          icon='plus'
-          label='Available AirPlay speakers'
-          onClick={(e) => open(e.currentTarget)}
-        />
-      )}
-    >
-      {() => (
-        <ul class='speaker-inventory'>
-          <For
-            each={available()}
-            fallback={
-              <li>
-                {app.speakers.state.loading
-                  ? 'Looking for speakers...'
-                  : 'No other speakers available.'}
-              </li>
-            }
-          >
-            {(speaker) => (
-              <li class='line-label' title={speaker.name}>{speaker.name}</li>
-            )}
-          </For>
-        </ul>
-      )}
-    </Dialog>
-  );
-}
 
 function SpeakerRoom(props: {
   room: ReturnType<typeof joinedRooms>[number];
@@ -55,8 +15,26 @@ function SpeakerRoom(props: {
   const [preview, setPreview] = createSignal<number>();
   const [saving, setSaving] = createSignal(false);
   const [linking, setLinking] = createSignal(false);
+  const [retrying, setRetrying] = createSignal(false);
   const issue = () =>
-    app.speakers.state.roomErrors[id()] ?? props.room.speaker?.state.error;
+    app.speakers.state.roomErrors[id()] ?? props.room.speaker?.state.error ??
+      props.room.speaker?.state.preparation.error;
+  const recovery = () => speakerRecovery(props.room.speaker);
+
+  async function recover(opener: HTMLElement): Promise<void> {
+    if (recovery() !== 'retry') {
+      app.showManagement({ kind: 'speakers', opener, speakerId: id() });
+      return;
+    }
+    setRetrying(true);
+    try {
+      await app.speakers.speakerAction(id(), 'retry');
+    } catch (error) {
+      app.reportError(error);
+    } finally {
+      setRetrying(false);
+    }
+  }
 
   async function setVolume(value: number): Promise<void> {
     setSaving(true);
@@ -119,16 +97,28 @@ function SpeakerRoom(props: {
         disabled={linking()}
         onClick={() => void toggleLink()}
       />
-      <Show when={issue()}>
-        {(error) => (
-          <p
-            class='speaker-issue line-label'
-            role='status'
-            title={error().message}
-          >
-            {error().message}
-          </p>
-        )}
+      <Show when={issue() || recovery() === 'pin' || recovery() === 'password'}>
+        <div class='speaker-issue'>
+          <Show when={issue()}>
+            {(error) => (
+              <p class='line-label' role='status' title={error().message}>
+                {error().message}
+              </p>
+            )}
+          </Show>
+          <Show when={recovery()}>
+            <Button
+              disabled={retrying()}
+              onClick={(e) => void recover(e.currentTarget)}
+            >
+              {recovery() === 'retry'
+                ? 'Retry'
+                : recovery() === 'pin'
+                ? 'Pair speaker'
+                : 'Enter password'}
+            </Button>
+          </Show>
+        </div>
       </Show>
     </li>
   );
@@ -143,7 +133,12 @@ export function SpeakerControls() {
     <section class='speaker-controls' aria-label='AirPlay speakers'>
       <header class='playback-section-heading'>
         <h3>AirPlay speakers</h3>
-        <Inventory />
+        <IconButton
+          icon='plus'
+          label='Manage AirPlay speakers'
+          onClick={(e) =>
+            app.showManagement({ kind: 'speakers', opener: e.currentTarget })}
+        />
       </header>
       <Show
         when={!app.speakers.state.error}

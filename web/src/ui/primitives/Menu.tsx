@@ -13,13 +13,17 @@ export function Menu(
     trigger?: JSX.Element;
     panelClass?: string;
     onOpenChange?(open: boolean): void;
-    children: (close: () => void) => import('@solidjs/web').JSX.Element;
+    children: (
+      close: () => void,
+      opener: () => HTMLButtonElement,
+    ) => JSX.Element;
   },
 ) {
   const id = createUniqueId();
   const overlays = useOverlays();
   const [open, setOpen] = createSignal(false);
   let panel!: HTMLDivElement;
+  let trigger!: HTMLButtonElement;
   function close(): void {
     overlays.close(panel);
   }
@@ -41,6 +45,7 @@ export function Menu(
       {props.icon
         ? (
           <IconButton
+            ref={(element) => trigger = element}
             icon={props.icon}
             label={props.label}
             aria-controls={id}
@@ -50,6 +55,7 @@ export function Menu(
         )
         : (
           <button
+            ref={trigger}
             type='button'
             class={props.triggerClass}
             aria-label={props.label}
@@ -70,7 +76,7 @@ export function Menu(
         aria-labelledby={`${id}-title`}
       >
         <h2 class='surface-title' id={`${id}-title`}>{props.title}</h2>
-        <div class='surface-body'>{props.children(close)}</div>
+        <div class='surface-body'>{props.children(close, () => trigger)}</div>
       </div>
     </>
   );

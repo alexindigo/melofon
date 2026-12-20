@@ -6,8 +6,10 @@ import {
   Show,
   Switch,
 } from 'solid-js';
+import { ManagePlayersDialog } from './components/ManagePlayersDialog.tsx';
 import { NowPlayingCompact } from './components/NowPlayingCompact.tsx';
 import { NowPlayingExpanded } from './components/NowPlayingExpanded.tsx';
+import { SpeakerManagerDialog } from './components/SpeakerManagerDialog.tsx';
 import { type AppBindings, AppContext, useApp } from './context.ts';
 import { Shell } from './Shell.tsx';
 import { SignIn } from './SignIn.tsx';
@@ -21,6 +23,7 @@ function SignedInApp() {
   const expanded = () => app.overlay() === 'expanded';
   const compact = () => app.overlay() === 'compact';
   const visible = () => app.overlay() !== 'closed';
+  const management = app.management;
   let opener: HTMLElement | undefined;
 
   function openCompact(from: HTMLElement): void {
@@ -44,7 +47,8 @@ function SignedInApp() {
   }
   function handleEscape(event: KeyboardEvent): void {
     if (
-      event.key !== 'Escape' || event.defaultPrevented || overlays.isOpen()
+      event.key !== 'Escape' || event.defaultPrevented || overlays.isOpen() ||
+      management()
     ) return;
     if (drawer() && !expanded()) {
       event.preventDefault();
@@ -64,28 +68,39 @@ function SignedInApp() {
   createEffect(() => visible() ? app.players.state.selectedId : null, (id) => {
     void app.queue.show(id);
   });
-  createEffect(visible, (shown) => void app.speakers.show(shown));
+  createEffect(
+    () => visible() || management()?.kind === 'speakers',
+    (shown) => void app.speakers.show(shown),
+  );
 
   return (
-    <Shell
-      expanded={expanded()}
-      compact={compact()}
-      drawer={drawer()}
-      setDrawer={setDrawer}
-      openCompact={openCompact}
-      toggleCompact={toggleCompact}
-    >
-      <Show when={compact()}>
-        <NowPlayingCompact
-          close={close}
-          expand={() => app.showOverlay('expanded')}
-          focusExpand={returnToCompact()}
-        />
+    <>
+      <Shell
+        expanded={expanded()}
+        compact={compact()}
+        drawer={drawer()}
+        setDrawer={setDrawer}
+        openCompact={openCompact}
+        toggleCompact={toggleCompact}
+      >
+        <Show when={compact()}>
+          <NowPlayingCompact
+            close={close}
+            expand={() => app.showOverlay('expanded')}
+            focusExpand={returnToCompact()}
+          />
+        </Show>
+        <Show when={expanded()}>
+          <NowPlayingExpanded library={close} collapse={collapse} />
+        </Show>
+      </Shell>
+      <Show when={management()} keyed>
+        {(request) =>
+          request.kind === 'speakers'
+            ? <SpeakerManagerDialog request={request} />
+            : <ManagePlayersDialog opener={request.opener} />}
       </Show>
-      <Show when={expanded()}>
-        <NowPlayingExpanded library={close} collapse={collapse} />
-      </Show>
-    </Shell>
+    </>
   );
 }
 

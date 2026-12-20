@@ -5,7 +5,7 @@ import { Icon } from '../primitives/Icon.tsx';
 import { Menu } from '../primitives/Menu.tsx';
 
 export function PlayerPicker() {
-  const { household, players } = useApp();
+  const { household, players, showManagement } = useApp();
   const name = () =>
     players.state.players.find((p) => p.id === players.state.selectedId)
       ?.name ?? 'No player';
@@ -38,7 +38,7 @@ export function PlayerPicker() {
         </>
       }
     >
-      {(close) => (
+      {(close, opener) => (
         <>
           <For each={players.state.players} fallback={<p>No players</p>}>
             {(player) => (
@@ -98,6 +98,16 @@ export function PlayerPicker() {
               </For>
             </Show>
           </section>
+          <button
+            type='button'
+            class='menu-action'
+            onClick={() => {
+              close();
+              showManagement({ kind: 'players', opener: opener() });
+            }}
+          >
+            Manage players...
+          </button>
         </>
       )}
     </Menu>

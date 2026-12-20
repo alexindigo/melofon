@@ -15,6 +15,11 @@ import {
   chromium,
 } from './helpers/browser.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
+import {
+  verifyAttachRecovery,
+  verifyManagePlayers,
+  verifySpeakerManagement,
+} from './helpers/browser-management.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { airplayAnswer } from './mdns-builder.ts';
 import {
@@ -932,6 +937,23 @@ for (const prefix of ['', '/music']) {
             const active = players.find((player) => player.isDefault);
             assert(active);
             const player = `/players/${encodeURIComponent(active.id)}`;
+            const management = {
+              browser: page,
+              base: `${prefix}/api/v1`,
+              request,
+              click: (selector: string) => click(page, selector),
+              text: (selector: string, wanted: string) =>
+                text(page, selector, wanted),
+              fill: (selector: string, value: string) =>
+                fill(page, selector, value),
+              resize: (width: number, height: number) =>
+                resize(page, width, height),
+              escape: () => key(page, 'Escape'),
+              capture: (name: string) => capture(page, fixture, name),
+            };
+            await click(page, opener);
+            await menuAction(page, 'Play now (replaces queue)');
+            await verifyAttachRecovery(management, player);
             const { speaker } = await request<{ speaker: { id: string } }>(
               '/speakers',
               'POST',
@@ -1092,6 +1114,14 @@ for (const prefix of ['', '/music']) {
             await waitForVisibleCovers(page, grid);
             await captureCompact(compact);
             await verifyExpanded(compact);
+            await request(`${player}/pause`, 'POST');
+            await verifyManagePlayers(management, active);
+            await verifySpeakerManagement(
+              management,
+              active,
+              other,
+              kitchenSpeaker.id,
+            );
           },
         ),
       );

@@ -40,9 +40,53 @@ export function acceptsPin(speaker: Speaker | undefined): boolean {
     (!airplay.pairing && airplay.authentication === 'pinRequired'));
 }
 
-function inProgress(pairing: SpeakerPairing | null | undefined): boolean {
+export function validPin(pin: string): boolean {
+  return /^[0-9]{4}$/.test(pin);
+}
+
+export function pairingInProgress(
+  pairing: SpeakerPairing | null | undefined,
+): boolean {
   return pairing?.state === 'preparing' || pairing?.state === 'awaitingPin' ||
     pairing?.state === 'pairing';
+}
+
+export function pairingProgress(speaker: Speaker): string {
+  const pairing = speaker.airplay?.pairing;
+  switch (pairing?.state) {
+    case 'preparing':
+      return 'Waiting for the speaker to display a PIN.';
+    case 'awaitingPin':
+      return 'Enter the PIN shown by the speaker.';
+    case 'pairing':
+      return 'Checking the PIN with the speaker.';
+    case 'complete':
+      return pairing.isSaved
+        ? 'Speaker paired and saved.'
+        : 'Speaker paired for this server session. Adopt the speaker to save the pairing.';
+    case 'failed':
+      return pairing.error?.code === 'pairing_timeout'
+        ? 'Pairing timed out. Pair again to request a new PIN.'
+        : pairing.error?.message || 'Pairing failed. Try again.';
+    case 'cancelled':
+      return 'The server ended pairing. Pair again to request a new PIN.';
+    default:
+      return acceptsPin(speaker)
+        ? 'Enter the PIN shown by the speaker.'
+        : 'Start pairing to request a PIN from the speaker.';
+  }
+}
+
+export function speakerRecovery(
+  speaker: Speaker | undefined,
+): 'password' | 'pin' | 'retry' | null {
+  if (!speaker?.airplay) return null;
+  if (speaker.airplay.authentication === 'passwordRequired') return 'password';
+  if (
+    speaker.airplay.authentication === 'pinRequired' ||
+    pairingInProgress(speaker.airplay.pairing)
+  ) return 'pin';
+  return 'retry';
 }
 
 export type AttachResult = { transferFrom: string } | undefined;
@@ -52,6 +96,7 @@ interface SpeakersState {
   pairingSpeaker: Speaker | null;
   pairingId: string | null;
   pairingBusy: boolean;
+  checkingPairing: boolean;
   pairingError: unknown;
   loading: boolean;
   error: unknown;
@@ -63,6 +108,7 @@ const empty: SpeakersState = {
   pairingSpeaker: null,
   pairingId: null,
   pairingBusy: false,
+  checkingPairing: false,
   pairingError: null,
   loading: false,
   error: null,
@@ -136,7 +182,10 @@ export function createSpeakers(ports: {
         store.update({ pairingError: error });
       }
     } finally {
-      if (detailRead === read) detailRead = undefined;
+      if (detailRead === read) {
+        detailRead = undefined;
+        store.update({ checkingPairing: false });
+      }
     }
   }
 
@@ -150,11 +199,15 @@ export function createSpeakers(ports: {
     store.update(empty);
   }
 
-  function show(next: boolean): Promise<void> | undefined {
-    if (next && !current()) {
+  function activate(): void {
+    if (!current()) {
       reset();
       generation = api.generation;
     }
+  }
+
+  function show(next: boolean): Promise<void> | undefined {
+    if (next) activate();
     if (visible === next) return;
     visible = next;
     if (visible) return refresh();
@@ -170,18 +223,19 @@ export function createSpeakers(ports: {
   function reportRoomError(
     error: unknown,
     player: PlayerDetails | null,
-  ): boolean {
-    if (!isRoomError(error)) return false;
+  ): string | null {
+    if (!isRoomError(error)) return null;
     const affected = error.details?.speakerId;
     const id = typeof affected === 'string'
       ? affected
       : player?.speakers.length === 1
       ? player.speakers[0].id
       : null;
-    if (!id) return false;
+    if (!id) return null;
+    activate();
     setRoomError(id, error);
     if (visible) void refresh();
-    return true;
+    return id;
   }
 
   async function mutate(
@@ -326,6 +380,7 @@ export function createSpeakers(ports: {
         pairingError: null,
       });
     }
+    store.update({ checkingPairing: true, pairingError: null });
     return refreshPairing();
   }
 
@@ -337,12 +392,18 @@ export function createSpeakers(ports: {
     action: 'pair' | 'pin',
     pin?: string,
   ): Promise<void> {
-    const { pairingId: id, pairingBusy, pairingSpeaker } = store.state;
-    if (!current() || !id || !pairingSpeaker?.airplay || pairingBusy) return;
-    if (action === 'pair' && inProgress(pairingSpeaker.airplay.pairing)) return;
+    const { pairingId: id, pairingBusy, checkingPairing, pairingSpeaker } =
+      store.state;
+    if (
+      !current() || !id || !pairingSpeaker?.airplay || pairingBusy ||
+      checkingPairing
+    ) return;
+    if (
+      action === 'pair' && pairingInProgress(pairingSpeaker.airplay.pairing)
+    ) return;
     if (
       action === 'pin' &&
-      (!pin || !/^[0-9]{4}$/.test(pin) || !acceptsPin(pairingSpeaker))
+      (!pin || !validPin(pin) || !acceptsPin(pairingSpeaker))
     ) return;
     detailRead?.abort();
     detailRead = undefined;
@@ -379,7 +440,8 @@ export function createSpeakers(ports: {
   function refreshVisible(): void {
     if (visible) void refresh();
     if (
-      pairingVisible || inProgress(store.state.pairingSpeaker?.airplay?.pairing)
+      pairingVisible ||
+      pairingInProgress(store.state.pairingSpeaker?.airplay?.pairing)
     ) void refreshPairing();
   }
 

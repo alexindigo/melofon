@@ -102,8 +102,7 @@
     overscroll-behavior: contain;
   }
   .queue-items,
-  .speaker-rooms,
-  .speaker-inventory {
+  .speaker-rooms {
     list-style: none;
     margin: 0;
     padding: 0;

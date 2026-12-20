@@ -1,5 +1,6 @@
 import { createSignal, onCleanup, Show } from 'solid-js';
 import { playerMessage } from '../../client/library-display.ts';
+import { isNoTarget } from '../../client/players.ts';
 import { useApp } from '../context.ts';
 import { Menu } from '../primitives/Menu.tsx';
 import { Select } from '../primitives/Select.tsx';
@@ -7,7 +8,7 @@ import { Select } from '../primitives/Select.tsx';
 type CopyDecision = { id: string; version: number };
 
 export function QueueMenu(props: { hasItems: boolean }) {
-  const { players, queue, setNotice } = useApp();
+  const { players, queue, reportError, setNotice } = useApp();
   const [destination, setDestination] = createSignal('');
   const [confirm, setConfirm] = createSignal<CopyDecision>();
   const [notice, setStatus] = createSignal('');
@@ -88,7 +89,11 @@ export function QueueMenu(props: { hasItems: boolean }) {
       setNotice(`Queue copied to ${choice.name}.`);
       close();
     } catch (error) {
-      if (at === version) setStatus(playerMessage(error));
+      if (at !== version) return;
+      if (isNoTarget(error)) {
+        close();
+        reportError(error);
+      } else setStatus(playerMessage(error));
     } finally {
       if (at === version) setWaiting(false);
     }
