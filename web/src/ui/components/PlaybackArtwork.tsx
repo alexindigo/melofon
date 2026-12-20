@@ -10,25 +10,31 @@ export function PlaybackArtwork(props: {
   const { queue } = useApp();
   const [artwork, setArtwork] = createSignal<Artwork | null>(null);
   let slot!: HTMLSpanElement;
-  createEffect(() => props.media, (reference) => {
-    setArtwork(null);
-    if (!reference) return;
-    const controller = new AbortController();
-    const observer = new IntersectionObserver((entries) => {
-      if (!entries.some((entry) => entry.isIntersecting)) return;
-      observer.disconnect();
-      void queue.artwork(reference, controller.signal).then((art) => {
-        if (!controller.signal.aborted) setArtwork(art);
-      }).catch(() => {
-        // ArtworkImage already renders the missing-cover state.
+  createEffect(
+    () => [props.media, queue.artworkRevision()] as const,
+    ([reference]) => {
+      setArtwork(null);
+      if (!reference) return;
+      const controller = new AbortController();
+      const observer = new IntersectionObserver((entries) => {
+        if (
+          controller.signal.aborted ||
+          !entries.some((entry) => entry.isIntersecting)
+        ) return;
+        observer.disconnect();
+        void queue.artwork(reference, controller.signal).then((art) => {
+          if (!controller.signal.aborted) setArtwork(art);
+        }).catch(() => {
+          // ArtworkImage already renders the missing-cover state.
+        });
       });
-    });
-    observer.observe(slot);
-    return () => {
-      observer.disconnect();
-      controller.abort();
-    };
-  });
+      observer.observe(slot);
+      return () => {
+        observer.disconnect();
+        controller.abort();
+      };
+    },
+  );
   return (
     <span class='playback-artwork' ref={slot}>
       <ArtworkImage artwork={artwork()} size={props.size} />

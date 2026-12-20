@@ -1,6 +1,7 @@
 import { render } from '@solidjs/web';
 import { createMemo, createSignal } from 'solid-js';
 import { createApiClient } from './client/api.ts';
+import { createArtworkCache } from './client/artwork-cache.ts';
 import { createCatalog, type LibraryScope } from './client/catalog.ts';
 import { createLyrics } from './client/lyrics.ts';
 import {
@@ -126,6 +127,7 @@ function mountApp(): void {
     clearPersonal() {
       preferences.reset();
       mediaActions.reset();
+      covers.reset();
       catalog.reset();
       players.reset();
       household.show(false);
@@ -142,8 +144,10 @@ function mountApp(): void {
   const [notice, setNotice] = createSignal<string | null>(null);
   const [management, setManagement] = createSignal<Management | null>(null);
   let randomSeed = '';
+  const covers = createArtworkCache({ api, events, factory: solidState });
   const catalog = createCatalog({
     api,
+    artwork: covers,
     events,
     clock,
     factory: solidState,
@@ -170,8 +174,7 @@ function mountApp(): void {
     api,
     events,
     factory: solidState,
-    cachedArtwork: (ref) =>
-      ref.kind === 'song' ? catalog.cachedSongArtwork(ref.id) : undefined,
+    covers,
   });
   const speakers = createSpeakers({
     api,

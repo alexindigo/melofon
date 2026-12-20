@@ -1,5 +1,6 @@
 import { assert, assertEquals, assertRejects, assertThrows } from '@std/assert';
 import type { ApiClient, ApiOptions, ApiReply } from '../web/src/client/api.ts';
+import { createArtworkCache } from '../web/src/client/artwork-cache.ts';
 import { createCatalog, groupDiscs } from '../web/src/client/catalog.ts';
 import { artworkUrl } from '../web/src/client/catalog-query.ts';
 import type {
@@ -130,8 +131,10 @@ function catalogFixture() {
   let seeds = 0;
   const server = { api: { version: 1, features: ['personal'] } } as Server;
   const account = { rights: ['admin.libraries'] } as Me;
+  const artwork = createArtworkCache(f);
   const catalog = createCatalog({
     ...f,
+    artwork,
     clock,
     seed: () => `seed-${++seeds}`,
     server: () => server,
@@ -142,7 +145,7 @@ function catalogFixture() {
     f.take('libraries').reply({ libraries: [] });
     await loading;
   }
-  return { ...f, clock, server, account, catalog, start };
+  return { ...f, artwork, clock, server, account, catalog, start };
 }
 
 function page<T, K extends string>(
@@ -158,6 +161,30 @@ async function settle() {
   // Drain continuations for invalidation-triggered reads, not a speed check.
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
 }
+
+Deno.test('Web catalog: late scoped album and mix results cannot restore cleared song artwork', async () => {
+  const { artwork, catalog, take, change, start } = catalogFixture();
+  await start();
+  const song = { id: 's', artwork: cover };
+  const scope = ['only'];
+  const album = catalog.album('a', scope);
+  const albumRead = take('albums/a', { libraryId: 'only' });
+  const mix = catalog.mix('album', 'a', scope);
+  const mixRead = take('albums/a/mix', { libraryId: 'only' });
+
+  change({ libraries: { ids: '*', aspects: ['catalog'] } });
+  take('libraries').reply({ libraries: [] });
+  albumRead.reply({ album: { id: 'a', artwork: null, songs: [song] } });
+  assertEquals((await album).songs.map(({ id }) => id), ['s']);
+  assertEquals(artwork.catalogSong('s'), undefined);
+  const latest = { ...cover, version: 'fresh' };
+  const detail = catalog.song('s');
+  take('songs/s').reply({ song: { ...song, artwork: latest } });
+  await detail;
+  mixRead.reply(page('songs', [song]));
+  assertEquals((await mix).map(({ id }) => id), ['s']);
+  assertEquals(artwork.catalogSong('s')?.version, 'fresh');
+});
 
 Deno.test('Web catalog: shared albums reader keeps sticky random seed and loaded depth', async () => {
   const { catalog, take, calls, change, start } = catalogFixture();

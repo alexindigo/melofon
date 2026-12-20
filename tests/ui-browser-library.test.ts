@@ -872,6 +872,7 @@ async function verifyActionSurvivesRemount(
     JSON.stringify(window.mixProbe.ids))`);
   await click(browser, 'button[aria-label="Artwork"]');
   await text(browser, grid, albumTitle);
+  await browser.poll(`!!document.querySelector(${q(`${transport}:enabled`)})`);
 }
 
 const ignore = await browserTestsIgnored();
@@ -1087,6 +1088,9 @@ for (const prefix of ['', '/music']) {
             const queue = () => request<QueuePage>(`${player}/queue?view=all`);
             const initial = await queue();
             assertEquals(initial.items.length, 2);
+            await page.poll(
+              `!!document.querySelector(${q(`${transport}:enabled`)})`,
+            );
             await click(page, opener);
             const queuePath = `${prefix}/api/v1${player}/queue?view=all`;
             await menuAction(page, 'Add to queue');

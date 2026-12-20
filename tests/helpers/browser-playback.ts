@@ -466,6 +466,55 @@ async function verifyQueueCopy(f: CompactFixture, sourcePath: string) {
   }
 }
 
+async function verifyMountedCoverRefresh(f: CompactFixture) {
+  const { browser } = f;
+  const current = (await f.readPlayer()).current;
+  assert(current?.kind === 'song');
+  const song = `${f.base}/songs/${encodeURIComponent(current.song.id)}`;
+  const image =
+    `${compact} .now-playing-track .playback-artwork .artwork-cover`;
+  await browser.poll(`document.querySelector(${q(image)})?.naturalWidth > 0`);
+  const invalidate =
+    `window.librarySocket.dispatchEvent(new MessageEvent('message', {
+    data: ${
+      q(q({
+        type: 'changed',
+        events: { libraries: { ids: '*', aspects: ['catalog'] } },
+      }))
+    }
+  }))`;
+  await browser.evaluate(`(() => {
+    const original = window.fetch;
+    const slot = document.querySelector(${
+    q(image)
+  }).closest('.playback-artwork');
+    window.coverProbe = { slot, restore: () => { window.fetch = original; } };
+    window.fetch = async (url, init) => {
+      const response = await original(url, init);
+      if (new URL(url, location.href).pathname !== ${q(song)}) return response;
+      const data = await response.json();
+      const cover = new URL(data.song.artwork.url, response.url);
+      cover.searchParams.set('v', 'cover-probe-new');
+      data.song.artwork.url = cover.href;
+      return Response.json(data);
+    };
+  })()`);
+  try {
+    await browser.evaluate(invalidate);
+    await browser.poll(`(() => {
+      const image = document.querySelector(${q(image)});
+      return image?.naturalWidth > 0 && image.currentSrc.includes('v=cover-probe-new') &&
+        image.closest('.playback-artwork') === window.coverProbe.slot;
+    })()`);
+  } finally {
+    await browser.evaluate(`window.coverProbe.restore(); ${invalidate}`);
+  }
+  await browser.poll(`(() => {
+    const image = document.querySelector(${q(image)});
+    return image?.naturalWidth > 0 && !image.currentSrc.includes('v=cover-probe-new');
+  })()`);
+}
+
 export async function verifyCompact(f: CompactFixture) {
   const { browser } = f;
   const source = `/players/${encodeURIComponent(f.active.id)}/queue`;
@@ -484,6 +533,7 @@ export async function verifyCompact(f: CompactFixture) {
     'Array.from(document.querySelectorAll(".queue-row")).map(el => el.dataset.entry)';
   await browser.poll(`${rows}.length >= 3`);
   const ids = await browser.evaluate<string[]>(rows);
+  await verifyMountedCoverRefresh(f);
   assertEquals(
     await browser.evaluate(
       'document.querySelector(".queue-row.is-up-next")?.dataset.entry',

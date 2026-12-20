@@ -12,13 +12,13 @@ import { hasFeature, hasRight } from '../protocol/capabilities.ts';
 import type {
   Album,
   Artist,
-  Artwork,
   Me,
   Playlist,
   Server,
   Song,
 } from '../protocol/types.ts';
 import type { ApiClient } from './api.ts';
+import type { ArtworkCache } from './artwork-cache.ts';
 import {
   catalogUrl,
   libraryParam,
@@ -240,6 +240,7 @@ function createPager<T>(factory: StateFactory, api: ApiClient, watch: Watcher) {
 
 export function createCatalog(ports: {
   api: ApiClient;
+  artwork: ArtworkCache;
   events: Pick<EventBus, 'onChanged' | 'onReconnect'>;
   clock: Pick<Clock, 'after'>;
   server(): Server | null;
@@ -247,22 +248,21 @@ export function createCatalog(ports: {
   seed(): string;
   factory?: StateFactory;
 }) {
-  const { api } = ports;
+  const { api, artwork } = ports;
   const factory = ports.factory ?? createState;
   const watchers = new Map<Refresh, () => void>();
   const personalWrites = factory({
     pending: new Map<string, AbortController>(),
   });
-  const songArtwork = new Map<string, Artwork | null>();
   let generation: number | null = null;
 
-  function resolveSong(song: Song, url: string): Song {
+  function resolveSong(
+    song: Song,
+    url: string,
+    admission: ReturnType<ArtworkCache['capture']>,
+  ): Song {
     const resolved = resolveArtwork(song, url);
-    songArtwork.delete(song.id);
-    songArtwork.set(song.id, resolved.artwork);
-    if (songArtwork.size > 256) {
-      songArtwork.delete(songArtwork.keys().next().value!);
-    }
+    admission.song(song.id, resolved.artwork);
     return resolved;
   }
 
@@ -306,7 +306,6 @@ export function createCatalog(ports: {
       request.abort();
     }
     personalWrites.update({ pending: new Map() });
-    songArtwork.clear();
     for (const clear of watchers.values()) clear();
   }
 
@@ -314,16 +313,21 @@ export function createCatalog(ports: {
     path: string,
     key: K,
     params: QueryParams,
-    resolve?: (item: T, url: string) => T,
+    resolve?: (
+      item: T,
+      url: string,
+      admission: ReturnType<ArtworkCache['capture']>,
+    ) => T,
   ): PageReader<T> {
     return async function readPage(offset, signal) {
+      const admission = artwork.capture(signal);
       const { data, url } = await api.request<IndexedPage<K, T>>(
         catalogUrl(path, { ...params, offset }),
         { signal },
       );
       return {
         items: resolve
-          ? data[key].map((item) => resolve(item, url))
+          ? data[key].map((item) => resolve(item, url, admission))
           : data[key],
         offset: data.offset,
         total: data.total,
@@ -392,6 +396,7 @@ export function createCatalog(ports: {
     libraryIds: LibraryScope,
     signal?: AbortSignal,
   ): Promise<AlbumDetail> {
+    const admission = artwork.capture(signal);
     const { data, url } = await api.request<{ album: AlbumDetail }>(
       catalogUrl(mediaPath('album', id), {
         libraryId: libraryParam(libraryIds),
@@ -400,7 +405,7 @@ export function createCatalog(ports: {
     );
     return {
       ...resolveArtwork(data.album, url),
-      songs: data.album.songs.map((song) => resolveSong(song, url)),
+      songs: data.album.songs.map((song) => resolveSong(song, url, admission)),
     };
   }
 
@@ -442,11 +447,12 @@ export function createCatalog(ports: {
     libraryIds: LibraryScope,
     signal?: AbortSignal,
   ): Promise<Song[]> {
+    const admission = artwork.capture(signal);
     const { data, url } = await api.request<CollectionPage<'songs', Song>>(
       catalogUrl(path, { libraryId: libraryParam(libraryIds) }),
       { signal },
     );
-    return data.songs.map((song) => resolveSong(song, url));
+    return data.songs.map((song) => resolveSong(song, url, admission));
   }
 
   function topSongs(
@@ -471,11 +477,12 @@ export function createCatalog(ports: {
   }
 
   async function song(id: string, signal?: AbortSignal): Promise<Song> {
+    const admission = artwork.capture(signal);
     const { data, url } = await api.request<{ song: Song }>(
       mediaPath('song', id),
       { signal },
     );
-    return resolveSong(data.song, url);
+    return resolveSong(data.song, url, admission);
   }
 
   function songPlaylists(id: string): PageReader<Playlist> {
@@ -493,6 +500,7 @@ export function createCatalog(ports: {
     offsets: { folderOffset?: number; songOffset?: number },
     signal?: AbortSignal,
   ): Promise<FolderResults> {
+    const admission = artwork.capture(signal);
     const params = {
       libraryId: libraryParam(libraryIds),
       path: path || undefined,
@@ -506,7 +514,7 @@ export function createCatalog(ports: {
       ...data,
       songs: {
         ...data.songs,
-        songs: data.songs.songs.map((row) => resolveSong(row, url)),
+        songs: data.songs.songs.map((row) => resolveSong(row, url, admission)),
       },
     };
   }
@@ -589,7 +597,6 @@ export function createCatalog(ports: {
   }
 
   const releaseChanges = ports.events.onChanged(function invalidate(changes) {
-    if (changes.libraries?.aspects.includes('catalog')) songArtwork.clear();
     if (changes.personal || changes.libraries?.aspects.includes('catalog')) {
       void refresh();
     }
@@ -621,7 +628,6 @@ export function createCatalog(ports: {
     artistInfo,
     topSongs,
     song,
-    cachedSongArtwork: (id: string) => songArtwork.get(id),
     songPlaylists,
     mix,
     search,
