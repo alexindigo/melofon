@@ -28,6 +28,7 @@ import {
   verifyCompact,
   verifyExpanded,
   verifyPlaybackBar,
+  waitForQueueCovers,
 } from './helpers/browser-playback.ts';
 
 type Browser = Awaited<ReturnType<typeof chromium>>;
@@ -798,6 +799,33 @@ async function verifyLocalPlayback(
         q(local)
       })?.getAttribute('aria-pressed') === 'true'`,
     );
+    assertEquals(
+      await browser.evaluate(`(() => {
+      const trigger = document.querySelector(${q(picker)});
+      const name = trigger.querySelector('.player-picker-name .line-label');
+      const menu = document.querySelector('.player-picker-panel:popover-open');
+      const rows = [...menu.querySelectorAll('.picker-group button[aria-pressed]')];
+      const centerY = ({top, height}) => top + height / 2;
+      const labelBounds = rows.map(row => row.querySelector('.line-label').getBoundingClientRect());
+      const icons = rows.map(row => row.querySelector('svg')?.getBoundingClientRect());
+      const font = element => getComputedStyle(element).fontSize;
+      return {
+        fullName: name.scrollWidth <= name.clientWidth && name.textContent === 'This browser',
+        accessibleName: trigger.getAttribute('aria-label'),
+        aligned: rows.length >= 2 && labelBounds.every((label, i) =>
+          icons[i]?.right < label.left && Math.abs(centerY(icons[i]) - centerY(label)) < 1 &&
+          Math.abs(label.left - labelBounds[0].left) < 1),
+        shellType: [...rows, ...menu.querySelectorAll('h2, h3, .household-track')].every(
+          element => font(element) === font(trigger)),
+      };
+    })()`),
+      {
+        fullName: true,
+        accessibleName: 'Playback player: This browser',
+        aligned: true,
+        shellType: true,
+      },
+    );
     await capture(browser, fixture, 'picker', 'p3');
     await click(
       browser,
@@ -831,6 +859,7 @@ async function verifyLocalPlayback(
     await browser.poll(
       `!document.querySelector('.now-playing-compact .speaker-controls, .now-playing-compact [aria-label="Queue actions"]')`,
     );
+    await waitForQueueCovers(browser, 1);
     await capture(browser, fixture, 'compact', 'p3');
     await click(browser, bookmarkControl);
     await bookmarkAction('Save current position');

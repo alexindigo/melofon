@@ -601,17 +601,21 @@ export async function verifyCompact(f: CompactFixture) {
   );
 }
 
+export async function waitForQueueCovers(browser: Browser, count: number) {
+  await browser.poll(`(() => {
+    const list = [...document.querySelectorAll('#now-playing .queue-row')].slice(0, ${count});
+    const images = list.map(row => row.querySelector('.artwork-cover'));
+    return images.length === ${count} && images.every(img => img?.complete && img.naturalWidth > 0);
+  })()`);
+}
+
 export async function captureCompact(f: CompactFixture) {
   const { browser } = f;
   await browser.evaluate(
     `document.querySelector(${q(f.artworkGrid)}).scrollTop = 0`,
   );
   await f.click(queue);
-  await browser.poll(`(() => {
-    const list = [...document.querySelectorAll('.queue-row')].slice(0, 4);
-    const images = list.map(row => row.querySelector('.artwork-cover'));
-    return images.length === 4 && images.every(img => img?.complete && img.naturalWidth > 0);
-  })()`);
+  await waitForQueueCovers(browser, 4);
   await browser.poll(`(() => {
     const rows = [...document.querySelectorAll('.speaker-room')];
     return rows.length === 2 && rows.every(row => {

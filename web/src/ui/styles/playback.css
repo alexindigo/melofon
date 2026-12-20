@@ -2,7 +2,7 @@
   .playback-bar {
     grid-row: 3;
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(min-content, 1fr) minmax(0, max-content);
     align-items: center;
     gap: clamp(8px, 1vw, 24px);
     min-block-size: 78px;
@@ -19,6 +19,11 @@
   }
   .transport {
     color: var(--fg-primary);
+  }
+  .playback-output {
+    --picker-type: 1rem;
+    --picker-icon-size: 20px;
+    min-inline-size: 0;
   }
   .transport .transport-play {
     border-radius: 50%;
@@ -144,7 +149,7 @@
     align-items: center;
     grid-template-columns: auto minmax(0, 1fr) var(--picker-height);
     min-block-size: var(--picker-height);
-    max-inline-size: 13rem;
+    min-inline-size: 0;
     padding: 0 0 0 var(--space-2);
     gap: var(--space-2);
     border: 0;
@@ -152,6 +157,23 @@
     background: transparent;
     color: var(--fg-primary);
     text-align: start;
+  }
+  .player-picker,
+  .player-picker-panel {
+    font-size: var(--picker-type);
+  }
+  .player-picker-panel .surface-title {
+    font-size: inherit;
+  }
+  .picker-choice {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+  }
+  .picker-choice .icon {
+    inline-size: var(--picker-icon-size);
+    block-size: var(--picker-icon-size);
+    color: var(--fg-secondary);
   }
   .player-picker:hover,
   .player-picker[aria-expanded='true'] {
@@ -186,12 +208,11 @@
   }
   .household-playing h3 {
     margin: 0;
-    font-size: 0.9rem;
+    font-size: inherit;
   }
   .household-track {
     display: grid;
     min-inline-size: 0;
-    font-size: 0.85rem;
   }
   .player-picker-name {
     display: flex;
@@ -214,7 +235,7 @@
     margin: 0;
     padding-inline: var(--space-2);
     color: var(--fg-secondary);
-    font-size: 0.9rem;
+    font-size: inherit;
   }
   .picker-local {
     padding-block-start: var(--space-1);
@@ -251,10 +272,12 @@
     .master-volume {
       inline-size: 230px;
     }
+    .playback-output {
+      --picker-type: var(--shell-section-type);
+      --picker-icon-size: 32px;
+    }
     .player-picker {
       --picker-height: 52px;
-      font-size: 1.375rem;
-      max-inline-size: 15rem;
     }
     .player-speaker-count {
       font-size: 1.125rem;

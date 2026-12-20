@@ -4,6 +4,29 @@ import { useApp } from '../context.ts';
 import { Icon } from '../primitives/Icon.tsx';
 import { Menu } from '../primitives/Menu.tsx';
 
+function PickerChoice(props: {
+  name: string;
+  kind: 'household' | 'local';
+  selected: boolean;
+  playingHere?: boolean;
+  select(): void;
+}) {
+  return (
+    <button
+      type='button'
+      class='menu-action picker-choice'
+      aria-pressed={props.selected ? 'true' : 'false'}
+      onClick={props.select}
+    >
+      <Icon name={props.kind === 'local' ? 'computer' : 'volume'} />
+      <span class='line-label' title={props.name}>{props.name}</span>
+      <Show when={props.playingHere}>
+        <span class='local-playing-badge' title='Playing on this browser' />
+      </Show>
+    </button>
+  );
+}
+
 export function PlayerPicker() {
   const app = useApp();
   const { household, players, showManagement } = app;
@@ -19,7 +42,7 @@ export function PlayerPicker() {
     isLocal() ? undefined : players.state.player?.speakers.length;
   return (
     <Menu
-      label='Playback player'
+      label={`Playback player: ${name()}`}
       description={localBadge() ? 'Playing on this browser' : undefined}
       title='Playback player'
       triggerClass='player-picker'
@@ -56,20 +79,16 @@ export function PlayerPicker() {
             <h3>Household players</h3>
             <For each={players.state.players} fallback={<p>No players</p>}>
               {(player) => (
-                <button
-                  type='button'
-                  class='menu-action'
-                  aria-pressed={!isLocal() &&
-                      players.state.selectedId === player.id
-                    ? 'true'
-                    : 'false'}
-                  onClick={() => {
+                <PickerChoice
+                  name={player.name}
+                  kind='household'
+                  selected={!isLocal() &&
+                    players.state.selectedId === player.id}
+                  select={() => {
                     app.selectPlayback('household', player.id);
                     close();
                   }}
-                >
-                  <span class='line-label'>{player.name}</span>
-                </button>
+                />
               )}
             </For>
             <Show when={players.state.error}>
@@ -83,24 +102,16 @@ export function PlayerPicker() {
             </Show>
           </section>
           <section class='picker-group picker-local' aria-label='This browser'>
-            <button
-              type='button'
-              class='menu-action'
-              aria-pressed={isLocal() ? 'true' : 'false'}
-              onClick={() => {
+            <PickerChoice
+              name='This browser'
+              kind='local'
+              selected={isLocal()}
+              playingHere={playingHere()}
+              select={() => {
                 app.selectPlayback('local');
                 close();
               }}
-            >
-              <Icon name='computer' />
-              <span class='line-label'>This browser</span>
-              <Show when={playingHere()}>
-                <span
-                  class='local-playing-badge'
-                  title='Playing on this browser'
-                />
-              </Show>
-            </button>
+            />
           </section>
           <section class='household-playing' aria-label='Household now playing'>
             <h3>Now playing</h3>
