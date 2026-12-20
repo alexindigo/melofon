@@ -5,7 +5,6 @@ import {
   type LibraryScope,
   supportsPersonal,
 } from '../../client/catalog.ts';
-import { runMediaAction } from '../../client/media-actions.ts';
 import type { MediaReference } from '../../client/players.ts';
 import {
   formatShellRoute,
@@ -120,17 +119,8 @@ export function MediaItemActions(props: {
       personalWriting={personalWriting()}
       onStar={star}
       onRate={rate}
-      run={(action, signal) =>
-        runMediaAction(
-          {
-            catalog: app.catalog,
-            capturePlayer: app.players.captureQueueTarget,
-          },
-          action,
-          props.item,
-          props.scope ?? app.scope(),
-          signal,
-        )}
+      run={(action) =>
+        void app.runMediaAction(action, props.item, props.scope ?? app.scope())}
       error={app.reportError}
     />
   );

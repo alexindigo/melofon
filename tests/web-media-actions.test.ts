@@ -1,5 +1,6 @@
 import { assertEquals, assertRejects } from '@std/assert';
 import {
+  createMediaActions,
   type MediaActionCatalog,
   runMediaAction,
 } from '../web/src/client/media-actions.ts';
@@ -143,6 +144,61 @@ Deno.test('aborted preparation, empty replacement and absent destination never w
   );
   assertEquals(ports.writes, []);
   assertEquals(ports.reads, [['mix', 'song', 'seed', []]]);
+});
+
+Deno.test('session reset aborts admitted actions and fences late reads and write errors', async () => {
+  const ports = fixture();
+  const errors: unknown[] = [];
+  const replies: PromiseWithResolvers<readonly { id: string }[]>[] = [];
+  const signals: AbortSignal[] = [];
+  const failedWrite = Promise.withResolvers<void>();
+  const writeStarted = Promise.withResolvers<void>();
+  const song = { kind: 'song', id: 'seed' } as const;
+  ports.catalog.mix = (_kind, _id, _scope, signal) => {
+    signals.push(signal);
+    const reply = Promise.withResolvers<readonly { id: string }[]>();
+    replies.push(reply);
+    return reply.promise;
+  };
+  const capture = ports.capturePlayer;
+  const actions = createMediaActions({
+    ...ports,
+    capturePlayer: () => (references, options) => {
+      if (references[0]?.kind === 'song' && references[0].id === 'old-write') {
+        writeStarted.resolve();
+        return failedWrite.promise;
+      }
+      return capture()(references, options);
+    },
+    reportError: (error) => errors.push(error),
+  });
+  const oldRead = actions.run('instant', song, []);
+  const oldWrite = actions.run('end', { kind: 'song', id: 'old-write' }, []);
+  await writeStarted.promise;
+  actions.reset();
+  const newRead = actions.run('instant', song, []);
+  assertEquals(signals.map((signal) => signal.aborted), [true, false]);
+
+  // Neither transport cooperates with abort once it has started.
+  replies[0]!.resolve([{ id: 'old' }]);
+  failedWrite.reject(new Error('Old write failed'));
+  await Promise.all([oldRead, oldWrite]);
+  assertEquals(ports.writes, []);
+  assertEquals(errors, []);
+  await actions.run('instant', song, []);
+  assertEquals(
+    replies.length,
+    2,
+    'An old finalizer cannot release the new action',
+  );
+  assertEquals(errors.length, 1, 'The current session gets the busy notice');
+
+  replies[1]!.resolve([{ id: 'new' }]);
+  await newRead;
+  assertEquals(ports.writes, [{
+    references: [{ kind: 'song', id: 'new' }],
+    options: { clear: true, startPlaying: true },
+  }]);
 });
 
 Deno.test('virtual window pins at most one additional row and preserves document order', () => {

@@ -830,6 +830,50 @@ async function verifyStarReconciliation(browser: Browser, prefix: string) {
   await text(browser, grid, albumTitle);
 }
 
+async function verifyActionSurvivesRemount(
+  browser: Browser,
+  prefix: string,
+  player: string,
+) {
+  const albums = `${prefix}/api/v1/albums/`;
+  await browser.evaluate(`(() => {
+    const original = window.fetch;
+    const gate = Promise.withResolvers();
+    const probe = window.mixProbe = {};
+    window.fetch = async (url, init) => {
+      const { pathname } = new URL(url, location.href);
+      const response = await original(url, init);
+      if (pathname.startsWith(${q(albums)}) && pathname.endsWith('/mix')) {
+        probe.signal = init.signal;
+        probe.ids = (await response.clone().json()).songs.map(song => song.id);
+        await gate.promise;
+      }
+      return response;
+    };
+    probe.release = () => { window.fetch = original; gate.resolve(); };
+  })()`);
+  try {
+    await click(browser, opener);
+    await menuAction(browser, 'Instant Mix (replaces queue)');
+    await browser.poll('window.mixProbe.ids?.length > 0');
+    await click(browser, 'button[aria-label="List"]');
+    await text(browser, list, albumTitle);
+    assertEquals(
+      await browser.evaluate('window.mixProbe.signal.aborted'),
+      false,
+      'An admitted action is not cancelled when its album card unmounts',
+    );
+  } finally {
+    await browser.evaluate('window.mixProbe.release()');
+  }
+  const queuePath = `${prefix}/api/v1${player}/queue?view=all&limit=200`;
+  await browser.poll(`fetch(${q(queuePath)}).then(r => r.json()).then(queue =>
+    JSON.stringify(queue.items?.map(({ reference }) => reference.id)) ===
+    JSON.stringify(window.mixProbe.ids))`);
+  await click(browser, 'button[aria-label="Artwork"]');
+  await text(browser, grid, albumTitle);
+}
+
 const ignore = await browserTestsIgnored();
 for (const prefix of ['', '/music']) {
   Deno.test({
@@ -1025,6 +1069,7 @@ for (const prefix of ['', '/music']) {
               'PUT',
               {},
             );
+            await verifyActionSurvivesRemount(page, prefix, player);
             await click(page, opener);
             await menuAction(page, 'Play now (replaces queue)');
             await text(page, '.playback-title', firstSong);

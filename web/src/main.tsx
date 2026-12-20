@@ -10,6 +10,7 @@ import {
 } from './client/events.ts';
 import { createPreferences } from './client/preferences.ts';
 import { librarySelection, playerMessage } from './client/library-display.ts';
+import { createMediaActions } from './client/media-actions.ts';
 import { createNowPlaying } from './client/now-playing.ts';
 import { createPlayers, isNoTarget, playingSong } from './client/players.ts';
 import { createQueue } from './client/queue.ts';
@@ -124,6 +125,7 @@ function mountApp(): void {
     factory: solidState,
     clearPersonal() {
       preferences.reset();
+      mediaActions.reset();
       catalog.reset();
       players.reset();
       household.show(false);
@@ -155,6 +157,11 @@ function mountApp(): void {
     factory: solidState,
     remembered: () => preferences.state.selectedPlayerId,
     remember: preferences.selectPlayer,
+    reportError,
+  });
+  const mediaActions = createMediaActions({
+    catalog,
+    capturePlayer: players.captureQueueTarget,
     reportError,
   });
   const household = createNowPlaying({ api, events, factory: solidState });
@@ -239,6 +246,7 @@ function mountApp(): void {
       account: () => session.state.me,
       favoritesAvailable: () => hasFeature(session.state.server, 'personal'),
       catalog,
+      runMediaAction: mediaActions.run,
       players,
       household,
       lyrics,

@@ -1,4 +1,4 @@
-import { For, onCleanup, Show } from 'solid-js';
+import { For, Show } from 'solid-js';
 import { type MediaAction, mediaActions } from '../../client/media-actions.ts';
 import type { Personal } from '../../protocol/types.ts';
 import { Menu } from '../primitives/Menu.tsx';
@@ -10,30 +10,17 @@ const actions = Object.keys(mediaActions) as MediaAction[];
 export function MediaActionMenu(props: {
   title: string;
   instantMix: boolean;
-  run(action: MediaAction, signal: AbortSignal): Promise<void>;
+  run(action: MediaAction): void;
   error(error: unknown): void;
   personal?: Personal | null;
   personalWriting: boolean;
   onStar?(starred: boolean): Promise<void>;
   onRate?(rating: number | null): Promise<void>;
 }) {
-  let current: AbortController | undefined;
-
-  async function perform(
-    action: MediaAction,
-    close: () => void,
-  ): Promise<void> {
-    if (current) return;
-    const request = current = new AbortController();
-    try {
-      // Closing first hands focus back before the queue operation can refresh the view.
-      close();
-      await props.run(action, request.signal);
-    } catch (error) {
-      if (!request.signal.aborted) props.error(error);
-    } finally {
-      current = undefined;
-    }
+  function perform(action: MediaAction, close: () => void): void {
+    // Hand focus back before the queue operation can refresh the view.
+    close();
+    props.run(action);
   }
 
   async function write(
@@ -46,7 +33,6 @@ export function MediaActionMenu(props: {
       props.error(error);
     }
   }
-  onCleanup(() => current?.abort());
 
   return (
     <Menu icon='dots' label={`Actions for ${props.title}`} title={props.title}>
@@ -59,7 +45,7 @@ export function MediaActionMenu(props: {
                   type='button'
                   class='menu-action'
                   autofocus={action === 'play'}
-                  onClick={() => void perform(action, close)}
+                  onClick={() => perform(action, close)}
                 >
                   {mediaActions[action].label}
                 </button>
