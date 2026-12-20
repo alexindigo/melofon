@@ -712,6 +712,17 @@ export function createLocalPlayer(ports: {
         volumeIntent: null,
       };
     },
+    captureQueueSongs() {
+      const generation = api.generation;
+      const ids = saved.state.entries.map((entry) => entry.songId);
+      return (signal) => {
+        signal.throwIfAborted();
+        if (generation !== api.generation) {
+          throw new DOMException('Session changed', 'AbortError');
+        }
+        return Promise.resolve([...ids]);
+      };
+    },
     position,
     command,
     seek,

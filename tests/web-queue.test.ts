@@ -1,4 +1,4 @@
-import { assert, assertEquals } from '@std/assert';
+import { assert, assertEquals, assertRejects } from '@std/assert';
 import {
   createQueue,
   enqueueBody,
@@ -16,6 +16,41 @@ import {
 
 const path = '/players/home/queue';
 const first = `${path}?view=upNext&offset=0`;
+
+Deno.test('Web playlist queue capture reads the complete household queue in order and fences versions', async () => {
+  const fixture = playbackFixture();
+  const queue = createQueue(fixture);
+  const full = { ...page(), view: 'all' as const, total: 4, startIndex: 0 };
+  const tail = {
+    ...full,
+    offset: 2,
+    items: [
+      { ...full.items[0], reference: { kind: 'station' as const, id: 'fm' } },
+      {
+        ...full.items[1],
+        reference: { kind: 'url' as const, url: 'http://example.test/live' },
+      },
+    ],
+  };
+  const read = queue.captureSongs('home');
+  const signal = new AbortController().signal;
+  const collected = read(signal);
+  fixture.take(`${path}?view=all&offset=0`).reply(full);
+  await settled();
+  fixture.take(`${path}?view=all&offset=2`).reply(tail);
+  assertEquals(await collected, ['same', 'same']);
+  const changed = read(signal);
+  fixture.take(`${path}?view=all&offset=0`).reply(full);
+  await settled();
+  fixture.take(`${path}?view=all&offset=2`).reply({
+    ...tail,
+    version: full.version + 1,
+  });
+  await assertRejects(() => changed, Error, 'queue changed');
+  fixture.api.advanceGeneration();
+  await assertRejects(() => read(signal), DOMException, 'Session changed');
+  assertEquals(fixture.calls.length, 0);
+});
 
 function page(currentEntryId = 'current', version = 1): QueuePage {
   return {

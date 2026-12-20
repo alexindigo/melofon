@@ -14,8 +14,10 @@ import { useApp } from './context.ts';
 import { EmptyLibraryOnboarding } from './components/EmptyLibraryOnboarding.tsx';
 import { PlaybackBar } from './components/PlaybackBar.tsx';
 import { ResultsStatus } from './components/LibraryParts.tsx';
+import { PlaylistDialog } from './components/PlaylistDialog.tsx';
 import { Wordmark } from './components/Wordmark.tsx';
 import { Icon, type IconName } from './primitives/Icon.tsx';
+import { IconButton } from './primitives/Button.tsx';
 import { Screen } from './primitives/Screen.tsx';
 import { ToastHost } from './primitives/ToastHost.tsx';
 import { AlbumsView } from './views/AlbumsView.tsx';
@@ -26,6 +28,8 @@ import { FavoritesView } from './views/FavoritesView.tsx';
 import { FoldersView } from './views/FoldersView.tsx';
 import { GenresView } from './views/GenresView.tsx';
 import { SearchView } from './views/SearchView.tsx';
+import { PlaylistDetailView } from './views/PlaylistDetailView.tsx';
+import { PlaylistsView } from './views/PlaylistsView.tsx';
 import { SongsView } from './views/SongsView.tsx';
 
 function NavLink(props: {
@@ -58,6 +62,7 @@ function Sidebar(
 ) {
   const app = useApp();
   const route = app.route;
+  const [createPlaylist, setCreatePlaylist] = createSignal<HTMLElement>();
   let closeButton: HTMLButtonElement | undefined;
   createEffect(() => props.open, function focusDrawer(open) {
     if (open) closeButton?.focus();
@@ -107,14 +112,42 @@ function Sidebar(
           </For>
         </nav>
         <nav aria-label='Playlists' class='sidebar-group'>
-          <NavLink
-            route={{ section: 'playlists' }}
-            navigate={props.navigate}
-            active={current('playlists')}
-            label='Playlists'
-            icon='playlist'
-          />
+          <div class='sidebar-playlists-heading'>
+            <NavLink
+              route={{ section: 'playlists' }}
+              navigate={props.navigate}
+              active={current('playlists') && !routeId()}
+              label='Playlists'
+            />
+            <Show when={app.playlists.canCreate()}>
+              <IconButton
+                icon='plus'
+                label='New playlist'
+                onClick={(event) => setCreatePlaylist(event.currentTarget)}
+              />
+            </Show>
+          </div>
+          <For each={app.playlists.list.state.data?.items}>
+            {(playlist) => (
+              <NavLink
+                route={{ section: 'playlists', id: playlist.id }}
+                navigate={props.navigate}
+                active={current('playlists') && routeId() === playlist.id}
+                label={playlist.name}
+                icon='playlist'
+              />
+            )}
+          </For>
         </nav>
+        <Show when={createPlaylist()} keyed>
+          {(opener) => (
+            <PlaylistDialog
+              opener={opener}
+              dismiss={() => setCreatePlaylist(undefined)}
+              created={({ id }) => props.navigate({ section: 'playlists', id })}
+            />
+          )}
+        </Show>
       </div>
       <nav aria-label='Settings' class='sidebar-footer'>
         <NavLink
@@ -127,6 +160,10 @@ function Sidebar(
       </nav>
     </aside>
   );
+  function routeId() {
+    const active = route();
+    return 'id' in active ? active.id : undefined;
+  }
 }
 
 function TopBar(
@@ -241,6 +278,13 @@ function RouteOutlet(props: { route: ShellRoute }) {
   return (
     <main class='main-region' aria-labelledby='screen-heading'>
       <Switch fallback={<Screen title={screenTitle(props.route)} />}>
+        <Match when={props.route.section === 'playlists' && props.route}>
+          {(route) => (
+            <Show when={route().id} keyed fallback={<PlaylistsView />}>
+              {(id) => <PlaylistDetailView id={id} />}
+            </Show>
+          )}
+        </Match>
         <Match when={props.route.section === 'settings'}>
           <Screen title='Settings'>
             <Settings />

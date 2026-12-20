@@ -1,0 +1,431 @@
+import { assert, assertEquals } from '@std/assert';
+import { decodeBase64 } from '@std/encoding/base64';
+import { startServer } from '../src/server.ts';
+import type { Playlist, Song } from '../web/src/protocol/types.ts';
+import {
+  browserIngress,
+  browserTestsIgnored,
+  chromium,
+} from './helpers/browser.ts';
+import { reservePorts } from './helpers/ports.ts';
+
+type Browser = Awaited<ReturnType<typeof chromium>>;
+const origin = 'http://melofon.home';
+const prefix = '/music';
+const apiRoot = `${prefix}/api/v1`;
+const q = JSON.stringify;
+const main = 'main.main-region';
+const sidebar = 'nav[aria-label="Playlists"]';
+const modal = 'dialog[open]';
+const menu = '.surface-popover:popover-open';
+
+async function point(browser: Browser, selector: string) {
+  return await browser.evaluate<{ x: number; y: number }>(`(() => {
+    const target = document.querySelector(${q(selector)});
+    target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const box = target.getBoundingClientRect();
+    const x = box.left + box.width / 2, y = box.top + box.height / 2;
+    const hit = document.elementFromPoint(x, y);
+    if (!target.contains(hit)) throw Error('Not hit-testable: ' + ${
+    q(selector)
+  } + ' at ' + x + ',' + y + '; hit=' + hit?.outerHTML.slice(0, 200)
+    + '; open dialog=' + document.querySelector('dialog[open] h2')?.textContent);
+    return { x, y };
+  })()`);
+}
+
+async function click(browser: Browser, selector: string) {
+  await browser.poll(
+    `!!document.querySelector(${q(selector)})?.getClientRects().length`,
+  );
+  const at = await point(browser, selector);
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await browser.send('Input.dispatchMouseEvent', {
+      ...at,
+      type,
+      button: 'left',
+      clickCount: 1,
+    });
+  }
+}
+
+async function button(browser: Browser, scope: string, text: string) {
+  // Match the visible action's text, then use the normal hit-tested click path.
+  const selector = `${scope} button`;
+  const find = `[...document.querySelectorAll(${
+    q(selector)
+  })].find(b => b.textContent.trim() === ${
+    q(text)
+  } && !b.disabled && b.getClientRects().length)`;
+  await browser.poll(`!!(${find})`);
+  const target = '[data-collections-click]';
+  await browser.evaluate(
+    `(${find}).setAttribute('data-collections-click', '')`,
+  );
+  try {
+    await click(browser, target);
+  } finally {
+    await browser.evaluate(
+      `document.querySelector(${
+        q(target)
+      })?.removeAttribute('data-collections-click')`,
+    );
+  }
+}
+
+async function fill(
+  browser: Browser,
+  scope: string,
+  name: string,
+  text: string,
+) {
+  const field = `${scope} [name="${name}"]`;
+  await click(browser, field);
+  await browser.evaluate(`document.querySelector(${q(field)}).select()`);
+  await browser.send('Input.insertText', { text });
+  await browser.poll(
+    `document.querySelector(${q(field)})?.value === ${q(text)}`,
+  );
+}
+
+async function read<T>(browser: Browser, path: string): Promise<T> {
+  return await browser.evaluate<T>(
+    `fetch(${q(`${apiRoot}${path}`)}).then(async r => {
+    if (!r.ok) throw Error(r.status + ' ' + ${q(path)});
+    return await r.json();
+  })`,
+  );
+}
+
+async function waitForSavedQueue(browser: Browser, ids: string[]) {
+  await browser.poll(
+    `fetch(${
+      q(`${apiRoot}/me/queue`)
+    }).then(r => r.json()).then(d => JSON.stringify(d.queue?.songIds) === ${
+      q(JSON.stringify(ids))
+    })`,
+  );
+}
+
+async function heading(browser: Browser, title: string) {
+  await browser.poll(
+    `document.getElementById('screen-heading')?.textContent === ${q(title)}`,
+  );
+}
+
+async function expectOrder(browser: Browser, ids: string[], labels: string[]) {
+  await browser.poll(
+    `JSON.stringify([...document.querySelectorAll('[aria-label="Playlist tracks"] tbody tr button[aria-label^="Reorder "]')].map(b => b.getAttribute('aria-label'))) === ${
+      q(JSON.stringify(
+        labels.map((s, i) => `Reorder ${s} at position ${i + 1}`),
+      ))
+    }`,
+  );
+  const id = await browser.evaluate<string>(
+    'decodeURIComponent(location.hash.split("/").at(-1))',
+  );
+  assertEquals(
+    (await read<{ songs: Song[] }>(
+      browser,
+      `/playlists/${encodeURIComponent(id)}/songs`,
+    )).songs.map((s) => s.id),
+    ids,
+  );
+}
+
+async function seedTracks(root: string) {
+  const media = `${root}/media`;
+  await Deno.mkdir(media);
+  for (const [index, title] of ['First Light', 'Afterglow'].entries()) {
+    const result = await new Deno.Command('ffmpeg', {
+      args: [
+        '-v',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        `sine=frequency=${220 + index * 110}:duration=2`,
+        '-metadata',
+        'artist=Paper Observatory',
+        '-metadata',
+        'album=Daybreak',
+        '-metadata',
+        `title=${title}`,
+        '-metadata',
+        `track=${index + 1}`,
+        `${media}/${title}.flac`,
+      ],
+    }).output();
+    assert(result.success, new TextDecoder().decode(result.stderr));
+  }
+}
+
+async function namePlaylist(browser: Browser, name: string, comment: string) {
+  await fill(browser, modal, 'name', name);
+  await fill(browser, modal, 'comment', comment);
+  await click(browser, `${modal} button[type=submit]`);
+}
+
+async function addToPlaylist(browser: Browser, label: string) {
+  await click(browser, `${main} button[aria-label="Actions for ${label}"]`);
+  await button(browser, menu, 'Add to playlist...');
+  await click(browser, `${modal} input[name=destination]`);
+  await click(browser, `${modal} button[type=submit]`);
+  await browser.poll(`!document.querySelector(${q(modal)})`);
+}
+
+async function dragDown(browser: Browser, grip: string, target: string) {
+  const start = await point(browser, grip);
+  const end = await point(browser, target);
+  await browser.send('Input.dispatchMouseEvent', {
+    ...start,
+    type: 'mousePressed',
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+  });
+  try {
+    for (const step of [0.2, 0.5, 0.8, 1, 1]) {
+      await browser.send('Input.dispatchMouseEvent', {
+        x: start.x + (end.x - start.x) * step,
+        y: start.y + (end.y - start.y) * step,
+        type: 'mouseMoved',
+        button: 'left',
+        buttons: 1,
+      });
+    }
+  } finally {
+    await browser.send('Input.dispatchMouseEvent', {
+      ...end,
+      type: 'mouseReleased',
+      button: 'left',
+      clickCount: 1,
+    });
+  }
+}
+
+const ignore = await browserTestsIgnored();
+Deno.test({
+  name:
+    'WebUI browser: playlists create, append, reorder, remove, export, edit, save queue and delete',
+  ignore,
+}, async () => {
+  const root = await Deno.makeTempDir({
+    prefix: 'melofon-browser-collections-',
+  });
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  let stopIngress: (() => Promise<void>) | undefined;
+  let browser: Browser | undefined;
+  using ports = reservePorts(3);
+  const [port, own, ws] = ports.ports;
+  try {
+    await seedTracks(root);
+    ports.release();
+    server = await startServer({
+      exit: (code) => assertEquals(code, 0),
+      env: {
+        MELOFON_DATA: `${root}/data`,
+        MELOFON_SECRET: 'browser-collections-disposable-secret',
+        MELOFON_USER: 'collections-admin',
+        MELOFON_PASSWORD: 'browser-collections-password',
+        MELOFON_LISTEN: `0.0.0.0:${port}`,
+        MELOFON_LISTEN_owntone: `${own},${ws}`,
+        MELOFON_BASE_URL: `${origin}${prefix}`,
+        MELOFON_AIRPLAY_MDNS: 'off',
+      },
+    });
+    stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    const page = browser = await chromium();
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await page.send('Page.navigate', { url: `${origin}${prefix}/` });
+    await fill(page, '.sign-in', 'username', 'collections-admin');
+    await fill(page, '.sign-in', 'password', 'browser-collections-password');
+    await click(page, '.sign-in button[type=submit]');
+    await click(page, `${sidebar} button[aria-label="New playlist"]`);
+    await page.evaluate(
+      `window.collectionConfirms = []; window.confirm = (message) => { window.collectionConfirms.push(message); return false; }`,
+    );
+    await namePlaylist(page, 'Evening Rounds', 'Tracks for the late drive');
+    await page.poll(
+      `window.collectionConfirms.length || !document.querySelector(${
+        q(modal)
+      }) || location.hash.startsWith('#/playlists/')`,
+    );
+    assertEquals(
+      await page.evaluate(
+        `({ confirms: window.collectionConfirms, modal: document.querySelector('dialog:modal h2')?.textContent ?? null })`,
+      ),
+      { confirms: [], modal: null },
+    );
+    await heading(page, 'Evening Rounds');
+    const { playlists: [created] } = await read<{ playlists: Playlist[] }>(
+      page,
+      '/playlists',
+    );
+    assertEquals([created.name, created.comment, created.isPublic], [
+      'Evening Rounds',
+      'Tracks for the late drive',
+      false,
+    ]);
+
+    const addLibrary = await page.evaluate<number>(
+      `fetch(${q(`${apiRoot}/admin/libraries`)}, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Music', path: ${q(`${root}/media`)} }),
+    }).then(r => r.status)`,
+    );
+    assertEquals(addLibrary, 201);
+    await page.poll(
+      `fetch(${
+        q(`${apiRoot}/songs`)
+      }).then(r => r.json()).then(d => d.songs?.length === 2)`,
+    );
+    const { songs } = await read<{ songs: Song[] }>(page, '/songs');
+    const first = songs.find((song) => song.label === 'First Light')!;
+    const second = songs.find((song) => song.label === 'Afterglow')!;
+    assert(first && second);
+    await click(page, 'a[href="#/library/songs"]');
+    await addToPlaylist(page, first.label);
+    await click(page, `${main} a[href^="#/library/albums/"]`);
+    await addToPlaylist(page, 'Daybreak');
+
+    await click(
+      page,
+      `${sidebar} a[href="#/playlists/${encodeURIComponent(created.id)}"]`,
+    );
+    await expectOrder(page, [first.id, first.id, second.id], [
+      first.label,
+      first.label,
+      second.label,
+    ]);
+    const lastHandle = 'button[aria-label="Reorder Afterglow at position 3"]';
+    await click(page, lastHandle);
+    for (const type of ['rawKeyDown', 'keyUp']) {
+      await page.send('Input.dispatchKeyEvent', {
+        type,
+        key: 'ArrowUp',
+        code: 'ArrowUp',
+        windowsVirtualKeyCode: 38,
+      });
+    }
+    await expectOrder(page, [first.id, second.id, first.id], [
+      first.label,
+      second.label,
+      first.label,
+    ]);
+    await dragDown(
+      page,
+      'button[aria-label="Reorder First Light at position 1"]',
+      'button[aria-label="Reorder First Light at position 3"]',
+    );
+    await expectOrder(page, [second.id, first.id, first.id], [
+      second.label,
+      first.label,
+      first.label,
+    ]);
+    await click(page, 'button[aria-label="Remove First Light at position 3"]');
+    await expectOrder(page, [second.id, first.id], [second.label, first.label]);
+
+    const exported = await page.evaluate<{ links: string[]; type: string }>(
+      `(async () => {
+      const url = document.querySelector('a[download][href$="/m3u"]').href;
+      const response = await fetch(url);
+      const links = (await response.text()).split(${
+        q('\n')
+      }).map(line => line.trimEnd()).filter(line => line.startsWith('http'));
+      return { links, type: response.headers.get('content-type') };
+    })()`,
+    );
+    assert(exported.type.startsWith('audio/x-mpegurl'));
+    assertEquals(
+      exported.links,
+      [second.id, first.id].map((id) =>
+        `${origin}${apiRoot}/songs/${encodeURIComponent(id)}/stream`
+      ),
+    );
+
+    await button(page, main, 'Edit playlist');
+    await click(page, `${modal} input[name=public]`);
+    await namePlaylist(page, 'Night Drive', 'A public mix');
+    await heading(page, 'Night Drive');
+    const { playlist: updated } = await read<{ playlist: Playlist }>(
+      page,
+      `/playlists/${created.id}`,
+    );
+    assertEquals([updated.name, updated.comment, updated.isPublic], [
+      'Night Drive',
+      'A public mix',
+      true,
+    ]);
+    const png = await page.send<{ data: string }>('Page.captureScreenshot', {
+      format: 'png',
+    });
+    await Deno.writeFile(
+      `${Deno.env.get('TMPDIR')}/p4-playlist.png`,
+      decodeBase64(png.data),
+    );
+
+    await click(page, '.playback-bar .player-picker');
+    await click(page, `${menu} .picker-local button`);
+    await click(page, `${main} button[aria-label="Actions for Afterglow"]`);
+    await button(page, menu, 'Add to queue');
+    await waitForSavedQueue(page, [second.id]);
+    await click(page, `${main} button[aria-label="Actions for First Light"]`);
+    await button(page, menu, 'Add to queue');
+    await waitForSavedQueue(page, [second.id, first.id]);
+    await click(page, '.playback-bar [aria-label="Now playing and queue"]');
+    await page.poll(
+      `document.querySelector('.now-playing-compact .playback-queue')?.textContent.includes('First Light')`,
+    );
+    await click(
+      page,
+      '.now-playing-compact button[aria-label="Save queue as playlist"]',
+    );
+    await namePlaylist(page, 'From This Browser', 'Saved in playback order');
+    await page.poll(`!document.querySelector(${q(modal)})`);
+    const { playlists } = await read<{ playlists: Playlist[] }>(
+      page,
+      '/playlists',
+    );
+    const saved = playlists.find((p) => p.name === 'From This Browser');
+    assert(saved);
+    assertEquals(
+      (await read<{ songs: Song[] }>(page, `/playlists/${saved.id}/songs`))
+        .songs.map((s) => s.id),
+      [second.id, first.id],
+    );
+    await page.send('Input.dispatchKeyEvent', {
+      type: 'rawKeyDown',
+      key: 'Escape',
+      code: 'Escape',
+      windowsVirtualKeyCode: 27,
+    });
+
+    await button(page, main, 'Delete playlist');
+    await click(page, `${modal} button[type=submit]`);
+    await heading(page, 'Playlists');
+    assertEquals(
+      (await read<{ playlists: Playlist[] }>(page, '/playlists')).playlists.map(
+        (p) => p.id,
+      ),
+      [saved.id],
+    );
+    assertEquals(page.exceptions, []);
+  } finally {
+    try {
+      await browser?.close();
+    } finally {
+      try {
+        await stopIngress?.();
+      } finally {
+        await server?.shutdown();
+        await Deno.remove(root, { recursive: true });
+      }
+    }
+  }
+});

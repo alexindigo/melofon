@@ -17,6 +17,7 @@ import {
 import { createPreferences } from './client/preferences.ts';
 import { librarySelection, playerMessage } from './client/library-display.ts';
 import { createNowPlaying } from './client/now-playing.ts';
+import { createPlaylists } from './client/playlists.ts';
 import { createPlayersTarget } from './client/players-target.ts';
 import { createPlayers, isNoTarget, playingSong } from './client/players.ts';
 import { createQueue } from './client/queue.ts';
@@ -139,6 +140,7 @@ function mountApp(): void {
       setPlaybackKind('household');
       preferences.reset();
       catalog.reset();
+      playlists.reset();
       players.reset();
       household.show(false);
       lyrics.show(null);
@@ -173,6 +175,15 @@ function mountApp(): void {
     remembered: () => preferences.state.selectedPlayerId,
     remember: preferences.selectPlayer,
     reportError,
+  });
+  const playlists = createPlaylists({
+    api,
+    events,
+    baseUri,
+    factory: solidState,
+    server: () => session.state.server,
+    account: () => session.state.me,
+    songs: catalog.playlistSongs,
   });
   const household = createNowPlaying({ api, events, factory: solidState });
   const lyrics = createLyrics({ api, factory: solidState });
@@ -275,6 +286,7 @@ function mountApp(): void {
       randomSeed ||= String(clock.now());
       signIn.reset();
       void catalog.start();
+      void playlists.start();
       void players.start();
       if (!state.isSigningOut && state.me) {
         local.start(state.me.id);
@@ -300,6 +312,7 @@ function mountApp(): void {
       account: () => session.state.me,
       favoritesAvailable: () => hasFeature(session.state.server, 'personal'),
       catalog,
+      playlists,
       players,
       playback,
       localPlayback: local.target,

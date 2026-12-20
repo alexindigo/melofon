@@ -1,4 +1,5 @@
 import { createSignal, For, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { durationText } from '../../client/library-display.ts';
 import type { Song } from '../../protocol/types.ts';
 import { useApp } from '../context.ts';
@@ -113,6 +114,12 @@ export function SongTable(props: {
   label: string;
   trackNumbers?: boolean;
   scope?: import('../../client/catalog.ts').LibraryScope;
+  occurrence?: {
+    actions(song: Song, index: () => number): JSX.Element;
+    over(event: DragEvent, index: number): void;
+    drop(event: DragEvent, index: number): void;
+    target(index: number): boolean;
+  };
 }) {
   const app = useApp();
   return (
@@ -134,8 +141,15 @@ export function SongTable(props: {
         </thead>
         <tbody>
           <For each={props.songs}>
-            {(song) => (
-              <tr class={{ 'is-playing': app.playing()?.id === song.id }}>
+            {(song, index) => (
+              <tr
+                class={{
+                  'is-playing': app.playing()?.id === song.id,
+                  'playlist-drop-target': props.occurrence?.target(index()),
+                }}
+                onDragOver={(event) => props.occurrence?.over(event, index())}
+                onDrop={(event) => props.occurrence?.drop(event, index())}
+              >
                 <Show when={props.trackNumbers}>
                   <td class='tnum'>{song.track ?? '—'}</td>
                 </Show>
@@ -168,6 +182,7 @@ export function SongTable(props: {
                 <td class='tnum song-time'>{durationText(song.durationMs)}</td>
                 <td class='song-actions-cell'>
                   <div class='song-actions'>
+                    {props.occurrence?.actions(song, index)}
                     <SongInspector song={song} />
                     <MediaItemActions
                       item={{ kind: 'song', id: song.id }}
