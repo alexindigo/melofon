@@ -7,6 +7,7 @@ export interface ApiOptions {
   method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   priority?: Priority;
   body?: JsonValue;
+  keepalive?: boolean;
   signal?: AbortSignal;
   /** Public sign-in and explicit session probes own their own 401 handling. */
   handleUnauthorized?: boolean;
@@ -155,6 +156,7 @@ export function createApiClient(ports: {
             redirect: 'error',
             cache: isCatalogRead(path, method) ? 'no-cache' : 'no-store',
             signal,
+            keepalive: options.keepalive,
             ...(options.body === undefined ? {} : {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(options.body),
