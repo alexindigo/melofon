@@ -15,6 +15,7 @@ import { EmptyLibraryOnboarding } from './components/EmptyLibraryOnboarding.tsx'
 import { PlaybackBar } from './components/PlaybackBar.tsx';
 import { ResultsStatus } from './components/LibraryParts.tsx';
 import { Wordmark } from './components/Wordmark.tsx';
+import { wrapBoundaryTab } from './primitives/focus-boundary.ts';
 import { Icon, type IconName } from './primitives/Icon.tsx';
 import { Screen } from './primitives/Screen.tsx';
 import { ToastHost } from './primitives/ToastHost.tsx';
@@ -62,6 +63,15 @@ function Sidebar(
   createEffect(() => props.open, function focusDrawer(open) {
     if (open) closeButton?.focus();
   });
+  function wrapDrawerFocus(
+    event: KeyboardEvent & { currentTarget: HTMLElement },
+  ): void {
+    if (!props.open) return;
+    const last = event.currentTarget.querySelector<HTMLAnchorElement>(
+      '.sidebar-footer a',
+    );
+    wrapBoundaryTab(event, document.activeElement, closeButton, last);
+  }
   function current(section: 'playlists' | 'settings'): boolean {
     return route().section === section;
   }
@@ -69,7 +79,10 @@ function Sidebar(
     <aside
       id='app-navigation'
       class={['sidebar', { 'is-open': props.open }]}
-      aria-label='Melofon'
+      role={props.open ? 'dialog' : undefined}
+      aria-modal={props.open ? 'true' : undefined}
+      aria-label={props.open ? 'Navigation' : 'Melofon'}
+      onKeyDown={wrapDrawerFocus}
     >
       <header class='sidebar-heading'>
         <Wordmark />
@@ -134,8 +147,18 @@ function TopBar(
 ) {
   const app = useApp();
   let opener: HTMLButtonElement | undefined;
+  let tabs: HTMLElement | undefined;
   createEffect(() => props.open, function restoreFocus(open, wasOpen) {
-    if (!open && wasOpen) opener?.focus();
+    if (open || !wasOpen) return;
+    const active = document.activeElement;
+    if (opener?.getClientRects().length) {
+      opener.focus({ preventScroll: true });
+    } else if (active === document.body || !active?.getClientRects().length) {
+      // A desktop resize hides the opener and may also hide the focused close button.
+      const next = tabs?.querySelector<HTMLAnchorElement>('a[aria-current]') ??
+        tabs?.querySelector<HTMLAnchorElement>('a');
+      next?.focus({ preventScroll: true });
+    }
   });
   function search(
     event: SubmitEvent & { currentTarget: HTMLFormElement },
@@ -162,7 +185,7 @@ function TopBar(
       >
         <Icon name='menu' />
       </button>
-      <nav class='section-tabs' aria-label='Media'>
+      <nav ref={tabs} class='section-tabs' aria-label='Media'>
         <For each={sections}>
           {(section) => (
             <NavLink
@@ -338,7 +361,6 @@ export function Shell(props: {
   return (
     <div class='app-shell'>
       <div class='shell-browsing' inert={props.expanded}>
-        <TopBar open={props.drawer} toggle={toggleDrawer} navigate={navigate} />
         <Show when={props.drawer}>
           <button
             class='drawer-backdrop'
@@ -349,15 +371,24 @@ export function Shell(props: {
           />
         </Show>
         <Sidebar open={props.drawer} navigate={navigate} close={closeDrawer} />
-        <RouteOutlet route={app.route()} />
-        <PlaybackBar
-          compact={props.compact}
-          openCompact={props.openCompact}
-          toggleCompact={props.toggleCompact}
-        />
+        <div class='shell-drawer-background' inert={props.drawer}>
+          <TopBar
+            open={props.drawer}
+            toggle={toggleDrawer}
+            navigate={navigate}
+          />
+          <RouteOutlet route={app.route()} />
+          <PlaybackBar
+            compact={props.compact}
+            openCompact={props.openCompact}
+            toggleCompact={props.toggleCompact}
+          />
+        </div>
       </div>
-      {props.children}
-      <ToastHost message={app.notice()} dismiss={() => app.setNotice(null)} />
+      <div class='shell-drawer-background' inert={props.drawer}>
+        {props.children}
+        <ToastHost message={app.notice()} dismiss={() => app.setNotice(null)} />
+      </div>
     </div>
   );
 }

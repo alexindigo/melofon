@@ -262,6 +262,7 @@ async function click(browser: BrowserPage, selector: string) {
 async function key(
   browser: BrowserPage,
   key: 'Tab' | 'Escape' | 'Enter' | 'ArrowUp' | 'ArrowDown' | 'End',
+  modifiers = 0,
 ) {
   const virtual =
     { Tab: 9, Escape: 27, Enter: 13, ArrowUp: 38, ArrowDown: 40, End: 35 }[key];
@@ -270,12 +271,51 @@ async function key(
       type,
       key,
       code: key,
+      modifiers,
       windowsVirtualKeyCode: virtual,
       ...(key === 'Enter' && type === 'keyDown'
         ? { text: '\r', unmodifiedText: '\r' }
         : {}),
     });
   }
+}
+
+async function verifyDrawerFocus(browser: BrowserPage) {
+  const toggle = 'button[aria-label="Toggle navigation"]';
+  const close = 'button[aria-label="Close navigation"]';
+  const last = '#app-navigation a[href="#/settings"]';
+  const search = 'input[name="query"]';
+  function focused(selector: string) {
+    return browser.poll(`document.activeElement.matches(${q(selector)})`);
+  }
+
+  await resize(browser, 640, 800);
+  await click(browser, toggle);
+  await focused(close);
+  await key(browser, 'Tab', 8); // Shift+Tab wraps to the last drawer control.
+  await focused(last);
+  await key(browser, 'Tab');
+  await focused(close);
+  await browser.evaluate(`document.querySelector(${q(search)}).focus()`);
+  await focused(close);
+
+  await key(browser, 'Escape');
+  await focused(toggle);
+  await click(browser, toggle);
+  await focused(close);
+  await resize(browser, 1920, 1200);
+  await browser.poll(
+    `document.querySelector(${
+      q(toggle)
+    }).getAttribute('aria-expanded') === 'false'`,
+  );
+  await focused('.top-bar a[aria-current="page"]');
+  await click(browser, search);
+  await focused(search);
+  await resize(browser, 640, 800);
+  await click(browser, search); // Narrow again without reopening the drawer.
+  await focused(search);
+  await resize(browser, 1920, 1200);
 }
 
 async function fill(browser: Browser, selector: string, text: string) {
@@ -1307,6 +1347,12 @@ for (const prefix of ['', '/music']) {
           async () => {
             await verifyMenus(page, fixture);
           },
+        ),
+      );
+      assert(
+        await t.step(
+          'Keep mobile drawer focus inside and restore it on close or resize',
+          async () => await verifyDrawerFocus(page),
         ),
       );
       assert(
