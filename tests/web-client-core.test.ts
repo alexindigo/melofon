@@ -92,6 +92,12 @@ Deno.test('Web protocol: keep the prefix, resolve links against the response, an
   );
   assertThrows(() => apiUrl(BASE, '../me'));
   assertThrows(() => apiUrl(BASE, 'https://example.test/api/v1/me'));
+  assertThrows(() => apiUrl(BASE, '/me#details'), TypeError);
+  assertThrows(() => wsUrl(BASE, '/events#'), TypeError);
+  assertEquals(
+    wsUrl(BASE, '/events?name=%23').href,
+    'ws://melofon.home/music/api/v1/events?name=%23',
+  );
   assert(hasFeature(server, 'personal'));
   assert(!hasFeature(server, 'Personal') && !hasFeature(null, 'personal'));
   assert(!hasRight(me, 'admin.libraries'));
@@ -265,7 +271,9 @@ function fakeClock(): Clock & { tick(ms: number): void } {
   };
 }
 
-function eventFixture() {
+function eventFixture(
+  probeMe?: Parameters<typeof createEventBus>[0]['probeMe'],
+) {
   const clock = fakeClock();
   const sockets: EventSocket[] = [];
   let visible = true;
@@ -293,9 +301,9 @@ function eventFixture() {
       sockets.push(socket);
       return socket;
     },
-    probeMe() {
+    probeMe(signal) {
       probes++;
-      return Promise.resolve(status);
+      return probeMe?.(signal) ?? Promise.resolve(status);
     },
     onUnauthorized() {
       unauthorized++;
@@ -408,6 +416,7 @@ Deno.test('Web events: failed handshake probes auth, and offline backoff is capp
   for (const ms of [1000, 2000, 4000, 8000, 16_000, 30_000, 30_000]) {
     const count = f.sockets.length;
     f.close(1006);
+    await settle();
     f.clock.tick(ms - 1);
     assertEquals(f.sockets.length, count);
     f.clock.tick(1);
@@ -420,6 +429,26 @@ Deno.test('Web events: failed handshake probes auth, and offline backoff is capp
   assertEquals(f.probes, 8);
   assertEquals(f.unauthorized, 1);
   assertEquals(f.sockets.length, 8);
+});
+
+Deno.test('Web events: repeated handshake failures do not replace an in-flight auth probe', async () => {
+  const pending = Promise.withResolvers<'unauthorized'>();
+  const signals: AbortSignal[] = [];
+  const f = eventFixture(function probe(signal) {
+    signals.push(signal);
+    return pending.promise;
+  });
+  f.bus.start();
+  f.close(1006);
+  f.clock.tick(1000);
+  f.close(1006);
+  assertEquals(f.probes, 1);
+  assertEquals(signals[0].aborted, false);
+  pending.resolve('unauthorized');
+  await settle();
+  f.clock.tick(60_000);
+  assertEquals(f.unauthorized, 1);
+  assertEquals(f.sockets.length, 2);
 });
 
 Deno.test('Web session: boot, cookie sign-in/out, current-account invalidation, reconnect clock sample', async () => {

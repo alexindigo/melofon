@@ -158,7 +158,7 @@ export function createEventBus(ports: {
   }
 
   async function probeHandshake(): Promise<void> {
-    probe?.abort();
+    if (probe) return;
     const attempt = probe = new AbortController();
     const result = await ports.probeMe(attempt.signal).catch(() =>
       'unavailable'
