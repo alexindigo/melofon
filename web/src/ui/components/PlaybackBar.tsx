@@ -156,7 +156,9 @@ export function PlaybackBar(props: {
                 label='Master volume'
                 value={app.players.state.volumeIntent ?? player()?.volume ?? 0}
                 begin={app.players.beginVolume}
-                change={app.players.setVolume}
+                change={app.players.previewVolume}
+                commit={app.players.setVolume}
+                commitUnchanged={(value) => value === 0}
                 end={() => app.players.endVolume(id)}
               />
             )}

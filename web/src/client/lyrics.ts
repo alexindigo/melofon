@@ -60,9 +60,12 @@ export function currentCue(
   let time = -Infinity;
   for (let i = 0; i < rows.length; i++) {
     const { startMs, endMs } = rows[i];
-    if (startMs === null || startMs > positionMs || startMs < time) continue;
+    if (
+      startMs === null || startMs > positionMs || startMs < time ||
+      (endMs !== null && positionMs >= endMs)
+    ) continue;
     time = startMs;
-    index = endMs === null || positionMs < endMs ? i : -1;
+    index = i;
   }
   return index;
 }
@@ -86,7 +89,7 @@ export function currentLine(
 
 export function lyricFragments(text: string, cues: readonly LyricsCue[]) {
   const bytes = new TextEncoder().encode(text);
-  const decoder = new TextDecoder();
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
   const fragments: { text: string; cue: number | null }[] = [];
   let offset = 0;
   for (const [index, cue] of cues.entries()) {

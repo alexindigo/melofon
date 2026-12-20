@@ -32,6 +32,7 @@ interface Job {
 }
 
 const priorities = ['interactive', 'normal', 'background'] as const;
+const errorBodyTimeoutMs = 1000;
 const cachedCollections = new Set([
   'albums',
   'artists',
@@ -58,6 +59,27 @@ function isCatalogRead(path: string, method: string): boolean {
       (segments[0] === 'artists' && segments[2] === 'albums') ||
       (segments[0] === 'podcasts' && segments[2] === 'episodes')
     ));
+}
+
+async function readErrorBody(
+  response: Response,
+  signal: AbortSignal,
+): Promise<unknown> {
+  if (!response.body) return;
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), errorBodyTimeoutMs);
+  try {
+    // Cancel the actual read, not just the wait, so it frees its connection.
+    const body = response.body.pipeThrough(new TransformStream(), {
+      signal: AbortSignal.any([signal, deadline.signal]),
+    });
+    return await new Response(body).json();
+  } catch {
+    // Status and Retry-After are already known even without a valid error body.
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function createApiClient(ports: {
@@ -162,7 +184,7 @@ export function createApiClient(ports: {
           });
           signal.throwIfAborted();
           if (!response.ok) {
-            const body: unknown = await response.json().catch(() => undefined);
+            const body = await readErrorBody(response, signal);
             signal.throwIfAborted();
             const error = new ApiError(
               response.status,

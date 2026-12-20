@@ -11,6 +11,7 @@ export interface RangeLaneProps {
   onBegin?(): void;
   onPreview?(value: number): void;
   onCommit?(value: number): void;
+  commitUnchanged?(value: number): boolean;
   onEnd?(): void;
 }
 
@@ -57,6 +58,7 @@ export function RangeLane(props: RangeLaneProps) {
     if (next === undefined) return;
     event.preventDefault();
     if (next !== value()) (props.onCommit ?? props.onPreview)?.(next);
+    else if (props.commitUnchanged?.(next)) props.onCommit?.(next);
   }
   onCleanup(() => finish());
 

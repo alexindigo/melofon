@@ -244,6 +244,45 @@ Deno.test('Web API: stale completions cannot leak data or trigger a current sess
   assertEquals(unauthorized, 1);
 });
 
+Deno.test('Web API: a stalled 401 body is canceled and cannot block the session loss decision', async () => {
+  let unauthorized = 0;
+  let canceled = 0;
+  for (const handleUnauthorized of [false, true]) {
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          stream = controller;
+        },
+        cancel() {
+          canceled++;
+        },
+      }),
+      { status: 401 },
+    );
+    const client = createApiClient({
+      baseUri: BASE,
+      onUnauthorized() {
+        unauthorized++;
+        client.advanceGeneration();
+      },
+      fetch: () => Promise.resolve(response),
+    });
+    const waiting = client.request('/me', { handleUnauthorized });
+    // Only a harness guard; no assertion about how quickly the body is canceled.
+    const deadline = setTimeout(() => stream.close(), 3000);
+    try {
+      const error = await assertRejects(() => waiting, ApiError);
+      assertEquals(error.status, 401);
+      assertEquals(error.code, 'http_error');
+      assertEquals(canceled, handleUnauthorized ? 2 : 1);
+      assertEquals(unauthorized, handleUnauthorized ? 1 : 0);
+    } finally {
+      clearTimeout(deadline);
+    }
+  }
+});
+
 function fakeClock(): Clock & { tick(ms: number): void } {
   let at = 0;
   const timers = new Map<() => void, number>();

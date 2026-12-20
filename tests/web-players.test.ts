@@ -125,10 +125,11 @@ Deno.test('Web player keeps pointer-down volume across WS; one PUT in flight, la
   change({ players: { ids: ['home'], aspects: ['volume'] } });
   await reply(testPlayer({ volume: 25 }));
   assertEquals(players.state.volumeIntent, 50);
-  players.setVolume(60);
+  players.previewVolume(60);
   const first = take(`${detail}/volume`, 'PUT');
   assertEquals(first.options.body, { volume: 60 });
-  players.setVolume(70);
+  players.previewVolume(70);
+  players.previewVolume(80.3);
   players.setVolume(80.3);
   players.endVolume();
   assertEquals(calls.length, 0);
@@ -143,6 +144,95 @@ Deno.test('Web player keeps pointer-down volume across WS; one PUT in flight, la
   await reply(testPlayer({ volume: 80 }));
   assertEquals(players.state.volumeIntent, null);
   assertEquals(players.state.player?.volume, 80);
+});
+
+Deno.test('Web player sends one explicit master zero per interaction even when its saved volume is zero', async () => {
+  const zero = testPlayer({ volume: 0 });
+  const { players, take, reply, calls } = await setup(zero);
+  for (let interaction = 0; interaction < 2; interaction++) {
+    players.beginVolume();
+    players.previewVolume(0);
+    players.previewVolume(0);
+    assertEquals(calls.length, 0);
+    players.setVolume(0);
+    const pending = take(`${detail}/volume`, 'PUT');
+    assertEquals(pending.options.body, { volume: 0 });
+    assertEquals(calls.length, 0);
+    players.endVolume();
+    pending.reply({ player: zero });
+    await settled();
+    await reply(zero);
+    assertEquals(calls.length, 0);
+  }
+});
+
+Deno.test('Web player drag starting at master zero sends only the new level', async () => {
+  const { players, take, reply, calls } = await setup(
+    testPlayer({ volume: 0 }),
+  );
+  players.beginVolume();
+  players.previewVolume(0);
+  assertEquals(calls.length, 0, 'A pointer-down at zero is not a mute');
+  players.previewVolume(10);
+  players.setVolume(10);
+  players.endVolume();
+  const write = take(`${detail}/volume`, 'PUT');
+  assertEquals(write.options.body, { volume: 10 });
+  const player = testPlayer({ volume: 10 });
+  write.reply({ player });
+  await settled();
+  await reply(player);
+  assertEquals(calls.length, 0);
+});
+
+Deno.test('Web player queues a second explicit master zero during a failed first PUT', async () => {
+  const zero = testPlayer({ volume: 0 });
+  const { players, take, reply, calls } = await setup(zero);
+  players.beginVolume();
+  players.previewVolume(0);
+  players.setVolume(0);
+  players.endVolume();
+  const first = take(`${detail}/volume`, 'PUT');
+
+  players.beginVolume();
+  players.previewVolume(0);
+  players.previewVolume(0);
+  players.setVolume(0);
+  players.endVolume();
+  assertEquals(calls.length, 0);
+  first.reject(new Error('First PUT failed'));
+  await settled();
+  const second = take(`${detail}/volume`, 'PUT');
+  assertEquals(second.options.body, { volume: 0 });
+  second.reply({ player: zero });
+  await settled();
+  await reply(zero);
+  assertEquals(calls.length, 0);
+});
+
+Deno.test('Web player does not commit cancelled zero previews and deduplicates a drag ending at zero', async () => {
+  const zero = testPlayer({ volume: 0 });
+  const { players, take, reply, calls } = await setup(zero);
+  players.beginVolume();
+  players.previewVolume(0);
+  players.endVolume();
+  assertEquals(calls.length, 0);
+  assertEquals(players.state.volumeIntent, null);
+
+  players.beginVolume();
+  players.previewVolume(20);
+  const first = take(`${detail}/volume`, 'PUT');
+  players.previewVolume(0);
+  players.setVolume(0);
+  players.endVolume();
+  first.reply({ player: testPlayer({ volume: 20 }) });
+  await settled();
+  const last = take(`${detail}/volume`, 'PUT');
+  assertEquals(last.options.body, { volume: 0 });
+  last.reply({ player: zero });
+  await settled();
+  await reply(zero);
+  assertEquals(calls.length, 0);
 });
 
 Deno.test('Web player management refetches household and selected state after each write', async () => {

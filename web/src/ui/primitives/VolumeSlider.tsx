@@ -7,6 +7,7 @@ export function VolumeSlider(props: {
   begin?(): void;
   change?(value: number): void;
   commit?(value: number): void;
+  commitUnchanged?(value: number): boolean;
   end?(): void;
 }) {
   function percent(value: number): string {
@@ -24,6 +25,7 @@ export function VolumeSlider(props: {
       onEnd={props.end}
       onPreview={props.change}
       onCommit={props.commit}
+      commitUnchanged={props.commitUnchanged}
     />
   );
 }

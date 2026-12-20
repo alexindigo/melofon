@@ -816,6 +816,13 @@ for (const prefix of ['', '/music']) {
       const page = browser = await chromium();
       await page.send('Page.addScriptToEvaluateOnNewDocument', {
         source: `
+        const NativeSocket = window.WebSocket;
+        window.WebSocket = class ObservedSocket extends NativeSocket {
+          constructor(url) {
+            super(url);
+            window.librarySocket = this;
+          }
+        };
         window.albumReads = [];
         const originalFetch = window.fetch.bind(window);
         window.fetch = function(input, init) {
@@ -1076,6 +1083,7 @@ for (const prefix of ['', '/music']) {
               arrow: (name: 'ArrowUp' | 'ArrowDown') => key(page, name),
               readPlayer: async () =>
                 (await request<{ player: PlayerDetails }>(player)).player,
+              request,
               capture: (name: string) => capture(page, fixture, name),
             };
             await verifyPlaybackBar(playback);
@@ -1083,7 +1091,6 @@ for (const prefix of ['', '/music']) {
               ...playback,
               artworkGrid: grid,
               room: 'Listening Room',
-              request,
             };
             await verifyCompact(compact);
             const { albums } = await request<{ albums: Album[] }>(
