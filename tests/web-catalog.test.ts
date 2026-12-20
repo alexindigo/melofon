@@ -365,6 +365,111 @@ Deno.test('Web catalog: detail, folder, genre, mix and inspector routes preserve
   catalog.dispose();
 });
 
+Deno.test('Web catalog: a personal write stays pending until the surviving refresh publishes', async () => {
+  const { catalog, take, change, start, calls } = catalogFixture();
+  await start();
+  const songs = catalog.page<Song>();
+  const params = { offset: '0' };
+  const initial = songs.start(catalog.songs());
+  const personal = {
+    isStarred: false,
+    starredAtMs: null,
+    rating: null,
+    playCount: 0,
+    lastPlayedAtMs: null,
+  };
+  const before = { id: 's', personal };
+  const after = {
+    id: 's',
+    personal: { ...personal, isStarred: true, starredAtMs: 1 },
+  };
+  take('songs', params).reply(page('songs', [before]));
+  await initial;
+
+  let finished = false;
+  const write = catalog.setStar('song', 's', true).then(() => finished = true);
+  take('songs/s/star').reply({ personal: after.personal });
+  await settle();
+  take('libraries').reply({ libraries: [] });
+  const first = take('songs', params);
+  assertEquals(finished, false, 'Still showing pre-write personal state');
+
+  change({ personal: { ids: ['s'], aspects: ['star'] } });
+  take('libraries').reply({ libraries: [] });
+  const surviving = take('songs', params);
+  assert(first.options.signal?.aborted);
+  await settle();
+  assertEquals(finished, false, 'A superseded read did not reconcile the row');
+  assert(catalog.personalWriting('song', 's'));
+  assert(!catalog.personalWriting('album', 's'));
+  void catalog.setStar('song', 's', true);
+  void catalog.setRating('song', 's', 4);
+  assertEquals(calls.length, 0, 'The shared item remains guarded');
+  surviving.reply(page('songs', [after]));
+  await write;
+  assert(!catalog.personalWriting('song', 's'));
+  first.reply(page('songs', [before]));
+  await settle();
+  assertEquals(songs.state.data?.items[0].personal, after.personal);
+  songs.dispose();
+  catalog.dispose();
+});
+
+Deno.test('Web catalog: rating waits for a superseding search read, and reset fences old writes', async () => {
+  const { api, catalog, take, change, clock, calls, start } = catalogFixture();
+  await start();
+  const search = catalog.search();
+  search.set('first');
+  clock.tick(250);
+  const query = { query: 'first' };
+  take('search', query).reply(results('first'));
+  await settle();
+  const id = 'first-song';
+  const path = `songs/${id}/rating`;
+  const writing = catalog.setRating('song', id, 4);
+  take(path).reply();
+  await settle();
+  take('libraries').reply({ libraries: [] });
+  const obsolete = take('search', query);
+  change({ personal: { ids: [id], aspects: ['rating'] } });
+  take('libraries').reply({ libraries: [] });
+  const replacement = take('search', query);
+  assert(obsolete.options.signal?.aborted);
+  assert(catalog.personalWriting('song', id));
+  const after = results('first');
+  replacement.reply({
+    ...after,
+    songs: {
+      ...after.songs,
+      songs: [{ id, personal: { rating: 4 } }],
+    },
+  });
+  await writing;
+  assertEquals(search.state.data?.songs.songs[0].personal.rating, 4);
+  obsolete.reply(results('old'));
+
+  const old = catalog.setRating('song', id, null);
+  const oldWrite = take(path);
+  api.advanceGeneration();
+  catalog.reset();
+  assert(oldWrite.options.signal?.aborted);
+  assert(!catalog.personalWriting('song', id));
+  await start();
+  const current = catalog.setRating('song', id, 2);
+  const currentWrite = take(path);
+  oldWrite.reject(new Error('Old session'));
+  await old;
+  assert(catalog.personalWriting('song', id));
+  assertEquals(calls.length, 0);
+  currentWrite.reply();
+  await settle();
+  take('libraries').reply({ libraries: [] });
+  await current;
+  assert(!catalog.personalWriting('song', id));
+  search.dispose();
+  catalog.dispose();
+});
+
 Deno.test('Web catalog: personal writes refresh consumers; onboarding sends one authorized write', async () => {
   const { catalog, account, server, take, change, reconnect, calls, start } =
     catalogFixture();
@@ -381,12 +486,12 @@ Deno.test('Web catalog: personal writes refresh consumers; onboarding sends one 
     const request = take('songs/s/star');
     assertEquals(request.options.method, method);
     request.reply();
-    await write;
+    await settle();
     take('libraries').reply({ libraries: [] });
     take('songs', favoritesParams).reply(
       page('songs', changeStar ? [{ id: 's' }] : []),
     );
-    await settle();
+    await write;
     assertEquals(
       favorites.state.data?.items.map(({ id }) => id),
       changeStar ? ['s'] : [],
@@ -398,9 +503,10 @@ Deno.test('Web catalog: personal writes refresh consumers; onboarding sends one 
     rating: null,
   }]);
   rating.reply({ personal: { rating: null } });
-  await rate;
+  await settle();
   take('libraries').reply({ libraries: [] });
   take('songs', favoritesParams).reply(page('songs', []));
+  await rate;
   change({ personal: { ids: ['s'], aspects: ['star'] } });
   take('libraries').reply({ libraries: [] });
   take('songs', favoritesParams).reply(page('songs', [{ id: 'external' }]));

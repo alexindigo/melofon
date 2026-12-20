@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, Show } from 'solid-js';
+import { For, onCleanup, Show } from 'solid-js';
 import { type MediaAction, mediaActions } from '../../client/media-actions.ts';
 import type { Personal } from '../../protocol/types.ts';
 import { Menu } from '../primitives/Menu.tsx';
@@ -13,10 +13,10 @@ export function MediaActionMenu(props: {
   run(action: MediaAction, signal: AbortSignal): Promise<void>;
   error(error: unknown): void;
   personal?: Personal | null;
+  personalWriting: boolean;
   onStar?(starred: boolean): Promise<void>;
   onRate?(rating: number | null): Promise<void>;
 }) {
-  const [writing, setWriting] = createSignal(false);
   let current: AbortController | undefined;
 
   async function perform(
@@ -39,14 +39,11 @@ export function MediaActionMenu(props: {
   async function write(
     operation: () => Promise<void> | undefined,
   ): Promise<void> {
-    if (writing()) return;
-    setWriting(true);
+    if (props.personalWriting) return;
     try {
       await operation();
     } catch (error) {
       props.error(error);
-    } finally {
-      setWriting(false);
     }
   }
   onCleanup(() => current?.abort());
@@ -73,7 +70,7 @@ export function MediaActionMenu(props: {
             <div class='media-personal'>
               <StarButton
                 starred={props.personal!.isStarred}
-                disabled={writing()}
+                disabled={props.personalWriting}
                 onChange={(starred) =>
                   void write(() =>
                     props.onStar?.(starred)
@@ -81,7 +78,7 @@ export function MediaActionMenu(props: {
               />
               <RatingStars
                 rating={props.personal!.rating}
-                disabled={writing()}
+                disabled={props.personalWriting}
                 onChange={(rating) => void write(() => props.onRate?.(rating))}
               />
             </div>

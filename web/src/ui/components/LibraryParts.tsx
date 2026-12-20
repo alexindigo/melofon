@@ -108,11 +108,16 @@ export function MediaItemActions(props: {
       ? app.catalog.setRating(item.kind, item.id, value)
       : Promise.resolve();
   }
+  function personalWriting(): boolean {
+    const item = editable();
+    return !!item && app.catalog.personalWriting(item.kind, item.id);
+  }
   return (
     <MediaActionMenu
       title={props.title}
       instantMix={props.item.kind !== 'folder'}
       personal={editable() ? props.personal : undefined}
+      personalWriting={personalWriting()}
       onStar={star}
       onRate={rate}
       run={(action, signal) =>
