@@ -1,11 +1,15 @@
 import { render } from '@solidjs/web';
+import { createMemo, createSignal } from 'solid-js';
 import { createApiClient } from './client/api.ts';
+import { createCatalog, type LibraryScope } from './client/catalog.ts';
 import {
   type Clock,
   createEventBus,
   type EventSocket,
 } from './client/events.ts';
 import { createPreferences } from './client/preferences.ts';
+import { librarySelection, playerMessage } from './client/library-display.ts';
+import { createPlayers, playingSong } from './client/players.ts';
 import { createRouter } from './client/router.ts';
 import { createSession, type Session } from './client/session.ts';
 import {
@@ -85,15 +89,29 @@ function mountApp(): void {
     api,
     events,
     storage: createStorage(() => localStorage),
+    factory: solidState,
   });
   events.subscribe(function startOnHello(state) {
     if (state.hello) preferences.start();
   });
+  let dirty: (() => boolean) | undefined;
+  function guardNavigation(current: () => boolean): () => void {
+    function beforeUnload(event: BeforeUnloadEvent): void {
+      if (current()) event.preventDefault();
+    }
+    dirty = current;
+    addEventListener('beforeunload', beforeUnload);
+    return () => {
+      if (dirty === current) dirty = undefined;
+      removeEventListener('beforeunload', beforeUnload);
+    };
+  }
   const router = createRouter({
     environment: { history, location, listen: listenNavigation },
     parse: parseShellRoute,
     format: formatShellRoute,
     factory: solidState,
+    canLeave: () => !dirty?.() || confirm('Discard your library details?'),
   });
   const session: Session = createSession({
     api,
@@ -102,8 +120,31 @@ function mountApp(): void {
     factory: solidState,
     clearPersonal() {
       preferences.reset();
+      catalog.reset();
+      players.reset();
+      setLibrary('');
+      setNotice(null);
       router.showOverlay('closed');
     },
+  });
+  const [library, setLibrary] = createSignal('');
+  const [notice, setNotice] = createSignal<string | null>(null);
+  let randomSeed = '';
+  const catalog = createCatalog({
+    api,
+    events,
+    clock,
+    factory: solidState,
+    server: () => session.state.server,
+    account: () => session.state.me,
+    seed: () => randomSeed,
+  });
+  const players = createPlayers({
+    api,
+    events,
+    factory: solidState,
+    remembered: () => preferences.state.selectedPlayerId,
+    remember: preferences.selectPlayer,
   });
   const signIn = createSignIn({
     clock,
@@ -128,19 +169,58 @@ function mountApp(): void {
   }
   router.subscribe(updateTitle);
   session.subscribe(function updateScreen(state) {
-    if (state.status === 'signed-in') signIn.reset();
+    if (state.status === 'signed-in') {
+      randomSeed ||= String(clock.now());
+      signIn.reset();
+      void catalog.start();
+      void players.start();
+    } else randomSeed = '';
     updateTitle();
   });
-  const bindings: AppBindings = {
-    session,
-    signIn,
-    navigate: router.navigate,
-    route: () => router.state.route,
-    account: () => session.state.me,
-    favoritesAvailable: () => hasFeature(session.state.server, 'personal'),
-  };
+  preferences.subscribe(function preferenceError(state) {
+    if (state.error) setNotice('Could not sync preferences. Try again.');
+  });
   router.start();
-  render(() => <App bindings={bindings} />, root);
+  render(() => {
+    const source = createMemo(() =>
+      librarySelection(library(), catalog.libraries.state.data ?? [])
+    );
+    const scope = createMemo<LibraryScope>(() => source() ? [source()] : []);
+    const bindings: AppBindings = {
+      session,
+      signIn,
+      navigate: router.navigate,
+      route: () => router.state.route,
+      account: () => session.state.me,
+      favoritesAvailable: () => hasFeature(session.state.server, 'personal'),
+      catalog,
+      players,
+      playing: () => playingSong(players.state.player),
+      source,
+      setSource: setLibrary,
+      scope,
+      viewMode: () =>
+        preferences.state.snapshot?.preferences.viewMode === 'list'
+          ? 'list'
+          : 'grid',
+      setViewMode(mode) {
+        if (mode !== preferences.state.snapshot?.preferences.viewMode) {
+          preferences.update({ viewMode: mode });
+        }
+      },
+      preferencesReady: () => !!preferences.state.snapshot,
+      guardNavigation,
+      now: clock.now,
+      every(ms, tick) {
+        const timer = setInterval(tick, ms);
+        return () => clearInterval(timer);
+      },
+      notice,
+      setNotice,
+      reportError: (error) => setNotice(playerMessage(error)),
+    };
+    return <App bindings={bindings} />;
+  }, root);
   void session.boot();
 }
 

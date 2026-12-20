@@ -1,0 +1,116 @@
+import type { LibraryScope, MediaKind } from './catalog.ts';
+import type { EnqueueOptions, MediaReference } from './players.ts';
+
+export type MediaAction = 'play' | 'next' | 'end' | 'mix' | 'instant';
+
+export const mediaActions = {
+  play: {
+    label: 'Play now (replaces queue)',
+    options: { clear: true, startPlaying: true },
+  },
+  next: { label: 'Play next', options: { where: 'next' } },
+  end: { label: 'Add to queue', options: { where: 'end' } },
+  mix: { label: 'Mix into queue', options: { where: 'mix' } },
+  instant: {
+    label: 'Instant Mix (replaces queue)',
+    options: { clear: true, startPlaying: true },
+  },
+} as const satisfies Record<
+  MediaAction,
+  { label: string; options: EnqueueOptions }
+>;
+
+type Identified = { id: string };
+export interface MediaActionCatalog {
+  album(
+    id: string,
+    scope: LibraryScope,
+    signal: AbortSignal,
+  ): Promise<{ songs: readonly Identified[] }>;
+  artistAlbums(
+    id: string,
+    scope: LibraryScope,
+  ): (offset: number, signal: AbortSignal) => Promise<{
+    items: readonly Identified[];
+    offset: number;
+    total: number;
+  }>;
+  mix(
+    kind: MediaKind,
+    id: string,
+    scope: LibraryScope,
+    signal: AbortSignal,
+  ): Promise<readonly Identified[]>;
+}
+
+async function scopedReferences(
+  catalog: MediaActionCatalog,
+  item: MediaReference,
+  scope: LibraryScope,
+  signal: AbortSignal,
+): Promise<MediaReference[]> {
+  if (!scope.length || item.kind === 'song' || item.kind === 'folder') {
+    return [item];
+  }
+  const album = async (id: string) =>
+    (await catalog.album(id, scope, signal)).songs.map(songReference);
+  if (item.kind === 'album') return await album(item.id);
+
+  // Mirror the native artist reference's album order without losing the scope.
+  const read = catalog.artistAlbums(item.id, scope);
+  const references: MediaReference[] = [];
+  for (let offset = 0;;) {
+    const page = await read(offset, signal);
+    if (page.offset !== offset) {
+      throw new Error("The artist's albums changed. Try again.");
+    }
+    for (const entry of page.items) {
+      signal.throwIfAborted();
+      for (const song of await album(entry.id)) references.push(song);
+    }
+    offset += page.items.length;
+    if (offset >= page.total) return references;
+    if (!page.items.length) {
+      throw new Error("The artist's albums changed. Try again.");
+    }
+  }
+}
+
+function songReference(song: { id: string }): MediaReference {
+  return { kind: 'song', id: song.id };
+}
+
+export async function runMediaAction(
+  ports: {
+    catalog: MediaActionCatalog;
+    capturePlayer():
+      | ((
+        references: MediaReference[],
+        options: EnqueueOptions,
+      ) => Promise<void>)
+      | null;
+  },
+  action: MediaAction,
+  item: MediaReference,
+  scope: LibraryScope,
+  signal: AbortSignal,
+): Promise<void> {
+  const enqueue = ports.capturePlayer();
+  if (!enqueue) throw new Error('Choose an available player first.');
+  signal.throwIfAborted();
+  let references: MediaReference[];
+  if (action === 'instant') {
+    if (item.kind === 'folder') {
+      throw new Error('Instant Mix is not available for folders.');
+    }
+    references = (await ports.catalog.mix(item.kind, item.id, scope, signal))
+      .map(songReference);
+  } else {
+    references = await scopedReferences(ports.catalog, item, scope, signal);
+  }
+  signal.throwIfAborted();
+  if (!references.length) {
+    throw new Error('No songs are available for this action.');
+  }
+  await enqueue(references, mediaActions[action].options);
+}

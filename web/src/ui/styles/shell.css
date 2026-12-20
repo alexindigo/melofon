@@ -5,6 +5,15 @@
     grid-template-rows: 56px minmax(0, 1fr) 78px;
     block-size: 100dvh;
     --control-size: 36px;
+    --shell-nav-type: 1rem;
+    --shell-section-type: 0.875rem;
+    --shell-tab-type: 1rem;
+    --shell-nav-icon: 20px;
+    --shell-nav-row: 38px;
+    --shell-nav-gap: 12px;
+    --shell-brand-type: 1.6rem;
+    --shell-brand-icon: 42px;
+    --shell-search-width: 15rem;
   }
 
   .sidebar {
@@ -23,15 +32,15 @@
     align-items: center;
     gap: var(--space-2);
     padding: 12px;
-    font-size: 1.6rem;
+    font-size: var(--shell-brand-type);
     font-weight: 690;
     letter-spacing: -0.04em;
     white-space: nowrap;
   }
 
   .sidebar-heading .crystal {
-    inline-size: 42px;
-    block-size: 42px;
+    inline-size: var(--shell-brand-icon);
+    block-size: var(--shell-brand-icon);
   }
   .sidebar-scroll {
     overflow: auto;
@@ -44,9 +53,9 @@
   }
   .sidebar-group h2 {
     padding: 6px 12px;
-    font-size: 0.875rem;
+    font-size: var(--shell-section-type);
     color: var(--fg-secondary);
-    font-weight: 650;
+    font-weight: 400;
   }
   .sidebar-footer {
     padding: 4px;
@@ -56,17 +65,20 @@
     display: flex;
     align-items: center;
     min-inline-size: 0;
-    gap: 12px;
-    min-block-size: 38px;
+    gap: var(--shell-nav-gap);
+    min-block-size: var(--shell-nav-row);
     padding: 8px var(--nav-pad);
     border-radius: var(--radius-control);
     white-space: nowrap;
+    font-size: var(--shell-nav-type);
   }
   .nav-label {
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .nav-link .icon {
+    inline-size: var(--shell-nav-icon);
+    block-size: var(--shell-nav-icon);
     color: var(--fg-secondary);
   }
   .nav-link:hover {
@@ -104,7 +116,7 @@
     align-self: stretch;
     display: flex;
     align-items: stretch;
-    gap: 4px;
+    gap: var(--shell-tab-gap, 4px);
     min-inline-size: 0;
   }
   .section-tabs .nav-link {
@@ -115,6 +127,7 @@
     padding-block: 0;
     border-radius: 0;
     color: var(--fg-secondary);
+    font-size: var(--shell-tab-type);
   }
   .section-tabs .nav-label {
     grid-row: 2;
@@ -141,12 +154,17 @@
     display: flex;
     align-items: center;
     margin-inline-start: auto;
-    inline-size: min(15rem, 100%);
+    inline-size: min(var(--shell-search-width), 100%);
     min-inline-size: 0;
     background: var(--bg-canvas);
     border: 1px solid var(--border-control);
     border-radius: var(--radius-control);
     color: var(--fg-secondary);
+    font-size: var(--shell-nav-type);
+  }
+  .library-search .icon {
+    inline-size: var(--shell-nav-icon);
+    block-size: var(--shell-nav-icon);
   }
   .library-search input {
     inline-size: 100%;
@@ -172,16 +190,8 @@
     background: var(--bg-canvas);
     padding: var(--space-6) var(--shell-gutter);
   }
-  .route-content {
+  .screen-header {
     padding-inline: var(--nav-pad);
-  }
-  .route-content h1 {
-    font-size: 2rem;
-    line-height: 1.2;
-    letter-spacing: -0.025em;
-  }
-  .route-content > p {
-    margin-block-start: var(--space-2);
   }
   .settings-account {
     display: grid;
@@ -248,18 +258,50 @@
     display: none;
   }
 
+  @media (width >= 1600px) {
+    .app-shell {
+      --sidebar-width: 20vw;
+      --shell-gutter: clamp(24px, 2.85vw, 56px);
+      --control-size: 52px;
+      --action-glyph-size: 36px;
+      --shell-nav-type: 1.5rem;
+      --shell-section-type: 1.375rem;
+      --shell-tab-type: 1.625rem;
+      --shell-nav-icon: 36px;
+      --shell-nav-row: 60px;
+      --shell-nav-gap: 1.25rem;
+      --shell-brand-type: 2.5rem;
+      --shell-brand-icon: 64px;
+      --shell-search-width: 20rem;
+      --shell-tab-gap: var(--space-6);
+      grid-template-rows: 78px minmax(0, 1fr) 128px;
+    }
+    .sidebar {
+      --nav-pad: 1rem;
+    }
+    .sidebar-scroll {
+      padding-block-start: 2rem;
+    }
+    .sidebar-footer {
+      padding-block-end: var(--space-2);
+    }
+  }
+
   @media (width < 768px) {
     .app-shell {
       grid-template-columns: minmax(0, 1fr);
       grid-template-rows: auto minmax(0, 1fr) 78px;
       --shell-gutter: 12px;
+      --shell-tab-type: 0.875rem;
+      --shell-brand-type: 1.375rem;
+      --shell-brand-icon: 36px;
     }
     .top-bar,
     .main-region,
     .playback-bar {
       grid-column: 1;
     }
-    .route-content {
+    .screen-header {
       padding-inline: 0;
     }
     .top-bar {
@@ -272,7 +314,6 @@
       min-block-size: 40px;
     }
     .section-tabs .nav-link {
-      font-size: 0.875rem;
       --nav-pad: 8px;
     }
     .library-search {
@@ -285,11 +326,6 @@
     }
     .sidebar-heading {
       padding-inline: var(--space-2);
-      font-size: 1.375rem;
-    }
-    .sidebar-heading .crystal {
-      inline-size: 36px;
-      block-size: 36px;
     }
     .drawer-close {
       margin-inline-start: auto;

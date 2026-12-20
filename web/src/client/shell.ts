@@ -14,7 +14,14 @@ export const sections = ['library', 'radio', 'podcasts', 'videos'] as const;
 export type LibraryView = typeof libraryViews[number];
 export type MediaSection = typeof sections[number];
 export type ShellRoute =
-  | { section: 'library'; view: LibraryView; id?: string }
+  | { section: 'library'; view: Exclude<LibraryView, 'folders'>; id?: string }
+  | {
+    section: 'library';
+    view: 'folders';
+    id?: never;
+    libraryId?: string;
+    path?: string;
+  }
   | {
     section: 'radio' | 'playlists' | 'podcasts' | 'videos' | 'settings';
     id?: string;
@@ -34,8 +41,21 @@ export function parseShellRoute(hash: string): ShellRoute {
     const id = sub ? decodeURIComponent(sub) : undefined;
     if (section === 'library' && libraryViews.some((view) => view === sub)) {
       const view = sub as LibraryView;
+      if (view === 'folders' && detail === undefined) {
+        const params = new URLSearchParams(query.join('?'));
+        const libraryId = params.get('library') || undefined;
+        const relative = params.get('path') || undefined;
+        if (relative && !libraryId) return { section: 'not-found' };
+        return {
+          section,
+          view,
+          ...(libraryId && { libraryId }),
+          ...(relative && { path: relative }),
+        };
+      }
+      if (view === 'folders') return { section: 'not-found' };
       if (!detail) return { section, view };
-      if (view === 'albums' || view === 'artists') {
+      if (view === 'albums' || view === 'artists' || view === 'genres') {
         return { section, view, id: decodeURIComponent(detail) };
       }
     }
@@ -63,6 +83,13 @@ export function parseShellRoute(hash: string): ShellRoute {
 export function formatShellRoute(route: ShellRoute): string {
   if (route.section === 'search') {
     return `#/search?${new URLSearchParams({ q: route.query })}`;
+  }
+  if (
+    route.section === 'library' && route.view === 'folders' && route.libraryId
+  ) {
+    const params = new URLSearchParams({ library: route.libraryId });
+    if (route.path) params.set('path', route.path);
+    return `#/library/folders?${params}`;
   }
   const path = route.section === 'library'
     ? `${route.section}/${route.view}`

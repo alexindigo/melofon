@@ -1,5 +1,7 @@
 const paths = {
   albums: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  list: 'M3 5h.01M3 12h.01M3 19h.01M8 5h13M8 12h13M8 19h13',
+  filter: 'M3 6h18M6 12h12M9 18h6',
   artists: 'M8 7a4 4 0 1 0 8 0 4 4 0 1 0-8 0M4 22a8 8 0 0 1 16 0',
   songs:
     'M9 18V5l11-3v13M9 18c0 1.7-1.6 3-3.5 3S2 20 2 19s1.6-3 3.5-3S9 17 9 18ZM20 15c0 1.7-1.6 3-3.5 3S13 17 13 16s1.6-3 3.5-3S20 14 20 15ZM9 9l11-3',
@@ -7,6 +9,7 @@ const paths = {
   folders:
     'M3 6h6l2 2h8a2 2 0 0 1 2 2v9H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1zM2 11h19',
   heart: 'M12 21 4 13C-2 7 6 0 12 7c6-7 14 0 8 6z',
+  star: 'm12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9z',
   playlist:
     'M3 6h13M3 11h11M3 16h7m9 1V5l3 2m-3 10a2.5 2 0 1 0-5 0 2.5 2 0 1 0 5 0',
   plus: 'M12 5v14M5 12h14',
@@ -46,7 +49,7 @@ export function Crystal() {
 export function Icon(props: { name: IconName }) {
   return (
     <svg
-      class='icon'
+      class={`icon icon-${props.name}`}
       viewBox='0 0 24 24'
       fill='none'
       stroke='currentColor'

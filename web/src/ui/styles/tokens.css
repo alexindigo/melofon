@@ -1,4 +1,4 @@
-@layer tokens, base, shell, auth;
+@layer tokens, base, primitives, shell, auth, library;
 
 @layer tokens {
   :root {
