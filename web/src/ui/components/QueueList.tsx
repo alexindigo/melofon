@@ -86,12 +86,14 @@ function QueueRow(
     } catch (error) {
       reportError(error);
     } finally {
-      // Keyed DOM moves retain the node but can drop native focus. Restore
-      // the grip only if focus did not move to another control in the meantime.
-      if (
-        hadFocus && grip.isConnected && document.activeElement === document.body
-      ) {
-        grip.focus({ preventScroll: true });
+      // Let the keyed DOM reorder render before checking focus. The model's
+      // write can finish before Solid moves the node and Chromium blurs it.
+      if (hadFocus) {
+        requestAnimationFrame(function restoreGripFocus() {
+          if (grip.isConnected && document.activeElement === document.body) {
+            grip.focus({ preventScroll: true });
+          }
+        });
       }
     }
   }

@@ -86,6 +86,9 @@ export async function verifyAttachRecovery(
   );
   const queue = await f.request<{ total: number }>(`${player}/queue?view=all`);
   assertEquals(queue.total, 0, 'failed play now leaves the queue unchanged');
+  await f.resize(320, 720);
+  await verifyDialogWidth(f);
+  await f.resize(1920, 1200);
   await f.escape();
   await browser.poll(`!document.querySelector(${q(modal)})`);
 }
@@ -356,16 +359,42 @@ export async function verifySpeakerManagement(
   }
   await f.resize(320, 720);
   await open();
-  assert(
-    await browser.evaluate(`(() => {
-    const dialog = document.querySelector(${q(modal)});
-    const body = dialog.querySelector('.surface-body');
-    return dialog.getBoundingClientRect().right <= innerWidth && body.scrollWidth <= body.clientWidth + 1;
-  })()`),
-    'Speaker manager fits narrow viewport',
-  );
+  await verifyDialogWidth(f);
   await f.capture('speaker-manager-narrow');
   await close();
   await f.resize(1920, 1200);
   await f.escape();
+}
+
+async function verifyDialogWidth(f: ManagementFixture) {
+  const narrow = await f.browser.evaluate<{
+    dialog: {
+      width: number;
+      client: number;
+      scroll: number;
+      left: number;
+      right: number;
+    };
+    body: {
+      width: number;
+      client: number;
+      scroll: number;
+      left: number;
+      right: number;
+    };
+    fits: boolean;
+  }>(`(() => {
+    const dialog = document.querySelector(${q(modal)});
+    const body = dialog.querySelector('.surface-body');
+    function size(el) {
+      const {width,left,right} = el.getBoundingClientRect();
+      return {width,left,right,client:el.clientWidth,scroll:el.scrollWidth};
+    }
+    return {dialog:size(dialog),body:size(body),fits:dialog.getBoundingClientRect().right <= innerWidth};
+  })()`);
+  assert(
+    narrow.fits && narrow.dialog.scroll <= narrow.dialog.client + 1 &&
+      narrow.body.scroll <= narrow.body.client + 1,
+    `Speaker manager fits narrow viewport: ${q(narrow)}`,
+  );
 }
