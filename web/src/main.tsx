@@ -2,6 +2,7 @@ import { render } from '@solidjs/web';
 import { createMemo, createSignal } from 'solid-js';
 import { createApiClient } from './client/api.ts';
 import { createCatalog, type LibraryScope } from './client/catalog.ts';
+import { createLyrics } from './client/lyrics.ts';
 import {
   type Clock,
   createEventBus,
@@ -126,6 +127,7 @@ function mountApp(): void {
       catalog.reset();
       players.reset();
       household.show(false);
+      lyrics.show(null);
       queue.show(null);
       speakers.reset();
       setLibrary('');
@@ -154,6 +156,7 @@ function mountApp(): void {
     reportError: (error) => setNotice(playerMessage(error)),
   });
   const household = createNowPlaying({ api, events, factory: solidState });
+  const lyrics = createLyrics({ api, factory: solidState });
   const queue = createQueue({
     api,
     events,
@@ -217,6 +220,7 @@ function mountApp(): void {
       catalog,
       players,
       household,
+      lyrics,
       queue,
       speakers,
       overlay: () => router.state.overlay,

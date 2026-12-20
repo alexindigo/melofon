@@ -131,12 +131,11 @@ export function createQueue(ports: {
         request.signal,
       );
       if (!current()) return;
-      if (before && !sameSnapshot(before, data)) {
+      const changed = before && !sameSnapshot(before, data);
+      if (changed && append) {
         store.update({ page: null, dragging: null });
-        if (append) {
-          await load();
-          return;
-        }
+        await load();
+        return;
       }
       // An invalidation that leaves version and current untouched need not discard loaded rows.
       const page = append
@@ -145,7 +144,7 @@ export function createQueue(ports: {
             before.items.length > data.items.length
         ? before
         : data;
-      store.update({ page });
+      store.update(changed ? { page, dragging: null } : { page });
     } catch (error) {
       if (current()) store.update({ error });
     } finally {
@@ -183,7 +182,7 @@ export function createQueue(ports: {
       ...options,
       priority: 'interactive',
     });
-    store.update({ writing: true, conflicted: false });
+    store.update({ writing: true, conflicted: false, dragging: null });
     try {
       await pending;
       return current() ? 'applied' : undefined;
@@ -274,23 +273,30 @@ export function createQueue(ports: {
     });
   }
 
-  function beginDrag(entryId: string): void {
+  function beginDrag(entryId: string): boolean {
     if (
       !store.state.writing &&
       queueRows(store.state.page).some((item) => item.entryId === entryId)
     ) {
       store.update({ dragging: entryId });
+      return true;
     }
+    return false;
   }
 
   function cancelDrag(): void {
     store.update({ dragging: null });
   }
 
-  function drop(position: number) {
+  function drop(targetEntryId: string) {
     const { dragging } = store.state;
+    const target = queueRows(store.state.page).find((row) =>
+      row.entryId === targetEntryId
+    );
     cancelDrag();
-    if (dragging) return move(dragging, position);
+    if (dragging && target && dragging !== target.entryId) {
+      return move(dragging, target.position);
+    }
   }
 
   async function artwork(

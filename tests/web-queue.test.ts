@@ -133,6 +133,33 @@ Deno.test('Web queue versioned move and clear, ID-only delete, and 409 reload wi
   assertEquals(fixture.calls.length, 0);
 });
 
+Deno.test('Web queue grip drops on a visible occurrence, with its actual position and original version', async () => {
+  const fixture = playbackFixture();
+  const queue = createQueue(fixture);
+  const start = queue.show('home');
+  const initial = page('current', 7);
+  const target = { ...initial.items[1], entryId: 'target', position: 8 };
+  initial.items.push(target);
+  fixture.take(first).reply(initial);
+  await start;
+  assertEquals(queue.beginDrag('current'), false);
+  assertEquals(queue.beginDrag('duplicate'), true);
+  assertEquals(queue.drop('current'), undefined);
+  assertEquals(queue.state.dragging, null);
+  assertEquals(queue.beginDrag('duplicate'), true);
+  assertEquals(queue.drop('duplicate'), undefined);
+  assertEquals(queue.beginDrag('duplicate'), true);
+  const drop = queue.drop('target');
+  const request = fixture.take(`${path}/items/duplicate`, 'PATCH');
+  assertEquals(request.options.body, { position: 8, expectedVersion: 7 });
+  request.reject(new ApiError(409, { code: 'queue_conflict' }));
+  await settled();
+  fixture.take(first).reply({ ...initial, version: 8 });
+  assertEquals(await drop, 'conflict');
+  assertEquals(queue.drop('target'), undefined);
+  assertEquals(fixture.calls.length, 0);
+});
+
 Deno.test('Web queue artwork reuses catalog facts and reads visible station details at normal priority', async () => {
   const fixture = playbackFixture();
   const queue = createQueue({

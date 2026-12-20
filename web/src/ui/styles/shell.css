@@ -35,13 +35,19 @@
     align-items: center;
     gap: var(--space-2);
     padding: 12px;
+  }
+
+  .melofon-wordmark {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
     font-size: var(--shell-brand-type);
     font-weight: 690;
     letter-spacing: -0.04em;
     white-space: nowrap;
   }
 
-  .sidebar-heading .crystal {
+  .melofon-wordmark .crystal {
     inline-size: var(--shell-brand-icon);
     block-size: var(--shell-brand-icon);
   }

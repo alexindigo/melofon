@@ -3,6 +3,7 @@ import {
   createLyrics,
   currentCue,
   currentLine,
+  lyricFragments,
   type LyricsVariant,
   preferredLyrics,
 } from '../web/src/client/lyrics.ts';
@@ -56,6 +57,22 @@ Deno.test('Web lyrics select synced main, fall back to plain, and apply line and
   assertEquals(currentLine(synced, 2900), 1);
   assertEquals(currentCue([cue], 1199), 0);
   assertEquals(currentCue([cue], 1200), -1);
+});
+
+Deno.test('Web lyrics preserve untimed words and split cues at UTF-8 byte offsets', () => {
+  assertEquals(
+    lyricFragments('♪ Hé 🌍 end', [
+      { ...cue, text: 'Hé', byteStart: 4, byteEnd: 6 },
+      { ...cue, text: '🌍', byteStart: 8, byteEnd: 11 },
+    ]),
+    [
+      { text: '♪ ', cue: null },
+      { text: 'Hé', cue: 0 },
+      { text: ' ', cue: null },
+      { text: '🌍', cue: 1 },
+      { text: ' end', cue: null },
+    ],
+  );
 });
 
 Deno.test('Web lyrics fence song switches and preserve full vocal and variant data', async () => {

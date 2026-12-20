@@ -14,25 +14,34 @@ import { ScrubberSlider } from '../primitives/ScrubberSlider.tsx';
 import { VolumeSlider } from '../primitives/VolumeSlider.tsx';
 import { PlayerPicker } from './PlayerPicker.tsx';
 
-export function PlaybackTimeline(props: { player: PlayerDetails | null }) {
+export function usePlaybackPosition(player: () => PlayerDetails | null) {
   const app = useApp();
   const [now, setNow] = createSignal(app.now());
   function tick() {
     setNow(app.now());
   }
-  createEffect(() => props.player?.state, (state) => {
+  createEffect(() => player()?.state, (state) => {
     tick();
     if (state === 'playing') return app.every(250, tick);
   });
-  const position = () =>
-    props.player
-      ? projectedPosition(props.player, now(), app.session.state.clockOffsetMs)
+  return () => {
+    const current = player();
+    return current
+      ? projectedPosition(current, now(), app.session.state.clockOffsetMs)
       : 0;
+  };
+}
+
+export function PlaybackTimeline(props: {
+  player: PlayerDetails | null;
+  position: number;
+}) {
+  const app = useApp();
   return (
     <Show when={props.player?.current?.entryId} keyed>
       {(_entryId) => (
         <ScrubberSlider
-          position={position()}
+          position={props.position}
           duration={props.player?.durationMs ?? 0}
           live={!!props.player?.capabilities.isLive}
           seekable={!!props.player?.capabilities.isSeekable &&
@@ -110,6 +119,7 @@ export function PlaybackBar(props: {
 }) {
   const app = useApp();
   const player = () => app.players.state.player;
+  const position = usePlaybackPosition(player);
   const title = () => playbackTitle(player()?.current);
   const artist = () => playbackArtist(player()?.current);
   return (
@@ -132,7 +142,9 @@ export function PlaybackBar(props: {
           </span>
         </Show>
         <Show when={player()?.id} keyed>
-          {(_playerId) => <PlaybackTimeline player={player()} />}
+          {(_playerId) => (
+            <PlaybackTimeline player={player()} position={position()} />
+          )}
         </Show>
       </div>
       <div class='playback-output'>

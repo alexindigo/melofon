@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'solid-js';
 import type { Catalog, LibraryScope } from '../client/catalog.ts';
+import type { Lyrics } from '../client/lyrics.ts';
 import type { NowPlaying } from '../client/now-playing.ts';
 import type { createPlayers } from '../client/players.ts';
 import type { Queue } from '../client/queue.ts';
@@ -19,6 +20,7 @@ export interface AppBindings {
   catalog: Catalog;
   players: ReturnType<typeof createPlayers>;
   household: NowPlaying;
+  lyrics: Lyrics;
   queue: Queue;
   speakers: Speakers;
   overlay(): Overlay;

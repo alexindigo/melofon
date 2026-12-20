@@ -1,4 +1,4 @@
-import { createMemo, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { durationText } from '../../client/library-display.ts';
 import { playbackArtist, playbackTitle } from '../../client/players.ts';
 import {
@@ -8,12 +8,20 @@ import {
 } from '../../client/queue.ts';
 import type { QueueItem } from '../../protocol/types.ts';
 import { useApp } from '../context.ts';
+import { Icon } from '../primitives/Icon.tsx';
 import { Menu } from '../primitives/Menu.tsx';
 import { PlaybackArtwork } from './PlaybackArtwork.tsx';
 import { QueueMenu } from './QueueMenu.tsx';
 
 function QueueRow(
-  props: { item: QueueItem; index: number; rows: QueueItem[] },
+  props: {
+    item: QueueItem;
+    index: number;
+    rows: QueueItem[];
+    reorder?: boolean;
+    target: string | undefined;
+    aim(id?: string): void;
+  },
 ) {
   const { queue, reportError } = useApp();
   const title = () => playbackTitle(props.item);
@@ -30,9 +38,72 @@ function QueueRow(
     close();
     void queue.move(props.item.entryId, position)?.catch(reportError);
   }
+  function hitRow(event: PointerEvent): string | undefined {
+    const list = (event.currentTarget as HTMLElement).closest('.queue-items');
+    const row = document.elementFromPoint(event.clientX, event.clientY)
+      ?.closest<HTMLElement>('.queue-row');
+    return row?.parentElement === list ? row?.dataset.entry : undefined;
+  }
+  function startDrag(event: PointerEvent): void {
+    if (event.button !== 0 || !event.isPrimary) return;
+    if (!queue.beginDrag(props.item.entryId)) return;
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  }
+  function aimDrag(event: PointerEvent): void {
+    if (queue.state.dragging === props.item.entryId) props.aim(hitRow(event));
+  }
+  function finishDrag(event: PointerEvent): void {
+    if (queue.state.dragging !== props.item.entryId) return;
+    props.aim();
+    const target = hitRow(event);
+    if (target) void queue.drop(target)?.catch(reportError);
+    else queue.cancelDrag();
+  }
+  function cancelDrag(): void {
+    if (queue.state.dragging === props.item.entryId) queue.cancelDrag();
+    props.aim();
+  }
+  async function reorderKey(event: KeyboardEvent): Promise<void> {
+    if (event.key === 'Escape' && queue.state.dragging === props.item.entryId) {
+      event.preventDefault();
+      cancelDrag();
+      return;
+    }
+    const to = event.key === 'ArrowUp'
+      ? 'up'
+      : event.key === 'ArrowDown'
+      ? 'down'
+      : undefined;
+    if (!to) return;
+    event.preventDefault();
+    if (queue.state.writing || queue.state.dragging) return;
+    const position = positionFor(to);
+    if (position === undefined) return;
+    const grip = event.currentTarget as HTMLButtonElement;
+    const hadFocus = document.activeElement === grip;
+    try {
+      await queue.move(props.item.entryId, position);
+    } catch (error) {
+      reportError(error);
+    } finally {
+      // Keyed DOM moves retain the node but can drop native focus. Restore
+      // the grip only if focus did not move to another control in the meantime.
+      if (
+        hadFocus && grip.isConnected && document.activeElement === document.body
+      ) {
+        grip.focus({ preventScroll: true });
+      }
+    }
+  }
   return (
     <li
-      class={['queue-row', { 'is-up-next': props.index === 0 }]}
+      class={['queue-row', {
+        'is-up-next': props.index === 0,
+        'is-dragging': queue.state.dragging === props.item.entryId,
+        'is-drop-target': !!queue.state.dragging &&
+          queue.state.dragging !== props.item.entryId &&
+          props.target === props.item.entryId,
+      }]}
       data-entry={props.item.entryId}
     >
       <PlaybackArtwork size={128} media={props.item.reference} />
@@ -93,20 +164,42 @@ function QueueRow(
           </>
         )}
       </Menu>
+      <Show when={props.reorder}>
+        <button
+          class='queue-grip icon-button'
+          type='button'
+          aria-label={`Reorder ${title()}`}
+          aria-keyshortcuts='ArrowUp ArrowDown'
+          aria-disabled={queue.state.writing ? 'true' : 'false'}
+          onPointerDown={startDrag}
+          onPointerMove={aimDrag}
+          onPointerUp={finishDrag}
+          onPointerCancel={cancelDrag}
+          onLostPointerCapture={cancelDrag}
+          onKeyDown={reorderKey}
+        >
+          <Icon name='grip' />
+        </button>
+      </Show>
     </li>
   );
 }
 
-export function QueueList() {
+export function QueueList(props: { reorder?: boolean }) {
   const { queue, players } = useApp();
   const rows = createMemo(() => queueRows(queue.state.page));
   const label = () => queueLabel(players.state.player);
+  const [target, setTarget] = createSignal<string>();
+  onCleanup(() => queue.cancelDrag());
   const more = () => {
     const page = queue.state.page;
     return page && page.items.length < page.total;
   };
   return (
-    <section class='playback-queue' aria-label={label()}>
+    <section
+      class={['playback-queue', { 'can-reorder': props.reorder }]}
+      aria-label={label()}
+    >
       <header class='playback-section-heading'>
         <h3>{label()}</h3>
         <Show when={players.state.selectedId} keyed>
@@ -145,7 +238,14 @@ export function QueueList() {
                 return (
                   <Show when={item()}>
                     {(entry) => (
-                      <QueueRow item={entry()} index={index()} rows={rows()} />
+                      <QueueRow
+                        item={entry()}
+                        index={index()}
+                        rows={rows()}
+                        reorder={props.reorder}
+                        target={target()}
+                        aim={setTarget}
+                      />
                     )}
                   </Show>
                 );

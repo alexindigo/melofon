@@ -20,6 +20,7 @@ import { airplayAnswer } from './mdns-builder.ts';
 import {
   captureCompact,
   verifyCompact,
+  verifyExpanded,
   verifyPlaybackBar,
 } from './helpers/browser-playback.ts';
 
@@ -200,6 +201,12 @@ async function seedMusic(root: string): Promise<void> {
     if (hasSeedCover(i + 1)) {
       await Deno.copyFile(covers[i % covers.length]!, `${directory}/cover.jpg`);
     }
+    if (i === 0) {
+      await Deno.writeTextFile(
+        `${directory}/1.lrc`,
+        '[00:00.000]The prism opens\n[01:00.000]The light bends\n[02:00.000]After the last reflection\n',
+      );
+    }
   }
 }
 
@@ -244,8 +251,12 @@ async function click(browser: Browser, selector: string) {
   }
 }
 
-async function key(browser: Browser, key: 'Tab' | 'Escape' | 'Enter') {
-  const virtual = { Tab: 9, Escape: 27, Enter: 13 }[key];
+async function key(
+  browser: Browser,
+  key: 'Tab' | 'Escape' | 'Enter' | 'ArrowUp' | 'ArrowDown',
+) {
+  const virtual =
+    { Tab: 9, Escape: 27, Enter: 13, ArrowUp: 38, ArrowDown: 40 }[key];
   for (const type of [key === 'Enter' ? 'keyDown' : 'rawKeyDown', 'keyUp']) {
     await browser.send('Input.dispatchKeyEvent', {
       type,
@@ -1040,6 +1051,7 @@ for (const prefix of ['', '/music']) {
               resize: (width: number, height: number) =>
                 resize(page, width, height),
               escape: () => key(page, 'Escape'),
+              arrow: (name: 'ArrowUp' | 'ArrowDown') => key(page, name),
               readPlayer: async () =>
                 (await request<{ player: PlayerDetails }>(player)).player,
               capture: (name: string) => capture(page, fixture, name),
@@ -1053,7 +1065,7 @@ for (const prefix of ['', '/music']) {
             };
             await verifyCompact(compact);
             const { albums } = await request<{ albums: Album[] }>(
-              '/albums?limit=3&sort=name',
+              '/albums?limit=4&sort=name',
             );
             await request(`${player}/queue/items`, 'POST', {
               references: albums.slice(1).map(({ id }) => ({
@@ -1079,6 +1091,7 @@ for (const prefix of ['', '/music']) {
             );
             await waitForVisibleCovers(page, grid);
             await captureCompact(compact);
+            await verifyExpanded(compact);
           },
         ),
       );

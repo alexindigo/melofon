@@ -84,6 +84,27 @@ export function currentLine(
     : -1;
 }
 
+export function lyricFragments(text: string, cues: readonly LyricsCue[]) {
+  const bytes = new TextEncoder().encode(text);
+  const decoder = new TextDecoder();
+  const fragments: { text: string; cue: number | null }[] = [];
+  let offset = 0;
+  for (const [index, cue] of cues.entries()) {
+    if (offset < cue.byteStart) {
+      fragments.push({
+        text: decoder.decode(bytes.subarray(offset, cue.byteStart)),
+        cue: null,
+      });
+    }
+    fragments.push({ text: cue.text, cue: index });
+    offset = cue.byteEnd + 1;
+  }
+  if (offset < bytes.length) {
+    fragments.push({ text: decoder.decode(bytes.subarray(offset)), cue: null });
+  }
+  return fragments;
+}
+
 interface LyricsState {
   variants: LyricsVariant[];
   selected: number;

@@ -28,6 +28,7 @@ interface Fixture {
   text(selector: string, wanted: string): Promise<void>;
   resize(width: number, height: number): Promise<void>;
   escape(): Promise<void>;
+  arrow(name: 'ArrowUp' | 'ArrowDown'): Promise<void>;
   readPlayer(): Promise<PlayerDetails>;
   capture(name: string): Promise<void>;
 }
@@ -516,7 +517,7 @@ export async function verifyCompact(f: CompactFixture) {
     }))`,
   );
   await f.click('button[aria-label="Dismiss notice"]');
-  // Compact's temporary expanded presentation still uses the same inert boundary.
+  // Collapse returns to the invoking control, then Escape restores the library.
   await f.click('button[aria-label="Expand now playing"]');
   await browser.poll(`document.querySelector('.shell-browsing').inert`);
   assert(
@@ -526,6 +527,9 @@ export async function verifyCompact(f: CompactFixture) {
   })()`),
   );
   await f.click('button[aria-label="Collapse now playing"]');
+  await browser.poll(
+    'document.activeElement.getAttribute("aria-label") === "Expand now playing"',
+  );
   await f.escape();
   await browser.poll(
     `!document.querySelector(${q(compact)}) && document.activeElement.matches(${
@@ -567,4 +571,188 @@ export async function captureCompact(f: CompactFixture) {
   });
   await f.capture('compact');
   await f.escape();
+}
+
+export async function verifyExpanded(f: CompactFixture) {
+  const { browser } = f;
+  const expanded = '.now-playing-expanded';
+  const rows = `Array.from(document.querySelectorAll(${
+    q(`${expanded} .queue-row`)
+  })).map(row => row.dataset.entry)`;
+  const queuePath = `/players/${encodeURIComponent(f.active.id)}/queue`;
+  const readQueue = () => f.request<QueuePage>(`${queuePath}?view=all`);
+  const browsing = `({hash: location.hash, top: document.querySelector(${
+    q(f.artworkGrid)
+  }).scrollTop})`;
+  const before = await browser.evaluate(browsing);
+  await f.click(queue);
+  await f.click('button[aria-label="Expand now playing"]');
+  await browser.poll(`document.activeElement.matches(${q(`${expanded} h2`)})`);
+  await browser.poll(`${rows}.length === 5`);
+  const ids = await browser.evaluate<string[]>(rows);
+  const initial = await readQueue();
+  const grip = (id: string) => `[data-entry=${q(id)}] .queue-grip`;
+  const row = (id: string) => `[data-entry=${q(id)}]`;
+  const rectPoint = (selector: string) =>
+    browser.evaluate<{ x: number; y: number }>(`(() => {
+    const rect = document.querySelector(${q(selector)}).getBoundingClientRect();
+    return {x: rect.x + rect.width / 2, y: rect.y + rect.height / 2};
+  })()`);
+  const timeline = `${expanded} [aria-label="Track progress"]`;
+  await probeRange(browser, timeline);
+
+  await browser.evaluate(`(() => {
+    const original = window.fetch;
+    window.expandedMoves = [];
+    window.expandedConflict = false;
+    window.fetch = async (url, init) => {
+      const route = new URL(url, location.href).pathname;
+      if (!route.startsWith(${
+    q(`${f.base}${queuePath}/items/`)
+  }) || init?.method !== 'PATCH') return original(url, init);
+      const body = JSON.parse(init.body);
+      const call = {route, body, status: 0};
+      window.expandedMoves.push(call);
+      const response = await original(url, window.expandedConflict
+        ? {...init, body: JSON.stringify({...body, expectedVersion: body.expectedVersion - 1})}
+        : init);
+      call.status = response.status;
+      return response;
+    };
+    window.restoreExpandedFetch = () => { window.fetch = original; };
+  })()`);
+  async function drag(from: string, to: string, count: number) {
+    const source = await rectPoint(grip(from));
+    const target = await rectPoint(row(to));
+    await browser.send('Input.dispatchMouseEvent', {
+      ...source,
+      type: 'mousePressed',
+      button: 'left',
+      buttons: 1,
+      clickCount: 1,
+    });
+    await browser.poll(
+      `document.querySelector(${
+        q(row(from))
+      }).classList.contains('is-dragging')`,
+    );
+    await browser.send('Input.dispatchMouseEvent', {
+      ...target,
+      type: 'mouseMoved',
+      button: 'left',
+      buttons: 1,
+    });
+    await browser.poll(
+      `document.querySelector(${
+        q(row(to))
+      }).classList.contains('is-drop-target')`,
+    );
+    assertEquals(await browser.evaluate('window.expandedMoves.length'), count);
+    await browser.send('Input.dispatchMouseEvent', {
+      ...target,
+      type: 'mouseReleased',
+      button: 'left',
+      buttons: 0,
+      clickCount: 1,
+    });
+  }
+  try {
+    await drag(ids[0], ids[1], 0);
+    const swapped = [ids[1], ids[0], ...ids.slice(2)];
+    await browser.poll(
+      `JSON.stringify(${rows}) === ${q(q(swapped))} && document.querySelector(${
+        q(grip(ids[0]))
+      }).getAttribute('aria-disabled') === 'false'`,
+    );
+    const after = await readQueue();
+    assertEquals(after.items[0].entryId, initial.currentEntryId);
+    assertEquals(after.items.slice(1).map((item) => item.entryId), swapped);
+    assertEquals(await browser.evaluate('window.expandedMoves[0].body'), {
+      expectedVersion: initial.version,
+      position: initial.items.find((item) => item.entryId === ids[1])!.position,
+    });
+    await browser.evaluate(
+      `document.querySelector(${q(grip(ids[0]))}).focus()`,
+    );
+    await f.arrow('ArrowUp');
+    await browser.poll(
+      `JSON.stringify(${rows}) === ${q(q(ids))} && document.querySelector(${
+        q(grip(ids[0]))
+      }).getAttribute('aria-disabled') === 'false'`,
+    );
+    await browser.poll(`document.activeElement.matches(${q(grip(ids[0]))})`);
+    const restored = await readQueue();
+    assertEquals(await browser.evaluate('window.expandedMoves[1].body'), {
+      expectedVersion: after.version,
+      position: after.items.find((item) => item.entryId === ids[1])!.position,
+    });
+    await browser.evaluate('window.expandedConflict = true');
+    await drag(ids[0], ids[1], 2);
+    await f.text(
+      `${expanded} .playback-queue [role=status]`,
+      'The queue changed',
+    );
+    await browser.poll(
+      `JSON.stringify(${rows}) === ${q(q(ids))} && document.querySelector(${
+        q(grip(ids[0]))
+      }).getAttribute('aria-disabled') === 'false'`,
+    );
+    assertEquals(
+      await browser.evaluate('window.expandedMoves.map(call => call.status)'),
+      [200, 200, 409],
+    );
+    assertEquals(await readQueue(), restored);
+  } finally {
+    await browser.evaluate('window.restoreExpandedFetch()');
+  }
+
+  await f.click(`${expanded} .lyrics-toggle`);
+  await f.text('.lyrics-lines', 'The prism opens');
+  await sendPointer(browser, timeline, 0.20, 'mousePressed');
+  await sendPointer(browser, timeline, 0.20, 'mouseReleased');
+  await f.text('.lyric-line[aria-current=true]', 'The prism opens');
+  await sendPointer(browser, timeline, 0.60, 'mousePressed');
+  await sendPointer(browser, timeline, 0.60, 'mouseReleased');
+  await f.text('.lyric-line[aria-current=true]', 'The light bends');
+  await f.capture('expanded-lyrics');
+  await f.click(`${expanded} .lyrics-toggle`);
+  await f.click(`${expanded} .expanded-library`);
+  await browser.poll(
+    `!document.querySelector(${q(compact)}) && document.activeElement.matches(${
+      q(queue)
+    })`,
+  );
+  assertEquals(await browser.evaluate(browsing), before);
+
+  await f.click(queue);
+  await f.click('button[aria-label="Expand now playing"]');
+  await browser.poll(`(() => {
+    const covers = [...document.querySelectorAll('.expanded-feature .artwork-cover, .expanded-side .artwork-cover')];
+    return covers.length === 6 && covers.every(cover => cover.complete && cover.naturalWidth > 0);
+  })()`);
+  await f.text('.speaker-rooms', 'Kitchen');
+  await browser.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: 0,
+    y: 0,
+  });
+  await f.capture('expanded');
+  const compactWidths = [500, 320];
+  try {
+    for (const width of compactWidths) {
+      await f.resize(width, 720);
+      assert(
+        await browser.evaluate(`(() => {
+        const body = document.querySelector('.expanded-body');
+        const feature = document.querySelector('.expanded-feature').getBoundingClientRect();
+        const output = document.querySelector('.expanded-output').getBoundingClientRect();
+        return body.scrollWidth <= body.clientWidth + 1 && feature.left >= 0 && feature.right <= innerWidth && output.right <= innerWidth;
+      })()`),
+        `Expanded fits and scrolls vertically at ${width}px`,
+      );
+    }
+  } finally {
+    await f.resize(1920, 1200);
+  }
+  await f.click(`${expanded} .expanded-library`);
 }

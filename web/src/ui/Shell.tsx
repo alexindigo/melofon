@@ -14,7 +14,8 @@ import { useApp } from './context.ts';
 import { EmptyLibraryOnboarding } from './components/EmptyLibraryOnboarding.tsx';
 import { PlaybackBar } from './components/PlaybackBar.tsx';
 import { ResultsStatus } from './components/LibraryParts.tsx';
-import { Crystal, Icon, type IconName } from './primitives/Icon.tsx';
+import { Wordmark } from './components/Wordmark.tsx';
+import { Icon, type IconName } from './primitives/Icon.tsx';
 import { Screen } from './primitives/Screen.tsx';
 import { ToastHost } from './primitives/ToastHost.tsx';
 import { AlbumsView } from './views/AlbumsView.tsx';
@@ -71,8 +72,7 @@ function Sidebar(
       aria-label='Melofon'
     >
       <header class='sidebar-heading'>
-        <Crystal />
-        <span>melofon</span>
+        <Wordmark />
         <button
           ref={closeButton}
           class='drawer-close icon-button'

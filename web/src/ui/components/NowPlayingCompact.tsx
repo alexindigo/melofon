@@ -26,8 +26,8 @@ function CrystalEdge() {
 
 export function NowPlayingCompact(props: {
   close(): void;
-  resize(): void;
-  expanded: boolean;
+  expand(): void;
+  focusExpand: boolean;
 }) {
   const { players } = useApp();
   const track = () => players.state.player?.current;
@@ -35,26 +35,24 @@ export function NowPlayingCompact(props: {
     const current = track();
     return current?.kind === 'song' ? current.song : null;
   };
-  let heading!: HTMLHeadingElement;
-  createEffect(
-    () => props.expanded,
-    () => heading.focus({ preventScroll: true }),
-  );
+  let expand!: HTMLButtonElement;
+  createEffect(() => props.focusExpand, (focus) => {
+    if (focus) expand.focus({ preventScroll: true });
+  });
   return (
     <section
-      class={['now-playing-compact', { 'is-expanded': props.expanded }]}
+      class='now-playing-compact'
       id='now-playing'
       aria-labelledby='now-playing-title'
-      role={props.expanded ? 'dialog' : 'region'}
-      aria-modal={props.expanded ? 'true' : undefined}
     >
       <CrystalEdge />
       <header class='now-playing-heading'>
-        <h2 id='now-playing-title' ref={heading} tabindex={-1}>Now playing</h2>
+        <h2 id='now-playing-title'>Now playing</h2>
         <IconButton
-          icon={props.expanded ? 'collapse' : 'expand'}
-          label={props.expanded ? 'Collapse now playing' : 'Expand now playing'}
-          onClick={props.resize}
+          ref={(element) => expand = element}
+          icon='expand'
+          label='Expand now playing'
+          onClick={props.expand}
         />
         <IconButton
           icon='close'
