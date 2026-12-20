@@ -5,6 +5,7 @@ import { type FakeRaopSession, startFakeRaop } from './helpers/fake-raop.ts';
 import { decodeReceiverAudio, pcmAt } from './helpers/raop-audio-consumer.ts';
 import {
   clockSettledAt,
+  frameAt,
   rangeFrom,
   renderScheduledAudio,
 } from './helpers/raop-scheduled-consumer.ts';
@@ -182,6 +183,55 @@ Deno.test('scheduled receiver: rangeFrom finds a wire RTP time across the 32-bit
   assertEquals(rangeFrom(full, FIRST + 1), full.ranges[1]);
   assertEquals(rangeFrom(full, second), full.ranges[1]);
   assertEquals(rangeFrom(full, (FIRST + 704) >>> 0), undefined);
+});
+
+Deno.test('scheduled receiver: an interior marker starts at its own frame', () => {
+  const full = renderScheduledAudio(fixture(), 4000);
+  const marker = (FIRST + 323) >>> 0;
+  assert(marker < FIRST, 'the interior marker wraps within the packet');
+  assertEquals(frameAt(full, 1, marker), {
+    range: full.ranges[0],
+    offset: 323,
+    atMs: START + 323 * 1000 / 44100,
+  });
+  const otherEpoch = { ...full.ranges[0], epoch: 2, atMs: 4100 };
+  assertEquals(
+    frameAt({ ranges: [otherEpoch, ...full.ranges] }, 1, marker)?.range,
+    full.ranges[0],
+  );
+  assertEquals(frameAt(full, 2, marker), undefined);
+  const edge = (FIRST + BLOCK) >>> 0;
+  assertEquals(frameAt(full, 1, edge), {
+    range: full.ranges[1],
+    offset: 0,
+    atMs: full.ranges[1].atMs,
+  });
+  assertEquals(frameAt(full, 1, (FIRST + 2 * BLOCK) >>> 0), undefined);
+});
+
+Deno.test('scheduled receiver: a split resolves the exact frame but a hole is not filled', () => {
+  const capture = fixture();
+  capture.wire.push({
+    kind: 'control',
+    atMs: START + 100.5 * 1000 / 44100,
+    data: sync(),
+    peer: endpoints.senderControl,
+    local: endpoints.control,
+  });
+  const full = renderScheduledAudio(capture, 4000);
+  assertEquals(full.ranges[0].frames, 100);
+  const marker = (FIRST + 323) >>> 0;
+  assertEquals(frameAt(full, 1, marker), {
+    range: full.ranges[1],
+    offset: 223,
+    atMs: full.ranges[1].atMs + 223 * 1000 / 44100,
+  });
+  assertEquals(
+    frameAt({ ranges: [full.ranges[0], full.ranges[2]] }, 1, marker),
+    undefined,
+  );
+  const pending = renderScheduledAudio(capture, START + 250 * 1000 / 44100);
+  assertEquals(frameAt(pending, 1, marker), undefined);
 });
 
 Deno.test('scheduled receiver: clockSettledAt adds the reported clock uncertainty', () => {
