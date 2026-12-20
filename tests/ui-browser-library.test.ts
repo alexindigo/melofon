@@ -1083,6 +1083,7 @@ for (const prefix of ['', '/music']) {
               arrow: (name: 'ArrowUp' | 'ArrowDown') => key(page, name),
               readPlayer: async () =>
                 (await request<{ player: PlayerDetails }>(player)).player,
+              request,
               capture: (name: string) => capture(page, fixture, name),
             };
             await verifyPlaybackBar(playback);
@@ -1090,7 +1091,6 @@ for (const prefix of ['', '/music']) {
               ...playback,
               artworkGrid: grid,
               room: 'Listening Room',
-              request,
             };
             await verifyCompact(compact);
             const { albums } = await request<{ albums: Album[] }>(

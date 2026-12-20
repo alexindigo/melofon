@@ -49,6 +49,13 @@ function appendResults(
   next: SearchResults,
   group: SearchGroup,
 ): SearchResults {
+  const offset = loadedCount(previous, group);
+  const added = loadedCount(next, group);
+  const { total } = next[group];
+  if (
+    next[group].offset !== offset || offset + added > total ||
+    (!added && offset < total)
+  ) throw new Error('Search results changed while reading pages.');
   switch (group) {
     case 'artists':
       return {
@@ -157,7 +164,7 @@ export function createSearch(ports: {
       if (key === 'all' && before) {
         const initial = result;
         while (true) {
-          const offsets = new Map<SearchGroup, number>();
+          const groups: SearchGroup[] = [];
           const nextParams = pageParams((group) => {
             const offset = loadedCount(result, group);
             const depth = Math.min(
@@ -165,20 +172,16 @@ export function createSearch(ports: {
               result[group].total,
             );
             if (offset >= depth) return;
-            offsets.set(group, offset);
+            groups.push(group);
             return {
               offset,
               limit: Math.min(depth - offset, initial[group].limit),
             };
           });
-          if (!offsets.size) break;
+          if (!groups.length) break;
           const next = await fetchPage(nextParams);
           if (!current()) return;
-          for (const [group, offset] of offsets) {
-            if (
-              next[group].offset !== offset ||
-              (!loadedCount(next, group) && offset < next[group].total)
-            ) throw new Error('Search results changed while refreshing.');
+          for (const group of groups) {
             result = appendResults(result, next, group);
           }
         }

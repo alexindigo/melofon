@@ -3,6 +3,7 @@ import type {
   PlayerDetails,
   PlayerSummary,
   QueuePage,
+  Speaker,
 } from '../../web/src/protocol/types.ts';
 import type { chromium } from './browser.ts';
 
@@ -30,13 +31,13 @@ interface Fixture {
   escape(): Promise<void>;
   arrow(name: 'ArrowUp' | 'ArrowDown'): Promise<void>;
   readPlayer(): Promise<PlayerDetails>;
+  request<T = void>(path: string, method?: string, body?: unknown): Promise<T>;
   capture(name: string): Promise<void>;
 }
 
 type CompactFixture = Fixture & {
   room: string;
   artworkGrid: string;
-  request<T = void>(path: string, method?: string, body?: unknown): Promise<T>;
 };
 
 async function intercept(f: Fixture) {
@@ -208,6 +209,59 @@ async function verifySeekAndVolume(f: Fixture, path: string) {
   ]);
 }
 
+async function verifyMasterZero(f: Fixture, path: string) {
+  const { browser } = f;
+  const player = `/players/${encodeURIComponent(f.active.id)}`;
+  const room = (await f.readPlayer()).speakers[0];
+  assert(room?.isLinked, 'Expected a linked speaker in the playback fixture');
+  const speaker = `/speakers/${encodeURIComponent(room.id)}`;
+  const putCalls = calls(`${path}/volume`, 'PUT');
+  const zero = `${field(volume, 'aria-valuenow')} === '0'`;
+  const readSpeaker = async () =>
+    (await f.request<{ speaker: Speaker }>(speaker)).speaker.volume;
+  const setSpeaker = () =>
+    f.request(`${speaker}/volume`, 'PUT', { volume: 70 });
+  const speakerAt = (level: number) =>
+    browser.poll(`fetch(${q(f.base + speaker)}).then(r => r.json())
+      .then(r => r.speaker.volume === ${level})`);
+
+  await f.request(`${player}/volume`, 'PUT', { volume: 0 });
+  await setSpeaker();
+  await browser.poll(zero);
+  const prior = (await browser.evaluate<unknown[]>(putCalls)).length;
+  await sendPointer(browser, volume, 0, 'mousePressed');
+  assertEquals((await browser.evaluate<unknown[]>(putCalls)).length, prior);
+  assertEquals(await readSpeaker(), 70);
+  await sendPointer(browser, volume, 0.1, 'mouseMoved');
+  await sendPointer(browser, volume, 0.1, 'mouseReleased');
+  await speakerAt(80);
+  assertEquals(await browser.evaluate(`${putCalls}.slice(${prior})`), [
+    { volume: 10 },
+  ]);
+
+  await sendPointer(browser, volume, 0.1, 'mousePressed');
+  await sendPointer(browser, volume, 0, 'mouseMoved');
+  await sendPointer(browser, volume, 0, 'mouseReleased');
+  await speakerAt(0);
+  await setSpeaker();
+  await sendPointer(browser, volume, 0, 'mousePressed');
+  assertEquals(await readSpeaker(), 70);
+  await sendPointer(browser, volume, 0, 'mouseReleased');
+  await speakerAt(0);
+  await setSpeaker();
+  await f.arrow('ArrowDown');
+  await speakerAt(0);
+  assertEquals(await browser.evaluate(`${putCalls}.slice(${prior})`), [
+    { volume: 10 },
+    { volume: 0 },
+    { volume: 0 },
+    { volume: 0 },
+  ]);
+  // Restore the starting level of the following playback checks.
+  await f.request(`${player}/volume`, 'PUT', { volume: 31 });
+  await browser.poll(`${field(volume, 'aria-valuenow')} === '31'`);
+}
+
 async function choosePlayer(f: Fixture, name: string) {
   const option = await f.browser.evaluate<number>(
     `Array.from(document.querySelectorAll(${
@@ -306,6 +360,7 @@ export async function verifyPlaybackBar(f: Fixture) {
   try {
     await verifyModes(f, path);
     await verifySeekAndVolume(f, path);
+    await verifyMasterZero(f, path);
     await verifyPicker(f);
     await verifyLayout(f);
   } finally {

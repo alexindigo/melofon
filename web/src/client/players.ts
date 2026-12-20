@@ -136,8 +136,7 @@ export function createPlayers(ports: {
   let selection = 0;
   interface VolumeLane {
     intent: number | null;
-    pressed: boolean;
-    awaitingPreview: boolean;
+    interaction: { lastWrite: number | null } | null;
     busy: boolean;
     pending: number | null;
   }
@@ -397,8 +396,7 @@ export function createPlayers(ports: {
     if (!lane) {
       lane = {
         intent: null,
-        pressed: false,
-        awaitingPreview: false,
+        interaction: null,
         busy: false,
         pending: null,
       };
@@ -420,16 +418,14 @@ export function createPlayers(ports: {
     const { player, volumeIntent } = store.state;
     if (!player || !isCurrent()) return;
     const lane = volumeLane(player.id);
-    lane.pressed = true;
-    lane.awaitingPreview = true;
+    lane.interaction = { lastWrite: null };
     showVolume(player.id, lane, volumeIntent ?? player.volume);
   }
 
   function endVolume(id = store.state.selectedId): void {
     const lane = id ? volumes.get(id) : undefined;
     if (!id || !lane) return;
-    lane.pressed = false;
-    lane.awaitingPreview = false;
+    lane.interaction = null;
     if (!lane.busy) showVolume(id, lane, null);
   }
 
@@ -462,23 +458,32 @@ export function createPlayers(ports: {
     }
     lane.busy = false;
     if (volumes.get(id) !== lane || !isCurrent()) return;
-    if (!lane.pressed) showVolume(id, lane, null);
+    if (!lane.interaction) showVolume(id, lane, null);
     if (store.state.selectedId === id) await refreshDetail();
   }
 
-  function setVolume(value: number): void {
+  function applyVolume(value: number, commit: boolean): void {
     const { player } = store.state;
     if (!player || !isCurrent() || !Number.isFinite(value)) return;
     const volume = volumeLevel(value);
     const lane = volumeLane(player.id);
-    // Unlike other unchanged levels, explicitly applying master zero mutes
-    // speakers even when their independent levels outlive the saved master.
-    const explicitZero = volume === 0 && lane.awaitingPreview && !lane.busy;
-    lane.awaitingPreview = false;
+    // A commit, not a preview, can mute linked speakers at unchanged master
+    // zero. Only a write from this interaction can satisfy that commitment.
+    const explicitZero = commit && volume === 0 &&
+      lane.interaction?.lastWrite !== 0;
     if (!explicitZero && volume === (lane.intent ?? player.volume)) return;
+    if (lane.interaction) lane.interaction.lastWrite = volume;
     showVolume(player.id, lane, volume);
     lane.pending = volume;
     if (!lane.busy) void drainVolume(player.id, lane);
+  }
+
+  function previewVolume(value: number): void {
+    applyVolume(value, false);
+  }
+
+  function setVolume(value: number): void {
+    applyVolume(value, true);
   }
 
   function enqueue(
@@ -557,6 +562,7 @@ export function createPlayers(ports: {
     setShuffle,
     setRepeat,
     beginVolume,
+    previewVolume,
     setVolume,
     endVolume,
     create,
