@@ -137,6 +137,7 @@ export function createPlayers(ports: {
   interface VolumeLane {
     intent: number | null;
     pressed: boolean;
+    awaitingPreview: boolean;
     busy: boolean;
     pending: number | null;
   }
@@ -394,7 +395,13 @@ export function createPlayers(ports: {
   function volumeLane(id: string): VolumeLane {
     let lane = volumes.get(id);
     if (!lane) {
-      lane = { intent: null, pressed: false, busy: false, pending: null };
+      lane = {
+        intent: null,
+        pressed: false,
+        awaitingPreview: false,
+        busy: false,
+        pending: null,
+      };
       volumes.set(id, lane);
     }
     return lane;
@@ -414,6 +421,7 @@ export function createPlayers(ports: {
     if (!player || !isCurrent()) return;
     const lane = volumeLane(player.id);
     lane.pressed = true;
+    lane.awaitingPreview = true;
     showVolume(player.id, lane, volumeIntent ?? player.volume);
   }
 
@@ -421,6 +429,7 @@ export function createPlayers(ports: {
     const lane = id ? volumes.get(id) : undefined;
     if (!id || !lane) return;
     lane.pressed = false;
+    lane.awaitingPreview = false;
     if (!lane.busy) showVolume(id, lane, null);
   }
 
@@ -462,7 +471,11 @@ export function createPlayers(ports: {
     if (!player || !isCurrent() || !Number.isFinite(value)) return;
     const volume = volumeLevel(value);
     const lane = volumeLane(player.id);
-    if (volume === (lane.intent ?? player.volume)) return;
+    // Unlike other unchanged levels, explicitly applying master zero mutes
+    // speakers even when their independent levels outlive the saved master.
+    const explicitZero = volume === 0 && lane.awaitingPreview && !lane.busy;
+    lane.awaitingPreview = false;
+    if (!explicitZero && volume === (lane.intent ?? player.volume)) return;
     showVolume(player.id, lane, volume);
     lane.pending = volume;
     if (!lane.busy) void drainVolume(player.id, lane);

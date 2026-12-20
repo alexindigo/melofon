@@ -145,6 +145,24 @@ Deno.test('Web player keeps pointer-down volume across WS; one PUT in flight, la
   assertEquals(players.state.player?.volume, 80);
 });
 
+Deno.test('Web player sends one explicit master zero per interaction even when its saved volume is zero', async () => {
+  const zero = testPlayer({ volume: 0 });
+  const { players, take, reply, calls } = await setup(zero);
+  for (let interaction = 0; interaction < 2; interaction++) {
+    players.beginVolume();
+    players.setVolume(0);
+    const pending = take(`${detail}/volume`, 'PUT');
+    assertEquals(pending.options.body, { volume: 0 });
+    players.setVolume(0);
+    assertEquals(calls.length, 0);
+    players.endVolume();
+    pending.reply({ player: zero });
+    await settled();
+    await reply(zero);
+    assertEquals(calls.length, 0);
+  }
+});
+
 Deno.test('Web player management refetches household and selected state after each write', async () => {
   const { players, take, reply } = await setup();
   const player = testPlayer();
