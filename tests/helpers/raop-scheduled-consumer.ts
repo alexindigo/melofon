@@ -72,8 +72,8 @@ export interface ScheduledAudio {
   lastPresentationAtMs: number | null;
 }
 
-/** First rendered range at or after a wire RTP timestamp. Range timestamps are
- * extended past the 32-bit wrap; compare in serial (mod 2^32) order. */
+/** First rendered range starting at or after a wire RTP timestamp. Use
+ * frameAt instead when the exact marked frame is required. */
 export function rangeFrom(
   audio: Pick<ScheduledAudio, 'ranges'>,
   rtptime: number,
@@ -81,6 +81,23 @@ export function rangeFrom(
   return audio.ranges.find((range) =>
     ((range.timestamp - rtptime) % 2 ** 32 + 2 ** 32) % 2 ** 32 < 2 ** 31
   );
+}
+
+/** Find the rendered frame at a wire timestamp in the indicated replay epoch.
+ * A packet can be split across ranges, and either can cross uint32 wrap.
+ * Pending or discarded frames do not have a presentation time. */
+export function frameAt(
+  audio: Pick<ScheduledAudio, 'ranges'>,
+  epoch: number,
+  rtptime: number,
+): { range: ScheduledRange; offset: number; atMs: number } | undefined {
+  for (const range of audio.ranges) {
+    if (range.epoch !== epoch) continue;
+    const offset = unwrap(rtptime, range.timestamp, 32) - range.timestamp;
+    if (offset >= 0 && offset < range.frames) {
+      return { range, offset, atMs: range.atMs + offset * 1000 / RATE };
+    }
+  }
 }
 
 /** Receiver-clock instant by which audio the sender had presented at
