@@ -29,8 +29,8 @@ export function NowPlayingCompact(props: {
   expand(): void;
   focusExpand: boolean;
 }) {
-  const { players } = useApp();
-  const track = () => players.state.player?.current;
+  const { playback } = useApp();
+  const track = () => playback().state.player?.current;
   const song = () => {
     const current = track();
     return current?.kind === 'song' ? current.song : null;

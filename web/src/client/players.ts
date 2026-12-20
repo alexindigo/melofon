@@ -5,6 +5,10 @@ import type {
   PlayerSummary,
 } from '../protocol/types.ts';
 import { ApiError } from '../protocol/errors.ts';
+import type {
+  PlaybackDetails,
+  TransportCommand,
+} from '../protocol/playback.ts';
 import type { ApiClient } from './api.ts';
 import type { EventBus } from './events.ts';
 import {
@@ -27,8 +31,6 @@ export type PlayerOptions = Partial<
     'name' | 'repeat' | 'isConsumeEnabled' | 'isShuffleEnabled' | 'crossfadeMs'
   >
 >;
-
-export type TransportCommand = 'play' | 'pause' | 'previous' | 'next';
 
 interface PlayersState {
   players: PlayerSummary[];
@@ -91,7 +93,7 @@ export function projectedPosition(
     : position;
 }
 
-export function playingSong(player: PlayerDetails | null) {
+export function playingSong(player: PlaybackDetails | null) {
   return player?.state === 'playing' && player.current?.kind === 'song'
     ? player.current.song
     : null;

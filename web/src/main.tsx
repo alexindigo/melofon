@@ -11,6 +11,7 @@ import {
 import { createPreferences } from './client/preferences.ts';
 import { librarySelection, playerMessage } from './client/library-display.ts';
 import { createNowPlaying } from './client/now-playing.ts';
+import { createPlayersTarget } from './client/players-target.ts';
 import { createPlayers, isNoTarget, playingSong } from './client/players.ts';
 import { createQueue } from './client/queue.ts';
 import { createRouter } from './client/router.ts';
@@ -172,6 +173,12 @@ function mountApp(): void {
     factory: solidState,
     refreshPlayers: players.refreshAffected,
   });
+  const householdTarget = createPlayersTarget(
+    players,
+    queue,
+    () => session.state.clockOffsetMs,
+  );
+  const playback = () => householdTarget;
   function reportError(error: unknown): void {
     const opener = document.activeElement instanceof HTMLElement
       ? document.activeElement
@@ -240,6 +247,7 @@ function mountApp(): void {
       favoritesAvailable: () => hasFeature(session.state.server, 'personal'),
       catalog,
       players,
+      playback,
       household,
       lyrics,
       queue,
@@ -248,7 +256,7 @@ function mountApp(): void {
       showOverlay: router.showOverlay,
       management,
       showManagement: setManagement,
-      playing: () => playingSong(players.state.player),
+      playing: () => playingSong(playback().state.player),
       source,
       setSource: setLibrary,
       scope,

@@ -8,6 +8,7 @@ import type { Overlay } from '../client/router.ts';
 import type { Session } from '../client/session.ts';
 import type { createSignIn, ShellRoute } from '../client/shell.ts';
 import type { Speakers } from '../client/speakers.ts';
+import type { PlaybackTarget } from '../protocol/playback.ts';
 import type { Me, PlaybackSong } from '../protocol/types.ts';
 
 export type Management =
@@ -26,6 +27,7 @@ export interface AppBindings {
   account(): Me | null;
   catalog: Catalog;
   players: ReturnType<typeof createPlayers>;
+  playback(): PlaybackTarget;
   household: NowPlaying;
   lyrics: Lyrics;
   queue: Queue;

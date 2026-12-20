@@ -8,6 +8,7 @@ import {
 } from '../../client/queue.ts';
 import type { QueueItem } from '../../protocol/types.ts';
 import { useApp } from '../context.ts';
+import type { PlaybackQueue, PlaybackTarget } from '../../protocol/playback.ts';
 import { Icon } from '../primitives/Icon.tsx';
 import { Menu } from '../primitives/Menu.tsx';
 import { PlaybackArtwork } from './PlaybackArtwork.tsx';
@@ -19,11 +20,13 @@ function QueueRow(
     index: number;
     rows: QueueItem[];
     reorder?: boolean;
+    queue: PlaybackQueue;
     target: string | undefined;
     aim(id?: string): void;
   },
 ) {
-  const { queue, reportError } = useApp();
+  const { reportError } = useApp();
+  const queue = props.queue;
   const title = () => playbackTitle(props.item);
   const artist = () => playbackArtist(props.item);
   const duration = () =>
@@ -188,9 +191,21 @@ function QueueRow(
 }
 
 export function QueueList(props: { reorder?: boolean }) {
-  const { queue, players } = useApp();
+  const { playback } = useApp();
+  return (
+    <Show when={playback()} keyed>
+      {(target) => <TargetQueueList target={target} reorder={props.reorder} />}
+    </Show>
+  );
+}
+
+function TargetQueueList(props: {
+  target: PlaybackTarget;
+  reorder?: boolean;
+}) {
+  const { queue, state } = props.target;
   const rows = createMemo(() => queueRows(queue.state.page));
-  const label = () => queueLabel(players.state.player);
+  const label = () => queueLabel(props.target.state.player);
   const [target, setTarget] = createSignal<string>();
   onCleanup(() => queue.cancelDrag());
   const more = () => {
@@ -204,7 +219,10 @@ export function QueueList(props: { reorder?: boolean }) {
     >
       <header class='playback-section-heading'>
         <h3>{label()}</h3>
-        <Show when={players.state.selectedId} keyed>
+        <Show
+          when={props.target.kind === 'household' && state.selectedId}
+          keyed
+        >
           {(_) => <QueueMenu hasItems={!!queue.state.page?.total} />}
         </Show>
       </header>
@@ -241,6 +259,7 @@ export function QueueList(props: { reorder?: boolean }) {
                   <Show when={item()}>
                     {(entry) => (
                       <QueueRow
+                        queue={queue}
                         item={entry()}
                         index={index()}
                         rows={rows()}

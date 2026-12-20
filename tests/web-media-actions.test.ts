@@ -6,13 +6,15 @@ import {
 import type {
   EnqueueOptions,
   MediaReference,
-} from '../web/src/client/players.ts';
+} from '../web/src/protocol/playback.ts';
 import { windowRows } from '../web/src/ui/primitives/window-rows.ts';
 
 function fixture() {
   const reads: unknown[] = [];
-  const writes: { references: MediaReference[]; options: EnqueueOptions }[] =
-    [];
+  const writes: {
+    references: readonly MediaReference[];
+    options: EnqueueOptions;
+  }[] = [];
   const catalog: MediaActionCatalog = {
     album(id, scope) {
       reads.push(['album', id, scope]);
@@ -41,7 +43,7 @@ function fixture() {
     writes,
     capturePlayer() {
       return function enqueue(
-        references: MediaReference[],
+        references: readonly MediaReference[],
         options: EnqueueOptions,
       ) {
         writes.push({ references, options });

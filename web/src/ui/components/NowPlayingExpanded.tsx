@@ -58,9 +58,9 @@ function CrystalStage() {
 export function NowPlayingExpanded(
   props: { library(): void; collapse(): void },
 ) {
-  const { players } = useApp();
-  const player = () => players.state.player;
-  const position = usePlaybackPosition(player);
+  const { playback } = useApp();
+  const player = () => playback().state.player;
+  const position = usePlaybackPosition();
   const current = () => player()?.current;
   const title = () => playbackTitle(current());
   const song = () => {
