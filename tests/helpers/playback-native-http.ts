@@ -25,7 +25,10 @@ import type {
   AirplayCompletionResult,
   AirplayTimelineStream,
 } from '../../src/boots/airplay-profile.ts';
-import { createPlaybackSource } from '../../src/playback-source.ts';
+import {
+  createPlaybackSource,
+  type PlaybackPcm,
+} from '../../src/playback-source.ts';
 import { createRadioSource } from '../../src/radio-source.ts';
 import { createNetwork } from '../../src/lookups/net.ts';
 import { httpRadio } from './http-radio.ts';
@@ -69,6 +72,29 @@ export function holdOccurrenceAppend(source: bigint, frames: bigint) {
   };
 }
 
+type ReadHead = (next: PlaybackPcm['next']) => ReturnType<PlaybackPcm['next']>;
+
+export function interceptSourceHead(pcm: PlaybackPcm, readHead: ReadHead) {
+  let first = true;
+  return {
+    ...pcm,
+    get eof() {
+      return pcm.eof;
+    },
+    get acceptedFrames() {
+      return pcm.acceptedFrames;
+    },
+    [Symbol.asyncIterator]() {
+      return this;
+    },
+    next() {
+      if (!first) return pcm.next();
+      first = false;
+      return readHead(() => pcm.next());
+    },
+  };
+}
+
 export async function nativeHttpFixture(options: {
   pcm: Uint8Array;
   additionalPcm?: Uint8Array[];
@@ -94,6 +120,10 @@ export async function nativeHttpFixture(options: {
   ) => Promise<void>;
   decoderReturn?: (path: string, startMs: number) => Promise<void>;
   decoderHead?: (path: string) => void;
+  readSourceHead?: (
+    entry: QueueMedia,
+    next: PlaybackPcm['next'],
+  ) => ReturnType<PlaybackPcm['next']>;
   persist?: boolean;
   directory?: string;
   storeDir?: string;
@@ -421,7 +451,9 @@ export async function nativeHttpFixture(options: {
             },
           });
           if (pcm) sourceOrigins.push(pcm.originFrame);
-          return pcm;
+          const readHead = options.readSourceHead;
+          if (!pcm || !readHead) return pcm;
+          return interceptSourceHead(pcm, (next) => readHead(media, next));
         },
       };
       const nowPlaying = createNowPlaying(f.store);

@@ -1,5 +1,9 @@
 import { assert, assertEquals } from '@std/assert';
-import { nativeHttpFixture } from './helpers/playback-native-http.ts';
+import {
+  interceptSourceHead,
+  nativeHttpFixture,
+} from './helpers/playback-native-http.ts';
+import { fixturePlaybackPcm } from './helpers/decoded-pcm.ts';
 import type { AirplayTimelineStream } from '../src/boots/airplay-profile.ts';
 import type { CrossfadeRecord } from '../src/playback-mix.ts';
 import { decodeReceiverAudio } from './helpers/raop-audio-consumer.ts';
@@ -107,53 +111,102 @@ test('catalog compatibility waiting prevents an overlap at that boundary', async
   }
 });
 
-test('an incoming live source is never mixed into the healthy catalog tail', async () => {
-  const bytes = timelinePcm(22050 + 137);
-  const records: CrossfadeRecord[] = [];
-  const f = await nativeHttpFixture({
-    pcm: bytes,
-    web: 'live',
-    crossfadeMs: () => 100,
-    crossfadeObserved: (record) => records.push(record),
-    resolveSource: (_reference, resolve) => resolve(),
-  });
-  try {
-    const c = await timelineControl(f);
-    const response = await f.fixture.json(
-      '/api/v1/players/1/queue/items',
-      'POST',
-      {
-        references: [{ kind: 'song', id: f.songIds[0] }, {
-          kind: 'station',
-          id: 'live-B',
-        }],
-      },
-      c.credential,
-    );
-    assertEquals(response.status, 201, await response.text());
-    await c.command('play');
-    await timelineUntil(
-      'healthy A completes before live failure policy',
-      () =>
-        f.completions.some((r) => r.source === 1n && r.status === 'complete'),
-    );
-    assertEquals(records.map((r) => [r.appliedFrames, r.reason]), [[
-      0n,
-      'ineligible',
-    ]]);
-    assertEquals(
-      f.audio.scheduledRealAudio(
-        f.receiver.sessions[0],
-        f.receiver.nowMs(),
-        0,
-        true,
-      ),
-      bytes,
-    );
-  } finally {
-    await f.close();
+Deno.test('source head interception runs only on the first read', async () => {
+  async function* chunks() {
+    yield timelinePcm(1);
+    yield timelinePcm(2);
   }
+  let reads = 0;
+  const pcm = interceptSourceHead(fixturePlaybackPcm(chunks()), (next) => {
+    reads++;
+    return next();
+  });
+  const frames = [];
+  for await (const bytes of pcm) {
+    frames.push(bytes);
+    pcm.accept(bytes, BigInt(bytes.length / 4));
+  }
+  assertEquals(frames, [timelinePcm(1), timelinePcm(2)]);
+  assertEquals(reads, 1);
+  assertEquals(pcm.acceptedFrames, 3n);
+  assert(pcm.eof);
 });
+
+for (const order of ['late', 'ready'] as const) {
+  test(`an incoming live source (${order}) is never mixed into the healthy catalog tail`, async () => {
+    const bytes = timelinePcm(22050 + 137);
+    const records: CrossfadeRecord[] = [];
+    const releaseB = Promise.withResolvers<void>();
+    const bReady = Promise.withResolvers<void>();
+    const f = await nativeHttpFixture({
+      pcm: bytes,
+      web: 'live',
+      crossfadeMs: () => 100,
+      crossfadeObserved: (record) => records.push(record),
+      resolveSource: (_reference, resolve) => resolve(),
+      async readSourceHead(entry, next) {
+        if (entry.facts.kind === 'song') {
+          if (order === 'ready') await bReady.promise;
+          return await next();
+        }
+        if (order === 'late') await releaseB.promise;
+        const head = await next();
+        assert(
+          !head.done && head.value.length > 0,
+          'B has a real decoded head',
+        );
+        // In the ready order A hasn't even received its first chunk. Its body
+        // writes and EOF cannot race the completion of this head read.
+        bReady.resolve();
+        return head;
+      },
+    });
+    try {
+      const c = await timelineControl(f);
+      const response = await f.fixture.json(
+        '/api/v1/players/1/queue/items',
+        'POST',
+        {
+          references: [{ kind: 'song', id: f.songIds[0] }, {
+            kind: 'station',
+            id: 'live-B',
+          }],
+        },
+        c.credential,
+      );
+      assertEquals(response.status, 201, await response.text());
+      await c.command('play');
+      if (order === 'late') {
+        await timelineUntil('A seals solo', () => f.key?.source === 1n);
+        assertEquals(records, []);
+        releaseB.resolve();
+      }
+      await timelineUntil(
+        'healthy A completes before live failure policy',
+        () =>
+          records.length > 0 && f.ackStates.length > 0 &&
+          f.completions.some((r) => r.source === 1n && r.status === 'complete'),
+      );
+      assertEquals(records.map((r) => [r.appliedFrames, r.reason]), [[
+        0n,
+        order === 'late' ? 'incoming-not-ready' : 'ineligible',
+      ]]);
+      assertEquals(
+        await f.audio.scheduledRealAudio(
+          f.receiver.sessions[0],
+          { settle: 'clockUncertainty', nowMs: f.receiver.nowMs },
+          0,
+          true,
+        ),
+        bytes,
+      );
+    } finally {
+      releaseB.resolve();
+      bReady.resolve();
+      await f.close();
+    }
+  });
+}
 
 for (const phase of ['before', 'during', 'after'] as const) {
   for (
