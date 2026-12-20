@@ -104,6 +104,71 @@ Deno.test('Web queue drops drifted pages including current-only changes; no stal
   assertEquals(queue.state.page?.version, 7);
 });
 
+Deno.test('Web queue refresh publishes all loaded ranges together, even on the same snapshot', async () => {
+  const fixture = playbackFixture();
+  const queue = createQueue(fixture);
+  const later = `${path}?view=upNext&offset=2`;
+  const initial = page();
+  const tail = {
+    ...initial,
+    offset: 2,
+    items: initial.items.map((item, i) => ({
+      ...item,
+      entryId: `later-${i}`,
+      position: item.position + 2,
+    })),
+  };
+  function titled(data: QueuePage, title: string): QueuePage {
+    const items = data.items.map((item) =>
+      item.kind === 'song' ? { ...item, song: { ...item.song, title } } : item
+    );
+    return { ...data, items };
+  }
+  function titles() {
+    return queue.state.page?.items.map((item) =>
+      item.kind === 'song' ? item.song.title : item.media.title
+    );
+  }
+  const start = queue.show('home');
+  fixture.take(first).reply(titled(initial, 'old first'));
+  await start;
+  const more = queue.more();
+  fixture.take(later).reply(titled(tail, 'old later'));
+  await more;
+  fixture.reconnect();
+  fixture.take(first).reply(titled(initial, 'new first'));
+  await settled();
+  assertEquals(titles(), [
+    'old first',
+    'old first',
+    'old later',
+    'old later',
+  ]);
+  fixture.take(later).reply(titled(tail, 'new later'));
+  await settled();
+  assertEquals(titles(), [
+    'new first',
+    'new first',
+    'new later',
+    'new later',
+  ]);
+
+  queue.beginDrag('later-0');
+  const refresh = queue.refresh();
+  fixture.take(first).reply(titled(initial, 'partial'));
+  await settled();
+  fixture.take(later).reply({ ...tail, currentEntryId: 'duplicate' });
+  await settled();
+  assertEquals(queue.state.dragging, null);
+  assertEquals(titles()?.[0], 'new first');
+  const shrank = { ...initial, total: 2, currentEntryId: 'duplicate' };
+  fixture.take(first).reply(titled(shrank, 'latest'));
+  await refresh;
+  assertEquals(queue.state.page?.currentEntryId, 'duplicate');
+  assertEquals(titles(), ['latest', 'latest']);
+  assertEquals(fixture.calls.length, 0);
+});
+
 Deno.test('Web queue versioned move and clear, ID-only delete, and 409 reload without replay', async () => {
   const fixture = playbackFixture();
   const queue = createQueue(fixture);

@@ -509,6 +509,71 @@ Deno.test('Web search: debounce fences superseded replies and paging merges only
   catalog.dispose();
 });
 
+Deno.test('Web search invalidation rereads each loaded group before publishing and fences query changes', async () => {
+  const { catalog, clock, take, calls, start, change } = catalogFixture();
+  await start();
+  const search = catalog.search();
+  const query = { query: 'Jazz', libraryId: 'a' };
+  const later = {
+    ...query,
+    songOffset: '1',
+    artistLimit: '1',
+    albumLimit: '1',
+  };
+  search.set('Jazz', ['a']);
+  clock.tick(250);
+  take('search', query).reply(results('first'));
+  await settle();
+  const more = search.more('songs');
+  const second = results('second');
+  take('search', later).reply({
+    ...second,
+    songs: { ...second.songs, offset: 1 },
+  });
+  await more;
+
+  function invalidate() {
+    change({ personal: { ids: ['s'], aspects: ['star'] } });
+    take('libraries').reply({ libraries: [] });
+    take('search', query).reply(results('fresh'));
+  }
+  invalidate();
+  await settle();
+  assertEquals(search.state.data?.songs.songs.map(({ id }) => id), [
+    'first-song',
+    'second-song',
+  ]);
+  const tail = results('fresh-tail');
+  take('search', { ...later, songLimit: '1' }).reply({
+    ...tail,
+    songs: { ...tail.songs, offset: 1 },
+  });
+  await settle();
+  assertEquals(search.state.data?.songs.songs.map(({ id }) => id), [
+    'fresh-song',
+    'fresh-tail-song',
+  ]);
+  assertEquals(search.state.data?.albums.albums.map(({ id }) => id), [
+    'fresh-album',
+  ]);
+
+  invalidate();
+  await settle();
+  const outdated = take('search', { ...later, songLimit: '1' });
+  search.set('Soul', ['a']);
+  assert(outdated.options.signal?.aborted);
+  clock.tick(250);
+  take('search', { ...query, query: 'Soul' }).reply(results('new'));
+  outdated.reply({ ...tail, songs: { ...tail.songs, offset: 1 } });
+  await settle();
+  assertEquals(search.state.data?.songs.songs.map(({ id }) => id), [
+    'new-song',
+  ]);
+  assertEquals(calls.length, 0);
+  search.dispose();
+  catalog.dispose();
+});
+
 function player(id: string, queueVersion = 11): PlayerDetails {
   return {
     id,

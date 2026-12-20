@@ -65,7 +65,17 @@ export function queueMovePosition(
 
 function sameSnapshot(left: QueuePage, right: QueuePage): boolean {
   return left.version === right.version &&
-    left.currentEntryId === right.currentEntryId;
+    left.currentEntryId === right.currentEntryId &&
+    left.view === right.view && left.startIndex === right.startIndex &&
+    left.total === right.total;
+}
+
+function appendPage(before: QueuePage, next: QueuePage): QueuePage | undefined {
+  if (
+    !sameSnapshot(before, next) || next.offset !== before.items.length ||
+    !next.items.length
+  ) return;
+  return { ...before, items: [...before.items, ...next.items] };
 }
 
 type QueueView = QueuePage['view'];
@@ -113,7 +123,7 @@ export function createQueue(ports: {
     });
   }
 
-  async function load(append = false): Promise<void> {
+  async function load(append = false, retainedDepth = 0): Promise<void> {
     const id = playerId;
     if (!id || generation !== api.generation) return;
     const before = store.state.page;
@@ -123,28 +133,49 @@ export function createQueue(ports: {
     read?.abort();
     const request = read = new AbortController();
     const current = () => read === request && generation === api.generation;
+    async function readWindow(depth: number): Promise<QueuePage | undefined> {
+      const initial = await getPage(id!, 0, request.signal);
+      if (!current()) return;
+      let page = initial.data;
+      if (before && !sameSnapshot(before, page)) {
+        store.update({ dragging: null });
+      }
+      while (page.items.length < Math.min(depth, page.total)) {
+        const { data } = await getPage(id!, page.items.length, request.signal);
+        if (!current()) return;
+        const joined = appendPage(page, data);
+        if (!joined) return;
+        page = joined;
+      }
+      return page;
+    }
     store.update({ loading: true, error: null });
     try {
-      const { data } = await getPage(
-        id,
-        append ? before!.items.length : 0,
-        request.signal,
-      );
-      if (!current()) return;
-      const changed = before && !sameSnapshot(before, data);
-      if (changed && append) {
-        store.update({ page: null, dragging: null });
-        await load();
-        return;
+      const depth = before?.items.length ?? retainedDepth;
+      if (append && before) {
+        const { data } = await getPage(id, depth, request.signal);
+        if (!current()) return;
+        const page = appendPage(before, data);
+        if (page) {
+          store.update({ page });
+          return;
+        }
+        store.update({ dragging: null });
       }
-      // An invalidation that leaves version and current untouched need not discard loaded rows.
-      const page = append
-        ? { ...before!, items: [...before!.items, ...data.items] }
-        : before && sameSnapshot(before, data) &&
-            before.items.length > data.items.length
-        ? before
-        : data;
-      store.update(changed ? { page, dragging: null } : { page });
+      let page = await readWindow(depth);
+      if (!current()) return;
+      if (!page) {
+        // Never splice rows across snapshots, even if only playback advanced.
+        store.update({ dragging: null });
+        page = await readWindow(depth);
+        if (!current()) return;
+        if (!page) throw new Error('Queue changed while refreshing.');
+      }
+      store.update(
+        before && !sameSnapshot(before, page)
+          ? { page, dragging: null }
+          : { page },
+      );
     } catch (error) {
       if (current()) store.update({ error });
     } finally {
@@ -183,6 +214,7 @@ export function createQueue(ports: {
       priority: 'interactive',
     });
     store.update({ writing: true, conflicted: false, dragging: null });
+    let retainedDepth = 0;
     try {
       await pending;
       return current() ? 'applied' : undefined;
@@ -192,11 +224,12 @@ export function createQueue(ports: {
         !(error instanceof ApiError && error.status === 409 &&
           error.code === 'queue_conflict')
       ) throw error;
+      retainedDepth = store.state.page?.items.length ?? 0;
       store.update({ conflicted: true, page: null, dragging: null });
       return 'conflict';
     } finally {
       if (current()) {
-        await load();
+        await load(false, retainedDepth);
         if (current()) store.update({ writing: false });
       }
     }
@@ -358,7 +391,7 @@ export function createQueue(ports: {
       return store.state;
     },
     show,
-    refresh: load,
+    refresh: () => load(),
     more: () => load(true),
     move,
     remove,

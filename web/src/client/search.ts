@@ -91,6 +91,22 @@ export function loadedCount(data: SearchResults, group: SearchGroup): number {
   }
 }
 
+function pageParams(
+  window: (
+    group: SearchGroup,
+  ) => { offset: number; limit?: number } | undefined,
+): QueryParams {
+  const params: QueryParams = {};
+  for (const group of searchGroups) {
+    const prefix = group.slice(0, -1);
+    const page = window(group);
+    if (page) params[`${prefix}Offset`] = page.offset;
+    const limit = page ? page.limit : 1;
+    if (limit !== undefined) params[`${prefix}Limit`] = limit;
+  }
+  return params;
+}
+
 export function createSearch(ports: {
   api: ApiClient;
   factory: StateFactory;
@@ -126,17 +142,47 @@ export function createSearch(ports: {
     function current(): boolean {
       return generation === api.generation && requests.get(key) === read;
     }
-    try {
+    const scope = { query, libraryId };
+    async function fetchPage(params: QueryParams): Promise<SearchResults> {
       const { data, url } = await api.request<SearchResults>(
-        catalogUrl('/search', {
-          query,
-          libraryId,
-          ...params,
-        }),
+        catalogUrl('/search', { ...scope, ...params }),
         { signal: read.signal },
       );
+      return resolveResults(data, url);
+    }
+    try {
+      const before = store.state.data;
+      let result = await fetchPage(params);
       if (!current()) return;
-      const result = resolveResults(data, url);
+      if (key === 'all' && before) {
+        const initial = result;
+        while (true) {
+          const offsets = new Map<SearchGroup, number>();
+          const nextParams = pageParams((group) => {
+            const offset = loadedCount(result, group);
+            const depth = Math.min(
+              loadedCount(before, group),
+              result[group].total,
+            );
+            if (offset >= depth) return;
+            offsets.set(group, offset);
+            return {
+              offset,
+              limit: Math.min(depth - offset, initial[group].limit),
+            };
+          });
+          if (!offsets.size) break;
+          const next = await fetchPage(nextParams);
+          if (!current()) return;
+          for (const [group, offset] of offsets) {
+            if (
+              next[group].offset !== offset ||
+              (!loadedCount(next, group) && offset < next[group].total)
+            ) throw new Error('Search results changed while refreshing.');
+            result = appendResults(result, next, group);
+          }
+        }
+      }
       const previous = store.state.data;
       store.update({
         data: key === 'all' || !previous
@@ -149,9 +195,11 @@ export function createSearch(ports: {
       if (current()) {
         requests.delete(key);
         if (key === 'all') store.update({ busy: false });
-        else {store.update({
+        else {
+          store.update({
             loading: { ...store.state.loading, [key]: false },
-          });}
+          });
+        }
       }
     }
   }
@@ -184,17 +232,14 @@ export function createSearch(ports: {
     if (!data || busy || requests.has(group)) return;
     const offset = loadedCount(data, group);
     if (offset >= data[group].total) return;
-    const params: QueryParams = {};
-    for (const name of searchGroups) {
-      const prefix = name.slice(0, -1);
-      if (name === group) params[`${prefix}Offset`] = offset;
-      else params[`${prefix}Limit`] = 1;
-    }
     store.update({
       loading: { ...store.state.loading, [group]: true },
       error: null,
     });
-    return request(group, params);
+    return request(
+      group,
+      pageParams((name) => name === group ? { offset } : undefined),
+    );
   }
 
   const unwatch = ports.watch(refresh, reset);
