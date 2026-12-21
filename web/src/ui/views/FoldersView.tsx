@@ -1,7 +1,8 @@
-import { createSignal, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { ShellRoute } from '../../client/shell.ts';
 import type { Folder } from '../../protocol/catalog.ts';
 import type { Page } from '../../protocol/types.ts';
+import { folderPageControls } from '../components/folder-paging.ts';
 import { LibraryFilter } from '../components/LibraryFilter.tsx';
 import {
   MediaItemActions,
@@ -42,33 +43,38 @@ function FolderPager<T>(
     go(offset: number): void;
   },
 ) {
+  const controls = createMemo(() =>
+    folderPageControls(props.page, props.items.length)
+  );
   return (
-    <Show when={props.page.total > props.page.limit}>
-      <div
-        class='folder-pager'
-        role='group'
-        aria-label={`Browse ${props.label}`}
-      >
-        <Button
-          disabled={props.busy || props.page.offset === 0}
-          onClick={() =>
-            props.go(Math.max(0, props.page.offset - props.page.limit))}
+    <Show when={controls()}>
+      {(page) => (
+        <div
+          class='folder-pager'
+          role='group'
+          aria-label={`Browse ${props.label}`}
         >
-          Previous {props.label}
-        </Button>
-        <span class='tnum line-label'>
-          {props.page.offset + 1}-{props.page.offset + props.items.length} of
-          {' '}
-          {props.page.total}
-        </span>
-        <Button
-          disabled={props.busy ||
-            props.page.offset + props.items.length >= props.page.total}
-          onClick={() => props.go(props.page.offset + props.items.length)}
-        >
-          Next {props.label}
-        </Button>
-      </div>
+          <Button
+            disabled={props.busy || page().previous === undefined}
+            onClick={() => {
+              const offset = page().previous;
+              if (offset !== undefined) props.go(offset);
+            }}
+          >
+            Previous {props.label}
+          </Button>
+          <span class='tnum line-label'>{page().range}</span>
+          <Button
+            disabled={props.busy || page().next === undefined}
+            onClick={() => {
+              const offset = page().next;
+              if (offset !== undefined) props.go(offset);
+            }}
+          >
+            Next {props.label}
+          </Button>
+        </div>
+      )}
     </Show>
   );
 }

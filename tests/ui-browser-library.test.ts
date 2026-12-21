@@ -1149,6 +1149,51 @@ async function verifyMenus(browser: Browser, fixture: string) {
   await browser.evaluate(`document.querySelector(${q(grid)}).scrollTop = 0`);
 }
 
+async function verifyFolderPager(browser: Browser) {
+  const songs = '.song-table[aria-label="Songs in this folder"]';
+  const pager = '.folder-pager[aria-label="Browse songs"]';
+  await browser.evaluate(`(() => {
+    const original = window.fetch;
+    let shrunk = false;
+    window.restoreFolderFetch = () => { window.fetch = original; };
+    window.fetch = async (input, init) => {
+      const url = new URL(input, location.href);
+      if (!url.pathname.endsWith('/api/v1/folders') || url.searchParams.get('path') !== ${
+    q(`${artistName}/${albumTitle}`)
+  }) return original(input, init);
+      url.searchParams.set('songLimit', '1');
+      const response = await original(url.href, init);
+      if (!response.ok) return response;
+      const data = await response.json();
+      // Model the last track being removed by the time Next reads its page.
+      if (data.songs.offset > 0) shrunk = true;
+      if (shrunk) {
+        data.songs.total = 1;
+        if (data.songs.offset > 0) data.songs.songs = [];
+      }
+      return Response.json(data);
+    };
+  })()`);
+  try {
+    await click(
+      browser,
+      `.folder-entries .folder-link[title=${q(albumTitle)}]`,
+    );
+    await text(browser, songs, firstSong);
+    await click(browser, `${pager} button:last-child:enabled`);
+    await browser.poll(`!document.querySelector(${q(songs)})`);
+    await text(browser, `${pager} span`, '0 of 1');
+    await browser.poll(
+      `!!document.querySelector(${q(`${pager} button:last-child:disabled`)})`,
+    );
+    await click(browser, `${pager} button:first-child:enabled`);
+    await text(browser, songs, firstSong);
+    await browser.poll(`!document.querySelector(${q(pager)})`);
+  } finally {
+    await browser.evaluate('window.restoreFolderFetch()');
+  }
+}
+
 async function verifyRoutes(browser: Browser) {
   await click(browser, `.album-card-caption a[title=${q(albumTitle)}]`);
   await text(browser, '#screen-heading', albumTitle);
@@ -1205,6 +1250,9 @@ async function verifyRoutes(browser: Browser) {
   await browser.evaluate('history.forward()');
   await text(browser, '.song-table', secondSong);
   assertEquals(await browser.evaluate('location.hash'), folderHash);
+  await browser.evaluate('history.back()');
+  await text(browser, '.folder-entries', albumTitle);
+  await verifyFolderPager(browser);
   await fill(browser, 'input[name=query]', firstSong);
   await click(browser, 'button[aria-label="Search library"]');
   await text(browser, '#screen-heading', 'Search');
