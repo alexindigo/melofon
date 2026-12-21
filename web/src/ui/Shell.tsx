@@ -20,7 +20,7 @@ import { wrapBoundaryTab } from './primitives/focus-boundary.ts';
 import { Icon, type IconName } from './primitives/Icon.tsx';
 import { IconButton } from './primitives/Button.tsx';
 import { Screen } from './primitives/Screen.tsx';
-import { ToastHost } from './primitives/ToastHost.tsx';
+import { AppNotice } from './components/AppNotice.tsx';
 import { AlbumsView } from './views/AlbumsView.tsx';
 import { AlbumDetailView } from './views/AlbumDetailView.tsx';
 import { ArtistsView } from './views/ArtistsView.tsx';
@@ -472,7 +472,9 @@ export function Shell(props: {
       </div>
       <div class='shell-drawer-background' inert={props.drawer}>
         {props.children}
-        <ToastHost message={app.notice()} dismiss={() => app.setNotice(null)} />
+        <Show when={!props.expanded}>
+          <AppNotice />
+        </Show>
       </div>
     </div>
   );

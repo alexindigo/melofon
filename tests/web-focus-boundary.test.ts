@@ -1,5 +1,40 @@
 import { assertEquals } from '@std/assert';
-import { wrapBoundaryTab } from '../web/src/ui/primitives/focus-boundary.ts';
+import {
+  boundaryStops,
+  wrapBoundaryTab,
+} from '../web/src/ui/primitives/focus-boundary.ts';
+
+Deno.test('boundary stops follow visible sequential controls, including an added notice', () => {
+  function candidate(
+    { tabIndex = 0, disabled = false, inert = false, visible = true } = {},
+  ) {
+    return {
+      tabIndex,
+      focus() {},
+      matches: () => disabled,
+      closest: () => inert ? {} : null,
+      checkVisibility: () => visible,
+    };
+  }
+  const first = candidate();
+  const last = candidate();
+  const notice = candidate();
+  const unavailable = [
+    candidate({ tabIndex: -1 }),
+    candidate({ disabled: true }),
+    candidate({ inert: true }),
+    candidate({ visible: false }),
+  ];
+  assertEquals(boundaryStops(unavailable), [undefined, undefined]);
+  assertEquals(boundaryStops([...unavailable, first, last, ...unavailable]), [
+    first,
+    last,
+  ]);
+  assertEquals(boundaryStops([first, last, ...unavailable, notice]), [
+    first,
+    notice,
+  ]);
+});
 
 Deno.test('wrapBoundaryTab owns only unhandled Tabs at the boundary', () => {
   const events: string[] = [];

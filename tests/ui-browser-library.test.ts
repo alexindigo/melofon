@@ -1766,6 +1766,7 @@ for (const prefix of ['', '/music']) {
                 resize(page, width, height),
               escape: () => key(page, 'Escape'),
               arrow: (name: 'ArrowUp' | 'ArrowDown') => key(page, name),
+              tab: (reverse = false) => key(page, 'Tab', reverse ? 8 : 0),
               readPlayer: async () =>
                 (await request<{ player: PlayerDetails }>(player)).player,
               request,

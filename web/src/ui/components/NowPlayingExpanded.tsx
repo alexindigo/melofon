@@ -2,7 +2,12 @@ import { createEffect, createSignal, Show } from 'solid-js';
 import { playbackArtist, playbackTitle } from '../../client/players.ts';
 import { useApp } from '../context.ts';
 import { Button, IconButton } from '../primitives/Button.tsx';
+import {
+  boundaryStops,
+  wrapBoundaryTab,
+} from '../primitives/focus-boundary.ts';
 import { Icon } from '../primitives/Icon.tsx';
+import { AppNotice } from './AppNotice.tsx';
 import { BookmarksControl } from './BookmarksControl.tsx';
 import { MediaItemActions } from './LibraryParts.tsx';
 import { LyricsView } from './LyricsView.tsx';
@@ -72,7 +77,20 @@ export function NowPlayingExpanded(
   const album = () => song()?.albumLabel ?? song()?.albumName;
   const [showLyrics, setShowLyrics] = createSignal(false);
   let heading!: HTMLHeadingElement;
-  createEffect(() => true, () => heading.focus({ preventScroll: true }));
+  function focusHeading(): void {
+    heading.focus({ preventScroll: true });
+  }
+  createEffect(() => true, focusHeading);
+
+  function wrapFocus(event: KeyboardEvent & { currentTarget: HTMLElement }) {
+    if (event.key !== 'Tab' || event.defaultPrevented) return;
+    const [first, last] = boundaryStops(
+      event.currentTarget.querySelectorAll<HTMLElement>(
+        'a[href], button, input, select, textarea, [tabindex]',
+      ),
+    );
+    wrapBoundaryTab(event, document.activeElement, first, last);
+  }
 
   return (
     <section
@@ -81,6 +99,7 @@ export function NowPlayingExpanded(
       role='dialog'
       aria-modal='true'
       aria-labelledby='now-playing-title'
+      onKeyDown={wrapFocus}
     >
       <CrystalStage />
       <header class='expanded-heading'>
@@ -171,6 +190,7 @@ export function NowPlayingExpanded(
           </Show>
         </div>
       </div>
+      <AppNotice onDismiss={focusHeading} />
     </section>
   );
 }

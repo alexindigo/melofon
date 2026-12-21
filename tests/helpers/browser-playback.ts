@@ -29,6 +29,7 @@ interface Fixture {
   text(selector: string, wanted: string): Promise<void>;
   resize(width: number, height: number): Promise<void>;
   escape(): Promise<void>;
+  tab(reverse?: boolean): Promise<void>;
   arrow(name: 'ArrowUp' | 'ArrowDown'): Promise<void>;
   readPlayer(): Promise<PlayerDetails>;
   request<T = void>(path: string, method?: string, body?: unknown): Promise<T>;
@@ -711,6 +712,60 @@ export async function captureCompact(f: CompactFixture) {
   await f.escape();
 }
 
+async function verifyExpandedNotice(f: Fixture, expanded: string) {
+  const { browser } = f;
+  const path = `${f.base}/players/${encodeURIComponent(f.active.id)}`;
+  const dismiss = 'button[aria-label="Dismiss notice"]';
+  const first = `${expanded} .expanded-library`;
+  await browser.evaluate(`(() => {
+    const original = window.fetch;
+    window.restoreNoticeFetch = () => { window.fetch = original; };
+    window.fetch = (url, init) => {
+      if (init?.method === 'PATCH' && new URL(url, location.href).pathname === ${
+    q(path)
+  }) {
+        return Promise.resolve(Response.json({code: 'shuffle_failed', message: 'Test shuffle failure'}, {status: 503}));
+      }
+      return original(url, init);
+    };
+  })()`);
+  try {
+    await f.click(`${expanded} button[aria-label="Shuffle"]:enabled`);
+    await f.text('.toast', 'Test shuffle failure');
+    await browser.evaluate(`document.querySelector(${q(dismiss)}).focus()`);
+    assertEquals(
+      await browser.evaluate(
+        `document.activeElement.closest('[role=dialog]')?.id ?? null`,
+      ),
+      'now-playing',
+    );
+    await f.tab();
+    await browser.poll(`document.activeElement.matches(${q(first)})`);
+    await f.tab(true);
+    await browser.poll(`document.activeElement.matches(${q(dismiss)})`);
+    await f.click(dismiss);
+    await browser.poll(
+      `!document.querySelector(${
+        q(dismiss)
+      }) && document.activeElement.matches(${q(`${expanded} h2`)})`,
+    );
+    await browser.evaluate(`document.querySelector(${q(first)}).focus()`);
+    await f.tab(true);
+    await browser.poll(
+      `document.activeElement.matches(${
+        q(`${expanded} .speaker-rooms .range-control`)
+      }) ||
+      document.activeElement.matches(${
+        q(`${expanded} .speaker-rooms button`)
+      })`,
+    );
+    await f.tab();
+    await browser.poll(`document.activeElement.matches(${q(first)})`);
+  } finally {
+    await browser.evaluate('window.restoreNoticeFetch()');
+  }
+}
+
 async function verifyTimelineStates(f: Fixture, expanded: string) {
   const { browser } = f;
   const path = `${f.base}/players/${encodeURIComponent(f.active.id)}`;
@@ -1030,5 +1085,6 @@ export async function verifyExpanded(f: CompactFixture) {
     await f.resize(1920, 1200);
   }
   await verifyTimelineStates(f, expanded);
+  await verifyExpandedNotice(f, expanded);
   await f.click(`${expanded} .expanded-library`);
 }
