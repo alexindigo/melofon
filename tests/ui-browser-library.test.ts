@@ -1121,7 +1121,7 @@ async function verifyRoutes(browser: Browser) {
   await text(browser, '.song-table', firstSong);
   const inspector = '.song-table tbody tr:first-child button.secondary-action';
   await text(browser, inspector, 'Details');
-  await assertButtonName(browser, inspector, `Inspect ${firstSong}`);
+  await assertButtonName(browser, inspector, `Details for ${firstSong}`);
   await click(browser, inspector);
   await assertButtonName(browser, 'dialog:modal .icon-button', 'Close dialog');
   assertEquals(

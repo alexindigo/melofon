@@ -84,18 +84,19 @@ function SongFacts(props: { id: string }) {
 
 function SongInspector(props: { song: Song }) {
   const [opened, setOpened] = createSignal(false);
+  const details = 'Details';
   return (
     <Dialog
       title={props.song.label}
       trigger={(open) => (
         <Button
-          aria-label={`Inspect ${props.song.label}`}
+          aria-label={`${details} for ${props.song.label}`}
           onClick={(event) => {
             open(event.currentTarget);
             setOpened(true);
           }}
         >
-          Details
+          {details}
         </Button>
       )}
     >
