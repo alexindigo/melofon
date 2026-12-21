@@ -1,0 +1,1416 @@
+import { assert, assertEquals } from '@std/assert';
+import { decodeBase64 } from '@std/encoding/base64';
+import dgram from 'node:dgram';
+import { dnsQuestions } from '../src/mdns.ts';
+import { startServer } from '../src/server.ts';
+import type { Share } from '../web/src/client/shares.ts';
+import type {
+  Episode,
+  Playlist,
+  Podcast,
+  QueuePage,
+  RadioStation,
+  Song,
+} from '../web/src/protocol/types.ts';
+import type { VideoDiscovery } from '../web/src/protocol/video.ts';
+import {
+  browserIngress,
+  browserTestsIgnored,
+  chromium,
+  closeBrowserIngress,
+} from './helpers/browser.ts';
+import { reservePorts } from './helpers/ports.ts';
+import { startFakeRaop } from './helpers/fake-raop.ts';
+import { airplayAnswer } from './mdns-builder.ts';
+
+type Browser = Awaited<ReturnType<typeof chromium>>;
+const origin = 'http://melofon.home';
+const prefix = '/music';
+const apiRoot = `${prefix}/api/v1`;
+const q = JSON.stringify;
+const main = 'main.main-region';
+const sidebar = 'nav[aria-label="Playlists"]';
+const modal = 'dialog[open]';
+const menu = '.surface-popover:popover-open';
+
+async function capture(browser: Browser, screen: string) {
+  const output = Deno.env.get('MELOFON_COLLECTION_SCREENSHOTS');
+  if (!output) return;
+  await browser.send('Emulation.setDeviceMetricsOverride', {
+    width: 1440,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  const dismiss = 'button[aria-label="Dismiss notice"]';
+  if (await browser.evaluate(`!!document.querySelector(${q(dismiss)})`)) {
+    await click(browser, dismiss);
+  }
+  await browser.evaluate(`new Promise(resolve => {
+    document.querySelector('.catalog-scroll')?.scrollTo(0, 0);
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve(null)));
+  })`);
+  const png = await browser.send<{ data: string }>('Page.captureScreenshot', {
+    format: 'png',
+    captureBeyondViewport: false,
+  });
+  await Deno.writeFile(`${output}/${screen}.png`, decodeBase64(png.data));
+}
+
+async function point(browser: Browser, selector: string) {
+  return await browser.evaluate<{ x: number; y: number }>(`(() => {
+    const target = document.querySelector(${q(selector)});
+    target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const box = target.getBoundingClientRect();
+    const x = box.left + box.width / 2, y = box.top + box.height / 2;
+    const hit = document.elementFromPoint(x, y);
+    if (!target.contains(hit)) throw Error('Not hit-testable: ' + ${
+    q(selector)
+  } + ' at ' + x + ',' + y + '; hit=' + hit?.outerHTML.slice(0, 200)
+    + '; open dialog=' + document.querySelector('dialog[open] h2')?.textContent);
+    return { x, y };
+  })()`);
+}
+
+async function click(browser: Browser, selector: string) {
+  await browser.poll(
+    `!!document.querySelector(${q(selector)})?.getClientRects().length`,
+  );
+  const at = await point(browser, selector);
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await browser.send('Input.dispatchMouseEvent', {
+      ...at,
+      type,
+      button: 'left',
+      clickCount: 1,
+    });
+  }
+}
+
+async function button(browser: Browser, scope: string, text: string) {
+  // Match the visible action's text, then use the normal hit-tested click path.
+  const selector = `${scope} button`;
+  const find = `[...document.querySelectorAll(${
+    q(selector)
+  })].find(b => b.textContent.trim() === ${
+    q(text)
+  } && !b.disabled && b.getClientRects().length)`;
+  await browser.poll(`!!(${find})`);
+  const target = '[data-collections-click]';
+  await browser.evaluate(
+    `(${find}).setAttribute('data-collections-click', '')`,
+  );
+  try {
+    await click(browser, target);
+  } finally {
+    await browser.evaluate(
+      `document.querySelector(${
+        q(target)
+      })?.removeAttribute('data-collections-click')`,
+    );
+  }
+}
+
+async function fill(
+  browser: Browser,
+  scope: string,
+  name: string,
+  text: string,
+) {
+  const field = `${scope} [name="${name}"]`;
+  await click(browser, field);
+  await browser.evaluate(`document.querySelector(${q(field)}).select()`);
+  if (text) await browser.send('Input.insertText', { text });
+  else {
+    for (const type of ['rawKeyDown', 'keyUp']) {
+      await browser.send('Input.dispatchKeyEvent', {
+        type,
+        key: 'Backspace',
+        code: 'Backspace',
+        windowsVirtualKeyCode: 8,
+      });
+    }
+  }
+  await browser.poll(
+    `document.querySelector(${q(field)})?.value === ${q(text)}`,
+  );
+}
+
+async function read<T>(
+  browser: Browser,
+  path: string,
+  root = apiRoot,
+): Promise<T> {
+  return await browser.evaluate<T>(
+    `fetch(${q(`${root}${path}`)}).then(async r => {
+    if (!r.ok) throw Error(r.status + ' ' + ${q(path)});
+    return await r.json();
+  })`,
+  );
+}
+
+async function waitForSavedQueue(browser: Browser, ids: string[]) {
+  await browser.poll(
+    `fetch(${
+      q(`${apiRoot}/me/queue`)
+    }).then(r => r.json()).then(d => JSON.stringify(d.queue?.songIds) === ${
+      q(JSON.stringify(ids))
+    })`,
+  );
+}
+
+async function heading(browser: Browser, title: string) {
+  await browser.poll(
+    `document.getElementById('screen-heading')?.textContent === ${q(title)}`,
+  );
+}
+
+async function expectOrder(browser: Browser, ids: string[], labels: string[]) {
+  await browser.poll(
+    `JSON.stringify([...document.querySelectorAll('[aria-label="Playlist tracks"] tbody tr button[aria-label^="Reorder "]')].map(b => b.getAttribute('aria-label'))) === ${
+      q(JSON.stringify(
+        labels.map((s, i) => `Reorder ${s} at position ${i + 1}`),
+      ))
+    }`,
+  );
+  const id = await browser.evaluate<string>(
+    'decodeURIComponent(location.hash.split("/").at(-1))',
+  );
+  assertEquals(
+    (await read<{ songs: Song[] }>(
+      browser,
+      `/playlists/${encodeURIComponent(id)}/songs`,
+    )).songs.map((s) => s.id),
+    ids,
+  );
+}
+
+async function seedTracks(root: string) {
+  const media = `${root}/media`;
+  await Deno.mkdir(media);
+  for (const [index, title] of ['First Light', 'Afterglow'].entries()) {
+    const result = await new Deno.Command('ffmpeg', {
+      args: [
+        '-v',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        `sine=frequency=${220 + index * 110}:duration=2`,
+        '-metadata',
+        'artist=Paper Observatory',
+        '-metadata',
+        'album=Daybreak',
+        '-metadata',
+        `title=${title}`,
+        '-metadata',
+        `track=${index + 1}`,
+        `${media}/${title}.flac`,
+      ],
+    }).output();
+    assert(result.success, new TextDecoder().decode(result.stderr));
+  }
+}
+
+async function namePlaylist(browser: Browser, name: string, comment: string) {
+  await fill(browser, modal, 'name', name);
+  await fill(browser, modal, 'comment', comment);
+  await click(browser, `${modal} button[type=submit]`);
+}
+
+async function addToPlaylist(browser: Browser, label: string) {
+  await click(browser, `${main} button[aria-label="Actions for ${label}"]`);
+  await button(browser, menu, 'Add to playlist...');
+  await click(browser, `${modal} input[name=destination]`);
+  await click(browser, `${modal} button[type=submit]`);
+  await browser.poll(`!document.querySelector(${q(modal)})`);
+}
+
+async function dragDown(browser: Browser, grip: string, target: string) {
+  const start = await point(browser, grip);
+  const end = await point(browser, target);
+  await browser.send('Input.dispatchMouseEvent', {
+    ...start,
+    type: 'mousePressed',
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+  });
+  try {
+    for (const step of [0.2, 0.5, 0.8, 1, 1]) {
+      await browser.send('Input.dispatchMouseEvent', {
+        x: start.x + (end.x - start.x) * step,
+        y: start.y + (end.y - start.y) * step,
+        type: 'mouseMoved',
+        button: 'left',
+        buttons: 1,
+      });
+    }
+  } finally {
+    await browser.send('Input.dispatchMouseEvent', {
+      ...end,
+      type: 'mouseReleased',
+      button: 'left',
+      clickCount: 1,
+    });
+  }
+}
+
+const ignore = await browserTestsIgnored();
+
+Deno.test({
+  name:
+    'WebUI browser: download attachments, share CRUD and plain-HTTP copy, and read-only controls',
+  ignore,
+}, async () => {
+  const root = await Deno.makeTempDir({ prefix: 'melofon-browser-sharing-' });
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  let stopIngress: (() => Promise<void>) | undefined;
+  let browser: Browser | undefined;
+  using ports = reservePorts(3);
+  const [port, own, ws] = ports.ports;
+  const native = '/api/v1';
+  try {
+    await seedTracks(root);
+    ports.release();
+    server = await startServer({
+      exit: (code) => assertEquals(code, 0),
+      env: {
+        MELOFON_DATA: `${root}/data`,
+        MELOFON_SECRET: 'browser-sharing-disposable-secret',
+        MELOFON_USER: 'collections-admin',
+        MELOFON_PASSWORD: 'browser-collections-password',
+        MELOFON_LISTEN: `0.0.0.0:${port}`,
+        MELOFON_LISTEN_owntone: `${own},${ws}`,
+        MELOFON_BASE_URL: origin,
+        MELOFON_AIRPLAY_MDNS: 'off',
+      },
+    });
+    stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    const page = browser = await chromium();
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    const signIn = async (username: string) => {
+      await fill(page, '.sign-in', 'username', username);
+      await fill(page, '.sign-in', 'password', 'browser-collections-password');
+      await click(page, '.sign-in button[type=submit]');
+    };
+    await page.send('Page.navigate', { url: `${origin}/#/library/songs` });
+    await signIn('collections-admin');
+    await heading(page, 'Songs');
+    assertEquals(await page.evaluate('isSecureContext'), false);
+    await write(page, '/admin/settings', 'PATCH', {
+      changes: [{ key: 'sharing.enabled', value: true }],
+    }, native);
+    await write(page, '/admin/libraries', 'POST', {
+      name: 'Music',
+      path: `${root}/media`,
+    }, native);
+    const actions = `${main} button[aria-label="Actions for First Light"]`;
+    const download = `${menu} a[download]`;
+    await click(page, actions);
+    await click(page, `${menu} input[type="checkbox"]:not(:disabled)`);
+    await page.poll(
+      `document.querySelector(${q(download)})?.search === '?id3=v2.3'`,
+    );
+    await page.poll(
+      `fetch('/api/v1/me/preferences').then(r => r.json()).then(d => d.preferences?.['ui.downloadId3'] === 'v2.3')`,
+    );
+    const attachment = async (signature: string, file: string) => {
+      const proof = await page.evaluate<
+        {
+          url: string;
+          code: number;
+          signature: string;
+          disposition: string;
+          bytes: number;
+        }
+      >(`(async () => {
+        const url = document.querySelector(${q(download)}).href;
+        const res = await fetch(url);
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          return {url, code: res.status, signature: String.fromCharCode(...bytes.subarray(0, 4)), disposition: res.headers.get('Content-Disposition'), bytes: bytes.length};
+      })()`);
+      assertEquals(proof.code, 200);
+      assertEquals(proof.signature, signature);
+      assert(
+        proof.disposition.includes('attachment') &&
+          proof.disposition.includes(file),
+      );
+      assert(proof.bytes > 0);
+      assertEquals(new URL(proof.url).search, '?id3=v2.3');
+    };
+    await attachment('fLaC', 'First Light.flac');
+    await button(page, menu, 'Share...');
+    await fill(page, modal, 'description', 'Evening listening link');
+    const select = async (name: string, value: string) => {
+      const input = `document.querySelector(${
+        q(`${modal} select[name="${name}"]`)
+      })`;
+      await page.evaluate(
+        `${input}.value = ${
+          q(value)
+        }; ${input}.dispatchEvent(new Event('change', {bubbles: true})); ${input}.dispatchEvent(new Event('input', {bubbles: true}))`,
+      );
+    };
+    await select('expiry', 'never');
+    await select('downloadable', 'yes');
+    await button(page, modal, 'Create share');
+    await button(page, modal, 'Copy link');
+    await page.poll(
+      `document.querySelector(${
+        q(`${modal} [role="status"]`)
+      })?.textContent === 'Link copied.'`,
+    );
+    const { shares: [share] } = await read<{ shares: Share[] }>(
+      page,
+      '/shares',
+      native,
+    );
+    assertEquals([
+      share.kind,
+      share.description,
+      share.expiresAtMs,
+      share.isDownloadable,
+    ], ['song', 'Evening listening link', null, true]);
+    await button(page, modal, 'Done');
+    const searchInput = 'input[name="query"]';
+    await click(page, searchInput);
+    for (const type of ['rawKeyDown', 'keyUp']) {
+      await page.send('Input.dispatchKeyEvent', {
+        type,
+        modifiers: 2,
+        key: 'v',
+        code: 'KeyV',
+        windowsVirtualKeyCode: 86,
+      });
+    }
+    await page.poll(
+      `document.querySelector(${q(searchInput)}).value === ${q(share.url)}`,
+    );
+    await click(page, `${main} a[href^="#/library/albums/"]`);
+    await heading(page, 'Daybreak');
+    await click(page, `${main} button[aria-label="Actions for Daybreak"]`);
+    await attachment('PK\u0003\u0004', 'Daybreak.zip');
+
+    await page.evaluate(`location.hash = '#/settings'`);
+    await click(page, 'a[href="#/settings/shares"]');
+    await heading(page, 'Shares');
+    await click(
+      page,
+      `${main} button[aria-label="Actions for Evening listening link"]`,
+    );
+    await button(page, menu, 'Edit share');
+    await fill(page, modal, 'description', 'Updated listening link');
+    await select('downloadable', 'no');
+    await button(page, modal, 'Save changes');
+    await click(
+      page,
+      `${main} button[aria-label="Actions for Updated listening link"]`,
+    );
+    assertEquals(
+      (await read<{ share: Share }>(page, `/shares/${share.id}`, native)).share
+        .isDownloadable,
+      false,
+    );
+    await page.poll(`!!document.querySelector(${q(menu)})`);
+    await write(page, `/shares/${share.id}`, 'PATCH', {
+      description: 'Listening link from another tab',
+    }, native);
+    await page.poll(
+      `!!document.querySelector(${
+        q(`${main} button[aria-label="Actions for Listening link from another tab"]`)
+      })`,
+    );
+    assertEquals(
+      await page.evaluate(`!!document.querySelector(${q(menu)})`),
+      true,
+    );
+    await button(page, menu, 'Delete share');
+    await button(page, modal, 'Delete share');
+    await page.poll(
+      `document.querySelector(${
+        q(main)
+      })?.textContent.includes('No shares found.')`,
+    );
+    assertEquals(
+      (await read<{ shares: Share[] }>(page, '/shares', native)).shares,
+      [],
+    );
+
+    const { songs: [song] } = await read<{ songs: Song[] }>(
+      page,
+      '/songs',
+      native,
+    );
+    const { playlist } = await write<{ playlist: Playlist }>(
+      page,
+      '/playlists',
+      'POST',
+      {
+        name: 'Read-only playlist',
+        isPublic: true,
+        songIds: [song.id],
+      },
+      native,
+    );
+    await write(page, '/admin/users', 'POST', {
+      username: 'listener',
+      password: 'browser-collections-password',
+      role: 'user',
+    }, native);
+    await write(page, '/admin/settings', 'PATCH', {
+      changes: [{ key: 'sharing.enabled', value: false }],
+    }, native);
+    await page.evaluate(`location.hash = '#/settings'`);
+    await button(page, main, 'Sign out');
+    // Downloads are always advertised by the current native server. Test an
+    // otherwise real session whose discovery omits this optional feature.
+    await page.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `{
+      const fetchNative = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await fetchNative(...args);
+        if (res.ok && new URL(res.url).pathname === '/api/v1/server') {
+          const body = await res.json();
+          body.server.api.features = body.server.api.features.filter(f => f !== 'downloads');
+          return new Response(JSON.stringify(body), { headers: res.headers });
+        }
+        return res;
+      };
+    }`,
+    });
+    await page.poll(`!!document.querySelector('.sign-in')`);
+    await page.send('Page.navigate', {
+      url: `${origin}/?feature-off#/playlists/${
+        encodeURIComponent(playlist.id)
+      }`,
+    });
+    await signIn('listener');
+    await heading(page, 'Read-only playlist');
+    const locked =
+      `${main} button[aria-label^="Reorder"], ${main} button[aria-label^="Remove"], ${main} button[aria-label="Actions for Read-only playlist"]`;
+    assertEquals(
+      await page.evaluate(
+        `!!document.querySelector(${q(locked)}) || document.querySelector(${
+          q(main)
+        }).textContent.includes('Edit playlist')`,
+      ),
+      false,
+    );
+    await click(page, 'a[href="#/library/songs"]');
+    await click(page, actions);
+    assertEquals(
+      await page.evaluate(
+        `!!document.querySelector(${q(download)}) || document.querySelector(${
+          q(menu)
+        }).textContent.includes('Share...')`,
+      ),
+      false,
+    );
+    await page.evaluate(`location.hash = '#/settings/shares'`);
+    await heading(page, 'Settings');
+    assertEquals(
+      await page.evaluate(
+        `!!document.querySelector('a[href="#/settings/shares"]')`,
+      ),
+      false,
+    );
+    assertEquals(page.exceptions, []);
+  } finally {
+    try {
+      await closeBrowserIngress(browser, stopIngress);
+    } finally {
+      try {
+        await server?.shutdown();
+      } finally {
+        await Deno.remove(root, { recursive: true });
+      }
+    }
+  }
+});
+Deno.test({
+  name:
+    'WebUI browser: playlists create, append, reorder, remove, export, edit, save queue and delete',
+  ignore,
+}, async () => {
+  const root = await Deno.makeTempDir({
+    prefix: 'melofon-browser-collections-',
+  });
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  let stopIngress: (() => Promise<void>) | undefined;
+  let browser: Browser | undefined;
+  using ports = reservePorts(3);
+  const [port, own, ws] = ports.ports;
+  try {
+    await seedTracks(root);
+    ports.release();
+    server = await startServer({
+      exit: (code) => assertEquals(code, 0),
+      env: {
+        MELOFON_DATA: `${root}/data`,
+        MELOFON_SECRET: 'browser-collections-disposable-secret',
+        MELOFON_USER: 'collections-admin',
+        MELOFON_PASSWORD: 'browser-collections-password',
+        MELOFON_LISTEN: `0.0.0.0:${port}`,
+        MELOFON_LISTEN_owntone: `${own},${ws}`,
+        MELOFON_BASE_URL: `${origin}${prefix}`,
+        MELOFON_AIRPLAY_MDNS: 'off',
+      },
+    });
+    stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    const page = browser = await chromium();
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await page.send('Page.navigate', { url: `${origin}${prefix}/` });
+    await fill(page, '.sign-in', 'username', 'collections-admin');
+    await fill(page, '.sign-in', 'password', 'browser-collections-password');
+    await click(page, '.sign-in button[type=submit]');
+    await click(page, `${sidebar} button[aria-label="New playlist"]`);
+    await page.evaluate(
+      `window.collectionConfirms = []; window.confirm = (message) => { window.collectionConfirms.push(message); return false; }`,
+    );
+    await namePlaylist(page, 'Evening Rounds', 'Tracks for the late drive');
+    await page.poll(
+      `window.collectionConfirms.length || !document.querySelector(${
+        q(modal)
+      }) || location.hash.startsWith('#/playlists/')`,
+    );
+    assertEquals(
+      await page.evaluate(
+        `({ confirms: window.collectionConfirms, modal: document.querySelector('dialog:modal h2')?.textContent ?? null })`,
+      ),
+      { confirms: [], modal: null },
+    );
+    await heading(page, 'Evening Rounds');
+    const { playlists: [created] } = await read<{ playlists: Playlist[] }>(
+      page,
+      '/playlists',
+    );
+    assertEquals([created.name, created.comment, created.isPublic], [
+      'Evening Rounds',
+      'Tracks for the late drive',
+      false,
+    ]);
+
+    const addLibrary = await page.evaluate<number>(
+      `fetch(${q(`${apiRoot}/admin/libraries`)}, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Music', path: ${q(`${root}/media`)} }),
+    }).then(r => r.status)`,
+    );
+    assertEquals(addLibrary, 201);
+    await page.poll(
+      `fetch(${
+        q(`${apiRoot}/songs`)
+      }).then(r => r.json()).then(d => d.songs?.length === 2)`,
+    );
+    const { songs } = await read<{ songs: Song[] }>(page, '/songs');
+    const first = songs.find((song) => song.label === 'First Light')!;
+    const second = songs.find((song) => song.label === 'Afterglow')!;
+    assert(first && second);
+    await click(page, 'a[href="#/library/songs"]');
+    await addToPlaylist(page, first.label);
+    await click(page, `${main} a[href^="#/library/albums/"]`);
+    await addToPlaylist(page, 'Daybreak');
+
+    await click(
+      page,
+      `${sidebar} a[href="#/playlists/${encodeURIComponent(created.id)}"]`,
+    );
+    await expectOrder(page, [first.id, first.id, second.id], [
+      first.label,
+      first.label,
+      second.label,
+    ]);
+    const lastHandle = 'button[aria-label="Reorder Afterglow at position 3"]';
+    await click(page, lastHandle);
+    for (const type of ['rawKeyDown', 'keyUp']) {
+      await page.send('Input.dispatchKeyEvent', {
+        type,
+        key: 'ArrowUp',
+        code: 'ArrowUp',
+        windowsVirtualKeyCode: 38,
+      });
+    }
+    await expectOrder(page, [first.id, second.id, first.id], [
+      first.label,
+      second.label,
+      first.label,
+    ]);
+    await dragDown(
+      page,
+      'button[aria-label="Reorder First Light at position 1"]',
+      'button[aria-label="Reorder First Light at position 3"]',
+    );
+    await expectOrder(page, [second.id, first.id, first.id], [
+      second.label,
+      first.label,
+      first.label,
+    ]);
+    await click(page, 'button[aria-label="Remove First Light at position 3"]');
+    await expectOrder(page, [second.id, first.id], [second.label, first.label]);
+
+    const exported = await page.evaluate<{ links: string[]; type: string }>(
+      `(async () => {
+      const url = document.querySelector('a[download][href$="/m3u"]').href;
+      const response = await fetch(url);
+      const links = (await response.text()).split(${
+        q('\n')
+      }).map(line => line.trimEnd()).filter(line => line.startsWith('http'));
+      return { links, type: response.headers.get('content-type') };
+    })()`,
+    );
+    assert(exported.type.startsWith('audio/x-mpegurl'));
+    assertEquals(
+      exported.links,
+      [second.id, first.id].map((id) =>
+        `${origin}${apiRoot}/songs/${encodeURIComponent(id)}/stream`
+      ),
+    );
+
+    await button(page, main, 'Edit playlist');
+    await click(page, `${modal} input[name=public]`);
+    await namePlaylist(page, 'Night Drive', 'A public mix');
+    await heading(page, 'Night Drive');
+    const { playlist: updated } = await read<{ playlist: Playlist }>(
+      page,
+      `/playlists/${created.id}`,
+    );
+    assertEquals([updated.name, updated.comment, updated.isPublic], [
+      'Night Drive',
+      'A public mix',
+      true,
+    ]);
+    await capture(page, 'playlist-detail');
+
+    await click(page, '.playback-bar .player-picker');
+    await click(page, `${menu} .picker-local button`);
+    await click(page, `${main} button[aria-label="Actions for Afterglow"]`);
+    await button(page, menu, 'Add to queue');
+    await waitForSavedQueue(page, [second.id]);
+    await click(page, `${main} button[aria-label="Actions for First Light"]`);
+    await button(page, menu, 'Add to queue');
+    await waitForSavedQueue(page, [second.id, first.id]);
+    await click(page, '.playback-bar [aria-label="Now playing and queue"]');
+    await page.poll(
+      `document.querySelector('.now-playing-compact .playback-queue')?.textContent.includes('First Light')`,
+    );
+    await click(
+      page,
+      '.now-playing-compact button[aria-label="Save queue as playlist"]',
+    );
+    await namePlaylist(page, 'From This Browser', 'Saved in playback order');
+    await page.poll(`!document.querySelector(${q(modal)})`);
+    const { playlists } = await read<{ playlists: Playlist[] }>(
+      page,
+      '/playlists',
+    );
+    const saved = playlists.find((p) => p.name === 'From This Browser');
+    assert(saved);
+    assertEquals(
+      (await read<{ songs: Song[] }>(page, `/playlists/${saved.id}/songs`))
+        .songs.map((s) => s.id),
+      [second.id, first.id],
+    );
+    await page.send('Input.dispatchKeyEvent', {
+      type: 'rawKeyDown',
+      key: 'Escape',
+      code: 'Escape',
+      windowsVirtualKeyCode: 27,
+    });
+
+    await button(page, main, 'Delete playlist');
+    await click(page, `${modal} button[type=submit]`);
+    await heading(page, 'Playlists');
+    assertEquals(
+      (await read<{ playlists: Playlist[] }>(page, '/playlists')).playlists.map(
+        (p) => p.id,
+      ),
+      [saved.id],
+    );
+    assertEquals(page.exceptions, []);
+  } finally {
+    try {
+      await closeBrowserIngress(browser, stopIngress);
+    } finally {
+      try {
+        await server?.shutdown();
+      } finally {
+        await Deno.remove(root, { recursive: true });
+      }
+    }
+  }
+});
+
+Deno.test({
+  name:
+    'WebUI browser: HLS video advances, changes audio and loads captions at /music/',
+  ignore,
+}, async () => {
+  const root = await Deno.makeTempDir({ prefix: 'melofon-browser-videos-' });
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  let stopIngress: (() => Promise<void>) | undefined;
+  let browser: Browser | undefined;
+  using ports = reservePorts(3);
+  const [port, own, ws] = ports.ports;
+  try {
+    const media = `${root}/media`;
+    await Deno.mkdir(media);
+    await ffmpegFixture([
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=size=640x360:rate=25:duration=18',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:duration=18',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=880:duration=18',
+      '-map',
+      '0:v',
+      '-map',
+      '1:a',
+      '-map',
+      '2:a',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'ultrafast',
+      '-pix_fmt',
+      'yuv420p',
+      '-threads:v',
+      '1',
+      '-g',
+      '25',
+      '-c:a',
+      'aac',
+      '-metadata',
+      'title=Spectrum Session',
+      '-metadata',
+      'artist=Paper Observatory',
+      '-metadata:s:a:0',
+      'language=eng',
+      '-metadata:s:a:1',
+      'language=fra',
+      '-metadata:s:a:1',
+      'title=Alternate mix',
+      `${media}/Spectrum.mkv`,
+    ]);
+    await Deno.writeTextFile(
+      `${media}/Spectrum.en.vtt`,
+      'WEBVTT\n\n00:00:00.500 --> 00:00:17.000\nSpectrum Session (live)\n',
+    );
+    ports.release();
+    server = await startServer({
+      exit: (code) => assertEquals(code, 0),
+      env: {
+        MELOFON_DATA: `${root}/data`,
+        MELOFON_SECRET: 'browser-videos-disposable-secret',
+        MELOFON_USER: 'collections-admin',
+        MELOFON_PASSWORD: 'browser-collections-password',
+        MELOFON_LISTEN: `0.0.0.0:${port}`,
+        MELOFON_LISTEN_owntone: `${own},${ws}`,
+        MELOFON_BASE_URL: `${origin}${prefix}`,
+        MELOFON_AIRPLAY_MDNS: 'off',
+      },
+    });
+    stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    const page = browser = await chromium();
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await page.send('Page.navigate', { url: `${origin}${prefix}/#/videos` });
+    await fill(page, '.sign-in', 'username', 'collections-admin');
+    await fill(page, '.sign-in', 'password', 'browser-collections-password');
+    await click(page, '.sign-in button[type=submit]');
+    await heading(page, 'Videos');
+    await write(page, '/admin/libraries', 'POST', {
+      name: 'Music videos',
+      path: media,
+    });
+    const card = 'ul[aria-label="Music videos"] a';
+    await click(page, card);
+    await heading(page, 'Spectrum Session');
+    const path = `/videos/${await page.evaluate<string>(
+      'location.hash.split("/").at(-1)',
+    )}`;
+    const discovery = await read<VideoDiscovery>(page, `${path}/playback`);
+    const alternate = discovery.audioTracks[1].index;
+    const element = 'document.querySelector("video")';
+    // A real media element drives the owner's play/pause events.
+    await page.poll(`${element}?.controls && ${element}.readyState >= 2`);
+    await page.evaluate(`void ${element}.play().catch(() => {})`);
+    await page.poll(`${element}.currentTime > 1 && !${element}.paused`);
+    await page.poll(
+      `fetch(${q(`${apiRoot}/now-playing`)}).then(r => r.json()).then(d =>
+      d.nowPlaying.some(row => row.playbackSource === 'app' && row.state === 'playing' && row.song?.id === ${
+        q(decodeURIComponent(path.split('/').at(-1)!))
+      }))`,
+    );
+    await page.evaluate(
+      `${element}.querySelector('track').track.mode = 'showing'`,
+    );
+    await page.poll(
+      `${element}.querySelector('track').track.cues?.[0]?.text === 'Spectrum Session (live)'`,
+    );
+    const select =
+      'document.querySelector(\'select[aria-label="Audio track"]\')';
+    const position = await page.evaluate<number>(`${element}.currentTime`);
+    await page.evaluate(
+      `${select}.value = '${alternate}'; ${select}.dispatchEvent(new Event('change', { bubbles: true }))`,
+    );
+    await page.poll(
+      `${element}.controls && !${element}.paused && ${element}.currentTime > ${
+        position + 0.25
+      }`,
+    );
+    const requests = await Deno.readTextFile(`${root}/requests.log`);
+    assert(
+      requests.includes(
+        `GET ${apiRoot}${path}/hls.m3u8?audioTrack=${alternate} 200 cookie=1`,
+      ),
+    );
+    assert(
+      requests.split('\n').some((line) =>
+        line.includes(`${path}/hls/segments/`) &&
+        line.includes(`audioTrack=${alternate}`) &&
+        line.includes(' 200 cookie=1')
+      ),
+    );
+    assert(
+      requests.split('\n').some((line) =>
+        line.includes(`${path}/captions?`) && line.includes(' 200 cookie=1')
+      ),
+    );
+    await capture(page, 'video-player');
+    await click(page, `${main} a[href="#/videos"]`);
+    await heading(page, 'Videos');
+    await page.poll(`!${element}`);
+    assertEquals(page.exceptions, []);
+  } finally {
+    try {
+      await closeBrowserIngress(browser, stopIngress);
+    } finally {
+      try {
+        await server?.shutdown();
+      } finally {
+        await Deno.remove(root, { recursive: true });
+      }
+    }
+  }
+});
+
+async function write<T>(
+  browser: Browser,
+  path: string,
+  method: string,
+  data?: unknown,
+  root = apiRoot,
+): Promise<T> {
+  const options = data === undefined ? { method } : {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: q(data),
+  };
+  return await browser.evaluate<T>(
+    `fetch(${q(`${root}${path}`)}, ${q(options)}).then(async r => {
+    const text = await r.text();
+    if (!r.ok) throw Error(${q(path)} + ': ' + r.status + ' ' + text);
+    return text ? JSON.parse(text) : null;
+  })`,
+  );
+}
+
+async function radioReceiver() {
+  const receiver = await startFakeRaop({ captureAudio: true });
+  const dns = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+  try {
+    await new Promise<void>((done, reject) => {
+      dns.once('error', reject);
+      dns.bind(5353, '127.0.0.1', done);
+    });
+    dns.on('message', (message, peer) => {
+      const questions = dnsQuestions(message);
+      if (!questions || (message[2] & 0x80) !== 0) return;
+      dns.send(
+        airplayAnswer({
+          instance: '001122334455@Radio Room._raop._tcp.local',
+          host: 'radio-room.local',
+          address: [127, 0, 0, 1],
+          port: receiver.port,
+          txt: ['tp=UDP', 'am=AppleTV3,1', 'sr=44100', 'ss=16', 'ch=2'],
+          id: message.readUInt16BE(0),
+          questions,
+        }),
+        peer.port,
+        peer.address,
+      );
+    });
+  } catch (error) {
+    receiver.close();
+    dns.close();
+    throw error;
+  }
+  return {
+    port: receiver.port,
+    close() {
+      receiver.close();
+      dns.close();
+    },
+  };
+}
+
+async function ffmpegFixture(args: string[]) {
+  const result = await new Deno.Command('ffmpeg', {
+    args: ['-v', 'error', ...args],
+  }).output();
+  assert(result.success, new TextDecoder().decode(result.stderr));
+}
+
+Deno.test({
+  name: 'WebUI browser: radio CRUD, raw artwork and both household play paths',
+  ignore,
+}, async () => {
+  const root = await Deno.makeTempDir({ prefix: 'melofon-browser-radio-' });
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  let stopIngress: (() => Promise<void>) | undefined;
+  let browser: Browser | undefined;
+  let receiver: Awaited<ReturnType<typeof radioReceiver>> | undefined;
+  let stream: Deno.HttpServer | undefined;
+  using ports = reservePorts(3);
+  const [port, own, ws] = ports.ports;
+  try {
+    const image = `${root}/station.png`;
+    const audio = `${root}/station.mp3`;
+    await ffmpegFixture([
+      '-f',
+      'lavfi',
+      '-i',
+      'color=c=royalblue:s=96x96',
+      '-frames:v',
+      '1',
+      '-threads',
+      '1',
+      image,
+    ]);
+    await ffmpegFixture([
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:duration=10',
+      audio,
+    ]);
+    const bytes = await Deno.readFile(audio);
+    stream = Deno.serve(
+      { hostname: '0.0.0.0', port: 0, onListen() {} },
+      (request) =>
+        new URL(request.url).pathname === '/live'
+          ? new Response(bytes, { headers: { 'Content-Type': 'audio/mpeg' } })
+          : new Response(null, { status: 404 }),
+    );
+    assert(stream.addr.transport === 'tcp');
+    const streamUrl = `${origin}:${stream.addr.port}/live`;
+    receiver = await radioReceiver();
+    ports.release();
+    server = await startServer({
+      exit: (code) => assertEquals(code, 0),
+      env: {
+        MELOFON_DATA: `${root}/data`,
+        MELOFON_SECRET: 'browser-radio-disposable-secret',
+        MELOFON_USER: 'collections-admin',
+        MELOFON_PASSWORD: 'browser-collections-password',
+        MELOFON_LISTEN: `0.0.0.0:${port}`,
+        MELOFON_LISTEN_owntone: `${own},${ws}`,
+        MELOFON_BASE_URL: `${origin}${prefix}`,
+        MELOFON_AIRPLAY_MDNS: 'off',
+      },
+    });
+    stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    const page = browser = await chromium();
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await page.send('Page.navigate', { url: `${origin}${prefix}/#/radio` });
+    await fill(page, '.sign-in', 'username', 'collections-admin');
+    await fill(page, '.sign-in', 'password', 'browser-collections-password');
+    await click(page, '.sign-in button[type=submit]');
+    await heading(page, 'Radio');
+    const { speaker } = await write<{ speaker: { id: string } }>(
+      page,
+      '/speakers',
+      'POST',
+      {
+        protocol: 'airplay',
+        address: '127.0.0.1',
+        port: receiver.port,
+        name: 'Radio Room',
+      },
+    );
+    await write(
+      page,
+      `/players/1/speakers/${encodeURIComponent(speaker.id)}`,
+      'PUT',
+    );
+    const list = 'ul[aria-label="Radio stations"]';
+    const play = `${list} button[aria-label="Play Night Signal"]`;
+    const actions = `${list} button[aria-label="Actions for Night Signal"]`;
+    await button(page, main, 'New station');
+    await fill(page, modal, 'name', 'Night Signal');
+    await fill(page, modal, 'streamUrl', streamUrl);
+    await fill(page, modal, 'homePageUrl', 'https://example.org/station');
+    await button(page, modal, 'Create station');
+    await page.poll(
+      `!document.querySelector(${q(modal)}) && !!document.querySelector(${
+        q(play)
+      })`,
+    );
+    const { radioStations: [station] } = await read<
+      { radioStations: RadioStation[] }
+    >(page, '/radio-stations');
+    assertEquals([station.name, station.streamUrl, station.homePageUrl], [
+      'Night Signal',
+      streamUrl,
+      'https://example.org/station',
+    ]);
+    assertEquals(
+      await page.evaluate(
+        `${q('https://example.org/station')} === document.querySelector(${
+          q(`${list} a`)
+        }).href`,
+      ),
+      true,
+    );
+    await click(page, 'button[aria-label="List"]:not(:disabled)');
+    await page.poll(
+      `!document.querySelector(${
+        q(list)
+      }).classList.contains('collection-grid')`,
+    );
+    await click(page, actions);
+    await button(page, menu, 'Edit station');
+    await fill(page, modal, 'homePageUrl', '');
+    await button(page, modal, 'Save changes');
+    await page.poll(
+      `!document.querySelector(${q(modal)}) && !document.querySelector(${
+        q(`${list} a`)
+      })`,
+    );
+    const detail = () =>
+      read<{ radioStation: RadioStation }>(
+        page,
+        `/radio-stations/${station.id}`,
+      );
+    // Preview facts are filled by the artwork worker asynchronously. Compare
+    // fully enriched fallback descriptors, not two unrelated worker states.
+    const fallbackArtwork = async () => {
+      await page.poll(
+        `fetch(${
+          q(`${apiRoot}/radio-stations/${station.id}`)
+        }, {cache: 'no-store'})
+        .then(r => r.json()).then(({radioStation}) => {
+          const art = radioStation.artwork;
+          return art?.version === ${
+          q(station.artwork?.version)
+        } && !!art.thumbHash && !!art.dominantColor;
+        })`,
+      );
+      return (await detail()).radioStation.artwork;
+    };
+    const original = await fallbackArtwork();
+    assertEquals((await detail()).radioStation.homePageUrl, null);
+    await click(page, actions);
+    await button(page, menu, 'Upload artwork');
+    const { root: dom } = await page.send<{ root: { nodeId: number } }>(
+      'DOM.getDocument',
+    );
+    const { nodeId } = await page.send<{ nodeId: number }>(
+      'DOM.querySelector',
+      { nodeId: dom.nodeId, selector: `${modal} input[type=file]` },
+    );
+    await page.send('DOM.setFileInputFiles', { nodeId, files: [image] });
+    await button(page, modal, 'Upload artwork');
+    await page.poll(
+      `!document.querySelector(${q(modal)}) && (document.querySelector(${
+        q(`${list} .artwork-cover`)
+      })?.naturalWidth > 0)`,
+    );
+    const uploaded = (await detail()).radioStation.artwork;
+    assert(uploaded);
+    assert(uploaded.version !== station.artwork?.version);
+    if (Deno.env.get('MELOFON_COLLECTION_SCREENSHOTS')) {
+      await click(page, 'button[aria-label="Artwork"]:not(:disabled)');
+      await page.poll(
+        `document.querySelector(${
+          q(list)
+        }).classList.contains('collection-grid')`,
+      );
+      await capture(page, 'radio');
+      await click(page, 'button[aria-label="List"]:not(:disabled)');
+    }
+
+    const queued = async (count: number) => {
+      const queuePath = '/players/1/queue?view=all';
+      await page.poll(
+        `fetch(${
+          q(apiRoot + queuePath)
+        }).then(r => r.json()).then(d => d.items?.length === ${count})`,
+      );
+      const queue = await read<QueuePage>(page, queuePath);
+      assertEquals(
+        queue.items.map((item) => item.reference),
+        Array.from(
+          { length: count },
+          () => ({ kind: 'station' as const, id: station.id }),
+        ),
+      );
+    };
+    const picker = '.playback-bar .player-picker';
+    await page.poll(
+      `document.querySelector(${q(picker)})?.textContent.includes('1 speaker')`,
+    );
+    await click(page, play);
+    await queued(1);
+    await click(page, picker);
+    await click(page, `${menu} .picker-local button`);
+    await click(page, play);
+    await page.poll(
+      `document.querySelector(${
+        q(menu)
+      })?.textContent.includes('Browser radio preview needs a server stream route.')`,
+    );
+    await button(page, menu, 'Play on Home');
+    await queued(2);
+    assertEquals(
+      await page.evaluate(
+        `document.querySelector(${q(picker)})?.getAttribute('aria-label')`,
+      ),
+      'Playback player: This browser',
+    );
+
+    await click(page, actions);
+    await button(page, menu, 'Remove uploaded artwork');
+    await button(page, modal, 'Remove artwork');
+    await page.poll(`!document.querySelector(${q(modal)})`);
+    assertEquals(await fallbackArtwork(), original);
+    await click(page, actions);
+    await button(page, menu, 'Delete station');
+    await button(page, modal, 'Delete station');
+    await page.poll(
+      `!document.querySelector(${q(modal)}) && !document.querySelector(${
+        q(play)
+      })`,
+    );
+    assertEquals(
+      (await read<{ radioStations: RadioStation[] }>(page, '/radio-stations'))
+        .radioStations,
+      [],
+    );
+    assertEquals(page.exceptions, []);
+  } finally {
+    try {
+      await closeBrowserIngress(browser, stopIngress);
+    } finally {
+      try {
+        await server?.shutdown();
+      } finally {
+        receiver?.close();
+        await stream?.shutdown();
+        await Deno.remove(root, { recursive: true });
+      }
+    }
+  }
+});
+
+Deno.test({
+  name:
+    'WebUI browser: subscribe, refresh, queue and cancel an episode, then delete the podcast at /',
+  ignore,
+}, async () => {
+  const root = await Deno.makeTempDir({ prefix: 'melofon-browser-podcasts-' });
+  const native = '/api/v1';
+  let feedTitle = 'Signal Path';
+  const enclosureRequested = Promise.withResolvers<void>();
+  const releaseEnclosure = Promise.withResolvers<void>();
+  const feed = Deno.serve(
+    { hostname: '0.0.0.0', port: 0, onListen() {} },
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === '/episode.mp3') {
+        enclosureRequested.resolve();
+        await releaseEnclosure.promise;
+        return new Response(null, { status: 404 });
+      }
+      return new Response(
+        `<rss version="2.0"><channel><title>${feedTitle}</title>
+      <description>Field recordings and conversations about sound.</description>
+      <item><guid isPermaLink="false">one</guid><title>Listening after dark</title>
+      <description>What changes when the city goes quiet?</description>
+      <pubDate>Sat, 19 Dec 2026 08:00:00 GMT</pubDate>
+      <enclosure url="${url.origin}/episode.mp3" type="audio/mpeg"/>
+      </item></channel></rss>`,
+        { headers: { 'Content-Type': 'application/rss+xml' } },
+      );
+    },
+  );
+  const feedUrl = `${origin}:${feed.addr.port}/feed.xml`;
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  let stopIngress: (() => Promise<void>) | undefined;
+  let browser: Browser | undefined;
+  using ports = reservePorts(3);
+  const [port, own, ws] = ports.ports;
+  try {
+    ports.release();
+    server = await startServer({
+      exit: (code) => assertEquals(code, 0),
+      env: {
+        MELOFON_DATA: `${root}/data`,
+        MELOFON_SECRET: 'browser-podcast-disposable-secret',
+        MELOFON_USER: 'collections-admin',
+        MELOFON_PASSWORD: 'browser-collections-password',
+        MELOFON_LISTEN: `0.0.0.0:${port}`,
+        MELOFON_LISTEN_owntone: `${own},${ws}`,
+        MELOFON_BASE_URL: origin,
+        MELOFON_AIRPLAY_MDNS: 'off',
+      },
+    });
+    stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    const page = browser = await chromium();
+    await page.send('Page.navigate', { url: `${origin}/#/podcasts` });
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await fill(page, '.sign-in', 'username', 'collections-admin');
+    await fill(page, '.sign-in', 'password', 'browser-collections-password');
+    await click(page, '.sign-in button[type=submit]');
+    await heading(page, 'Podcasts');
+    assertEquals(await page.evaluate('location.pathname'), '/');
+    await write(page, '/admin/settings', 'PATCH', {
+      changes: [
+        { key: 'podcasts.autoDownloadNewest', value: 0 },
+        { key: 'podcasts.requestsPerMinute', value: 600000 },
+      ],
+    }, native);
+    await button(page, main, 'Subscribe');
+    await fill(page, modal, 'feedUrl', feedUrl);
+    await button(page, modal, 'Subscribe');
+    await heading(page, feedTitle);
+    const { podcasts: [podcast] } = await read<{ podcasts: Podcast[] }>(
+      page,
+      '/podcasts',
+      native,
+    );
+    assertEquals(podcast.feedUrl, feedUrl);
+    assertEquals(podcast.status, 'completed');
+    const episodePath = `/podcasts/${encodeURIComponent(podcast.id)}/episodes`;
+    const { episodes: [episode] } = await read<{ episodes: Episode[] }>(
+      page,
+      episodePath,
+      native,
+    );
+    const rows = 'ul[aria-label="Podcast episodes"]';
+    const badge = (status: Episode['status']) =>
+      page.poll(
+        `!!document.querySelector(${q(`${rows} [data-status="${status}"]`)})`,
+      );
+    await badge('new');
+    assertEquals(
+      await page.evaluate(
+        `document.querySelector(${
+          q(rows)
+        }).textContent.includes('Listening after dark')`,
+      ),
+      true,
+    );
+    assertEquals(
+      await page.evaluate(
+        `document.querySelector(${
+          q(main)
+        }).textContent.includes('Episode playback needs a server stream route')`,
+      ),
+      true,
+    );
+
+    feedTitle = 'Signal Path: Field Notes';
+    await button(page, main, 'Refresh podcast');
+    await heading(page, feedTitle);
+    await button(page, rows, 'Download');
+    await badge('downloading');
+    await enclosureRequested.promise;
+    assert(
+      await page.evaluate(`(() => {
+      const row = document.querySelector('.episode-row');
+      const badge = row.querySelector('.episode-status').getBoundingClientRect();
+      const cancel = row.querySelector('button').getBoundingClientRect();
+      return cancel.left - badge.right >= 8 &&
+        Math.abs((badge.top + badge.bottom) - (cancel.top + cancel.bottom)) < 1;
+    })()`),
+      'The status badge and the cancel action have separate visual bounds',
+    );
+    await capture(page, 'podcasts');
+    await button(page, rows, 'Cancel download');
+    releaseEnclosure.resolve();
+    await badge('deleted');
+    assertEquals(
+      (await read<{ episode: Episode }>(
+        page,
+        `/podcast-episodes/${encodeURIComponent(episode.id)}`,
+        native,
+      )).episode.status,
+      'deleted',
+    );
+
+    await click(page, 'nav[aria-label="Podcast path"] a');
+    await heading(page, 'Podcasts');
+    const link = 'ul[aria-label="Podcast channels"] a';
+    feedTitle = 'Signal Path';
+    await button(page, main, 'Refresh all');
+    await page.poll(
+      `document.querySelector(${q(link)})?.textContent.trim() === ${
+        q(feedTitle)
+      }`,
+    );
+    await click(page, link);
+    await heading(page, feedTitle);
+    await button(page, main, 'Delete podcast');
+    await button(page, modal, 'Delete podcast');
+    await heading(page, 'Podcasts');
+    assertEquals(
+      (await read<{ podcasts: Podcast[] }>(page, '/podcasts', native)).podcasts,
+      [],
+    );
+    assertEquals(page.exceptions, []);
+  } finally {
+    releaseEnclosure.resolve();
+    try {
+      await closeBrowserIngress(browser, stopIngress);
+    } finally {
+      try {
+        await server?.shutdown();
+      } finally {
+        await feed.shutdown();
+        await Deno.remove(root, { recursive: true });
+      }
+    }
+  }
+});

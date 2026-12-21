@@ -1,6 +1,7 @@
 import { For, Show } from 'solid-js';
 import { type MediaAction, mediaActions } from '../../client/media-actions.ts';
 import type { Personal } from '../../protocol/types.ts';
+import type { JSX } from '@solidjs/web';
 import { Menu } from '../primitives/Menu.tsx';
 import { RatingStars } from './RatingStars.tsx';
 import { StarButton } from './StarButton.tsx';
@@ -16,6 +17,7 @@ export function MediaActionMenu(props: {
   personalWriting: boolean;
   onStar?(starred: boolean): Promise<void>;
   onRate?(rating: number | null): Promise<void>;
+  extra?(close: () => void, opener: () => HTMLButtonElement): JSX.Element;
 }) {
   function perform(action: MediaAction, close: () => void): void {
     // Hand focus back before the queue operation can refresh the view.
@@ -36,7 +38,7 @@ export function MediaActionMenu(props: {
 
   return (
     <Menu icon='dots' label={`Actions for ${props.title}`} title={props.title}>
-      {(close) => (
+      {(close, opener) => (
         <>
           <For each={actions}>
             {(action) => (
@@ -52,6 +54,7 @@ export function MediaActionMenu(props: {
               </Show>
             )}
           </For>
+          {props.extra?.(close, opener)}
           <Show when={props.personal && props.onStar && props.onRate}>
             <div class='media-personal'>
               <StarButton
