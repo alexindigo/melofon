@@ -1297,6 +1297,12 @@ Deno.test({
     stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
     const page = browser = await chromium();
     await page.send('Page.navigate', { url: `${origin}/#/podcasts` });
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
     await fill(page, '.sign-in', 'username', 'collections-admin');
     await fill(page, '.sign-in', 'password', 'browser-collections-password');
     await click(page, '.sign-in button[type=submit]');
@@ -1354,6 +1360,16 @@ Deno.test({
     await button(page, rows, 'Download');
     await badge('downloading');
     await enclosureRequested.promise;
+    assert(
+      await page.evaluate(`(() => {
+      const row = document.querySelector('.episode-row');
+      const badge = row.querySelector('.episode-status').getBoundingClientRect();
+      const cancel = row.querySelector('button').getBoundingClientRect();
+      return cancel.left - badge.right >= 8 &&
+        Math.abs((badge.top + badge.bottom) - (cancel.top + cancel.bottom)) < 1;
+    })()`),
+      'The status badge and the cancel action have separate visual bounds',
+    );
     await capture(page, 'podcasts');
     await button(page, rows, 'Cancel download');
     releaseEnclosure.resolve();
