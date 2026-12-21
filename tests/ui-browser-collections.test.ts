@@ -17,6 +17,7 @@ import {
   browserIngress,
   browserTestsIgnored,
   chromium,
+  closeBrowserIngress,
 } from './helpers/browser.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
@@ -522,8 +523,7 @@ Deno.test({
     assertEquals(page.exceptions, []);
   } finally {
     try {
-      await browser?.close();
-      await stopIngress?.();
+      await closeBrowserIngress(browser, stopIngress);
     } finally {
       try {
         await server?.shutdown();
@@ -740,12 +740,11 @@ Deno.test({
     assertEquals(page.exceptions, []);
   } finally {
     try {
-      await browser?.close();
+      await closeBrowserIngress(browser, stopIngress);
     } finally {
       try {
-        await stopIngress?.();
-      } finally {
         await server?.shutdown();
+      } finally {
         await Deno.remove(root, { recursive: true });
       }
     }
@@ -905,8 +904,7 @@ Deno.test({
     assertEquals(page.exceptions, []);
   } finally {
     try {
-      await browser?.close();
-      await stopIngress?.();
+      await closeBrowserIngress(browser, stopIngress);
     } finally {
       try {
         await server?.shutdown();
@@ -1228,8 +1226,7 @@ Deno.test({
     assertEquals(page.exceptions, []);
   } finally {
     try {
-      await browser?.close();
-      await stopIngress?.();
+      await closeBrowserIngress(browser, stopIngress);
     } finally {
       try {
         await server?.shutdown();
@@ -1406,8 +1403,7 @@ Deno.test({
   } finally {
     releaseEnclosure.resolve();
     try {
-      await browser?.close();
-      await stopIngress?.();
+      await closeBrowserIngress(browser, stopIngress);
     } finally {
       try {
         await server?.shutdown();

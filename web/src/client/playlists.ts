@@ -1,4 +1,5 @@
 import { hasFeature, hasRight } from '../protocol/capabilities.ts';
+import { ApiError } from '../protocol/errors.ts';
 import type {
   JsonValue,
   Me,
@@ -12,7 +13,6 @@ import {
   type CatalogPage,
   collectionPage,
   type CollectionPorts,
-  collectPages,
   createCollectionReads,
   type PageReader,
 } from './collection-reads.ts';
@@ -25,6 +25,32 @@ export type PlaylistFields = {
 
 export function playlistPath(id: string): string {
   return `/playlists/${encodeURIComponent(id)}`;
+}
+
+type PositionEdit = { from: number; to: number } | { index: number };
+
+async function readSongIds(
+  read: PageReader<Song>,
+  total: number,
+  start: number,
+  end: number,
+  signal: AbortSignal,
+  mismatch: Error,
+): Promise<string[]> {
+  const ids: string[] = [];
+  // Even an empty range after deleting the last song must verify the total.
+  do {
+    const offset = start + ids.length;
+    const page = await read(offset, signal);
+    signal.throwIfAborted();
+    if (
+      page.offset !== offset || page.total !== total ||
+      offset + page.items.length > total ||
+      (!page.items.length && offset < end)
+    ) throw mismatch;
+    for (const song of page.items.slice(0, end - offset)) ids.push(song.id);
+  } while (start + ids.length < end);
+  return ids;
 }
 
 export function createPlaylists(
@@ -83,7 +109,14 @@ export function createPlaylists(
     }
   }
 
-  async function write(
+  function checkSession(at: number, signal: AbortSignal): void {
+    signal.throwIfAborted();
+    if (api.generation !== at) {
+      throw new DOMException('Session changed', 'AbortError');
+    }
+  }
+
+  async function requestWrite(
     playlist: Playlist | undefined,
     path: string,
     method: 'POST' | 'PATCH' | 'DELETE',
@@ -101,16 +134,23 @@ export function createPlaylists(
         priority: 'interactive',
       },
     );
-    signal.throwIfAborted();
-    if (api.generation !== at) {
-      throw new DOMException('Session changed', 'AbortError');
-    }
-    await reads.refresh();
-    signal.throwIfAborted();
-    if (api.generation !== at) {
-      throw new DOMException('Session changed', 'AbortError');
-    }
+    checkSession(at, signal);
     return data && resolveArtwork(data.playlist, url);
+  }
+
+  async function write(
+    playlist: Playlist | undefined,
+    path: string,
+    method: 'POST' | 'PATCH' | 'DELETE',
+    signal: AbortSignal,
+    body?: JsonValue,
+  ) {
+    const at = api.generation;
+    const result = await requestWrite(playlist, path, method, signal, body);
+    checkSession(at, signal);
+    await reads.refresh();
+    checkSession(at, signal);
+    return result;
   }
 
   async function create(
@@ -159,35 +199,104 @@ export function createPlaylists(
     );
   }
 
-  async function checkOrder(
+  async function editPositions(
     playlist: Playlist,
     visible: CatalogPage<Song>,
+    edit: PositionEdit,
     signal: AbortSignal,
-    entire: boolean,
-  ): Promise<Song[]> {
+  ): Promise<void> {
     checkWrite(playlist);
     const at = api.generation;
-    const read = ports.songs(playlist.id);
-    function consistent(page: CatalogPage<Song>): boolean {
-      return at === api.generation && page.total === visible.total &&
-        page.items.every((song, index) => {
-          const expected = visible.items[page.offset + index - visible.offset];
-          return !expected || expected.id === song.id;
-        });
+    const { songCount: total, updatedAtMs } = playlist;
+    const songs = ports.songs(playlist.id);
+    const read: PageReader<Song> = async (offset) => {
+      checkSession(at, signal);
+      const page = await songs(offset, signal);
+      checkSession(at, signal);
+      return page;
+    };
+    const path = `${playlistPath(playlist.id)}/songs`;
+    const changed = new Error(
+      'The playlist changed. Review the updated order and try again.',
+    );
+    const unverified = new Error(
+      'Could not verify the removal. Check the updated playlist before trying again.',
+    );
+    let deleted = false;
+
+    async function checkSnapshot() {
+      checkSession(at, signal);
+      const fresh = await detail(playlist.id, signal);
+      checkSession(at, signal);
+      if (fresh.updatedAtMs !== updatedAtMs || fresh.songCount !== total) {
+        throw changed;
+      }
     }
     try {
-      if (entire) return await collectPages(read, signal, consistent);
-      const page = await read(visible.offset, signal);
-      if (
-        page.offset === visible.offset && page.items.length && consistent(page)
-      ) return page.items;
-      throw new Error(
-        'The playlist changed. Review the updated order and try again.',
-      );
+      if (visible.total !== total) throw changed;
+      // The songs pages have no revision. Bracket them with metadata reads.
+      await checkSnapshot();
+      if ('from' in edit) {
+        const { from, to } = edit;
+        const ids = await readSongIds(read, total, 0, total, signal, changed);
+        if (
+          ids.length !== total || !ids[from] || !ids[to] ||
+          visible.items.some((song, i) => ids[visible.offset + i] !== song.id)
+        ) throw changed;
+        await checkSnapshot();
+        // Move an existing occurrence within the verified list. This preserves
+        // the entire multiset, including duplicate song IDs.
+        ids.splice(to, 0, ...ids.splice(from, 1));
+        await checkSnapshot();
+        // The API has no atomic write precondition (webui-api-prep item 10).
+        checkSession(at, signal);
+        await requestWrite(playlist, path, 'PATCH', signal, { songIds: ids });
+      } else {
+        const { index } = edit;
+        const start = Math.max(0, index - 1);
+        const end = Math.min(total, index + 2);
+        const neighbours = await readSongIds(
+          read,
+          total,
+          start,
+          end,
+          signal,
+          changed,
+        );
+        const local = index - start;
+        if (neighbours[local] !== visible.items[index - visible.offset]?.id) {
+          throw changed;
+        }
+        neighbours.splice(local, 1);
+        await checkSnapshot();
+        checkSession(at, signal);
+        await requestWrite(
+          playlist,
+          `${path}?indexes=${index}`,
+          'DELETE',
+          signal,
+        );
+        deleted = true;
+        checkSession(at, signal);
+        const remaining = await readSongIds(
+          read,
+          total - 1,
+          start,
+          end - 1,
+          signal,
+          unverified,
+        );
+        if (neighbours.some((id, i) => remaining[i] !== id)) throw unverified;
+      }
     } catch (error) {
-      if (!signal.aborted && at === api.generation) await reads.refresh();
+      checkSession(at, signal);
+      if (deleted) throw unverified;
+      if (error instanceof ApiError && error.status === 404) throw changed;
       throw error;
+    } finally {
+      if (!signal.aborted && at === api.generation) await reads.refresh();
     }
+    checkSession(at, signal);
   }
 
   async function reorder(
@@ -198,19 +307,7 @@ export function createPlaylists(
     signal: AbortSignal,
   ): Promise<void> {
     if (from === to) return;
-    const songs = await checkOrder(playlist, visible, signal, true);
-    const ids = songs.map((song) => song.id);
-    if (!ids[from] || !ids[to]) {
-      throw new Error('The playlist changed. Try again.');
-    }
-    ids.splice(to, 0, ...ids.splice(from, 1));
-    await write(
-      playlist,
-      `${playlistPath(playlist.id)}/songs`,
-      'PATCH',
-      signal,
-      { songIds: ids },
-    );
+    await editPositions(playlist, visible, { from, to }, signal);
   }
 
   async function removeSong(
@@ -219,24 +316,8 @@ export function createPlaylists(
     index: number,
     signal: AbortSignal,
   ): Promise<void> {
-    // Verify the containing page, not merely the first page of a long playlist.
-    const local = index - visible.offset;
-    if (!visible.items[local]) return;
-    const seen = await checkOrder(
-      playlist,
-      { ...visible, offset: index, items: [visible.items[local]] },
-      signal,
-      false,
-    );
-    if (seen[0].id !== visible.items[local].id) {
-      throw new Error('The playlist changed. Try again.');
-    }
-    await write(
-      playlist,
-      `${playlistPath(playlist.id)}/songs?indexes=${index}`,
-      'DELETE',
-      signal,
-    );
+    if (!visible.items[index - visible.offset]) return;
+    await editPositions(playlist, visible, { index }, signal);
   }
 
   function exportLink(id: string): string | undefined {

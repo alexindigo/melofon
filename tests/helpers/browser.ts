@@ -2,6 +2,17 @@ import { assert } from '@std/assert';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+export async function closeBrowserIngress(
+  browser: { close(): Promise<void> } | undefined,
+  stopIngress: (() => Promise<void>) | undefined,
+): Promise<void> {
+  try {
+    await browser?.close();
+  } finally {
+    await stopIngress?.();
+  }
+}
+
 /** Skip only an absent browser, not a broken installed browser. */
 export async function browserTestsIgnored() {
   try {

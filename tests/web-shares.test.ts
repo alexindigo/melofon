@@ -10,6 +10,7 @@ import {
   shareFields,
 } from '../web/src/client/shares.ts';
 import { ApiError } from '../web/src/protocol/errors.ts';
+import type { createPreferences } from '../web/src/client/preferences.ts';
 import type { JsonValue, Me, Server } from '../web/src/protocol/types.ts';
 import { playbackFixture, settled } from './helpers/web-playback.ts';
 
@@ -36,6 +37,33 @@ const share: Share = {
   lastVisitedAtMs: null,
   visitCount: 0,
 };
+
+Deno.test('downloads wait for the saved tag preference and never offer a default URL first', () => {
+  const state = {
+    snapshot: null as ReturnType<typeof createPreferences>['state']['snapshot'],
+    theme: null,
+    selectedPlayerId: null,
+    error: null as unknown,
+  };
+  const downloads = createDownloads({
+    baseUri: 'http://melofon.home/music/',
+    account,
+    server: () => features(['downloads']),
+    preferences: { state, update() {} },
+  });
+  assertEquals(downloads.link('song', 'a'), null);
+  state.error = new Error('Could not read preferences');
+  assertEquals(downloads.link('song', 'a'), null);
+  state.snapshot = {
+    preferences: { [downloadTagPreference]: 'v2.3' },
+    revisions: {},
+    defaults: {},
+  };
+  assertEquals(
+    downloads.link('song', 'a'),
+    'http://melofon.home/music/api/v1/songs/a/download?id3=v2.3',
+  );
+});
 
 Deno.test('download links are prefixed, escaped and updated from synced preferences', () => {
   let enabled = true;

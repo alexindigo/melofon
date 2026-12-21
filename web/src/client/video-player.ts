@@ -34,6 +34,7 @@ export function createVideoPlayer(ports: {
     let wantsPlay = false;
     let reported: 'playing' | 'paused' | undefined;
     let claim = 0;
+    let playAttempt = 0;
     let resumeAt = 0;
     let closed = false;
 
@@ -106,8 +107,12 @@ export function createVideoPlayer(ports: {
     function resume() {
       const playback = source;
       const requested = claim;
+      const attempt = ++playAttempt;
       void media.play().catch((error) => {
-        if (source !== playback || requested !== claim || !current()) return;
+        if (
+          source !== playback || requested !== claim ||
+          attempt !== playAttempt || !current()
+        ) return;
         if (
           error instanceof DOMException && error.name === 'NotSupportedError'
         ) {
@@ -158,6 +163,8 @@ export function createVideoPlayer(ports: {
       else if (event === 'playing' && wantsPlay && !media.paused()) {
         report('playing');
       } else if (event === 'pause' && approved && media.paused()) {
+        // Pause cancels a pending play promise without giving up tab ownership.
+        playAttempt++;
         wantsPlay = false;
         if (reported) report('paused');
       } else if (event === 'seeked' && reported) report(reported, true);

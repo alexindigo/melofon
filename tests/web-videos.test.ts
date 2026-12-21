@@ -174,3 +174,36 @@ Deno.test('video does not load a fallback without MSE or report after a denied c
   assert(playable.media.paused());
   playable.player.close();
 });
+
+Deno.test('video ignores a cancelled play after pause, but still reports a current failure', async () => {
+  const { player, media, event } = playerFixture(true, true);
+  const pending: ((error: DOMException) => void)[] = [];
+  const play = media.play;
+  player.open('v', {
+    ...media,
+    play: () => new Promise<void>((_, reject) => pending.push(reject)),
+  });
+  await settled();
+  event('metadata');
+  await play();
+  await settled();
+  assertEquals(pending.length, 1);
+  media.pause();
+  event('pause');
+  pending[0](new DOMException('Interrupted by pause', 'AbortError'));
+  await settled();
+  assertEquals(player.state.error, null);
+
+  await play();
+  // Trigger another resume to cover both the paused and active error paths.
+  event('metadata');
+  assertEquals(pending.length, 2);
+  pending[1](new DOMException('Playback denied', 'NotAllowedError'));
+  await settled();
+  assert(player.state.error instanceof Error);
+  assertEquals(
+    player.state.error.message,
+    'Could not start video. Try Play again.',
+  );
+  player.close();
+});

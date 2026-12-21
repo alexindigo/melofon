@@ -19,6 +19,7 @@ export function createDownloads(ports: {
 }) {
   const available = () =>
     !!ports.account() && hasFeature(ports.server(), 'downloads');
+  const preferenceReady = () => !!ports.preferences.state.snapshot;
   const compatibleTags = () =>
     ports.preferences.state.snapshot?.preferences[downloadTagPreference] ===
       'v2.3';
@@ -26,16 +27,19 @@ export function createDownloads(ports: {
   return {
     available,
     compatibleTags,
-    preferenceReady: () => !!ports.preferences.state.snapshot,
+    preferenceReady,
     setCompatibleTags(compatible: boolean) {
-      if (available() && ports.preferences.state.snapshot) {
+      if (available() && preferenceReady()) {
         ports.preferences.update({
           [downloadTagPreference]: compatible ? 'v2.3' : null,
         });
       }
     },
     link(kind: string, id: string) {
-      if (!available() || !isDownloadKind(kind)) return null;
+      // A failed initial read is still unknown, not a choice of default tags.
+      if (!available() || !preferenceReady() || !isDownloadKind(kind)) {
+        return null;
+      }
       const url = apiUrl(
         ports.baseUri,
         `/${kind}s/${encodeURIComponent(id)}/download`,

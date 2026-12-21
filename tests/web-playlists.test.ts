@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
-import { createApiClient } from '../web/src/client/api.ts';
+import { type ApiClient, createApiClient } from '../web/src/client/api.ts';
 import { createArtworkCache } from '../web/src/client/artwork-cache.ts';
 import { createCatalog } from '../web/src/client/catalog.ts';
 import { createPlaylists } from '../web/src/client/playlists.ts';
@@ -25,19 +25,20 @@ const songsPath = `${detailPath}/songs`;
 const fields = { name: ' Evening ', comment: null, isPublic: false };
 const signal = () => new AbortController().signal;
 
-function fixture() {
+function fixture(api?: ApiClient) {
   const f = playbackFixture();
   let me: Me | null = null;
   let features: string[] = [];
   const options = {
     ...f,
+    api: api ?? f.api,
     baseUri,
     account: () => me,
     server: () => ({ api: { version: 1, features } } as Server),
   };
   const catalog = createCatalog({
     ...options,
-    artwork: createArtworkCache(f),
+    artwork: createArtworkCache(options),
     clock: { after: () => () => {} },
     seed: () => '1',
   });
@@ -65,12 +66,6 @@ function fixture() {
 
 function song(id: string): Song {
   return { id, artwork: null } as Song;
-}
-
-// The reader, page collector, and mutation each await the previous layer.
-// Observe the request after the whole promise chain, not one microtask deep.
-function drainReads(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 Deno.test('Web playlists gate writes on the feature and owner or admin rights', async () => {
@@ -217,54 +212,235 @@ Deno.test('Web playlist writes preserve duplicate song IDs and fence delayed com
   await remove;
 });
 
-Deno.test('Web playlist reorder writes complete order; absolute removal and stale views are checked', async () => {
-  const f = fixture();
+function positionFixture(initial = ['a', 'b', 'c', 'd', 'e', 'a']) {
+  let ids = [...initial];
+  let updatedAtMs = playlist.updatedAtMs;
+  let before: ((request: string) => void) | undefined;
+  let after: ((request: string) => void) | undefined;
+  const calls: string[] = [];
+  const writes: unknown[] = [];
+  const metadata = () => ({ ...playlist, updatedAtMs, songCount: ids.length });
+  const api = createApiClient({
+    baseUri,
+    onUnauthorized() {},
+    fetch(input, { method, body }) {
+      const url = new URL(input);
+      const path = url.pathname.replace('/music/api/v1', '');
+      const request = `${method} ${path}${url.search}`;
+      calls.push(request);
+      before?.(request);
+      let response: Response;
+      if (method === 'GET' && path === detailPath) {
+        response = Response.json({ playlist: metadata() });
+      } else if (method === 'GET' && path === songsPath) {
+        const offset = Number(url.searchParams.get('offset'));
+        response = Response.json({
+          songs: ids.slice(offset, offset + 2).map(song),
+          offset,
+          total: ids.length,
+        });
+      } else if (method === 'PATCH' && path === songsPath) {
+        const { songIds } = JSON.parse(String(body));
+        writes.push(songIds);
+        ids = songIds;
+        updatedAtMs++;
+        response = Response.json({ playlist: metadata() });
+      } else if (method === 'DELETE' && path === songsPath) {
+        assertEquals(body, undefined);
+        const index = Number(url.searchParams.get('indexes'));
+        writes.push(index);
+        ids.splice(index, 1);
+        updatedAtMs++;
+        response = new Response(null, { status: 204 });
+      } else throw new Error(`Unexpected request: ${request}`);
+      after?.(request);
+      return Promise.resolve(response);
+    },
+  });
+  const f = fixture(api);
   f.signIn(owner.id);
   f.enableWrites();
-  const visible = { items: ['a', 'b'].map(song), offset: 0, total: 4 };
-  const reordered = f.playlists.reorder(playlist, visible, 0, 1, signal());
-  f.take(`${songsPath}?offset=0`).reply({
-    songs: visible.items,
-    offset: 0,
-    total: 4,
-  });
-  await settled();
-  f.take(`${songsPath}?offset=2`).reply({
-    songs: ['a', 'c'].map(song),
-    offset: 2,
-    total: 4,
-  });
-  await settled();
-  await drainReads();
-  const patch = f.take(songsPath, 'PATCH');
-  assertEquals(patch.options.body, { songIds: ['b', 'a', 'a', 'c'] });
-  patch.reply({ playlist });
-  await reordered;
+  const view = f.playlists.resource<Playlist>();
+  const rendered = metadata();
+  function changeOnce(
+    phase: 'before' | 'after',
+    request: string,
+    replacement: string[],
+    occurrence = 1,
+    bump = true,
+  ) {
+    function change(call: string) {
+      if (call !== request || --occurrence !== 0) return;
+      ids = [...replacement];
+      if (bump) updatedAtMs++;
+    }
+    if (phase === 'before') before = change;
+    else after = change;
+  }
+  return {
+    view,
+    calls,
+    writes,
+    changeOnce,
+    metadata,
+    start: () =>
+      view.start((signal) => f.playlists.detail(playlist.id, signal)),
+    reorder: () => f.playlists.reorder(rendered, window(0), 0, 1, signal()),
+    remove: (index: number, offset = index) =>
+      f.playlists.removeSong(rendered, window(offset), index, signal()),
+  };
 
-  const remove = f.playlists.removeSong(
-    playlist,
-    { items: ['a', 'c'].map(song), offset: 2, total: 4 },
-    3,
-    signal(),
-  );
-  f.take(`${songsPath}?offset=3`).reply({
-    songs: [song('c')],
-    offset: 3,
-    total: 4,
-  });
-  await settled();
-  await drainReads();
-  const deletion = f.take(`${songsPath}?indexes=3`, 'DELETE');
-  assertEquals(deletion.options.body, undefined);
-  deletion.reply(undefined);
-  await remove;
+  function window(offset: number) {
+    return {
+      items: initial.slice(offset, offset + 2).map(song),
+      offset,
+      total: initial.length,
+    };
+  }
+}
 
-  const stale = f.playlists.reorder(playlist, visible, 0, 1, signal());
-  f.take(`${songsPath}?offset=0`).reply({
-    songs: ['c', 'a'].map(song),
-    offset: 0,
-    total: 4,
+const getDetail = `GET ${detailPath}`;
+const getSongs = (offset: number) => `GET ${songsPath}?offset=${offset}`;
+
+Deno.test('Web playlist reorder moves one occurrence and preserves the full multiset', async () => {
+  const f = positionFixture();
+  await f.reorder();
+  assertEquals(f.writes, [['b', 'a', 'c', 'd', 'e', 'a']]);
+  assertEquals(f.calls.slice(-2), [getDetail, `PATCH ${songsPath}`]);
+});
+
+Deno.test('Web playlist reorder reloads without writing on a changed snapshot', async (t) => {
+  const swapped = ['a', 'b', 'c', 'e', 'd', 'a'];
+  for (
+    const [label, phase, request, replacement, occurrence, bump] of [
+      ['before first page', 'before', getSongs(0), swapped, 1, true],
+      ['between pages', 'after', getSongs(2), swapped, 1, true],
+      ['after last page', 'after', getSongs(4), swapped, 1, true],
+      ['after snapshot check', 'after', getDetail, swapped, 2, true],
+      [
+        'visible row differs',
+        'before',
+        getSongs(0),
+        ['b', 'a', 'c', 'd', 'e', 'a'],
+        1,
+        false,
+      ],
+      [
+        'catalog count changes',
+        'after',
+        getSongs(4),
+        swapped.slice(0, -1),
+        1,
+        false,
+      ],
+      [
+        'page total changes',
+        'after',
+        getSongs(2),
+        swapped.slice(0, -1),
+        1,
+        false,
+      ],
+    ] as const
+  ) {
+    await t.step(label, async () => {
+      const f = positionFixture();
+      await f.start();
+      f.changeOnce(phase, request, [...replacement], occurrence, bump);
+      await assertRejects(f.reorder, Error, 'playlist changed');
+      assertEquals(f.writes, []);
+      assertEquals(f.view.state.data, f.metadata());
+    });
+  }
+});
+
+Deno.test('Web playlist removal checks absolute occurrences and both ends of a paged list', async (t) => {
+  for (const index of [0, 2, 5]) {
+    await t.step(`index ${index}`, async () => {
+      const f = positionFixture();
+      await f.remove(index, Math.max(0, index - 1));
+      assertEquals(f.writes, [index]);
+      const deleted = f.calls.indexOf(`DELETE ${songsPath}?indexes=${index}`);
+      assertEquals(f.calls[deleted - 1], getDetail);
+      assertEquals(f.calls[deleted + 1], getSongs(Math.max(0, index - 1)));
+    });
+  }
+  await t.step('only occurrence', async () => {
+    const f = positionFixture(['a']);
+    await f.remove(0);
+    assertEquals(f.writes, [0]);
+    assertEquals(f.metadata().songCount, 0);
   });
-  await assertRejects(() => stale, Error, 'changed');
-  assertEquals(f.calls.length, 0);
+});
+
+Deno.test('Web playlist removal reloads without deleting when the occurrence or revision changed', async (t) => {
+  for (
+    const [label, phase, request, replacement, bump] of [
+      ['position now holds a different song', 'before', getSongs(1), [
+        'a',
+        'c',
+        'b',
+        'd',
+        'e',
+        'a',
+      ], false],
+      ['edit after target read', 'after', getSongs(1), [
+        'a',
+        'b',
+        'c',
+        'e',
+        'd',
+        'a',
+      ], true],
+    ] as const
+  ) {
+    await t.step(label, async () => {
+      const f = positionFixture();
+      await f.start();
+      f.changeOnce(phase, request, [...replacement], 1, bump);
+      await assertRejects(() => f.remove(2), Error, 'playlist changed');
+      assertEquals(f.writes, []);
+      assertEquals(f.view.state.data, f.metadata());
+    });
+  }
+});
+
+Deno.test('Web playlist removal warns and reloads when an unconditional DELETE has an unexpected result', async (t) => {
+  for (
+    const [label, request, replacement] of [
+      ['count differs', `DELETE ${songsPath}?indexes=2`, [
+        'x',
+        'a',
+        'b',
+        'c',
+        'd',
+        'e',
+        'a',
+      ]],
+      [
+        'neighbours differ despite expected count',
+        `DELETE ${songsPath}?indexes=2`,
+        ['a', 'c', 'b', 'd', 'e', 'a'],
+      ],
+      ['edit before read-back', getSongs(1), ['a', 'b', 'e', 'd', 'a']],
+    ] as const
+  ) {
+    await t.step(label, async () => {
+      const f = positionFixture();
+      await f.start();
+      f.changeOnce(
+        'before',
+        request,
+        [...replacement],
+        request === getSongs(1) ? 2 : 1,
+      );
+      await assertRejects(
+        () => f.remove(2),
+        Error,
+        'Could not verify the removal',
+      );
+      assertEquals(f.writes, [2]);
+      assertEquals(f.view.state.data, f.metadata());
+    });
+  }
 });
