@@ -7,7 +7,7 @@ import {
 import type { PlayerDetails } from '../../protocol/types.ts';
 import { useApp } from '../context.ts';
 import { Button } from '../primitives/Button.tsx';
-import { Dialog } from '../primitives/Dialog.tsx';
+import { ManagementDialog } from './ManagementDialog.tsx';
 import { Select } from '../primitives/Select.tsx';
 
 type Draft = { name?: string; seconds?: string; consume?: boolean };
@@ -176,7 +176,7 @@ export function ManagePlayersDialog(props: { opener: HTMLElement | null }) {
   }
 
   return (
-    <Dialog
+    <ManagementDialog
       title='Manage players'
       opener={props.opener}
       beforeClose={() =>
@@ -184,7 +184,6 @@ export function ManagePlayersDialog(props: { opener: HTMLElement | null }) {
         ((!dirty() && !name().trim()) ||
           confirm('Discard your unsaved player settings?'))}
       onDismiss={() => showManagement(null)}
-      panelClass='management-dialog'
     >
       {() => (
         <div class='manager-flow'>
@@ -265,6 +264,6 @@ export function ManagePlayersDialog(props: { opener: HTMLElement | null }) {
           </form>
         </div>
       )}
-    </Dialog>
+    </ManagementDialog>
   );
 }

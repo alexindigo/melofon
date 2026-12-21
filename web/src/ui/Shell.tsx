@@ -472,7 +472,7 @@ export function Shell(props: {
       </div>
       <div class='shell-drawer-background' inert={props.drawer}>
         {props.children}
-        <Show when={!props.expanded}>
+        <Show when={!props.expanded && !app.management()}>
           <AppNotice />
         </Show>
       </div>

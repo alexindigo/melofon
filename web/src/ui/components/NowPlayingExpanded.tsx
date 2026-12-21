@@ -64,7 +64,7 @@ function CrystalStage() {
 export function NowPlayingExpanded(
   props: { library(): void; collapse(): void },
 ) {
-  const { playback, bookmarksAvailable } = useApp();
+  const { playback, bookmarksAvailable, management } = useApp();
   const player = () => playback().state.player;
   const position = usePlaybackPosition();
   const current = () => player()?.current;
@@ -190,7 +190,9 @@ export function NowPlayingExpanded(
           </Show>
         </div>
       </div>
-      <AppNotice onDismiss={focusHeading} />
+      <Show when={!management()}>
+        <AppNotice onDismiss={focusHeading} />
+      </Show>
     </section>
   );
 }

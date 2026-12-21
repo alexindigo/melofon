@@ -25,6 +25,7 @@ import { createPlaylists } from './client/playlists.ts';
 import { createPodcasts } from './client/podcasts.ts';
 import { createPlayersTarget } from './client/players-target.ts';
 import { createPlayers, isNoTarget, playingSong } from './client/players.ts';
+import { noTargetPresentation } from './ui/components/management-recovery.ts';
 import { createQueue } from './client/queue.ts';
 import { createRadio } from './client/radio.ts';
 import { createRouter } from './client/router.ts';
@@ -316,8 +317,11 @@ function mountApp(): void {
       ? document.activeElement
       : null;
     if (isNoTarget(error)) {
-      if (!management()) {
+      const presentation = noTargetPresentation(management());
+      if (presentation === 'open-recovery') {
         setManagement({ kind: 'speakers', opener, needsSpeaker: true });
+      } else if (presentation === 'notice') {
+        setNotice(playerMessage(error));
       }
       return;
     }

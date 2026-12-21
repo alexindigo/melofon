@@ -19,6 +19,7 @@ import {
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import {
   verifyAttachRecovery,
+  verifyManagementPlaybackError,
   verifyManagePlayers,
   verifySpeakerManagement,
 } from './helpers/browser-management.ts';
@@ -1641,8 +1642,12 @@ for (const prefix of ['', '/music']) {
               escape: () => key(page, 'Escape'),
               capture: (name: string) => capture(page, fixture, name),
             };
-            await click(page, opener);
-            await menuAction(page, 'Play now (replaces queue)');
+            const play = async () => {
+              await click(page, opener);
+              await menuAction(page, 'Play now (replaces queue)');
+            };
+            await verifyManagementPlaybackError(management, player, play);
+            await play();
             await verifyAttachRecovery(management, player);
             const { speaker } = await request<{ speaker: { id: string } }>(
               '/speakers',

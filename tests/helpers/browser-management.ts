@@ -53,6 +53,77 @@ async function speakerRow(f: ManagementFixture, name: string): Promise<string> {
   return `${modal} [data-test-room=${q(name)}]`;
 }
 
+export async function verifyManagementPlaybackError(
+  f: ManagementFixture,
+  player: string,
+  play: () => Promise<void>,
+): Promise<void> {
+  const { browser } = f;
+  const openPlayers = async () => {
+    await f.click(picker);
+    await button(f, 'Manage players...', '.player-picker-panel:popover-open');
+  };
+  const toggleQueue = () => f.click('.playback-bar .queue-toggle');
+  const openSpeakers = async () => {
+    await toggleQueue();
+    await f.click(plus);
+  };
+  const notice = `${modal} .toast`;
+  for (
+    const [title, open] of [
+      ['Manage players', openPlayers],
+      ['Manage AirPlay speakers', openSpeakers],
+    ] as const
+  ) {
+    await browser.evaluate(`(() => {
+      const original = window.fetch;
+      const gate = Promise.withResolvers();
+      const outcome = window.managementPlayback = {
+        release: gate.resolve,
+        restore() { gate.resolve(); window.fetch = original; },
+      };
+      window.fetch = async (input, init) => {
+        const response = await original(input, init);
+        if (init?.method === 'POST' && new URL(input, location.href).pathname ===
+          ${q(`${f.base}${player}/queue/items`)}) {
+          outcome.code = (await response.clone().json()).code;
+          outcome.status = response.status;
+          await gate.promise;
+        }
+        return response;
+      };
+    })()`);
+    try {
+      await play();
+      await browser.poll('window.managementPlayback.status === 409');
+      assertEquals(
+        await browser.evaluate('window.managementPlayback.code'),
+        'no_target',
+      );
+      await open();
+      await f.text(heading, title);
+      await browser.evaluate('window.managementPlayback.release()');
+      await f.text(notice, 'This player has no output');
+      assertEquals(
+        await browser.evaluate('document.querySelectorAll(".toast").length'),
+        1,
+      );
+      await f.text(heading, title);
+      await f.click(`${notice} [aria-label="Dismiss notice"]`);
+      await browser.poll(
+        `!document.querySelector('.toast') && document.activeElement.matches(${
+          q(heading)
+        })`,
+      );
+      await f.escape();
+      await browser.poll(`!document.querySelector(${q(modal)})`);
+      if (open === openSpeakers) await toggleQueue();
+    } finally {
+      await browser.evaluate('window.managementPlayback.restore()');
+    }
+  }
+}
+
 export async function verifyAttachRecovery(
   f: ManagementFixture,
   player: string,
