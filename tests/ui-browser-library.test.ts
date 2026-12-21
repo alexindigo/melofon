@@ -904,7 +904,6 @@ async function verifyLocalPlayback(
       const font = element => getComputedStyle(element).fontSize;
       return {
         fullName: name.scrollWidth <= name.clientWidth && name.textContent === 'This browser',
-        accessibleName: trigger.getAttribute('aria-label'),
         aligned: rows.length >= 2 && labelBounds.every((label, i) =>
           icons[i]?.right < label.left && Math.abs(centerY(icons[i]) - centerY(label)) < 1 &&
           Math.abs(label.left - labelBounds[0].left) < 1),
@@ -914,7 +913,6 @@ async function verifyLocalPlayback(
     })()`),
       {
         fullName: true,
-        accessibleName: 'Playback player: This browser',
         aligned: true,
         shellType: true,
       },
@@ -1080,6 +1078,7 @@ async function verifyLocalPlayback(
           : `${audio}.currentTime > 24`
       }`,
     );
+    await assertButtonName(browser, picker, 'Playback player: This browser');
     assertEquals(browser.exceptions, []);
     assertEquals(observer.exceptions, []);
   } finally {
@@ -1729,6 +1728,11 @@ for (const prefix of ['', '/music']) {
             // Start while the shared Artwork preference and household audio
             // are both still active, before the List and pause checks below.
             await verifyLocalPlayback(prefix, active, request);
+            await assertButtonName(
+              page,
+              '.playback-bar .player-picker',
+              `Playback player: ${active.name}`,
+            );
             await click(page, 'button[aria-label="List"]');
             await page.poll(
               `!!document.querySelector('.album-table-row.is-playing .playing-indicator')`,
