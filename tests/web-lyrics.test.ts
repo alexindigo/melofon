@@ -3,6 +3,7 @@ import {
   createLyrics,
   currentCue,
   currentLine,
+  hasForegroundVocals,
   lyricFragments,
   type LyricsVariant,
   preferredLyrics,
@@ -43,6 +44,36 @@ const synced: LyricsVariant = {
   ],
 };
 const plain = { ...synced, isSynced: false };
+
+Deno.test('only backing vocals fall back to the complete lyric line', () => {
+  const line = synced.lines[0];
+  const layer = line.vocals![0];
+  const background = { ...layer, agentId: 'backing' };
+  const variant: LyricsVariant = {
+    ...synced,
+    agents: [
+      ...synced.agents!,
+      { id: 'backing', role: 'bg', name: null },
+      { id: 'lead', role: 'main', name: null },
+      { id: 'chorus', role: 'group', name: null },
+    ],
+  };
+  assertEquals(hasForegroundVocals(variant, synced.lines[1]), false);
+  assertEquals(
+    hasForegroundVocals(variant, { ...line, vocals: [background] }),
+    false,
+  );
+  for (const agentId of ['lead', 'v1', 'chorus', 'unlisted']) {
+    assertEquals(
+      hasForegroundVocals(variant, {
+        ...line,
+        vocals: [background, { ...layer, agentId }],
+      }),
+      true,
+      agentId,
+    );
+  }
+});
 
 Deno.test('Web lyrics select synced main, fall back to plain, and apply line and cue timing', () => {
   assertEquals(

@@ -2,6 +2,7 @@ import { createEffect, createMemo, For, onCleanup, Show } from 'solid-js';
 import {
   currentCue,
   currentLine,
+  hasForegroundVocals,
   lyricFragments,
   type LyricsCue,
   lyricsPosition,
@@ -99,7 +100,7 @@ export function LyricsView(props: { songId: string | null; position: number }) {
                 aria-current={active() === index() ? 'true' : undefined}
               >
                 <Show
-                  when={line.vocals?.length}
+                  when={hasForegroundVocals(variant(), line)}
                   fallback={
                     <LyricText
                       text={line.text}

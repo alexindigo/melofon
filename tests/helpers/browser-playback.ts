@@ -1037,13 +1037,25 @@ export async function verifyExpanded(f: CompactFixture) {
   }
 
   await f.click(`${expanded} .lyrics-toggle`);
-  await f.text('.lyrics-lines', 'The prism opens');
+  await f.text('.lyrics-lines', 'After the last reflection');
+  assertEquals(
+    await browser.evaluate(
+      `document.querySelector('.lyric-line')?.textContent`,
+    ),
+    'The prism opens Echo',
+  );
   await sendPointer(browser, timeline, 0.20, 'mousePressed');
   await sendPointer(browser, timeline, 0.20, 'mouseReleased');
   await f.text('.lyric-line[aria-current=true]', 'The prism opens');
   await sendPointer(browser, timeline, 0.60, 'mousePressed');
   await sendPointer(browser, timeline, 0.60, 'mouseReleased');
   await f.text('.lyric-line[aria-current=true]', 'The light bends');
+  assertEquals(
+    await browser.evaluate(
+      `Array.from(document.querySelectorAll('.lyric-line[aria-current=true] .lyric-agent'), agent => agent.textContent)`,
+    ),
+    ['main', 'bg'],
+  );
   await f.capture('expanded-lyrics');
   await f.click(`${expanded} .lyrics-toggle`);
   await f.click(`${expanded} .expanded-library`);

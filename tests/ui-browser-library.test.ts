@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertNotEquals } from '@std/assert';
 import { decodeBase64 } from '@std/encoding/base64';
 import dgram from 'node:dgram';
+import { parseLyrics, serializeLyrics } from '../src/lyrics.ts';
 import { dnsQuestions } from '../src/mdns.ts';
 import { startServer } from '../src/server.ts';
 import type {
@@ -210,10 +211,19 @@ async function seedMusic(root: string): Promise<void> {
       await Deno.copyFile(covers[i % covers.length]!, `${directory}/cover.jpg`);
     }
     if (i === 0) {
-      await Deno.writeTextFile(
-        `${directory}/1.lrc`,
-        '[00:00.000]The prism opens\n[01:00.000]The light bends\n[02:00.000]After the last reflection\n',
+      const lyrics = parseLyrics(
+        '[00:00.000]The prism opens\n' +
+          '[bg: <00:01.000>Echo<00:02.000>]\n' +
+          '[01:00.000]<01:00.000>The light bends<01:30.000>\n' +
+          '[bg: <01:01.000>Again<01:02.000>]\n' +
+          '[02:00.000]After the last reflection\n',
+        true,
+        'eng',
+        true,
       );
+      assert(lyrics);
+      // Exact local variants preserve vocal layers independently of API mode.
+      await Deno.writeTextFile(`${directory}/1.lrc`, serializeLyrics(lyrics));
     }
   }
 }
