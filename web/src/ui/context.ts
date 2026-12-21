@@ -13,6 +13,8 @@ import type { Overlay } from '../client/router.ts';
 import type { Session } from '../client/session.ts';
 import type { createSignIn, ShellRoute } from '../client/shell.ts';
 import type { Speakers } from '../client/speakers.ts';
+import type { VideoPlayer } from '../client/video-player.ts';
+import type { Videos } from '../client/videos.ts';
 import type { PlaybackTarget } from '../protocol/playback.ts';
 import type { Me, PlaybackSong } from '../protocol/types.ts';
 
@@ -34,6 +36,9 @@ export interface AppBindings {
   playlists: Playlists;
   podcasts: Podcasts;
   radio: Radio;
+  videos: Videos;
+  videoPlayer: VideoPlayer;
+  mountVideo(id: string, element: HTMLVideoElement): () => void;
   runMediaAction: ReturnType<typeof createMediaActions>['run'];
   players: ReturnType<typeof createPlayers>;
   playback(): PlaybackTarget;

@@ -34,9 +34,12 @@ import {
   screenTitle,
 } from './client/shell.ts';
 import { createSpeakers } from './client/speakers.ts';
+import { createVideoPlayer } from './client/video-player.ts';
+import { createVideos } from './client/videos.ts';
 import { createAudio } from './platform/audio.ts';
 import { openPlaybackChannel } from './platform/broadcast.ts';
 import { deviceName } from './platform/device.ts';
+import { createVideoPort } from './platform/hls.ts';
 import { createMediaSession } from './platform/media-session.ts';
 import { createStorage } from './platform/storage.ts';
 import { createTitle } from './platform/title.ts';
@@ -137,8 +140,13 @@ function mountApp(): void {
     events,
     clock,
     factory: solidState,
-    beforeSignOut: () => local.pageHide(false),
+    beforeSignOut: () =>
+      Promise.all([videoPlayer.suspend(), local.pageHide(false)]).then(
+        () => {},
+      ),
     clearPersonal() {
+      videoPlayer.close();
+      videos.reset();
       local.reset();
       void bookmarks.show(null);
       setPlaybackKind('household');
@@ -237,13 +245,24 @@ function mountApp(): void {
   const audio = createAudio(document);
   const label = deviceName(navigator.userAgent);
   const capabilities = createCapabilities(api, label, audio.supports);
+  const reporter = createPlaybackReporter(api, clock);
+  const videos = createVideos({ api, events, factory: solidState });
+  const videoPlayer = createVideoPlayer({
+    api,
+    discover: videos.discover,
+    reporter,
+    acquire: (current): Promise<boolean> => local.acquireVideo(current),
+    release: (): void => local.releaseVideo(),
+    factory: solidState,
+  });
   const local = createLocalPlayer({
     api,
     clock,
     audio,
     factory: solidState,
     saved: createSavedQueue({ api, events, factory: solidState }),
-    reporter: createPlaybackReporter(api, clock),
+    reporter,
+    onVideoLost: () => videoPlayer.suspend(true),
     channel: openPlaybackChannel,
     tabId: [...crypto.getRandomValues(new Uint32Array(4))].join('-'),
     capabilitiesReady: capabilities.start,
@@ -264,6 +283,7 @@ function mountApp(): void {
   });
   local.subscribe(({ player }) => mediaSession(player, local.artwork()));
   addEventListener('pagehide', () => {
+    videoPlayer.suspend(true);
     void local.pageHide();
   });
   const playback = () =>
@@ -343,6 +363,10 @@ function mountApp(): void {
       playlists,
       podcasts,
       radio,
+      videos,
+      videoPlayer,
+      mountVideo: (id, element) =>
+        videoPlayer.open(id, createVideoPort(element)),
       runMediaAction: mediaActions.run,
       players,
       playback,

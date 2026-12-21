@@ -17,6 +17,7 @@ import type {
 import type { ApiClient } from './api.ts';
 import type { Clock } from './events.ts';
 import {
+  createPlaybackFocus,
   createPlaybackLeadership,
   type createPlaybackReporter,
 } from './playback-reporter.ts';
@@ -98,6 +99,7 @@ export function createLocalPlayer(ports: {
   clock: Clock;
   channel(account: string): PlaybackChannel;
   tabId: string;
+  onVideoLost?(): void;
   capabilitiesReady(): Promise<void>;
   readSong(id: string, signal: AbortSignal): Promise<Song>;
   resolveReferences(
@@ -123,7 +125,11 @@ export function createLocalPlayer(ports: {
   });
   let lifetime: AbortController | undefined;
   let generation: number | undefined;
-  let election: ReturnType<typeof createPlaybackLeadership> | undefined;
+  let leadership: ReturnType<typeof createPlaybackLeadership> | undefined;
+  type Focus = ReturnType<ReturnType<typeof createPlaybackFocus>['source']>;
+  let election: Focus | undefined;
+  let video: Focus | undefined;
+  let reported = false;
   let active: SavedOccurrence | undefined;
   let media: { url: string; direct: boolean; offset: number } | undefined;
   let operation: AbortController | undefined;
@@ -210,6 +216,7 @@ export function createLocalPlayer(ports: {
   }
   function report(state: Exclude<PlaybackState, 'stopped'>) {
     if (active && election?.held && applies()) {
+      reported = true;
       void reporter.report(active.songId, state, position);
     }
   }
@@ -225,6 +232,8 @@ export function createLocalPlayer(ports: {
     audio.clear();
     media = undefined;
     if (store.state.player) update({ state: 'stopped', positionMs: at });
+    if (!reported) return Promise.resolve();
+    reported = false;
     return reporter.stop(at, keepalive);
   }
   function adopt(restorePosition: boolean) {
@@ -256,8 +265,10 @@ export function createLocalPlayer(ports: {
   function reset() {
     lifetime?.abort();
     lifetime = undefined;
-    election?.close();
+    leadership?.close();
+    leadership = undefined;
     election = undefined;
+    video = undefined;
     void stop();
     audio.prepareGain(false);
     reporter.reset();
@@ -279,15 +290,20 @@ export function createLocalPlayer(ports: {
     reset();
     lifetime = new AbortController();
     generation = api.generation;
-    election = createPlaybackLeadership(
+    leadership = createPlaybackLeadership(
       ports.channel(account),
       ports.tabId,
       clock,
-      () => {
-        intent++;
-        void stop(true);
-      },
+      () => focus.lose(),
     );
+    const focus = createPlaybackFocus(leadership);
+    election = focus.source(() => {
+      intent++;
+      const persistence = persist(true, true);
+      void persistence.catch(ports.reportError);
+      void stop(true);
+    });
+    video = focus.source(() => ports.onVideoLost?.());
     audio.volume(emptyPlayer.volume);
     update(emptyPlayer);
     void saved.start();
@@ -298,9 +314,10 @@ export function createLocalPlayer(ports: {
   }
   async function acquire(at: typeof lifetime, requested: number) {
     if (!isIntent(at, requested)) return false;
-    const held = await election?.acquire();
+    const held = await election?.acquire(() => isIntent(at, requested));
     if (!isIntent(at, requested)) return false;
     if (!held) {
+      if (video?.held) return false;
       throw new Error('This browser is already playing in another tab.');
     }
     return !!election?.held;
@@ -748,6 +765,9 @@ export function createLocalPlayer(ports: {
     start,
     reset,
     pageHide,
+    acquireVideo: (current: () => boolean) =>
+      video?.acquire(current) ?? Promise.resolve(false),
+    releaseVideo: () => video?.release(),
     subscribe: store.subscribe,
     artwork: () =>
       active ? view.state.songs.get(active.songId)?.artwork ?? null : null,

@@ -33,6 +33,8 @@ import { PlaylistsView } from './views/PlaylistsView.tsx';
 import { PodcastDetailView } from './views/PodcastDetailView.tsx';
 import { PodcastsView } from './views/PodcastsView.tsx';
 import { RadioView } from './views/RadioView.tsx';
+import { VideoPlayerView } from './views/VideoPlayerView.tsx';
+import { VideosView } from './views/VideosView.tsx';
 import { SongsView } from './views/SongsView.tsx';
 
 function NavLink(props: {
@@ -300,6 +302,13 @@ function RouteOutlet(props: { route: ShellRoute }) {
           {(route) => (
             <Show when={route().id} keyed fallback={<PodcastsView />}>
               {(id) => <PodcastDetailView id={id} />}
+            </Show>
+          )}
+        </Match>
+        <Match when={props.route.section === 'videos' && props.route}>
+          {(route) => (
+            <Show when={route().id} keyed fallback={<VideosView />}>
+              {(id) => <VideoPlayerView id={id} />}
             </Show>
           )}
         </Match>

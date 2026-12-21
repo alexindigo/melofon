@@ -11,6 +11,7 @@ import type {
   RadioStation,
   Song,
 } from '../web/src/protocol/types.ts';
+import type { VideoDiscovery } from '../web/src/protocol/video.ts';
 import {
   browserIngress,
   browserTestsIgnored,
@@ -449,6 +450,170 @@ Deno.test({
         await stopIngress?.();
       } finally {
         await server?.shutdown();
+        await Deno.remove(root, { recursive: true });
+      }
+    }
+  }
+});
+
+Deno.test({
+  name:
+    'WebUI browser: HLS video advances, changes audio and loads captions at /music/',
+  ignore,
+}, async () => {
+  const root = await Deno.makeTempDir({ prefix: 'melofon-browser-videos-' });
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  let stopIngress: (() => Promise<void>) | undefined;
+  let browser: Browser | undefined;
+  using ports = reservePorts(3);
+  const [port, own, ws] = ports.ports;
+  try {
+    const media = `${root}/media`;
+    await Deno.mkdir(media);
+    await ffmpegFixture([
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=size=640x360:rate=25:duration=18',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:duration=18',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=880:duration=18',
+      '-map',
+      '0:v',
+      '-map',
+      '1:a',
+      '-map',
+      '2:a',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'ultrafast',
+      '-pix_fmt',
+      'yuv420p',
+      '-threads:v',
+      '1',
+      '-g',
+      '25',
+      '-c:a',
+      'aac',
+      '-metadata',
+      'title=Spectrum Session',
+      '-metadata',
+      'artist=Paper Observatory',
+      '-metadata:s:a:0',
+      'language=eng',
+      '-metadata:s:a:1',
+      'language=fra',
+      '-metadata:s:a:1',
+      'title=Alternate mix',
+      `${media}/Spectrum.mkv`,
+    ]);
+    await Deno.writeTextFile(
+      `${media}/Spectrum.en.vtt`,
+      'WEBVTT\n\n00:00:00.500 --> 00:00:17.000\nSpectrum Session (live)\n',
+    );
+    ports.release();
+    server = await startServer({
+      exit: (code) => assertEquals(code, 0),
+      env: {
+        MELOFON_DATA: `${root}/data`,
+        MELOFON_SECRET: 'browser-videos-disposable-secret',
+        MELOFON_USER: 'collections-admin',
+        MELOFON_PASSWORD: 'browser-collections-password',
+        MELOFON_LISTEN: `0.0.0.0:${port}`,
+        MELOFON_LISTEN_owntone: `${own},${ws}`,
+        MELOFON_BASE_URL: `${origin}${prefix}`,
+        MELOFON_AIRPLAY_MDNS: 'off',
+      },
+    });
+    stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    const page = browser = await chromium();
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await page.send('Page.navigate', { url: `${origin}${prefix}/#/videos` });
+    await fill(page, '.sign-in', 'username', 'collections-admin');
+    await fill(page, '.sign-in', 'password', 'browser-collections-password');
+    await click(page, '.sign-in button[type=submit]');
+    await heading(page, 'Videos');
+    await write(page, '/admin/libraries', 'POST', {
+      name: 'Music videos',
+      path: media,
+    });
+    const card = 'ul[aria-label="Music videos"] a';
+    await click(page, card);
+    await heading(page, 'Spectrum Session');
+    const path = `/videos/${await page.evaluate<string>(
+      'location.hash.split("/").at(-1)',
+    )}`;
+    const discovery = await read<VideoDiscovery>(page, `${path}/playback`);
+    const alternate = discovery.audioTracks[1].index;
+    const element = 'document.querySelector("video")';
+    // A real media element drives the owner's play/pause events.
+    await page.poll(`${element}?.controls && ${element}.readyState >= 2`);
+    await page.evaluate(`void ${element}.play().catch(() => {})`);
+    await page.poll(`${element}.currentTime > 1 && !${element}.paused`);
+    await page.poll(
+      `fetch(${q(`${apiRoot}/now-playing`)}).then(r => r.json()).then(d =>
+      d.nowPlaying.some(row => row.playbackSource === 'app' && row.state === 'playing' && row.song?.id === ${
+        q(decodeURIComponent(path.split('/').at(-1)!))
+      }))`,
+    );
+    await page.evaluate(
+      `${element}.querySelector('track').track.mode = 'showing'`,
+    );
+    await page.poll(
+      `${element}.querySelector('track').track.cues?.[0]?.text === 'Spectrum Session (live)'`,
+    );
+    const select =
+      'document.querySelector(\'select[aria-label="Audio track"]\')';
+    const position = await page.evaluate<number>(`${element}.currentTime`);
+    await page.evaluate(
+      `${select}.value = '${alternate}'; ${select}.dispatchEvent(new Event('change', { bubbles: true }))`,
+    );
+    await page.poll(
+      `${element}.controls && !${element}.paused && ${element}.currentTime > ${
+        position + 0.25
+      }`,
+    );
+    const requests = await Deno.readTextFile(`${root}/requests.log`);
+    assert(
+      requests.includes(
+        `GET ${apiRoot}${path}/hls.m3u8?audioTrack=${alternate} 200 cookie=1`,
+      ),
+    );
+    assert(
+      requests.split('\n').some((line) =>
+        line.includes(`${path}/hls/segments/`) &&
+        line.includes(`audioTrack=${alternate}`) &&
+        line.includes(' 200 cookie=1')
+      ),
+    );
+    assert(
+      requests.split('\n').some((line) =>
+        line.includes(`${path}/captions?`) && line.includes(' 200 cookie=1')
+      ),
+    );
+    await click(page, `${main} a[href="#/videos"]`);
+    await heading(page, 'Videos');
+    await page.poll(`!${element}`);
+    assertEquals(page.exceptions, []);
+  } finally {
+    try {
+      await browser?.close();
+      await stopIngress?.();
+    } finally {
+      try {
+        await server?.shutdown();
+      } finally {
         await Deno.remove(root, { recursive: true });
       }
     }
