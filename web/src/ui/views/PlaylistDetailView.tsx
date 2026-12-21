@@ -18,6 +18,7 @@ import {
 import { PlaylistDialog } from '../components/PlaylistDialog.tsx';
 import { SongTable } from '../components/SongTable.tsx';
 import { useApp } from '../context.ts';
+import { MediaExports } from '../components/MediaExports.tsx';
 import { ArtworkImage } from '../primitives/ArtworkImage.tsx';
 import { Button } from '../primitives/Button.tsx';
 import { Icon } from '../primitives/Icon.tsx';
@@ -187,6 +188,11 @@ export function PlaylistDetailView(props: { id: string }) {
                   Delete playlist
                 </Button>
               </Show>
+              <MediaExports
+                kind='playlist'
+                id={playlist().id}
+                title={playlist().name}
+              />
             </>
           )}
         </Show>

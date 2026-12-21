@@ -7,6 +7,8 @@ import { createBookmarks } from './client/bookmarks.ts';
 import { createCatalog, type LibraryScope } from './client/catalog.ts';
 import { createLyrics } from './client/lyrics.ts';
 import { createLocalPlayer } from './client/local-player.ts';
+import { createDownloads } from './client/downloads.ts';
+import { createShares } from './client/shares.ts';
 import { localQueueReferences } from './client/local-queue-references.ts';
 import { createPlaybackReporter } from './client/playback-reporter.ts';
 import { createSavedQueue } from './client/saved-queue.ts';
@@ -38,6 +40,7 @@ import { createVideoPlayer } from './client/video-player.ts';
 import { createVideos } from './client/videos.ts';
 import { createAudio } from './platform/audio.ts';
 import { openPlaybackChannel } from './platform/broadcast.ts';
+import { createClipboard } from './platform/clipboard.ts';
 import { deviceName } from './platform/device.ts';
 import { createVideoPort } from './platform/hls.ts';
 import { createMediaSession } from './platform/media-session.ts';
@@ -157,6 +160,7 @@ function mountApp(): void {
       playlists.reset();
       podcasts.reset();
       radio.reset();
+      shares.reset();
       players.reset();
       household.show(false);
       lyrics.show(null);
@@ -222,6 +226,25 @@ function mountApp(): void {
     factory: solidState,
     server: () => session.state.server,
     account: () => session.state.me,
+  });
+  const downloadAccess = {
+    server: () => session.state.server,
+    account: () => session.state.me,
+  };
+  const downloads = createDownloads({
+    ...downloadAccess,
+    baseUri,
+    preferences,
+  });
+  const shares = createShares({
+    ...downloadAccess,
+    api,
+    events,
+    factory: solidState,
+    copy: createClipboard<HTMLTextAreaElement>({
+      clipboard: () => navigator.clipboard,
+      document,
+    }),
   });
   const lyrics = createLyrics({ api, factory: solidState });
   const bookmarks = createBookmarks({ api, events, factory: solidState });
@@ -335,6 +358,7 @@ function mountApp(): void {
       signIn.reset();
       void catalog.start();
       void playlists.start();
+      shares.start();
       void players.start();
       if (!state.isSigningOut && state.me) {
         local.start(state.me.id);
@@ -363,6 +387,8 @@ function mountApp(): void {
       playlists,
       podcasts,
       radio,
+      downloads,
+      shares,
       videos,
       videoPlayer,
       mountVideo: (id, element) =>

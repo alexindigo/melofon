@@ -3,6 +3,7 @@ import { decodeBase64 } from '@std/encoding/base64';
 import dgram from 'node:dgram';
 import { dnsQuestions } from '../src/mdns.ts';
 import { startServer } from '../src/server.ts';
+import type { Share } from '../web/src/client/shares.ts';
 import type {
   Episode,
   Playlist,
@@ -30,6 +31,16 @@ const main = 'main.main-region';
 const sidebar = 'nav[aria-label="Playlists"]';
 const modal = 'dialog[open]';
 const menu = '.surface-popover:popover-open';
+
+async function capture(browser: Browser, screen: string) {
+  const output = Deno.env.get('MELOFON_COLLECTION_SCREENSHOTS');
+  if (!output) return;
+  const png = await browser.send<{ data: string }>('Page.captureScreenshot', {
+    format: 'png',
+    captureBeyondViewport: false,
+  });
+  await Deno.writeFile(`${output}/${screen}.png`, decodeBase64(png.data));
+}
 
 async function point(browser: Browser, selector: string) {
   return await browser.evaluate<{ x: number; y: number }>(`(() => {
@@ -231,6 +242,270 @@ async function dragDown(browser: Browser, grip: string, target: string) {
 }
 
 const ignore = await browserTestsIgnored();
+
+Deno.test({
+  name:
+    'WebUI browser: download attachments, share CRUD and plain-HTTP copy, and read-only controls',
+  ignore,
+}, async () => {
+  const root = await Deno.makeTempDir({ prefix: 'melofon-browser-sharing-' });
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  let stopIngress: (() => Promise<void>) | undefined;
+  let browser: Browser | undefined;
+  using ports = reservePorts(3);
+  const [port, own, ws] = ports.ports;
+  const native = '/api/v1';
+  try {
+    await seedTracks(root);
+    ports.release();
+    server = await startServer({
+      exit: (code) => assertEquals(code, 0),
+      env: {
+        MELOFON_DATA: `${root}/data`,
+        MELOFON_SECRET: 'browser-sharing-disposable-secret',
+        MELOFON_USER: 'collections-admin',
+        MELOFON_PASSWORD: 'browser-collections-password',
+        MELOFON_LISTEN: `0.0.0.0:${port}`,
+        MELOFON_LISTEN_owntone: `${own},${ws}`,
+        MELOFON_BASE_URL: origin,
+        MELOFON_AIRPLAY_MDNS: 'off',
+      },
+    });
+    stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    const page = browser = await chromium();
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    const signIn = async (username: string) => {
+      await fill(page, '.sign-in', 'username', username);
+      await fill(page, '.sign-in', 'password', 'browser-collections-password');
+      await click(page, '.sign-in button[type=submit]');
+    };
+    await page.send('Page.navigate', { url: `${origin}/#/library/songs` });
+    await signIn('collections-admin');
+    await heading(page, 'Songs');
+    assertEquals(await page.evaluate('isSecureContext'), false);
+    await write(page, '/admin/settings', 'PATCH', {
+      changes: [{ key: 'sharing.enabled', value: true }],
+    }, native);
+    await write(page, '/admin/libraries', 'POST', {
+      name: 'Music',
+      path: `${root}/media`,
+    }, native);
+    const actions = `${main} button[aria-label="Actions for First Light"]`;
+    const download = `${menu} a[download]`;
+    await click(page, actions);
+    await click(page, `${menu} input[type="checkbox"]:not(:disabled)`);
+    await page.poll(
+      `document.querySelector(${q(download)})?.search === '?id3=v2.3'`,
+    );
+    await page.poll(
+      `fetch('/api/v1/me/preferences').then(r => r.json()).then(d => d.preferences?.['ui.downloadId3'] === 'v2.3')`,
+    );
+    const attachment = async (signature: string, file: string) => {
+      const proof = await page.evaluate<
+        {
+          url: string;
+          code: number;
+          signature: string;
+          disposition: string;
+          bytes: number;
+        }
+      >(`(async () => {
+        const url = document.querySelector(${q(download)}).href;
+        const res = await fetch(url);
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          return {url, code: res.status, signature: String.fromCharCode(...bytes.subarray(0, 4)), disposition: res.headers.get('Content-Disposition'), bytes: bytes.length};
+      })()`);
+      assertEquals(proof.code, 200);
+      assertEquals(proof.signature, signature);
+      assert(
+        proof.disposition.includes('attachment') &&
+          proof.disposition.includes(file),
+      );
+      assert(proof.bytes > 0);
+      assertEquals(new URL(proof.url).search, '?id3=v2.3');
+    };
+    await attachment('fLaC', 'First Light.flac');
+    await button(page, menu, 'Share...');
+    await fill(page, modal, 'description', 'Evening listening link');
+    const select = async (name: string, value: string) => {
+      const input = `document.querySelector(${
+        q(`${modal} select[name="${name}"]`)
+      })`;
+      await page.evaluate(
+        `${input}.value = ${
+          q(value)
+        }; ${input}.dispatchEvent(new Event('change', {bubbles: true})); ${input}.dispatchEvent(new Event('input', {bubbles: true}))`,
+      );
+    };
+    await select('expiry', 'never');
+    await select('downloadable', 'yes');
+    await button(page, modal, 'Create share');
+    await button(page, modal, 'Copy link');
+    await page.poll(
+      `document.querySelector(${
+        q(`${modal} [role="status"]`)
+      })?.textContent === 'Link copied.'`,
+    );
+    const { shares: [share] } = await read<{ shares: Share[] }>(
+      page,
+      '/shares',
+      native,
+    );
+    assertEquals([
+      share.kind,
+      share.description,
+      share.expiresAtMs,
+      share.isDownloadable,
+    ], ['song', 'Evening listening link', null, true]);
+    await button(page, modal, 'Done');
+    const searchInput = 'input[name="query"]';
+    await click(page, searchInput);
+    for (const type of ['rawKeyDown', 'keyUp']) {
+      await page.send('Input.dispatchKeyEvent', {
+        type,
+        modifiers: 2,
+        key: 'v',
+        code: 'KeyV',
+        windowsVirtualKeyCode: 86,
+      });
+    }
+    await page.poll(
+      `document.querySelector(${q(searchInput)}).value === ${q(share.url)}`,
+    );
+    await click(page, `${main} a[href^="#/library/albums/"]`);
+    await heading(page, 'Daybreak');
+    await click(page, `${main} button[aria-label="Actions for Daybreak"]`);
+    await attachment('PK\u0003\u0004', 'Daybreak.zip');
+
+    await page.evaluate(`location.hash = '#/settings'`);
+    await click(page, 'a[href="#/settings/shares"]');
+    await heading(page, 'Shares');
+    await click(
+      page,
+      `${main} button[aria-label="Actions for Evening listening link"]`,
+    );
+    await button(page, menu, 'Edit share');
+    await fill(page, modal, 'description', 'Updated listening link');
+    await select('downloadable', 'no');
+    await button(page, modal, 'Save changes');
+    await click(
+      page,
+      `${main} button[aria-label="Actions for Updated listening link"]`,
+    );
+    assertEquals(
+      (await read<{ share: Share }>(page, `/shares/${share.id}`, native)).share
+        .isDownloadable,
+      false,
+    );
+    await button(page, menu, 'Delete share');
+    await button(page, modal, 'Delete share');
+    await page.poll(
+      `document.querySelector(${
+        q(main)
+      })?.textContent.includes('No shares found.')`,
+    );
+    assertEquals(
+      (await read<{ shares: Share[] }>(page, '/shares', native)).shares,
+      [],
+    );
+
+    const { songs: [song] } = await read<{ songs: Song[] }>(
+      page,
+      '/songs',
+      native,
+    );
+    const { playlist } = await write<{ playlist: Playlist }>(
+      page,
+      '/playlists',
+      'POST',
+      {
+        name: 'Read-only playlist',
+        isPublic: true,
+        songIds: [song.id],
+      },
+      native,
+    );
+    await write(page, '/admin/users', 'POST', {
+      username: 'listener',
+      password: 'browser-collections-password',
+      role: 'user',
+    }, native);
+    await write(page, '/admin/settings', 'PATCH', {
+      changes: [{ key: 'sharing.enabled', value: false }],
+    }, native);
+    await page.evaluate(`location.hash = '#/settings'`);
+    await button(page, main, 'Sign out');
+    // Downloads are always advertised by the current native server. Test an
+    // otherwise real session whose discovery omits this optional feature.
+    await page.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `{
+      const fetchNative = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await fetchNative(...args);
+        if (res.ok && new URL(res.url).pathname === '/api/v1/server') {
+          const body = await res.json();
+          body.server.api.features = body.server.api.features.filter(f => f !== 'downloads');
+          return new Response(JSON.stringify(body), { headers: res.headers });
+        }
+        return res;
+      };
+    }`,
+    });
+    await page.poll(`!!document.querySelector('.sign-in')`);
+    await page.send('Page.navigate', {
+      url: `${origin}/?feature-off#/playlists/${
+        encodeURIComponent(playlist.id)
+      }`,
+    });
+    await signIn('listener');
+    await heading(page, 'Read-only playlist');
+    const locked =
+      `${main} button[aria-label^="Reorder"], ${main} button[aria-label^="Remove"], ${main} button[aria-label="Actions for Read-only playlist"]`;
+    assertEquals(
+      await page.evaluate(
+        `!!document.querySelector(${q(locked)}) || document.querySelector(${
+          q(main)
+        }).textContent.includes('Edit playlist')`,
+      ),
+      false,
+    );
+    await click(page, 'a[href="#/library/songs"]');
+    await click(page, actions);
+    assertEquals(
+      await page.evaluate(
+        `!!document.querySelector(${q(download)}) || document.querySelector(${
+          q(menu)
+        }).textContent.includes('Share...')`,
+      ),
+      false,
+    );
+    await page.evaluate(`location.hash = '#/settings/shares'`);
+    await heading(page, 'Settings');
+    assertEquals(
+      await page.evaluate(
+        `!!document.querySelector('a[href="#/settings/shares"]')`,
+      ),
+      false,
+    );
+    assertEquals(page.exceptions, []);
+  } finally {
+    try {
+      await browser?.close();
+      await stopIngress?.();
+    } finally {
+      try {
+        await server?.shutdown();
+      } finally {
+        await Deno.remove(root, { recursive: true });
+      }
+    }
+  }
+});
 Deno.test({
   name:
     'WebUI browser: playlists create, append, reorder, remove, export, edit, save queue and delete',
@@ -388,13 +663,7 @@ Deno.test({
       'A public mix',
       true,
     ]);
-    const png = await page.send<{ data: string }>('Page.captureScreenshot', {
-      format: 'png',
-    });
-    await Deno.writeFile(
-      `${Deno.env.get('TMPDIR')}/p4-playlist.png`,
-      decodeBase64(png.data),
-    );
+    await capture(page, 'playlist-detail');
 
     await click(page, '.playback-bar .player-picker');
     await click(page, `${menu} .picker-local button`);
@@ -602,6 +871,7 @@ Deno.test({
         line.includes(`${path}/captions?`) && line.includes(' 200 cookie=1')
       ),
     );
+    await capture(page, 'video-player');
     await click(page, `${main} a[href="#/videos"]`);
     await heading(page, 'Videos');
     await page.poll(`!${element}`);
@@ -843,6 +1113,16 @@ Deno.test({
     const uploaded = (await detail()).radioStation.artwork;
     assert(uploaded);
     assert(uploaded.version !== station.artwork?.version);
+    if (Deno.env.get('MELOFON_COLLECTION_SCREENSHOTS')) {
+      await click(page, 'button[aria-label="Artwork"]:not(:disabled)');
+      await page.poll(
+        `document.querySelector(${
+          q(list)
+        }).classList.contains('collection-grid')`,
+      );
+      await capture(page, 'radio');
+      await click(page, 'button[aria-label="List"]:not(:disabled)');
+    }
 
     const queued = async (count: number) => {
       const queuePath = '/players/1/queue?view=all';
@@ -1030,6 +1310,7 @@ Deno.test({
     await button(page, rows, 'Download');
     await badge('downloading');
     await enclosureRequested.promise;
+    await capture(page, 'podcasts');
     await button(page, rows, 'Cancel download');
     releaseEnclosure.resolve();
     await badge('deleted');

@@ -35,6 +35,8 @@ import { PodcastsView } from './views/PodcastsView.tsx';
 import { RadioView } from './views/RadioView.tsx';
 import { VideoPlayerView } from './views/VideoPlayerView.tsx';
 import { VideosView } from './views/VideosView.tsx';
+import { SharesView } from './views/SharesView.tsx';
+import { RouteLink } from './components/LibraryParts.tsx';
 import { SongsView } from './views/SongsView.tsx';
 
 function NavLink(props: {
@@ -249,6 +251,11 @@ function Settings() {
     <section class='settings-account' aria-label='Account'>
       <h2>Account</h2>
       <p>{app.account()?.displayName}</p>
+      <Show when={app.shares.available()}>
+        <RouteLink route={{ section: 'settings', id: 'shares' }}>
+          Manage shares
+        </RouteLink>
+      </Show>
       <button
         class='secondary-action'
         type='button'
@@ -268,7 +275,7 @@ function Settings() {
 }
 
 function RouteOutlet(props: { route: ShellRoute }) {
-  const { catalog, favoritesAvailable } = useApp();
+  const { catalog, favoritesAvailable, shares } = useApp();
   const libraries = catalog.libraries;
   function libraryRoute() {
     return props.route.section === 'library' ? props.route : undefined;
@@ -290,10 +297,19 @@ function RouteOutlet(props: { route: ShellRoute }) {
             </Show>
           )}
         </Match>
-        <Match when={props.route.section === 'settings'}>
-          <Screen title='Settings'>
-            <Settings />
-          </Screen>
+        <Match when={props.route.section === 'settings' && props.route}>
+          {(route) => (
+            <Show
+              when={route().id === 'shares' && shares.available()}
+              fallback={
+                <Screen title='Settings'>
+                  <Settings />
+                </Screen>
+              }
+            >
+              <SharesView />
+            </Show>
+          )}
         </Match>
         <Match when={props.route.section === 'radio'}>
           <RadioView />

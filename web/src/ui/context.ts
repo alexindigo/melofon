@@ -2,6 +2,8 @@ import { createContext, useContext } from 'solid-js';
 import type { createBookmarks } from '../client/bookmarks.ts';
 import type { Catalog, LibraryScope } from '../client/catalog.ts';
 import type { Lyrics } from '../client/lyrics.ts';
+import type { Downloads } from '../client/downloads.ts';
+import type { Shares } from '../client/shares.ts';
 import type { createMediaActions } from '../client/media-actions.ts';
 import type { NowPlaying } from '../client/now-playing.ts';
 import type { createPlayers } from '../client/players.ts';
@@ -36,6 +38,8 @@ export interface AppBindings {
   playlists: Playlists;
   podcasts: Podcasts;
   radio: Radio;
+  downloads: Downloads;
+  shares: Shares;
   videos: Videos;
   videoPlayer: VideoPlayer;
   mountVideo(id: string, element: HTMLVideoElement): () => void;

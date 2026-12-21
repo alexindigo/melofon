@@ -23,6 +23,9 @@ import { useApp } from '../context.ts';
 import { LibraryFilter } from './LibraryFilter.tsx';
 import { MediaActionMenu } from './MediaActionMenu.tsx';
 import { AddToPlaylistMenu } from './AddToPlaylistMenu.tsx';
+import { DownloadMenu } from './DownloadMenu.tsx';
+import { ShareAction } from './MediaExports.tsx';
+import { ShareDialog, type ShareForm } from './ShareDialog.tsx';
 
 export { PageFooter, ResultsStatus } from './PageFooter.tsx';
 
@@ -100,6 +103,7 @@ export function MediaItemActions(props: {
     opener: HTMLElement;
     songs(signal: AbortSignal): Promise<string[]>;
   }>();
+  const [shareForm, setShareForm] = createSignal<ShareForm>();
   const editable = createMemo(() => {
     const item = props.item;
     if (
@@ -141,32 +145,54 @@ export function MediaItemActions(props: {
           )}
         error={app.reportError}
         extra={(close, opener) => (
-          <Show
-            when={app.playlists.canCreate() &&
-              (props.item.kind === 'song' || props.item.kind === 'album')}
-          >
-            <button
-              type='button'
-              class='menu-action'
-              onClick={() => {
-                const item = props.item;
-                if (item.kind !== 'song' && item.kind !== 'album') return;
-                const scope = props.scope ?? app.scope();
-                close();
-                setPlaylistPicker({
-                  opener: opener(),
-                  async songs(signal) {
-                    return item.kind === 'song'
-                      ? [item.id]
-                      : (await app.catalog.album(item.id, scope, signal)).songs
-                        .map(({ id }) => id);
-                  },
-                });
-              }}
+          <>
+            <Show when={props.item.kind !== 'folder' && props.item}>
+              {(item) => (
+                <>
+                  <DownloadMenu
+                    kind={item().kind}
+                    id={item().id}
+                    close={close}
+                  />
+                  <ShareAction
+                    kind={item().kind}
+                    id={item().id}
+                    title={props.title}
+                    close={close}
+                    opener={opener}
+                    show={setShareForm}
+                  />
+                </>
+              )}
+            </Show>
+            <Show
+              when={app.playlists.canCreate() &&
+                (props.item.kind === 'song' || props.item.kind === 'album')}
             >
-              Add to playlist...
-            </button>
-          </Show>
+              <button
+                type='button'
+                class='menu-action'
+                onClick={() => {
+                  const item = props.item;
+                  if (item.kind !== 'song' && item.kind !== 'album') return;
+                  const scope = props.scope ?? app.scope();
+                  close();
+                  setPlaylistPicker({
+                    opener: opener(),
+                    async songs(signal) {
+                      return item.kind === 'song'
+                        ? [item.id]
+                        : (await app.catalog.album(item.id, scope, signal))
+                          .songs
+                          .map(({ id }) => id);
+                    },
+                  });
+                }}
+              >
+                Add to playlist...
+              </button>
+            </Show>
+          </>
         )}
       />
       <Show when={playlistPicker()} keyed>
@@ -174,6 +200,14 @@ export function MediaItemActions(props: {
           <AddToPlaylistMenu
             {...picker}
             dismiss={() => setPlaylistPicker(undefined)}
+          />
+        )}
+      </Show>
+      <Show when={app.shares.available() && shareForm()} keyed>
+        {(form) => (
+          <ShareDialog
+            form={form}
+            dismiss={() => setShareForm(undefined)}
           />
         )}
       </Show>
