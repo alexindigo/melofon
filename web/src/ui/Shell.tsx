@@ -30,6 +30,8 @@ import { GenresView } from './views/GenresView.tsx';
 import { SearchView } from './views/SearchView.tsx';
 import { PlaylistDetailView } from './views/PlaylistDetailView.tsx';
 import { PlaylistsView } from './views/PlaylistsView.tsx';
+import { PodcastDetailView } from './views/PodcastDetailView.tsx';
+import { PodcastsView } from './views/PodcastsView.tsx';
 import { RadioView } from './views/RadioView.tsx';
 import { SongsView } from './views/SongsView.tsx';
 
@@ -293,6 +295,13 @@ function RouteOutlet(props: { route: ShellRoute }) {
         </Match>
         <Match when={props.route.section === 'radio'}>
           <RadioView />
+        </Match>
+        <Match when={props.route.section === 'podcasts' && props.route}>
+          {(route) => (
+            <Show when={route().id} keyed fallback={<PodcastsView />}>
+              {(id) => <PodcastDetailView id={id} />}
+            </Show>
+          )}
         </Match>
         <Match when={searchRoute()}>
           {(route) => <SearchView query={route().query} />}

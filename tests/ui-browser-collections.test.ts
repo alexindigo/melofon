@@ -4,7 +4,9 @@ import dgram from 'node:dgram';
 import { dnsQuestions } from '../src/mdns.ts';
 import { startServer } from '../src/server.ts';
 import type {
+  Episode,
   Playlist,
+  Podcast,
   QueuePage,
   RadioStation,
   Song,
@@ -107,9 +109,13 @@ async function fill(
   );
 }
 
-async function read<T>(browser: Browser, path: string): Promise<T> {
+async function read<T>(
+  browser: Browser,
+  path: string,
+  root = apiRoot,
+): Promise<T> {
   return await browser.evaluate<T>(
-    `fetch(${q(`${apiRoot}${path}`)}).then(async r => {
+    `fetch(${q(`${root}${path}`)}).then(async r => {
     if (!r.ok) throw Error(r.status + ' ' + ${q(path)});
     return await r.json();
   })`,
@@ -454,6 +460,7 @@ async function write<T>(
   path: string,
   method: string,
   data?: unknown,
+  root = apiRoot,
 ): Promise<T> {
   const options = data === undefined ? { method } : {
     method,
@@ -461,7 +468,7 @@ async function write<T>(
     body: q(data),
   };
   return await browser.evaluate<T>(
-    `fetch(${q(`${apiRoot}${path}`)}, ${q(options)}).then(async r => {
+    `fetch(${q(`${root}${path}`)}, ${q(options)}).then(async r => {
     const text = await r.text();
     if (!r.ok) throw Error(${q(path)} + ': ' + r.status + ' ' + text);
     return text ? JSON.parse(text) : null;
@@ -740,6 +747,166 @@ Deno.test({
       } finally {
         receiver?.close();
         await stream?.shutdown();
+        await Deno.remove(root, { recursive: true });
+      }
+    }
+  }
+});
+
+Deno.test({
+  name:
+    'WebUI browser: subscribe, refresh, queue and cancel an episode, then delete the podcast at /',
+  ignore,
+}, async () => {
+  const root = await Deno.makeTempDir({ prefix: 'melofon-browser-podcasts-' });
+  const native = '/api/v1';
+  let feedTitle = 'Signal Path';
+  const enclosureRequested = Promise.withResolvers<void>();
+  const releaseEnclosure = Promise.withResolvers<void>();
+  const feed = Deno.serve(
+    { hostname: '0.0.0.0', port: 0, onListen() {} },
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === '/episode.mp3') {
+        enclosureRequested.resolve();
+        await releaseEnclosure.promise;
+        return new Response(null, { status: 404 });
+      }
+      return new Response(
+        `<rss version="2.0"><channel><title>${feedTitle}</title>
+      <description>Field recordings and conversations about sound.</description>
+      <item><guid isPermaLink="false">one</guid><title>Listening after dark</title>
+      <description>What changes when the city goes quiet?</description>
+      <pubDate>Sat, 19 Dec 2026 08:00:00 GMT</pubDate>
+      <enclosure url="${url.origin}/episode.mp3" type="audio/mpeg"/>
+      </item></channel></rss>`,
+        { headers: { 'Content-Type': 'application/rss+xml' } },
+      );
+    },
+  );
+  const feedUrl = `${origin}:${feed.addr.port}/feed.xml`;
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  let stopIngress: (() => Promise<void>) | undefined;
+  let browser: Browser | undefined;
+  using ports = reservePorts(3);
+  const [port, own, ws] = ports.ports;
+  try {
+    ports.release();
+    server = await startServer({
+      exit: (code) => assertEquals(code, 0),
+      env: {
+        MELOFON_DATA: `${root}/data`,
+        MELOFON_SECRET: 'browser-podcast-disposable-secret',
+        MELOFON_USER: 'collections-admin',
+        MELOFON_PASSWORD: 'browser-collections-password',
+        MELOFON_LISTEN: `0.0.0.0:${port}`,
+        MELOFON_LISTEN_owntone: `${own},${ws}`,
+        MELOFON_BASE_URL: origin,
+        MELOFON_AIRPLAY_MDNS: 'off',
+      },
+    });
+    stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    const page = browser = await chromium();
+    await page.send('Page.navigate', { url: `${origin}/#/podcasts` });
+    await fill(page, '.sign-in', 'username', 'collections-admin');
+    await fill(page, '.sign-in', 'password', 'browser-collections-password');
+    await click(page, '.sign-in button[type=submit]');
+    await heading(page, 'Podcasts');
+    assertEquals(await page.evaluate('location.pathname'), '/');
+    await write(page, '/admin/settings', 'PATCH', {
+      changes: [
+        { key: 'podcasts.autoDownloadNewest', value: 0 },
+        { key: 'podcasts.requestsPerMinute', value: 600000 },
+      ],
+    }, native);
+    await button(page, main, 'Subscribe');
+    await fill(page, modal, 'feedUrl', feedUrl);
+    await button(page, modal, 'Subscribe');
+    await heading(page, feedTitle);
+    const { podcasts: [podcast] } = await read<{ podcasts: Podcast[] }>(
+      page,
+      '/podcasts',
+      native,
+    );
+    assertEquals(podcast.feedUrl, feedUrl);
+    assertEquals(podcast.status, 'completed');
+    const episodePath = `/podcasts/${encodeURIComponent(podcast.id)}/episodes`;
+    const { episodes: [episode] } = await read<{ episodes: Episode[] }>(
+      page,
+      episodePath,
+      native,
+    );
+    const rows = 'ul[aria-label="Podcast episodes"]';
+    const badge = (status: Episode['status']) =>
+      page.poll(
+        `!!document.querySelector(${q(`${rows} [data-status="${status}"]`)})`,
+      );
+    await badge('new');
+    assertEquals(
+      await page.evaluate(
+        `document.querySelector(${
+          q(rows)
+        }).textContent.includes('Listening after dark')`,
+      ),
+      true,
+    );
+    assertEquals(
+      await page.evaluate(
+        `document.querySelector(${
+          q(main)
+        }).textContent.includes('Episode playback needs a server stream route')`,
+      ),
+      true,
+    );
+
+    feedTitle = 'Signal Path: Field Notes';
+    await button(page, main, 'Refresh podcast');
+    await heading(page, feedTitle);
+    await button(page, rows, 'Download');
+    await badge('downloading');
+    await enclosureRequested.promise;
+    await button(page, rows, 'Cancel download');
+    releaseEnclosure.resolve();
+    await badge('deleted');
+    assertEquals(
+      (await read<{ episode: Episode }>(
+        page,
+        `/podcast-episodes/${encodeURIComponent(episode.id)}`,
+        native,
+      )).episode.status,
+      'deleted',
+    );
+
+    await click(page, 'nav[aria-label="Podcast path"] a');
+    await heading(page, 'Podcasts');
+    const link = 'ul[aria-label="Podcast channels"] a';
+    feedTitle = 'Signal Path';
+    await button(page, main, 'Refresh all');
+    await page.poll(
+      `document.querySelector(${q(link)})?.textContent.trim() === ${
+        q(feedTitle)
+      }`,
+    );
+    await click(page, link);
+    await heading(page, feedTitle);
+    await button(page, main, 'Delete podcast');
+    await button(page, modal, 'Delete podcast');
+    await heading(page, 'Podcasts');
+    assertEquals(
+      (await read<{ podcasts: Podcast[] }>(page, '/podcasts', native)).podcasts,
+      [],
+    );
+    assertEquals(page.exceptions, []);
+  } finally {
+    releaseEnclosure.resolve();
+    try {
+      await browser?.close();
+      await stopIngress?.();
+    } finally {
+      try {
+        await server?.shutdown();
+      } finally {
+        await feed.shutdown();
         await Deno.remove(root, { recursive: true });
       }
     }

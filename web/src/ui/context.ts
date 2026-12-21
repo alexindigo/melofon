@@ -5,6 +5,7 @@ import type { Lyrics } from '../client/lyrics.ts';
 import type { NowPlaying } from '../client/now-playing.ts';
 import type { createPlayers } from '../client/players.ts';
 import type { Playlists } from '../client/playlists.ts';
+import type { Podcasts } from '../client/podcasts.ts';
 import type { Queue } from '../client/queue.ts';
 import type { Radio } from '../client/radio.ts';
 import type { Overlay } from '../client/router.ts';
@@ -30,6 +31,7 @@ export interface AppBindings {
   account(): Me | null;
   catalog: Catalog;
   playlists: Playlists;
+  podcasts: Podcasts;
   radio: Radio;
   players: ReturnType<typeof createPlayers>;
   playback(): PlaybackTarget;

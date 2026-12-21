@@ -106,4 +106,43 @@
   .station-play-menu {
     max-inline-size: 18rem;
   }
+  .podcast-card-link {
+    display: grid;
+    gap: var(--space-2);
+    min-inline-size: 0;
+    color: var(--fg-primary);
+  }
+  .podcast-card-link > .artwork-image {
+    border-radius: var(--radius-control);
+    box-shadow: 0 3px 8px var(--drawer-backdrop);
+  }
+  .podcast-card > p,
+  .episode-meta {
+    color: var(--fg-secondary);
+    font-size: 0.875rem;
+  }
+  .episode-meta {
+    display: flex;
+    gap: var(--space-2);
+  }
+  .episode-row {
+    flex-wrap: wrap;
+  }
+  .episode-row > .collection-row-facts {
+    flex: 1 1 15rem;
+  }
+  .episode-status {
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-control);
+    background: var(--bg-row-alt);
+    color: var(--fg-secondary);
+    font-size: 0.875rem;
+  }
+  .episode-status[data-status='downloading'] {
+    background: var(--bg-row-active);
+    color: var(--fg-primary);
+  }
+  .episode-status[data-status='error'] {
+    color: var(--danger);
+  }
 }
