@@ -23,10 +23,7 @@ function createOverlays() {
     mode: TopLayer,
     opener?: HTMLElement | null,
   ): void {
-    if (
-      active?.element === element &&
-      (mode === 'dialog' || element.matches(':popover-open'))
-    ) {
+    if (active?.element === element && isOpen(element)) {
       close(element);
       return;
     }
@@ -36,12 +33,16 @@ function createOverlays() {
     else element.showPopover({ source: opener ?? undefined });
   }
 
-  function didClose(element: HTMLElement): void {
+  function didClose(element: HTMLElement): boolean {
+    // Native close/toggle events are queued; the same surface may have opened
+    // again before its previous event reaches us.
+    if (isOpen(element)) return false;
     if (active?.element === element) active = undefined;
+    return true;
   }
 
-  function isOpen(): boolean {
-    return !!active?.element.matches(':modal, :popover-open');
+  function isOpen(element = active?.element): boolean {
+    return !!element?.matches('dialog[open], :popover-open');
   }
 
   return { close, didClose, isOpen, toggle };

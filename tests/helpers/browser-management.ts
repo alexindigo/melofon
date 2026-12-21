@@ -125,6 +125,17 @@ export async function verifyManagePlayers(
   await f.click(picker);
   await button(f, 'Manage players...', '.player-picker-panel:popover-open');
   await f.text(heading, 'Manage players');
+  assert(
+    await browser.evaluate(`(async () => {
+    const dialog = document.querySelector(${q(modal)});
+    const closed = new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+    dialog.close();
+    dialog.showModal();
+    await closed;
+    return dialog.isConnected && dialog.matches(':modal');
+  })()`),
+    'A queued close event must not dismiss the reopened manager',
+  );
   await f.text(`${modal} .manager-section`, 'Default player');
   await browser.poll(
     `![...document.querySelectorAll(${

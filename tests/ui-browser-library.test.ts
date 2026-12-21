@@ -1124,7 +1124,23 @@ async function verifyRoutes(browser: Browser) {
   await assertButtonName(browser, inspector, `Inspect ${firstSong}`);
   await click(browser, inspector);
   await assertButtonName(browser, 'dialog:modal .icon-button', 'Close dialog');
-  await key(browser, 'Escape');
+  assertEquals(
+    await browser.evaluate(`(async () => {
+    const dialog = document.querySelector('dialog:modal');
+    const trigger = document.querySelector(${q(inspector)});
+    const closed = new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+    dialog.querySelector('button[aria-label="Close dialog"]').click();
+    trigger.click();
+    await closed;
+    if (!dialog.matches(':modal')) throw new Error('Inspector did not reopen');
+    // The modal makes the trigger inert to pointer input; invoke its toggle
+    // directly so we can check that the overlay owner still knows it is open.
+    trigger.click();
+    return dialog.open;
+  })()`),
+    false,
+    'A queued close event must not lose ownership of the reopened dialog',
+  );
   await click(browser, `.media-summary a[title=${q(artistName)}]`);
   await text(browser, '#screen-heading', artistName);
   await text(browser, '.album-card-row', albumTitle);

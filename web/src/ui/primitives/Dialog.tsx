@@ -26,7 +26,7 @@ export function Dialog(props: {
     if (event.target === dialog) close();
   }
   function didClose(): void {
-    overlays.didClose(dialog);
+    if (!overlays.didClose(dialog)) return;
     if (document.activeElement === document.body && props.opener?.isConnected) {
       props.opener.focus({ preventScroll: true });
     }
