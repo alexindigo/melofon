@@ -5,7 +5,6 @@ import type {
   FolderResults,
   Genre,
   IndexedPage,
-  IndexEntry,
   Library,
 } from '../protocol/catalog.ts';
 import { hasFeature, hasRight } from '../protocol/capabilities.ts';
@@ -27,12 +26,18 @@ import {
   type QueryParams,
   resolveArtwork,
 } from './catalog-query.ts';
+import {
+  createPager,
+  createRead,
+  type PageReader,
+  type Refresh,
+} from './collection-reads.ts';
 import type { Clock, EventBus } from './events.ts';
-import { createRefreshSettlement } from './refresh-settlement.ts';
 import { createSearch } from './search.ts';
 import { createState, type StateFactory } from './state.ts';
 
 export type { LibraryScope } from './catalog-query.ts';
+export type { CatalogPage } from './collection-reads.ts';
 export type MediaKind = 'album' | 'artist' | 'song';
 
 type SongSort = 'name' | 'artist' | 'year' | 'newest';
@@ -64,21 +69,6 @@ export interface ArtistFilters extends Scope, PersonalFilters {
   index?: boolean;
 }
 
-export interface CatalogPage<T> {
-  items: T[];
-  offset: number;
-  total: number;
-  index?: IndexEntry[] | null;
-}
-
-type PageReader<T> = (
-  offset: number,
-  signal: AbortSignal,
-) => Promise<CatalogPage<T>>;
-type Reader<T> = (signal: AbortSignal) => Promise<T>;
-type Refresh = () => Promise<void> | undefined;
-type Watcher = (read: Refresh, reset: () => void) => () => void;
-
 export function mediaPath(kind: MediaKind, id: string): string {
   return `/${kind}s/${encodeURIComponent(id)}`;
 }
@@ -103,140 +93,6 @@ export function groupDiscs(album: AlbumDetail) {
     title: titles.get(disc) ?? null,
     songs,
   }));
-}
-
-function createRead<T>(factory: StateFactory, api: ApiClient, watch: Watcher) {
-  const empty = { data: null as T | null, busy: false, error: null as unknown };
-  const store = factory(empty);
-  const settlement = createRefreshSettlement();
-  let pending: AbortController | undefined;
-  let retry: Reader<T> | undefined;
-
-  function cancel(): void {
-    pending?.abort();
-    pending = undefined;
-    settlement.settle();
-    store.update(empty);
-  }
-
-  async function run(read: Reader<T>): Promise<void> {
-    pending?.abort();
-    const request = pending = new AbortController();
-    const generation = api.generation;
-    function current(): boolean {
-      return pending === request && generation === api.generation;
-    }
-    store.update({ error: null, busy: true });
-    try {
-      const data = await read(request.signal);
-      if (current()) store.update({ data });
-    } catch (error) {
-      if (current()) store.update({ error });
-    } finally {
-      if (current()) {
-        pending = undefined;
-        settlement.settle();
-        store.update({ busy: false });
-      }
-    }
-  }
-
-  function start(read: Reader<T>): Promise<void> {
-    cancel();
-    retry = read;
-    return run(read);
-  }
-
-  function refresh(): Promise<void> | undefined {
-    if (!retry) return;
-    const done = settlement.wait();
-    void run(retry);
-    return done;
-  }
-
-  function clear(): void {
-    retry = undefined;
-    cancel();
-  }
-
-  const unwatch = watch(refresh, clear);
-  function dispose(): void {
-    unwatch();
-    clear();
-  }
-
-  return {
-    get state() {
-      return store.state;
-    },
-    start,
-    run,
-    refresh,
-    clear,
-    dispose,
-  };
-}
-
-function createPager<T>(factory: StateFactory, api: ApiClient, watch: Watcher) {
-  const read = createRead<CatalogPage<T>>(factory, api, watch);
-  let source: PageReader<T> | undefined;
-  let startOffset = 0;
-  let loaded = 0;
-
-  async function window(signal: AbortSignal): Promise<CatalogPage<T>> {
-    const fetchPage = source!;
-    const from = startOffset;
-    let page = await fetchPage(from, signal);
-    const items = [...page.items];
-    while (
-      items.length < loaded && page.items.length &&
-      from + items.length < page.total
-    ) {
-      signal.throwIfAborted();
-      page = await fetchPage(from + items.length, signal);
-      for (const item of page.items) items.push(item);
-    }
-    signal.throwIfAborted();
-    loaded = items.length;
-    return { items, offset: from, total: page.total, index: page.index };
-  }
-
-  function start(reader: PageReader<T>, offset = 0): Promise<void> {
-    source = reader;
-    startOffset = offset;
-    loaded = 0;
-    return read.start(window);
-  }
-
-  function jump(offset: number): Promise<void> | undefined {
-    if (source) return start(source, offset);
-  }
-
-  function more(): Promise<void> | undefined {
-    const { data, busy } = read.state;
-    if (
-      !data || busy || !source || data.offset + data.items.length >= data.total
-    ) return;
-    const fetchPage = source;
-    return read.run(async function append(signal) {
-      const next = await fetchPage(data.offset + data.items.length, signal);
-      signal.throwIfAborted();
-      const items = [...data.items, ...next.items];
-      loaded = items.length;
-      return { ...next, offset: data.offset, items };
-    });
-  }
-
-  return {
-    get state() {
-      return read.state;
-    },
-    start,
-    jump,
-    more,
-    refresh: read.refresh,
-    dispose: read.dispose,
-  };
 }
 
 export function createCatalog(ports: {

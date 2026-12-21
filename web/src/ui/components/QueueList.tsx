@@ -14,6 +14,7 @@ import { Menu } from '../primitives/Menu.tsx';
 import { PlaybackArtwork } from './PlaybackArtwork.tsx';
 import { queueFocusIntent } from './queue-focus.ts';
 import { QueueMenu } from './QueueMenu.tsx';
+import { SaveQueuePlaylist } from './SaveQueuePlaylist.tsx';
 
 function QueueRow(
   props: {
@@ -290,6 +291,7 @@ function TargetQueueList(props: {
     >
       <header class='playback-section-heading'>
         <h3 ref={heading} tabindex={-1}>{label()}</h3>
+        <SaveQueuePlaylist target={props.target} />
         <Show
           when={props.target.kind === 'household' &&
             props.target.state.selectedId}

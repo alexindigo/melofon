@@ -29,5 +29,9 @@ export function createPlayersTarget(
     },
     endVolume: players.endVolume,
     captureQueueTarget: players.captureQueueTarget,
+    captureQueueSongs() {
+      const id = players.state.selectedId;
+      return id ? queue.captureSongs(id) : null;
+    },
   };
 }

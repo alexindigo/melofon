@@ -6,7 +6,7 @@ export type Priority = 'interactive' | 'normal' | 'background';
 export interface ApiOptions {
   method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   priority?: Priority;
-  body?: JsonValue;
+  body?: JsonValue | Blob;
   keepalive?: boolean;
   signal?: AbortSignal;
   /** Public sign-in and explicit session probes own their own 401 handling. */
@@ -179,10 +179,14 @@ export function createApiClient(ports: {
             cache: isCatalogRead(path, method) ? 'no-cache' : 'no-store',
             signal,
             keepalive: options.keepalive,
-            ...(options.body === undefined ? {} : {
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(options.body),
-            }),
+            ...(options.body instanceof Blob
+              ? { body: options.body }
+              : options.body === undefined
+              ? {}
+              : {
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(options.body),
+              }),
           });
           signal.throwIfAborted();
           if (!response.ok) {

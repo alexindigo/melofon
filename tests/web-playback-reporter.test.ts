@@ -1,5 +1,6 @@
 import { assertEquals } from '@std/assert';
 import {
+  createPlaybackFocus,
   createPlaybackLeadership,
   createPlaybackReporter,
 } from '../web/src/client/playback-reporter.ts';
@@ -64,6 +65,37 @@ Deno.test('reporter sequences state, samples position after 30 seconds, and rest
   await stop;
   clock.tick(30000);
   assertEquals(fixture.calls.length, 0);
+});
+
+Deno.test('audio and video share the election without allowing stale claims or releases to steal focus', async () => {
+  const clock = playbackClock();
+  const channel = playbackChannels();
+  const leadership = createPlaybackLeadership(
+    channel(),
+    'browser',
+    clock,
+    () => focus.lose(),
+  );
+  const focus = createPlaybackFocus(leadership);
+  const losses: string[] = [];
+  const audio = focus.source(() => losses.push('audio'));
+  const video = focus.source(() => losses.push('video'));
+  const old = audio.acquire(() => true);
+  const latest = video.acquire(() => true);
+  clock.tick(150);
+  assertEquals(await old, false);
+  assertEquals(await latest, true);
+  audio.release();
+  assertEquals(video.held, true);
+  assertEquals(await audio.acquire(() => false), false);
+  assertEquals(losses, []);
+  assertEquals(await audio.acquire(() => true), true);
+  video.release();
+  assertEquals([audio.held, video.held], [true, false]);
+  assertEquals(losses, ['video']);
+  leadership.close();
+  focus.lose();
+  assertEquals(losses, ['video', 'audio']);
 });
 
 Deno.test('an incumbent wins; simultaneous playback claims settle on one tab', async () => {

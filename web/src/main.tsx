@@ -14,6 +14,8 @@ import { createBookmarks } from './client/bookmarks.ts';
 import { createCatalog, type LibraryScope } from './client/catalog.ts';
 import { createLyrics } from './client/lyrics.ts';
 import { createLocalPlayer } from './client/local-player.ts';
+import { createDownloads } from './client/downloads.ts';
+import { createShares } from './client/shares.ts';
 import { localQueueReferences } from './client/local-queue-references.ts';
 import { createPlaybackReporter } from './client/playback-reporter.ts';
 import { createSavedQueue } from './client/saved-queue.ts';
@@ -26,9 +28,12 @@ import { createPreferences } from './client/preferences.ts';
 import { librarySelection, playerMessage } from './client/library-display.ts';
 import { createMediaActions } from './client/media-actions.ts';
 import { createNowPlaying } from './client/now-playing.ts';
+import { createPlaylists } from './client/playlists.ts';
+import { createPodcasts } from './client/podcasts.ts';
 import { createPlayersTarget } from './client/players-target.ts';
 import { createPlayers, isNoTarget, playingSong } from './client/players.ts';
 import { createQueue } from './client/queue.ts';
+import { createRadio } from './client/radio.ts';
 import { createRouter } from './client/router.ts';
 import { createServerOverview } from './client/server-overview.ts';
 import { createSession, type Session } from './client/session.ts';
@@ -39,9 +44,13 @@ import {
   screenTitle,
 } from './client/shell.ts';
 import { createSpeakers } from './client/speakers.ts';
+import { createVideoPlayer } from './client/video-player.ts';
+import { createVideos } from './client/videos.ts';
 import { createAudio } from './platform/audio.ts';
 import { openPlaybackChannel } from './platform/broadcast.ts';
+import { createClipboard } from './platform/clipboard.ts';
 import { deviceName } from './platform/device.ts';
+import { createVideoPort } from './platform/hls.ts';
 import { createMediaSession } from './platform/media-session.ts';
 import { createStorage } from './platform/storage.ts';
 import { createTitle } from './platform/title.ts';
@@ -162,8 +171,13 @@ function mountApp(): void {
     events,
     clock,
     factory: solidState,
-    beforeSignOut: () => local.pageHide(false),
+    beforeSignOut: () =>
+      Promise.all([videoPlayer.suspend(), local.pageHide(false)]).then(
+        () => {},
+      ),
     clearPersonal() {
+      videoPlayer.close();
+      videos.reset();
       local.reset();
       void bookmarks.show(null);
       setPlaybackKind('household');
@@ -171,6 +185,10 @@ function mountApp(): void {
       mediaActions.reset();
       covers.reset();
       catalog.reset();
+      playlists.reset();
+      podcasts.reset();
+      radio.reset();
+      shares.reset();
       players.reset();
       household.show(false);
       lyrics.show(null);
@@ -208,12 +226,54 @@ function mountApp(): void {
     remember: preferences.selectPlayer,
     reportError,
   });
+  const playlists = createPlaylists({
+    api,
+    events,
+    baseUri,
+    factory: solidState,
+    server: () => session.state.server,
+    account: () => session.state.me,
+    songs: catalog.playlistSongs,
+  });
   const mediaActions = createMediaActions({
     catalog,
     capturePlayer: () => playback().captureQueueTarget(),
     reportError,
   });
   const household = createNowPlaying({ api, events, factory: solidState });
+  const radio = createRadio({
+    api,
+    events,
+    factory: solidState,
+    server: () => session.state.server,
+    account: () => session.state.me,
+  });
+  const podcasts = createPodcasts({
+    api,
+    events,
+    factory: solidState,
+    server: () => session.state.server,
+    account: () => session.state.me,
+  });
+  const downloadAccess = {
+    server: () => session.state.server,
+    account: () => session.state.me,
+  };
+  const downloads = createDownloads({
+    ...downloadAccess,
+    baseUri,
+    preferences,
+  });
+  const shares = createShares({
+    ...downloadAccess,
+    api,
+    events,
+    factory: solidState,
+    copy: createClipboard<HTMLTextAreaElement>({
+      clipboard: () => navigator.clipboard,
+      document,
+    }),
+  });
   const lyrics = createLyrics({ api, factory: solidState });
   const bookmarks = createBookmarks({ api, events, factory: solidState });
   const queue = createQueue({
@@ -236,13 +296,24 @@ function mountApp(): void {
   const audio = createAudio(document);
   const label = deviceName(navigator.userAgent);
   const capabilities = createCapabilities(api, label, audio.supports);
+  const reporter = createPlaybackReporter(api, clock);
+  const videos = createVideos({ api, events, factory: solidState });
+  const videoPlayer = createVideoPlayer({
+    api,
+    discover: videos.discover,
+    reporter,
+    acquire: (current): Promise<boolean> => local.acquireVideo(current),
+    release: (): void => local.releaseVideo(),
+    factory: solidState,
+  });
   const local = createLocalPlayer({
     api,
     clock,
     audio,
     factory: solidState,
     saved: createSavedQueue({ api, events, factory: solidState }),
-    reporter: createPlaybackReporter(api, clock),
+    reporter,
+    onVideoLost: () => videoPlayer.suspend(true),
     channel: openPlaybackChannel,
     tabId: [...crypto.getRandomValues(new Uint32Array(4))].join('-'),
     capabilitiesReady: capabilities.start,
@@ -263,6 +334,7 @@ function mountApp(): void {
   });
   local.subscribe(({ player }) => mediaSession(player, local.artwork()));
   addEventListener('pagehide', () => {
+    videoPlayer.suspend(true);
     void local.pageHide();
   });
   const playback = () =>
@@ -313,6 +385,8 @@ function mountApp(): void {
       randomSeed ||= String(clock.now());
       signIn.reset();
       void catalog.start();
+      void playlists.start();
+      shares.start();
       void players.start();
       if (!state.isSigningOut && state.me) {
         local.start(state.me.id);
@@ -348,6 +422,15 @@ function mountApp(): void {
       endSession: session.loseSession,
       favoritesAvailable: () => hasFeature(session.state.server, 'personal'),
       catalog,
+      playlists,
+      podcasts,
+      radio,
+      downloads,
+      shares,
+      videos,
+      videoPlayer,
+      mountVideo: (id, element) =>
+        videoPlayer.open(id, createVideoPort(element)),
       runMediaAction: mediaActions.run,
       players,
       playback,

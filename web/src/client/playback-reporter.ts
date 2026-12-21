@@ -175,3 +175,58 @@ export function createPlaybackLeadership(
     },
   };
 }
+
+// Local audio and video share one tab election. A late claim cannot displace
+// a newer source intent, and only the owner can release the held election.
+export function createPlaybackFocus(
+  leadership: Pick<
+    ReturnType<typeof createPlaybackLeadership>,
+    'acquire' | 'release' | 'held'
+  >,
+) {
+  type Owner = { lost(): void };
+  let active: Owner | undefined;
+  let pending: { owner: Owner } | undefined;
+
+  function idle() {
+    if (!active && !pending) leadership.release();
+  }
+
+  function source(lost: () => void) {
+    const owner = { lost };
+    return {
+      async acquire(current: () => boolean) {
+        const ticket = pending = { owner };
+        const held = await leadership.acquire();
+        if (pending !== ticket) return false;
+        pending = undefined;
+        if (!held || !leadership.held || !current()) {
+          idle();
+          return false;
+        }
+        const previous = active;
+        active = owner;
+        if (previous !== owner) previous?.lost();
+        return true;
+      },
+      release() {
+        if (pending?.owner === owner) pending = undefined;
+        if (active === owner) active = undefined;
+        idle();
+      },
+      get held() {
+        return active === owner && leadership.held;
+      },
+    };
+  }
+
+  return {
+    source,
+    lose() {
+      const previous = active;
+      active = undefined;
+      pending = undefined;
+      previous?.lost();
+    },
+  };
+}

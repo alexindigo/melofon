@@ -32,4 +32,10 @@
     --radius-control: 8px;
     --control-size: 36px;
   }
+  /* Content spacing without changing the shell's playback controls. */
+  .main-region {
+    --space-1: 0.25rem;
+    --space-3: 0.75rem;
+    --space-4: 1rem;
+  }
 }

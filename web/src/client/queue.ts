@@ -9,6 +9,7 @@ import type {
 import type { ApiClient, ApiOptions } from './api.ts';
 import type { ArtworkCache } from './artwork-cache.ts';
 import { resolveArtwork } from './catalog-query.ts';
+import { collectPages } from './collection-reads.ts';
 import type { EventBus } from './events.ts';
 import { createState, type StateFactory } from './state.ts';
 
@@ -283,6 +284,40 @@ export function createQueue(ports: {
     return data.version;
   }
 
+  function captureSongs(id: string) {
+    const at = api.generation;
+    return async function readSongs(signal: AbortSignal): Promise<string[]> {
+      let snapshot: QueuePage | undefined;
+      const items = await collectPages<QueueItem>(
+        async (offset, signal) => {
+          if (at !== api.generation) {
+            throw new DOMException(
+              'Session changed',
+              'AbortError',
+            );
+          }
+          const { data } = await api.request<QueuePage>(
+            `${path(id)}?view=all&offset=${offset}`,
+            { signal },
+          );
+          snapshot ??= data;
+          if (
+            data.view !== 'all' || !sameSnapshot(snapshot, data) ||
+            at !== api.generation
+          ) {
+            throw new Error('The queue changed while reading. Try again.');
+          }
+          return data;
+        },
+        signal,
+        () => true,
+      );
+      return items.flatMap(({ reference }) =>
+        reference.kind === 'song' ? [reference.id] : []
+      );
+    };
+  }
+
   function copyAdd(
     targetPlayerId: string,
     options: { where?: 'end' | 'next'; startPlaying?: boolean } = {},
@@ -387,6 +422,7 @@ export function createQueue(ports: {
     insert,
     clear,
     copyTargetVersion,
+    captureSongs,
     copyAdd,
     copyReplace,
     beginDrag,

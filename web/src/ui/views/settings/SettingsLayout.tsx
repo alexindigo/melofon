@@ -46,6 +46,11 @@ function AccountHome() {
     <section class='settings-account' aria-label='Account'>
       <h2>Account</h2>
       <p>{app.account()?.displayName}</p>
+      <Show when={app.shares.available()}>
+        <RouteLink route={{ section: 'settings', view: 'shares' }}>
+          Manage shares
+        </RouteLink>
+      </Show>
       <Button
         disabled={app.session.state.isSigningOut}
         onClick={() => void action.run(app.session.signOut)}

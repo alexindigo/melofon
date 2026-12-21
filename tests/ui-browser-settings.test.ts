@@ -707,8 +707,22 @@ for (const prefix of ['', '/music']) {
                 throw error;
               }
             });
+            // Other server components can still log after clear (for example,
+            // artwork probes). Observe the controlled producer's records.
+            await fill(
+              web,
+              `${panel} input[aria-label="Log component"]`,
+              'airplay',
+            );
+            await click(web, `${panel} button[type=submit]`);
+            await see(web, `${panel} tbody`, fixtureHost);
             await button(web, panel, 'Clear log');
             await button(web, 'dialog[open]', 'Cancel');
+            // The close event dismisses the confirmation after the native
+            // dialog closes. Wait for the dialog to leave before reopening.
+            await web.poll(
+              `!document.querySelector('dialog:has(.log-confirmation)')`,
+            );
             await see(web, `${panel} tbody`, fixtureHost);
             await button(web, panel, 'Clear log');
             await button(web, 'dialog[open]', 'Clear records');
