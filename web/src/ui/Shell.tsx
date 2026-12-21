@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Match, Show, Switch } from 'solid-js';
+import { createEffect, For, Match, Show, Switch } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import {
   activeSection,
@@ -27,6 +27,7 @@ import { FoldersView } from './views/FoldersView.tsx';
 import { GenresView } from './views/GenresView.tsx';
 import { SearchView } from './views/SearchView.tsx';
 import { SongsView } from './views/SongsView.tsx';
+import { SettingsLayout } from './views/settings/SettingsLayout.tsx';
 
 function NavLink(props: {
   route: ShellRoute;
@@ -192,39 +193,6 @@ function TopBar(
   );
 }
 
-function Settings() {
-  const app = useApp();
-  const [failed, setFailed] = createSignal(false);
-  async function exit(): Promise<void> {
-    setFailed(false);
-    try {
-      await app.session.signOut();
-    } catch {
-      setFailed(true);
-    }
-  }
-  return (
-    <section class='settings-account' aria-label='Account'>
-      <h2>Account</h2>
-      <p>{app.account()?.displayName}</p>
-      <button
-        class='secondary-action'
-        type='button'
-        disabled={app.session.state.isSigningOut}
-        onClick={exit}
-      >
-        <Icon name='signOut' />
-        <span>
-          {app.session.state.isSigningOut ? 'Signing out...' : 'Sign out'}
-        </span>
-      </button>
-      <Show when={failed()}>
-        <p class='auth-error' role='alert'>Could not sign out. Try again.</p>
-      </Show>
-    </section>
-  );
-}
-
 function RouteOutlet(props: { route: ShellRoute }) {
   const { catalog, favoritesAvailable } = useApp();
   const libraries = catalog.libraries;
@@ -238,13 +206,14 @@ function RouteOutlet(props: { route: ShellRoute }) {
   function searchRoute() {
     return props.route.section === 'search' ? props.route : undefined;
   }
+  function settingsRoute() {
+    return props.route.section === 'settings' ? props.route : undefined;
+  }
   return (
     <main class='main-region' aria-labelledby='screen-heading'>
       <Switch fallback={<Screen title={screenTitle(props.route)} />}>
-        <Match when={props.route.section === 'settings'}>
-          <Screen title='Settings'>
-            <Settings />
-          </Screen>
+        <Match when={settingsRoute()}>
+          {(route) => <SettingsLayout view={route().view} id={route().id} />}
         </Match>
         <Match when={searchRoute()}>
           {(route) => <SearchView query={route().query} />}

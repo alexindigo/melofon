@@ -29,6 +29,7 @@ export function RouteLink(props: {
   route: ShellRoute;
   class?: string;
   title?: string;
+  current?: boolean;
   children: JSX.Element;
 }) {
   const app = useApp();
@@ -42,6 +43,7 @@ export function RouteLink(props: {
       class={props.class}
       href={formatShellRoute(props.route)}
       title={props.title}
+      aria-current={props.current ? 'page' : undefined}
       onClick={follow}
     >
       {props.children}

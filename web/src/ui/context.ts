@@ -1,4 +1,6 @@
 import { createContext, useContext } from 'solid-js';
+import type { createAdminLibraries } from '../client/admin-libraries.ts';
+import type { createAdminUsers } from '../client/admin-users.ts';
 import type { createBookmarks } from '../client/bookmarks.ts';
 import type { Catalog, LibraryScope } from '../client/catalog.ts';
 import type { Lyrics } from '../client/lyrics.ts';
@@ -7,6 +9,7 @@ import type { NowPlaying } from '../client/now-playing.ts';
 import type { createPlayers } from '../client/players.ts';
 import type { Queue } from '../client/queue.ts';
 import type { Overlay } from '../client/router.ts';
+import type { createServerOverview } from '../client/server-overview.ts';
 import type { Session } from '../client/session.ts';
 import type { createSignIn, ShellRoute } from '../client/shell.ts';
 import type { Speakers } from '../client/speakers.ts';
@@ -27,6 +30,11 @@ export interface AppBindings {
   navigate(route: ShellRoute): boolean;
   favoritesAvailable(): boolean;
   account(): Me | null;
+  featureAvailable(feature: string): boolean;
+  adminUsers: ReturnType<typeof createAdminUsers>;
+  adminLibraries: ReturnType<typeof createAdminLibraries>;
+  serverOverview: ReturnType<typeof createServerOverview>;
+  endSession(): void;
   catalog: Catalog;
   runMediaAction: ReturnType<typeof createMediaActions>['run'];
   players: ReturnType<typeof createPlayers>;

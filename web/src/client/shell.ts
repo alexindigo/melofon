@@ -23,9 +23,10 @@ export type ShellRoute =
     path?: string;
   }
   | {
-    section: 'radio' | 'playlists' | 'podcasts' | 'videos' | 'settings';
+    section: 'radio' | 'playlists' | 'podcasts' | 'videos';
     id?: string;
   }
+  | { section: 'settings'; view?: string; id?: string }
   | { section: 'search'; query: string }
   | { section: 'not-found' };
 
@@ -59,10 +60,18 @@ export function parseShellRoute(hash: string): ShellRoute {
         return { section, view, id: decodeURIComponent(detail) };
       }
     }
+    if (section === 'settings') {
+      if (sub === undefined) return { section };
+      if (id && detail !== '') {
+        return detail === undefined
+          ? { section, view: id }
+          : { section, view: id, id: decodeURIComponent(detail) };
+      }
+    }
     if (detail === undefined) {
       if (
         section === 'playlists' || section === 'podcasts' ||
-        section === 'videos' || section === 'settings'
+        section === 'videos'
       ) {
         return id ? { section, id } : { section };
       }
@@ -83,6 +92,11 @@ export function parseShellRoute(hash: string): ShellRoute {
 export function formatShellRoute(route: ShellRoute): string {
   if (route.section === 'search') {
     return `#/search?${new URLSearchParams({ q: route.query })}`;
+  }
+  if (route.section === 'settings') {
+    const view = route.view ? `/${encodeURIComponent(route.view)}` : '';
+    const detail = view && route.id ? `/${encodeURIComponent(route.id)}` : '';
+    return `#/settings${view}${detail}`;
   }
   if (
     route.section === 'library' && route.view === 'folders' && route.libraryId

@@ -1,5 +1,7 @@
 import { render } from '@solidjs/web';
-import { createMemo, createSignal } from 'solid-js';
+import { createMemo, createSignal, flush } from 'solid-js';
+import { createAdminLibraries } from './client/admin-libraries.ts';
+import { createAdminUsers } from './client/admin-users.ts';
 import { createApiClient } from './client/api.ts';
 import { createArtworkCache } from './client/artwork-cache.ts';
 import { createCapabilities } from './client/capabilities.ts';
@@ -23,6 +25,7 @@ import { createPlayersTarget } from './client/players-target.ts';
 import { createPlayers, isNoTarget, playingSong } from './client/players.ts';
 import { createQueue } from './client/queue.ts';
 import { createRouter } from './client/router.ts';
+import { createServerOverview } from './client/server-overview.ts';
 import { createSession, type Session } from './client/session.ts';
 import {
   createSignIn,
@@ -110,15 +113,20 @@ function mountApp(): void {
   events.subscribe(function startOnHello(state) {
     if (state.hello) preferences.start();
   });
-  let dirty: (() => boolean) | undefined;
+  const dirty = new Set<() => boolean>();
+  function hasUnsavedChanges(): boolean {
+    // A successful save can reset a draft and navigate in the same turn.
+    flush();
+    return [...dirty].some((current) => current());
+  }
   function guardNavigation(current: () => boolean): () => void {
     function beforeUnload(event: BeforeUnloadEvent): void {
       if (current()) event.preventDefault();
     }
-    dirty = current;
+    dirty.add(current);
     addEventListener('beforeunload', beforeUnload);
     return () => {
-      if (dirty === current) dirty = undefined;
+      dirty.delete(current);
       removeEventListener('beforeunload', beforeUnload);
     };
   }
@@ -127,8 +135,18 @@ function mountApp(): void {
     parse: parseShellRoute,
     format: formatShellRoute,
     factory: solidState,
-    canLeave: () => !dirty?.() || confirm('Discard your library details?'),
+    canLeave: () => !hasUnsavedChanges() || confirm('Discard unsaved changes?'),
   });
+  const settingsPorts = {
+    api,
+    events,
+    factory: solidState,
+    account: () => session.state.me,
+    server: () => session.state.server,
+  };
+  const adminUsers = createAdminUsers(settingsPorts);
+  const adminLibraries = createAdminLibraries(settingsPorts);
+  const serverOverview = createServerOverview(settingsPorts);
   const session: Session = createSession({
     api,
     events,
@@ -308,6 +326,11 @@ function mountApp(): void {
       navigate: router.navigate,
       route: () => router.state.route,
       account: () => session.state.me,
+      featureAvailable: (feature) => hasFeature(session.state.server, feature),
+      adminUsers,
+      adminLibraries,
+      serverOverview,
+      endSession: session.loseSession,
       favoritesAvailable: () => hasFeature(session.state.server, 'personal'),
       catalog,
       runMediaAction: mediaActions.run,
