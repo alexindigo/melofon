@@ -1,9 +1,9 @@
 import { createSignal, onCleanup, Show } from 'solid-js';
 import { playerMessage } from '../../client/library-display.ts';
-import { isNoTarget } from '../../client/players.ts';
 import { useApp } from '../context.ts';
 import { Menu } from '../primitives/Menu.tsx';
 import { Select } from '../primitives/Select.tsx';
+import { type CopyResult, reportQueueCopy } from './queue-copy-feedback.ts';
 
 type CopyDecision = { id: string; version: number };
 
@@ -23,9 +23,16 @@ export function QueueMenu(props: { hasItems: boolean }) {
   const busy = () => waiting() || queue.state.writing;
   const canCopy = () => !!target() && props.hasItems && !busy();
 
+  function focusCurrent(button: () => HTMLButtonElement | undefined): void {
+    const at = version;
+    queueMicrotask(() => {
+      if (at === version) button()?.focus({ preventScroll: true });
+    });
+  }
+
   function returnToChoices(): void {
     setConfirm(undefined);
-    queueMicrotask(() => startReplace?.focus({ preventScroll: true }));
+    focusCurrent(() => startReplace);
   }
 
   function reset(): void {
@@ -49,7 +56,7 @@ export function QueueMenu(props: { hasItems: boolean }) {
       const expected = await queue.copyTargetVersion(id, controller.signal);
       if (reading === controller && target()?.id === id) {
         setConfirm({ id, version: expected });
-        queueMicrotask(() => back?.focus({ preventScroll: true }));
+        focusCurrent(() => back);
       }
     } catch (error) {
       if (reading === controller) {
@@ -73,30 +80,31 @@ export function QueueMenu(props: { hasItems: boolean }) {
     if (where === 'replace' && decision?.id !== choice.id) return;
     const at = version;
     setWaiting(true);
+    let result: CopyResult;
     try {
-      const outcome = where === 'replace'
+      result = where === 'replace'
         ? await queue.copyReplace(choice.id, decision!.version)
         : await queue.copyAdd(choice.id, { where });
-      if (at !== version) return;
-      if (outcome === 'conflict') {
-        returnToChoices();
-        setStatus(
-          'The destination queue changed. Review the replacement again.',
-        );
-        return;
-      }
-      if (outcome !== 'applied') return;
-      setNotice(`Queue copied to ${choice.name}.`);
-      close();
     } catch (error) {
-      if (at !== version) return;
-      if (isNoTarget(error)) {
-        close();
-        reportError(error);
-      } else setStatus(playerMessage(error));
-    } finally {
-      if (at === version) setWaiting(false);
+      result = { error };
     }
+    const current = at === version;
+    if (current) setWaiting(false);
+    reportQueueCopy(
+      result,
+      choice.name,
+      { setNotice, reportError },
+      current
+        ? {
+          close,
+          conflict(message) {
+            returnToChoices();
+            setStatus(message);
+          },
+          status: setStatus,
+        }
+        : undefined,
+    );
   }
 
   return (
@@ -105,9 +113,7 @@ export function QueueMenu(props: { hasItems: boolean }) {
       label='Queue actions'
       title='Copy queue'
       panelClass='queue-copy-menu'
-      onOpenChange={(open) => {
-        if (!open) reset();
-      }}
+      onClose={reset}
     >
       {(close) => (
         <Show

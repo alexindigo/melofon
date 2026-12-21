@@ -14,6 +14,7 @@ export function Menu(
     trigger?: JSX.Element;
     panelClass?: string;
     onOpenChange?(open: boolean): void;
+    onClose?(): void;
     children: (
       close: () => void,
       opener: () => HTMLButtonElement,
@@ -33,6 +34,10 @@ export function Menu(
     setOpen(visible);
     props.onOpenChange?.(visible);
     if (!visible) overlays.didClose(panel);
+  }
+  function beforeToggle(event: ToggleEvent): void {
+    // Native toggle events may coalesce a close and immediate reopen.
+    if (event.newState === 'closed') props.onClose?.();
   }
   function toggle(
     event: MouseEvent & { currentTarget: HTMLButtonElement },
@@ -73,6 +78,7 @@ export function Menu(
         class={['surface surface-popover', props.panelClass]}
         popover='auto'
         id={id}
+        onBeforeToggle={beforeToggle}
         onToggle={syncOpen}
         role='region'
         aria-labelledby={`${id}-title`}

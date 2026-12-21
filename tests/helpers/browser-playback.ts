@@ -375,7 +375,7 @@ async function verifyQueueCopy(f: CompactFixture, sourcePath: string) {
   const opener = '.playback-queue button[aria-label="Queue actions"]';
   const copyPanel = '.queue-copy-menu:popover-open';
   const select = `${copyPanel} select`;
-  const add = `${copyPanel} .menu-action:nth-of-type(2):enabled`;
+  const add = `${copyPanel} .menu-action:first-of-type:enabled`;
   const startReplace = `${copyPanel} .menu-action:nth-of-type(3):enabled`;
   const replace = `${copyPanel} .menu-action:nth-of-type(1):enabled`;
   const back = `${copyPanel} .menu-action:nth-of-type(2):enabled`;
@@ -385,17 +385,24 @@ async function verifyQueueCopy(f: CompactFixture, sourcePath: string) {
     const target = ${q(`${f.base}${targetPath}`)};
     const source = ${q(`${f.base}${sourcePath}`)};
     const calls = window.copyCalls = [];
+    const gate = window.copyGate = { hold: true, fail: false, release: null };
     window.fetch = async (input, init) => {
       const url = new URL(input, location.href);
       const mode = url.pathname === target && url.searchParams.get('limit') === '1'
         ? 'read' : url.pathname.startsWith(source + '/copy/')
         ? url.pathname.split('/').at(-1) : null;
-      const response = await original(input, init);
+      const response = mode === 'add' && gate.fail
+        ? Response.json({code: 'copy_failed', message: 'Copy could not finish.'}, {status: 503})
+        : await original(input, init);
       if (mode) calls.push({mode, status: response.status,
         body: mode === 'read' ? (await response.clone().json()).version : JSON.parse(init.body)});
+      if (mode === 'add' && gate.hold) {
+        await new Promise(resolve => { gate.release = resolve; });
+        gate.release = null;
+      }
       return response;
     };
-    window.restoreCopy = () => { window.fetch = original; };
+    window.restoreCopy = () => { gate.release?.(); window.fetch = original; };
     return true;
   })()`);
   async function open(): Promise<void> {
@@ -416,7 +423,24 @@ async function verifyQueueCopy(f: CompactFixture, sourcePath: string) {
   try {
     await open();
     await f.click(add);
+    await browser.poll('!!window.copyGate.release');
+    await f.escape();
     await browser.poll(`!document.querySelector(${q(copyPanel)})`);
+    await open();
+    await browser.evaluate('window.copyGate.release()');
+    await f.text('.toast-host', `Queue copied to ${f.other.name}.`);
+    await browser.poll(`!!document.querySelector(${q(add)})`);
+    assertEquals(
+      await browser.evaluate(`document.querySelector(${q(select)}).value`),
+      f.other.id,
+    );
+    await browser.evaluate('window.copyGate.fail = true');
+    await f.click(add);
+    await browser.poll('!!window.copyGate.release');
+    await f.escape();
+    await browser.poll(`!document.querySelector(${q(copyPanel)})`);
+    await browser.evaluate('window.copyGate.release()');
+    await f.text('.toast-host', 'Copy could not finish.');
     const references = source.map((item) => item.reference);
     const initial = await readTarget();
     assertEquals(initial.items.map((item) => item.reference), references);
@@ -446,7 +470,12 @@ async function verifyQueueCopy(f: CompactFixture, sourcePath: string) {
       {
         mode: 'add',
         status: 204,
-        body: { targetPlayerId: f.other.id, where: 'next' },
+        body: { targetPlayerId: f.other.id, where: 'end' },
+      },
+      {
+        mode: 'add',
+        status: 503,
+        body: { targetPlayerId: f.other.id, where: 'end' },
       },
       { mode: 'read', status: 200, body: initial.version },
       {
