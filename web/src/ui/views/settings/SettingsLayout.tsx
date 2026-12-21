@@ -1,13 +1,20 @@
 import { For, Match, Show, Switch } from 'solid-js';
+import {
+  proposalsFeature,
+  proposalsRight,
+} from '../../../client/admin-proposals.ts';
 import { hasRight } from '../../../protocol/capabilities.ts';
 import { RouteLink } from '../../components/LibraryParts.tsx';
 import { useApp } from '../../context.ts';
 import { Button } from '../../primitives/Button.tsx';
 import { Icon } from '../../primitives/Icon.tsx';
 import { Screen } from '../../primitives/Screen.tsx';
+import { HatsView } from './HatsView.tsx';
 import { LibrariesView } from './LibrariesView.tsx';
+import { LogView } from './LogView.tsx';
 import { OverviewView } from './OverviewView.tsx';
 import { PluginsView } from './PluginsView.tsx';
+import { ProposalsView } from './ProposalsView.tsx';
 import { ServerSettingsView } from './ServerSettingsView.tsx';
 import { SettingsError, useSettingsAction } from './SettingsParts.tsx';
 import { UsersView } from './UsersView.tsx';
@@ -22,6 +29,14 @@ const sections = [
   },
   { id: 'server', title: 'Server Settings', rights: ['admin.settings'] },
   { id: 'plugins', title: 'Plugins', rights: ['admin.plugins'] },
+  {
+    id: 'proposals',
+    title: 'Proposals',
+    rights: [proposalsRight],
+    feature: proposalsFeature,
+  },
+  { id: 'hats', title: 'Protocol Hats', rights: ['admin.hats'] },
+  { id: 'log', title: 'Log', rights: ['admin.log'] },
 ] as const;
 
 function AccountHome() {
@@ -48,13 +63,14 @@ function AccountHome() {
 export function SettingsLayout(props: { view?: string; id?: string }) {
   const app = useApp();
   function allowed(section: typeof sections[number]): boolean {
-    return section.rights.some((right) => hasRight(app.account(), right));
+    return section.rights.some((right) => hasRight(app.account(), right)) &&
+      (!('feature' in section) || app.featureAvailable(section.feature));
   }
   function selected() {
     return sections.find((section) =>
       section.id === props.view &&
       (!props.id || section.id === 'users' || section.id === 'server' ||
-        section.id === 'plugins') &&
+        section.id === 'plugins' || section.id === 'proposals') &&
       allowed(section)
     );
   }
@@ -105,6 +121,15 @@ export function SettingsLayout(props: { view?: string; id?: string }) {
             </Match>
             <Match when={selected()?.id === 'plugins'}>
               <PluginsView id={props.id} />
+            </Match>
+            <Match when={selected()?.id === 'proposals'}>
+              <ProposalsView id={props.id} />
+            </Match>
+            <Match when={selected()?.id === 'hats'}>
+              <HatsView />
+            </Match>
+            <Match when={selected()?.id === 'log'}>
+              <LogView />
             </Match>
           </Switch>
         </div>

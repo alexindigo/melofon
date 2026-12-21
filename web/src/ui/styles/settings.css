@@ -208,4 +208,48 @@
     padding: 8px var(--nav-pad);
     resize: vertical;
   }
+
+  .settings-secondary {
+    color: var(--fg-secondary);
+  }
+  .settings-notice {
+    background: var(--bg-row-active);
+    padding: 12px;
+    border-radius: var(--radius-control);
+  }
+  .proposal-variants {
+    display: grid;
+    gap: 8px;
+    min-inline-size: 0;
+    margin: 0;
+    border: 0;
+    padding: 8px 0 0;
+  }
+  .proposal-variant {
+    display: grid;
+    gap: 8px;
+    padding: 12px;
+    background: var(--bg-row-alt);
+    border-radius: var(--radius-control);
+  }
+  .proposal-variant p {
+    white-space: pre-wrap;
+    padding-inline: 8px;
+  }
+  .log-table td,
+  .log-table th {
+    vertical-align: top;
+  }
+  .log-table td:first-child {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .log-table details {
+    color: var(--fg-secondary);
+    font-size: 0.875rem;
+  }
+  .log-table pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
 }

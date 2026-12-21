@@ -18,7 +18,10 @@ export function useSettingsAction(message = settingsError) {
   const [error, setError] = createSignal<string>();
   let active = true;
   onCleanup(() => active = false);
-  async function run<T>(write: () => Promise<T>, done?: (result: T) => void) {
+  async function run<T>(
+    write: () => T | Promise<T>,
+    done?: (result: T) => void,
+  ) {
     if (busy()) return;
     setBusy(true);
     setError(undefined);

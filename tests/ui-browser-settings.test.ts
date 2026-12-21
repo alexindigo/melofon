@@ -1,5 +1,11 @@
 import { assert, assertEquals } from '@std/assert';
 import { decodeBase64 } from '@std/encoding/base64';
+import { writeCandidateImage } from '../src/images.ts';
+import { createLibraries } from '../src/libraries.ts';
+import { createLibrary } from '../src/library.ts';
+import { appLogger } from '../src/logging.ts';
+import { lyricsCollectionHash } from '../src/lyrics.ts';
+import { scanLibrary } from '../src/scan.ts';
 import { startServer } from '../src/server.ts';
 import { openStore } from '../src/store/index.ts';
 import {
@@ -7,7 +13,9 @@ import {
   browserTestsIgnored,
   chromium,
 } from './helpers/browser.ts';
-import { lookupManifest, lookupPlugin } from './helpers/lookup.ts';
+import { eventually, lookupManifest, lookupPlugin } from './helpers/lookup.ts';
+import { lookupLyrics } from './helpers/lyrics-lookup.ts';
+import { lyricMp3 } from './helpers/lyrics.ts';
 import { reservePorts } from './helpers/ports.ts';
 
 type Browser = Awaited<ReturnType<typeof chromium>>;
@@ -59,6 +67,32 @@ async function see(
       JSON.stringify(selector)
     })?.textContent.includes(${JSON.stringify(text)})`,
   );
+}
+
+async function button(browser: Browser, scope: string, label: string) {
+  const candidates = `Array.from(document.querySelectorAll(${
+    JSON.stringify(`${scope} button`)
+  }))`;
+  const find = `${candidates}.find(el => el.textContent.trim() === ${
+    JSON.stringify(label)
+  })`;
+  await browser.poll(`${find}?.matches(':not(:disabled)')`);
+  const selector = await browser.evaluate<string>(`(() => {
+    const el = ${find};
+    el.dataset.settingsBrowserButton = 'current';
+    return ${
+    JSON.stringify(scope)
+  } + ' button[data-settings-browser-button=current]';
+  })()`);
+  try {
+    await click(browser, selector);
+  } finally {
+    await browser.evaluate(
+      `document.querySelector(${
+        JSON.stringify(selector)
+      })?.removeAttribute('data-settings-browser-button')`,
+    );
+  }
 }
 
 async function login(
@@ -132,6 +166,7 @@ for (const prefix of ['', '/music']) {
       let server: Awaited<ReturnType<typeof startServer>> | undefined;
       let stopIngress: (() => Promise<void>) | undefined;
       let browser: Browser | undefined;
+      let fixtureStore!: Awaited<ReturnType<typeof openStore>>;
       let publication: PromiseWithResolvers<void> | undefined;
       try {
         const source = `${root}/music`;
@@ -170,6 +205,7 @@ for (const prefix of ['', '/music']) {
           },
           async openStore(...args) {
             const store = await openStore(...args);
+            fixtureStore = store;
             return {
               ...store,
               catalog: {
@@ -489,6 +525,203 @@ for (const prefix of ['', '/music']) {
         );
 
         await t.step(
+          'review proposals and follow a published lyrics subset',
+          async () => {
+            const sampleFolder = `${root}/proposals`;
+            const dataFolder = `${root}/data`;
+            await Deno.mkdir(sampleFolder);
+            await lyricMp3(`${sampleFolder}/song.mp3`);
+            const library = await createLibraries(fixtureStore).add(
+              'Proposal music',
+              sampleFolder,
+            );
+            await scanLibrary(fixtureStore);
+            const [song] = await createLibrary(fixtureStore).listSongs({
+              offset: 0,
+              size: 1,
+            });
+            const origin = 'https://provenance.invalid/fixture';
+            const artwork = await writeCandidateImage(
+              { path: dataFolder },
+              await Deno.readFile(
+                'tests/fixtures/library/Fixture Artist/Fixture Album/cover.jpg',
+              ),
+              'jpeg',
+            );
+            assert(artwork);
+            const provider = {
+              source: 'fixture',
+              confidence: 'strong',
+              origin,
+            } as const;
+            const [cover, photo, lyrics] = await fixtureStore.candidates
+              .addCandidates([
+                {
+                  ...provider,
+                  entityType: 'album',
+                  entityId: song.albumId!,
+                  libraryId: library.id,
+                  kind: 'cover',
+                  imageHash: artwork.hash,
+                  imageExt: artwork.ext,
+                },
+                {
+                  ...provider,
+                  entityType: 'artist',
+                  entityId: song.artistId!,
+                  libraryId: null,
+                  kind: 'cover',
+                  imageHash: artwork.hash,
+                  imageExt: artwork.ext,
+                },
+                {
+                  ...provider,
+                  entityType: 'song',
+                  entityId: song.id,
+                  libraryId: library.id,
+                  kind: 'lyrics',
+                  imageHash: await lyricsCollectionHash(lookupLyrics),
+                  imageExt: 'lyrics',
+                  details: {
+                    lyrics: JSON.parse(
+                      JSON.stringify({ origin, entries: lookupLyrics }),
+                    ),
+                  },
+                },
+              ]);
+            const details = 'section[aria-label="Proposal details"]';
+            await click(web, 'a[href="#/settings/proposals"]');
+            await click(web, `a[href="#/settings/proposals/${cover.id}"]`);
+            await see(web, `${details} h2`, 'Cover art');
+            await button(web, details, 'Reject proposal');
+            await see(web, `${details} [role=status]`, 'rejected');
+            await click(web, 'a.settings-back');
+            await click(web, `a[href="#/settings/proposals/${photo.id}"]`);
+            await see(web, `${details} h2`, 'Artist photo');
+            await button(web, details, 'Accept proposal');
+            await see(web, `${details} [role=status]`, 'accepted');
+            await click(web, 'a.settings-back');
+            await click(web, `a[href="#/settings/proposals/${lyrics.id}"]`);
+            await see(web, details, 'Привет');
+            await click(
+              web,
+              `${details} .proposal-variant:nth-of-type(2) input`,
+            );
+            await button(web, details, 'Accept proposal');
+            await web.poll(
+              `location.hash.startsWith('#/settings/proposals/') && !location.hash.endsWith(${
+                JSON.stringify(lyrics.id)
+              })`,
+            );
+            await see(web, `${details} [role=status]`, 'accepted');
+            await see(web, details, 'Another version');
+            assert(
+              !(await web.evaluate(
+                `document.querySelector(${
+                  JSON.stringify(details)
+                })?.textContent.includes('Привет')`,
+              )),
+            );
+          },
+        );
+
+        await t.step(
+          'rescan protocol hats, protect WebUI, and show pending restart',
+          async () => {
+            await click(web, 'a[href="#/settings/hats"]');
+            const hats = 'section[aria-label="Protocol hats"]';
+            const ui = `${hats} li:has(h3)`;
+            await see(web, hats, 'Required by this WebUI.');
+            assert(
+              await web.evaluate(
+                `Array.from(document.querySelectorAll(${
+                  JSON.stringify(ui)
+                })).some(el => el.querySelector('h3').textContent === 'ui' && el.querySelector('button').disabled)`,
+              ),
+            );
+            await button(web, hats, 'Rescan hats');
+            const rows = `${hats} li`;
+            const ownRow = await web.evaluate<number>(
+              `Array.from(document.querySelectorAll(${
+                JSON.stringify(rows)
+              })).findIndex(el => el.querySelector('h3').textContent === 'owntone') + 1`,
+            );
+            assert(ownRow > 0);
+            const ownHat = `${rows}:nth-child(${ownRow})`;
+            await button(web, ownHat, 'Deactivate');
+            await see(web, `${hats} [role=status]`, 'Restart Melofon');
+            await see(web, ownHat, 'Configured: disabled');
+            await button(web, ownHat, 'Activate');
+            await see(web, ownHat, 'Configured: enabled');
+          },
+        );
+
+        await t.step(
+          'tail, filter, download, and confirm clearing the diagnostic log',
+          async () => {
+            const panel = 'section[aria-label="Diagnostic log"]';
+            await click(web, 'a[href="#/settings/log"]');
+            await see(web, `${panel} tbody`, 'HTTP listener ready');
+            await fill(
+              web,
+              `${panel} input[aria-label="Log component"]`,
+              'airplay',
+            );
+            await fill(web, `${panel} select`, 'warn', 'change');
+            await click(web, `${panel} button[type=submit]`);
+            await see(web, panel, 'No matching log records.');
+            await fill(web, `${panel} select`, 'info', 'change');
+            await click(web, `${panel} button[type=submit]`);
+            await see(web, `${panel} tbody`, 'Connection policy initialized');
+            assertEquals(
+              await web.evaluate(
+                `Array.from(new Set(Array.from(document.querySelectorAll(${
+                  JSON.stringify(`${panel} tbody tr td:nth-child(3)`)
+                }), el => el.textContent)))`,
+              ),
+              ['airplay'],
+            );
+            const fixtureHost = `${evidence}-kitchen-speaker.home`;
+            appLogger().event('address_registered', {
+              host: fixtureHost,
+              preparation: 'fixture',
+            });
+            await see(web, `${panel} tbody`, fixtureHost);
+            await click(web, 'a[href="#/settings/overview"]');
+            await click(web, 'a[href="#/settings/log"]');
+            await see(web, `${panel} tbody`, 'HTTP listener ready');
+            await capture(web, `${evidence}-log`);
+            const downloads = `${root}/downloads`;
+            await Deno.mkdir(downloads);
+            await web.send('Browser.setDownloadBehavior', {
+              behavior: 'allow',
+              downloadPath: downloads,
+            });
+            await click(web, `${panel} a[download="melofon.log"]`);
+            await eventually(async () => {
+              try {
+                return (await Deno.readTextFile(`${downloads}/melofon.log`))
+                  .includes(fixtureHost);
+              } catch (error) {
+                if (error instanceof Deno.errors.NotFound) return false;
+                throw error;
+              }
+            });
+            await button(web, panel, 'Clear log');
+            await button(web, 'dialog[open]', 'Cancel');
+            await see(web, `${panel} tbody`, fixtureHost);
+            await button(web, panel, 'Clear log');
+            await button(web, 'dialog[open]', 'Clear records');
+            await see(web, panel, 'No matching log records.');
+            appLogger().event('address_registered', {
+              host: 'hallway-speaker.home',
+              preparation: 'fixture',
+            });
+            await see(web, `${panel} tbody`, 'hallway-speaker.home');
+          },
+        );
+
+        await t.step(
           'non-admin routes mount no admin requests, then typed deletion',
           async () => {
             await click(web, '.settings-nav a[href="#/settings"]');
@@ -514,6 +747,10 @@ for (const prefix of ['', '/music']) {
                 '#/settings/server/melofon.logPageRecords',
                 '#/settings/plugins',
                 '#/settings/plugins/fixture',
+                '#/settings/proposals',
+                '#/settings/proposals/fixture',
+                '#/settings/hats',
+                '#/settings/log',
               ]
             ) {
               await web.evaluate(`location.hash = ${JSON.stringify(hash)}`);

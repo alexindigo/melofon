@@ -1,5 +1,16 @@
 import { assert, assertEquals, assertRejects, assertThrows } from '@std/assert';
 import {
+  createAdminHats,
+  hatToggleBlocked,
+} from '../web/src/client/admin-hats.ts';
+import { createAdminLog } from '../web/src/client/admin-log.ts';
+import {
+  createAdminProposals,
+  type Proposal,
+  proposalKind,
+  proposalLyrics,
+} from '../web/src/client/admin-proposals.ts';
+import {
   createAdminPlugins,
   pluginFields,
   pluginPatch,
@@ -93,6 +104,164 @@ function fixture() {
   };
   return { account, server, ports, calls, changed, reconnected };
 }
+
+Deno.test('Web proposals require both feature and exact right, retain variant indexes, and return the decision ID', async () => {
+  const { account, server, ports, calls } = fixture();
+  const admin = createAdminProposals(ports);
+  const proposal: Proposal = {
+    id: 'original',
+    entityId: 'track',
+    entityType: 'song',
+    kind: 'lyrics',
+    state: 'open',
+    source: 'fixture',
+    confidence: 'strong',
+    libraryId: null,
+    origin: 'local',
+    imageHash: 'fixture',
+    imageExt: 'lyrics',
+    foundAtMs: 1,
+    decidedAtMs: null,
+    details: {
+      lyrics: {
+        entries: [null, { language: 'eng', lines: [{ text: 'Second' }] }],
+      },
+    },
+  };
+  account.role = 'admin';
+  account.rights.push('admin.plugins');
+  await assertRejects(() => admin.decide(proposal, 'accept', [1]), ApiError);
+  assertEquals(calls, []);
+  account.rights.length = 0;
+  server.api.features.push('proposals');
+  const list = admin.list(0, true);
+  await list.refresh();
+  assert(list.state.error instanceof ApiError);
+  assertEquals(calls, []);
+  list.dispose();
+  account.rights.push('admin.plugins');
+  const receipt = { ...proposal, id: 'selection' };
+  ports.api.request = <T>(path: string, options?: ApiOptions) => {
+    calls.push({ path, options });
+    return Promise.resolve({
+      data: { proposal: receipt } as T,
+      url: path,
+      headers: new Headers(),
+    });
+  };
+  assertEquals(
+    proposalLyrics(proposal).map(({ index, text }) => [index, text]),
+    [[0, ''], [1, 'Second']],
+  );
+  assertEquals(
+    proposalKind({ entityType: 'artist', kind: 'cover' }),
+    'Artist photo',
+  );
+  assertEquals((await admin.decide(proposal, 'accept', [1])).id, 'selection');
+  assertEquals(calls[0].path, '/admin/proposals/original/accept');
+  assertEquals(calls[0].options?.body, { lyricsEntries: [1] });
+});
+
+Deno.test('Web hats protect the UI and its API; the exact admin right gates writes', async () => {
+  const { account, ports, calls } = fixture();
+  const admin = createAdminHats(ports);
+  const hat = {
+    name: 'ui',
+    state: 'active' as const,
+    isActive: true,
+    isSetup: false,
+    isPendingRestart: false,
+    errors: [],
+    mounts: [],
+    ports: { claimed: [], actual: [] },
+    settings: [],
+  };
+  await assertRejects(admin.rescan, ApiError);
+  account.rights.push('admin.hats');
+  for (const name of ['ui', 'melofon']) {
+    assertEquals(
+      hatToggleBlocked({ ...hat, name }, false),
+      'Required by this WebUI.',
+    );
+    await assertRejects(
+      () => admin.setActive({ ...hat, name }, false),
+      ApiError,
+    );
+  }
+  assertEquals(calls, []);
+  await admin.setActive({ ...hat, name: 'owntone' }, false);
+  assertEquals(calls[0].path, '/admin/hats/owntone/active');
+  assertEquals(calls[0].options?.body, { isActive: false });
+});
+
+Deno.test('Web log drains pages, fences superseded reads, resumes the cursor after clear, and disposes its timer', async () => {
+  const { account, ports, calls, reconnected } = fixture();
+  let tick: (() => void) | undefined;
+  const admin = createAdminLog({
+    ...ports,
+    baseUri: 'http://melofon.home/music/',
+    clock: {
+      after(_ms, callback) {
+        tick = callback;
+        return () => tick = undefined;
+      },
+    },
+  });
+  assertThrows(admin.downloadUrl, ApiError);
+  account.rights.push('admin.log');
+  assertEquals(
+    admin.downloadUrl(),
+    'http://melofon.home/music/api/v1/admin/log/text',
+  );
+  const responses: PromiseWithResolvers<unknown>[] = [];
+  ports.api.request = async <T>(path: string, options?: ApiOptions) => {
+    calls.push({ path, options });
+    const reply = Promise.withResolvers<unknown>();
+    responses.push(reply);
+    return {
+      data: await reply.promise as T,
+      url: path,
+      headers: new Headers(),
+    };
+  };
+  async function reply(index: number, data: unknown) {
+    responses[index].resolve(data);
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+  }
+  const tail = admin.tail();
+  await reply(0, { records: [{ sequence: 41 }], next: 41 });
+  assertEquals(calls[1].path, '/admin/log?after=41');
+  await reply(1, { records: [{ sequence: 45 }], next: null });
+  assertEquals(tail.state.data?.map(({ sequence }) => sequence), [41, 45]);
+  tick!();
+  assertEquals(calls[2].path, '/admin/log?after=45');
+  assertThrows(
+    () => tail.setFilter({ level: 'warn', component: 'a,b' }),
+    ApiError,
+  );
+  tail.setFilter({ level: 'warn', component: ' server ' });
+  assert(calls[2].options?.signal?.aborted);
+  assertEquals(calls[3].path, '/admin/log?after=0&level=warn&component=server');
+  await reply(2, { records: [{ sequence: 46 }], next: null });
+  assertEquals(tail.state.data, null);
+  await reply(3, { records: [{ sequence: 45 }], next: null });
+  const clear = tail.clear();
+  assertEquals(calls[4].options?.method, 'DELETE');
+  assertEquals(tick, undefined);
+  responses[4].resolve(undefined);
+  await clear;
+  assertEquals(tail.state.data, []);
+  assertEquals(
+    calls[5].path,
+    '/admin/log?after=45&level=warn&component=server',
+  );
+  await reply(5, { records: [{ sequence: 48 }], next: null });
+  assertEquals(tail.state.data?.map(({ sequence }) => sequence), [48]);
+  assert(tick);
+  tail.dispose();
+  assertEquals(tick, undefined);
+  assertEquals(reconnected.size, 0);
+});
 
 Deno.test('Web schema draft pins the original revision and distinguishes no change from explicit null reset', () => {
   const field: SchemaField = {
