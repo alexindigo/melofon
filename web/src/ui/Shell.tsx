@@ -30,6 +30,7 @@ import { GenresView } from './views/GenresView.tsx';
 import { SearchView } from './views/SearchView.tsx';
 import { PlaylistDetailView } from './views/PlaylistDetailView.tsx';
 import { PlaylistsView } from './views/PlaylistsView.tsx';
+import { RadioView } from './views/RadioView.tsx';
 import { SongsView } from './views/SongsView.tsx';
 
 function NavLink(props: {
@@ -289,6 +290,9 @@ function RouteOutlet(props: { route: ShellRoute }) {
           <Screen title='Settings'>
             <Settings />
           </Screen>
+        </Match>
+        <Match when={props.route.section === 'radio'}>
+          <RadioView />
         </Match>
         <Match when={searchRoute()}>
           {(route) => <SearchView query={route().query} />}

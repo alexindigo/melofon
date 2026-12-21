@@ -6,6 +6,7 @@ import type { NowPlaying } from '../client/now-playing.ts';
 import type { createPlayers } from '../client/players.ts';
 import type { Playlists } from '../client/playlists.ts';
 import type { Queue } from '../client/queue.ts';
+import type { Radio } from '../client/radio.ts';
 import type { Overlay } from '../client/router.ts';
 import type { Session } from '../client/session.ts';
 import type { createSignIn, ShellRoute } from '../client/shell.ts';
@@ -29,6 +30,7 @@ export interface AppBindings {
   account(): Me | null;
   catalog: Catalog;
   playlists: Playlists;
+  radio: Radio;
   players: ReturnType<typeof createPlayers>;
   playback(): PlaybackTarget;
   localPlayback: PlaybackTarget;

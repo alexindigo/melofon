@@ -21,6 +21,7 @@ import { createPlaylists } from './client/playlists.ts';
 import { createPlayersTarget } from './client/players-target.ts';
 import { createPlayers, isNoTarget, playingSong } from './client/players.ts';
 import { createQueue } from './client/queue.ts';
+import { createRadio } from './client/radio.ts';
 import { createRouter } from './client/router.ts';
 import { createSession, type Session } from './client/session.ts';
 import {
@@ -141,6 +142,7 @@ function mountApp(): void {
       preferences.reset();
       catalog.reset();
       playlists.reset();
+      radio.reset();
       players.reset();
       household.show(false);
       lyrics.show(null);
@@ -186,6 +188,13 @@ function mountApp(): void {
     songs: catalog.playlistSongs,
   });
   const household = createNowPlaying({ api, events, factory: solidState });
+  const radio = createRadio({
+    api,
+    events,
+    factory: solidState,
+    server: () => session.state.server,
+    account: () => session.state.me,
+  });
   const lyrics = createLyrics({ api, factory: solidState });
   const bookmarks = createBookmarks({ api, events, factory: solidState });
   const queue = createQueue({
@@ -313,6 +322,7 @@ function mountApp(): void {
       favoritesAvailable: () => hasFeature(session.state.server, 'personal'),
       catalog,
       playlists,
+      radio,
       players,
       playback,
       localPlayback: local.target,

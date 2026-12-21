@@ -1,13 +1,22 @@
 import { assert, assertEquals } from '@std/assert';
 import { decodeBase64 } from '@std/encoding/base64';
+import dgram from 'node:dgram';
+import { dnsQuestions } from '../src/mdns.ts';
 import { startServer } from '../src/server.ts';
-import type { Playlist, Song } from '../web/src/protocol/types.ts';
+import type {
+  Playlist,
+  QueuePage,
+  RadioStation,
+  Song,
+} from '../web/src/protocol/types.ts';
 import {
   browserIngress,
   browserTestsIgnored,
   chromium,
 } from './helpers/browser.ts';
 import { reservePorts } from './helpers/ports.ts';
+import { startFakeRaop } from './helpers/fake-raop.ts';
+import { airplayAnswer } from './mdns-builder.ts';
 
 type Browser = Awaited<ReturnType<typeof chromium>>;
 const origin = 'http://melofon.home';
@@ -82,7 +91,17 @@ async function fill(
   const field = `${scope} [name="${name}"]`;
   await click(browser, field);
   await browser.evaluate(`document.querySelector(${q(field)}).select()`);
-  await browser.send('Input.insertText', { text });
+  if (text) await browser.send('Input.insertText', { text });
+  else {
+    for (const type of ['rawKeyDown', 'keyUp']) {
+      await browser.send('Input.dispatchKeyEvent', {
+        type,
+        key: 'Backspace',
+        code: 'Backspace',
+        windowsVirtualKeyCode: 8,
+      });
+    }
+  }
   await browser.poll(
     `document.querySelector(${q(field)})?.value === ${q(text)}`,
   );
@@ -424,6 +443,303 @@ Deno.test({
         await stopIngress?.();
       } finally {
         await server?.shutdown();
+        await Deno.remove(root, { recursive: true });
+      }
+    }
+  }
+});
+
+async function write<T>(
+  browser: Browser,
+  path: string,
+  method: string,
+  data?: unknown,
+): Promise<T> {
+  const options = data === undefined ? { method } : {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: q(data),
+  };
+  return await browser.evaluate<T>(
+    `fetch(${q(`${apiRoot}${path}`)}, ${q(options)}).then(async r => {
+    const text = await r.text();
+    if (!r.ok) throw Error(${q(path)} + ': ' + r.status + ' ' + text);
+    return text ? JSON.parse(text) : null;
+  })`,
+  );
+}
+
+async function radioReceiver() {
+  const receiver = await startFakeRaop({ captureAudio: true });
+  const dns = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+  try {
+    await new Promise<void>((done, reject) => {
+      dns.once('error', reject);
+      dns.bind(5353, '127.0.0.1', done);
+    });
+    dns.on('message', (message, peer) => {
+      const questions = dnsQuestions(message);
+      if (!questions || (message[2] & 0x80) !== 0) return;
+      dns.send(
+        airplayAnswer({
+          instance: '001122334455@Radio Room._raop._tcp.local',
+          host: 'radio-room.local',
+          address: [127, 0, 0, 1],
+          port: receiver.port,
+          txt: ['tp=UDP', 'am=AppleTV3,1', 'sr=44100', 'ss=16', 'ch=2'],
+          id: message.readUInt16BE(0),
+          questions,
+        }),
+        peer.port,
+        peer.address,
+      );
+    });
+  } catch (error) {
+    receiver.close();
+    dns.close();
+    throw error;
+  }
+  return {
+    port: receiver.port,
+    close() {
+      receiver.close();
+      dns.close();
+    },
+  };
+}
+
+async function ffmpegFixture(args: string[]) {
+  const result = await new Deno.Command('ffmpeg', {
+    args: ['-v', 'error', ...args],
+  }).output();
+  assert(result.success, new TextDecoder().decode(result.stderr));
+}
+
+Deno.test({
+  name: 'WebUI browser: radio CRUD, raw artwork and both household play paths',
+  ignore,
+}, async () => {
+  const root = await Deno.makeTempDir({ prefix: 'melofon-browser-radio-' });
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  let stopIngress: (() => Promise<void>) | undefined;
+  let browser: Browser | undefined;
+  let receiver: Awaited<ReturnType<typeof radioReceiver>> | undefined;
+  let stream: Deno.HttpServer | undefined;
+  using ports = reservePorts(3);
+  const [port, own, ws] = ports.ports;
+  try {
+    const image = `${root}/station.png`;
+    const audio = `${root}/station.mp3`;
+    await ffmpegFixture([
+      '-f',
+      'lavfi',
+      '-i',
+      'color=c=royalblue:s=96x96',
+      '-frames:v',
+      '1',
+      '-threads',
+      '1',
+      image,
+    ]);
+    await ffmpegFixture([
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:duration=10',
+      audio,
+    ]);
+    const bytes = await Deno.readFile(audio);
+    stream = Deno.serve(
+      { hostname: '0.0.0.0', port: 0, onListen() {} },
+      (request) =>
+        new URL(request.url).pathname === '/live'
+          ? new Response(bytes, { headers: { 'Content-Type': 'audio/mpeg' } })
+          : new Response(null, { status: 404 }),
+    );
+    assert(stream.addr.transport === 'tcp');
+    const streamUrl = `${origin}:${stream.addr.port}/live`;
+    receiver = await radioReceiver();
+    ports.release();
+    server = await startServer({
+      exit: (code) => assertEquals(code, 0),
+      env: {
+        MELOFON_DATA: `${root}/data`,
+        MELOFON_SECRET: 'browser-radio-disposable-secret',
+        MELOFON_USER: 'collections-admin',
+        MELOFON_PASSWORD: 'browser-collections-password',
+        MELOFON_LISTEN: `0.0.0.0:${port}`,
+        MELOFON_LISTEN_owntone: `${own},${ws}`,
+        MELOFON_BASE_URL: `${origin}${prefix}`,
+        MELOFON_AIRPLAY_MDNS: 'off',
+      },
+    });
+    stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    const page = browser = await chromium();
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await page.send('Page.navigate', { url: `${origin}${prefix}/#/radio` });
+    await fill(page, '.sign-in', 'username', 'collections-admin');
+    await fill(page, '.sign-in', 'password', 'browser-collections-password');
+    await click(page, '.sign-in button[type=submit]');
+    await heading(page, 'Radio');
+    const { speaker } = await write<{ speaker: { id: string } }>(
+      page,
+      '/speakers',
+      'POST',
+      {
+        protocol: 'airplay',
+        address: '127.0.0.1',
+        port: receiver.port,
+        name: 'Radio Room',
+      },
+    );
+    await write(
+      page,
+      `/players/1/speakers/${encodeURIComponent(speaker.id)}`,
+      'PUT',
+    );
+    const list = 'ul[aria-label="Radio stations"]';
+    const play = `${list} button[aria-label="Play Night Signal"]`;
+    const actions = `${list} button[aria-label="Actions for Night Signal"]`;
+    await button(page, main, 'New station');
+    await fill(page, modal, 'name', 'Night Signal');
+    await fill(page, modal, 'streamUrl', streamUrl);
+    await fill(page, modal, 'homePageUrl', 'https://example.org/station');
+    await button(page, modal, 'Create station');
+    await page.poll(
+      `!document.querySelector(${q(modal)}) && !!document.querySelector(${
+        q(play)
+      })`,
+    );
+    const { radioStations: [station] } = await read<
+      { radioStations: RadioStation[] }
+    >(page, '/radio-stations');
+    assertEquals([station.name, station.streamUrl, station.homePageUrl], [
+      'Night Signal',
+      streamUrl,
+      'https://example.org/station',
+    ]);
+    assertEquals(
+      await page.evaluate(
+        `${q('https://example.org/station')} === document.querySelector(${
+          q(`${list} a`)
+        }).href`,
+      ),
+      true,
+    );
+    await click(page, 'button[aria-label="List"]:not(:disabled)');
+    await page.poll(
+      `!document.querySelector(${
+        q(list)
+      }).classList.contains('collection-grid')`,
+    );
+    await click(page, actions);
+    await button(page, menu, 'Edit station');
+    await fill(page, modal, 'homePageUrl', '');
+    await button(page, modal, 'Save changes');
+    await page.poll(
+      `!document.querySelector(${q(modal)}) && !document.querySelector(${
+        q(`${list} a`)
+      })`,
+    );
+    const detail = () =>
+      read<{ radioStation: RadioStation }>(
+        page,
+        `/radio-stations/${station.id}`,
+      );
+    assertEquals((await detail()).radioStation.homePageUrl, null);
+    await click(page, actions);
+    await button(page, menu, 'Upload artwork');
+    const { root: dom } = await page.send<{ root: { nodeId: number } }>(
+      'DOM.getDocument',
+    );
+    const { nodeId } = await page.send<{ nodeId: number }>(
+      'DOM.querySelector',
+      { nodeId: dom.nodeId, selector: `${modal} input[type=file]` },
+    );
+    await page.send('DOM.setFileInputFiles', { nodeId, files: [image] });
+    await button(page, modal, 'Upload artwork');
+    await page.poll(
+      `!document.querySelector(${q(modal)}) && (document.querySelector(${
+        q(`${list} .artwork-cover`)
+      })?.naturalWidth > 0)`,
+    );
+    const uploaded = (await detail()).radioStation.artwork;
+    assert(uploaded);
+    assert(uploaded.version !== station.artwork?.version);
+
+    const queued = async (count: number) => {
+      const queuePath = '/players/1/queue?view=all';
+      await page.poll(
+        `fetch(${
+          q(apiRoot + queuePath)
+        }).then(r => r.json()).then(d => d.items?.length === ${count})`,
+      );
+      const queue = await read<QueuePage>(page, queuePath);
+      assertEquals(
+        queue.items.map((item) => item.reference),
+        Array.from(
+          { length: count },
+          () => ({ kind: 'station' as const, id: station.id }),
+        ),
+      );
+    };
+    const picker = '.playback-bar .player-picker';
+    await page.poll(
+      `document.querySelector(${q(picker)})?.textContent.includes('1 speaker')`,
+    );
+    await click(page, play);
+    await queued(1);
+    await click(page, picker);
+    await click(page, `${menu} .picker-local button`);
+    await click(page, play);
+    await page.poll(
+      `document.querySelector(${
+        q(menu)
+      })?.textContent.includes('Browser radio preview needs a server stream route.')`,
+    );
+    await button(page, menu, 'Play on Home');
+    await queued(2);
+    assertEquals(
+      await page.evaluate(
+        `document.querySelector(${q(picker)})?.getAttribute('aria-label')`,
+      ),
+      'Playback player: This browser',
+    );
+
+    await click(page, actions);
+    await button(page, menu, 'Remove uploaded artwork');
+    await button(page, modal, 'Remove artwork');
+    await page.poll(`!document.querySelector(${q(modal)})`);
+    assertEquals((await detail()).radioStation.artwork, station.artwork);
+    await click(page, actions);
+    await button(page, menu, 'Delete station');
+    await button(page, modal, 'Delete station');
+    await page.poll(
+      `!document.querySelector(${q(modal)}) && !document.querySelector(${
+        q(play)
+      })`,
+    );
+    assertEquals(
+      (await read<{ radioStations: RadioStation[] }>(page, '/radio-stations'))
+        .radioStations,
+      [],
+    );
+    assertEquals(page.exceptions, []);
+  } finally {
+    try {
+      await browser?.close();
+      await stopIngress?.();
+    } finally {
+      try {
+        await server?.shutdown();
+      } finally {
+        receiver?.close();
+        await stream?.shutdown();
         await Deno.remove(root, { recursive: true });
       }
     }

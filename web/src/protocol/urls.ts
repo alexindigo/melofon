@@ -19,3 +19,15 @@ export function wsUrl(baseUri: string, path: string): URL {
 export function resolveMediaUrl(responseUrl: string, opaqueUrl: string): URL {
   return new URL(opaqueUrl, responseUrl);
 }
+
+export function absoluteHttpUrl(value: string): URL | null {
+  try {
+    const url = new URL(value.trim());
+    return (url.protocol === 'http:' || url.protocol === 'https:') &&
+        !url.username && !url.password
+      ? url
+      : null;
+  } catch {
+    return null;
+  }
+}

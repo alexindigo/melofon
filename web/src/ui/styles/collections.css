@@ -82,4 +82,28 @@
     color: var(--fg-secondary);
     margin-block: var(--space-2);
   }
+  .collection-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 12rem), 1fr));
+    gap: var(--album-card-gap);
+  }
+  .collection-grid > .collection-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-2);
+    padding: 0;
+    border: 0;
+  }
+  .collection-grid > .collection-row > .artwork-image {
+    grid-column: 1 / -1;
+    inline-size: 100%;
+    border-radius: var(--radius-control);
+    box-shadow: 0 3px 8px var(--drawer-backdrop);
+  }
+  .station-card > .collection-row-facts {
+    flex: 1;
+  }
+  .station-play-menu {
+    max-inline-size: 18rem;
+  }
 }
