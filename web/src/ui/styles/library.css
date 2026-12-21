@@ -298,7 +298,7 @@
     white-space: nowrap;
   }
   .catalog-directory li:nth-child(even),
-  .song-table tbody tr:nth-child(even) {
+  .song-table tbody tr:nth-child(even):not(.is-playing) {
     background: var(--bg-row-alt);
   }
   .catalog-directory.folder-entries li {

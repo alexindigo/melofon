@@ -334,6 +334,36 @@ async function text(browser: BrowserPage, selector: string, wanted: string) {
   );
 }
 
+async function assertSongRowBackgrounds(browser: Browser, playing: string) {
+  const table = '.song-table tbody';
+  const active = `${table} tr.is-playing .song-title`;
+  await text(browser, active, playing);
+  const rows = await browser.evaluate(`(() => {
+    const color = document.createElement('span').style;
+    return [...document.querySelectorAll(${q(`${table} tr`)})].map(row => {
+      const style = getComputedStyle(row);
+      color.color = style.getPropertyValue('--bg-row-active').trim();
+      const active = color.color;
+      color.color = style.getPropertyValue('--bg-row-alt').trim();
+      return {
+        song: row.querySelector('.song-title [title]').title,
+        background: style.backgroundColor === active ? 'active' :
+          style.backgroundColor === color.color ? 'stripe' : style.backgroundColor,
+      };
+    });
+  })()`);
+  assertEquals(rows, [
+    {
+      song: firstSong,
+      background: playing === firstSong ? 'active' : 'rgba(0, 0, 0, 0)',
+    },
+    {
+      song: secondSong,
+      background: playing === secondSong ? 'active' : 'stripe',
+    },
+  ]);
+}
+
 async function assertButtonName(
   browser: BrowserPage,
   selector: string,
@@ -990,10 +1020,14 @@ async function verifyLocalPlayback(
     // End the first track through the audio element's actual playback clock.
     // A transcode still plays local audio from the rounded final second.
     await browser.send('Page.bringToFront');
+    await click(browser, `.album-card-caption a[title=${q(albumTitle)}]`);
+    await text(browser, '#screen-heading', albumTitle);
+    await assertSongRowBackgrounds(browser, firstSong);
     await browser.evaluate(`document.querySelector(${q(progress)}).focus()`);
     await key(browser, 'End');
     await text(browser, '.playback-title', secondSong);
     await browser.poll(`!${audio}.paused && ${audio}.currentTime > 0`);
+    await assertSongRowBackgrounds(browser, secondSong);
     await observer.send('Page.bringToFront');
     await text(observer, `${panel} .household-playing`, secondSong);
     await browser.send('Page.bringToFront');
