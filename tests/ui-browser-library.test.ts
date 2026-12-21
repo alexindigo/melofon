@@ -1289,6 +1289,55 @@ async function verifyActionSurvivesRemount(
   await browser.poll(`!!document.querySelector(${q(`${transport}:enabled`)})`);
 }
 
+async function verifyLibraryCreationRetry(browser: Browser, prefix: string) {
+  await browser.evaluate(`(() => {
+    const original = window.fetch;
+    const probe = window.libraryCreation = { posts: 0, failedReads: 0, retries: 0 };
+    const base = ${q(`${prefix}/api/v1`)};
+    window.fetch = async function(input, init) {
+      const path = new URL(input instanceof Request ? input.url : input, location.href).pathname;
+      if (path === base + '/admin/libraries' && init?.method === 'POST') {
+        probe.posts++;
+        const response = await original(input, init);
+        if (response.ok) probe.created = true;
+        return response;
+      }
+      if (path === base + '/libraries' && probe.created) {
+        if (!probe.retry) {
+          probe.failedReads++;
+          return new Response(null, { status: 503 });
+        }
+        probe.retries++;
+      }
+      return original(input, init);
+    };
+    probe.restore = () => { window.fetch = original; };
+  })()`);
+  try {
+    await click(browser, '.onboarding-form button[type=submit]');
+    await browser.poll('window.libraryCreation.failedReads > 0');
+    await text(browser, '.onboarding [role=status]', 'Library added.');
+    await text(
+      browser,
+      '.results-status [role=alert]',
+      'Could not load libraries.',
+    );
+    assertEquals(
+      await browser.evaluate(
+        '!!document.querySelector(".onboarding-form button[type=submit]")',
+      ),
+      false,
+    );
+    await browser.evaluate('window.libraryCreation.retry = true');
+    await click(browser, '.results-status button');
+    await browser.poll('window.libraryCreation.retries > 0');
+    await browser.poll('!document.querySelector(".onboarding")');
+    assertEquals(await browser.evaluate('window.libraryCreation.posts'), 1);
+  } finally {
+    await browser.evaluate('window.libraryCreation.restore()');
+  }
+}
+
 const ignore = await browserTestsIgnored();
 for (const prefix of ['', '/music']) {
   Deno.test({
@@ -1387,7 +1436,7 @@ for (const prefix of ['', '/music']) {
               '.onboarding-form button[type=submit]',
               'Add music library',
             );
-            await click(page, '.onboarding-form button[type=submit]');
+            await verifyLibraryCreationRetry(page, prefix);
             // Recently played legitimately has no rows on the new account.
             // Choose a catalog sort, then observe the implicit scan in the UI.
             await sortByName(page);

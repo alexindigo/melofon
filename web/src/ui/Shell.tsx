@@ -261,6 +261,17 @@ function RouteOutlet(props: { route: ShellRoute }) {
   function searchRoute() {
     return props.route.section === 'search' ? props.route : undefined;
   }
+  function libraryStatus() {
+    return (
+      <ResultsStatus
+        busy={!libraries.state.data && libraries.state.busy}
+        error={libraries.state.error}
+        empty={false}
+        label='libraries'
+        retry={libraries.refresh}
+      />
+    );
+  }
   return (
     <main class='main-region' aria-labelledby='screen-heading'>
       <Switch fallback={<Screen title={screenTitle(props.route)} />}>
@@ -278,24 +289,16 @@ function RouteOutlet(props: { route: ShellRoute }) {
             fallback={
               <Show
                 when={libraries.state.data}
-                fallback={
-                  <Screen title='Albums'>
-                    <ResultsStatus
-                      busy={libraries.state.busy}
-                      error={libraries.state.error}
-                      empty={false}
-                      label='libraries'
-                      retry={libraries.refresh}
-                    />
-                  </Screen>
-                }
+                fallback={<Screen title='Albums'>{libraryStatus()}</Screen>}
               >
                 {(data) => (
                   <Show
                     when={data().length}
-                    fallback={<EmptyLibraryOnboarding />}
+                    fallback={
+                      <EmptyLibraryOnboarding status={libraryStatus()} />
+                    }
                   >
-                    <AlbumsView />
+                    <AlbumsView status={libraryStatus()} />
                   </Show>
                 )}
               </Show>
