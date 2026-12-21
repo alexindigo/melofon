@@ -35,7 +35,6 @@ import { PodcastsView } from './views/PodcastsView.tsx';
 import { RadioView } from './views/RadioView.tsx';
 import { VideoPlayerView } from './views/VideoPlayerView.tsx';
 import { VideosView } from './views/VideosView.tsx';
-import { SharesView } from './views/SharesView.tsx';
 import { SongsView } from './views/SongsView.tsx';
 import { SettingsLayout } from './views/settings/SettingsLayout.tsx';
 
@@ -237,7 +236,7 @@ function TopBar(
 }
 
 function RouteOutlet(props: { route: ShellRoute }) {
-  const { catalog, favoritesAvailable, shares } = useApp();
+  const { catalog, favoritesAvailable } = useApp();
   const libraries = catalog.libraries;
   function libraryRoute() {
     return props.route.section === 'library' ? props.route : undefined;
@@ -263,15 +262,7 @@ function RouteOutlet(props: { route: ShellRoute }) {
           )}
         </Match>
         <Match when={settingsRoute()}>
-          {(route) => (
-            <Show
-              when={route().view === 'shares' && !route().id &&
-                shares.available()}
-              fallback={<SettingsLayout view={route().view} id={route().id} />}
-            >
-              <SharesView />
-            </Show>
-          )}
+          {(route) => <SettingsLayout view={route().view} id={route().id} />}
         </Match>
         <Match when={props.route.section === 'radio'}>
           <RadioView />

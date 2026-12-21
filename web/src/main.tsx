@@ -39,6 +39,7 @@ import { createServerOverview } from './client/server-overview.ts';
 import { createSession, type Session } from './client/session.ts';
 import {
   createSignIn,
+  defaultViewRoute,
   formatShellRoute,
   parseShellRoute,
   screenTitle,
@@ -133,6 +134,9 @@ function mountApp(): void {
     flush();
     return [...dirty].some((current) => current());
   }
+  function confirmDiscard(): boolean {
+    return !hasUnsavedChanges() || confirm('Discard unsaved changes?');
+  }
   function guardNavigation(current: () => boolean): () => void {
     function beforeUnload(event: BeforeUnloadEvent): void {
       if (current()) event.preventDefault();
@@ -149,7 +153,7 @@ function mountApp(): void {
     parse: parseShellRoute,
     format: formatShellRoute,
     factory: solidState,
-    canLeave: () => !hasUnsavedChanges() || confirm('Discard unsaved changes?'),
+    canLeave: confirmDiscard,
   });
   const settingsPorts = {
     api,
@@ -179,7 +183,7 @@ function mountApp(): void {
       videoPlayer.close();
       videos.reset();
       local.reset();
-      void bookmarks.show(null);
+      bookmarks.reset();
       setPlaybackKind('household');
       preferences.reset();
       mediaActions.reset();
@@ -397,6 +401,12 @@ function mountApp(): void {
   });
   preferences.subscribe(function preferenceError(state) {
     if (state.error) setNotice('Could not sync preferences. Try again.');
+    if (state.snapshot) {
+      router.useInitialDefault(defaultViewRoute(
+        state.snapshot.preferences.defaultView,
+        hasFeature(session.state.server, 'personal'),
+      ));
+    }
   });
   router.start();
   render(() => {
@@ -407,6 +417,7 @@ function mountApp(): void {
     const bindings: AppBindings = {
       session,
       signIn,
+      preferences,
       navigate: router.navigate,
       route: () => router.state.route,
       account: () => session.state.me,
@@ -464,6 +475,7 @@ function mountApp(): void {
       },
       preferencesReady: () => !!preferences.state.snapshot,
       guardNavigation,
+      confirmDiscard,
       now: clock.now,
       every(ms, tick) {
         const timer = setInterval(tick, ms);

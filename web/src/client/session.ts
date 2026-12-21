@@ -1,7 +1,14 @@
 import { ApiError } from '../protocol/errors.ts';
-import type { Me, Server } from '../protocol/types.ts';
-import type { ApiClient, ApiReply } from './api.ts';
+import type {
+  AccountSession,
+  Me,
+  Server,
+  SessionList,
+} from '../protocol/types.ts';
+import type { ProfilePatch } from './account-fields.ts';
+import type { ApiClient, ApiOptions, ApiReply } from './api.ts';
 import type { Clock, EventBus } from './events.ts';
+import { createSettingsRead } from './settings-resource.ts';
 import { createState, type StateFactory } from './state.ts';
 
 interface SessionState {
@@ -10,6 +17,7 @@ interface SessionState {
   server: Server | null;
   clockOffsetMs: number;
   isSigningOut: boolean;
+  ended: boolean;
 }
 
 export function estimateClockOffset(
@@ -35,12 +43,14 @@ export function createSession(ports: {
     server: null,
     clockOffsetMs: 0,
     isSigningOut: false,
+    ended: false,
   });
   let cookieWrite = false;
+  let profileWrite = false;
   let refreshVersion = 0;
   let discoveryVersion = 0;
 
-  function loseSession(): void {
+  function clearSession(ended: boolean): void {
     api.advanceGeneration();
     events.stop();
     ports.clearPersonal?.();
@@ -49,7 +59,12 @@ export function createSession(ports: {
       me: null,
       server: null,
       clockOffsetMs: 0,
+      ended,
     });
+  }
+
+  function loseSession(): void {
+    clearSession(store.state.ended || store.state.status === 'signed-in');
   }
 
   function probeMe(
@@ -91,7 +106,7 @@ export function createSession(ports: {
       await discover(generation);
     } finally {
       if (api.generation === generation) {
-        store.update({ me, status: 'signed-in' });
+        store.update({ me, status: 'signed-in', ended: false });
         events.start();
       }
     }
@@ -170,9 +185,9 @@ export function createSession(ports: {
         priority: 'interactive',
         handleUnauthorized: false,
       });
-      loseSession();
+      clearSession(false);
     } catch (error) {
-      if (classifyProbe(error) === 'unauthorized') loseSession();
+      if (classifyProbe(error) === 'unauthorized') clearSession(false);
       else {
         if (store.state.status === 'signed-in') events.start();
         throw error;
@@ -180,6 +195,65 @@ export function createSession(ports: {
     } finally {
       cookieWrite = false;
       store.update({ isSigningOut: false });
+    }
+  }
+
+  // Both the write receipt and the events close can prove the old session
+  // ended. Do not announce a specific mutation based on a close alone.
+  async function endWith(path: string, options: ApiOptions): Promise<void> {
+    if (cookieWrite || store.state.status !== 'signed-in') return;
+    const generation = api.generation;
+    cookieWrite = true;
+    store.update({ isSigningOut: true });
+    try {
+      await api.request(path, { ...options, priority: 'interactive' });
+      if (generation === api.generation) loseSession();
+    } catch (error) {
+      if (generation === api.generation) throw error;
+    } finally {
+      cookieWrite = false;
+      store.update({ isSigningOut: false });
+    }
+  }
+
+  async function updateProfile(body: ProfilePatch): Promise<void> {
+    if (
+      !Object.keys(body).length || profileWrite || cookieWrite ||
+      store.state.status !== 'signed-in'
+    ) return;
+    const generation = api.generation;
+    profileWrite = true;
+    try {
+      const { data } = await api.request<{ me: Me }>('/me', {
+        method: 'PATCH',
+        body,
+        priority: 'interactive',
+      });
+      if (generation !== api.generation) return;
+      // Fence a GET that started before the PATCH receipt. Read again to
+      // reconcile any external edit that arrived during the write.
+      ++refreshVersion;
+      await applyMe(data.me);
+      void refreshMe().catch(ignoreBackgroundError);
+    } finally {
+      profileWrite = false;
+    }
+  }
+
+  function sessions() {
+    return createSettingsRead(ports, async function read(signal) {
+      const { data } = await api.request<SessionList>('/me/sessions', {
+        signal,
+      });
+      return data.sessions;
+    }, (changes) => !!changes.sessions);
+  }
+
+  async function revokeSession(session: AccountSession): Promise<void> {
+    const path = `/me/sessions/${encodeURIComponent(session.id)}`;
+    if (session.isCurrent) await endWith(path, { method: 'DELETE' });
+    else if (store.state.status === 'signed-in' && !cookieWrite) {
+      await api.request(path, { method: 'DELETE', priority: 'interactive' });
     }
   }
 
@@ -191,12 +265,14 @@ export function createSession(ports: {
       priority: 'background',
     });
     if (api.generation !== generation || sequence !== refreshVersion) return;
+    await applyMe(data.me);
+  }
+
+  async function applyMe(me: Me): Promise<void> {
     const old = store.state.me;
-    if (
-      old?.id !== data.me.id || old.auth.sessionId !== data.me.auth.sessionId
-    ) {
+    if (old?.id !== me.id || old.auth.sessionId !== me.auth.sessionId) {
       await boot();
-    } else store.update({ me: data.me });
+    } else store.update({ me });
   }
 
   function ignoreBackgroundError(): void {
@@ -217,7 +293,7 @@ export function createSession(ports: {
   function dispose(): void {
     releaseChanges();
     releaseReconnect();
-    loseSession();
+    clearSession(false);
   }
 
   return {
@@ -228,6 +304,12 @@ export function createSession(ports: {
     boot,
     signIn,
     signOut,
+    updateProfile,
+    sessions,
+    revokeSession,
+    revokeAllSessions: () => endWith('/me/sessions', { method: 'DELETE' }),
+    changePassword: (current: string, next: string) =>
+      endWith('/me/password', { method: 'PUT', body: { current, new: next } }),
     loseSession,
     probeMe,
     dispose,

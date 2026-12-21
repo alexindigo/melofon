@@ -137,6 +137,151 @@ async function bearer(
   return (await reply.json()).key as string;
 }
 
+async function accountRequest(
+  base: string,
+  key: string,
+  path: string,
+  init?: RequestInit,
+) {
+  return await fetch(`${base}${path}`, {
+    ...init,
+    headers: {
+      Origin: origin,
+      Authorization: `Bearer ${key}`,
+      'Content-Type': 'application/json',
+    },
+    signal: AbortSignal.timeout(5000),
+  });
+}
+
+async function verifyAccount(
+  web: Browser,
+  page: string,
+  base: string,
+  name: string,
+  pass: string,
+) {
+  const account = '.settings-account';
+  const profile = 'form[aria-label="Edit profile"]';
+  const preferences = 'section[aria-label="Preferences"]';
+  const devices = 'ul[aria-label="Signed-in devices"]';
+  const current = `${devices} li:has(.account-current-device)`;
+  const key = await bearer(base, name, pass, 'Spare browser');
+  const route = (section: string) =>
+    click(
+      web,
+      `.settings-nav a[href="#/settings${section ? `/${section}` : ''}"]`,
+    );
+  const readMe = async () =>
+    (await (await accountRequest(base, key, 'me')).json()).me;
+  const saved = `${profile} [role=status]`;
+
+  await web.evaluate(`location.hash = '#/settings'`);
+  await fill(web, `${profile} [name=email]`, 'reader@example.test');
+  await button(web, profile, 'Save profile');
+  await see(web, saved, 'Profile saved.');
+  assertEquals((await readMe()).displayName, 'A fixture reader');
+  assertEquals((await readMe()).email, 'reader@example.test');
+  await fill(web, `${profile} [name=displayName]`, '');
+  await fill(web, `${profile} [name=email]`, '');
+  await button(web, profile, 'Save profile');
+  await see(web, saved, 'Profile saved.');
+  await see(web, `${account} p`, name);
+  assertEquals((await readMe()).email, null);
+
+  const set = async (label: string, value: string) => {
+    await fill(
+      web,
+      `${preferences} select[aria-label="${label}"]`,
+      value,
+      'change',
+    );
+  };
+  await set('Library view', 'list');
+  await set('ReplayGain', 'album');
+  await set('Default view', 'songs');
+  await fill(web, `${preferences} [name=language]`, 'en-US');
+  await button(web, preferences, 'Save language');
+  await click(web, `${preferences} input[type=checkbox]`);
+  await button(web, preferences, 'Use Light');
+  await eventually(async () => {
+    const reply = await accountRequest(base, key, 'me/preferences');
+    const { preferences: values } = await reply.json();
+    return values.viewMode === 'list' && values.replayGainMode === 'album' &&
+      values.defaultView === 'songs' && values.language === 'en-US' &&
+      values['ui.downloadId3'] === 'v2.3' && values.theme === 'light';
+  });
+  await web.send('Page.navigate', { url: `${page}?account-test=1#/settings` });
+  await see(web, account, name);
+  await web.poll(
+    `document.querySelector(${
+      JSON.stringify(`${preferences} select[aria-label="Default view"]`)
+    })?.value === 'songs'`,
+  );
+  await web.send('Page.navigate', { url: page });
+  await see(web, '#screen-heading', 'Songs');
+  await web.poll(`location.hash === '#/library/songs'`);
+  await click(web, '.sidebar-footer a[href="#/settings"]');
+
+  const songs = await accountRequest(base, key, 'songs?limit=1');
+  const { songs: [song] } = await songs.json();
+  const bookmark = `me/bookmarks/${encodeURIComponent(song.id)}`;
+  const seed = await accountRequest(base, key, bookmark, {
+    method: 'PUT',
+    body: JSON.stringify({ positionMs: 12_000, comment: 'Pick up here' }),
+  });
+  assertEquals(seed.status, 200);
+  await seed.body?.cancel();
+  await route('bookmarks');
+  await see(web, 'ul[aria-label="Bookmarks"]', '0:12');
+  await see(web, 'ul[aria-label="Bookmarks"]', 'Pick up here');
+  await button(web, 'ul[aria-label="Bookmarks"]', 'Remove bookmark');
+  await button(web, 'dialog[open]', 'Remove bookmark');
+  await see(web, '.settings-page', 'No bookmarks');
+  assertEquals(
+    (await (await accountRequest(base, key, 'me/bookmarks')).json()).total,
+    0,
+  );
+
+  await route('sessions');
+  await see(web, current, 'Current session');
+  await see(web, devices, 'Spare browser');
+  await button(web, devices, 'Revoke session');
+  await button(web, 'dialog[open]', 'End session');
+  await web.poll(
+    `!document.querySelector('dialog[open]') && !document.querySelector(${
+      JSON.stringify(devices)
+    })?.textContent.includes('Spare browser')`,
+  );
+  assertEquals((await accountRequest(base, key, 'me')).status, 401);
+  const otherKey = await bearer(base, name, pass, 'Kept browser');
+  await button(web, current, 'Sign out this session');
+  await button(web, 'dialog[open]', 'End session');
+  const seeEnded = () =>
+    see(web, '.sign-in [role=status]', 'Your session ended.');
+  await seeEnded();
+  assertEquals((await accountRequest(base, otherKey, 'me')).status, 200);
+  await login(web, name, pass);
+  await see(web, devices, 'Kept browser');
+  await button(web, '.settings-page', 'Sign out everywhere');
+  await button(web, 'dialog[open]', 'Sign out everywhere');
+  await seeEnded();
+  assertEquals((await accountRequest(base, otherKey, 'me')).status, 401);
+
+  await login(web, name, pass);
+  await route('password');
+  const passwordForm = 'form[aria-label="Change password"]';
+  const next = `${pass}-changed`;
+  await fill(web, `${passwordForm} [name=current]`, pass);
+  await fill(web, `${passwordForm} [name=new]`, next);
+  await fill(web, `${passwordForm} [name=confirm]`, next);
+  await button(web, passwordForm, 'Change password');
+  await seeEnded();
+  await login(web, name, next);
+  await route('');
+  await see(web, `${account} p`, name);
+}
+
 const ignore = await browserTestsIgnored();
 for (const prefix of ['', '/music']) {
   Deno.test(
@@ -744,9 +889,9 @@ for (const prefix of ['', '/music']) {
             await see(web, '.settings-account', 'A fixture reader');
             assertEquals(
               await web.evaluate(
-                `document.querySelectorAll('.settings-nav a').length`,
+                `!!document.querySelector('.settings-nav h2')`,
               ),
-              1,
+              false,
             );
             const logPath = `${root}/requests.log`;
             const before =
@@ -779,10 +924,49 @@ for (const prefix of ['', '/music']) {
             ).join('\n');
             assert(!added.includes(`${prefix}/api/v1/admin/`), added);
             assert(!added.includes(`${prefix}/api/v1/statistics`), added);
-            await web.evaluate(`location.hash = '#/settings'`);
+          },
+        );
+        await t.step(
+          'self-service profile, preferences, bookmarks, sessions and password',
+          () => verifyAccount(web, page, base, reader, resetPass),
+        );
+        await t.step(
+          'capture Account with sharing enabled, then verify typed deletion',
+          async () => {
             await click(web, '.settings-account button');
+            const captureKey = await bearer(
+              base,
+              username,
+              password,
+              'Fixture setup',
+            );
+            for (
+              const [path, body] of [
+                ['me', { displayName: 'Settings Administrator' }],
+                ['admin/settings', {
+                  changes: [{ key: 'sharing.enabled', value: true }],
+                }],
+              ] as const
+            ) {
+              const reply = await accountRequest(base, captureKey, path, {
+                method: 'PATCH',
+                body: JSON.stringify(body),
+              });
+              assertEquals(reply.status, 200);
+              await reply.body?.cancel();
+            }
             await login(web, username, password);
-            await see(web, '.settings-account', username);
+            await see(web, '.settings-account p', 'Settings Administrator');
+            await see(web, 'section[aria-label="Preferences"]', 'ReplayGain');
+            await see(
+              web,
+              '.settings-nav a[href="#/settings/shares"]',
+              'Shares',
+            );
+            await web.evaluate(
+              `document.querySelector('.main-region').scrollTop = 0`,
+            );
+            await capture(web, `${evidence}-account`);
             await web.evaluate(`location.hash = ${JSON.stringify(readerHash)}`);
             await see(web, deleteUser, reader);
             await fill(web, `${deleteUser} [name=confirmation]`, 'wrong');

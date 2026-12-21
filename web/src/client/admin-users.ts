@@ -1,4 +1,4 @@
-import type { Me, Page, SessionLabel, UserRef } from '../protocol/types.ts';
+import type { Me, Page, SessionList, UserRef } from '../protocol/types.ts';
 import { ApiError } from '../protocol/errors.ts';
 import {
   adminRequest,
@@ -16,14 +16,6 @@ export interface AdminUser extends UserRef {
   lastAccessAtMs: number | null;
 }
 
-export interface AccountSession extends SessionLabel {
-  userAgent: string;
-  createdAtMs: number;
-  lastUsedAtMs: number;
-  isCurrent: boolean;
-}
-
-export type SessionList = Page & { sessions: AccountSession[] };
 export type UserFields = {
   username: string;
   displayName: string | null;

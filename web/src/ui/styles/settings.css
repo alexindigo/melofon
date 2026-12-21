@@ -43,10 +43,6 @@
     gap: 16px;
   }
 
-  .settings-page .settings-account {
-    margin-block-start: 0;
-  }
-
   .settings-card {
     padding: 16px;
     border: 1px solid var(--border-subtle);
@@ -251,5 +247,47 @@
   .log-table pre {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+
+  .account-settings-grid,
+  .account-preference-grid {
+    display: grid;
+    align-items: start;
+    gap: 16px;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  }
+  .account-preference-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  }
+  .account-preference-grid .settings-field {
+    justify-items: start;
+  }
+  .account-heading,
+  .account-device,
+  .account-device-facts,
+  .account-download-option {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .account-heading,
+  .account-device {
+    justify-content: space-between;
+  }
+  .account-device-list li {
+    padding-block: 12px;
+    border-block-start: 1px solid var(--border-subtle);
+  }
+  .account-device-facts p {
+    flex-basis: 100%;
+    font-variant-numeric: tabular-nums;
+  }
+  .account-current-device {
+    color: var(--fg-secondary);
+    background: var(--bg-row-active);
+    border-radius: var(--radius-control);
+    padding: 2px 8px;
+    font-size: 0.875rem;
   }
 }

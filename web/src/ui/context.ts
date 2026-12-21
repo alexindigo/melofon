@@ -15,6 +15,7 @@ import type { createMediaActions } from '../client/media-actions.ts';
 import type { NowPlaying } from '../client/now-playing.ts';
 import type { createPlayers } from '../client/players.ts';
 import type { Playlists } from '../client/playlists.ts';
+import type { createPreferences } from '../client/preferences.ts';
 import type { Podcasts } from '../client/podcasts.ts';
 import type { Queue } from '../client/queue.ts';
 import type { Radio } from '../client/radio.ts';
@@ -36,8 +37,22 @@ export type Management =
   );
 
 export interface AppBindings {
-  session: Pick<Session, 'state' | 'boot' | 'signOut'>;
+  session: Pick<
+    Session,
+    | 'state'
+    | 'boot'
+    | 'signOut'
+    | 'updateProfile'
+    | 'changePassword'
+    | 'sessions'
+    | 'revokeSession'
+    | 'revokeAllSessions'
+  >;
   signIn: ReturnType<typeof createSignIn>;
+  preferences: Pick<
+    ReturnType<typeof createPreferences>,
+    'state' | 'update' | 'retry'
+  >;
   route(): ShellRoute;
   navigate(route: ShellRoute): boolean;
   favoritesAvailable(): boolean;
@@ -84,6 +99,7 @@ export interface AppBindings {
   setViewMode(mode: 'grid' | 'list'): void;
   preferencesReady(): boolean;
   guardNavigation(dirty: () => boolean): () => void;
+  confirmDiscard(): boolean;
   now(): number;
   every(ms: number, tick: () => void): () => void;
   notice(): string | null;

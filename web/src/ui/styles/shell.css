@@ -202,16 +202,6 @@
   .screen-header {
     padding-inline: var(--nav-pad);
   }
-  .settings-account {
-    display: grid;
-    justify-items: start;
-    gap: 12px;
-    margin-block-start: var(--space-6);
-  }
-  .settings-account h2 {
-    font-size: 1.125rem;
-  }
-
   .drawer-toggle,
   .drawer-close,
   .drawer-backdrop {

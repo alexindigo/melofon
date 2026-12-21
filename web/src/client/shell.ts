@@ -130,6 +130,26 @@ export const labels = {
   'not-found': 'Page not found',
 };
 
+export const defaultViews = [
+  ...libraryViews,
+  'radio',
+  'podcasts',
+  'videos',
+] as const;
+
+export function defaultViewRoute(
+  value: unknown,
+  favorites: boolean,
+): ShellRoute | undefined {
+  if (value === 'radio' || value === 'podcasts' || value === 'videos') {
+    return { section: value };
+  }
+  const view = libraryViews.find((view) => view === value);
+  if (view && view !== 'albums' && (view !== 'favorites' || favorites)) {
+    return { section: 'library', view };
+  }
+}
+
 export function screenTitle(route: ShellRoute): string {
   return labels[route.section === 'library' ? route.view : route.section];
 }

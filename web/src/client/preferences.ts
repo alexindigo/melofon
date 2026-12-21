@@ -112,6 +112,11 @@ export function createPreferences(ports: {
     pump();
   }
 
+  function retry(): void {
+    store.update({ error: null });
+    refresh();
+  }
+
   function update(changes: Record<string, JsonValue>): void {
     if (!isCurrent(lifetime)) return;
     for (const [key, value] of Object.entries(changes)) {
@@ -236,6 +241,7 @@ export function createPreferences(ports: {
     reset,
     update,
     refresh,
+    retry,
     selectPlayer,
     dispose,
   };
