@@ -7,6 +7,7 @@ import {
   browserTestsIgnored,
   chromium,
 } from './helpers/browser.ts';
+import { lookupManifest, lookupPlugin } from './helpers/lookup.ts';
 import { reservePorts } from './helpers/ports.ts';
 
 type Browser = Awaited<ReturnType<typeof chromium>>;
@@ -136,6 +137,24 @@ for (const prefix of ['', '/music']) {
         const source = `${root}/music`;
         await Deno.mkdir(source);
         await Deno.writeTextFile(`${source}/broken.mp3`, 'not an MP3');
+        await lookupPlugin(
+          `${root}/data/plugins/lookups`,
+          undefined,
+          'fixture',
+          lookupManifest({
+            name: 'Fixture metadata',
+            settings: {
+              type: 'object',
+              properties: {
+                token: {
+                  type: 'string',
+                  writeOnly: true,
+                  title: 'Provider token',
+                },
+              },
+            },
+          }),
+        );
         sockets.release();
         server = await startServer({
           exit: (code) => assertEquals(code, 0),
@@ -253,6 +272,146 @@ for (const prefix of ['', '/music']) {
 
         const readerHash = await web.evaluate<string>('location.hash');
         await t.step(
+          'a concurrent settings edit is not silently overwritten; reset restores the default',
+          async () => {
+            const key = 'melofon.logPageRecords';
+            const form = 'form[aria-label="Server settings"]';
+            const field = `[data-setting="${key}"]`;
+            const input = `${field} input`;
+            const applied = `${field} .schema-applied`;
+            await click(web, 'a[href="#/settings/server"]');
+            await fill(
+              web,
+              'select[aria-label="Setting category"]',
+              'melofon',
+              'change',
+            );
+            await see(web, applied, '1000 (default)');
+            await fill(web, input, '25');
+            const credential = await bearer(
+              base,
+              username,
+              password,
+              'Concurrent editor',
+            );
+            const response = await fetch(`${base}admin/settings`, {
+              method: 'PATCH',
+              headers: {
+                Authorization: `Bearer ${credential}`,
+                Origin: origin,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                changes: [{ key, value: 50, revision: 0 }],
+              }),
+              signal: AbortSignal.timeout(5000),
+            });
+            assertEquals(response.status, 200);
+            await response.body?.cancel();
+            await see(
+              web,
+              `${form} [role=alert]`,
+              'Settings changed on the server',
+            );
+            await see(web, applied, '50 (stored)');
+            assertEquals(
+              await web.evaluate(
+                `document.querySelector(${JSON.stringify(input)}).value`,
+              ),
+              '25',
+            );
+            assert(
+              await web.evaluate(
+                `document.querySelector(${
+                  JSON.stringify(`${form} button[type=submit]`)
+                }).disabled`,
+              ),
+            );
+            await click(web, `${field} button.schema-undo`);
+            await fill(web, input, '75');
+            await click(web, `${form} button[type=submit]`);
+            await see(web, applied, '75 (stored)');
+            // Deep link loads the per-key API and sees the persisted value.
+            await web.evaluate(`location.hash = '#/settings/server/${key}'`);
+            await see(web, 'a.settings-back', 'All server settings');
+            await see(web, applied, '75 (stored)');
+            await click(web, `${field} button.schema-reset`);
+            await click(web, `${form} button[type=submit]`);
+            await see(web, applied, '1000 (default)');
+            await click(web, 'a.settings-back');
+            await fill(
+              web,
+              'select[aria-label="Setting category"]',
+              'melofon',
+              'change',
+            );
+            await see(web, applied, '1000 (default)');
+            await web.evaluate(
+              `document.querySelector('.main-region').scrollTop = 0`,
+            );
+            await capture(web, `${evidence}-server-settings`);
+          },
+        );
+
+        await t.step(
+          'plugin lifecycle, requested hosts only, and write-only secret set and clear',
+          async () => {
+            const form = 'form[aria-label="Plugin settings"]';
+            const host = '[name="*.images.test"]';
+            const secret = '[data-setting="settings.token"]';
+            const save = `${form} button[type=submit]`;
+            await click(web, 'a[href="#/settings/plugins"]');
+            await click(web, 'a[href="#/settings/plugins/fixture"]');
+            await see(web, '[aria-label="Plugin status"]', 'State: ready');
+            assertEquals(
+              await web.evaluate(
+                `[...document.querySelectorAll('.schema-hosts input')].map(field => field.name)`,
+              ),
+              ['fixture.test', '*.images.test'],
+            );
+            await click(web, '[name="configuration.enabled"]');
+            await click(web, host);
+            await fill(
+              web,
+              `${secret} input[type=password]`,
+              'disposable-provider-token',
+            );
+            await click(web, save);
+            await see(web, '[aria-label="Plugin status"]', 'State: disabled');
+            await see(web, `${secret} .schema-applied`, 'Secret set');
+            assertEquals(
+              await web.evaluate(
+                `document.querySelector(${
+                  JSON.stringify(`${secret} input`)
+                }).value`,
+              ),
+              '',
+            );
+            await click(web, 'a.settings-back');
+            await click(web, 'a[href="#/settings/plugins/fixture"]');
+            await see(web, `${secret} .schema-applied`, 'Secret set');
+            assertEquals(
+              await web.evaluate(
+                `document.querySelector(${
+                  JSON.stringify(`${secret} input`)
+                }).value`,
+              ),
+              '',
+            );
+            await click(web, '[name="configuration.enabled"]');
+            await click(web, `${secret} button.schema-reset`);
+            await click(web, save);
+            await see(web, '[aria-label="Plugin status"]', 'State: ready');
+            await see(
+              web,
+              '[aria-label="Plugin status"]',
+              'Approved hosts: *.images.test',
+            );
+            await see(web, `${secret} .schema-applied`, 'No secret set');
+          },
+        );
+
+        await t.step(
           'path validation, publication-driven scan progress and problem table',
           async () => {
             await click(web, 'a[href="#/settings/libraries"]');
@@ -351,6 +510,10 @@ for (const prefix of ['', '/music']) {
                 '#/settings/users',
                 readerHash,
                 '#/settings/libraries',
+                '#/settings/server',
+                '#/settings/server/melofon.logPageRecords',
+                '#/settings/plugins',
+                '#/settings/plugins/fixture',
               ]
             ) {
               await web.evaluate(`location.hash = ${JSON.stringify(hash)}`);

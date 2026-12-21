@@ -1,5 +1,7 @@
 import { createContext, useContext } from 'solid-js';
 import type { createAdminLibraries } from '../client/admin-libraries.ts';
+import type { createAdminPlugins } from '../client/admin-plugins.ts';
+import type { createAdminSettings } from '../client/admin-settings.ts';
 import type { createAdminUsers } from '../client/admin-users.ts';
 import type { createBookmarks } from '../client/bookmarks.ts';
 import type { Catalog, LibraryScope } from '../client/catalog.ts';
@@ -33,6 +35,8 @@ export interface AppBindings {
   featureAvailable(feature: string): boolean;
   adminUsers: ReturnType<typeof createAdminUsers>;
   adminLibraries: ReturnType<typeof createAdminLibraries>;
+  adminSettings: ReturnType<typeof createAdminSettings>;
+  adminPlugins: ReturnType<typeof createAdminPlugins>;
   serverOverview: ReturnType<typeof createServerOverview>;
   endSession(): void;
   catalog: Catalog;

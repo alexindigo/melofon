@@ -1,6 +1,8 @@
 import { render } from '@solidjs/web';
 import { createMemo, createSignal, flush } from 'solid-js';
 import { createAdminLibraries } from './client/admin-libraries.ts';
+import { createAdminPlugins } from './client/admin-plugins.ts';
+import { createAdminSettings } from './client/admin-settings.ts';
 import { createAdminUsers } from './client/admin-users.ts';
 import { createApiClient } from './client/api.ts';
 import { createArtworkCache } from './client/artwork-cache.ts';
@@ -146,6 +148,8 @@ function mountApp(): void {
   };
   const adminUsers = createAdminUsers(settingsPorts);
   const adminLibraries = createAdminLibraries(settingsPorts);
+  const adminSettings = createAdminSettings(settingsPorts);
+  const adminPlugins = createAdminPlugins(settingsPorts);
   const serverOverview = createServerOverview(settingsPorts);
   const session: Session = createSession({
     api,
@@ -329,6 +333,8 @@ function mountApp(): void {
       featureAvailable: (feature) => hasFeature(session.state.server, feature),
       adminUsers,
       adminLibraries,
+      adminSettings,
+      adminPlugins,
       serverOverview,
       endSession: session.loseSession,
       favoritesAvailable: () => hasFeature(session.state.server, 'personal'),

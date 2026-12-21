@@ -1,5 +1,20 @@
 import { assert, assertEquals, assertRejects, assertThrows } from '@std/assert';
 import {
+  createAdminPlugins,
+  pluginFields,
+  pluginPatch,
+} from '../web/src/client/admin-plugins.ts';
+import {
+  createAdminSettings,
+  serverField,
+} from '../web/src/client/admin-settings.ts';
+import {
+  conflictKeys,
+  editSchemaDraft,
+  schemaChanges,
+  type SchemaField,
+} from '../web/src/client/schema-settings.ts';
+import {
   addLibraryRoot,
   createAdminLibraries,
   libraryPathError,
@@ -78,6 +93,151 @@ function fixture() {
   };
   return { account, server, ports, calls, changed, reconnected };
 }
+
+Deno.test('Web schema draft pins the original revision and distinguishes no change from explicit null reset', () => {
+  const field: SchemaField = {
+    key: 'test.count',
+    schema: { type: 'integer', default: 5 },
+    value: 5,
+    source: 'stored',
+    revision: 6,
+  };
+  const draft = editSchemaDraft(new Map(), field, { text: '7' });
+  const current = { ...field, value: 8, revision: 9 };
+  const next = editSchemaDraft(draft, current, { text: '8' });
+  assertEquals(schemaChanges([current], next).changes, [{
+    key: field.key,
+    value: 8,
+    revision: 6,
+  }]);
+  assertEquals(editSchemaDraft(new Map(), field, { text: '5' }).size, 0);
+  assertEquals(
+    schemaChanges([field], editSchemaDraft(new Map(), field, { value: null }))
+      .changes,
+    [
+      { key: field.key, value: null, revision: 6 },
+    ],
+  );
+  assertEquals(
+    schemaChanges([field], editSchemaDraft(new Map(), field, { text: '7.25' }))
+      .errors.get(field.key),
+    'Enter a safe integer.',
+  );
+  assertEquals(
+    conflictKeys(
+      new ApiError(409, {
+        code: 'revision_conflict',
+        details: { revisions: { 'test.count': 9 } },
+      }),
+    ),
+    [field.key],
+  );
+});
+
+Deno.test('Web schema secret is never an applied value; only an explicit replacement or reset writes it', () => {
+  const field = serverField({
+    key: 'test.token',
+    owner: 'core',
+    category: 'test',
+    schema: { type: 'string', writeOnly: true, default: 'bad' },
+    value: 'bad',
+    default: 'bad',
+    revision: 2,
+    source: 'stored',
+    isInvalid: false,
+    isWriteOnly: true,
+    isSet: true,
+  });
+  assertEquals(field.value, null);
+  assertEquals(field.schema.default, undefined);
+  assertEquals(field.secret, { isSet: true });
+  const changed = editSchemaDraft(new Map(), field, { text: 'replacement' });
+  assertEquals(schemaChanges([field], changed).changes, [{
+    key: 'test.token',
+    value: 'replacement',
+    revision: 2,
+  }]);
+  assertEquals(editSchemaDraft(changed, field, { text: '' }).size, 0);
+  const reset = editSchemaDraft(changed, field, { value: null });
+  assertEquals(schemaChanges([field], reset).changes, [{
+    key: 'test.token',
+    value: null,
+    revision: 2,
+  }]);
+});
+
+Deno.test('Web plugin checklist cannot add arbitrary hosts; revisions keep control and schema names separate', async () => {
+  const plugin = {
+    id: 'metadata',
+    name: 'Metadata',
+    version: null,
+    origin: 'override',
+    state: 'ready',
+    error: null,
+    isEnabled: true,
+    hosts: ['narrow.images.test'],
+    network: {
+      approvedHosts: ['narrow.images.test'],
+      requestedHosts: [{
+        host: '*.images.test',
+        reason: 'Artwork',
+        ratePerMinute: 20,
+      }],
+    },
+    settings: {
+      schema: {
+        properties: {
+          enabled: { type: 'integer' },
+          token: { type: 'string', writeOnly: true },
+        },
+      },
+      values: { enabled: 3, token: { isSet: true } },
+      revisions: { 'plugin.enabled': 8, hosts: 7, enabled: 5, token: 3 },
+    },
+  } as const;
+  const copy = structuredClone(plugin) as unknown as Parameters<
+    typeof pluginFields
+  >[0];
+  const fields = pluginFields(copy);
+  assertEquals(fields[1].choices?.map((option) => option.value), [
+    '*.images.test',
+  ]);
+  assertEquals(fields[1].value, ['narrow.images.test']);
+  assertEquals(fields[3].secret, { isSet: true });
+  assertEquals(fields[3].value, null);
+  assertThrows(() =>
+    pluginPatch(copy, [{
+      key: fields[1].key,
+      value: ['extra.test'],
+      revision: 7,
+    }])
+  );
+  const patch = [
+    { key: fields[0].key, value: false, revision: fields[0].revision },
+    { key: fields[1].key, value: [], revision: fields[1].revision },
+    { key: fields[2].key, value: 4, revision: fields[2].revision },
+  ];
+  const { ports, account, calls } = fixture();
+  const plugins = createAdminPlugins(ports);
+  const settings = createAdminSettings(ports);
+  await assertRejects(() => plugins.save(copy, patch), ApiError);
+  await assertRejects(() => settings.save([]), ApiError);
+  assertEquals(calls, []);
+  account.rights = ['admin.plugins', 'admin.settings'];
+  await plugins.save(copy, patch);
+  await settings.save([{ key: 'test.count', value: 2, revision: 7 }]);
+  assertEquals(calls.map(({ path, options }) => [path, options?.body]), [
+    ['/admin/plugins/metadata', {
+      isEnabled: false,
+      hosts: [],
+      settings: { enabled: 4 },
+      revisions: { 'plugin.enabled': 8, hosts: 7, enabled: 5 },
+    }],
+    ['/admin/settings', {
+      changes: [{ key: 'test.count', value: 2, revision: 7 }],
+    }],
+  ]);
+});
 
 Deno.test('Web admin: exact rights, not role or permission prefix, and delete feature/confirmation', async () => {
   const { account, server, ports, calls } = fixture();

@@ -176,4 +176,36 @@
       margin: 0 8px;
     }
   }
+
+  .schema-form {
+    justify-items: stretch;
+  }
+  .schema-field > .settings-action-row:empty {
+    display: none;
+  }
+  .schema-form .schema-applied {
+    color: var(--fg-applied);
+  }
+  .schema-form .schema-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .schema-form small {
+    display: block;
+    color: var(--fg-secondary);
+  }
+  .schema-hosts legend {
+    margin-block-end: 8px;
+    font-weight: 600;
+  }
+  .schema-form textarea {
+    inline-size: min(100%, 28rem);
+    border: 1px solid var(--border-control);
+    border-radius: var(--radius-control);
+    background: var(--bg-canvas);
+    color: var(--fg-primary);
+    padding: 8px var(--nav-pad);
+    resize: vertical;
+  }
 }

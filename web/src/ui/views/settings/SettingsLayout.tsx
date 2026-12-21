@@ -7,6 +7,8 @@ import { Icon } from '../../primitives/Icon.tsx';
 import { Screen } from '../../primitives/Screen.tsx';
 import { LibrariesView } from './LibrariesView.tsx';
 import { OverviewView } from './OverviewView.tsx';
+import { PluginsView } from './PluginsView.tsx';
+import { ServerSettingsView } from './ServerSettingsView.tsx';
 import { SettingsError, useSettingsAction } from './SettingsParts.tsx';
 import { UsersView } from './UsersView.tsx';
 
@@ -18,6 +20,8 @@ const sections = [
     title: 'Libraries & Scans',
     rights: ['admin.libraries', 'admin.scans'],
   },
+  { id: 'server', title: 'Server Settings', rights: ['admin.settings'] },
+  { id: 'plugins', title: 'Plugins', rights: ['admin.plugins'] },
 ] as const;
 
 function AccountHome() {
@@ -49,7 +53,9 @@ export function SettingsLayout(props: { view?: string; id?: string }) {
   function selected() {
     return sections.find((section) =>
       section.id === props.view &&
-      (!props.id || section.id === 'users') && allowed(section)
+      (!props.id || section.id === 'users' || section.id === 'server' ||
+        section.id === 'plugins') &&
+      allowed(section)
     );
   }
   return (
@@ -93,6 +99,12 @@ export function SettingsLayout(props: { view?: string; id?: string }) {
             </Match>
             <Match when={selected()?.id === 'libraries'}>
               <LibrariesView />
+            </Match>
+            <Match when={selected()?.id === 'server'}>
+              <ServerSettingsView id={props.id} />
+            </Match>
+            <Match when={selected()?.id === 'plugins'}>
+              <PluginsView id={props.id} />
             </Match>
           </Switch>
         </div>
