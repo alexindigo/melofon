@@ -711,6 +711,84 @@ export async function captureCompact(f: CompactFixture) {
   await f.escape();
 }
 
+async function verifyTimelineStates(f: Fixture, expanded: string) {
+  const { browser } = f;
+  const path = `${f.base}/players/${encodeURIComponent(f.active.id)}`;
+  const invalidate =
+    `window.librarySocket.dispatchEvent(new MessageEvent('message', {
+    data: ${
+      q(q({
+        type: 'changed',
+        events: { players: { ids: [f.active.id], aspects: [] } },
+      }))
+    }
+  }))`;
+  await browser.evaluate(`(() => {
+    const original = window.fetch;
+    window.timelineProbe = {restore: () => { window.fetch = original; }};
+    window.fetch = async (url, init) => {
+      const response = await original(url, init);
+      const patch = window.timelineProbe.patch;
+      if (!patch || !response.ok || new URL(url, location.href).pathname !== ${
+    q(path)
+  } ||
+          (init?.method ?? 'GET') !== 'GET') return response;
+      const {player} = await response.json();
+      return Response.json({player: {...player, ...patch}});
+    };
+  })()`);
+  const scopes = [footer, expanded];
+  const selectors = [
+    '.timeline-live',
+    '[aria-label="Elapsed time"]',
+    '[aria-label="Track progress"]',
+    '[aria-label="Track duration"]',
+  ];
+  const observe = `(${q(scopes)}).map(scope => (${
+    q(selectors)
+  }).map(selector => {
+    const element = document.querySelector(scope + ' ' + selector);
+    const max = element?.getAttribute('aria-valuemax');
+    return max === null || max === undefined ? element?.textContent ?? null : element.role + ':' + max;
+  }))`;
+  async function setPlayback(
+    state: 'playing' | 'paused',
+    durationMs: number,
+    isLive: boolean,
+  ) {
+    await browser.evaluate(`window.timelineProbe.patch = ${
+      q({
+        state,
+        durationMs,
+        positionMs: 17_000,
+        capabilities: { isLive, isSeekable: !isLive },
+      })
+    }; ${invalidate}`);
+  }
+  try {
+    await setPlayback('playing', 42_000, true);
+    await browser.poll(`(${observe}).every(([live]) => live === 'Live')`);
+    const live = ['Live', null, null, null];
+    assertEquals(await browser.evaluate(observe), [live, live]);
+
+    await setPlayback('paused', 0, false);
+    await browser.poll(
+      `!!document.querySelector(${q(`${expanded} button[aria-label="Play"]`)})`,
+    );
+    const unknown = [null, '0:17', null, null];
+    assertEquals(await browser.evaluate(observe), [unknown, unknown]);
+
+    await setPlayback('paused', 42_000, false);
+    await browser.poll(
+      `(${observe}).every(([, , range]) => range === 'slider:42000')`,
+    );
+    const known = [null, '0:17', 'slider:42000', '0:42'];
+    assertEquals(await browser.evaluate(observe), [known, known]);
+  } finally {
+    await browser.evaluate(`window.timelineProbe.restore(); ${invalidate}`);
+  }
+}
+
 export async function verifyExpanded(f: CompactFixture) {
   const { browser } = f;
   const expanded = '.now-playing-expanded';
@@ -951,5 +1029,6 @@ export async function verifyExpanded(f: CompactFixture) {
   } finally {
     await f.resize(1920, 1200);
   }
+  await verifyTimelineStates(f, expanded);
   await f.click(`${expanded} .expanded-library`);
 }
