@@ -151,9 +151,11 @@ export async function chromium() {
       assert(!result.exceptionDetails, JSON.stringify(result.exceptionDetails));
       return result.result.value;
     }
-    async function poll(expression: string, ms = 20000) {
+    async function poll<T>(expression: string, ms = 20000): Promise<T> {
       const deadline = Date.now() + ms;
-      while (!await evaluate(expression)) {
+      while (true) {
+        const value = await evaluate<T>(expression);
+        if (value) return value;
         assert(Date.now() < deadline, `Browser timeout: ${expression}`);
         await sleep(50);
       }

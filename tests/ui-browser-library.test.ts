@@ -229,21 +229,13 @@ async function resize(browser: BrowserPage, width: number, height: number) {
 }
 
 async function point(browser: BrowserPage, selector: string) {
-  await browser.poll(`(() => {
+  return await browser.poll<{ x: number; y: number }>(`(() => {
     const target = document.querySelector(${q(selector)});
     if (!target?.getBoundingClientRect().width) return false;
     target.scrollIntoView({block: 'nearest', inline: 'nearest'});
-    const rect = target.getBoundingClientRect();
-    return target.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
-  })()`);
-  return await browser.evaluate<{ x: number; y: number }>(`(() => {
-    const target = document.querySelector(${q(selector)});
     const r = target.getBoundingClientRect();
     const x = r.x + r.width / 2, y = r.y + r.height / 2;
-    if (!target.contains(document.elementFromPoint(x, y))) throw Error('Not hit-testable: ' + ${
-    q(selector)
-  });
-    return {x,y};
+    return target.contains(document.elementFromPoint(x, y)) && {x, y};
   })()`);
 }
 
@@ -1372,10 +1364,15 @@ async function verifyActionSurvivesRemount(
 }
 
 async function verifyLibraryCreationRetry(browser: Browser, prefix: string) {
+  const retry = '.results-status button';
   await browser.evaluate(`(() => {
     const original = window.fetch;
-    const probe = window.libraryCreation = { posts: 0, failedReads: 0, retries: 0 };
+    const probe = window.libraryCreation = { posts: 0, failedReads: 0, clicks: 0, retries: 0 };
     const base = ${q(`${prefix}/api/v1`)};
+    function admitRetry(event) {
+      if (event.isTrusted && event.target.closest(${q(retry)})) probe.clicks++;
+    }
+    document.addEventListener('click', admitRetry, true);
     window.fetch = async function(input, init) {
       const path = new URL(input instanceof Request ? input.url : input, location.href).pathname;
       if (path === base + '/admin/libraries' && init?.method === 'POST') {
@@ -1385,7 +1382,7 @@ async function verifyLibraryCreationRetry(browser: Browser, prefix: string) {
         return response;
       }
       if (path === base + '/libraries' && probe.created) {
-        if (!probe.retry) {
+        if (!probe.clicks) {
           probe.failedReads++;
           return new Response(null, { status: 503 });
         }
@@ -1393,7 +1390,10 @@ async function verifyLibraryCreationRetry(browser: Browser, prefix: string) {
       }
       return original(input, init);
     };
-    probe.restore = () => { window.fetch = original; };
+    probe.restore = () => {
+      window.fetch = original;
+      document.removeEventListener('click', admitRetry, true);
+    };
   })()`);
   try {
     await click(browser, '.onboarding-form button[type=submit]');
@@ -1410,10 +1410,10 @@ async function verifyLibraryCreationRetry(browser: Browser, prefix: string) {
       ),
       false,
     );
-    await browser.evaluate('window.libraryCreation.retry = true');
-    await click(browser, '.results-status button');
+    await click(browser, retry);
     await browser.poll('window.libraryCreation.retries > 0');
     await browser.poll('!document.querySelector(".onboarding")');
+    assertEquals(await browser.evaluate('window.libraryCreation.clicks'), 1);
     assertEquals(await browser.evaluate('window.libraryCreation.posts'), 1);
   } finally {
     await browser.evaluate('window.libraryCreation.restore()');
@@ -1421,6 +1421,30 @@ async function verifyLibraryCreationRetry(browser: Browser, prefix: string) {
 }
 
 const ignore = await browserTestsIgnored();
+Deno.test({
+  name: 'WebUI browser: hit-test and read coordinates together',
+  ignore,
+}, async () => {
+  const page = await chromium();
+  try {
+    await page.evaluate(`(() => {
+      document.body.innerHTML = '<button id="retry" style="position:fixed;left:40px;top:30px;width:80px;height:40px">Retry</button>';
+      const query = document.querySelector.bind(document);
+      let hits = 0;
+      document.querySelector = (selector) => {
+        if (selector === '#retry' && ++hits === 2) {
+          // A transient control can disappear between browser commands.
+          query(selector)?.remove();
+        }
+        return query(selector);
+      };
+    })()`);
+    assertEquals(await point(page, '#retry'), { x: 80, y: 50 });
+  } finally {
+    await page.close();
+  }
+});
+
 for (const prefix of ['', '/music']) {
   Deno.test({
     name: `WebUI browser: library and household playback at ${prefix}/`,
