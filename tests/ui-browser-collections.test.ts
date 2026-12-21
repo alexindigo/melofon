@@ -35,6 +35,20 @@ const menu = '.surface-popover:popover-open';
 async function capture(browser: Browser, screen: string) {
   const output = Deno.env.get('MELOFON_COLLECTION_SCREENSHOTS');
   if (!output) return;
+  await browser.send('Emulation.setDeviceMetricsOverride', {
+    width: 1440,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  const dismiss = 'button[aria-label="Dismiss notice"]';
+  if (await browser.evaluate(`!!document.querySelector(${q(dismiss)})`)) {
+    await click(browser, dismiss);
+  }
+  await browser.evaluate(`new Promise(resolve => {
+    document.querySelector('.catalog-scroll')?.scrollTo(0, 0);
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve(null)));
+  })`);
   const png = await browser.send<{ data: string }>('Page.captureScreenshot', {
     format: 'png',
     captureBeyondViewport: false,
@@ -1093,6 +1107,23 @@ Deno.test({
         page,
         `/radio-stations/${station.id}`,
       );
+    // Preview facts are filled by the artwork worker asynchronously. Compare
+    // fully enriched fallback descriptors, not two unrelated worker states.
+    const fallbackArtwork = async () => {
+      await page.poll(
+        `fetch(${
+          q(`${apiRoot}/radio-stations/${station.id}`)
+        }, {cache: 'no-store'})
+        .then(r => r.json()).then(({radioStation}) => {
+          const art = radioStation.artwork;
+          return art?.version === ${
+          q(station.artwork?.version)
+        } && !!art.thumbHash && !!art.dominantColor;
+        })`,
+      );
+      return (await detail()).radioStation.artwork;
+    };
+    const original = await fallbackArtwork();
     assertEquals((await detail()).radioStation.homePageUrl, null);
     await click(page, actions);
     await button(page, menu, 'Upload artwork');
@@ -1167,7 +1198,7 @@ Deno.test({
     await button(page, menu, 'Remove uploaded artwork');
     await button(page, modal, 'Remove artwork');
     await page.poll(`!document.querySelector(${q(modal)})`);
-    assertEquals((await detail()).radioStation.artwork, station.artwork);
+    assertEquals(await fallbackArtwork(), original);
     await click(page, actions);
     await button(page, menu, 'Delete station');
     await button(page, modal, 'Delete station');
