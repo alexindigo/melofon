@@ -416,6 +416,19 @@ Deno.test({
         .isDownloadable,
       false,
     );
+    await page.poll(`!!document.querySelector(${q(menu)})`);
+    await write(page, `/shares/${share.id}`, 'PATCH', {
+      description: 'Listening link from another tab',
+    }, native);
+    await page.poll(
+      `!!document.querySelector(${
+        q(`${main} button[aria-label="Actions for Listening link from another tab"]`)
+      })`,
+    );
+    assertEquals(
+      await page.evaluate(`!!document.querySelector(${q(menu)})`),
+      true,
+    );
     await button(page, menu, 'Delete share');
     await button(page, modal, 'Delete share');
     await page.poll(
