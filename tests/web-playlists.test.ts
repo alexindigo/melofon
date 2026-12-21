@@ -1,5 +1,6 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import { createApiClient } from '../web/src/client/api.ts';
+import { createArtworkCache } from '../web/src/client/artwork-cache.ts';
 import { createCatalog } from '../web/src/client/catalog.ts';
 import { createPlaylists } from '../web/src/client/playlists.ts';
 import type { Me, Playlist, Server, Song } from '../web/src/protocol/types.ts';
@@ -36,6 +37,7 @@ function fixture() {
   };
   const catalog = createCatalog({
     ...options,
+    artwork: createArtworkCache(f),
     clock: { after: () => () => {} },
     seed: () => '1',
   });

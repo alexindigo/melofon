@@ -1,4 +1,6 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
+import { createArtworkCache } from '../web/src/client/artwork-cache.ts';
+import type { Invalidations } from '../web/src/client/events.ts';
 import {
   createQueue,
   enqueueBody,
@@ -18,8 +20,8 @@ const path = '/players/home/queue';
 const first = `${path}?view=upNext&offset=0`;
 
 Deno.test('Web playlist queue capture reads the complete household queue in order and fences versions', async () => {
-  const fixture = playbackFixture();
-  const queue = createQueue(fixture);
+  const fixture = queueFixture();
+  const { queue } = fixture;
   const full = { ...page(), view: 'all' as const, total: 4, startIndex: 0 };
   const tail = {
     ...full,
@@ -51,6 +53,12 @@ Deno.test('Web playlist queue capture reads the complete household queue in orde
   await assertRejects(() => read(signal), DOMException, 'Session changed');
   assertEquals(fixture.calls.length, 0);
 });
+
+function queueFixture() {
+  const fixture = playbackFixture();
+  const covers = createArtworkCache(fixture);
+  return { ...fixture, covers, queue: createQueue({ ...fixture, covers }) };
+}
 
 function page(currentEntryId = 'current', version = 1): QueuePage {
   return {
@@ -115,8 +123,8 @@ Deno.test('Web queue preserves later duplicates and plays intent inserts without
 });
 
 Deno.test('Web queue drops drifted pages including current-only changes; no stale drag survives', async () => {
-  const fixture = playbackFixture();
-  const queue = createQueue(fixture);
+  const fixture = queueFixture();
+  const { queue } = fixture;
   const start = queue.show('home');
   fixture.take(first).reply(page());
   await start;
@@ -140,8 +148,8 @@ Deno.test('Web queue drops drifted pages including current-only changes; no stal
 });
 
 Deno.test('Web queue refresh publishes all loaded ranges together, even on the same snapshot', async () => {
-  const fixture = playbackFixture();
-  const queue = createQueue(fixture);
+  const fixture = queueFixture();
+  const { queue } = fixture;
   const later = `${path}?view=upNext&offset=2`;
   const initial = page();
   const tail = {
@@ -205,8 +213,8 @@ Deno.test('Web queue refresh publishes all loaded ranges together, even on the s
 });
 
 Deno.test('Web queue versioned move and clear, ID-only delete, and 409 reload without replay', async () => {
-  const fixture = playbackFixture();
-  const queue = createQueue(fixture);
+  const fixture = queueFixture();
+  const { queue } = fixture;
   const start = queue.show('home');
   fixture.take(first).reply(page());
   await start;
@@ -234,8 +242,8 @@ Deno.test('Web queue versioned move and clear, ID-only delete, and 409 reload wi
 });
 
 Deno.test('Web queue grip drops on a visible occurrence, with its actual position and original version', async () => {
-  const fixture = playbackFixture();
-  const queue = createQueue(fixture);
+  const fixture = queueFixture();
+  const { queue } = fixture;
   const start = queue.show('home');
   const initial = page('current', 7);
   const target = { ...initial.items[1], entryId: 'target', position: 8 };
@@ -262,8 +270,8 @@ Deno.test('Web queue grip drops on a visible occurrence, with its actual positio
 
 for (const conflict of [false, true]) {
   Deno.test(`Web queue move waits for an invalidation that supersedes its ${conflict ? 'conflict' : 'success'} reread`, async () => {
-    const fixture = playbackFixture();
-    const queue = createQueue(fixture);
+    const fixture = queueFixture();
+    const { queue } = fixture;
     const start = queue.show('home');
     const initial = page();
     const tail = {
@@ -319,11 +327,9 @@ for (const conflict of [false, true]) {
 }
 
 Deno.test('Web queue artwork reuses catalog facts and reads visible station details at normal priority', async () => {
-  const fixture = playbackFixture();
-  const queue = createQueue({
-    ...fixture,
-    cachedArtwork: (ref) => ref.id === 'known' ? null : undefined,
-  });
+  const fixture = queueFixture();
+  const { queue, covers } = fixture;
+  covers.capture().song('known', null);
   assertEquals(await queue.artwork({ kind: 'song', id: 'known' }), null);
   const ref = { kind: 'station', id: '1' } as const;
   const pending = queue.artwork(ref);
@@ -335,9 +341,50 @@ Deno.test('Web queue artwork reuses catalog facts and reads visible station deta
   assertEquals(fixture.calls.length, 0);
 });
 
+for (
+  const [kind, path, key, changes] of [
+    ['song', '/songs/1', 'song', {
+      libraries: { ids: '*', aspects: ['catalog'] },
+    }],
+    ['station', '/radio-stations/1', 'radioStation', {
+      'radio-stations': { ids: '*', aspects: [] },
+    }],
+  ] satisfies [
+    kind: 'song' | 'station',
+    path: string,
+    key: string,
+    changes: Invalidations,
+  ][]
+) {
+  Deno.test(`Web queue drops ${kind} artwork completed after invalidation`, async () => {
+    const fixture = queueFixture();
+    const { queue } = fixture;
+    const ref = { kind, id: '1' } as const;
+    const older = queue.artwork(ref);
+    const old = fixture.take(path);
+    fixture.change(changes);
+    const latest = queue.artwork(ref);
+    const fresh = fixture.take(path);
+    const reply = (version: string) => ({
+      [key]: {
+        artwork: {
+          url: `cover?v=${version}`,
+          version,
+        },
+      },
+    });
+    fresh.reply(reply('new'));
+    assertEquals((await latest)?.version, 'new');
+    old.reply(reply('old'));
+    assertEquals(await older, null);
+    assertEquals((await queue.artwork(ref))?.version, 'new');
+    assertEquals(fixture.calls.length, 0);
+  });
+}
+
 Deno.test('Web queue copy add is an intent; replace checks the destination version and never retries', async () => {
-  const fixture = playbackFixture();
-  const queue = createQueue(fixture);
+  const fixture = queueFixture();
+  const { queue } = fixture;
   const start = queue.show('home');
   fixture.take(first).reply(page());
   await start;
@@ -375,8 +422,8 @@ Deno.test('Web queue copy add is an intent; replace checks the destination versi
 });
 
 Deno.test('Web queue ignores a copy completion after switching source players', async () => {
-  const fixture = playbackFixture();
-  const queue = createQueue(fixture);
+  const fixture = queueFixture();
+  const { queue } = fixture;
   const start = queue.show('home');
   fixture.take(first).reply(page());
   await start;

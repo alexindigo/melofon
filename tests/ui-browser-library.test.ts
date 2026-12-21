@@ -1081,6 +1081,115 @@ async function verifyRoutes(browser: Browser) {
   await text(browser, grid, albumTitle);
 }
 
+async function verifyStarReconciliation(browser: Browser, prefix: string) {
+  const albums = `${prefix}/api/v1/albums`;
+  await browser.evaluate(`(() => {
+    const original = window.fetch;
+    const gate = Promise.withResolvers();
+    const probe = window.personalProbe = { writes: 0, reads: 0, saved: false };
+    window.fetch = async (url, init) => {
+      const { pathname } = new URL(url, location.href);
+      if (pathname.startsWith(${
+    q(`${albums}/`)
+  }) && pathname.endsWith('/star') && init?.method === 'PUT') {
+        probe.writes++;
+        const response = await original(url, init);
+        probe.saved = response.ok;
+        return response;
+      }
+      if (probe.writes && pathname === ${q(albums)} && init?.method === 'GET') {
+        probe.reads++;
+        const signal = init.signal;
+        await Promise.race([gate.promise, new Promise((_, reject) => {
+          if (signal.aborted) reject(signal.reason);
+          else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        })]);
+      }
+      return original(url, init);
+    };
+    probe.release = () => { window.fetch = original; gate.resolve(); };
+  })()`);
+  const star = `document.querySelector(${q(favorite)})`;
+  const rate = `document.querySelector(${
+    q(`${panel} button[aria-label="4 stars"]`)
+  })`;
+  try {
+    await click(browser, opener);
+    await browser.poll(`${star}?.getAttribute('aria-pressed') === 'false'`);
+    await click(browser, favorite);
+    await browser.poll(
+      `window.personalProbe.saved && window.personalProbe.reads > 0`,
+    );
+    await key(browser, 'Escape');
+    await click(browser, 'button[aria-label="List"]');
+    await text(browser, list, albumTitle);
+    await click(browser, opener);
+    await browser.poll(`${star}?.getAttribute('aria-pressed') === 'false'`);
+    assertEquals(
+      await browser.evaluate(`${star}.disabled && ${rate}.disabled`),
+      true,
+      'Both personal controls stay disabled after the album menu remounts',
+    );
+    assertEquals(await browser.evaluate('window.personalProbe.writes'), 1);
+  } finally {
+    await browser.evaluate('window.personalProbe.release()');
+  }
+  // The refreshed row may itself replace the open menu.
+  await browser.poll(`!document.querySelector(${q(panel)})`);
+  await click(browser, opener);
+  await browser.poll(
+    `${star}?.getAttribute('aria-pressed') === 'true' && !${star}.disabled`,
+  );
+  await key(browser, 'Escape');
+  await click(browser, 'button[aria-label="Artwork"]');
+  await text(browser, grid, albumTitle);
+}
+
+async function verifyActionSurvivesRemount(
+  browser: Browser,
+  prefix: string,
+  player: string,
+) {
+  const albums = `${prefix}/api/v1/albums/`;
+  await browser.evaluate(`(() => {
+    const original = window.fetch;
+    const gate = Promise.withResolvers();
+    const probe = window.mixProbe = {};
+    window.fetch = async (url, init) => {
+      const { pathname } = new URL(url, location.href);
+      const response = await original(url, init);
+      if (pathname.startsWith(${q(albums)}) && pathname.endsWith('/mix')) {
+        probe.signal = init.signal;
+        probe.ids = (await response.clone().json()).songs.map(song => song.id);
+        await gate.promise;
+      }
+      return response;
+    };
+    probe.release = () => { window.fetch = original; gate.resolve(); };
+  })()`);
+  try {
+    await click(browser, opener);
+    await menuAction(browser, 'Instant Mix (replaces queue)');
+    await browser.poll('window.mixProbe.ids?.length > 0');
+    await click(browser, 'button[aria-label="List"]');
+    await text(browser, list, albumTitle);
+    assertEquals(
+      await browser.evaluate('window.mixProbe.signal.aborted'),
+      false,
+      'An admitted action is not cancelled when its album card unmounts',
+    );
+  } finally {
+    await browser.evaluate('window.mixProbe.release()');
+  }
+  const queuePath = `${prefix}/api/v1${player}/queue?view=all&limit=200`;
+  await browser.poll(`fetch(${q(queuePath)}).then(r => r.json()).then(queue =>
+    JSON.stringify(queue.items?.map(({ reference }) => reference.id)) ===
+    JSON.stringify(window.mixProbe.ids))`);
+  await click(browser, 'button[aria-label="Artwork"]');
+  await text(browser, grid, albumTitle);
+  await browser.poll(`!!document.querySelector(${q(`${transport}:enabled`)})`);
+}
+
 const ignore = await browserTestsIgnored();
 for (const prefix of ['', '/music']) {
   Deno.test({
@@ -1210,22 +1319,7 @@ for (const prefix of ['', '/music']) {
       );
       assert(
         await t.step('Star and unstar an album through Favorites', async () => {
-          await click(page, opener);
-          await page.poll(
-            `document.querySelector(${
-              q(favorite)
-            })?.getAttribute('aria-pressed') === 'false'`,
-          );
-          await click(page, favorite);
-          // Poll the saved value before leaving the opener; invalidation may replace its row.
-          await page.poll(
-            `fetch(${
-              q(`${prefix}/api/v1/albums?isStarred=true`)
-            }).then(r => r.json()).then(data => data.albums.some(album => album.label === ${
-              q(albumTitle)
-            }))`,
-          );
-          await key(page, 'Escape');
+          await verifyStarReconciliation(page, prefix);
           await click(page, 'a[href="#/library/favorites"]');
           await text(page, '#screen-heading', 'Favorites');
           await text(page, '.album-card-caption', albumTitle);
@@ -1291,6 +1385,7 @@ for (const prefix of ['', '/music']) {
               'PUT',
               {},
             );
+            await verifyActionSurvivesRemount(page, prefix, player);
             await click(page, opener);
             await menuAction(page, 'Play now (replaces queue)');
             await text(page, '.playback-title', firstSong);
@@ -1308,6 +1403,9 @@ for (const prefix of ['', '/music']) {
             const queue = () => request<QueuePage>(`${player}/queue?view=all`);
             const initial = await queue();
             assertEquals(initial.items.length, 2);
+            await page.poll(
+              `!!document.querySelector(${q(`${transport}:enabled`)})`,
+            );
             await click(page, opener);
             const queuePath = `${prefix}/api/v1${player}/queue?view=all`;
             await menuAction(page, 'Add to queue');

@@ -1,6 +1,7 @@
 import { render } from '@solidjs/web';
 import { createMemo, createSignal } from 'solid-js';
 import { createApiClient } from './client/api.ts';
+import { createArtworkCache } from './client/artwork-cache.ts';
 import { createCapabilities } from './client/capabilities.ts';
 import { createBookmarks } from './client/bookmarks.ts';
 import { createCatalog, type LibraryScope } from './client/catalog.ts';
@@ -16,6 +17,7 @@ import {
 } from './client/events.ts';
 import { createPreferences } from './client/preferences.ts';
 import { librarySelection, playerMessage } from './client/library-display.ts';
+import { createMediaActions } from './client/media-actions.ts';
 import { createNowPlaying } from './client/now-playing.ts';
 import { createPlaylists } from './client/playlists.ts';
 import { createPodcasts } from './client/podcasts.ts';
@@ -141,6 +143,8 @@ function mountApp(): void {
       void bookmarks.show(null);
       setPlaybackKind('household');
       preferences.reset();
+      mediaActions.reset();
+      covers.reset();
       catalog.reset();
       playlists.reset();
       podcasts.reset();
@@ -163,8 +167,10 @@ function mountApp(): void {
   const [notice, setNotice] = createSignal<string | null>(null);
   const [management, setManagement] = createSignal<Management | null>(null);
   let randomSeed = '';
+  const covers = createArtworkCache({ api, events, factory: solidState });
   const catalog = createCatalog({
     api,
+    artwork: covers,
     events,
     clock,
     factory: solidState,
@@ -189,6 +195,11 @@ function mountApp(): void {
     account: () => session.state.me,
     songs: catalog.playlistSongs,
   });
+  const mediaActions = createMediaActions({
+    catalog,
+    capturePlayer: () => playback().captureQueueTarget(),
+    reportError,
+  });
   const household = createNowPlaying({ api, events, factory: solidState });
   const radio = createRadio({
     api,
@@ -210,8 +221,7 @@ function mountApp(): void {
     api,
     events,
     factory: solidState,
-    cachedArtwork: (ref) =>
-      ref.kind === 'song' ? catalog.cachedSongArtwork(ref.id) : undefined,
+    covers,
   });
   const speakers = createSpeakers({
     api,
@@ -333,6 +343,7 @@ function mountApp(): void {
       playlists,
       podcasts,
       radio,
+      runMediaAction: mediaActions.run,
       players,
       playback,
       localPlayback: local.target,

@@ -8,6 +8,7 @@ import {
   resolveArtwork,
 } from './catalog-query.ts';
 import type { Clock } from './events.ts';
+import { createRefreshSettlement } from './refresh-settlement.ts';
 import type { StateFactory } from './state.ts';
 
 export const searchGroups = ['artists', 'albums', 'songs'] as const;
@@ -117,10 +118,11 @@ function pageParams(
 export function createSearch(ports: {
   api: ApiClient;
   factory: StateFactory;
-  watch(read: () => void, reset: () => void): () => void;
+  watch(read: () => Promise<void> | undefined, reset: () => void): () => void;
   clock: Pick<Clock, 'after'>;
 }) {
   const store = ports.factory(empty);
+  const settlement = createRefreshSettlement();
   const { api } = ports;
   type RequestKey = 'all' | SearchGroup;
   const requests = new Map<RequestKey, AbortController>();
@@ -137,6 +139,7 @@ export function createSearch(ports: {
 
   function reset(): void {
     cancel();
+    settlement.settle();
     query = '';
     libraryId = undefined;
     store.update(empty);
@@ -197,8 +200,10 @@ export function createSearch(ports: {
     } finally {
       if (current()) {
         requests.delete(key);
-        if (key === 'all') store.update({ busy: false });
-        else {
+        if (key === 'all') {
+          settlement.settle();
+          store.update({ busy: false });
+        } else {
           store.update({
             loading: { ...store.state.loading, [key]: false },
           });
@@ -210,8 +215,10 @@ export function createSearch(ports: {
   function refresh(): Promise<void> | undefined {
     if (!query) return;
     cancel();
+    const done = settlement.wait();
     store.update({ busy: true, loading: {}, error: null });
-    return request('all', {});
+    void request('all', {});
+    return done;
   }
 
   function set(queryText: string, libraries: LibraryScope = []): void {
@@ -219,6 +226,7 @@ export function createSearch(ports: {
     const scope = libraryParam(libraries);
     if (query === trimmed && libraryId === scope) return;
     cancel();
+    settlement.settle();
     query = trimmed;
     libraryId = scope;
     store.update({ ...empty, busy: !!query });

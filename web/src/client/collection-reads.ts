@@ -2,6 +2,7 @@ import type { ApiClient } from './api.ts';
 import type { CollectionPage, IndexEntry } from '../protocol/catalog.ts';
 import { catalogUrl } from './catalog-query.ts';
 import type { EventBus, Invalidations } from './events.ts';
+import { createRefreshSettlement } from './refresh-settlement.ts';
 import { createState, type StateFactory } from './state.ts';
 
 export interface CatalogPage<T> {
@@ -16,8 +17,9 @@ export type PageReader<T> = (
   signal: AbortSignal,
 ) => Promise<CatalogPage<T>>;
 type Reader<T> = (signal: AbortSignal) => Promise<T>;
+export type Refresh = () => Promise<void> | undefined;
 type Watcher = (
-  read: () => Promise<void> | undefined,
+  read: Refresh,
   reset: () => void,
 ) => () => void;
 
@@ -28,12 +30,14 @@ export function createRead<T>(
 ) {
   const empty = { data: null as T | null, busy: false, error: null as unknown };
   const store = factory(empty);
+  const settlement = createRefreshSettlement();
   let pending: AbortController | undefined;
   let retry: Reader<T> | undefined;
 
   function cancel(): void {
     pending?.abort();
     pending = undefined;
+    settlement.settle();
     store.update(empty);
   }
 
@@ -53,6 +57,7 @@ export function createRead<T>(
     } finally {
       if (current()) {
         pending = undefined;
+        settlement.settle();
         store.update({ busy: false });
       }
     }
@@ -65,7 +70,10 @@ export function createRead<T>(
   }
 
   function refresh(): Promise<void> | undefined {
-    if (retry) return run(retry);
+    if (!retry) return;
+    const done = settlement.wait();
+    void run(retry);
+    return done;
   }
 
   function clear(): void {
@@ -167,8 +175,8 @@ export function createCollectionReads(
   { api, events, factory = createState }: CollectionPorts,
   changed: (events: Invalidations) => boolean,
 ) {
-  const watchers = new Map<() => Promise<void> | undefined, () => void>();
-  function watch(read: () => Promise<void> | undefined, reset: () => void) {
+  const watchers = new Map<Refresh, () => void>();
+  function watch(read: Refresh, reset: () => void) {
     watchers.set(read, reset);
     return () => watchers.delete(read);
   }
