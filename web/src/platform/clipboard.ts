@@ -15,6 +15,23 @@ interface CopyDocument<Field extends CopyField> {
   execCommand(command: 'copy'): boolean;
 }
 
+function copyTarget<Field extends CopyField>(
+  document: CopyDocument<Field>,
+  previous: unknown,
+) {
+  // The rest of the document is inert while a modal dialog is open.
+  if (
+    previous && typeof previous === 'object' && 'closest' in previous &&
+    typeof previous.closest === 'function'
+  ) {
+    const modal: { append(field: Field): void } | null = previous.closest(
+      'dialog:modal',
+    );
+    if (modal) return modal;
+  }
+  return document.body;
+}
+
 function isFocusable(
   value: unknown,
 ): value is { focus(options: { preventScroll: boolean }): void } {
@@ -34,7 +51,7 @@ export function copyWithSelection<Field extends CopyField>(
   field.readOnly = true;
   field.tabIndex = -1;
   field.setAttribute('aria-label', 'Text to copy');
-  document.body.append(field);
+  copyTarget(document, previous).append(field);
   try {
     field.select();
     return document.execCommand('copy');

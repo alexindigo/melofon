@@ -90,4 +90,5 @@ export interface PlaybackTarget {
   commitUnchangedVolume?(volume: number): boolean;
   endVolume(id: string): void;
   captureQueueTarget(): Enqueue | null;
+  captureQueueSongs(): ((signal: AbortSignal) => Promise<string[]>) | null;
 }

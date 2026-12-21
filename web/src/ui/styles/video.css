@@ -1,0 +1,50 @@
+@layer library {
+  .video-card-link {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+    padding: var(--space-2);
+    border-block-end: 1px solid var(--border-subtle);
+    color: var(--fg-primary);
+    min-inline-size: 0;
+  }
+  .video-card-link > .artwork-image {
+    flex: 0 0 3rem;
+  }
+  .collection-grid .video-card-link {
+    display: grid;
+    gap: var(--space-2);
+    border: 0;
+    padding: 0;
+  }
+  .collection-grid .video-card-link > .artwork-image {
+    border-radius: var(--radius-control);
+    box-shadow: 0 3px 8px var(--drawer-backdrop);
+  }
+  .video-stage {
+    display: grid;
+    gap: var(--space-3);
+    max-inline-size: 60rem;
+  }
+  .video-stage > video {
+    inline-size: 100%;
+    aspect-ratio: 16 / 9;
+    background: var(--accent-strong);
+    border-radius: var(--radius-control);
+  }
+  .video-facts,
+  .video-controls {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    flex-wrap: wrap;
+    color: var(--fg-secondary);
+  }
+  .video-target {
+    margin-inline-start: auto;
+    font-size: 0.875rem;
+  }
+  .video-controls [role='alert'] {
+    color: var(--danger);
+  }
+}
