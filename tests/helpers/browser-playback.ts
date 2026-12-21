@@ -928,6 +928,20 @@ export async function verifyExpanded(f: CompactFixture) {
         q(row(from))
       }).classList.contains('is-dragging')`,
     );
+    const otherPointer = (type: string, point: { x: number; y: number }) =>
+      browser.evaluate(`document.querySelector(${q(grip(from))}).dispatchEvent(
+        new PointerEvent(${q(type)}, {
+          bubbles: true, pointerId: 42, pointerType: 'touch', isPrimary: false,
+          clientX: ${point.x}, clientY: ${point.y}
+        }))`);
+    if (count === 0) {
+      await otherPointer('pointerup', source);
+      await browser.poll(
+        `document.querySelector(${
+          q(row(from))
+        }).classList.contains('is-dragging')`,
+      );
+    }
     await browser.send('Input.dispatchMouseEvent', {
       ...target,
       type: 'mouseMoved',
@@ -939,6 +953,19 @@ export async function verifyExpanded(f: CompactFixture) {
         q(row(to))
       }).classList.contains('is-drop-target')`,
     );
+    if (count === 0) {
+      await otherPointer('pointermove', source);
+      await otherPointer('pointercancel', source);
+      await otherPointer('lostpointercapture', source);
+      await browser.poll(
+        `document.querySelector(${
+          q(row(from))
+        }).classList.contains('is-dragging') &&
+          document.querySelector(${
+          q(row(to))
+        }).classList.contains('is-drop-target')`,
+      );
+    }
     assertEquals(await browser.evaluate('window.expandedMoves.length'), count);
     await browser.send('Input.dispatchMouseEvent', {
       ...target,
