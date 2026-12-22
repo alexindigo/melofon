@@ -9,10 +9,10 @@ import type { Playlist, Song } from '../../protocol/types.ts';
 import { durationText } from '../../client/library-display.ts';
 import { type MediaAction, mediaActions } from '../../client/media-actions.ts';
 import { CollectionDialog } from '../components/CollectionDialog.tsx';
+import { DetailScreen } from '../components/DetailScreen.tsx';
 import {
   PageFooter,
   ResultsStatus,
-  RouteLink,
   usePage,
   useResource,
 } from '../components/LibraryParts.tsx';
@@ -23,7 +23,6 @@ import { MediaExports } from '../components/MediaExports.tsx';
 import { ArtworkImage } from '../primitives/ArtworkImage.tsx';
 import { Button } from '../primitives/Button.tsx';
 import { Icon } from '../primitives/Icon.tsx';
-import { Screen } from '../primitives/Screen.tsx';
 
 export function PlaylistDetailView(props: { id: string }) {
   const app = useApp();
@@ -154,8 +153,9 @@ export function PlaylistDetailView(props: { id: string }) {
   }
 
   return (
-    <Screen
+    <DetailScreen
       title={detail.state.data?.name ?? 'Playlist'}
+      back={{ route: { section: 'playlists' }, label: 'All playlists' }}
       tools={
         <Show when={detail.state.data}>
           {(playlist) => (
@@ -204,9 +204,6 @@ export function PlaylistDetailView(props: { id: string }) {
       }
     >
       <div class='catalog-scroll detail-body'>
-        <nav aria-label='Playlist path'>
-          <RouteLink route={{ section: 'playlists' }}>All playlists</RouteLink>
-        </nav>
         <ResultsStatus
           busy={detail.state.busy}
           error={detail.state.error}
@@ -323,6 +320,6 @@ export function PlaylistDetailView(props: { id: string }) {
           )}
         </Show>
       </div>
-    </Screen>
+    </DetailScreen>
   );
 }

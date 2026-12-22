@@ -1,23 +1,22 @@
 import { For, onCleanup, Show } from 'solid-js';
 import { audioTrackLabel } from '../../client/videos.ts';
+import { DetailScreen } from '../components/DetailScreen.tsx';
 import {
   ArtistLink,
   ResultsStatus,
-  RouteLink,
   useResource,
 } from '../components/LibraryParts.tsx';
 import { useApp } from '../context.ts';
 import { Button } from '../primitives/Button.tsx';
-import { Screen } from '../primitives/Screen.tsx';
 import { Select } from '../primitives/Select.tsx';
 
 export function VideoPlayerView(props: { id: string }) {
   const app = useApp();
   const detail = useResource(() => app.videos.detail(props.id), app.videos);
   return (
-    <Screen
+    <DetailScreen
       title={detail.state.data?.title ?? 'Video'}
-      tools={<RouteLink route={{ section: 'videos' }}>All videos</RouteLink>}
+      back={{ route: { section: 'videos' }, label: 'All videos' }}
     >
       <div class='catalog-scroll detail-body'>
         <Show
@@ -42,7 +41,7 @@ export function VideoPlayerView(props: { id: string }) {
           )}
         </Show>
       </div>
-    </Screen>
+    </DetailScreen>
   );
 }
 

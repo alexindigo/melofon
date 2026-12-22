@@ -3,17 +3,13 @@ import { durationText } from '../../client/library-display.ts';
 import { episodeStatus } from '../../client/podcasts.ts';
 import type { Episode } from '../../protocol/types.ts';
 import { CollectionDialog } from '../components/CollectionDialog.tsx';
+import { DetailScreen } from '../components/DetailScreen.tsx';
 import { EpisodeStatusBadge } from '../components/EpisodeStatusBadge.tsx';
-import {
-  PageFooter,
-  ResultsStatus,
-  RouteLink,
-} from '../components/LibraryParts.tsx';
+import { PageFooter, ResultsStatus } from '../components/LibraryParts.tsx';
 import { PodcastRefresh } from '../components/PodcastRefresh.tsx';
 import { useApp } from '../context.ts';
 import { ArtworkImage } from '../primitives/ArtworkImage.tsx';
 import { Button } from '../primitives/Button.tsx';
-import { Screen } from '../primitives/Screen.tsx';
 
 const publicationDate = new Intl.DateTimeFormat(undefined, {
   dateStyle: 'medium',
@@ -91,8 +87,9 @@ export function PodcastDetailView(props: { id: string }) {
   onCleanup(dispose);
 
   return (
-    <Screen
+    <DetailScreen
       title={title()}
+      back={{ route: { section: 'podcasts' }, label: 'All podcasts' }}
       tools={
         <Show when={detail.state.data && app.podcasts.canWrite()}>
           <PodcastRefresh id={props.id} />
@@ -103,9 +100,6 @@ export function PodcastDetailView(props: { id: string }) {
       }
     >
       <div class='catalog-scroll detail-body'>
-        <nav aria-label='Podcast path'>
-          <RouteLink route={{ section: 'podcasts' }}>All podcasts</RouteLink>
-        </nav>
         <ResultsStatus
           busy={detail.state.busy}
           error={detail.state.error}
@@ -172,6 +166,6 @@ export function PodcastDetailView(props: { id: string }) {
           </CollectionDialog>
         )}
       </Show>
-    </Screen>
+    </DetailScreen>
   );
 }

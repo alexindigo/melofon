@@ -58,6 +58,29 @@ async function capture(browser: Browser, screen: string) {
   await Deno.writeFile(`${output}/${screen}.png`, decodeBase64(png.data));
 }
 
+async function detailBack(browser: Browser, section: string) {
+  const selector = `${main} a[href="#/${section}"]`;
+  assertEquals(
+    await browser.evaluate(`(() => {
+    const links = document.querySelectorAll(${q(selector)});
+    const link = links[0];
+    const title = document.querySelector('.screen-header h1');
+    const icon = link?.querySelector('svg[aria-hidden="true"]');
+    if (links.length !== 1 || !icon || !title) return false;
+    const back = link.getBoundingClientRect();
+    const heading = title.getBoundingClientRect();
+    return !!link.closest('.screen-header') &&
+      Math.abs(back.left - heading.left) < 1 && back.bottom <= heading.top &&
+      icon.getBoundingClientRect().left === back.left &&
+      link.textContent.trim() === ${q(`All ${section}`)};
+  })()`),
+    true,
+    `All ${section} is a chevron link above and aligned with the title`,
+  );
+  await click(browser, selector);
+  await browser.poll(`location.hash === ${q(`#/${section}`)}`);
+}
+
 async function point(browser: Browser, selector: string) {
   return await browser.evaluate<{ x: number; y: number }>(`(() => {
     const target = document.querySelector(${q(selector)});
@@ -733,6 +756,13 @@ Deno.test({
       }))`,
     );
 
+    await detailBack(page, 'playlists');
+    await heading(page, 'Playlists');
+    await click(
+      page,
+      `${sidebar} a[href="#/playlists/${encodeURIComponent(created.id)}"]`,
+    );
+    await heading(page, 'Night Drive');
     await button(page, main, 'Delete playlist');
     await click(page, `${modal} button[type=submit]`);
     await heading(page, 'Playlists');
@@ -856,6 +886,10 @@ Deno.test({
     const element = 'document.querySelector("video")';
     // A real media element drives the owner's play/pause events.
     await page.poll(`${element}?.controls && ${element}.readyState >= 2`);
+    assert(
+      await page.evaluate(`${element}.paused && ${element}.currentTime === 0`),
+    );
+    await capture(page, 'video-player');
     await page.evaluate(`void ${element}.play().catch(() => {})`);
     await page.poll(`${element}.currentTime > 1 && !${element}.paused`);
     await page.poll(
@@ -899,8 +933,7 @@ Deno.test({
         line.includes(`${path}/captions?`) && line.includes(' 200 cookie=1')
       ),
     );
-    await capture(page, 'video-player');
-    await click(page, `${main} a[href="#/videos"]`);
+    await detailBack(page, 'videos');
     await heading(page, 'Videos');
     await page.poll(`!${element}`);
     assertEquals(page.exceptions, []);
@@ -1376,7 +1409,7 @@ Deno.test({
       'deleted',
     );
 
-    await click(page, 'nav[aria-label="Podcast path"] a');
+    await detailBack(page, 'podcasts');
     await heading(page, 'Podcasts');
     const link = 'ul[aria-label="Podcast channels"] a';
     feedTitle = 'Signal Path';
