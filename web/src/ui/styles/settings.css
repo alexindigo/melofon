@@ -235,6 +235,31 @@
   .proposal-evidence {
     overflow-wrap: anywhere;
   }
+  .proposal-preview {
+    display: grid;
+    place-items: center;
+    inline-size: min(100%, 12rem);
+    aspect-ratio: 1;
+    overflow: hidden;
+    border-radius: var(--radius-control);
+    background: var(--bg-row-alt);
+    color: var(--fg-secondary);
+    text-align: center;
+  }
+  .proposal-preview > * {
+    grid-area: 1 / 1;
+  }
+  .proposal-preview img {
+    inline-size: 100%;
+    block-size: 100%;
+    min-inline-size: 0;
+    min-block-size: 0;
+    object-fit: contain;
+    visibility: hidden;
+  }
+  .proposal-preview img.proposal-preview-loaded {
+    visibility: visible;
+  }
   .log-table td,
   .log-table th {
     vertical-align: top;

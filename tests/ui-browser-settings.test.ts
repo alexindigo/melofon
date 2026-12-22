@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import { decodeBase64 } from '@std/encoding/base64';
-import { writeCandidateImage } from '../src/images.ts';
+import { candidateImagePath, writeCandidateImage } from '../src/images.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { createLibrary } from '../src/library.ts';
 import { appLogger } from '../src/logging.ts';
@@ -919,20 +919,33 @@ for (const prefix of ['', '/music']) {
               size: 1,
             });
             const origin = 'https://provenance.invalid/fixture';
-            const artwork = await writeCandidateImage(
-              { path: dataFolder },
-              await Deno.readFile(
-                'tests/fixtures/library/Fixture Artist/Fixture Album/cover.jpg',
-              ),
+            const coverBytes = await Deno.readFile(
+              'tests/fixtures/library/Fixture Artist/Fixture Album/cover.jpg',
+            );
+            const libraryCover = await writeCandidateImage(
+              library,
+              coverBytes,
               'jpeg',
             );
-            assert(artwork);
+            const artwork = await writeCandidateImage(
+              { path: dataFolder },
+              coverBytes,
+              'jpeg',
+            );
+            // Servable bytes that Chromium cannot decode (JPEG SOI + EOI).
+            const damaged = await writeCandidateImage(
+              library,
+              Uint8Array.of(0xff, 0xd8, 0xff, 0xd9),
+              'jpeg',
+            );
+            assert(libraryCover && artwork && damaged);
             const provider = {
               source: 'fixture',
               confidence: 'strong',
               origin,
             } as const;
-            const [cover, photo, lyrics, fields] = await fixtureStore.candidates
+            const [cover, broken, photo, lyrics, fields] = await fixtureStore
+              .candidates
               .addCandidates([
                 {
                   ...provider,
@@ -940,8 +953,18 @@ for (const prefix of ['', '/music']) {
                   entityId: song.albumId!,
                   libraryId: library.id,
                   kind: 'cover',
-                  imageHash: artwork.hash,
-                  imageExt: artwork.ext,
+                  imageHash: libraryCover.hash,
+                  imageExt: libraryCover.ext,
+                  details: { matchedTitle: 'Provider album title' },
+                },
+                {
+                  ...provider,
+                  entityType: 'album',
+                  entityId: song.albumId!,
+                  libraryId: library.id,
+                  kind: 'cover',
+                  imageHash: damaged.hash,
+                  imageExt: damaged.ext,
                   details: { matchedTitle: 'Provider album title' },
                 },
                 {
@@ -983,33 +1006,126 @@ for (const prefix of ['', '/music']) {
                 },
               ]);
             const details = 'section[aria-label="Proposal details"]';
+            const preview = `${details} .proposal-preview`;
+            const panelQuery = `document.querySelector(${
+              JSON.stringify(details)
+            })`;
+            const boxQuery = `document.querySelector(${
+              JSON.stringify(preview)
+            })`;
+            const sourceSelector =
+              `${details} a[href="${origin}"][target="_blank"][rel="noopener noreferrer"]`;
+            const imagePath = (id: string) =>
+              `${prefix}/api/v1/admin/proposals/${id}/image`;
+            async function openProposal(id: string) {
+              await click(web, `a[href="#/settings/proposals/${id}"]`);
+            }
+            async function seeSource() {
+              await see(web, sourceSelector, origin);
+              await see(web, details, 'Provider album title');
+            }
+            async function previewSize() {
+              return await web.evaluate<number[]>(`(() => {
+                const { width, height } = ${boxQuery}.getBoundingClientRect();
+                return [width, height];
+              })()`);
+            }
             await click(web, 'a[href="#/settings/proposals"]');
-            await click(web, `a[href="#/settings/proposals/${cover.id}"]`);
+            await openProposal(cover.id);
             await see(web, `${details} h2`, 'Cover art');
+            let loadedSize: number[];
             await step.step(
-              'show the artwork source and evidence without a preview',
+              'decode same-origin artwork above the decision controls',
               async () => {
-                await see(web, details, 'Provider album title');
-                await see(
-                  web,
-                  details,
-                  'In-page preview requires a server route.',
-                );
+                await seeSource();
+                await web.poll(`(() => {
+                  const img = ${boxQuery}?.querySelector('img');
+                  return img?.complete && img.naturalWidth > 0 &&
+                    getComputedStyle(img).visibility === 'visible';
+                })()`);
                 assertEquals(
-                  await web.evaluate(`!!document.querySelector(${
-                    JSON.stringify(
-                      `${details} a[href="${origin}"][target="_blank"][rel="noopener noreferrer"]`,
-                    )
-                  })`),
-                  true,
+                  await web.evaluate(`(() => {
+                  const box = ${boxQuery};
+                  const img = box.querySelector('img');
+                  const url = new URL(img.currentSrc);
+                  const bounds = box.getBoundingClientRect();
+                  const actions = [...${panelQuery}.querySelectorAll('button')];
+                  return {
+                    origin: url.origin,
+                    path: url.pathname,
+                    alt: img.alt,
+                    square: bounds.width > 0 && bounds.width === bounds.height,
+                    placeholder: !!box.querySelector('[role=status]'),
+                    decisionsVisibleBelow: actions.length === 2 && actions.every((action) => {
+                      const { top, bottom } = action.getBoundingClientRect();
+                      return bounds.bottom < top && bottom <= innerHeight;
+                    }),
+                  };
+                })()`),
+                  {
+                    origin: new URL(page).origin,
+                    path: imagePath(cover.id),
+                    alt: 'Cover art candidate',
+                    square: true,
+                    placeholder: false,
+                    decisionsVisibleBelow: true,
+                  },
                 );
+                loadedSize = await previewSize();
+                await capture(web, `${evidence}-proposals-preview`);
+              },
+            );
+            await step.step(
+              'keep the preview square without a candidate file',
+              async () => {
+                await Deno.remove(
+                  candidateImagePath(
+                    library,
+                    libraryCover.hash,
+                    libraryCover.ext,
+                  ),
+                );
+                await click(web, 'a.settings-back');
+                await openProposal(cover.id);
+                await see(web, preview, 'Preview unavailable');
+                await seeSource();
+                assertEquals(
+                  await web.evaluate(`!!${boxQuery}.querySelector('img')`),
+                  false,
+                );
+                assertEquals(await previewSize(), loadedSize);
+                await capture(web, `${evidence}-proposals-missing`);
               },
             );
             await button(web, details, 'Reject proposal');
             await see(web, `${details} [role=status]`, 'rejected');
             await click(web, 'a.settings-back');
-            await click(web, `a[href="#/settings/proposals/${photo.id}"]`);
+            await step.step(
+              'remove a failed image and keep its evidence in place',
+              async () => {
+                await openProposal(broken.id);
+                await see(web, preview, 'Preview unavailable');
+                await seeSource();
+                await web.poll(
+                  `performance.getEntriesByName(new URL(${
+                    JSON.stringify(imagePath(broken.id))
+                  }, location.href).href).some((entry) =>
+                entry.initiatorType === 'img' && entry.responseStatus === 200)`,
+                );
+                assertEquals(
+                  await web.evaluate(`!!${boxQuery}.querySelector('img')`),
+                  false,
+                );
+                assertEquals(await previewSize(), loadedSize);
+                await capture(web, `${evidence}-proposals-failed`);
+              },
+            );
+            await click(web, 'a.settings-back');
+            await openProposal(photo.id);
             await see(web, `${details} h2`, 'Artist photo');
+            await web.poll(
+              `${boxQuery}?.querySelector('img')?.naturalWidth > 0`,
+            );
             await see(web, details, 'reference:artist-photo');
             assertEquals(
               await web.evaluate(
@@ -1022,7 +1138,7 @@ for (const prefix of ['', '/music']) {
             await button(web, details, 'Accept proposal');
             await see(web, `${details} [role=status]`, 'accepted');
             await click(web, 'a.settings-back');
-            await click(web, `a[href="#/settings/proposals/${fields.id}"]`);
+            await openProposal(fields.id);
             await step.step(
               'show proposed and current metadata as text before decisions',
               async () => {
@@ -1037,13 +1153,20 @@ for (const prefix of ['', '/music']) {
                 const accept = [...panel.querySelectorAll('button')].find((el) =>
                   el.textContent.trim() === 'Accept proposal');
                 return value && accept && !value.querySelector('em') &&
+                  !panel.querySelector('.proposal-preview, img') &&
                   !!(value.compareDocumentPosition(accept) & Node.DOCUMENT_POSITION_FOLLOWING);
               })()`);
               },
             );
             await click(web, 'a.settings-back');
-            await click(web, `a[href="#/settings/proposals/${lyrics.id}"]`);
+            await openProposal(lyrics.id);
             await see(web, details, 'Привет');
+            assertEquals(
+              await web.evaluate(
+                `!!${panelQuery}.querySelector('img, .proposal-preview')`,
+              ),
+              false,
+            );
             await click(
               web,
               `${details} .proposal-variant:nth-of-type(2) input`,

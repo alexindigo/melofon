@@ -127,6 +127,7 @@ Deno.test('Web proposals require both feature and exact right, retain variant in
     origin: 'local',
     imageHash: 'fixture',
     imageExt: 'lyrics',
+    imageUrl: null,
     foundAtMs: 1,
     decidedAtMs: null,
     details: {
@@ -168,6 +169,98 @@ Deno.test('Web proposals require both feature and exact right, retain variant in
   assertEquals(calls[0].path, '/admin/proposals/original/accept');
   assertEquals(calls[0].options?.body, { lyricsEntries: [1] });
 });
+
+for (const prefix of ['', '/music']) {
+  Deno.test(`Web proposals resolve previews from all response shapes at ${prefix}/`, async () => {
+    const { account, server, ports } = fixture();
+    account.rights.push('admin.plugins');
+    server.api.features.push('proposals');
+    const cover = {
+      id: 'cover id',
+      entityId: 'album',
+      entityType: 'album',
+      kind: 'cover',
+      state: 'open',
+      source: 'fixture',
+      confidence: null,
+      libraryId: null,
+      origin: 'https://source.invalid/art',
+      imageHash: 'fixture',
+      imageExt: 'jpg',
+      foundAtMs: 1,
+      decidedAtMs: null,
+      details: {},
+    } as const;
+    const base = `http://melofon.home${prefix}/api/v1`;
+    const resource = '/admin/proposals/cover%20id';
+    const expected = `${base}${resource}/image`;
+    ports.api.request = <T>(path: string) => {
+      const data = path.includes('?')
+        ? {
+          proposals: [
+            { ...cover, imageUrl: 'proposals/cover%20id/image' },
+            { ...cover, imageUrl: null },
+            cover, // Older servers omit the field.
+            { ...cover, imageUrl: 'https://other.invalid/image' },
+            { ...cover, imageUrl: 'blob:http://melofon.home/image' },
+            { ...cover, imageUrl: 'http://user@melofon.home/image' },
+            { ...cover, imageUrl: 'http://[' },
+            { ...cover, imageUrl: '' },
+            {
+              ...cover,
+              kind: 'fields',
+              imageUrl: 'proposals/cover%20id/image',
+            },
+          ],
+          total: 9,
+          offset: 0,
+          limit: 50,
+        }
+        : {
+          proposal: {
+            ...cover,
+            imageUrl: path === resource
+              ? 'cover%20id/image'
+              : '../cover%20id/image',
+          },
+        };
+      return Promise.resolve({
+        data: data as T,
+        url: `${base}${path}`,
+        headers: new Headers(),
+      });
+    };
+    const admin = createAdminProposals(ports);
+    const list = admin.list(0, true);
+    const detail = admin.detail(cover.id);
+    try {
+      await list.refresh();
+      await detail.refresh();
+      assertEquals(list.state.data?.total, 9);
+      assertEquals(list.state.data?.proposals.map((item) => item.imageUrl), [
+        expected,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+      ]);
+      assertEquals(detail.state.data?.imageUrl, expected);
+      for (const decision of ['accept', 'reject'] as const) {
+        assertEquals(
+          (await admin.decide({ ...cover, imageUrl: null }, decision)).imageUrl,
+          expected,
+        );
+      }
+    } finally {
+      list.dispose();
+      detail.dispose();
+    }
+  });
+}
 
 Deno.test('Web hats protect the UI and its API; the exact admin right gates writes', async () => {
   const { account, ports, calls } = fixture();

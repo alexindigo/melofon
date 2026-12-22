@@ -180,6 +180,49 @@ function ProposalDecision(props: {
   );
 }
 
+function LoadingProposalImage(props: { url: string; alt: string }) {
+  const [state, setState] = createSignal<'loading' | 'loaded' | 'failed'>(
+    'loading',
+  );
+  return (
+    <>
+      <Show when={state() !== 'failed'}>
+        <img
+          class={state() === 'loaded' ? 'proposal-preview-loaded' : undefined}
+          alt={props.alt}
+          onLoad={() => setState('loaded')}
+          onError={() => setState('failed')}
+          src={props.url}
+        />
+      </Show>
+      <Show when={state() !== 'loaded'}>
+        <span role='status'>
+          {state() === 'loading' ? 'Loading preview' : 'Preview unavailable'}
+        </span>
+      </Show>
+    </>
+  );
+}
+
+function ProposalPreview(props: { proposal: Proposal }) {
+  return (
+    <div class='proposal-preview'>
+      <Show
+        when={props.proposal.imageUrl}
+        keyed
+        fallback={<span role='status'>Preview unavailable</span>}
+      >
+        {(url) => (
+          <LoadingProposalImage
+            url={url}
+            alt={`${proposalKind(props.proposal)} candidate`}
+          />
+        )}
+      </Show>
+    </div>
+  );
+}
+
 function ProposalEvidence(props: { proposal: Proposal }) {
   const artwork = () => props.proposal.kind === 'cover';
   const source = () =>
@@ -202,7 +245,6 @@ function ProposalEvidence(props: { proposal: Proposal }) {
         <p>
           Stored image: {props.proposal.imageHash}.{props.proposal.imageExt}
         </p>
-        <p>In-page preview requires a server route.</p>
       </Show>
       <Show when={artwork() || props.proposal.kind === 'fields'}>
         <h3>{artwork() ? 'Source evidence' : 'Proposed metadata'}</h3>
@@ -261,6 +303,9 @@ function ProposalDetail(
                 <dd>{settingsDate(proposal().foundAtMs)}</dd>
               </div>
             </dl>
+            <Show when={proposal().kind === 'cover'}>
+              <ProposalPreview proposal={proposal()} />
+            </Show>
             <ProposalEvidence proposal={proposal()} />
             <ProposalDecision
               proposal={proposal()}
