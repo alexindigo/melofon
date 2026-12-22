@@ -150,17 +150,15 @@ async function waitForIngress(
   }
 }
 
-// Public HTTP ingress without rewriting URLs or injecting credentials.
-export async function browserIngress(
+// Create the cleanup handle before starting public HTTP ingress.
+export function browserIngress(
   origin: string,
   root: string,
   locations = '',
-): Promise<BrowserIngress> {
+) {
   const config = `${root}/nginx.conf`;
   const pidFile = `${root}/nginx.pid`;
-  await Deno.writeTextFile(
-    config,
-    `
+  const contents = `
 pid ${pidFile};
 error_log ${root}/nginx-error.log;
 user tester;
@@ -186,27 +184,43 @@ http {
     }
   }
 }
-`,
-  );
+`;
   const args = ['-n', 'nginx', '-p', root, '-c', config];
-  const start = await new Deno.Command('sudo', { args }).output();
-  assert(start.success, new TextDecoder().decode(start.stderr));
-  let pid: number | undefined;
-  await waitForIngress(
-    async () => !!(pid = await ingressPid(pidFile)),
-    'nginx wrote its PID',
-  );
-  assert(pid);
-  const started = await processStart(pid);
-  assert(started, 'owned nginx started');
-  const ownedPid = pid;
-  const isRunning = async () => await processStart(ownedPid) === started;
+  let attempted = false;
+  let startupError: unknown;
+  let owned: { pid: number; started: string } | undefined;
+  const isRunning = async ({ pid, started }: NonNullable<typeof owned>) =>
+    await processStart(pid) === started;
   return {
+    async start() {
+      assert(!attempted, 'nginx startup already attempted');
+      await Deno.writeTextFile(config, contents);
+      attempted = true;
+      try {
+        const start = await new Deno.Command('sudo', { args }).output();
+        assert(start.success, new TextDecoder().decode(start.stderr));
+        let pid: number | undefined;
+        await waitForIngress(
+          async () => !!(pid = await ingressPid(pidFile)),
+          'nginx wrote its PID',
+        );
+        assert(pid);
+        const started = await processStart(pid);
+        assert(started, 'owned nginx started');
+        owned = { pid, started };
+      } catch (error) {
+        startupError = error;
+        throw error;
+      }
+    },
     async stop() {
+      // Without the original identity it is unsafe to send a signal, even if
+      // the PID file exists. waitForExit will retain the fixture for inspection.
+      if (!owned) return;
       // The control command reads the PID file itself. Never use it when its
       // target is no longer the process this fixture started.
       assert(
-        await ingressPid(pidFile) === ownedPid && await isRunning(),
+        await ingressPid(pidFile) === owned.pid && await isRunning(owned),
         'No owned nginx to stop at the recorded PID',
       );
       // Don't drain outstanding media or WebSocket traffic after assertions.
@@ -215,12 +229,20 @@ http {
       }).output();
       assert(stop.success, new TextDecoder().decode(stop.stderr));
     },
-    waitForExit: () =>
-      waitForIngress(
-        async () => !await isRunning(),
-        `Owned nginx PID ${ownedPid} is still running; keeping ${root}`,
-      ),
-  };
+    async waitForExit() {
+      if (!attempted) return;
+      const process = owned;
+      if (!process) {
+        throw new Error(`Cannot verify nginx exit; keeping ${root}`, {
+          cause: startupError,
+        });
+      }
+      await waitForIngress(
+        async () => !await isRunning(process),
+        `Owned nginx PID ${process.pid} is still running; keeping ${root}`,
+      );
+    },
+  } satisfies BrowserIngress & { start(): Promise<void> };
 }
 
 /** Raw CDP, like the existing Kosmozoo driver; no browser package dependency. */

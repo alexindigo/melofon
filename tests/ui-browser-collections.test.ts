@@ -279,7 +279,11 @@ Deno.test({
         MELOFON_AIRPLAY_MDNS: 'off',
       },
     });
-    fixtureIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    const ingress = fixtureIngress = browserIngress(
+      `http://127.0.0.1:${port}`,
+      root,
+    );
+    await ingress.start();
     const page = browser = await chromium();
     await page.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,
@@ -552,7 +556,11 @@ Deno.test({
         MELOFON_AIRPLAY_MDNS: 'off',
       },
     });
-    fixtureIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    const ingress = fixtureIngress = browserIngress(
+      `http://127.0.0.1:${port}`,
+      root,
+    );
+    await ingress.start();
     const page = browser = await chromium();
     await page.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,
@@ -827,7 +835,11 @@ Deno.test({
         MELOFON_AIRPLAY_MDNS: 'off',
       },
     });
-    fixtureIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    const ingress = fixtureIngress = browserIngress(
+      `http://127.0.0.1:${port}`,
+      root,
+    );
+    await ingress.start();
     const page = browser = await chromium();
     await page.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,
@@ -1041,7 +1053,11 @@ Deno.test({
         MELOFON_AIRPLAY_MDNS: 'off',
       },
     });
-    fixtureIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    const ingress = fixtureIngress = browserIngress(
+      `http://127.0.0.1:${port}`,
+      root,
+    );
+    await ingress.start();
     const page = browser = await chromium();
     await page.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,
@@ -1289,7 +1305,11 @@ Deno.test({
         MELOFON_AIRPLAY_MDNS: 'off',
       },
     });
-    fixtureIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    const ingress = fixtureIngress = browserIngress(
+      `http://127.0.0.1:${port}`,
+      root,
+    );
+    await ingress.start();
     const page = browser = await chromium();
     await page.send('Page.navigate', { url: `${origin}/#/podcasts` });
     await page.send('Emulation.setDeviceMetricsOverride', {

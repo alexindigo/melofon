@@ -247,7 +247,11 @@ for (const prefix of ['', '/music']) {
         },
       });
       assert(!server.setupMode);
-      fixtureIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+      const ingress = fixtureIngress = browserIngress(
+        `http://127.0.0.1:${port}`,
+        root,
+      );
+      await ingress.start();
       const login = await sessionRequest(prefix, '/session', 'POST', {
         username,
         password,

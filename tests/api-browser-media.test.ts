@@ -20,7 +20,7 @@ import { createPlayback, type Playback } from '../src/playback.ts';
 import { createPlayer } from '../src/player.ts';
 
 async function ingress(origin: string, root: string) {
-  return await browserIngress(
+  return browserIngress(
     origin,
     root,
     `
@@ -167,6 +167,7 @@ for (const prefix of ['', '/music']) {
       },
     });
     let fixtureIngress: BrowserIngress | undefined;
+    let ingressReady = false;
     let player: Awaited<ReturnType<typeof chromium>> | undefined;
     let observer: Awaited<ReturnType<typeof chromium>> | undefined;
     const hls = holdColdHls(`${f.cfg.dataDir}/hls`);
@@ -191,7 +192,9 @@ for (const prefix of ['', '/music']) {
       });
       const song = songs.find((s) => !s.isVideo)!;
       const video = songs.find((s) => s.isVideo)!;
-      fixtureIngress = await ingress(f.origin, root);
+      const proxy = fixtureIngress = await ingress(f.origin, root);
+      await proxy.start();
+      ingressReady = true;
       player = await chromium();
       observer = await chromium();
       for (const browser of [player, observer]) {
@@ -445,7 +448,7 @@ for (const prefix of ['', '/music']) {
         })`),
         );
       }
-      if (fixtureIngress) {
+      if (ingressReady) {
         console.log(await Deno.readTextFile(`${root}/requests.log`));
       }
       throw error;

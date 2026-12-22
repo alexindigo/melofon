@@ -26,10 +26,11 @@ async function unfinishedResponse(check: () => void) {
           },
         }),
       ));
-    ingress = await browserIngress(
+    const proxy = ingress = browserIngress(
       `http://127.0.0.1:${upstream.addr.port}`,
       root,
     );
+    await proxy.start();
     const reply = await fetch('http://melofon.home/', {
       signal: connection.signal,
     });
@@ -68,6 +69,81 @@ Deno.test({
 });
 
 Deno.test({
+  name:
+    'browser fixture retains ingress ownership after a failed process identity read',
+  ignore,
+  async fn() {
+    const root = await Deno.makeTempDir({ prefix: 'melofon-browser-ingress-' });
+    const read = Deno.readTextFile;
+    const failure = new Error('forced process identity read failure');
+    const ingress = browserIngress('http://127.0.0.1:1', root);
+    try {
+      try {
+        Deno.readTextFile = (path, options) => {
+          if (String(path).startsWith('/proc/')) return Promise.reject(failure);
+          return read(path, options);
+        };
+        assertEquals(
+          await assertRejects(() => ingress.start(), Error, failure.message),
+          failure,
+        );
+        const connection = await Deno.connect({
+          hostname: 'melofon.home',
+          port: 80,
+        });
+        connection.close();
+        const cleanup = await assertRejects(
+          () => cleanupBrowserFixture(root, ingress),
+          Error,
+          'Cannot verify nginx exit',
+        );
+        assertEquals(cleanup.cause, failure);
+        assert((await Deno.stat(root)).isDirectory);
+      } finally {
+        Deno.readTextFile = read;
+      }
+    } finally {
+      await cleanUpInjectedFailure(root);
+    }
+  },
+});
+
+// Fault injection leaves the exact private nginx fixture to the test.
+async function cleanUpInjectedFailure(root: string) {
+  const config = `${root}/nginx.conf`;
+  try {
+    await Deno.stat(config);
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) return;
+    throw error;
+  }
+  const result = await new Deno.Command('sudo', {
+    args: ['-n', 'nginx', '-p', root, '-c', config, '-s', 'stop'],
+  }).output();
+  assert(result.success, new TextDecoder().decode(result.stderr));
+  await waitForIngressStopped();
+  await Deno.remove(root, { recursive: true });
+}
+
+async function waitForIngressStopped() {
+  const deadline = Date.now() + 5000;
+  while (true) {
+    try {
+      const connection = await Deno.connect({
+        hostname: 'melofon.home',
+        port: 80,
+      });
+      connection.close();
+    } catch (error) {
+      if (error instanceof Deno.errors.ConnectionRefused) return;
+      throw error;
+    }
+    assert(Date.now() < deadline, 'forced failure fixture did not stop');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+Deno.test({
   name: 'browser fixture stops its ingress when an assertion fails',
   ignore,
   async fn() {
@@ -86,7 +162,8 @@ Deno.test({
   async fn() {
     const root = await Deno.makeTempDir({ prefix: 'melofon-browser-ingress-' });
     try {
-      const ingress = await browserIngress('http://127.0.0.1:1', root);
+      const ingress = browserIngress('http://127.0.0.1:1', root);
+      await ingress.start();
       // An independent shutdown leaves the fixture with no nginx to stop.
       await ingress.stop();
       await ingress.waitForExit();
@@ -117,7 +194,8 @@ Deno.test({
   ignore,
   async fn() {
     const root = await Deno.makeTempDir({ prefix: 'melofon-browser-ingress-' });
-    const ingress = await browserIngress('http://127.0.0.1:1', root);
+    const ingress = browserIngress('http://127.0.0.1:1', root);
+    await ingress.start();
     const pidFile = `${root}/nginx.pid`;
     const saved = `${pidFile}.owned`;
     const unrelated = new Deno.Command('cat', {

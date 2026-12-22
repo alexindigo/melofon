@@ -110,7 +110,11 @@ for (const prefix of ['', '/music']) {
       const code = stdout.find((line) => line.includes('event=setup_code '))
         ?.match(/\bcode=([A-Z2-9-]+)/)?.[1];
       assert(code, 'Setup code must have been emitted to the server-only log');
-      fixtureIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+      const ingress = fixtureIngress = browserIngress(
+        `http://127.0.0.1:${port}`,
+        root,
+      );
+      await ingress.start();
       if (prefix) {
         const redirect = await publicHttp.request(prefix, {
           redirect: 'manual',
