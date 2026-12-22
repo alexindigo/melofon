@@ -30,6 +30,8 @@ import { createState, type StateFactory } from './state.ts';
 
 export const localPlayerId = 'this-browser';
 const pageSize = 50;
+type ShuffleProgress = { history: readonly string[]; visited: Set<string> };
+type Navigation = { next: SavedOccurrence; progress?: ShuffleProgress };
 const emptyPlayer: PlaybackDetails = {
   id: localPlayerId,
   current: null,
@@ -128,6 +130,7 @@ export function createLocalPlayer(ports: {
   let leadership: ReturnType<typeof createPlaybackLeadership> | undefined;
   type Focus = ReturnType<ReturnType<typeof createPlaybackFocus>['source']>;
   let election: Focus | undefined;
+  let provisionalClaim: object | undefined;
   let video: Focus | undefined;
   let reported = false;
   let active: SavedOccurrence | undefined;
@@ -136,8 +139,7 @@ export function createLocalPlayer(ports: {
   let intent = 0;
   let reads = new Map<string, Promise<Song>>();
   let cancelSave: (() => void) | undefined;
-  let history: string[] = [];
-  let visited = new Set<string>();
+  let shuffle: ShuffleProgress = { history: [], visited: new Set() };
 
   function applies(at = lifetime) {
     return !!at && at === lifetime && generation === api.generation;
@@ -268,6 +270,7 @@ export function createLocalPlayer(ports: {
     leadership?.close();
     leadership = undefined;
     election = undefined;
+    provisionalClaim = undefined;
     video = undefined;
     void stop();
     audio.prepareGain(false);
@@ -275,8 +278,7 @@ export function createLocalPlayer(ports: {
     saved.reset();
     active = undefined;
     reads = new Map();
-    history = [];
-    visited = new Set();
+    shuffle = { history: [], visited: new Set() };
     view.update({
       visible: false,
       dragging: null,
@@ -298,6 +300,7 @@ export function createLocalPlayer(ports: {
     );
     const focus = createPlaybackFocus(leadership);
     election = focus.source(() => {
+      provisionalClaim = undefined;
       intent++;
       const persistence = persist(true, true);
       void persistence.catch(ports.reportError);
@@ -312,15 +315,41 @@ export function createLocalPlayer(ports: {
   function isIntent(at: typeof lifetime, requested: number) {
     return applies(at) && intent === requested;
   }
-  async function acquire(at: typeof lifetime, requested: number) {
-    if (!isIntent(at, requested)) return false;
-    const held = await election?.acquire(() => isIntent(at, requested));
-    if (!isIntent(at, requested)) return false;
-    if (!held) {
-      if (video?.held) return false;
-      throw new Error('This browser is already playing in another tab.');
+  function releaseAudio() {
+    provisionalClaim = undefined;
+    election?.release();
+  }
+  async function withAudioClaim(
+    at: typeof lifetime,
+    requested: number,
+    action: (owns: () => boolean) => Promise<void>,
+    signal?: AbortSignal,
+  ) {
+    const source = election;
+    if (!source || !isIntent(at, requested) || signal?.aborted) return;
+    const ticket = {};
+    // Existing playback keeps its claim. Otherwise the latest audio attempt
+    // is responsible for releasing it until play() takes ownership.
+    const temporary = !source.held || !!provisionalClaim;
+    if (temporary) provisionalClaim = ticket;
+    function current() {
+      return isIntent(at, requested) && !signal?.aborted &&
+        (!temporary || provisionalClaim === ticket);
     }
-    return !!election?.held;
+    function owns() {
+      return current() && !!source?.held;
+    }
+    try {
+      const held = await source.acquire(current);
+      if (!current()) return;
+      if (!held) {
+        if (video?.held) return;
+        throw new Error('This browser is already playing in another tab.');
+      }
+      if (owns()) await action(owns);
+    } finally {
+      if (provisionalClaim === ticket) releaseAudio();
+    }
   }
 
   function loadStream(positionMs: number) {
@@ -338,6 +367,7 @@ export function createLocalPlayer(ports: {
     const read = new AbortController();
     operation?.abort();
     operation = read;
+    provisionalClaim = undefined;
     function owns() {
       return applies(at) && !!election?.held && active === entry &&
         operation === read;
@@ -376,13 +406,13 @@ export function createLocalPlayer(ports: {
       await audio.play();
       if (!owns()) return;
       update({ state: 'playing' });
-      visited.add(entry.id);
+      if (store.state.player?.isShuffleEnabled) shuffle.visited.add(entry.id);
       report('playing');
       scheduleSave();
     } catch (error) {
       if (owns()) {
         void stop();
-        election?.release();
+        releaseAudio();
         throw error;
       }
     } finally {
@@ -396,8 +426,8 @@ export function createLocalPlayer(ports: {
   function pause() {
     intent++;
     cancelOperation();
-    if (!election?.held) {
-      election?.release();
+    if (!election?.held || provisionalClaim) {
+      releaseAudio();
       return Promise.resolve();
     }
     audio.pause();
@@ -406,39 +436,61 @@ export function createLocalPlayer(ports: {
     return persist(true);
   }
 
-  function nextOccurrence(
+  function planNavigation(
     previous: boolean,
     ended: boolean,
-  ): SavedOccurrence | undefined {
+  ): Navigation | undefined {
     const { entries, currentIndex } = saved.state;
     const player = store.state.player;
     if (!player || !entries.length) return;
-    if (ended && player.repeat === 'single') return entries[currentIndex];
+    if (ended && player.repeat === 'single') {
+      const next = entries[currentIndex];
+      if (next) return { next };
+      return;
+    }
     if (player.isShuffleEnabled) {
+      const { history, visited } = shuffle;
       if (previous) {
-        while (history.length) {
-          const id = history.pop();
-          const found = entries.find((entry) => entry.id === id);
-          if (found) return found;
+        for (let i = history.length - 1; i >= 0; i--) {
+          const next = entries.find((entry) => entry.id === history[i]);
+          if (next) {
+            return {
+              next,
+              progress: { history: history.slice(0, i), visited },
+            };
+          }
         }
         return;
       }
       let choices = entries.filter((entry) =>
         entry !== active && !visited.has(entry.id)
       );
-      if (!choices.length && player.repeat === 'all') {
-        visited = new Set();
+      const wraps = !choices.length && player.repeat === 'all';
+      if (wraps) {
         choices = entries.length === 1
           ? entries
           : entries.filter((entry) => entry !== active);
       }
-      return choices[Math.floor(ports.random() * choices.length)];
+      const next = choices[Math.floor(ports.random() * choices.length)];
+      if (next) {
+        return {
+          next,
+          progress: {
+            history: active && active !== next
+              ? [...history, active.id]
+              : history,
+            visited: wraps ? new Set() : visited,
+          },
+        };
+      }
+      return;
     }
     const index = currentIndex + (previous ? -1 : 1);
-    return entries[index] ??
+    const next = entries[index] ??
       (player.repeat === 'all'
         ? entries[previous ? entries.length - 1 : 0]
         : undefined);
+    if (next) return { next };
   }
 
   async function advance(previous = false, ended = false) {
@@ -446,31 +498,34 @@ export function createLocalPlayer(ports: {
     const requested = intent;
     await saved.idle();
     if (!isIntent(at, requested)) return;
-    const next = nextOccurrence(previous, ended);
-    if (!next) {
+    const initialShuffle = shuffle;
+    const navigation = planNavigation(previous, ended);
+    if (!navigation) {
       if (ended) {
         await persist(true);
         if (isIntent(at, requested)) {
           void stop();
-          election?.release();
+          releaseAudio();
         }
       }
       return;
     }
-    if (!await acquire(at, requested)) return;
-    const { entries } = saved.state;
-    const index = entries.indexOf(next);
-    if (index < 0) return;
-    const prior = active;
-    if (
-      await saved.write({ entries, currentIndex: index, positionMs: 0 }) !==
-        'applied' ||
-      !isIntent(at, requested) || !election?.held || active !== next
-    ) return;
-    if (!previous && prior && prior !== next) history.push(prior.id);
-    void stop();
-    prepareGain();
-    await play(0);
+    const { next, progress } = navigation;
+    await withAudioClaim(at, requested, async (owns) => {
+      const { entries } = saved.state;
+      const index = entries.indexOf(next);
+      if (index < 0) return;
+      if (
+        await saved.write({ entries, currentIndex: index, positionMs: 0 }) !==
+          'applied' || active !== next
+      ) return;
+      // History follows the saved selection, even if Pause canceled playback.
+      if (progress && shuffle === initialShuffle) shuffle = progress;
+      if (!owns()) return;
+      void stop();
+      prepareGain();
+      await play(0);
+    });
   }
 
   async function run(action: () => Promise<void>) {
@@ -491,7 +546,7 @@ export function createLocalPlayer(ports: {
       if (command === 'play' && store.state.player?.state === 'playing') return;
       prepareGain();
       if (command === 'play') {
-        if (await acquire(lifetime, intent)) await play();
+        await withAudioClaim(lifetime, intent, () => play());
         return;
       }
       return advance(command === 'previous');
@@ -526,7 +581,7 @@ export function createLocalPlayer(ports: {
     intent++;
     const persistence = election?.held ? persist(true, keepalive) : undefined;
     const stopping = stop(keepalive);
-    election?.release();
+    releaseAudio();
     return Promise.allSettled([persistence, stopping]).then(() => {});
   }
   audio.listen((event) => {
@@ -536,7 +591,7 @@ export function createLocalPlayer(ports: {
     } else if (!operation) {
       intent++;
       void stop();
-      election.release();
+      releaseAudio();
       ports.reportError(new Error('Could not play this track in the browser.'));
     }
   });
@@ -665,50 +720,49 @@ export function createLocalPlayer(ports: {
         ? AbortSignal.any([signal, at!.signal])
         : at!.signal;
       await saved.start();
-      if (options.startPlaying && !await acquire(at, requested)) return;
-      const ids = await ports.resolveReferences(references, combined);
-      await saved.idle();
       combined.throwIfAborted();
-      if (!applies(at)) return;
-      if (
-        options.startPlaying && (!isIntent(at, requested) || !election?.held)
-      ) return;
-      if (!ids.length) {
-        throw new Error('No songs are available for this action.');
-      }
-      const entries = options.clear ? [] : [...saved.state.entries];
-      const where = options.where;
-      const next = active ? entries.indexOf(active) + 1 : 0;
-      const additions = ids.map(saved.occurrence);
-      if (where === 'mix') {
-        for (const entry of additions) {
-          entries.splice(
-            next + Math.floor(ports.random() * (entries.length - next + 1)),
-            0,
-            entry,
-          );
+      async function enqueue(owns?: () => boolean) {
+        const ids = await ports.resolveReferences(references, combined);
+        await saved.idle();
+        combined.throwIfAborted();
+        if (!applies(at) || (owns && !owns())) return;
+        if (!ids.length) {
+          throw new Error('No songs are available for this action.');
         }
-      } else {
-        const index = where === 'next'
-          ? next
-          : !where || where === 'end'
-          ? entries.length
-          : 'position' in where
-          ? where.position
-          : entries.findIndex((entry) => entry.id === where.afterEntry) + 1;
-        entries.splice(index, 0, ...additions);
+        const entries = options.clear ? [] : [...saved.state.entries];
+        const where = options.where;
+        const next = active ? entries.indexOf(active) + 1 : 0;
+        const additions = ids.map(saved.occurrence);
+        if (where === 'mix') {
+          for (const entry of additions) {
+            entries.splice(
+              next + Math.floor(ports.random() * (entries.length - next + 1)),
+              0,
+              entry,
+            );
+          }
+        } else {
+          const index = where === 'next'
+            ? next
+            : !where || where === 'end'
+            ? entries.length
+            : 'position' in where
+            ? where.position
+            : entries.findIndex((entry) => entry.id === where.afterEntry) + 1;
+          entries.splice(index, 0, ...additions);
+        }
+        const result = await saved.write(selection(entries));
+        if (result === 'conflict') {
+          throw new Error('The saved queue changed elsewhere. Try again.');
+        }
+        if (result === 'applied' && owns?.()) {
+          prepareGain();
+          await run(() => play());
+        }
       }
-      const result = await saved.write(selection(entries));
-      if (result === 'conflict') {
-        throw new Error('The saved queue changed elsewhere. Try again.');
-      }
-      if (
-        result === 'applied' && options.startPlaying &&
-        isIntent(at, requested) && election?.held && !combined.aborted
-      ) {
-        prepareGain();
-        await run(() => play());
-      }
+      return options.startPlaying
+        ? withAudioClaim(at, requested, enqueue, combined)
+        : enqueue();
     };
   }
 
@@ -745,8 +799,7 @@ export function createLocalPlayer(ports: {
     seek,
     captureQueueTarget,
     setShuffle(enabled) {
-      history = [];
-      visited = new Set(active ? [active.id] : []);
+      shuffle = { history: [], visited: new Set(active ? [active.id] : []) };
       update({ isShuffleEnabled: enabled });
       hydrate();
       return Promise.resolve();

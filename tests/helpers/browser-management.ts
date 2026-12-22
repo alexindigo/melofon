@@ -1,4 +1,4 @@
-import { assert, assertEquals } from '@std/assert';
+import { assert, assertEquals, assertRejects } from '@std/assert';
 import type {
   PlayerDetails,
   PlayerSummary,
@@ -38,6 +38,77 @@ async function speakerRow(f: ManagementFixture, name: string): Promise<string> {
     `(${match}).setAttribute('data-test-room', ${q(name)})`,
   );
   return `${modal} [data-test-room=${q(name)}]`;
+}
+
+export async function verifyManagementPlaybackError(
+  f: ManagementFixture,
+  player: string,
+  play: () => Promise<void>,
+): Promise<void> {
+  const { browser } = f;
+  const openPlayers = async () => {
+    await f.click(picker);
+    await button(f, 'Manage players...', '.player-picker-panel:popover-open');
+  };
+  const toggleQueue = () => f.click('.playback-bar .queue-toggle');
+  const openSpeakers = async () => {
+    await toggleQueue();
+    await f.click(plus);
+  };
+  const notice = `${modal} .toast`;
+  for (
+    const [title, open] of [
+      ['Manage players', openPlayers],
+      ['Manage AirPlay speakers', openSpeakers],
+    ] as const
+  ) {
+    await browser.evaluate(`(() => {
+      const original = window.fetch;
+      const gate = Promise.withResolvers();
+      const outcome = window.managementPlayback = {
+        release: gate.resolve,
+        restore() { gate.resolve(); window.fetch = original; },
+      };
+      window.fetch = async (input, init) => {
+        const response = await original(input, init);
+        if (init?.method === 'POST' && new URL(input, location.href).pathname ===
+          ${q(`${f.base}${player}/queue/items`)}) {
+          outcome.code = (await response.clone().json()).code;
+          outcome.status = response.status;
+          await gate.promise;
+        }
+        return response;
+      };
+    })()`);
+    try {
+      await play();
+      await browser.poll('window.managementPlayback.status === 409');
+      assertEquals(
+        await browser.evaluate('window.managementPlayback.code'),
+        'no_target',
+      );
+      await open();
+      await f.text(heading, title);
+      await browser.evaluate('window.managementPlayback.release()');
+      await f.text(notice, 'This player has no output');
+      assertEquals(
+        await browser.evaluate('document.querySelectorAll(".toast").length'),
+        1,
+      );
+      await f.text(heading, title);
+      await f.click(`${notice} [aria-label="Dismiss notice"]`);
+      await browser.poll(
+        `!document.querySelector('.toast') && document.activeElement.matches(${
+          q(heading)
+        })`,
+      );
+      await f.escape();
+      await browser.poll(`!document.querySelector(${q(modal)})`);
+      if (open === openSpeakers) await toggleQueue();
+    } finally {
+      await browser.evaluate('window.managementPlayback.restore()');
+    }
+  }
 }
 
 export async function verifyAttachRecovery(
@@ -112,6 +183,17 @@ export async function verifyManagePlayers(
   await f.click(picker);
   await button(f, 'Manage players...', '.player-picker-panel:popover-open');
   await f.text(heading, 'Manage players');
+  assert(
+    await browser.evaluate(`(async () => {
+    const dialog = document.querySelector(${q(modal)});
+    const closed = new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+    dialog.close();
+    dialog.showModal();
+    await closed;
+    return dialog.isConnected && dialog.matches(':modal');
+  })()`),
+    'A queued close event must not dismiss the reopened manager',
+  );
   await f.text(`${modal} .manager-section`, 'Default player');
   await browser.poll(
     `![...document.querySelectorAll(${
@@ -193,6 +275,57 @@ export async function verifyManagePlayers(
       q(picker)
     })`,
   );
+
+  const createPlayer = async (name: string) =>
+    (await f.request<{ player: PlayerDetails }>('/players', 'POST', { name }))
+      .player;
+  const lobby = await createPlayer('Lobby');
+  const sunroom = await createPlayer('Sunroom');
+  const panel = '.player-picker-panel:popover-open';
+  await f.click(picker);
+  await button(f, lobby.name, panel);
+  await f.text(picker, lobby.name);
+  await f.click(picker);
+  await button(f, 'Manage players...', panel);
+  await choose(f, 'Player to manage', sunroom.id);
+  await browser.poll(`document.querySelector(${q(name)})?.value === 'Sunroom'`);
+  await browser.evaluate(`(() => {
+    const input = document.querySelector(${q(name)});
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await f.fill(name, 'Sunroom draft');
+
+  await f.request(`/players/${sunroom.id}`, 'PATCH', { crossfadeMs: 2500 });
+  await browser.poll(`document.querySelector(${q(seconds)})?.value === '2.5'`);
+  assertEquals(
+    await browser.evaluate(`document.querySelector(${q(name)}).value`),
+    'Sunroom draft',
+  );
+
+  // A different playback selection is not a change of management target.
+  await f.request(`/players/${lobby.id}`, 'DELETE');
+  await f.text(picker, home.name);
+  assertEquals(
+    await browser.evaluate(`document.querySelector(${q(name)}).value`),
+    'Sunroom draft',
+  );
+
+  // Only now does the list invalidation replace the managed player.
+  await f.request(`/players/${sunroom.id}`, 'DELETE');
+  await f.text(`${modal} .select-label`, home.name);
+  await browser.poll(
+    `document.querySelector(${q(name)})?.value === ${q(home.name)}`,
+  );
+  assert(
+    await browser.evaluate(
+      `document.querySelector(${
+        q(`${modal} .manager-section button[type=submit]`)
+      })?.disabled`,
+    ),
+  );
+  await f.escape();
+  await browser.poll(`!document.querySelector(${q(modal)})`);
 }
 
 async function fakePairing(f: ManagementFixture, path: string) {
@@ -347,10 +480,57 @@ export async function verifySpeakerManagement(
   await f.resize(320, 720);
   await open();
   await verifyDialogWidth(f);
+  await verifyLeftClippingRejected(f);
+  await verifyDialogWidth(f);
   await f.capture('speaker-manager-narrow');
   await close();
   await f.resize(1920, 1200);
   await f.escape();
+}
+
+async function verifyLeftClippingRejected(f: ManagementFixture) {
+  const dialog = `document.querySelector(${q(modal)})`;
+  const snapshot = await f.browser.evaluate<
+    { style: string | null; widths: number[] }
+  >(
+    `(() => {
+      const el = ${dialog};
+      const body = el.querySelector('.surface-body');
+      return {
+        style: el.getAttribute('style'),
+        widths: [el.clientWidth, el.scrollWidth, body.clientWidth, body.scrollWidth],
+      };
+    })()`,
+  );
+  try {
+    const shifted = await f.browser.evaluate<
+      { left: number; rightFits: boolean; widths: number[] }
+    >(
+      `(() => {
+        const el = ${dialog};
+        const body = el.querySelector('.surface-body');
+        el.style.translate = (-el.getBoundingClientRect().left - 20) + 'px';
+        const { left, right } = el.getBoundingClientRect();
+        return {
+          left, rightFits: right <= innerWidth,
+          widths: [el.clientWidth, el.scrollWidth, body.clientWidth, body.scrollWidth],
+        };
+      })()`,
+    );
+    assert(shifted.left < 0 && shifted.rightFits, 'only the left edge clips');
+    assertEquals(shifted.widths, snapshot.widths);
+    await assertRejects(
+      () => verifyDialogWidth(f),
+      Error,
+      'Speaker manager fits narrow viewport',
+    );
+  } finally {
+    await f.browser.evaluate(
+      snapshot.style === null
+        ? `${dialog}.removeAttribute('style')`
+        : `${dialog}.setAttribute('style', ${q(snapshot.style)})`,
+    );
+  }
 }
 
 async function verifyDialogWidth(f: ManagementFixture) {
@@ -377,7 +557,8 @@ async function verifyDialogWidth(f: ManagementFixture) {
       const {width,left,right} = el.getBoundingClientRect();
       return {width,left,right,client:el.clientWidth,scroll:el.scrollWidth};
     }
-    return {dialog:size(dialog),body:size(body),fits:dialog.getBoundingClientRect().right <= innerWidth};
+    const bounds = size(dialog);
+    return {dialog:bounds,body:size(body),fits:bounds.left >= 0 && bounds.right <= innerWidth};
   })()`);
   assert(
     narrow.fits && narrow.dialog.scroll <= narrow.dialog.client + 1 &&

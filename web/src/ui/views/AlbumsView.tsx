@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { AlbumFilters, AlbumsSort } from '../../client/catalog.ts';
 import { durationText, groupCards } from '../../client/library-display.ts';
@@ -175,7 +176,7 @@ function AlbumTable(props: {
   );
 }
 
-export function AlbumsView() {
+export function AlbumsView(props: { status: JSX.Element }) {
   const app = useApp();
   const [sort, setSort] = createSignal<AlbumsSort>('recent');
   const [starred, setStarred] = createSignal(false);
@@ -265,6 +266,7 @@ export function AlbumsView() {
         </>
       }
     >
+      {props.status}
       <Show
         when={page.state.data?.items.length ? page.state.data : null}
         fallback={footer()}

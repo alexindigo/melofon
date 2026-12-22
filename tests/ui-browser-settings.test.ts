@@ -9,9 +9,11 @@ import { scanLibrary } from '../src/scan.ts';
 import { startServer } from '../src/server.ts';
 import { openStore } from '../src/store/index.ts';
 import {
+  type BrowserIngress,
   browserIngress,
   browserTestsIgnored,
   chromium,
+  cleanupBrowserFixture,
 } from './helpers/browser.ts';
 import { eventually, lookupManifest, lookupPlugin } from './helpers/lookup.ts';
 import { lookupLyrics } from './helpers/lyrics-lookup.ts';
@@ -163,23 +165,56 @@ async function verifyAccount(
   await set('Library view', 'list');
   await set('ReplayGain', 'album');
   await set('Default view', 'songs');
-  await fill(web, `${preferences} [name=language]`, 'en-US');
-  await button(web, preferences, 'Save language');
+  const language = `${preferences} [name=language]`;
+  await click(web, language);
+  await web.send('Input.insertText', { text: 'en-US' });
   await click(web, `${preferences} input[type=checkbox]`);
-  await button(web, preferences, 'Use Light');
-  await eventually(async () => {
+  const readPreferences = async () => {
     const reply = await accountRequest(base, key, 'me/preferences');
-    const { preferences: values } = await reply.json();
+    return (await reply.json()).preferences;
+  };
+  await eventually(async () => {
+    const values = await readPreferences();
     return values.viewMode === 'list' && values.replayGainMode === 'album' &&
       values.defaultView === 'songs' && values.language === 'en-US' &&
-      values['ui.downloadId3'] === 'v2.3' && values.theme === 'light';
+      values['ui.downloadId3'] === 'v2.3';
   });
+  assertEquals((await readPreferences()).theme, 'system');
+  assert(
+    await web.evaluate(`(() => {
+    const card = document.querySelector(${JSON.stringify(preferences)});
+    const theme = [...card.querySelectorAll('.settings-field')].find(el =>
+      el.firstElementChild.textContent === 'Theme');
+    return theme?.textContent.includes('Light') && !theme.querySelector(
+      'button, select, input, a, [tabindex]',
+    ) && !card.textContent.includes('Save language');
+  })()`),
+    'Light is read-only and language has no Save action',
+  );
+
   await web.send('Page.navigate', { url: `${page}?account-test=1#/settings` });
   await see(web, account, name);
   await web.poll(
     `document.querySelector(${
       JSON.stringify(`${preferences} select[aria-label="Default view"]`)
     })?.value === 'songs'`,
+  );
+  const input = `document.querySelector(${JSON.stringify(language)})`;
+  assertEquals(await web.evaluate(`${input}.value`), 'en-US');
+  await click(web, language);
+  await fill(web, language, 'invalid_tag');
+  await web.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter' });
+  await web.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter' });
+  await web.poll(`${input}.getAttribute('aria-invalid') === 'true'`);
+  assertEquals((await readPreferences()).language, 'en-US');
+  await click(web, language);
+  await fill(web, language, '');
+  await web.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter' });
+  await web.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter' });
+  await eventually(async () => (await readPreferences()).language === null);
+  assertEquals(
+    await web.evaluate(`${input}.getAttribute('aria-invalid')`),
+    null,
   );
   await web.send('Page.navigate', { url: page });
   await see(web, '#screen-heading', 'Songs');
@@ -378,7 +413,7 @@ for (const prefix of ['', '/music']) {
       const readerPass = 'fixture-reader-password';
       const resetPass = 'fixture-new-reader-password';
       let server: Awaited<ReturnType<typeof startServer>> | undefined;
-      let stopIngress: (() => Promise<void>) | undefined;
+      let fixtureIngress: BrowserIngress | undefined;
       let browser: Browser | undefined;
       let fixtureStore!: Awaited<ReturnType<typeof openStore>>;
       let publication: PromiseWithResolvers<void> | undefined;
@@ -399,6 +434,7 @@ for (const prefix of ['', '/music']) {
                   type: 'string',
                   writeOnly: true,
                   title: 'Provider token',
+                  minLength: 8,
                 },
               },
             },
@@ -435,7 +471,11 @@ for (const prefix of ['', '/music']) {
           },
         });
         assert(!server.setupMode);
-        stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+        const ingress = fixtureIngress = browserIngress(
+          `http://127.0.0.1:${port}`,
+          root,
+        );
+        await ingress.start();
         const web = browser = await chromium();
         await web.send('Emulation.setDeviceMetricsOverride', {
           width: 1360,
@@ -522,7 +562,7 @@ for (const prefix of ['', '/music']) {
 
         const readerHash = await web.evaluate<string>('location.hash');
         await step(
-          'a concurrent settings edit is not silently overwritten; reset restores the default',
+          'settings drafts validate before saving, fence concurrent edits, and reset to default',
           async () => {
             const key = 'melofon.logPageRecords';
             const form = 'form[aria-label="Server settings"]';
@@ -537,13 +577,22 @@ for (const prefix of ['', '/music']) {
               'change',
             );
             await see(web, applied, '1000 (default)');
-            await fill(web, input, '25');
             const credential = await bearer(
               base,
               username,
               password,
               'Concurrent editor',
             );
+            const readSetting = async () => {
+              const reply = await accountRequest(
+                base,
+                credential,
+                `admin/settings/${key}`,
+              );
+              assertEquals(reply.status, 200);
+              return (await reply.json()).setting;
+            };
+            await fill(web, input, '25');
             const response = await fetch(`${base}admin/settings`, {
               method: 'PATCH',
               headers: {
@@ -581,6 +630,7 @@ for (const prefix of ['', '/music']) {
             await fill(web, input, '75');
             await click(web, `${form} button[type=submit]`);
             await see(web, applied, '75 (stored)');
+            assertEquals((await readSetting()).value, 75);
             // Deep link loads the per-key API and sees the persisted value.
             await web.evaluate(`location.hash = '#/settings/server/${key}'`);
             await see(web, 'a.settings-back', 'All server settings');
@@ -588,6 +638,21 @@ for (const prefix of ['', '/music']) {
             await click(web, `${field} button.schema-reset`);
             await click(web, `${form} button[type=submit]`);
             await see(web, applied, '1000 (default)');
+            const original = await readSetting();
+            const writes = async () =>
+              (await Deno.readTextFile(`${root}/requests.log`)).split('\n')
+                .filter((line) =>
+                  line.startsWith(`PATCH ${prefix}/api/v1/admin/settings `)
+                );
+            const before = await writes();
+            await fill(web, input, '0');
+            await capture(web, `${evidence}-server-draft`);
+            await click(web, `${form} button[type=submit]`);
+            await see(web, `${field} .settings-error`, 'at least 1');
+            await capture(web, `${evidence}-server-invalid`);
+            assertEquals(await readSetting(), original);
+            assertEquals(await writes(), before);
+            await button(web, form, 'Discard changes');
             await click(web, 'a.settings-back');
             await fill(
               web,
@@ -621,6 +686,15 @@ for (const prefix of ['', '/music']) {
             );
             await click(web, '[name="configuration.enabled"]');
             await click(web, host);
+            await fill(web, `${secret} input[type=password]`, 'short');
+            await click(web, save);
+            await see(web, `${secret} .settings-error`, 'at least 8');
+            await see(web, '[aria-label="Plugin status"]', 'State: ready');
+            assert(
+              !(await Deno.readTextFile(`${root}/requests.log`)).includes(
+                `PATCH ${prefix}/api/v1/admin/plugins/fixture `,
+              ),
+            );
             await fill(
               web,
               `${secret} input[type=password]`,
@@ -1224,16 +1298,12 @@ for (const prefix of ['', '/music']) {
         assertEquals(web.exceptions, []);
       } finally {
         publication?.resolve();
-        try {
-          await browser?.close();
-        } finally {
-          try {
-            await server?.shutdown();
-          } finally {
-            await stopIngress?.();
-            await Deno.remove(root, { recursive: true });
-          }
-        }
+        await cleanupBrowserFixture(
+          root,
+          fixtureIngress,
+          () => browser?.close(),
+          () => server?.shutdown(),
+        );
       }
     },
   );

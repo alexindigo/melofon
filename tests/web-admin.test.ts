@@ -1,5 +1,11 @@
 import { assert, assertEquals, assertRejects, assertThrows } from '@std/assert';
 import {
+  encodeSetting,
+  parseSetting,
+  parseSettingsSchema,
+  SettingsValidationError,
+} from '../src/settings-schema.ts';
+import {
   createAdminHats,
   hatToggleBlocked,
 } from '../web/src/client/admin-hats.ts';
@@ -24,6 +30,7 @@ import {
   editSchemaDraft,
   schemaChanges,
   type SchemaField,
+  type SettingValue,
 } from '../web/src/client/schema-settings.ts';
 import {
   addLibraryRoot,
@@ -276,10 +283,9 @@ Deno.test('Web log drains pages, fences superseded reads, resumes the cursor aft
   assertEquals(reconnected.size, 0);
 });
 
-Deno.test('Web schema draft preserves string array items verbatim and trims other types', () => {
+Deno.test('Web schema draft parses one item per line', () => {
   const cases = [
-    ['string', '  keep  \nnew', ['  keep  ', 'new']],
-    ['string', '   ', ['   ']],
+    ['string', 'keep me\nnew', ['keep me', 'new']],
     ['string', '', []],
     ['integer', ' 1 \n 2 ', [1, 2]],
     ['boolean', ' true \n false ', [true, false]],
@@ -295,6 +301,146 @@ Deno.test('Web schema draft preserves string array items verbatim and trims othe
     assertEquals(schemaChanges([field], draft).changes[0]?.value, [
       ...expected,
     ]);
+  }
+});
+
+Deno.test('Web schema draft accepts exactly the tested typed storage values', async (t) => {
+  const cases: {
+    name: string;
+    schema: unknown;
+    valid: readonly (readonly [SettingValue, string?])[];
+    invalid: readonly (readonly [SettingValue, string?])[];
+  }[] = [
+    {
+      name: 'integer bounds and type',
+      schema: { type: 'integer', minimum: 1, maximum: 5 },
+      valid: [[1, '1'], [5, ' 5e0 ']],
+      invalid: [[0, '0'], [6, '6'], [1.5, '1.5'], ['5'], [true]],
+    },
+    {
+      name: 'safe integers',
+      schema: { type: 'integer' },
+      valid: [[Number.MAX_SAFE_INTEGER, String(Number.MAX_SAFE_INTEGER)]],
+      invalid: [[2 ** 53, '9007199254740992']],
+    },
+    {
+      name: 'finite decimals',
+      schema: { type: 'number', minimum: -0.5, maximum: 1.5 },
+      valid: [[-0.5, '-.5'], [1.5, '1.5']],
+      invalid: [[-0.51, '-.51'], [1.51, '1.51'], [Infinity, '1e400'], [NaN]],
+    },
+    {
+      name: 'Unicode length and non-anchored pattern',
+      schema: { type: 'string', minLength: 2, maxLength: 3, pattern: '🎵' },
+      valid: [['x🎵y', 'x🎵y']],
+      invalid: [['🎵', '🎵'], ['xx🎵y', 'xx🎵y'], ['abc', 'abc'], [3]],
+    },
+    {
+      name: 'scalar enum',
+      schema: { type: 'string', enum: ['am', 'fm'] },
+      valid: [['fm', 'fm']],
+      invalid: [['sw', 'sw']],
+    },
+    {
+      name: 'array enum compared by value',
+      schema: { type: 'array', items: { type: 'boolean' }, enum: [[true]] },
+      valid: [[[true], 'true']],
+      invalid: [[[false], 'false'], [
+        [[true], false] as unknown as SettingValue,
+      ]],
+    },
+    {
+      name: 'constraints apply to each array item',
+      schema: {
+        type: 'array',
+        items: { type: 'string', minLength: 1, maxLength: 3, pattern: 'y' },
+      },
+      valid: [[['y', 'xy'], 'y\nxy']],
+      invalid: [[['y', 'no'], 'y\nno'], [['y', 'yyyy'], 'y\nyyyy'], [true]],
+    },
+    {
+      name: 'legacy comma-separated string storage',
+      schema: { type: 'array', items: { type: 'string' } },
+      valid: [[[], ''], [['', ''], '\n'], [['a b'], 'a b']],
+      invalid: [[['a,b'], 'a,b'], [[' a', 'b'], ' a\nb'], [['   '], '   '], [
+        [''],
+      ]],
+    },
+    {
+      name: 'legacy boolean storage is not the typed input',
+      schema: { type: 'boolean', storage: 'onOff' },
+      valid: [[true, 'true'], [false, 'false']],
+      invalid: [['on', 'on'], [0]],
+    },
+    {
+      name: 'legacy boolean item encoding does not roundtrip',
+      schema: { type: 'array', items: { type: 'boolean', storage: 'onOff' } },
+      valid: [[[], '']],
+      invalid: [[[true], 'true']],
+    },
+    {
+      name: 'legacy clamping does not accept invalid typed numbers',
+      schema: {
+        type: 'array',
+        storage: 'clampedNumberList',
+        items: { type: 'number', minimum: 0, maximum: 1 },
+        default: [0.5],
+      },
+      valid: [[[], ''], [[0, 1], '0\n1']],
+      invalid: [[[1.01], '1.01'], [[-0.01], '-0.01']],
+    },
+  ];
+  for (const { name, schema, valid, invalid } of cases) {
+    await t.step(name, () => {
+      const declared = parseSettingsSchema(schema);
+      const { storage: _storage, ...published } = declared;
+      const field: SchemaField = {
+        key: 'setting',
+        schema: published,
+        value: null,
+        revision: 2,
+      };
+      const check = (value: SettingValue, text?: string) =>
+        schemaChanges(
+          [field],
+          editSchemaDraft(
+            new Map(),
+            field,
+            text === undefined ? { value } : { text },
+          ),
+        );
+      const expectValid = (value: SettingValue, text?: string) => {
+        const { changes, errors } = check(value, text);
+        assertEquals(errors.size, 0);
+        assertEquals(changes, [{ key: field.key, value, revision: 2 }]);
+      };
+      const expectInvalid = (value: SettingValue, text?: string) => {
+        const { changes, errors } = check(value, text);
+        assertEquals(
+          changes,
+          [],
+          `invalid ${text === undefined ? 'typed' : 'text'} input`,
+        );
+        assert(errors.get(field.key));
+      };
+      for (const [value, text] of valid) {
+        assertEquals(
+          parseSetting(declared, encodeSetting(declared, value)),
+          value,
+        );
+        expectValid(value);
+        if (text !== undefined) expectValid(value, text);
+      }
+      for (const [value, text] of invalid) {
+        assertThrows(
+          () => encodeSetting(declared, value),
+          SettingsValidationError,
+        );
+        expectInvalid(value);
+        if (text !== undefined) expectInvalid(value, text);
+      }
+      expectValid(null);
+    });
   }
 });
 

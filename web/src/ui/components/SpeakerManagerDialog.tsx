@@ -5,7 +5,7 @@ import { isSpeaker, speakerRecovery } from '../../client/speakers.ts';
 import type { ConnectionStrategy, SpeakerEntry } from '../../protocol/types.ts';
 import { type Management, useApp } from '../context.ts';
 import { Button } from '../primitives/Button.tsx';
-import { Dialog } from '../primitives/Dialog.tsx';
+import { ManagementDialog } from './ManagementDialog.tsx';
 import { Icon } from '../primitives/Icon.tsx';
 import { Select } from '../primitives/Select.tsx';
 import { PairingView } from './PairingView.tsx';
@@ -391,11 +391,10 @@ export function SpeakerManagerDialog(
 
   onCleanup(speakers.closePairing);
   return (
-    <Dialog
+    <ManagementDialog
       title={pairing() ? 'Speaker pairing' : 'Manage AirPlay speakers'}
       opener={props.request.opener}
       onDismiss={() => showManagement(null)}
-      panelClass='management-dialog'
     >
       {() => (
         <Show
@@ -483,6 +482,6 @@ export function SpeakerManagerDialog(
           <PairingView />
         </Show>
       )}
-    </Dialog>
+    </ManagementDialog>
   );
 }

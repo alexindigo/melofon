@@ -1,8 +1,13 @@
 import { createEffect, createSignal, Show } from 'solid-js';
 import { playbackArtist, playbackTitle } from '../../client/players.ts';
 import { useApp } from '../context.ts';
-import { Button, IconButton } from '../primitives/Button.tsx';
+import { IconButton } from '../primitives/Button.tsx';
+import {
+  boundaryStops,
+  wrapBoundaryTab,
+} from '../primitives/focus-boundary.ts';
 import { Icon } from '../primitives/Icon.tsx';
+import { AppNotice } from './AppNotice.tsx';
 import { BookmarksControl } from './BookmarksControl.tsx';
 import { MediaItemActions } from './LibraryParts.tsx';
 import { LyricsView } from './LyricsView.tsx';
@@ -59,7 +64,7 @@ function CrystalStage() {
 export function NowPlayingExpanded(
   props: { library(): void; collapse(): void },
 ) {
-  const { playback, bookmarksAvailable } = useApp();
+  const { playback, bookmarksAvailable, management } = useApp();
   const player = () => playback().state.player;
   const position = usePlaybackPosition();
   const current = () => player()?.current;
@@ -70,9 +75,23 @@ export function NowPlayingExpanded(
   };
   const artist = () => playbackArtist(current());
   const album = () => song()?.albumLabel ?? song()?.albumName;
+  const subtitle = () => [artist(), album()].filter(Boolean).join(' · ');
   const [showLyrics, setShowLyrics] = createSignal(false);
   let heading!: HTMLHeadingElement;
-  createEffect(() => true, () => heading.focus({ preventScroll: true }));
+  function focusHeading(): void {
+    heading.focus({ preventScroll: true });
+  }
+  createEffect(() => true, focusHeading);
+
+  function wrapFocus(event: KeyboardEvent & { currentTarget: HTMLElement }) {
+    if (event.key !== 'Tab' || event.defaultPrevented) return;
+    const [first, last] = boundaryStops(
+      event.currentTarget.querySelectorAll<HTMLElement>(
+        'a[href], button, input, select, textarea, [tabindex]',
+      ),
+    );
+    wrapBoundaryTab(event, document.activeElement, first, last);
+  }
 
   return (
     <section
@@ -81,6 +100,7 @@ export function NowPlayingExpanded(
       role='dialog'
       aria-modal='true'
       aria-labelledby='now-playing-title'
+      onKeyDown={wrapFocus}
     >
       <CrystalStage />
       <header class='expanded-heading'>
@@ -123,12 +143,12 @@ export function NowPlayingExpanded(
           <div class='expanded-track'>
             <div class='now-playing-track-labels'>
               <h3 class='line-label' title={title()}>{title()}</h3>
-              <Show when={artist() || album()}>
+              <Show when={subtitle()}>
                 <span
                   class='line-label'
-                  title={[artist(), album()].filter(Boolean).join(' / ')}
+                  title={subtitle()}
                 >
-                  {[artist(), album()].filter(Boolean).join(' / ')}
+                  {subtitle()}
                 </span>
               </Show>
             </div>
@@ -152,16 +172,16 @@ export function NowPlayingExpanded(
             )}
           </Show>
           <div class='expanded-transport'>
-            <TransportControls />
-            <Button
+            <TransportControls variant='expanded' />
+            <IconButton
               class='lyrics-toggle'
+              icon='lyrics'
+              label='Lyrics'
               aria-pressed={showLyrics() ? 'true' : 'false'}
               aria-controls={showLyrics() ? 'expanded-lyrics' : undefined}
               disabled={!song() && !showLyrics()}
               onClick={() => setShowLyrics(!showLyrics())}
-            >
-              Lyrics
-            </Button>
+            />
           </div>
         </div>
         <div class='expanded-side'>
@@ -171,6 +191,9 @@ export function NowPlayingExpanded(
           </Show>
         </div>
       </div>
+      <Show when={!management()}>
+        <AppNotice onDismiss={focusHeading} />
+      </Show>
     </section>
   );
 }

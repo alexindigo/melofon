@@ -29,6 +29,7 @@ interface Fixture {
   text(selector: string, wanted: string): Promise<void>;
   resize(width: number, height: number): Promise<void>;
   escape(): Promise<void>;
+  tab(reverse?: boolean): Promise<void>;
   arrow(name: 'ArrowUp' | 'ArrowDown'): Promise<void>;
   readPlayer(): Promise<PlayerDetails>;
   request<T = void>(path: string, method?: string, body?: unknown): Promise<T>;
@@ -369,7 +370,7 @@ async function verifyQueueCopy(f: CompactFixture, sourcePath: string) {
   const opener = '.playback-queue button[aria-label="Queue actions"]';
   const copyPanel = '.queue-copy-menu:popover-open';
   const select = `${copyPanel} select`;
-  const add = `${copyPanel} .menu-action:nth-of-type(2):enabled`;
+  const add = `${copyPanel} .menu-action:first-of-type:enabled`;
   const startReplace = `${copyPanel} .menu-action:nth-of-type(3):enabled`;
   const replace = `${copyPanel} .menu-action:nth-of-type(1):enabled`;
   const back = `${copyPanel} .menu-action:nth-of-type(2):enabled`;
@@ -379,17 +380,24 @@ async function verifyQueueCopy(f: CompactFixture, sourcePath: string) {
     const target = ${q(`${f.base}${targetPath}`)};
     const source = ${q(`${f.base}${sourcePath}`)};
     const calls = window.copyCalls = [];
+    const gate = window.copyGate = { hold: true, fail: false, release: null };
     window.fetch = async (input, init) => {
       const url = new URL(input, location.href);
       const mode = url.pathname === target && url.searchParams.get('limit') === '1'
         ? 'read' : url.pathname.startsWith(source + '/copy/')
         ? url.pathname.split('/').at(-1) : null;
-      const response = await original(input, init);
+      const response = mode === 'add' && gate.fail
+        ? Response.json({code: 'copy_failed', message: 'Copy could not finish.'}, {status: 503})
+        : await original(input, init);
       if (mode) calls.push({mode, status: response.status,
         body: mode === 'read' ? (await response.clone().json()).version : JSON.parse(init.body)});
+      if (mode === 'add' && gate.hold) {
+        await new Promise(resolve => { gate.release = resolve; });
+        gate.release = null;
+      }
       return response;
     };
-    window.restoreCopy = () => { window.fetch = original; };
+    window.restoreCopy = () => { gate.release?.(); window.fetch = original; };
     return true;
   })()`);
   async function open(): Promise<void> {
@@ -410,7 +418,24 @@ async function verifyQueueCopy(f: CompactFixture, sourcePath: string) {
   try {
     await open();
     await f.click(add);
+    await browser.poll('!!window.copyGate.release');
+    await f.escape();
     await browser.poll(`!document.querySelector(${q(copyPanel)})`);
+    await open();
+    await browser.evaluate('window.copyGate.release()');
+    await f.text('.toast-host', `Queue copied to ${f.other.name}.`);
+    await browser.poll(`!!document.querySelector(${q(add)})`);
+    assertEquals(
+      await browser.evaluate(`document.querySelector(${q(select)}).value`),
+      f.other.id,
+    );
+    await browser.evaluate('window.copyGate.fail = true');
+    await f.click(add);
+    await browser.poll('!!window.copyGate.release');
+    await f.escape();
+    await browser.poll(`!document.querySelector(${q(copyPanel)})`);
+    await browser.evaluate('window.copyGate.release()');
+    await f.text('.toast-host', 'Copy could not finish.');
     const references = source.map((item) => item.reference);
     const initial = await readTarget();
     assertEquals(initial.items.map((item) => item.reference), references);
@@ -440,7 +465,12 @@ async function verifyQueueCopy(f: CompactFixture, sourcePath: string) {
       {
         mode: 'add',
         status: 204,
-        body: { targetPlayerId: f.other.id, where: 'next' },
+        body: { targetPlayerId: f.other.id, where: 'end' },
+      },
+      {
+        mode: 'add',
+        status: 503,
+        body: { targetPlayerId: f.other.id, where: 'end' },
       },
       { mode: 'read', status: 200, body: initial.version },
       {
@@ -669,6 +699,225 @@ export async function captureCompact(f: CompactFixture) {
   await f.escape();
 }
 
+async function verifyExpandedNotice(f: Fixture, expanded: string) {
+  const { browser } = f;
+  const path = `${f.base}/players/${encodeURIComponent(f.active.id)}`;
+  const dismiss = 'button[aria-label="Dismiss notice"]';
+  const first = `${expanded} .expanded-library`;
+  await browser.evaluate(`(() => {
+    const original = window.fetch;
+    window.restoreNoticeFetch = () => { window.fetch = original; };
+    window.fetch = (url, init) => {
+      if (init?.method === 'PATCH' && new URL(url, location.href).pathname === ${
+    q(path)
+  }) {
+        return Promise.resolve(Response.json({code: 'shuffle_failed', message: 'Test shuffle failure'}, {status: 503}));
+      }
+      return original(url, init);
+    };
+  })()`);
+  try {
+    await f.click(`${expanded} button[aria-label="Shuffle"]:enabled`);
+    await f.text('.toast', 'Test shuffle failure');
+    await browser.evaluate(`document.querySelector(${q(dismiss)}).focus()`);
+    assertEquals(
+      await browser.evaluate(
+        `document.activeElement.closest('[role=dialog]')?.id ?? null`,
+      ),
+      'now-playing',
+    );
+    await f.tab();
+    await browser.poll(`document.activeElement.matches(${q(first)})`);
+    await f.tab(true);
+    await browser.poll(`document.activeElement.matches(${q(dismiss)})`);
+    await f.click(dismiss);
+    await browser.poll(
+      `!document.querySelector(${
+        q(dismiss)
+      }) && document.activeElement.matches(${q(`${expanded} h2`)})`,
+    );
+    await browser.evaluate(`document.querySelector(${q(first)}).focus()`);
+    await f.tab(true);
+    await browser.poll(
+      `document.activeElement.matches(${
+        q(`${expanded} .speaker-rooms .range-control`)
+      }) ||
+      document.activeElement.matches(${
+        q(`${expanded} .speaker-rooms button`)
+      })`,
+    );
+    await f.tab();
+    await browser.poll(`document.activeElement.matches(${q(first)})`);
+  } finally {
+    await browser.evaluate('window.restoreNoticeFetch()');
+  }
+}
+
+async function verifyTimelineStates(f: Fixture, expanded: string) {
+  const { browser } = f;
+  const path = `${f.base}/players/${encodeURIComponent(f.active.id)}`;
+  const invalidate =
+    `window.librarySocket.dispatchEvent(new MessageEvent('message', {
+    data: ${
+      q(q({
+        type: 'changed',
+        events: { players: { ids: [f.active.id], aspects: [] } },
+      }))
+    }
+  }))`;
+  await browser.evaluate(`(() => {
+    const original = window.fetch;
+    window.timelineProbe = {restore: () => { window.fetch = original; }};
+    window.fetch = async (url, init) => {
+      const response = await original(url, init);
+      const patch = window.timelineProbe.patch;
+      if (!patch || !response.ok || new URL(url, location.href).pathname !== ${
+    q(path)
+  } ||
+          (init?.method ?? 'GET') !== 'GET') return response;
+      const {player} = await response.json();
+      return Response.json({player: {...player, ...patch}});
+    };
+  })()`);
+  const scopes = [footer, expanded];
+  const selectors = [
+    '.timeline-live',
+    '[aria-label="Elapsed time"]',
+    '[aria-label="Track progress"]',
+    '[aria-label="Track duration"]',
+  ];
+  const observe = `(${q(scopes)}).map(scope => (${
+    q(selectors)
+  }).map(selector => {
+    const element = document.querySelector(scope + ' ' + selector);
+    const max = element?.getAttribute('aria-valuemax');
+    return max === null || max === undefined ? element?.textContent ?? null : element.role + ':' + max;
+  }))`;
+  async function setPlayback(
+    state: 'playing' | 'paused',
+    durationMs: number,
+    isLive: boolean,
+  ) {
+    await browser.evaluate(`window.timelineProbe.patch = ${
+      q({
+        state,
+        durationMs,
+        positionMs: 17_000,
+        capabilities: { isLive, isSeekable: !isLive },
+      })
+    }; ${invalidate}`);
+  }
+  try {
+    await setPlayback('playing', 42_000, true);
+    await browser.poll(`(${observe}).every(([live]) => live === 'Live')`);
+    const live = ['Live', null, null, null];
+    assertEquals(await browser.evaluate(observe), [live, live]);
+
+    await setPlayback('paused', 0, false);
+    await browser.poll(
+      `!!document.querySelector(${q(`${expanded} button[aria-label="Play"]`)})`,
+    );
+    const unknown = [null, '0:17', null, null];
+    assertEquals(await browser.evaluate(observe), [unknown, unknown]);
+
+    await setPlayback('paused', 42_000, false);
+    await browser.poll(
+      `(${observe}).every(([, , range]) => range === 'slider:42000')`,
+    );
+    const known = [null, '0:17', 'slider:42000', '0:42'];
+    assertEquals(await browser.evaluate(observe), [known, known]);
+  } finally {
+    await browser.evaluate(`window.timelineProbe.restore(); ${invalidate}`);
+  }
+}
+
+async function verifyExpandedTransport(f: CompactFixture, expanded: string) {
+  const { browser } = f;
+  const geometry = await browser.evaluate<{
+    metadata: string;
+    titleFits: boolean;
+    iconOnly: boolean;
+    pauseBackground: string;
+    larger: boolean;
+    aligned: boolean;
+  }>(`(() => {
+    const overlay = document.querySelector(${q(expanded)});
+    const controls = [...overlay.querySelectorAll('.expanded-transport button')];
+    const [, , pause, , , lyrics] = controls;
+    const title = overlay.querySelector('.expanded-track h3');
+    const center = rect => rect.y + rect.height / 2;
+    return {
+      metadata: title.nextElementSibling.textContent,
+      titleFits: title.scrollWidth <= title.clientWidth,
+      iconOnly: lyrics.getAttribute('aria-label') === 'Lyrics' && !lyrics.textContent.trim(),
+      pauseBackground: getComputedStyle(pause).backgroundColor,
+      larger: pause.querySelector('svg').getBoundingClientRect().width >
+        document.querySelector('.playback-bar .transport-play svg').getBoundingClientRect().width,
+      aligned: controls.every(button => Math.abs(center(button.getBoundingClientRect()) -
+        center(pause.getBoundingClientRect())) < 0.5),
+    };
+  })()`);
+  assertEquals(geometry.metadata, 'Paper Observatory · 01 - Aperture');
+  assert(geometry.titleFits, 'expanded title fits between cover edges');
+  assert(geometry.iconOnly, 'Lyrics is an accessible icon-only button');
+  assert(geometry.larger, 'expanded transport glyphs are larger than the bar');
+  assertEquals(geometry.pauseBackground, 'rgba(0, 0, 0, 0)');
+  assert(geometry.aligned, 'expanded transport and Lyrics share a centerline');
+}
+
+async function verifyExpandedModeColors(f: CompactFixture, expanded: string) {
+  const { browser } = f;
+  const transport = `${expanded} .transport.is-expanded`;
+  const shuffle = `${transport} button[aria-label="Shuffle"]`;
+  const repeat = `${transport} button[aria-label^="Repeat:"]`;
+  const colors = () =>
+    browser.evaluate<{
+      shuffle: string;
+      repeat: string;
+      accent: string;
+      foreground: string;
+    }>(`(() => {
+    const color = selector => getComputedStyle(document.querySelector(selector)).color;
+    return {
+      shuffle: color(${q(shuffle)}),
+      repeat: color(${q(repeat)}),
+      accent: color(${q(`${expanded} .player-picker > .icon`)}),
+      foreground: color(${q(transport)}),
+    };
+  })()`);
+
+  for (const selector of [shuffle, repeat]) {
+    await browser.poll(`${field(selector, 'aria-pressed')} === 'false'`);
+  }
+  await f.capture('expanded-modes-off');
+  const off = await colors();
+
+  for (const selector of [shuffle, repeat]) {
+    await f.click(`${selector}:enabled`);
+    await browser.poll(`${field(selector, 'aria-pressed')} === 'true'`);
+  }
+  await browser.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: 0,
+    y: 0,
+  });
+  await f.capture('expanded-modes-on');
+  const on = await colors();
+
+  await f.click(`${shuffle}:enabled`);
+  await browser.poll(`${field(shuffle, 'aria-pressed')} === 'false'`);
+  for (const mode of ['single', 'off']) {
+    await f.click(`${repeat}:enabled`);
+    await browser.poll(
+      `${field(repeat, 'aria-label')} === ${q(`Repeat: ${mode}`)}`,
+    );
+  }
+
+  assert(off.accent !== off.foreground, 'active and inactive colors differ');
+  assertEquals([off.shuffle, off.repeat], [off.foreground, off.foreground]);
+  assertEquals([on.shuffle, on.repeat], [on.accent, on.accent]);
+}
+
 export async function verifyExpanded(f: CompactFixture) {
   const { browser } = f;
   const expanded = '.now-playing-expanded';
@@ -753,6 +1002,20 @@ export async function verifyExpanded(f: CompactFixture) {
         q(row(from))
       }).classList.contains('is-dragging')`,
     );
+    const otherPointer = (type: string, point: { x: number; y: number }) =>
+      browser.evaluate(`document.querySelector(${q(grip(from))}).dispatchEvent(
+        new PointerEvent(${q(type)}, {
+          bubbles: true, pointerId: 42, pointerType: 'touch', isPrimary: false,
+          clientX: ${point.x}, clientY: ${point.y}
+        }))`);
+    if (count === 0) {
+      await otherPointer('pointerup', source);
+      await browser.poll(
+        `document.querySelector(${
+          q(row(from))
+        }).classList.contains('is-dragging')`,
+      );
+    }
     await browser.send('Input.dispatchMouseEvent', {
       ...target,
       type: 'mouseMoved',
@@ -764,6 +1027,19 @@ export async function verifyExpanded(f: CompactFixture) {
         q(row(to))
       }).classList.contains('is-drop-target')`,
     );
+    if (count === 0) {
+      await otherPointer('pointermove', source);
+      await otherPointer('pointercancel', source);
+      await otherPointer('lostpointercapture', source);
+      await browser.poll(
+        `document.querySelector(${
+          q(row(from))
+        }).classList.contains('is-dragging') &&
+          document.querySelector(${
+          q(row(to))
+        }).classList.contains('is-drop-target')`,
+      );
+    }
     assertEquals(await browser.evaluate('window.expandedMoves.length'), count);
     await browser.send('Input.dispatchMouseEvent', {
       ...target,
@@ -862,13 +1138,36 @@ export async function verifyExpanded(f: CompactFixture) {
   }
 
   await f.click(`${expanded} .lyrics-toggle`);
-  await f.text('.lyrics-lines', 'The prism opens');
+  await f.text('.lyrics-lines', 'After the last reflection');
+  assertEquals(
+    await browser.evaluate(
+      `document.querySelector('.lyric-line')?.textContent`,
+    ),
+    'The prism opens Echo',
+  );
   await sendPointer(browser, timeline, 0.20, 'mousePressed');
   await sendPointer(browser, timeline, 0.20, 'mouseReleased');
   await f.text('.lyric-line[aria-current=true]', 'The prism opens');
+  await f.capture('expanded-lyrics-untimed-lead');
+  await sendPointer(browser, timeline, 0.34, 'mousePressed');
+  await sendPointer(browser, timeline, 0.34, 'mouseReleased');
+  await f.text('.lyric-line[aria-current=true]', 'Oh');
+  await f.capture('expanded-lyrics-backing');
+  assertEquals(
+    await browser.evaluate(
+      `document.querySelector('.lyric-line[aria-current=true] .is-current-cue')?.textContent`,
+    ),
+    'Oh',
+  );
   await sendPointer(browser, timeline, 0.60, 'mousePressed');
   await sendPointer(browser, timeline, 0.60, 'mouseReleased');
   await f.text('.lyric-line[aria-current=true]', 'The light bends');
+  assertEquals(
+    await browser.evaluate(
+      `Array.from(document.querySelectorAll('.lyric-line[aria-current=true] .lyric-agent'), agent => agent.textContent)`,
+    ),
+    ['main', 'bg'],
+  );
   await f.capture('expanded-lyrics');
   await f.click(`${expanded} .lyrics-toggle`);
   await f.click(`${expanded} .expanded-library`);
@@ -891,7 +1190,13 @@ export async function verifyExpanded(f: CompactFixture) {
     x: 0,
     y: 0,
   });
+  assertEquals((await f.readPlayer()).state, 'playing');
+  await browser.poll(
+    `!!document.querySelector(${q(`${expanded} button[aria-label="Pause"]`)})`,
+  );
   await f.capture('expanded');
+  await verifyExpandedTransport(f, expanded);
+  await verifyExpandedModeColors(f, expanded);
   const compactWidths = [500, 320];
   try {
     for (const width of compactWidths) {
@@ -909,5 +1214,7 @@ export async function verifyExpanded(f: CompactFixture) {
   } finally {
     await f.resize(1920, 1200);
   }
+  await verifyTimelineStates(f, expanded);
+  await verifyExpandedNotice(f, expanded);
   await f.click(`${expanded} .expanded-library`);
 }

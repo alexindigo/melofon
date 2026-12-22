@@ -14,10 +14,11 @@ import type {
 } from '../web/src/protocol/types.ts';
 import type { VideoDiscovery } from '../web/src/protocol/video.ts';
 import {
+  type BrowserIngress,
   browserIngress,
   browserTestsIgnored,
   chromium,
-  closeBrowserIngress,
+  cleanupBrowserFixture,
 } from './helpers/browser.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
@@ -55,6 +56,29 @@ async function capture(browser: Browser, screen: string) {
     captureBeyondViewport: false,
   });
   await Deno.writeFile(`${output}/${screen}.png`, decodeBase64(png.data));
+}
+
+async function detailBack(browser: Browser, section: string) {
+  const selector = `${main} a[href="#/${section}"]`;
+  assertEquals(
+    await browser.evaluate(`(() => {
+    const links = document.querySelectorAll(${q(selector)});
+    const link = links[0];
+    const title = document.querySelector('.screen-header h1');
+    const icon = link?.querySelector('svg[aria-hidden="true"]');
+    if (links.length !== 1 || !icon || !title) return false;
+    const back = link.getBoundingClientRect();
+    const heading = title.getBoundingClientRect();
+    return !!link.closest('.screen-header') &&
+      Math.abs(back.left - heading.left) < 1 && back.bottom <= heading.top &&
+      icon.getBoundingClientRect().left === back.left &&
+      link.textContent.trim() === ${q(`All ${section}`)};
+  })()`),
+    true,
+    `All ${section} is a chevron link above and aligned with the title`,
+  );
+  await click(browser, selector);
+  await browser.poll(`location.hash === ${q(`#/${section}`)}`);
 }
 
 async function point(browser: Browser, selector: string) {
@@ -234,7 +258,7 @@ Deno.test({
 }, async () => {
   const root = await Deno.makeTempDir({ prefix: 'melofon-browser-sharing-' });
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
-  let stopIngress: (() => Promise<void>) | undefined;
+  let fixtureIngress: BrowserIngress | undefined;
   let browser: Browser | undefined;
   using ports = reservePorts(3);
   const [port, own, ws] = ports.ports;
@@ -255,7 +279,11 @@ Deno.test({
         MELOFON_AIRPLAY_MDNS: 'off',
       },
     });
-    stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    const ingress = fixtureIngress = browserIngress(
+      `http://127.0.0.1:${port}`,
+      root,
+    );
+    await ingress.start();
     const page = browser = await chromium();
     await page.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,
@@ -491,15 +519,12 @@ Deno.test({
     );
     assertEquals(page.exceptions, []);
   } finally {
-    try {
-      await closeBrowserIngress(browser, stopIngress);
-    } finally {
-      try {
-        await server?.shutdown();
-      } finally {
-        await Deno.remove(root, { recursive: true });
-      }
-    }
+    await cleanupBrowserFixture(
+      root,
+      fixtureIngress,
+      () => browser?.close(),
+      () => server?.shutdown(),
+    );
   }
 });
 Deno.test({
@@ -511,7 +536,7 @@ Deno.test({
     prefix: 'melofon-browser-collections-',
   });
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
-  let stopIngress: (() => Promise<void>) | undefined;
+  let fixtureIngress: BrowserIngress | undefined;
   let browser: Browser | undefined;
   using ports = reservePorts(3);
   const [port, own, ws] = ports.ports;
@@ -531,7 +556,11 @@ Deno.test({
         MELOFON_AIRPLAY_MDNS: 'off',
       },
     });
-    stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    const ingress = fixtureIngress = browserIngress(
+      `http://127.0.0.1:${port}`,
+      root,
+    );
+    await ingress.start();
     const page = browser = await chromium();
     await page.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,
@@ -663,11 +692,7 @@ Deno.test({
 
     await click(page, '.playback-bar .player-picker');
     await click(page, `${menu} .picker-local button`);
-    await click(page, `${main} button[aria-label="Actions for Afterglow"]`);
-    await button(page, menu, 'Add to queue');
-    await waitForSavedQueue(page, [second.id]);
-    await click(page, `${main} button[aria-label="Actions for First Light"]`);
-    await button(page, menu, 'Add to queue');
+    await button(page, main, 'Add to queue');
     await waitForSavedQueue(page, [second.id, first.id]);
     await click(page, '.playback-bar [aria-label="Now playing and queue"]');
     await page.poll(
@@ -697,6 +722,24 @@ Deno.test({
       windowsVirtualKeyCode: 27,
     });
 
+    await button(page, main, 'Add to queue');
+    await waitForSavedQueue(page, [second.id, first.id, second.id, first.id]);
+    await button(page, main, 'Play now (replaces queue)');
+    await waitForSavedQueue(page, [second.id, first.id]);
+    await page.poll(
+      `fetch(${q(`${apiRoot}/now-playing`)}).then(r => r.json()).then(d =>
+        d.nowPlaying.some(row => row.playbackSource === 'app' && row.state === 'playing' && row.song?.id === ${
+        q(second.id)
+      }))`,
+    );
+
+    await detailBack(page, 'playlists');
+    await heading(page, 'Playlists');
+    await click(
+      page,
+      `${sidebar} a[href="#/playlists/${encodeURIComponent(created.id)}"]`,
+    );
+    await heading(page, 'Night Drive');
     await button(page, main, 'Delete playlist');
     await click(page, `${modal} button[type=submit]`);
     await heading(page, 'Playlists');
@@ -708,15 +751,12 @@ Deno.test({
     );
     assertEquals(page.exceptions, []);
   } finally {
-    try {
-      await closeBrowserIngress(browser, stopIngress);
-    } finally {
-      try {
-        await server?.shutdown();
-      } finally {
-        await Deno.remove(root, { recursive: true });
-      }
-    }
+    await cleanupBrowserFixture(
+      root,
+      fixtureIngress,
+      () => browser?.close(),
+      () => server?.shutdown(),
+    );
   }
 });
 
@@ -727,7 +767,7 @@ Deno.test({
 }, async () => {
   const root = await Deno.makeTempDir({ prefix: 'melofon-browser-videos-' });
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
-  let stopIngress: (() => Promise<void>) | undefined;
+  let fixtureIngress: BrowserIngress | undefined;
   let browser: Browser | undefined;
   using ports = reservePorts(3);
   const [port, own, ws] = ports.ports;
@@ -795,7 +835,11 @@ Deno.test({
         MELOFON_AIRPLAY_MDNS: 'off',
       },
     });
-    stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    const ingress = fixtureIngress = browserIngress(
+      `http://127.0.0.1:${port}`,
+      root,
+    );
+    await ingress.start();
     const page = browser = await chromium();
     await page.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,
@@ -823,6 +867,10 @@ Deno.test({
     const element = 'document.querySelector("video")';
     // A real media element drives the owner's play/pause events.
     await page.poll(`${element}?.controls && ${element}.readyState >= 2`);
+    assert(
+      await page.evaluate(`${element}.paused && ${element}.currentTime === 0`),
+    );
+    await capture(page, 'video-player');
     await page.evaluate(`void ${element}.play().catch(() => {})`);
     await page.poll(`${element}.currentTime > 1 && !${element}.paused`);
     await page.poll(
@@ -866,21 +914,17 @@ Deno.test({
         line.includes(`${path}/captions?`) && line.includes(' 200 cookie=1')
       ),
     );
-    await capture(page, 'video-player');
-    await click(page, `${main} a[href="#/videos"]`);
+    await detailBack(page, 'videos');
     await heading(page, 'Videos');
     await page.poll(`!${element}`);
     assertEquals(page.exceptions, []);
   } finally {
-    try {
-      await closeBrowserIngress(browser, stopIngress);
-    } finally {
-      try {
-        await server?.shutdown();
-      } finally {
-        await Deno.remove(root, { recursive: true });
-      }
-    }
+    await cleanupBrowserFixture(
+      root,
+      fixtureIngress,
+      () => browser?.close(),
+      () => server?.shutdown(),
+    );
   }
 });
 
@@ -957,7 +1001,7 @@ Deno.test({
 }, async () => {
   const root = await Deno.makeTempDir({ prefix: 'melofon-browser-radio-' });
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
-  let stopIngress: (() => Promise<void>) | undefined;
+  let fixtureIngress: BrowserIngress | undefined;
   let browser: Browser | undefined;
   let receiver: Awaited<ReturnType<typeof radioReceiver>> | undefined;
   let stream: Deno.HttpServer | undefined;
@@ -1009,7 +1053,11 @@ Deno.test({
         MELOFON_AIRPLAY_MDNS: 'off',
       },
     });
-    stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    const ingress = fixtureIngress = browserIngress(
+      `http://127.0.0.1:${port}`,
+      root,
+    );
+    await ingress.start();
     const page = browser = await chromium();
     await page.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,
@@ -1155,11 +1203,11 @@ Deno.test({
     await page.poll(
       `document.querySelector(${q(picker)})?.textContent.includes('1 speaker')`,
     );
-    await click(page, play);
+    await button(page, list, 'Play');
     await queued(1);
     await click(page, picker);
     await click(page, `${menu} .picker-local button`);
-    await click(page, play);
+    await button(page, list, 'Play');
     await page.poll(
       `document.querySelector(${
         q(menu)
@@ -1194,17 +1242,14 @@ Deno.test({
     );
     assertEquals(page.exceptions, []);
   } finally {
-    try {
-      await closeBrowserIngress(browser, stopIngress);
-    } finally {
-      try {
-        await server?.shutdown();
-      } finally {
-        receiver?.close();
-        await stream?.shutdown();
-        await Deno.remove(root, { recursive: true });
-      }
-    }
+    await cleanupBrowserFixture(
+      root,
+      fixtureIngress,
+      () => browser?.close(),
+      () => server?.shutdown(),
+      () => receiver?.close(),
+      () => stream?.shutdown(),
+    );
   }
 });
 
@@ -1241,7 +1286,7 @@ Deno.test({
   );
   const feedUrl = `${origin}:${feed.addr.port}/feed.xml`;
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
-  let stopIngress: (() => Promise<void>) | undefined;
+  let fixtureIngress: BrowserIngress | undefined;
   let browser: Browser | undefined;
   using ports = reservePorts(3);
   const [port, own, ws] = ports.ports;
@@ -1260,7 +1305,11 @@ Deno.test({
         MELOFON_AIRPLAY_MDNS: 'off',
       },
     });
-    stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    const ingress = fixtureIngress = browserIngress(
+      `http://127.0.0.1:${port}`,
+      root,
+    );
+    await ingress.start();
     const page = browser = await chromium();
     await page.send('Page.navigate', { url: `${origin}/#/podcasts` });
     await page.send('Emulation.setDeviceMetricsOverride', {
@@ -1349,7 +1398,7 @@ Deno.test({
       'deleted',
     );
 
-    await click(page, 'nav[aria-label="Podcast path"] a');
+    await detailBack(page, 'podcasts');
     await heading(page, 'Podcasts');
     const link = 'ul[aria-label="Podcast channels"] a';
     feedTitle = 'Signal Path';
@@ -1371,15 +1420,12 @@ Deno.test({
     assertEquals(page.exceptions, []);
   } finally {
     releaseEnclosure.resolve();
-    try {
-      await closeBrowserIngress(browser, stopIngress);
-    } finally {
-      try {
-        await server?.shutdown();
-      } finally {
-        await feed.shutdown();
-        await Deno.remove(root, { recursive: true });
-      }
-    }
+    await cleanupBrowserFixture(
+      root,
+      fixtureIngress,
+      () => browser?.close(),
+      () => server?.shutdown(),
+      () => feed.shutdown(),
+    );
   }
 });

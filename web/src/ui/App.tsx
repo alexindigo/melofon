@@ -58,8 +58,14 @@ function SignedInApp() {
       close();
     }
   }
+  const mobile = matchMedia('(width < 768px)');
+  function closeDrawerOnDesktop(event: MediaQueryListEvent): void {
+    if (!event.matches) setDrawer(false);
+  }
+  mobile.addEventListener('change', closeDrawerOnDesktop);
   document.addEventListener('keydown', handleEscape);
   onCleanup(() => {
+    mobile.removeEventListener('change', closeDrawerOnDesktop);
     document.removeEventListener('keydown', handleEscape);
     app.queue.show(null);
     app.localPlayback.queue.show(null);

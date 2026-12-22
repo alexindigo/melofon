@@ -62,14 +62,35 @@ const prepareClick = `function prepareClick(find) {
   return { x, y };
 }`;
 
-export async function closeBrowserIngress(
-  browser: { close(): Promise<void> } | undefined,
-  stopIngress: (() => Promise<void>) | undefined,
+export interface BrowserIngress {
+  stop(): Promise<void>;
+  waitForExit(): Promise<void>;
+}
+
+/** Run each teardown step, but never remove data an owned ingress may still use. */
+export async function cleanupBrowserFixture(
+  root: string,
+  ingress: BrowserIngress | undefined,
+  ...release: (() => unknown)[]
 ): Promise<void> {
-  try {
-    await browser?.close();
-  } finally {
-    await stopIngress?.();
+  const failures: unknown[] = [];
+  async function attempt(step: () => unknown): Promise<boolean> {
+    try {
+      await step();
+      return true;
+    } catch (error) {
+      failures.push(error);
+      return false;
+    }
+  }
+  for (const step of release) await attempt(step);
+  await attempt(() => ingress?.stop());
+  if (await attempt(() => ingress?.waitForExit())) {
+    await attempt(() => Deno.remove(root, { recursive: true }));
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length) {
+    throw new AggregateError(failures, 'Browser fixture cleanup failed');
   }
 }
 
@@ -93,17 +114,52 @@ export async function browserTestsIgnored() {
   }
 }
 
-// Public HTTP ingress without rewriting URLs or injecting credentials.
-export async function browserIngress(
+async function processStart(pid: number): Promise<string | undefined> {
+  try {
+    const stat = await Deno.readTextFile(`/proc/${pid}/stat`);
+    // The parenthesized command name may contain spaces. Fields after it
+    // start at field 3 (state); field 22 records the process start time.
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/);
+    assert(fields[19], `Cannot identify nginx PID ${pid}`);
+    return fields[0] === 'Z' || fields[0] === 'X' ? undefined : fields[19];
+  } catch (error) {
+    if (!(error instanceof Deno.errors.NotFound)) throw error;
+  }
+}
+
+async function ingressPid(path: string): Promise<number | undefined> {
+  try {
+    const text = (await Deno.readTextFile(path)).trim();
+    if (!text) return undefined;
+    const pid = Number(text);
+    assert(Number.isSafeInteger(pid) && pid > 1, 'Invalid nginx PID');
+    return pid;
+  } catch (error) {
+    if (!(error instanceof Deno.errors.NotFound)) throw error;
+  }
+}
+
+async function waitForIngress(
+  condition: () => Promise<boolean>,
+  message: string,
+): Promise<void> {
+  const deadline = Date.now() + 5000;
+  while (!await condition()) {
+    assert(Date.now() < deadline, message);
+    await sleep(20);
+  }
+}
+
+// Create the cleanup handle before starting public HTTP ingress.
+export function browserIngress(
   origin: string,
   root: string,
   locations = '',
 ) {
   const config = `${root}/nginx.conf`;
-  await Deno.writeTextFile(
-    config,
-    `
-pid ${root}/nginx.pid;
+  const pidFile = `${root}/nginx.pid`;
+  const contents = `
+pid ${pidFile};
 error_log ${root}/nginx-error.log;
 user tester;
 worker_processes 1;
@@ -128,30 +184,65 @@ http {
     }
   }
 }
-`,
-  );
+`;
   const args = ['-n', 'nginx', '-p', root, '-c', config];
-  const start = await new Deno.Command('sudo', { args }).output();
-  assert(start.success, new TextDecoder().decode(start.stderr));
-  return async function stopIngress() {
-    // Assertions are finished. Don't wait for outstanding media or WebSocket
-    // traffic to drain before releasing this fixture's listener.
-    const stop = await new Deno.Command('sudo', {
-      args: [...args, '-s', 'stop'],
-    }).output();
-    assert(stop.success, new TextDecoder().decode(stop.stderr));
-    const deadline = Date.now() + 5000;
-    while (true) {
+  let attempted = false;
+  let startupError: unknown;
+  let owned: { pid: number; started: string } | undefined;
+  const isRunning = async ({ pid, started }: NonNullable<typeof owned>) =>
+    await processStart(pid) === started;
+  return {
+    async start() {
+      assert(!attempted, 'nginx startup already attempted');
+      await Deno.writeTextFile(config, contents);
+      attempted = true;
       try {
-        await Deno.stat(`${root}/nginx.pid`);
+        const start = await new Deno.Command('sudo', { args }).output();
+        assert(start.success, new TextDecoder().decode(start.stderr));
+        let pid: number | undefined;
+        await waitForIngress(
+          async () => !!(pid = await ingressPid(pidFile)),
+          'nginx wrote its PID',
+        );
+        assert(pid);
+        const started = await processStart(pid);
+        assert(started, 'owned nginx started');
+        owned = { pid, started };
       } catch (error) {
-        if (error instanceof Deno.errors.NotFound) break;
+        startupError = error;
         throw error;
       }
-      assert(Date.now() < deadline, 'owned nginx stopped');
-      await sleep(20);
-    }
-  };
+    },
+    async stop() {
+      // Without the original identity it is unsafe to send a signal, even if
+      // the PID file exists. waitForExit will retain the fixture for inspection.
+      if (!owned) return;
+      // The control command reads the PID file itself. Never use it when its
+      // target is no longer the process this fixture started.
+      assert(
+        await ingressPid(pidFile) === owned.pid && await isRunning(owned),
+        'No owned nginx to stop at the recorded PID',
+      );
+      // Don't drain outstanding media or WebSocket traffic after assertions.
+      const stop = await new Deno.Command('sudo', {
+        args: [...args, '-s', 'stop'],
+      }).output();
+      assert(stop.success, new TextDecoder().decode(stop.stderr));
+    },
+    async waitForExit() {
+      if (!attempted) return;
+      const process = owned;
+      if (!process) {
+        throw new Error(`Cannot verify nginx exit; keeping ${root}`, {
+          cause: startupError,
+        });
+      }
+      await waitForIngress(
+        async () => !await isRunning(process),
+        `Owned nginx PID ${process.pid} is still running; keeping ${root}`,
+      );
+    },
+  } satisfies BrowserIngress & { start(): Promise<void> };
 }
 
 /** Raw CDP, like the existing Kosmozoo driver; no browser package dependency. */
@@ -265,9 +356,11 @@ export async function chromium() {
       assert(!result.exceptionDetails, JSON.stringify(result.exceptionDetails));
       return result.result.value;
     }
-    async function poll(expression: string, ms = browserWaitMs) {
+    async function poll<T>(expression: string, ms = browserWaitMs): Promise<T> {
       const deadline = Date.now() + ms;
-      while (!await evaluate(expression)) {
+      while (true) {
+        const value = await evaluate<T>(expression);
+        if (value) return value;
         assert(Date.now() < deadline, `Browser timeout: ${expression}`);
         await sleep(50);
       }

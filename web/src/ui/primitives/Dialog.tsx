@@ -10,6 +10,7 @@ export function Dialog(props: {
   panelClass?: string;
   beforeClose?(): boolean;
   onDismiss?(): void;
+  banner?(focusHeading: () => void): JSX.Element;
   children(close: () => void): JSX.Element;
 }) {
   const overlays = useOverlays();
@@ -25,8 +26,11 @@ export function Dialog(props: {
   function backDrop(event: MouseEvent): void {
     if (event.target === dialog) close();
   }
+  function focusHeading(): void {
+    if (dialog.open) heading.focus({ preventScroll: true });
+  }
   function didClose(): void {
-    overlays.didClose(dialog);
+    if (!overlays.didClose(dialog)) return;
     if (document.activeElement === document.body && props.opener?.isConnected) {
       props.opener.focus({ preventScroll: true });
     }
@@ -36,7 +40,7 @@ export function Dialog(props: {
     if (!props.trigger) open(props.opener);
   });
   createEffect(() => props.title, () => {
-    if (dialog.open && !props.trigger) heading.focus({ preventScroll: true });
+    if (!props.trigger) focusHeading();
   });
   onCleanup(() => overlays.close(dialog));
 
@@ -66,6 +70,7 @@ export function Dialog(props: {
           </h2>
           <IconButton icon='close' label='Close dialog' onClick={close} />
         </header>
+        {props.banner?.(focusHeading)}
         <div class='surface-body'>{props.children(close)}</div>
       </dialog>
     </>

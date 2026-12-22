@@ -5,6 +5,7 @@ import {
   lyricFragments,
   type LyricsCue,
   lyricsPosition,
+  showVocalLayers,
 } from '../../client/lyrics.ts';
 import { useApp } from '../context.ts';
 import { Select } from '../primitives/Select.tsx';
@@ -99,7 +100,7 @@ export function LyricsView(props: { songId: string | null; position: number }) {
                 aria-current={active() === index() ? 'true' : undefined}
               >
                 <Show
-                  when={line.vocals?.length}
+                  when={showVocalLayers(variant(), line)}
                   fallback={
                     <LyricText
                       text={line.text}

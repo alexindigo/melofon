@@ -3,6 +3,7 @@ import type { Enqueue } from '../protocol/playback.ts';
 import type { EnqueueOptions, MediaReference } from './players.ts';
 
 export type MediaAction = 'play' | 'next' | 'end' | 'mix' | 'instant';
+type ActionReference = MediaReference | { kind: 'playlist'; id: string };
 
 export const mediaActions = {
   play: {
@@ -46,11 +47,11 @@ export interface MediaActionCatalog {
 
 async function scopedReferences(
   catalog: MediaActionCatalog,
-  item: MediaReference,
+  item: ActionReference,
   scope: LibraryScope,
   signal: AbortSignal,
-): Promise<MediaReference[]> {
-  if (!scope.length || item.kind === 'song' || item.kind === 'folder') {
+): Promise<ActionReference[]> {
+  if (!scope.length || (item.kind !== 'album' && item.kind !== 'artist')) {
     return [item];
   }
   const album = async (id: string) =>
@@ -89,17 +90,17 @@ type MediaActionPorts = {
 export async function runMediaAction(
   ports: MediaActionPorts,
   action: MediaAction,
-  item: MediaReference,
+  item: ActionReference,
   scope: LibraryScope,
   signal: AbortSignal,
 ): Promise<void> {
   const enqueue = ports.capturePlayer();
   if (!enqueue) throw new Error('Choose an available player first.');
   signal.throwIfAborted();
-  let references: MediaReference[];
+  let references: ActionReference[];
   if (action === 'instant') {
-    if (item.kind === 'folder') {
-      throw new Error('Instant Mix is not available for folders.');
+    if (item.kind === 'folder' || item.kind === 'playlist') {
+      throw new Error(`Instant Mix is not available for ${item.kind}s.`);
     }
     references = (await ports.catalog.mix(item.kind, item.id, scope, signal))
       .map(songReference);
@@ -121,7 +122,7 @@ export function createMediaActions(
 
   async function run(
     action: MediaAction,
-    item: MediaReference,
+    item: ActionReference,
     scope: LibraryScope,
   ): Promise<void> {
     const key = JSON.stringify([

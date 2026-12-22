@@ -6,6 +6,7 @@ import {
   lyricFragments,
   type LyricsVariant,
   preferredLyrics,
+  showVocalLayers,
 } from '../web/src/client/lyrics.ts';
 import { createNowPlaying } from '../web/src/client/now-playing.ts';
 import { playbackFixture, settled } from './helpers/web-playback.ts';
@@ -43,6 +44,54 @@ const synced: LyricsVariant = {
   ],
 };
 const plain = { ...synced, isSynced: false };
+
+Deno.test('lyric layers keep complete backing lines without hiding untimed lead text', () => {
+  const line = synced.lines[0];
+  const layer = line.vocals![0];
+  const background = { ...layer, agentId: 'backing' };
+  const variant: LyricsVariant = {
+    ...synced,
+    agents: [
+      ...synced.agents!,
+      { id: 'backing', role: 'bg', name: null },
+      { id: 'lead', role: 'main', name: null },
+      { id: 'chorus', role: 'group', name: null },
+    ],
+  };
+  assertEquals(showVocalLayers(variant, synced.lines[1]), false);
+  assertEquals(
+    showVocalLayers(variant, { ...line, cues: null, vocals: [background] }),
+    false,
+  );
+  assertEquals(
+    showVocalLayers(variant, {
+      ...line,
+      text: background.text,
+      cues: null,
+      vocals: [background],
+    }),
+    true,
+  );
+  assertEquals(
+    showVocalLayers(variant, {
+      ...line,
+      text: `${background.text} ${background.text}`,
+      cues: null,
+      vocals: [background, background],
+    }),
+    true,
+  );
+  for (const agentId of ['lead', 'v1', 'chorus', 'unlisted']) {
+    assertEquals(
+      showVocalLayers(variant, {
+        ...line,
+        vocals: [background, { ...layer, agentId }],
+      }),
+      true,
+      agentId,
+    );
+  }
+});
 
 Deno.test('Web lyrics select synced main, fall back to plain, and apply line and cue timing', () => {
   assertEquals(

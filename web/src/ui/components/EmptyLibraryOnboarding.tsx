@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import { createSignal, onCleanup, Show } from 'solid-js';
 import { libraryPathError } from '../../client/admin-libraries.ts';
 import { hasRight } from '../../protocol/capabilities.ts';
@@ -5,7 +6,7 @@ import { useApp } from '../context.ts';
 import { Button } from '../primitives/Button.tsx';
 import { Screen } from '../primitives/Screen.tsx';
 
-export function EmptyLibraryOnboarding() {
+export function EmptyLibraryOnboarding(props: { status: JSX.Element }) {
   const app = useApp();
   const [name, setName] = createSignal('');
   const [path, setPath] = createSignal('');
@@ -36,6 +37,7 @@ export function EmptyLibraryOnboarding() {
 
   return (
     <Screen title='Albums'>
+      {props.status}
       <section class='onboarding' aria-labelledby='onboarding-heading'>
         <Show
           when={hasRight(app.account(), 'admin.libraries')}

@@ -9,7 +9,8 @@ import {
 } from '../components/StationDialog.tsx';
 import { useApp } from '../context.ts';
 import { ArtworkImage } from '../primitives/ArtworkImage.tsx';
-import { Button, IconButton } from '../primitives/Button.tsx';
+import { Button } from '../primitives/Button.tsx';
+import { Icon } from '../primitives/Icon.tsx';
 import { Menu } from '../primitives/Menu.tsx';
 import { Screen } from '../primitives/Screen.tsx';
 import { SegmentedControl } from '../primitives/SegmentedControl.tsx';
@@ -52,18 +53,27 @@ function StationPlay(props: { station: RadioStation }) {
     <Show
       when={app.playback().kind === 'local'}
       fallback={
-        <IconButton
-          icon='play'
-          label={label()}
+        <Button
+          variant='primary'
+          class='station-play'
+          aria-label={label()}
           disabled={playing()}
           onClick={() => void play()}
-        />
+        >
+          <Icon name='play' />
+          Play
+        </Button>
       }
     >
       <Menu
-        icon='play'
         label={label()}
         title={label()}
+        triggerClass='primary-action station-play'
+        trigger={
+          <>
+            <Icon name='play' />Play
+          </>
+        }
         panelClass='station-play-menu'
       >
         {(close) => (

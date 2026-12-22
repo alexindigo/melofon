@@ -87,6 +87,18 @@ export function currentLine(
     : -1;
 }
 
+export function showVocalLayers(
+  variant: LyricsVariant,
+  line: LyricsLine,
+): boolean {
+  const { vocals } = line;
+  if (!vocals?.length) return false;
+  // The combined text can include untimed lead words absent from the layers.
+  return vocals.some(({ agentId }) =>
+    variant.agents?.find(({ id }) => id === agentId)?.role !== 'bg'
+  ) || vocals.map(({ text }) => text).join(' ') === line.text;
+}
+
 export function lyricFragments(text: string, cues: readonly LyricsCue[]) {
   const bytes = new TextEncoder().encode(text);
   const decoder = new TextDecoder('utf-8', { ignoreBOM: true });

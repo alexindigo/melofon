@@ -1,4 +1,10 @@
-import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  Show,
+} from 'solid-js';
 import { playerMessage } from '../../client/library-display.ts';
 import {
   crossfadeFromField,
@@ -7,7 +13,7 @@ import {
 import type { PlayerDetails } from '../../protocol/types.ts';
 import { useApp } from '../context.ts';
 import { Button } from '../primitives/Button.tsx';
-import { Dialog } from '../primitives/Dialog.tsx';
+import { ManagementDialog } from './ManagementDialog.tsx';
 import { Select } from '../primitives/Select.tsx';
 
 type Draft = { name?: string; seconds?: string; consume?: boolean };
@@ -127,20 +133,25 @@ function PlayerSettings(props: {
 
 export function ManagePlayersDialog(props: { opener: HTMLElement | null }) {
   const { players, showManagement } = useApp();
-  const [draft, setDraft] = createSignal<Draft>({});
+  // A new target gets a new draft and setter, even when the switch comes
+  // from the server. A late save can only clear the draft it submitted.
+  const draftScope = createMemo(() =>
+    players.state.managedId ? createSignal<Draft>({}) : null
+  );
   const [name, setName] = createSignal('');
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
   const managed = () => players.state.managed;
-  const dirty = () =>
-    !!managed() && (
-      (draft().name !== undefined &&
-        draft().name?.trim() !== managed()!.name) ||
-      (draft().seconds !== undefined &&
-        crossfadeFromField(draft().seconds!) !== managed()!.crossfadeMs) ||
-      (draft().consume !== undefined &&
-        draft().consume !== managed()!.isConsumeEnabled)
+  function dirty(): boolean {
+    const player = managed();
+    const draft = draftScope()?.[0]();
+    return !!player && !!draft && (
+      (draft.name !== undefined && draft.name.trim() !== player.name) ||
+      (draft.seconds !== undefined &&
+        crossfadeFromField(draft.seconds) !== player.crossfadeMs) ||
+      (draft.consume !== undefined && draft.consume !== player.isConsumeEnabled)
     );
+  }
   let active = true;
   createEffect(() => true, () => {
     const id = players.state.selectedId;
@@ -169,14 +180,14 @@ export function ManagePlayersDialog(props: { opener: HTMLElement | null }) {
   }
 
   function select(id: string): void {
+    if (id === players.state.managedId) return;
     if (dirty() && !confirm('Discard your unsaved player settings?')) return;
-    setDraft({});
     setError('');
     void players.showManaged(id);
   }
 
   return (
-    <Dialog
+    <ManagementDialog
       title='Manage players'
       opener={props.opener}
       beforeClose={() =>
@@ -184,7 +195,6 @@ export function ManagePlayersDialog(props: { opener: HTMLElement | null }) {
         ((!dirty() && !name().trim()) ||
           confirm('Discard your unsaved player settings?'))}
       onDismiss={() => showManagement(null)}
-      panelClass='management-dialog'
     >
       {() => (
         <div class='manager-flow'>
@@ -219,22 +229,25 @@ export function ManagePlayersDialog(props: { opener: HTMLElement | null }) {
               </Show>
             }
           >
-            {(id) => (
-              <PlayerSettings
-                player={managed()!}
-                busy={busy()}
-                draft={draft()}
-                edit={(changes) => setDraft((old) => ({ ...old, ...changes }))}
-                save={(options) =>
-                  void run(
-                    () => players.patch(id, options),
-                    () => setDraft({}),
-                  )}
-                remove={() =>
-                  void run(() => players.remove(id), () => setDraft({}))}
-                makeDefault={() => void run(() => players.setDefault(id))}
-              />
-            )}
+            {(id) => {
+              const [draft, setDraft] = draftScope()!;
+              return (
+                <PlayerSettings
+                  player={managed()!}
+                  busy={busy()}
+                  draft={draft()}
+                  edit={(changes) =>
+                    setDraft((old) => ({ ...old, ...changes }))}
+                  save={(options) =>
+                    void run(
+                      () => players.patch(id, options),
+                      () => setDraft({}),
+                    )}
+                  remove={() => void run(() => players.remove(id))}
+                  makeDefault={() => void run(() => players.setDefault(id))}
+                />
+              );
+            }}
           </Show>
           <form
             class='manager-form manager-section'
@@ -265,6 +278,6 @@ export function ManagePlayersDialog(props: { opener: HTMLElement | null }) {
           </form>
         </div>
       )}
-    </Dialog>
+    </ManagementDialog>
   );
 }

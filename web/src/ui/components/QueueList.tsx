@@ -12,6 +12,7 @@ import type { PlaybackQueue, PlaybackTarget } from '../../protocol/playback.ts';
 import { Icon } from '../primitives/Icon.tsx';
 import { Menu } from '../primitives/Menu.tsx';
 import { PlaybackArtwork } from './PlaybackArtwork.tsx';
+import { queueDragPointer } from './queue-drag-pointer.ts';
 import { queueFocusIntent } from './queue-focus.ts';
 import { QueueMenu } from './QueueMenu.tsx';
 import { SaveQueuePlaylist } from './SaveQueuePlaylist.tsx';
@@ -39,12 +40,18 @@ function QueueRow(
       : props.item.media.durationMs;
   const positionFor = (to: 'up' | 'down' | 'next') =>
     queueMovePosition(props.rows, props.index, to);
+  const drag = queueDragPointer(() =>
+    queue.state.dragging === props.item.entryId
+  );
   let releaseGrip: (() => void) | undefined;
   function bindGrip(grip: HTMLButtonElement): void {
     releaseGrip?.();
     releaseGrip = props.registerGrip(props.item.entryId, grip);
   }
-  onCleanup(() => releaseGrip?.());
+  onCleanup(() => {
+    cancelDrag();
+    releaseGrip?.();
+  });
   function move(to: 'up' | 'down' | 'next', close: () => void): void {
     const position = positionFor(to);
     if (position === undefined) return;
@@ -58,22 +65,28 @@ function QueueRow(
     return row?.parentElement === list ? row?.dataset.entry : undefined;
   }
   function startDrag(event: PointerEvent): void {
-    if (event.button !== 0 || !event.isPrimary) return;
-    if (!queue.beginDrag(props.item.entryId)) return;
+    if (event.button !== 0 || !event.isPrimary || queue.state.dragging) return;
+    if (
+      !drag.begin(event.pointerId, () => queue.beginDrag(props.item.entryId))
+    ) {
+      return;
+    }
+    props.aim();
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
   }
   function aimDrag(event: PointerEvent): void {
-    if (queue.state.dragging === props.item.entryId) props.aim(hitRow(event));
+    if (drag.owns(event.pointerId)) props.aim(hitRow(event));
   }
   function finishDrag(event: PointerEvent): void {
-    if (queue.state.dragging !== props.item.entryId) return;
+    if (!drag.end(event.pointerId)) return;
     props.aim();
     const target = hitRow(event);
     if (target) void queue.drop(target)?.catch(reportError);
     else queue.cancelDrag();
   }
-  function cancelDrag(): void {
-    if (queue.state.dragging === props.item.entryId) queue.cancelDrag();
+  function cancelDrag(event?: PointerEvent): void {
+    if (!drag.end(event?.pointerId)) return;
+    queue.cancelDrag();
     props.aim();
   }
   function reorderKey(event: KeyboardEvent): void {

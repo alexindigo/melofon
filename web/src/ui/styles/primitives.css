@@ -257,4 +257,12 @@
     gap: var(--space-2);
     padding: var(--surface-pad);
   }
+  .toast-host--inline {
+    position: static;
+    max-inline-size: none;
+    margin-inline: var(--surface-pad);
+  }
+  .toast-host--inline .toast {
+    margin-block-start: var(--surface-pad);
+  }
 }

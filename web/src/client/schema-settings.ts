@@ -16,6 +16,8 @@ export interface SettingSchema {
   pattern?: string;
   default?: SettingValue;
   writeOnly?: boolean;
+  // The API omits top-level storage metadata, but passes through item schemas.
+  storage?: 'onOff' | 'clampedNumberList';
 }
 
 export interface SchemaField {
@@ -55,17 +57,10 @@ function scalar(schema: SettingSchema, text: string): Scalar {
   if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text.trim())) {
     throw new Error('Enter a decimal number.');
   }
-  const value = Number(text);
-  if (schema.type === 'integer' && !Number.isSafeInteger(value)) {
-    throw new Error('Enter a safe integer.');
-  }
-  if (!Number.isFinite(value)) throw new Error('Enter a finite number.');
-  return value;
+  return Number(text);
 }
 
-function parseField(schema: SettingSchema, input: FieldInput): SettingValue {
-  if ('value' in input) return input.value;
-  const { text } = input;
+function parseText(schema: SettingSchema, text: string): SettingValue {
   if (schema.type !== 'array') return scalar(schema, text);
   const items = schema.items!;
   const strings = items.type === 'string';
@@ -73,6 +68,85 @@ function parseField(schema: SettingSchema, input: FieldInput): SettingValue {
   return text.split('\n').map((line) =>
     scalar(items, strings ? line : line.trim())
   );
+}
+
+// Match the constraints exposed by the Server and Plugin settings APIs.
+// The server still validates every write and handles reference / owner policy.
+function validateValue(schema: SettingSchema, value: unknown): void {
+  switch (schema.type) {
+    case 'string': {
+      if (typeof value !== 'string') throw new Error('Enter text.');
+      if (schema.minLength !== undefined || schema.maxLength !== undefined) {
+        const length = [...value].length;
+        if (schema.minLength !== undefined && length < schema.minLength) {
+          throw new Error(`Enter at least ${schema.minLength} characters.`);
+        }
+        if (schema.maxLength !== undefined && length > schema.maxLength) {
+          throw new Error(`Enter at most ${schema.maxLength} characters.`);
+        }
+      }
+      if (
+        schema.pattern !== undefined && !new RegExp(schema.pattern).test(value)
+      ) {
+        throw new Error(`Enter text matching ${schema.pattern}.`);
+      }
+      break;
+    }
+    case 'integer':
+    case 'number':
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        throw new Error('Enter a finite number.');
+      }
+      if (schema.type === 'integer' && !Number.isSafeInteger(value)) {
+        throw new Error('Enter a safe integer.');
+      }
+      if (schema.minimum !== undefined && value < schema.minimum) {
+        throw new Error(`Enter a value of at least ${schema.minimum}.`);
+      }
+      if (schema.maximum !== undefined && value > schema.maximum) {
+        throw new Error(`Enter a value of at most ${schema.maximum}.`);
+      }
+      break;
+    case 'boolean':
+      if (typeof value !== 'boolean') throw new Error('Enter true or false.');
+      break;
+    case 'array': {
+      if (!Array.isArray(value)) throw new Error('Enter a list of items.');
+      const items = schema.items!;
+      for (const item of value) validateValue(items, item);
+      // Legacy array storage joins items with commas and trims on read.
+      // One empty string becomes indistinguishable from an empty list.
+      if (items.type === 'string') {
+        const strings = value as string[];
+        if (
+          strings.some((item) => item.includes(',') || item.trim() !== item)
+        ) {
+          throw new Error(
+            'List items cannot contain commas or surrounding whitespace.',
+          );
+        }
+        if (strings.length === 1 && strings[0] === '') {
+          throw new Error('A list cannot contain just one empty item.');
+        }
+      }
+      if (value.length && items.storage === 'onOff') {
+        throw new Error('This setting cannot store a non-empty list.');
+      }
+      break;
+    }
+  }
+  if (
+    schema.enum &&
+    !schema.enum.some((item) => JSON.stringify(item) === JSON.stringify(value))
+  ) {
+    throw new Error('Choose an allowed value.');
+  }
+}
+
+function parseField(schema: SettingSchema, input: FieldInput): SettingValue {
+  const value = 'value' in input ? input.value : parseText(schema, input.text);
+  if (value !== null) validateValue(schema, value);
+  return value;
 }
 
 export function editSchemaDraft(

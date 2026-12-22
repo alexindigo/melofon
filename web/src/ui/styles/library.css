@@ -40,6 +40,17 @@
     gap: var(--space-2);
     min-inline-size: 0;
   }
+  .screen-navigation {
+    flex-basis: 100%;
+  }
+  .detail-back {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+  .detail-back:hover {
+    text-decoration: underline;
+  }
   .catalog-filters.is-filtered > button {
     background: var(--bg-row-active);
     color: var(--accent);
@@ -298,7 +309,7 @@
     white-space: nowrap;
   }
   .catalog-directory li:nth-child(even),
-  .song-table tbody tr:nth-child(even) {
+  .song-table tbody tr:nth-child(even):not(.is-playing) {
     background: var(--bg-row-alt);
   }
   .catalog-directory.folder-entries li {

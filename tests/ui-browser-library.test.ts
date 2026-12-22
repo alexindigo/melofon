@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertNotEquals } from '@std/assert';
 import { decodeBase64 } from '@std/encoding/base64';
 import dgram from 'node:dgram';
+import { parseLyrics, serializeLyrics } from '../src/lyrics.ts';
 import { dnsQuestions } from '../src/mdns.ts';
 import { startServer } from '../src/server.ts';
 import type {
@@ -11,13 +12,16 @@ import type {
   QueuePage,
 } from '../web/src/protocol/types.ts';
 import {
+  type BrowserIngress,
   browserIngress,
   browserTestsIgnored,
   chromium,
+  cleanupBrowserFixture,
 } from './helpers/browser.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import {
   verifyAttachRecovery,
+  verifyManagementPlaybackError,
   verifyManagePlayers,
   verifySpeakerManagement,
 } from './helpers/browser-management.ts';
@@ -210,10 +214,21 @@ async function seedMusic(root: string): Promise<void> {
       await Deno.copyFile(covers[i % covers.length]!, `${directory}/cover.jpg`);
     }
     if (i === 0) {
-      await Deno.writeTextFile(
-        `${directory}/1.lrc`,
-        '[00:00.000]The prism opens\n[01:00.000]The light bends\n[02:00.000]After the last reflection\n',
+      const lyrics = parseLyrics(
+        '[00:00.000]The prism opens\n' +
+          '[bg: <00:01.000>Echo<00:02.000>]\n' +
+          '[00:40.000]\n' +
+          '[bg: <00:40.000>Oh<00:55.000>]\n' +
+          '[01:00.000]<01:00.000>The light bends<01:30.000>\n' +
+          '[bg: <01:01.000>Again<01:02.000>]\n' +
+          '[02:00.000]After the last reflection\n',
+        true,
+        'eng',
+        true,
       );
+      assert(lyrics);
+      // Exact local variants preserve vocal layers independently of API mode.
+      await Deno.writeTextFile(`${directory}/1.lrc`, serializeLyrics(lyrics));
     }
   }
 }
@@ -229,23 +244,13 @@ async function resize(browser: BrowserPage, width: number, height: number) {
 }
 
 async function point(browser: BrowserPage, selector: string) {
-  const find = `document.querySelector(${q(selector)})`;
-  await browser.poll(`(() => {
-    const target = ${find};
+  return await browser.poll<{ x: number; y: number }>(`(() => {
+    const target = document.querySelector(${q(selector)});
     if (!target?.getBoundingClientRect().width) return false;
     target.scrollIntoView({block: 'nearest', inline: 'nearest'});
-    const rect = target.getBoundingClientRect();
-    return target.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
-  })()`);
-  return await browser.evaluate<{ x: number; y: number }>(`(() => {
-    const target = ${find};
-    if (!target) throw Error('Target disappeared: ' + ${q(selector)});
     const r = target.getBoundingClientRect();
     const x = r.x + r.width / 2, y = r.y + r.height / 2;
-    if (!target.contains(document.elementFromPoint(x, y))) throw Error('Not hit-testable: ' + ${
-    q(selector)
-  });
-    return {x,y};
+    return target.contains(document.elementFromPoint(x, y)) && {x, y};
   })()`);
 }
 
@@ -256,6 +261,7 @@ async function click(browser: BrowserPage, selector: string) {
 async function key(
   browser: BrowserPage,
   key: 'Tab' | 'Escape' | 'Enter' | 'ArrowUp' | 'ArrowDown' | 'End',
+  modifiers = 0,
 ) {
   const virtual =
     { Tab: 9, Escape: 27, Enter: 13, ArrowUp: 38, ArrowDown: 40, End: 35 }[key];
@@ -264,12 +270,51 @@ async function key(
       type,
       key,
       code: key,
+      modifiers,
       windowsVirtualKeyCode: virtual,
       ...(key === 'Enter' && type === 'keyDown'
         ? { text: '\r', unmodifiedText: '\r' }
         : {}),
     });
   }
+}
+
+async function verifyDrawerFocus(browser: BrowserPage) {
+  const toggle = 'button[aria-label="Toggle navigation"]';
+  const close = 'button[aria-label="Close navigation"]';
+  const last = '#app-navigation a[href="#/settings"]';
+  const search = 'input[name="query"]';
+  function focused(selector: string) {
+    return browser.poll(`document.activeElement.matches(${q(selector)})`);
+  }
+
+  await resize(browser, 640, 800);
+  await click(browser, toggle);
+  await focused(close);
+  await key(browser, 'Tab', 8); // Shift+Tab wraps to the last drawer control.
+  await focused(last);
+  await key(browser, 'Tab');
+  await focused(close);
+  await browser.evaluate(`document.querySelector(${q(search)}).focus()`);
+  await focused(close);
+
+  await key(browser, 'Escape');
+  await focused(toggle);
+  await click(browser, toggle);
+  await focused(close);
+  await resize(browser, 1920, 1200);
+  await browser.poll(
+    `document.querySelector(${
+      q(toggle)
+    }).getAttribute('aria-expanded') === 'false'`,
+  );
+  await focused('.top-bar a[aria-current="page"]');
+  await click(browser, search);
+  await focused(search);
+  await resize(browser, 640, 800);
+  await click(browser, search); // Narrow again without reopening the drawer.
+  await focused(search);
+  await resize(browser, 1920, 1200);
 }
 
 async function fill(browser: Browser, selector: string, text: string) {
@@ -285,6 +330,67 @@ async function text(browser: BrowserPage, selector: string, wanted: string) {
     `document.querySelector(${q(selector)})?.textContent.includes(${
       q(wanted)
     })`,
+  );
+}
+
+async function assertSongRowBackgrounds(browser: Browser, playing: string) {
+  const table = '.song-table tbody';
+  const active = `${table} tr.is-playing .song-title`;
+  await text(browser, active, playing);
+  const rows = await browser.evaluate(`(() => {
+    const color = document.createElement('span').style;
+    return [...document.querySelectorAll(${q(`${table} tr`)})].map(row => {
+      const style = getComputedStyle(row);
+      color.color = style.getPropertyValue('--bg-row-active').trim();
+      const active = color.color;
+      color.color = style.getPropertyValue('--bg-row-alt').trim();
+      return {
+        song: row.querySelector('.song-title [title]').title,
+        background: style.backgroundColor === active ? 'active' :
+          style.backgroundColor === color.color ? 'stripe' : style.backgroundColor,
+      };
+    });
+  })()`);
+  assertEquals(rows, [
+    {
+      song: firstSong,
+      background: playing === firstSong ? 'active' : 'rgba(0, 0, 0, 0)',
+    },
+    {
+      song: secondSong,
+      background: playing === secondSong ? 'active' : 'stripe',
+    },
+  ]);
+}
+
+async function assertButtonName(
+  browser: BrowserPage,
+  selector: string,
+  expected: string,
+) {
+  await browser.poll(`!!document.querySelector(${q(selector)})`);
+  const { root } = await browser.send<{ root: { nodeId: number } }>(
+    'DOM.getDocument',
+    { depth: 0 },
+  );
+  const { nodeId } = await browser.send<{ nodeId: number }>(
+    'DOM.querySelector',
+    { nodeId: root.nodeId, selector },
+  );
+  const { nodes } = await browser.send<{
+    nodes: {
+      ignored: boolean;
+      role?: { value: string };
+      name?: { value: string };
+    }[];
+  }>('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+  const button = nodes.find((node) =>
+    !node.ignored && node.role?.value === 'button'
+  );
+  assertEquals(
+    button?.name?.value,
+    expected,
+    `Accessible name for ${selector}`,
   );
 }
 
@@ -790,7 +896,6 @@ async function verifyLocalPlayback(
       const font = element => getComputedStyle(element).fontSize;
       return {
         fullName: name.scrollWidth <= name.clientWidth && name.textContent === 'This browser',
-        accessibleName: trigger.getAttribute('aria-label'),
         aligned: rows.length >= 2 && labelBounds.every((label, i) =>
           icons[i]?.right < label.left && Math.abs(centerY(icons[i]) - centerY(label)) < 1 &&
           Math.abs(label.left - labelBounds[0].left) < 1),
@@ -800,7 +905,6 @@ async function verifyLocalPlayback(
     })()`),
       {
         fullName: true,
-        accessibleName: 'Playback player: This browser',
         aligned: true,
         shellType: true,
       },
@@ -898,10 +1002,14 @@ async function verifyLocalPlayback(
     // End the first track through the audio element's actual playback clock.
     // A transcode still plays local audio from the rounded final second.
     await browser.send('Page.bringToFront');
+    await click(browser, `.album-card-caption a[title=${q(albumTitle)}]`);
+    await text(browser, '#screen-heading', albumTitle);
+    await assertSongRowBackgrounds(browser, firstSong);
     await browser.evaluate(`document.querySelector(${q(progress)}).focus()`);
     await key(browser, 'End');
     await text(browser, '.playback-title', secondSong);
     await browser.poll(`!${audio}.paused && ${audio}.currentTime > 0`);
+    await assertSongRowBackgrounds(browser, secondSong);
     await observer.send('Page.bringToFront');
     await text(observer, `${panel} .household-playing`, secondSong);
     await browser.send('Page.bringToFront');
@@ -962,6 +1070,7 @@ async function verifyLocalPlayback(
           : `${audio}.currentTime > 24`
       }`,
     );
+    await assertButtonName(browser, picker, 'Playback player: This browser');
     assertEquals(browser.exceptions, []);
     assertEquals(observer.exceptions, []);
   } finally {
@@ -1023,15 +1132,88 @@ async function verifyMenus(browser: Browser, fixture: string) {
   await browser.evaluate(`document.querySelector(${q(grid)}).scrollTop = 0`);
 }
 
+async function verifyFolderPager(browser: Browser) {
+  const songs = '.song-table[aria-label="Songs in this folder"]';
+  const pager = '.folder-pager[aria-label="Browse songs"]';
+  await browser.evaluate(`(() => {
+    const original = window.fetch;
+    let shrunk = false;
+    window.restoreFolderFetch = () => { window.fetch = original; };
+    window.fetch = async (input, init) => {
+      const url = new URL(input, location.href);
+      if (!url.pathname.endsWith('/api/v1/folders') || url.searchParams.get('path') !== ${
+    q(`${artistName}/${albumTitle}`)
+  }) return original(input, init);
+      url.searchParams.set('songLimit', '1');
+      const response = await original(url.href, init);
+      if (!response.ok) return response;
+      const data = await response.json();
+      // Model the last track being removed by the time Next reads its page.
+      if (data.songs.offset > 0) shrunk = true;
+      if (shrunk) {
+        data.songs.total = 1;
+        if (data.songs.offset > 0) data.songs.songs = [];
+      }
+      return Response.json(data);
+    };
+  })()`);
+  try {
+    await click(
+      browser,
+      `.folder-entries .folder-link[title=${q(albumTitle)}]`,
+    );
+    await text(browser, songs, firstSong);
+    await click(browser, `${pager} button:last-child:enabled`);
+    await browser.poll(`!document.querySelector(${q(songs)})`);
+    await text(browser, `${pager} span`, '0 of 1');
+    await browser.poll(
+      `!!document.querySelector(${q(`${pager} button:last-child:disabled`)})`,
+    );
+    await click(browser, `${pager} button:first-child:enabled`);
+    await text(browser, songs, firstSong);
+    await browser.poll(`!document.querySelector(${q(pager)})`);
+  } finally {
+    await browser.evaluate('window.restoreFolderFetch()');
+  }
+}
+
 async function verifyRoutes(browser: Browser) {
   await click(browser, `.album-card-caption a[title=${q(albumTitle)}]`);
   await text(browser, '#screen-heading', albumTitle);
   await text(browser, '.song-table', firstSong);
+  const inspector = '.song-table tbody tr:first-child button.secondary-action';
+  await text(browser, inspector, 'Details');
+  await assertButtonName(browser, inspector, `Details for ${firstSong}`);
+  await click(browser, inspector);
+  await assertButtonName(browser, 'dialog:modal .icon-button', 'Close dialog');
+  assertEquals(
+    await browser.evaluate(`(async () => {
+    const dialog = document.querySelector('dialog:modal');
+    const trigger = document.querySelector(${q(inspector)});
+    const closed = new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+    dialog.querySelector('button[aria-label="Close dialog"]').click();
+    trigger.click();
+    await closed;
+    if (!dialog.matches(':modal')) throw new Error('Inspector did not reopen');
+    // The modal makes the trigger inert to pointer input; invoke its toggle
+    // directly so we can check that the overlay owner still knows it is open.
+    trigger.click();
+    return dialog.open;
+  })()`),
+    false,
+    'A queued close event must not lose ownership of the reopened dialog',
+  );
   await click(browser, `.media-summary a[title=${q(artistName)}]`);
   await text(browser, '#screen-heading', artistName);
   await text(browser, '.album-card-row', albumTitle);
   await click(browser, 'a[href="#/library/artists"]');
   await text(browser, '.artist-grid', artistName);
+  const index = '.artist-index button';
+  const letter = await browser.evaluate<string>(
+    `document.querySelector(${q(index)}).textContent.trim()`,
+  );
+  assert(letter);
+  await assertButtonName(browser, index, `Jump to ${letter}`);
   await click(browser, 'a[href="#/library/songs"]');
   await text(browser, '.song-table', firstSong);
   await click(browser, 'a[href="#/library/genres"]');
@@ -1051,6 +1233,9 @@ async function verifyRoutes(browser: Browser) {
   await browser.evaluate('history.forward()');
   await text(browser, '.song-table', secondSong);
   assertEquals(await browser.evaluate('location.hash'), folderHash);
+  await browser.evaluate('history.back()');
+  await text(browser, '.folder-entries', albumTitle);
+  await verifyFolderPager(browser);
   await fill(browser, 'input[name=query]', firstSong);
   await click(browser, 'button[aria-label="Search library"]');
   await text(browser, '#screen-heading', 'Search');
@@ -1169,7 +1354,88 @@ async function verifyActionSurvivesRemount(
   await browser.poll(`!!document.querySelector(${q(`${transport}:enabled`)})`);
 }
 
+async function verifyLibraryCreationRetry(browser: Browser, prefix: string) {
+  const retry = '.results-status button';
+  await browser.evaluate(`(() => {
+    const original = window.fetch;
+    const probe = window.libraryCreation = { posts: 0, failedReads: 0, clicks: 0, retries: 0 };
+    const base = ${q(`${prefix}/api/v1`)};
+    function admitRetry(event) {
+      if (event.isTrusted && event.target.closest(${q(retry)})) probe.clicks++;
+    }
+    document.addEventListener('click', admitRetry, true);
+    window.fetch = async function(input, init) {
+      const path = new URL(input instanceof Request ? input.url : input, location.href).pathname;
+      if (path === base + '/admin/libraries' && init?.method === 'POST') {
+        probe.posts++;
+        const response = await original(input, init);
+        if (response.ok) probe.created = true;
+        return response;
+      }
+      if (path === base + '/libraries' && probe.created) {
+        if (!probe.clicks) {
+          probe.failedReads++;
+          return new Response(null, { status: 503 });
+        }
+        probe.retries++;
+      }
+      return original(input, init);
+    };
+    probe.restore = () => {
+      window.fetch = original;
+      document.removeEventListener('click', admitRetry, true);
+    };
+  })()`);
+  try {
+    await click(browser, '.onboarding-form button[type=submit]');
+    await browser.poll('window.libraryCreation.failedReads > 0');
+    await text(browser, '.onboarding [role=status]', 'Library added.');
+    await text(
+      browser,
+      '.results-status [role=alert]',
+      'Could not load libraries.',
+    );
+    assertEquals(
+      await browser.evaluate(
+        '!!document.querySelector(".onboarding-form button[type=submit]")',
+      ),
+      false,
+    );
+    await click(browser, retry);
+    await browser.poll('window.libraryCreation.retries > 0');
+    await browser.poll('!document.querySelector(".onboarding")');
+    assertEquals(await browser.evaluate('window.libraryCreation.clicks'), 1);
+    assertEquals(await browser.evaluate('window.libraryCreation.posts'), 1);
+  } finally {
+    await browser.evaluate('window.libraryCreation.restore()');
+  }
+}
+
 const ignore = await browserTestsIgnored();
+Deno.test({
+  name: 'WebUI browser: hit-test and read coordinates together',
+  ignore,
+}, async () => {
+  const page = await chromium();
+  try {
+    await page.evaluate(`(() => {
+      document.body.innerHTML = '<button id="retry" style="position:fixed;left:40px;top:30px;width:80px;height:40px">Retry</button>';
+      const query = document.querySelector.bind(document);
+      let hits = 0;
+      document.querySelector = (selector) => {
+        if (selector === '#retry' && ++hits === 2) {
+          // A transient control can disappear between browser commands.
+          query(selector)?.remove();
+        }
+        return query(selector);
+      };
+    })()`);
+    assertEquals(await point(page, '#retry'), { x: 80, y: 50 });
+  } finally {
+    await page.close();
+  }
+});
+
 for (const prefix of ['', '/music']) {
   Deno.test({
     name: `WebUI browser: library and household playback at ${prefix}/`,
@@ -1180,7 +1446,7 @@ for (const prefix of ['', '/music']) {
     using sockets = reservePorts(3);
     const [port, own, ws] = sockets.ports;
     let server: Awaited<ReturnType<typeof startServer>> | undefined;
-    let stopIngress: (() => Promise<void>) | undefined;
+    let fixtureIngress: BrowserIngress | undefined;
     let browser: Browser | undefined;
     let receiver: Awaited<ReturnType<typeof startFakeRaop>> | undefined;
     let kitchen: Awaited<ReturnType<typeof startFakeRaop>> | undefined;
@@ -1204,7 +1470,11 @@ for (const prefix of ['', '/music']) {
         },
       });
       assert(!server.setupMode);
-      stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+      const ingress = fixtureIngress = browserIngress(
+        `http://127.0.0.1:${port}`,
+        root,
+      );
+      await ingress.start();
       const { key: token } = await api(prefix, observer)<{ key: string }>(
         '/session',
         'POST',
@@ -1262,7 +1532,12 @@ for (const prefix of ['', '/music']) {
               '.onboarding-form label:nth-child(2) input',
               `${root}/media`,
             );
-            await click(page, '.onboarding-form button[type=submit]');
+            await assertButtonName(
+              page,
+              '.onboarding-form button[type=submit]',
+              'Add music library',
+            );
+            await verifyLibraryCreationRetry(page, prefix);
             // Recently played legitimately has no rows on the new account.
             // Choose a catalog sort, then observe the implicit scan in the UI.
             await sortByName(page);
@@ -1286,6 +1561,12 @@ for (const prefix of ['', '/music']) {
           async () => {
             await verifyMenus(page, fixture);
           },
+        ),
+      );
+      assert(
+        await t.step(
+          'Keep mobile drawer focus inside and restore it on close or resize',
+          async () => await verifyDrawerFocus(page),
         ),
       );
       assert(
@@ -1346,8 +1627,12 @@ for (const prefix of ['', '/music']) {
               escape: () => key(page, 'Escape'),
               capture: (name: string) => capture(page, fixture, name),
             };
-            await click(page, opener);
-            await menuAction(page, 'Play now (replaces queue)');
+            const play = async () => {
+              await click(page, opener);
+              await menuAction(page, 'Play now (replaces queue)');
+            };
+            await verifyManagementPlaybackError(management, player, play);
+            await play();
             await verifyAttachRecovery(management, player);
             const { speaker } = await request<{ speaker: { id: string } }>(
               '/speakers',
@@ -1443,6 +1728,11 @@ for (const prefix of ['', '/music']) {
             // Start while the shared Artwork preference and household audio
             // are both still active, before the List and pause checks below.
             await verifyLocalPlayback(prefix, active, request);
+            await assertButtonName(
+              page,
+              '.playback-bar .player-picker',
+              `Playback player: ${active.name}`,
+            );
             await click(page, 'button[aria-label="List"]');
             await page.poll(
               `!!document.querySelector('.album-table-row.is-playing .playing-indicator')`,
@@ -1476,6 +1766,7 @@ for (const prefix of ['', '/music']) {
                 resize(page, width, height),
               escape: () => key(page, 'Escape'),
               arrow: (name: 'ArrowUp' | 'ArrowDown') => key(page, name),
+              tab: (reverse = false) => key(page, 'Tab', reverse ? 8 : 0),
               readPlayer: async () =>
                 (await request<{ player: PlayerDetails }>(player)).player,
               request,
@@ -1530,21 +1821,17 @@ for (const prefix of ['', '/music']) {
       assertEquals(page.exceptions, []);
     } finally {
       // Close this fixture's observer pool before draining the owned ingress.
-      observer.close();
-      try {
-        await browser?.close();
-      } finally {
-        try {
-          await server?.shutdown();
-        } finally {
-          kitchen?.close();
-          receiver?.close();
-          await stopKitchenAdvertisement?.();
-          await stopAdvertisement?.();
-          await stopIngress?.();
-          await Deno.remove(root, { recursive: true });
-        }
-      }
+      await cleanupBrowserFixture(
+        root,
+        fixtureIngress,
+        () => observer.close(),
+        () => browser?.close(),
+        () => server?.shutdown(),
+        () => kitchen?.close(),
+        () => receiver?.close(),
+        () => stopKitchenAdvertisement?.(),
+        () => stopAdvertisement?.(),
+      );
     }
   });
 }

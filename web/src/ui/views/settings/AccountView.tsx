@@ -1,5 +1,7 @@
 import { createMemo, createSignal, Show } from 'solid-js';
 import {
+  languageMaxLength,
+  parseLanguagePreference,
   type ProfileDraft,
   type ProfileField,
   profilePatch,
@@ -88,41 +90,51 @@ function ProfileCard() {
 function LanguageField() {
   const { preferences } = useApp();
   const [draft, edit] = createSignal<string>();
+  const [invalid, setInvalid] = createSignal(false);
   const language = () =>
     String(preferences.state.snapshot?.preferences.language ?? '');
   const value = () => draft() ?? language();
-  const dirty = () => value().trim() !== language();
-  guardSettingsForm(dirty);
-  function save(event: SubmitEvent): void {
-    event.preventDefault();
-    if (!dirty()) return;
-    preferences.update({ language: value().trim() || null });
+  guardSettingsForm(() => value() !== language());
+  function applyLanguage(): void {
+    const edited = draft();
+    if (edited === undefined) return;
+    const parsed = parseLanguagePreference(edited);
+    setInvalid(parsed === undefined);
+    if (parsed === undefined) return;
+    if (edited !== language()) preferences.update({ language: parsed });
     edit(undefined);
   }
   return (
-    <form
-      class='settings-form'
-      aria-label='Language preference'
-      onSubmit={save}
-    >
+    <div class='settings-form'>
       <label>
         Language
         <input
           name='language'
           value={value()}
           placeholder='Not set'
-          maxlength={35}
-          pattern='[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*'
+          maxlength={languageMaxLength}
+          aria-invalid={invalid() ? 'true' : undefined}
           aria-describedby='account-language-help'
-          onInput={(event) => edit(event.currentTarget.value)}
+          onInput={(event) => {
+            edit(event.currentTarget.value);
+            setInvalid(false);
+          }}
+          onBlur={applyLanguage}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.isComposing) {
+              event.currentTarget.blur();
+            }
+          }}
         />
       </label>
       <small class='settings-secondary' id='account-language-help'>
         Language tag, e.g. en-US. Leave empty to reset. This WebUI is in
         English.
       </small>
-      <Button type='submit' disabled={!dirty()}>Save language</Button>
-    </form>
+      <SettingsError
+        message={invalid() ? 'Enter a language tag such as en-US.' : undefined}
+      />
+    </div>
   );
 }
 
@@ -202,15 +214,7 @@ function PreferencesCard() {
           </div>
           <div class='settings-field'>
             <span>Theme</span>
-            <Button
-              disabled={values()?.theme === 'light'}
-              onClick={() => preferences.update({ theme: 'light' })}
-            >
-              {values()?.theme === 'light' ? 'Light' : 'Use Light'}
-            </Button>
-            <small class='settings-secondary'>
-              Only Light is available in this WebUI.
-            </small>
+            <span class='settings-secondary'>Light</span>
           </div>
         </div>
         <Show when={downloads.available()}>
