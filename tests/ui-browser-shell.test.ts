@@ -39,15 +39,7 @@ async function point(browser: Browser, selector: string) {
 }
 
 async function click(browser: Browser, selector: string): Promise<void> {
-  const at = await point(browser, selector);
-  for (const type of ['mousePressed', 'mouseReleased']) {
-    await browser.send('Input.dispatchMouseEvent', {
-      ...at,
-      type,
-      button: 'left',
-      clickCount: 1,
-    });
-  }
+  await browser.click(selector);
 }
 
 async function key(browser: Browser, key: string, code: string): Promise<void> {

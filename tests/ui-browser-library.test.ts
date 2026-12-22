@@ -36,7 +36,7 @@ import {
 } from './helpers/browser-playback.ts';
 
 type Browser = Awaited<ReturnType<typeof chromium>>;
-type BrowserPage = Pick<Browser, 'send' | 'evaluate' | 'poll'>;
+type BrowserPage = Pick<Browser, 'send' | 'evaluate' | 'poll' | 'click'>;
 const origin = 'http://melofon.home';
 const username = 'library-admin';
 const password = 'browser-library-password';
@@ -242,18 +242,8 @@ async function resize(browser: BrowserPage, width: number, height: number) {
 }
 
 async function point(browser: BrowserPage, selector: string) {
-  return await pointFor(
-    browser,
-    `document.querySelector(${q(selector)})`,
-  );
-}
-
-async function pointFor(
-  browser: BrowserPage,
-  find: string,
-) {
   return await browser.poll<{ x: number; y: number }>(`(() => {
-    const target = ${find};
+    const target = document.querySelector(${q(selector)});
     if (!target?.getBoundingClientRect().width) return false;
     target.scrollIntoView({block: 'nearest', inline: 'nearest'});
     const r = target.getBoundingClientRect();
@@ -263,18 +253,7 @@ async function pointFor(
 }
 
 async function click(browser: BrowserPage, selector: string) {
-  await clickAt(browser, await point(browser, selector));
-}
-
-async function clickAt(browser: BrowserPage, at: { x: number; y: number }) {
-  for (const type of ['mousePressed', 'mouseReleased']) {
-    await browser.send('Input.dispatchMouseEvent', {
-      ...at,
-      type,
-      button: 'left',
-      clickCount: 1,
-    });
-  }
+  await browser.click(selector);
 }
 
 async function key(
@@ -787,18 +766,7 @@ async function verifyModes(browser: Browser, prefix: string) {
 }
 
 async function menuAction(browser: BrowserPage, label: string) {
-  const action = `${panel} .menu-action`;
-  await browser.poll(
-    `[...document.querySelectorAll(${
-      q(action)
-    })].some(b => b.textContent.trim() === ${q(label)})`,
-  );
-  const index = await browser.evaluate<number>(
-    `[...document.querySelectorAll(${
-      q(action)
-    })].findIndex(b => b.textContent.trim() === ${q(label)})`,
-  );
-  await click(browser, `${action}:nth-child(${index + 1})`);
+  await browser.click(`${panel} .menu-action`, label);
   await browser.poll(`!document.querySelector(${q(panel)})`);
 }
 
@@ -832,7 +800,7 @@ async function verifyLocalPlayback(
     const find = `[...document.querySelectorAll(${
       q(actions)
     })].find(button => button.textContent.trim().startsWith(${q(label)}))`;
-    await clickAt(browser, await pointFor(browser, find));
+    await browser.clickElement(find, label);
   }
   async function seekFraction(fraction: number) {
     await point(browser, progress);

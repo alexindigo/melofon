@@ -97,42 +97,11 @@ async function point(browser: Browser, selector: string) {
 }
 
 async function click(browser: Browser, selector: string) {
-  await browser.poll(
-    `!!document.querySelector(${q(selector)})?.getClientRects().length`,
-  );
-  const at = await point(browser, selector);
-  for (const type of ['mousePressed', 'mouseReleased']) {
-    await browser.send('Input.dispatchMouseEvent', {
-      ...at,
-      type,
-      button: 'left',
-      clickCount: 1,
-    });
-  }
+  await browser.click(selector);
 }
 
 async function button(browser: Browser, scope: string, text: string) {
-  // Match the visible action's text, then use the normal hit-tested click path.
-  const selector = `${scope} button`;
-  const find = `[...document.querySelectorAll(${
-    q(selector)
-  })].find(b => b.textContent.trim() === ${
-    q(text)
-  } && !b.disabled && b.getClientRects().length)`;
-  await browser.poll(`!!(${find})`);
-  const target = '[data-collections-click]';
-  await browser.evaluate(
-    `(${find}).setAttribute('data-collections-click', '')`,
-  );
-  try {
-    await click(browser, target);
-  } finally {
-    await browser.evaluate(
-      `document.querySelector(${
-        q(target)
-      })?.removeAttribute('data-collections-click')`,
-    );
-  }
+  await browser.click(`${scope} button`, text);
 }
 
 async function fill(

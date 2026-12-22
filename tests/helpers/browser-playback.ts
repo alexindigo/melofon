@@ -264,13 +264,7 @@ async function verifyMasterZero(f: Fixture, path: string) {
 }
 
 async function choosePlayer(f: Fixture, name: string) {
-  const option = await f.browser.evaluate<number>(
-    `Array.from(document.querySelectorAll(${
-      q(`${panel} .menu-action`)
-    })).findIndex(el => el.textContent.trim() === ${q(name)}) + 1`,
-  );
-  assert(option > 0, `Missing player ${name}`);
-  await f.click(`${panel} .menu-action:nth-of-type(${option})`);
+  await f.browser.click(`${panel} .menu-action`, name);
   await f.text(`${picker} .player-picker-labels`, name);
 }
 
@@ -595,14 +589,7 @@ export async function verifyCompact(f: CompactFixture) {
 
   async function itemAction(id: string, name: string) {
     await f.click(`.queue-row[data-entry=${q(id)}] .icon-button`);
-    const item = `.queue-row-menu:popover-open .menu-action`;
-    const index = await browser.evaluate<number>(
-      `[...document.querySelectorAll(${
-        q(item)
-      })].findIndex(el => el.textContent.trim() === ${q(name)}) + 1`,
-    );
-    assert(index > 0, `Missing queue action ${name}`);
-    await f.click(`${item}:nth-of-type(${index})`);
+    await browser.click('.queue-row-menu:popover-open .menu-action', name);
   }
   await itemAction(ids[0], 'Move down');
   const swapped = [ids[1], ids[0], ...ids.slice(2)];

@@ -1,4 +1,4 @@
-import { assert, assertEquals } from '@std/assert';
+import { assert, assertEquals, assertRejects } from '@std/assert';
 import { decodeBase64 } from '@std/encoding/base64';
 import { writeCandidateImage } from '../src/images.ts';
 import { createLibraries } from '../src/libraries.ts';
@@ -26,22 +26,7 @@ const username = 'settings-admin';
 const password = 'settings-browser-password';
 
 async function click(browser: Browser, selector: string): Promise<void> {
-  const element = `document.querySelector(${JSON.stringify(selector)})`;
-  await browser.poll(`${element}?.matches(':not(:disabled)')`);
-  const at = await browser.evaluate<{ x: number; y: number }>(`(() => {
-    const el = ${element};
-    el.scrollIntoView({ block: 'center', inline: 'nearest' });
-    const box = el.getBoundingClientRect();
-    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-  })()`);
-  for (const type of ['mousePressed', 'mouseReleased']) {
-    await browser.send('Input.dispatchMouseEvent', {
-      ...at,
-      type,
-      button: 'left',
-      clickCount: 1,
-    });
-  }
+  await browser.click(selector);
 }
 
 async function fill(
@@ -72,29 +57,7 @@ async function see(
 }
 
 async function button(browser: Browser, scope: string, label: string) {
-  const candidates = `Array.from(document.querySelectorAll(${
-    JSON.stringify(`${scope} button`)
-  }))`;
-  const find = `${candidates}.find(el => el.textContent.trim() === ${
-    JSON.stringify(label)
-  })`;
-  await browser.poll(`${find}?.matches(':not(:disabled)')`);
-  const selector = await browser.evaluate<string>(`(() => {
-    const el = ${find};
-    el.dataset.settingsBrowserButton = 'current';
-    return ${
-    JSON.stringify(scope)
-  } + ' button[data-settings-browser-button=current]';
-  })()`);
-  try {
-    await click(browser, selector);
-  } finally {
-    await browser.evaluate(
-      `document.querySelector(${
-        JSON.stringify(selector)
-      })?.removeAttribute('data-settings-browser-button')`,
-    );
-  }
+  await browser.click(`${scope} button`, label);
 }
 
 async function login(
@@ -318,10 +281,116 @@ async function verifyAccount(
 }
 
 const ignore = await browserTestsIgnored();
+
+Deno.test({
+  name: 'Chromium click owns a stable target across layout changes',
+  ignore,
+}, async () => {
+  const browser = await chromium();
+  try {
+    await browser.evaluate(`(() => {
+      document.body.innerHTML = '<button id="decoy" hidden>Wrong action</button><button id="action">Apply</button>';
+      window.hits = [];
+      document.addEventListener('click', e => hits.push([e.target.id, e.isTrusted]));
+      const action = document.querySelector('#action');
+      const measure = action.getBoundingClientRect.bind(action);
+      action.getBoundingClientRect = () => {
+        const rect = measure();
+        delete action.getBoundingClientRect;
+        queueMicrotask(() => {
+          const replacement = action.cloneNode(true);
+          action.replaceWith(replacement);
+          const decoy = document.querySelector('#decoy');
+          decoy.hidden = false;
+          decoy.style.cssText = 'position:absolute;inset:8px auto auto 8px;width:100px;height:30px';
+          replacement.style.marginLeft = '160px';
+        });
+        return rect;
+      };
+    })()`);
+    await button(browser, 'body', 'Apply');
+    assertEquals(await browser.evaluate('window.hits'), [['action', true]]);
+  } finally {
+    await browser.close();
+  }
+});
+
+Deno.test({
+  name: 'Chromium aborts the rest of a click after its target is covered',
+  ignore,
+}, async () => {
+  const browser = await chromium();
+  try {
+    await browser.evaluate(`(() => {
+      document.body.innerHTML = '<button id="action">Apply</button><button id="cover" hidden>Wrong action</button>';
+      const action = document.querySelector('#action');
+      const cover = document.querySelector('#cover');
+      cover.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh';
+      window.hits = [];
+      for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+        document.addEventListener(type, e => hits.push([e.type, e.target.id]));
+      }
+      action.addEventListener('pointerdown', () => {
+        cover.hidden = false;
+        // Remove the cover after the next real hit test. The later events
+        // can hit Apply again, but must not resume the aborted gesture.
+        const hitTest = document.elementFromPoint.bind(document);
+        document.elementFromPoint = (x, y) => {
+          const hit = hitTest(x, y);
+          delete document.elementFromPoint;
+          cover.hidden = true;
+          return hit;
+        };
+      }, { once: true });
+    })()`);
+    await assertRejects(
+      () => browser.click('#action'),
+      Error,
+      'Browser click failed: #action: target changed during mousedown',
+    );
+    assertEquals(await browser.evaluate('hits'), [['pointerdown', 'action']]);
+    await browser.click('#action');
+    assertEquals(await browser.evaluate('hits.at(-1)'), ['click', 'action']);
+  } finally {
+    await browser.close();
+  }
+});
+
+Deno.test({
+  name: 'Chromium reports an unexpected native dialog instead of timing out',
+  ignore,
+}, async () => {
+  const browser = await chromium();
+  try {
+    await browser.evaluate(`(() => {
+      document.body.innerHTML = '<button id="action">Leave</button>';
+      document.querySelector('#action').onclick = () => confirm('Discard test draft?');
+    })()`);
+    await assertRejects(
+      () => click(browser, '#action'),
+      Error,
+      'Unexpected confirm dialog: Discard test draft?',
+    );
+    await assertRejects(
+      () => browser.evaluate('true'),
+      Error,
+      'Unexpected confirm dialog: Discard test draft?',
+    );
+  } finally {
+    await browser.close();
+  }
+});
+
 for (const prefix of ['', '/music']) {
   Deno.test(
     { name: `WebUI browser: admin settings at ${prefix}/`, ignore },
     async (t) => {
+      async function step(
+        name: string,
+        run: (context: Deno.TestContext) => Promise<void>,
+      ) {
+        assert(await t.step(name, run), name);
+      }
       const root = await Deno.makeTempDir({
         prefix: 'melofon-browser-settings-',
       });
@@ -412,7 +481,7 @@ for (const prefix of ['', '/music']) {
         await web.send('Page.navigate', { url: `${page}#/settings/overview` });
         await login(web, username, password);
 
-        await t.step('diagnostics and last administrator guard', async () => {
+        await step('diagnostics and last administrator guard', async () => {
           await see(web, '#screen-heading', 'Overview');
           await see(web, 'section[aria-label="Server"]', 'Listening addresses');
           await see(
@@ -436,7 +505,7 @@ for (const prefix of ['', '/music']) {
           await click(web, 'a.settings-back');
         });
 
-        await t.step(
+        await step(
           'create, edit, view and revoke sessions, reset password',
           async () => {
             await fill(web, `${addUser} [name=username]`, reader);
@@ -487,7 +556,7 @@ for (const prefix of ['', '/music']) {
         );
 
         const readerHash = await web.evaluate<string>('location.hash');
-        await t.step(
+        await step(
           'a concurrent settings edit is not silently overwritten; reset restores the default',
           async () => {
             const key = 'melofon.logPageRecords';
@@ -569,7 +638,7 @@ for (const prefix of ['', '/music']) {
           },
         );
 
-        await t.step(
+        await step(
           'plugin lifecycle, requested hosts only, and write-only secret set and clear',
           async () => {
             const form = 'form[aria-label="Plugin settings"]';
@@ -627,7 +696,7 @@ for (const prefix of ['', '/music']) {
           },
         );
 
-        await t.step(
+        await step(
           'path validation, publication-driven scan progress and problem table',
           async () => {
             await click(web, 'a[href="#/settings/libraries"]');
@@ -704,7 +773,7 @@ for (const prefix of ['', '/music']) {
           },
         );
 
-        await t.step(
+        await step(
           'library refreshes preserve drafts and clear removed selections',
           async (step) => {
             const folders = ['A', 'B', 'C'].map((name) =>
@@ -794,7 +863,7 @@ for (const prefix of ['', '/music']) {
           },
         );
 
-        await t.step(
+        await step(
           'review proposals and follow a published lyrics subset',
           async (step) => {
             const sampleFolder = `${root}/proposals`;
@@ -958,7 +1027,7 @@ for (const prefix of ['', '/music']) {
           },
         );
 
-        await t.step(
+        await step(
           'rescan protocol hats, protect WebUI, and show pending restart',
           async () => {
             await click(web, 'a[href="#/settings/hats"]');
@@ -973,23 +1042,29 @@ for (const prefix of ['', '/music']) {
               ),
             );
             await button(web, hats, 'Rescan hats');
-            const rows = `${hats} li`;
-            const ownRow = await web.evaluate<number>(
-              `Array.from(document.querySelectorAll(${
-                JSON.stringify(rows)
-              })).findIndex(el => el.querySelector('h3').textContent === 'owntone') + 1`,
-            );
-            assert(ownRow > 0);
-            const ownHat = `${rows}:nth-child(${ownRow})`;
-            await button(web, ownHat, 'Deactivate');
+            const ownHat = `[...document.querySelectorAll(${
+              JSON.stringify(ui)
+            })].find(el => el.querySelector('h3').textContent === 'owntone')`;
+            const toggle = (label: string) =>
+              web.clickElement(
+                `(${ownHat})?.querySelector('button')?.textContent.trim() === ${
+                  JSON.stringify(label)
+                } ? (${ownHat}).querySelector('button') : null`,
+                `${label} owntone hat`,
+              );
+            await toggle('Deactivate');
             await see(web, `${hats} [role=status]`, 'Restart Melofon');
-            await see(web, ownHat, 'Configured: disabled');
-            await button(web, ownHat, 'Activate');
-            await see(web, ownHat, 'Configured: enabled');
+            await web.poll(
+              `(${ownHat})?.textContent.includes('Configured: disabled')`,
+            );
+            await toggle('Activate');
+            await web.poll(
+              `(${ownHat})?.textContent.includes('Configured: enabled')`,
+            );
           },
         );
 
-        await t.step(
+        await step(
           'tail, filter, download, and confirm clearing the diagnostic log',
           async () => {
             const panel = 'section[aria-label="Diagnostic log"]';
@@ -1070,7 +1145,7 @@ for (const prefix of ['', '/music']) {
           },
         );
 
-        await t.step(
+        await step(
           'non-admin routes mount no admin requests, then typed deletion',
           async () => {
             await click(web, '.settings-nav a[href="#/settings"]');
@@ -1116,12 +1191,12 @@ for (const prefix of ['', '/music']) {
             assert(!added.includes(`${prefix}/api/v1/statistics`), added);
           },
         );
-        await t.step(
+        await step(
           'self-service profile, preferences, bookmarks, sessions and password',
           () =>
             verifyAccount(web, page, base, reader, resetPass),
         );
-        await t.step(
+        await step(
           'capture Account with sharing enabled, then verify typed deletion',
           async () => {
             await click(web, '.settings-account button');

@@ -26,20 +26,7 @@ const picker = '.playback-bar .player-picker';
 const heading = `${modal} h2`;
 
 async function button(f: ManagementFixture, label: string, scope = modal) {
-  const match = `[...document.querySelectorAll(${
-    q(`${scope} button`)
-  })].find(el => el.textContent.trim() === ${
-    q(label)
-  } && !el.disabled && !el.closest('details:not([open])') && el.getClientRects().length)`;
-  await f.browser.poll(`!!(${match})`);
-  await f.browser.evaluate(`(${match}).setAttribute('data-test-action', '')`);
-  try {
-    await f.click('[data-test-action]');
-  } finally {
-    await f.browser.evaluate(
-      `document.querySelector('[data-test-action]')?.removeAttribute('data-test-action'); true`,
-    );
-  }
+  await f.browser.click(`${scope} button`, label);
 }
 
 async function speakerRow(f: ManagementFixture, name: string): Promise<string> {
