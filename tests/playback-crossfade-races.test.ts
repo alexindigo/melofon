@@ -827,12 +827,15 @@ for (const cleanupRejects of [false, true]) {
 
 test('ready outgoing samples play while their decoder is stalled', async () => {
   const held = Promise.withResolvers<void>();
+  const heldProgress = Promise.withResolvers<void>();
   let buffered = 0n, blocked = false;
   const parts = [timelinePcm(44100 + 137), timelinePcm(44100 + 19, 2)];
   const f = await nativeHttpFixture({
     pcm: parts[0],
     additionalPcm: [parts[1]],
     crossfadeMs: () => 100,
+    beforeProgress: (source) =>
+      source === 2n ? heldProgress.promise : Promise.resolve(),
     async afterDecodedChunk(path, frames) {
       if (!path.endsWith('next-0.wav')) return;
       buffered += frames;
@@ -845,6 +848,7 @@ test('ready outgoing samples play while their decoder is stalled', async () => {
   try {
     const c = await timelineControl(f);
     await c.add();
+    const incomingId = f.playback.queueView().items[1].id;
     await c.command('play');
     await timelineUntil(
       'B decoder stalled after more than its incoming head',
@@ -884,10 +888,19 @@ test('ready outgoing samples play while their decoder is stalled', async () => {
         evidenceText({ player, receiver: scheduledCoverage(replay, throughMs) })
       }`,
     );
-    assert(
-      (await c.current()).positionMs >=
-        Math.floor(Number(available) * 1000 / 44100),
+    await timelineUntil(
+      'B is public while its progress polling is held',
+      () => f.playback.playerView().current?.id === incomingId,
     );
+    // Native progress has reached the boundary, but HTTP has not received
+    // B's progress sample. Keep the decoder stalled until HTTP observes it.
+    const positionMs = Math.floor(Number(available) * 1000 / 44100);
+    heldProgress.resolve();
+    await timelineUntil('HTTP publishes the stalled B position', async () => {
+      const current = await c.current();
+      return current.current?.entryId === String(incomingId) &&
+        current.positionMs >= positionMs;
+    });
     held.resolve();
     await timelineUntil(
       'resumed decoder and final tail drain',
@@ -899,6 +912,7 @@ test('ready outgoing samples play while their decoder is stalled', async () => {
       'resumed decoder plays the complete crossfaded stream',
     );
   } finally {
+    heldProgress.resolve();
     held.resolve();
     await f.close();
   }

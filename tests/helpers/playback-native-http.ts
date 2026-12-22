@@ -130,6 +130,8 @@ export async function nativeHttpFixture(options: {
   restore?: boolean;
   targetChecks?: boolean;
   completionPublication?: () => Promise<void>;
+  /** Hold reader progress independently of direct reads from `native`. */
+  beforeProgress?: (source: bigint) => Promise<void>;
   cutoffCapture?: Promise<void>;
   beforeCutoff?: (epoch: bigint, source: bigint) => Promise<void>;
   copyObserved?: (playerId: number) => void;
@@ -243,6 +245,12 @@ export async function nativeHttpFixture(options: {
         completions.push(result);
         return result;
       },
+      ...(options.beforeProgress && {
+        async progress(epoch, source) {
+          if (source !== undefined) await options.beforeProgress!(source);
+          return await stream.progress(epoch, source);
+        },
+      }),
       get epoch() {
         return stream.epoch;
       },
