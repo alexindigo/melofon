@@ -1,4 +1,4 @@
-import { assert, assertEquals } from '@std/assert';
+import { assert, assertEquals, assertRejects } from '@std/assert';
 import type {
   PlayerDetails,
   PlayerSummary,
@@ -493,10 +493,57 @@ export async function verifySpeakerManagement(
   await f.resize(320, 720);
   await open();
   await verifyDialogWidth(f);
+  await verifyLeftClippingRejected(f);
+  await verifyDialogWidth(f);
   await f.capture('speaker-manager-narrow');
   await close();
   await f.resize(1920, 1200);
   await f.escape();
+}
+
+async function verifyLeftClippingRejected(f: ManagementFixture) {
+  const dialog = `document.querySelector(${q(modal)})`;
+  const snapshot = await f.browser.evaluate<
+    { style: string | null; widths: number[] }
+  >(
+    `(() => {
+      const el = ${dialog};
+      const body = el.querySelector('.surface-body');
+      return {
+        style: el.getAttribute('style'),
+        widths: [el.clientWidth, el.scrollWidth, body.clientWidth, body.scrollWidth],
+      };
+    })()`,
+  );
+  try {
+    const shifted = await f.browser.evaluate<
+      { left: number; rightFits: boolean; widths: number[] }
+    >(
+      `(() => {
+        const el = ${dialog};
+        const body = el.querySelector('.surface-body');
+        el.style.translate = (-el.getBoundingClientRect().left - 20) + 'px';
+        const { left, right } = el.getBoundingClientRect();
+        return {
+          left, rightFits: right <= innerWidth,
+          widths: [el.clientWidth, el.scrollWidth, body.clientWidth, body.scrollWidth],
+        };
+      })()`,
+    );
+    assert(shifted.left < 0 && shifted.rightFits, 'only the left edge clips');
+    assertEquals(shifted.widths, snapshot.widths);
+    await assertRejects(
+      () => verifyDialogWidth(f),
+      Error,
+      'Speaker manager fits narrow viewport',
+    );
+  } finally {
+    await f.browser.evaluate(
+      snapshot.style === null
+        ? `${dialog}.removeAttribute('style')`
+        : `${dialog}.setAttribute('style', ${q(snapshot.style)})`,
+    );
+  }
 }
 
 async function verifyDialogWidth(f: ManagementFixture) {
@@ -523,7 +570,8 @@ async function verifyDialogWidth(f: ManagementFixture) {
       const {width,left,right} = el.getBoundingClientRect();
       return {width,left,right,client:el.clientWidth,scroll:el.scrollWidth};
     }
-    return {dialog:size(dialog),body:size(body),fits:dialog.getBoundingClientRect().right <= innerWidth};
+    const bounds = size(dialog);
+    return {dialog:bounds,body:size(body),fits:bounds.left >= 0 && bounds.right <= innerWidth};
   })()`);
   assert(
     narrow.fits && narrow.dialog.scroll <= narrow.dialog.client + 1 &&
