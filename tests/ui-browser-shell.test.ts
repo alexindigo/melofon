@@ -2,9 +2,11 @@ import { assert, assertAlmostEquals, assertEquals } from '@std/assert';
 import { decodeBase64 } from '@std/encoding/base64';
 import { startServer } from '../src/server.ts';
 import {
+  type BrowserIngress,
   browserIngress,
   browserTestsIgnored,
   chromium,
+  cleanupBrowserFixture,
 } from './helpers/browser.ts';
 import { reservePorts } from './helpers/ports.ts';
 
@@ -187,7 +189,7 @@ for (const prefix of ['', '/music']) {
     using sockets = reservePorts(3);
     const [port, own, ws] = sockets.ports;
     let server: Awaited<ReturnType<typeof startServer>> | undefined;
-    let stopIngress: (() => Promise<void>) | undefined;
+    let fixtureIngress: BrowserIngress | undefined;
     let browser: Browser | undefined;
     try {
       sockets.release();
@@ -205,7 +207,7 @@ for (const prefix of ['', '/music']) {
         },
       });
       assert(!server.setupMode);
-      stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+      fixtureIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
       const login = await sessionRequest(prefix, '/session', 'POST', {
         username,
         password,
@@ -369,17 +371,12 @@ for (const prefix of ['', '/music']) {
       );
       assertEquals(browser.exceptions, []);
     } finally {
-      try {
-        await browser?.close();
-      } finally {
-        // Close the upstream before stopping the test ingress.
-        try {
-          await server?.shutdown();
-        } finally {
-          await stopIngress?.();
-          await Deno.remove(root, { recursive: true });
-        }
-      }
+      await cleanupBrowserFixture(
+        root,
+        fixtureIngress,
+        () => browser?.close(),
+        () => server?.shutdown(),
+      );
     }
   });
 }

@@ -12,9 +12,11 @@ import type {
   QueuePage,
 } from '../web/src/protocol/types.ts';
 import {
+  type BrowserIngress,
   browserIngress,
   browserTestsIgnored,
   chromium,
+  cleanupBrowserFixture,
 } from './helpers/browser.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import {
@@ -1465,7 +1467,7 @@ for (const prefix of ['', '/music']) {
     using sockets = reservePorts(3);
     const [port, own, ws] = sockets.ports;
     let server: Awaited<ReturnType<typeof startServer>> | undefined;
-    let stopIngress: (() => Promise<void>) | undefined;
+    let fixtureIngress: BrowserIngress | undefined;
     let browser: Browser | undefined;
     let receiver: Awaited<ReturnType<typeof startFakeRaop>> | undefined;
     let kitchen: Awaited<ReturnType<typeof startFakeRaop>> | undefined;
@@ -1489,7 +1491,7 @@ for (const prefix of ['', '/music']) {
         },
       });
       assert(!server.setupMode);
-      stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+      fixtureIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
       const { key: token } = await api(prefix, observer)<{ key: string }>(
         '/session',
         'POST',
@@ -1836,21 +1838,17 @@ for (const prefix of ['', '/music']) {
       assertEquals(page.exceptions, []);
     } finally {
       // Close this fixture's observer pool before draining the owned ingress.
-      observer.close();
-      try {
-        await browser?.close();
-      } finally {
-        try {
-          await server?.shutdown();
-        } finally {
-          kitchen?.close();
-          receiver?.close();
-          await stopKitchenAdvertisement?.();
-          await stopAdvertisement?.();
-          await stopIngress?.();
-          await Deno.remove(root, { recursive: true });
-        }
-      }
+      await cleanupBrowserFixture(
+        root,
+        fixtureIngress,
+        () => observer.close(),
+        () => browser?.close(),
+        () => server?.shutdown(),
+        () => kitchen?.close(),
+        () => receiver?.close(),
+        () => stopKitchenAdvertisement?.(),
+        () => stopAdvertisement?.(),
+      );
     }
   });
 }

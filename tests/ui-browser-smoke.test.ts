@@ -3,9 +3,11 @@ import { decodeBase64 } from '@std/encoding/base64';
 import { createLogger } from '../src/logging.ts';
 import { startServer } from '../src/server.ts';
 import {
+  type BrowserIngress,
   browserIngress,
   browserTestsIgnored,
   chromium,
+  cleanupBrowserFixture,
 } from './helpers/browser.ts';
 import { createTestHttp } from './helpers/http.ts';
 import { reservePorts } from './helpers/ports.ts';
@@ -85,7 +87,7 @@ for (const prefix of ['', '/music']) {
   }, async () => {
     const root = await Deno.makeTempDir({ prefix: 'melofon-browser-ui-' });
     let browser: Browser | undefined;
-    let stopIngress: (() => Promise<void>) | undefined;
+    let fixtureIngress: BrowserIngress | undefined;
     let server: Awaited<ReturnType<typeof startServer>> | undefined;
     const publicHttp = createTestHttp(origin, { safetyMs: 30_000 });
     let exitCode: number | undefined;
@@ -129,7 +131,7 @@ for (const prefix of ['', '/music']) {
       const code = stdout.find((line) => line.includes('event=setup_code '))
         ?.match(/\bcode=([A-Z2-9-]+)/)?.[1];
       assert(code, 'Setup code must have been emitted to the server-only log');
-      stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+      fixtureIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
       if (prefix) {
         const redirect = await publicHttp.request(prefix, {
           redirect: 'manual',
@@ -196,16 +198,12 @@ for (const prefix of ['', '/music']) {
       ) assert(log.includes(entry), entry);
       await capture(browser, `${evidence}-shell`);
     } finally {
-      try {
-        await browser?.close();
-      } finally {
-        try {
-          await stopIngress?.();
-        } finally {
-          await server?.shutdown();
-          await Deno.remove(root, { recursive: true });
-        }
-      }
+      await cleanupBrowserFixture(
+        root,
+        fixtureIngress,
+        () => browser?.close(),
+        () => server?.shutdown(),
+      );
     }
   });
 }

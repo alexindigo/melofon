@@ -14,10 +14,11 @@ import type {
 } from '../web/src/protocol/types.ts';
 import type { VideoDiscovery } from '../web/src/protocol/video.ts';
 import {
+  type BrowserIngress,
   browserIngress,
   browserTestsIgnored,
   chromium,
-  closeBrowserIngress,
+  cleanupBrowserFixture,
 } from './helpers/browser.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
@@ -265,7 +266,7 @@ Deno.test({
 }, async () => {
   const root = await Deno.makeTempDir({ prefix: 'melofon-browser-sharing-' });
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
-  let stopIngress: (() => Promise<void>) | undefined;
+  let fixtureIngress: BrowserIngress | undefined;
   let browser: Browser | undefined;
   using ports = reservePorts(3);
   const [port, own, ws] = ports.ports;
@@ -286,7 +287,7 @@ Deno.test({
         MELOFON_AIRPLAY_MDNS: 'off',
       },
     });
-    stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    fixtureIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
     const page = browser = await chromium();
     await page.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,
@@ -522,15 +523,12 @@ Deno.test({
     );
     assertEquals(page.exceptions, []);
   } finally {
-    try {
-      await closeBrowserIngress(browser, stopIngress);
-    } finally {
-      try {
-        await server?.shutdown();
-      } finally {
-        await Deno.remove(root, { recursive: true });
-      }
-    }
+    await cleanupBrowserFixture(
+      root,
+      fixtureIngress,
+      () => browser?.close(),
+      () => server?.shutdown(),
+    );
   }
 });
 Deno.test({
@@ -542,7 +540,7 @@ Deno.test({
     prefix: 'melofon-browser-collections-',
   });
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
-  let stopIngress: (() => Promise<void>) | undefined;
+  let fixtureIngress: BrowserIngress | undefined;
   let browser: Browser | undefined;
   using ports = reservePorts(3);
   const [port, own, ws] = ports.ports;
@@ -562,7 +560,7 @@ Deno.test({
         MELOFON_AIRPLAY_MDNS: 'off',
       },
     });
-    stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    fixtureIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
     const page = browser = await chromium();
     await page.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,
@@ -739,15 +737,12 @@ Deno.test({
     );
     assertEquals(page.exceptions, []);
   } finally {
-    try {
-      await closeBrowserIngress(browser, stopIngress);
-    } finally {
-      try {
-        await server?.shutdown();
-      } finally {
-        await Deno.remove(root, { recursive: true });
-      }
-    }
+    await cleanupBrowserFixture(
+      root,
+      fixtureIngress,
+      () => browser?.close(),
+      () => server?.shutdown(),
+    );
   }
 });
 
@@ -758,7 +753,7 @@ Deno.test({
 }, async () => {
   const root = await Deno.makeTempDir({ prefix: 'melofon-browser-videos-' });
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
-  let stopIngress: (() => Promise<void>) | undefined;
+  let fixtureIngress: BrowserIngress | undefined;
   let browser: Browser | undefined;
   using ports = reservePorts(3);
   const [port, own, ws] = ports.ports;
@@ -826,7 +821,7 @@ Deno.test({
         MELOFON_AIRPLAY_MDNS: 'off',
       },
     });
-    stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    fixtureIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
     const page = browser = await chromium();
     await page.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,
@@ -903,15 +898,12 @@ Deno.test({
     await page.poll(`!${element}`);
     assertEquals(page.exceptions, []);
   } finally {
-    try {
-      await closeBrowserIngress(browser, stopIngress);
-    } finally {
-      try {
-        await server?.shutdown();
-      } finally {
-        await Deno.remove(root, { recursive: true });
-      }
-    }
+    await cleanupBrowserFixture(
+      root,
+      fixtureIngress,
+      () => browser?.close(),
+      () => server?.shutdown(),
+    );
   }
 });
 
@@ -988,7 +980,7 @@ Deno.test({
 }, async () => {
   const root = await Deno.makeTempDir({ prefix: 'melofon-browser-radio-' });
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
-  let stopIngress: (() => Promise<void>) | undefined;
+  let fixtureIngress: BrowserIngress | undefined;
   let browser: Browser | undefined;
   let receiver: Awaited<ReturnType<typeof radioReceiver>> | undefined;
   let stream: Deno.HttpServer | undefined;
@@ -1040,7 +1032,7 @@ Deno.test({
         MELOFON_AIRPLAY_MDNS: 'off',
       },
     });
-    stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    fixtureIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
     const page = browser = await chromium();
     await page.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,
@@ -1225,17 +1217,14 @@ Deno.test({
     );
     assertEquals(page.exceptions, []);
   } finally {
-    try {
-      await closeBrowserIngress(browser, stopIngress);
-    } finally {
-      try {
-        await server?.shutdown();
-      } finally {
-        receiver?.close();
-        await stream?.shutdown();
-        await Deno.remove(root, { recursive: true });
-      }
-    }
+    await cleanupBrowserFixture(
+      root,
+      fixtureIngress,
+      () => browser?.close(),
+      () => server?.shutdown(),
+      () => receiver?.close(),
+      () => stream?.shutdown(),
+    );
   }
 });
 
@@ -1272,7 +1261,7 @@ Deno.test({
   );
   const feedUrl = `${origin}:${feed.addr.port}/feed.xml`;
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
-  let stopIngress: (() => Promise<void>) | undefined;
+  let fixtureIngress: BrowserIngress | undefined;
   let browser: Browser | undefined;
   using ports = reservePorts(3);
   const [port, own, ws] = ports.ports;
@@ -1291,7 +1280,7 @@ Deno.test({
         MELOFON_AIRPLAY_MDNS: 'off',
       },
     });
-    stopIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
+    fixtureIngress = await browserIngress(`http://127.0.0.1:${port}`, root);
     const page = browser = await chromium();
     await page.send('Page.navigate', { url: `${origin}/#/podcasts` });
     await page.send('Emulation.setDeviceMetricsOverride', {
@@ -1402,15 +1391,12 @@ Deno.test({
     assertEquals(page.exceptions, []);
   } finally {
     releaseEnclosure.resolve();
-    try {
-      await closeBrowserIngress(browser, stopIngress);
-    } finally {
-      try {
-        await server?.shutdown();
-      } finally {
-        await feed.shutdown();
-        await Deno.remove(root, { recursive: true });
-      }
-    }
+    await cleanupBrowserFixture(
+      root,
+      fixtureIngress,
+      () => browser?.close(),
+      () => server?.shutdown(),
+      () => feed.shutdown(),
+    );
   }
 });

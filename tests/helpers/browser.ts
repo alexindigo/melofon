@@ -2,14 +2,35 @@ import { assert } from '@std/assert';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export async function closeBrowserIngress(
-  browser: { close(): Promise<void> } | undefined,
-  stopIngress: (() => Promise<void>) | undefined,
+export interface BrowserIngress {
+  stop(): Promise<void>;
+  waitForExit(): Promise<void>;
+}
+
+/** Run each teardown step, but never remove data an owned ingress may still use. */
+export async function cleanupBrowserFixture(
+  root: string,
+  ingress: BrowserIngress | undefined,
+  ...release: (() => unknown)[]
 ): Promise<void> {
-  try {
-    await browser?.close();
-  } finally {
-    await stopIngress?.();
+  const failures: unknown[] = [];
+  async function attempt(step: () => unknown): Promise<boolean> {
+    try {
+      await step();
+      return true;
+    } catch (error) {
+      failures.push(error);
+      return false;
+    }
+  }
+  for (const step of release) await attempt(step);
+  await attempt(() => ingress?.stop());
+  if (await attempt(() => ingress?.waitForExit())) {
+    await attempt(() => Deno.remove(root, { recursive: true }));
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length) {
+    throw new AggregateError(failures, 'Browser fixture cleanup failed');
   }
 }
 
@@ -33,17 +54,54 @@ export async function browserTestsIgnored() {
   }
 }
 
+async function processStart(pid: number): Promise<string | undefined> {
+  try {
+    const stat = await Deno.readTextFile(`/proc/${pid}/stat`);
+    // The parenthesized command name may contain spaces. Fields after it
+    // start at field 3 (state); field 22 records the process start time.
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/);
+    assert(fields[19], `Cannot identify nginx PID ${pid}`);
+    return fields[0] === 'Z' || fields[0] === 'X' ? undefined : fields[19];
+  } catch (error) {
+    if (!(error instanceof Deno.errors.NotFound)) throw error;
+  }
+}
+
+async function ingressPid(path: string): Promise<number | undefined> {
+  try {
+    const text = (await Deno.readTextFile(path)).trim();
+    if (!text) return undefined;
+    const pid = Number(text);
+    assert(Number.isSafeInteger(pid) && pid > 1, 'Invalid nginx PID');
+    return pid;
+  } catch (error) {
+    if (!(error instanceof Deno.errors.NotFound)) throw error;
+  }
+}
+
+async function waitForIngress(
+  condition: () => Promise<boolean>,
+  message: string,
+): Promise<void> {
+  const deadline = Date.now() + 5000;
+  while (!await condition()) {
+    assert(Date.now() < deadline, message);
+    await sleep(20);
+  }
+}
+
 // Public HTTP ingress without rewriting URLs or injecting credentials.
 export async function browserIngress(
   origin: string,
   root: string,
   locations = '',
-) {
+): Promise<BrowserIngress> {
   const config = `${root}/nginx.conf`;
+  const pidFile = `${root}/nginx.pid`;
   await Deno.writeTextFile(
     config,
     `
-pid ${root}/nginx.pid;
+pid ${pidFile};
 error_log ${root}/nginx-error.log;
 user tester;
 worker_processes 1;
@@ -73,24 +131,35 @@ http {
   const args = ['-n', 'nginx', '-p', root, '-c', config];
   const start = await new Deno.Command('sudo', { args }).output();
   assert(start.success, new TextDecoder().decode(start.stderr));
-  return async function stopIngress() {
-    // Assertions are finished. Don't wait for outstanding media or WebSocket
-    // traffic to drain before releasing this fixture's listener.
-    const stop = await new Deno.Command('sudo', {
-      args: [...args, '-s', 'stop'],
-    }).output();
-    assert(stop.success, new TextDecoder().decode(stop.stderr));
-    const deadline = Date.now() + 5000;
-    while (true) {
-      try {
-        await Deno.stat(`${root}/nginx.pid`);
-      } catch (error) {
-        if (error instanceof Deno.errors.NotFound) break;
-        throw error;
-      }
-      assert(Date.now() < deadline, 'owned nginx stopped');
-      await sleep(20);
-    }
+  let pid: number | undefined;
+  await waitForIngress(
+    async () => !!(pid = await ingressPid(pidFile)),
+    'nginx wrote its PID',
+  );
+  assert(pid);
+  const started = await processStart(pid);
+  assert(started, 'owned nginx started');
+  const ownedPid = pid;
+  const isRunning = async () => await processStart(ownedPid) === started;
+  return {
+    async stop() {
+      // The control command reads the PID file itself. Never use it when its
+      // target is no longer the process this fixture started.
+      assert(
+        await ingressPid(pidFile) === ownedPid && await isRunning(),
+        'No owned nginx to stop at the recorded PID',
+      );
+      // Don't drain outstanding media or WebSocket traffic after assertions.
+      const stop = await new Deno.Command('sudo', {
+        args: [...args, '-s', 'stop'],
+      }).output();
+      assert(stop.success, new TextDecoder().decode(stop.stderr));
+    },
+    waitForExit: () =>
+      waitForIngress(
+        async () => !await isRunning(),
+        `Owned nginx PID ${ownedPid} is still running; keeping ${root}`,
+      ),
   };
 }
 

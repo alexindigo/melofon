@@ -3,9 +3,11 @@ import { decodeBase64 } from '@std/encoding/base64';
 import { Muxer } from 'node-av';
 import { apiFixture } from './helpers/api.ts';
 import {
+  type BrowserIngress,
   browserIngress,
   browserTestsIgnored,
   chromium,
+  cleanupBrowserFixture,
 } from './helpers/browser.ts';
 import { videoFixture } from './helpers/video-fixture.ts';
 import { createLibraries } from '../src/libraries.ts';
@@ -164,7 +166,7 @@ for (const prefix of ['', '/music']) {
         };
       },
     });
-    let stopIngress: (() => Promise<void>) | undefined;
+    let fixtureIngress: BrowserIngress | undefined;
     let player: Awaited<ReturnType<typeof chromium>> | undefined;
     let observer: Awaited<ReturnType<typeof chromium>> | undefined;
     const hls = holdColdHls(`${f.cfg.dataDir}/hls`);
@@ -189,7 +191,7 @@ for (const prefix of ['', '/music']) {
       });
       const song = songs.find((s) => !s.isVideo)!;
       const video = songs.find((s) => s.isVideo)!;
-      stopIngress = await ingress(f.origin, root);
+      fixtureIngress = await ingress(f.origin, root);
       player = await chromium();
       observer = await chromium();
       for (const browser of [player, observer]) {
@@ -443,19 +445,21 @@ for (const prefix of ['', '/music']) {
         })`),
         );
       }
-      if (stopIngress) {
+      if (fixtureIngress) {
         console.log(await Deno.readTextFile(`${root}/requests.log`));
       }
       throw error;
     } finally {
-      hls.close();
-      await observer?.close();
-      await player?.close();
-      await stopIngress?.();
-      await playback.close();
-      await media.close();
-      await f.close();
-      await Deno.remove(root, { recursive: true });
+      await cleanupBrowserFixture(
+        root,
+        fixtureIngress,
+        () => hls.close(),
+        () => observer?.close(),
+        () => player?.close(),
+        () => playback.close(),
+        () => media.close(),
+        () => f.close(),
+      );
     }
   });
 }
