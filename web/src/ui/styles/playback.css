@@ -54,9 +54,6 @@
     inline-size: var(--transport-glyph-size);
     block-size: var(--transport-glyph-size);
   }
-  .transport.is-expanded [aria-pressed] {
-    color: var(--accent);
-  }
   .transport.is-expanded .transport-play {
     inline-size: var(--control-size);
     block-size: var(--control-size);

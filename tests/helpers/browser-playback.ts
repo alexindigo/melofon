@@ -839,12 +839,11 @@ async function verifyExpandedTransport(f: CompactFixture, expanded: string) {
     iconOnly: boolean;
     pauseBackground: string;
     larger: boolean;
-    accentModes: boolean;
     aligned: boolean;
   }>(`(() => {
     const overlay = document.querySelector(${q(expanded)});
     const controls = [...overlay.querySelectorAll('.expanded-transport button')];
-    const [shuffle, , pause, , repeat, lyrics] = controls;
+    const [, , pause, , , lyrics] = controls;
     const title = overlay.querySelector('.expanded-track h3');
     const center = rect => rect.y + rect.height / 2;
     return {
@@ -854,8 +853,6 @@ async function verifyExpandedTransport(f: CompactFixture, expanded: string) {
       pauseBackground: getComputedStyle(pause).backgroundColor,
       larger: pause.querySelector('svg').getBoundingClientRect().width >
         document.querySelector('.playback-bar .transport-play svg').getBoundingClientRect().width,
-      accentModes: [shuffle, repeat].every(button =>
-        getComputedStyle(button).color === getComputedStyle(overlay.querySelector('.player-picker > .icon')).color),
       aligned: controls.every(button => Math.abs(center(button.getBoundingClientRect()) -
         center(pause.getBoundingClientRect())) < 0.5),
     };
@@ -865,8 +862,60 @@ async function verifyExpandedTransport(f: CompactFixture, expanded: string) {
   assert(geometry.iconOnly, 'Lyrics is an accessible icon-only button');
   assert(geometry.larger, 'expanded transport glyphs are larger than the bar');
   assertEquals(geometry.pauseBackground, 'rgba(0, 0, 0, 0)');
-  assert(geometry.accentModes, 'expanded shuffle and repeat are accent blue');
   assert(geometry.aligned, 'expanded transport and Lyrics share a centerline');
+}
+
+async function verifyExpandedModeColors(f: CompactFixture, expanded: string) {
+  const { browser } = f;
+  const transport = `${expanded} .transport.is-expanded`;
+  const shuffle = `${transport} button[aria-label="Shuffle"]`;
+  const repeat = `${transport} button[aria-label^="Repeat:"]`;
+  const colors = () =>
+    browser.evaluate<{
+      shuffle: string;
+      repeat: string;
+      accent: string;
+      foreground: string;
+    }>(`(() => {
+    const color = selector => getComputedStyle(document.querySelector(selector)).color;
+    return {
+      shuffle: color(${q(shuffle)}),
+      repeat: color(${q(repeat)}),
+      accent: color(${q(`${expanded} .player-picker > .icon`)}),
+      foreground: color(${q(transport)}),
+    };
+  })()`);
+
+  for (const selector of [shuffle, repeat]) {
+    await browser.poll(`${field(selector, 'aria-pressed')} === 'false'`);
+  }
+  await f.capture('expanded-modes-off');
+  const off = await colors();
+
+  for (const selector of [shuffle, repeat]) {
+    await f.click(`${selector}:enabled`);
+    await browser.poll(`${field(selector, 'aria-pressed')} === 'true'`);
+  }
+  await browser.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: 0,
+    y: 0,
+  });
+  await f.capture('expanded-modes-on');
+  const on = await colors();
+
+  await f.click(`${shuffle}:enabled`);
+  await browser.poll(`${field(shuffle, 'aria-pressed')} === 'false'`);
+  for (const mode of ['single', 'off']) {
+    await f.click(`${repeat}:enabled`);
+    await browser.poll(
+      `${field(repeat, 'aria-label')} === ${q(`Repeat: ${mode}`)}`,
+    );
+  }
+
+  assert(off.accent !== off.foreground, 'active and inactive colors differ');
+  assertEquals([off.shuffle, off.repeat], [off.foreground, off.foreground]);
+  assertEquals([on.shuffle, on.repeat], [on.accent, on.accent]);
 }
 
 export async function verifyExpanded(f: CompactFixture) {
@@ -1147,6 +1196,7 @@ export async function verifyExpanded(f: CompactFixture) {
   );
   await f.capture('expanded');
   await verifyExpandedTransport(f, expanded);
+  await verifyExpandedModeColors(f, expanded);
   const compactWidths = [500, 320];
   try {
     for (const width of compactWidths) {
