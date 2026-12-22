@@ -288,6 +288,57 @@ export async function verifyManagePlayers(
       q(picker)
     })`,
   );
+
+  const createPlayer = async (name: string) =>
+    (await f.request<{ player: PlayerDetails }>('/players', 'POST', { name }))
+      .player;
+  const lobby = await createPlayer('Lobby');
+  const sunroom = await createPlayer('Sunroom');
+  const panel = '.player-picker-panel:popover-open';
+  await f.click(picker);
+  await button(f, lobby.name, panel);
+  await f.text(picker, lobby.name);
+  await f.click(picker);
+  await button(f, 'Manage players...', panel);
+  await choose(f, 'Player to manage', sunroom.id);
+  await browser.poll(`document.querySelector(${q(name)})?.value === 'Sunroom'`);
+  await browser.evaluate(`(() => {
+    const input = document.querySelector(${q(name)});
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await f.fill(name, 'Sunroom draft');
+
+  await f.request(`/players/${sunroom.id}`, 'PATCH', { crossfadeMs: 2500 });
+  await browser.poll(`document.querySelector(${q(seconds)})?.value === '2.5'`);
+  assertEquals(
+    await browser.evaluate(`document.querySelector(${q(name)}).value`),
+    'Sunroom draft',
+  );
+
+  // A different playback selection is not a change of management target.
+  await f.request(`/players/${lobby.id}`, 'DELETE');
+  await f.text(picker, home.name);
+  assertEquals(
+    await browser.evaluate(`document.querySelector(${q(name)}).value`),
+    'Sunroom draft',
+  );
+
+  // Only now does the list invalidation replace the managed player.
+  await f.request(`/players/${sunroom.id}`, 'DELETE');
+  await f.text(`${modal} .select-label`, home.name);
+  await browser.poll(
+    `document.querySelector(${q(name)})?.value === ${q(home.name)}`,
+  );
+  assert(
+    await browser.evaluate(
+      `document.querySelector(${
+        q(`${modal} .manager-section button[type=submit]`)
+      })?.disabled`,
+    ),
+  );
+  await f.escape();
+  await browser.poll(`!document.querySelector(${q(modal)})`);
 }
 
 async function fakePairing(f: ManagementFixture, path: string) {
