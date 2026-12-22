@@ -4,12 +4,15 @@ import {
   createLocalPlayer,
   replayGain,
 } from '../web/src/client/local-player.ts';
-import { createPlaybackReporter } from '../web/src/client/playback-reporter.ts';
+import {
+  createPlaybackLeadership,
+  createPlaybackReporter,
+} from '../web/src/client/playback-reporter.ts';
 import { createSavedQueue } from '../web/src/client/saved-queue.ts';
 import { ApiError } from '../web/src/protocol/errors.ts';
 import type { Song } from '../web/src/protocol/types.ts';
 import { playbackChannels, playbackClock } from './helpers/local-playback.ts';
-import { playbackFixture } from './helpers/web-playback.ts';
+import { playbackFixture, settled } from './helpers/web-playback.ts';
 
 Deno.test('browser registers playable profiles once per session only when absent', async () => {
   const fixture = playbackFixture();
@@ -56,7 +59,11 @@ const song = {
   artwork: null,
 } as Song;
 
-async function localQueueFixture() {
+async function localQueueFixture(
+  resolveReferences: Parameters<
+    typeof createLocalPlayer
+  >[0]['resolveReferences'] = () => Promise.resolve(['a']),
+) {
   const fixture = playbackFixture();
   const clock = playbackClock();
   const channel = playbackChannels();
@@ -101,7 +108,7 @@ async function localQueueFixture() {
     tabId: 'a',
     capabilitiesReady: () => Promise.resolve(),
     readSong: (id) => Promise.resolve({ ...song, id }),
-    resolveReferences: () => Promise.resolve(['a']),
+    resolveReferences,
     gainMode: () => 'off',
     random: () => 0,
     reportError(error) {
@@ -225,6 +232,151 @@ Deno.test('shuffle only starts a new visited cycle when its wrap is saved', asyn
     await target.setRepeat('off');
     await target.command('next');
     assertEquals(fixture.currentIndex, 1);
+  } finally {
+    fixture.dispose();
+  }
+});
+
+async function peerCanClaim(
+  fixture: Awaited<ReturnType<typeof localQueueFixture>>,
+) {
+  const peer = createPlaybackLeadership(
+    fixture.channel(),
+    'z',
+    fixture.clock,
+    () => {},
+  );
+  try {
+    const claiming = peer.acquire();
+    await settled();
+    fixture.clock.tick(150);
+    return await claiming;
+  } finally {
+    peer.close();
+  }
+}
+
+const references = [{ kind: 'song', id: 'a' }] as const;
+
+for (
+  const mode of [
+    'empty',
+    'reference error',
+    'canceled',
+    'conflict',
+    'write error',
+  ] as const
+) {
+  Deno.test(`local enqueue releases its idle playback claim after ${mode}`, async () => {
+    const reading = Promise.withResolvers<AbortSignal>();
+    const ids = Promise.withResolvers<string[]>();
+    const abort = new AbortController();
+    const fixture = await localQueueFixture(async (_, signal) => {
+      reading.resolve(signal);
+      return await ids.promise;
+    });
+    try {
+      const enqueue = fixture.target.captureQueueTarget()!;
+      const action = enqueue(references, { startPlaying: true }, abort.signal);
+      await settled();
+      fixture.clock.tick(150);
+      const signal = await reading.promise;
+      assertEquals(await peerCanClaim(fixture), false);
+      if (mode === 'empty') ids.resolve([]);
+      else if (mode === 'reference error') ids.reject(new Error('Read failed'));
+      else {
+        if (mode === 'canceled') {
+          abort.abort();
+          assertEquals(signal.aborted, true);
+        } else {
+          fixture.writeOnce((request) =>
+            request.reject(
+              mode === 'conflict'
+                ? new ApiError(409, { code: 'queue_conflict' })
+                : new Error('Write failed'),
+            )
+          );
+        }
+        ids.resolve(['a']);
+      }
+      await assertRejects(
+        () => action,
+        Error,
+        {
+          empty: 'No songs',
+          'reference error': 'Read failed',
+          canceled: 'aborted',
+          conflict: 'changed elsewhere',
+          'write error': 'Write failed',
+        }[mode],
+      );
+      assertEquals(fixture.playing, false);
+      assertEquals(await peerCanClaim(fixture), true);
+    } finally {
+      fixture.dispose();
+    }
+  });
+}
+
+Deno.test('failed local enqueue leaves established playback in control', async () => {
+  const fixture = await localQueueFixture(() => Promise.resolve([]));
+  try {
+    const start = fixture.target.command('play');
+    fixture.clock.tick(150);
+    await start;
+    const enqueue = fixture.target.captureQueueTarget()!;
+    await assertRejects(
+      () => enqueue(references, { startPlaying: true }),
+      Error,
+      'No songs',
+    );
+    assertEquals(fixture.playing, true);
+    assertEquals(await peerCanClaim(fixture), false);
+  } finally {
+    fixture.dispose();
+  }
+});
+
+Deno.test('failed local enqueue cannot revoke its newer in-flight successor claim', async () => {
+  const reads = [0, 1].map(() => ({
+    started: Promise.withResolvers<void>(),
+    ids: Promise.withResolvers<string[]>(),
+  }));
+  let called = 0;
+  const fixture = await localQueueFixture(() => {
+    const { started, ids } = reads[called++];
+    started.resolve();
+    return ids.promise;
+  });
+  try {
+    const enqueue = fixture.target.captureQueueTarget()!;
+    const old = enqueue(references, { startPlaying: true });
+    await settled();
+    fixture.clock.tick(150);
+    await reads[0].started.promise;
+    const successor = enqueue(references, { startPlaying: true });
+    await reads[1].started.promise;
+    reads[0].ids.reject(new Error('Read failed'));
+    await assertRejects(() => old, Error, 'Read failed');
+    assertEquals(await peerCanClaim(fixture), false);
+    reads[1].ids.resolve(['a']);
+    await successor;
+    assertEquals(fixture.playing, true);
+    assertEquals(await peerCanClaim(fixture), false);
+  } finally {
+    fixture.dispose();
+  }
+});
+
+Deno.test('failed idle navigation also releases its playback claim', async () => {
+  const fixture = await localQueueFixture();
+  try {
+    fixture.writeOnce((request) => request.reject(new Error('Write failed')));
+    const next = fixture.target.command('next');
+    await settled();
+    fixture.clock.tick(150);
+    await assertRejects(() => next, Error, 'Write failed');
+    assertEquals(await peerCanClaim(fixture), true);
   } finally {
     fixture.dispose();
   }
