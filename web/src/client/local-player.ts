@@ -30,6 +30,8 @@ import { createState, type StateFactory } from './state.ts';
 
 export const localPlayerId = 'this-browser';
 const pageSize = 50;
+type ShuffleProgress = { history: readonly string[]; visited: Set<string> };
+type Navigation = { next: SavedOccurrence; progress?: ShuffleProgress };
 const emptyPlayer: PlaybackDetails = {
   id: localPlayerId,
   current: null,
@@ -136,8 +138,7 @@ export function createLocalPlayer(ports: {
   let intent = 0;
   let reads = new Map<string, Promise<Song>>();
   let cancelSave: (() => void) | undefined;
-  let history: string[] = [];
-  let visited = new Set<string>();
+  let shuffle: ShuffleProgress = { history: [], visited: new Set() };
 
   function applies(at = lifetime) {
     return !!at && at === lifetime && generation === api.generation;
@@ -275,8 +276,7 @@ export function createLocalPlayer(ports: {
     saved.reset();
     active = undefined;
     reads = new Map();
-    history = [];
-    visited = new Set();
+    shuffle = { history: [], visited: new Set() };
     view.update({
       visible: false,
       dragging: null,
@@ -376,7 +376,7 @@ export function createLocalPlayer(ports: {
       await audio.play();
       if (!owns()) return;
       update({ state: 'playing' });
-      visited.add(entry.id);
+      if (store.state.player?.isShuffleEnabled) shuffle.visited.add(entry.id);
       report('playing');
       scheduleSave();
     } catch (error) {
@@ -406,39 +406,61 @@ export function createLocalPlayer(ports: {
     return persist(true);
   }
 
-  function nextOccurrence(
+  function planNavigation(
     previous: boolean,
     ended: boolean,
-  ): SavedOccurrence | undefined {
+  ): Navigation | undefined {
     const { entries, currentIndex } = saved.state;
     const player = store.state.player;
     if (!player || !entries.length) return;
-    if (ended && player.repeat === 'single') return entries[currentIndex];
+    if (ended && player.repeat === 'single') {
+      const next = entries[currentIndex];
+      if (next) return { next };
+      return;
+    }
     if (player.isShuffleEnabled) {
+      const { history, visited } = shuffle;
       if (previous) {
-        while (history.length) {
-          const id = history.pop();
-          const found = entries.find((entry) => entry.id === id);
-          if (found) return found;
+        for (let i = history.length - 1; i >= 0; i--) {
+          const next = entries.find((entry) => entry.id === history[i]);
+          if (next) {
+            return {
+              next,
+              progress: { history: history.slice(0, i), visited },
+            };
+          }
         }
         return;
       }
       let choices = entries.filter((entry) =>
         entry !== active && !visited.has(entry.id)
       );
-      if (!choices.length && player.repeat === 'all') {
-        visited = new Set();
+      const wraps = !choices.length && player.repeat === 'all';
+      if (wraps) {
         choices = entries.length === 1
           ? entries
           : entries.filter((entry) => entry !== active);
       }
-      return choices[Math.floor(ports.random() * choices.length)];
+      const next = choices[Math.floor(ports.random() * choices.length)];
+      if (next) {
+        return {
+          next,
+          progress: {
+            history: active && active !== next
+              ? [...history, active.id]
+              : history,
+            visited: wraps ? new Set() : visited,
+          },
+        };
+      }
+      return;
     }
     const index = currentIndex + (previous ? -1 : 1);
-    return entries[index] ??
+    const next = entries[index] ??
       (player.repeat === 'all'
         ? entries[previous ? entries.length - 1 : 0]
         : undefined);
+    if (next) return { next };
   }
 
   async function advance(previous = false, ended = false) {
@@ -446,8 +468,9 @@ export function createLocalPlayer(ports: {
     const requested = intent;
     await saved.idle();
     if (!isIntent(at, requested)) return;
-    const next = nextOccurrence(previous, ended);
-    if (!next) {
+    const initialShuffle = shuffle;
+    const navigation = planNavigation(previous, ended);
+    if (!navigation) {
       if (ended) {
         await persist(true);
         if (isIntent(at, requested)) {
@@ -457,17 +480,18 @@ export function createLocalPlayer(ports: {
       }
       return;
     }
+    const { next, progress } = navigation;
     if (!await acquire(at, requested)) return;
     const { entries } = saved.state;
     const index = entries.indexOf(next);
     if (index < 0) return;
-    const prior = active;
     if (
       await saved.write({ entries, currentIndex: index, positionMs: 0 }) !==
         'applied' ||
       !isIntent(at, requested) || !election?.held || active !== next
     ) return;
-    if (!previous && prior && prior !== next) history.push(prior.id);
+    // A mode change can reset shuffle while the write is in flight.
+    if (progress && shuffle === initialShuffle) shuffle = progress;
     void stop();
     prepareGain();
     await play(0);
@@ -745,8 +769,7 @@ export function createLocalPlayer(ports: {
     seek,
     captureQueueTarget,
     setShuffle(enabled) {
-      history = [];
-      visited = new Set(active ? [active.id] : []);
+      shuffle = { history: [], visited: new Set(active ? [active.id] : []) };
       update({ isShuffleEnabled: enabled });
       hydrate();
       return Promise.resolve();
