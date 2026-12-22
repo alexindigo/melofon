@@ -13,27 +13,6 @@ import { reservePorts } from './helpers/ports.ts';
 type Browser = Awaited<ReturnType<typeof chromium>>;
 const origin = 'http://melofon.home';
 
-async function clickCreate(browser: Browser) {
-  const point = await browser.evaluate<{ x: number; y: number }>(`(() => {
-    const button = document.querySelector('button[type=submit]');
-    button.scrollIntoView({ block: 'nearest' });
-    const box = button.getBoundingClientRect();
-    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-  })()`);
-  await browser.send('Input.dispatchMouseEvent', {
-    ...point,
-    type: 'mousePressed',
-    button: 'left',
-    clickCount: 1,
-  });
-  await browser.send('Input.dispatchMouseEvent', {
-    ...point,
-    type: 'mouseReleased',
-    button: 'left',
-    clickCount: 1,
-  });
-}
-
 async function capture(browser: Browser, name: string) {
   const dir = Deno.env.get('TMPDIR');
   if (!dir) return;
@@ -164,7 +143,7 @@ for (const prefix of ['', '/music']) {
         document.querySelector('form').elements.namedItem(name).value = value;
       }`,
       );
-      await clickCreate(browser);
+      await browser.click('button[type=submit]');
       await browser.poll(
         `document.getElementById('setup-status')?.textContent.includes('Waiting for Melofon to restart')`,
       );

@@ -1,6 +1,66 @@
 import { assert } from '@std/assert';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const browserWaitMs = 20_000;
+const clickBinding = '__melofonBrowserClickDelivered';
+
+// CDP mouse commands only take coordinates. At capture time the native event
+// has a target, and the renderer can check both its identity and the current
+// hit in the same turn before the application receives it.
+const prepareClick = `function prepareClick(find) {
+  window.__melofonBrowserFinishClick?.();
+  function resolve() {
+    const el = find();
+    return el?.isConnected && !el.matches(':disabled') &&
+        getComputedStyle(el).visibility === 'visible'
+      ? el
+      : null;
+  }
+  const target = resolve();
+  if (!target) return null;
+  target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+  const box = target.getBoundingClientRect();
+  const x = Math.floor((box.left + box.right) / 2);
+  const y = Math.floor((box.top + box.bottom) / 2);
+  if (!box.width || !box.height || !target.contains(document.elementFromPoint(x, y))) return null;
+
+  const listeners = new AbortController();
+  let result = 'no pointer event';
+  let pressed = false;
+  let failure;
+  function finish() {
+    listeners.abort();
+    delete window.__melofonBrowserFinishClick;
+    return failure ?? result;
+  }
+  window.__melofonBrowserFinishClick = finish;
+  function guard(event) {
+    if (!event.isTrusted || event.button !== 0) return;
+    if (!failure) {
+      const hitsTarget = resolve() === target && target.contains(event.target) &&
+        target.contains(document.elementFromPoint(event.clientX, event.clientY));
+      if (event.type === 'pointerdown' && hitsTarget) pressed = true;
+      if (!pressed || !hitsTarget) {
+        failure = pressed ? 'target changed during ' + event.type : 'missed before press';
+      }
+    }
+    if (failure) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (event.type === 'click') {
+      finish();
+      window.${clickBinding}('clicked');
+    } else {
+      result = event.type + ' reached target without a click';
+    }
+  }
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+    window.addEventListener(type, guard, { capture: true, signal: listeners.signal });
+  }
+  return { x, y };
+}`;
 
 export async function closeBrowserIngress(
   browser: { close(): Promise<void> } | undefined,
@@ -122,33 +182,76 @@ export async function chromium() {
     reject: (error: Error) => void;
   }>();
   let id = 0;
-  const targetErrors = new Map<string | undefined, unknown[]>();
+  const targetEvents = new Map<
+    string | undefined,
+    (message: {
+      method: string;
+      params: Record<string, unknown>;
+    }) => void
+  >();
   async function send<T>(
     method: string,
     params = {},
     sessionId?: string,
+    signal?: AbortSignal,
   ): Promise<T> {
+    signal?.throwIfAborted();
     assert(ws?.readyState === WebSocket.OPEN, 'CDP is connected');
     const requestId = ++id;
     const result = new Promise<unknown>((resolve, reject) => {
       pending.set(requestId, { resolve, reject });
-      ws!.send(JSON.stringify({ id: requestId, method, params, sessionId }));
     });
+    function abort() {
+      pending.get(requestId)?.reject(signal!.reason);
+    }
+    signal?.addEventListener('abort', abort, { once: true });
     const timer = setTimeout(() => {
       pending.get(requestId)?.reject(new Error(`CDP timeout: ${method}`));
-      pending.delete(requestId);
-    }, 20000);
+    }, browserWaitMs);
     try {
+      ws!.send(JSON.stringify({ id: requestId, method, params, sessionId }));
       return await result as T;
     } finally {
       clearTimeout(timer);
+      pending.delete(requestId);
+      signal?.removeEventListener('abort', abort);
     }
   }
   function tab(sessionId?: string) {
     const exceptions: unknown[] = [];
-    targetErrors.set(sessionId, exceptions);
-    function dispatch<T>(method: string, params = {}) {
-      return send<T>(method, params, sessionId);
+    const unexpectedDialog = new AbortController();
+    let clickDelivered: (() => void) | undefined;
+    targetEvents.set(sessionId, ({ method, params }) => {
+      if (method === 'Runtime.exceptionThrown') exceptions.push(params);
+      if (method === 'Runtime.bindingCalled' && params.name === clickBinding) {
+        clickDelivered?.();
+      }
+      if (method === 'Page.javascriptDialogOpening') {
+        const error = new Error(
+          `Unexpected ${params.type} dialog: ${params.message} (${params.url})`,
+        );
+        // Reject this tab's pending commands on notification, before waiting
+        // for any command ACK. Dismiss for teardown without accepting the prompt.
+        unexpectedDialog.abort(error);
+        void send(
+          'Page.handleJavaScriptDialog',
+          { accept: false },
+          sessionId,
+        )
+          .catch((cause) => {
+            error.cause = cause;
+          });
+      }
+    });
+    async function dispatch<T>(method: string, params = {}) {
+      const result = await send<T>(
+        method,
+        params,
+        sessionId,
+        unexpectedDialog.signal,
+      );
+      unexpectedDialog.signal.throwIfAborted();
+      return result;
     }
     async function evaluate<T>(expression: string): Promise<T> {
       const result = await dispatch<{
@@ -162,14 +265,77 @@ export async function chromium() {
       assert(!result.exceptionDetails, JSON.stringify(result.exceptionDetails));
       return result.result.value;
     }
-    async function poll(expression: string, ms = 20000) {
+    async function poll(expression: string, ms = browserWaitMs) {
       const deadline = Date.now() + ms;
       while (!await evaluate(expression)) {
         assert(Date.now() < deadline, `Browser timeout: ${expression}`);
         await sleep(50);
       }
     }
-    return { send: dispatch, evaluate, poll, exceptions };
+    async function clickElement(find: string, description: string) {
+      assert(!clickDelivered, 'Only one click can be active on a page');
+      const deadline = Date.now() + browserWaitMs;
+      let clicked = false;
+      clickDelivered = () => {
+        clicked = true;
+      };
+      try {
+        do {
+          const at = await evaluate<{ x: number; y: number } | null>(
+            `(${prepareClick})(() => (${find}))`,
+          );
+          if (at) {
+            for (const type of ['mousePressed', 'mouseReleased']) {
+              await dispatch('Input.dispatchMouseEvent', {
+                ...at,
+                type,
+                button: 'left',
+                clickCount: 1,
+              });
+            }
+            if (clicked) return;
+            // The binding can arrive before or after the browser's input ACK.
+            // Use a renderer round trip before deciding what it delivered.
+            const result = await evaluate(
+              'window.__melofonBrowserFinishClick?.()',
+            );
+            if (clicked) return;
+            assert(
+              result === 'missed before press',
+              `Browser click failed: ${description}: ${result}`,
+            );
+            // The renderer blocked the entire gesture before it got to the
+            // app. Re-resolve readiness; never replay a delivered press.
+          }
+          await sleep(50);
+        } while (Date.now() < deadline);
+        throw new Error(
+          `Browser timeout: no actionable click target for ${description}`,
+        );
+      } finally {
+        clickDelivered = undefined;
+      }
+    }
+    function click(selector: string, text?: string) {
+      const query = JSON.stringify(selector);
+      if (text === undefined) {
+        return clickElement(`document.querySelector(${query})`, selector);
+      }
+      return clickElement(
+        `[...document.querySelectorAll(${query})].find(el => el.textContent.trim() === ${
+          JSON.stringify(text)
+        } && !el.matches(':disabled') && el.getClientRects().length &&
+          getComputedStyle(el).visibility === 'visible')`,
+        `${selector} with text ${JSON.stringify(text)}`,
+      );
+    }
+    return { send: dispatch, evaluate, poll, click, clickElement, exceptions };
+  }
+  async function enablePage(page: ReturnType<typeof tab>) {
+    await page.send('Runtime.enable');
+    await page.send('Runtime.addBinding', { name: clickBinding });
+    await page.send('Page.enable');
+    return page;
   }
   async function openTab() {
     const { targetId } = await send<{ targetId: string }>(
@@ -180,10 +346,7 @@ export async function chromium() {
       'Target.attachToTarget',
       { targetId, flatten: true },
     );
-    const page = tab(sessionId);
-    await page.send('Runtime.enable');
-    await page.send('Page.enable');
-    return page;
+    return await enablePage(tab(sessionId));
   }
   async function close() {
     if (ws?.readyState === WebSocket.OPEN) {
@@ -218,9 +381,7 @@ export async function chromium() {
     );
     ws.onmessage = (event) => {
       const message = JSON.parse(String(event.data));
-      if (message.method === 'Runtime.exceptionThrown') {
-        targetErrors.get(message.sessionId)?.push(message.params);
-      }
+      if (message.method) targetEvents.get(message.sessionId)?.(message);
       if (!message.id) return;
       const request = pending.get(message.id);
       pending.delete(message.id);
@@ -247,9 +408,7 @@ export async function chromium() {
         reject(new Error('CDP error'));
       };
     });
-    const page = tab();
-    await page.send('Runtime.enable');
-    await page.send('Page.enable');
+    const page = await enablePage(tab());
     return { ...page, close, openTab };
   } catch (error) {
     await close();
