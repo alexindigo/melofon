@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.5.1] - 2026-12-22
+
+### WebUI fixes (#80)
+
+- Playlists and radio stations show their Play and Add to queue actions directly, and Playlist, Podcast and Video details share one back link.
+- The player picker stays within a bounded width. "This browser" keeps shuffle history in step with the saved queue and scopes its audio claims to the current playback attempt.
+- Queue drags stay bound to the pointer that started them, keyboard focus returns to the moved row, and copy results are reported after the menu closes.
+- Settings validate typed drafts before saving, player settings stay bound to their player, Theme is shown as Light only, and Language applies like the other preferences.
+- Lyrics keep lead lines alongside backing-only layers and highlight complete backing-only lines; the Expanded transport only accents active modes; playback errors appear inside management dialogs; notices stay inside the Expanded focus boundary; unknown durations show elapsed time.
+
+### Test reliability (#83, #84)
+
+- The browser test driver clicks only the intended element and fails fast on unexpected dialogs.
+- Lookup pacing, stalled-decoder position and crossfade EOF tests now control the timing they assert.
+
+### Known limits
+
+- Unchanged from 0.5.0. Lyrics proposal decisions cannot yet be restored after a failed publication; the server does not report publication status.
+
+[Full changes since 0.5.0](https://github.com/alexindigo/melofon/compare/v0.5.0...v0.5.1)
+
 ## [0.5.0] - 2026-12-22
 
 ### Native WebUI and library (#70, #71, #72)
