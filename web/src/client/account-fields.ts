@@ -4,6 +4,17 @@ export type ProfileField = 'displayName' | 'email';
 export type ProfileDraft = Partial<Record<ProfileField, string>>;
 export type ProfilePatch = Partial<Record<ProfileField, string | null>>;
 
+export const languageMaxLength = 35;
+
+export function parseLanguagePreference(value: string) {
+  if (!value) return null;
+  if (
+    value.length > languageMaxLength ||
+    !/^[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*$/.test(value)
+  ) return undefined;
+  return value;
+}
+
 export function profilePatch(
   me: Pick<Me, ProfileField>,
   draft: ProfileDraft,

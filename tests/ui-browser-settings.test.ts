@@ -202,23 +202,56 @@ async function verifyAccount(
   await set('Library view', 'list');
   await set('ReplayGain', 'album');
   await set('Default view', 'songs');
-  await fill(web, `${preferences} [name=language]`, 'en-US');
-  await button(web, preferences, 'Save language');
+  const language = `${preferences} [name=language]`;
+  await click(web, language);
+  await web.send('Input.insertText', { text: 'en-US' });
   await click(web, `${preferences} input[type=checkbox]`);
-  await button(web, preferences, 'Use Light');
-  await eventually(async () => {
+  const readPreferences = async () => {
     const reply = await accountRequest(base, key, 'me/preferences');
-    const { preferences: values } = await reply.json();
+    return (await reply.json()).preferences;
+  };
+  await eventually(async () => {
+    const values = await readPreferences();
     return values.viewMode === 'list' && values.replayGainMode === 'album' &&
       values.defaultView === 'songs' && values.language === 'en-US' &&
-      values['ui.downloadId3'] === 'v2.3' && values.theme === 'light';
+      values['ui.downloadId3'] === 'v2.3';
   });
+  assertEquals((await readPreferences()).theme, 'system');
+  assert(
+    await web.evaluate(`(() => {
+    const card = document.querySelector(${JSON.stringify(preferences)});
+    const theme = [...card.querySelectorAll('.settings-field')].find(el =>
+      el.firstElementChild.textContent === 'Theme');
+    return theme?.textContent.includes('Light') && !theme.querySelector(
+      'button, select, input, a, [tabindex]',
+    ) && !card.textContent.includes('Save language');
+  })()`),
+    'Light is read-only and language has no Save action',
+  );
+
   await web.send('Page.navigate', { url: `${page}?account-test=1#/settings` });
   await see(web, account, name);
   await web.poll(
     `document.querySelector(${
       JSON.stringify(`${preferences} select[aria-label="Default view"]`)
     })?.value === 'songs'`,
+  );
+  const input = `document.querySelector(${JSON.stringify(language)})`;
+  assertEquals(await web.evaluate(`${input}.value`), 'en-US');
+  await click(web, language);
+  await fill(web, language, 'invalid_tag');
+  await web.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter' });
+  await web.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter' });
+  await web.poll(`${input}.getAttribute('aria-invalid') === 'true'`);
+  assertEquals((await readPreferences()).language, 'en-US');
+  await click(web, language);
+  await fill(web, language, '');
+  await web.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter' });
+  await web.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter' });
+  await eventually(async () => (await readPreferences()).language === null);
+  assertEquals(
+    await web.evaluate(`${input}.getAttribute('aria-invalid')`),
+    null,
   );
   await web.send('Page.navigate', { url: page });
   await see(web, '#screen-heading', 'Songs');

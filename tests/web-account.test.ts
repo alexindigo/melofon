@@ -1,5 +1,19 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
-import { profilePatch } from '../web/src/client/account-fields.ts';
+import {
+  parseLanguagePreference,
+  profilePatch,
+} from '../web/src/client/account-fields.ts';
+
+Deno.test('language edits accept a tag or an explicit reset', () => {
+  assertEquals(parseLanguagePreference('en-US'), 'en-US');
+  assertEquals(parseLanguagePreference('zh-Hant-TW'), 'zh-Hant-TW');
+  assertEquals(parseLanguagePreference(''), null);
+  assertEquals(parseLanguagePreference('en_US'), undefined);
+  assertEquals(
+    parseLanguagePreference('abcdefgh-12345678-12345678-12345678-12'),
+    undefined,
+  );
+});
 import { createApiClient } from '../web/src/client/api.ts';
 import { createBookmarks } from '../web/src/client/bookmarks.ts';
 import type { Invalidations } from '../web/src/client/events.ts';
