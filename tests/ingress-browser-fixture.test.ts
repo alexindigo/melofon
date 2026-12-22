@@ -161,32 +161,39 @@ Deno.test({
   ignore,
   async fn() {
     const root = await Deno.makeTempDir({ prefix: 'melofon-browser-ingress-' });
+    const ingress = browserIngress('http://127.0.0.1:1', root);
     try {
-      const ingress = browserIngress('http://127.0.0.1:1', root);
       await ingress.start();
       // An independent shutdown leaves the fixture with no nginx to stop.
       await ingress.stop();
       await ingress.waitForExit();
-      const releaseError = new Error('a different teardown step failed');
-      const failure = await assertRejects(
-        () =>
-          cleanupBrowserFixture(root, ingress, () => {
-            throw releaseError;
-          }),
-        AggregateError,
-      );
-      assertEquals(failure.errors.length, 2);
-      assertEquals(failure.errors[0], releaseError);
-      assert(String(failure.errors[1]).includes('No owned nginx to stop'));
-      await assertRejects(() => Deno.stat(root), Deno.errors.NotFound);
-      await assertIngressStopped();
-    } finally {
-      await Deno.remove(root, { recursive: true }).catch((error) => {
-        if (!(error instanceof Deno.errors.NotFound)) throw error;
-      });
+    } catch (error) {
+      await cleanupBrowserFixture(root, ingress);
+      throw error;
     }
+    const releaseError = new Error('a different teardown step failed');
+    const failure = await assertRejects(
+      () =>
+        cleanupBrowserFixture(root, ingress, () => {
+          throw releaseError;
+        }),
+      AggregateError,
+    );
+    assertEquals(failure.errors.length, 2);
+    assertEquals(failure.errors[0], releaseError);
+    assert(String(failure.errors[1]).includes('No owned nginx to stop'));
+    await assertRejects(() => Deno.stat(root), Deno.errors.NotFound);
+    await assertIngressStopped();
   },
 });
+
+async function closeUnrelatedChild(child: Deno.ChildProcess) {
+  await child.stdin.close();
+  assert(
+    (await child.status).success,
+    'ingress cleanup did not signal the unrelated child',
+  );
+}
 
 Deno.test({
   name:
@@ -195,15 +202,21 @@ Deno.test({
   async fn() {
     const root = await Deno.makeTempDir({ prefix: 'melofon-browser-ingress-' });
     const ingress = browserIngress('http://127.0.0.1:1', root);
-    await ingress.start();
     const pidFile = `${root}/nginx.pid`;
     const saved = `${pidFile}.owned`;
-    const unrelated = new Deno.Command('cat', {
-      stdin: 'piped',
-      stdout: 'null',
-    }).spawn();
-    await Deno.rename(pidFile, saved);
+    let unrelated: Deno.ChildProcess | undefined;
+    let savedPid = false;
+    async function restorePid() {
+      if (savedPid) await Deno.rename(saved, pidFile);
+    }
     try {
+      await ingress.start();
+      unrelated = new Deno.Command('cat', {
+        stdin: 'piped',
+        stdout: 'null',
+      }).spawn();
+      await Deno.rename(pidFile, saved);
+      savedPid = true;
       await Deno.writeTextFile(pidFile, `${unrelated.pid}\n`);
       const failure = await assertRejects(
         () => cleanupBrowserFixture(root, ingress),
@@ -214,13 +227,11 @@ Deno.test({
       assert(String(failure.errors[1]).includes('is still running'));
       assert((await Deno.stat(root)).isDirectory);
     } finally {
-      await unrelated.stdin.close();
-      const result = await unrelated.status;
-      await Deno.rename(saved, pidFile);
-      await cleanupBrowserFixture(root, ingress);
-      assert(
-        result.success,
-        'ingress cleanup did not signal the unrelated child',
+      await cleanupBrowserFixture(
+        root,
+        ingress,
+        restorePid,
+        () => unrelated && closeUnrelatedChild(unrelated),
       );
     }
     await assertIngressStopped();
