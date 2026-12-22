@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import {
   type AdminLibrary,
   libraryPathError,
@@ -138,6 +138,14 @@ function LibraryList() {
     { id: string; action: 'edit' | 'remove' }
   >();
   onCleanup(list.dispose);
+  createEffect(
+    () => [selected()?.id, list.state.data] as const,
+    function clearMissingSelection([id, libraries]) {
+      if (id && libraries && !libraries.some((library) => library.id === id)) {
+        select(undefined);
+      }
+    },
+  );
   const saved = () => {
     select(undefined);
     void list.refresh();
@@ -209,7 +217,7 @@ function LibraryList() {
       <section class='settings-card' aria-label='Add a library'>
         <h2>Add library</h2>
         <p>Choose a music folder accessible to this Melofon server.</p>
-        <LibraryForm saved={saved} />
+        <LibraryForm saved={() => void list.refresh()} />
       </section>
     </>
   );

@@ -4,6 +4,7 @@ import {
   proposalKind,
   proposalLyrics,
 } from '../../../client/admin-proposals.ts';
+import { absoluteHttpUrl } from '../../../protocol/urls.ts';
 import { RouteLink } from '../../components/LibraryParts.tsx';
 import { useApp } from '../../context.ts';
 import { Button } from '../../primitives/Button.tsx';
@@ -79,8 +80,8 @@ function ProposalList() {
     <section class='settings-card' aria-label='Lookup proposals'>
       <h2>Lookup proposals</h2>
       <p>
-        Review artwork and lyrics proposed by providers or found in your
-        library.
+        Review artwork, metadata, and lyrics proposed by providers or found in
+        your library.
       </p>
       <label class='settings-action-row'>
         <input
@@ -179,6 +180,51 @@ function ProposalDecision(props: {
   );
 }
 
+function ProposalEvidence(props: { proposal: Proposal }) {
+  const artwork = () => props.proposal.kind === 'cover';
+  const source = () =>
+    artwork() ? absoluteHttpUrl(props.proposal.origin)?.href : undefined;
+  // The API leaves field payloads and artwork evidence source-specific.
+  const entries = () => Object.entries(props.proposal.details);
+  return (
+    <>
+      <p>
+        Origin:{' '}
+        <Show when={source()} fallback={props.proposal.origin}>
+          {(url) => (
+            <a href={url()} target='_blank' rel='noopener noreferrer'>
+              {props.proposal.origin}
+            </a>
+          )}
+        </Show>
+      </p>
+      <Show when={artwork()}>
+        <p>
+          Stored image: {props.proposal.imageHash}.{props.proposal.imageExt}
+        </p>
+        <p>In-page preview requires a server route.</p>
+      </Show>
+      <Show when={artwork() || props.proposal.kind === 'fields'}>
+        <h3>{artwork() ? 'Source evidence' : 'Proposed metadata'}</h3>
+        <Show when={entries().length} fallback={<p>No details supplied.</p>}>
+          <dl class='settings-metrics proposal-evidence'>
+            <For each={entries()}>
+              {([key, value]) => (
+                <div>
+                  <dt>{key}</dt>
+                  <dd>
+                    {typeof value === 'string' ? value : JSON.stringify(value)}
+                  </dd>
+                </div>
+              )}
+            </For>
+          </dl>
+        </Show>
+      </Show>
+    </>
+  );
+}
+
 function ProposalDetail(
   props: {
     id: string;
@@ -215,10 +261,7 @@ function ProposalDetail(
                 <dd>{settingsDate(proposal().foundAtMs)}</dd>
               </div>
             </dl>
-            <p>Origin: {proposal().origin}</p>
-            <Show when={proposal().kind === 'cover'}>
-              <p>Stored image: {proposal().imageHash}.{proposal().imageExt}</p>
-            </Show>
+            <ProposalEvidence proposal={proposal()} />
             <ProposalDecision
               proposal={proposal()}
               queued={props.queued}

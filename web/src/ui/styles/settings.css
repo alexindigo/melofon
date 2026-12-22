@@ -232,6 +232,9 @@
     white-space: pre-wrap;
     padding-inline: 8px;
   }
+  .proposal-evidence {
+    overflow-wrap: anywhere;
+  }
   .log-table td,
   .log-table th {
     vertical-align: top;

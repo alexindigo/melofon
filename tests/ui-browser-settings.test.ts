@@ -670,8 +670,98 @@ for (const prefix of ['', '/music']) {
         );
 
         await t.step(
+          'library refreshes preserve drafts and clear removed selections',
+          async (step) => {
+            const folders = ['A', 'B', 'C'].map((name) =>
+              `${root}/library-${name}`
+            );
+            for (const folder of folders) await Deno.mkdir(folder);
+            const key = await bearer(
+              base,
+              username,
+              password,
+              'Library administrator',
+            );
+            const listPath = 'admin/libraries';
+            async function libraryRequest(path: string, init?: RequestInit) {
+              return await accountRequest(base, key, path, init);
+            }
+            async function add(name: string, path: string) {
+              const response = await libraryRequest(listPath, {
+                method: 'POST',
+                body: JSON.stringify({ name, path }),
+              });
+              assertEquals(response.status, 201);
+              return (await response.json()).library.id as string;
+            }
+            async function remove(id: string) {
+              assertEquals(
+                (await libraryRequest(`${listPath}/${id}`, {
+                  method: 'DELETE',
+                })).status,
+                204,
+              );
+            }
+            const firstRow = `${libraries} li:first-child`;
+            const first = await add('A library', folders[0]);
+            await see(web, firstRow, 'A library');
+            await button(web, firstRow, 'Edit library');
+            await fill(web, `${editLibrary} [name=name]`, 'Unsaved name');
+            await fill(web, `${addLibrary} [name=name]`, 'B library');
+            await fill(web, `${addLibrary} [name=path]`, folders[1]);
+            await button(web, addLibrary, 'Add library');
+            await see(web, libraries, 'B library');
+            await web.poll(
+              `document.querySelector(${
+                JSON.stringify(`${addLibrary} [name=name]`)
+              })?.value === ''`,
+            );
+            await step.step(
+              'an added library does not discard another draft',
+              async () => {
+                assertEquals(
+                  await web.evaluate(
+                    `document.querySelector(${
+                      JSON.stringify(`${editLibrary} [name=name]`)
+                    })?.value`,
+                  ),
+                  'Unsaved name',
+                );
+              },
+            );
+            await remove(first);
+            await see(web, firstRow, 'B library');
+            await step.step(
+              'another administrator can remove the edited library',
+              async () => {
+                await see(web, firstRow, 'Edit library');
+              },
+            );
+            const third = await add('C library', folders[2]);
+            await see(web, libraries, 'C library');
+            const list = await libraryRequest(listPath);
+            const { libraries: configured } = await list.json();
+            const second = configured.find((item: { name: string }) =>
+              item.name === 'B library'
+            ).id;
+            await button(web, firstRow, 'Remove library');
+            await see(web, firstRow, 'Confirm remove library');
+            await remove(second);
+            await see(web, firstRow, 'C library');
+            await step.step(
+              'another administrator can remove the library pending confirmation',
+              async () => {
+                await see(web, firstRow, 'Remove library');
+              },
+            );
+            await remove(third);
+            await see(web, libraries, 'No libraries configured');
+          },
+        );
+
+        await t.step(
           'review proposals and follow a published lyrics subset',
-          async () => {
+          async (step) => {
             const sampleFolder = `${root}/proposals`;
             const dataFolder = `${root}/data`;
             await Deno.mkdir(sampleFolder);
@@ -699,7 +789,7 @@ for (const prefix of ['', '/music']) {
               confidence: 'strong',
               origin,
             } as const;
-            const [cover, photo, lyrics] = await fixtureStore.candidates
+            const [cover, photo, lyrics, fields] = await fixtureStore.candidates
               .addCandidates([
                 {
                   ...provider,
@@ -709,9 +799,11 @@ for (const prefix of ['', '/music']) {
                   kind: 'cover',
                   imageHash: artwork.hash,
                   imageExt: artwork.ext,
+                  details: { matchedTitle: 'Provider album title' },
                 },
                 {
                   ...provider,
+                  origin: 'reference:artist-photo',
                   entityType: 'artist',
                   entityId: song.artistId!,
                   libraryId: null,
@@ -733,18 +825,79 @@ for (const prefix of ['', '/music']) {
                     ),
                   },
                 },
+                {
+                  ...provider,
+                  entityType: 'song',
+                  entityId: song.id,
+                  libraryId: library.id,
+                  kind: 'fields',
+                  imageHash: 'metadata-fixture',
+                  imageExt: '',
+                  details: {
+                    current: { title: 'Old song title' },
+                    proposed: { title: '<em>Proposed song title</em>' },
+                  },
+                },
               ]);
             const details = 'section[aria-label="Proposal details"]';
             await click(web, 'a[href="#/settings/proposals"]');
             await click(web, `a[href="#/settings/proposals/${cover.id}"]`);
             await see(web, `${details} h2`, 'Cover art');
+            await step.step(
+              'show the artwork source and evidence without a preview',
+              async () => {
+                await see(web, details, 'Provider album title');
+                await see(
+                  web,
+                  details,
+                  'In-page preview requires a server route.',
+                );
+                assertEquals(
+                  await web.evaluate(`!!document.querySelector(${
+                    JSON.stringify(
+                      `${details} a[href="${origin}"][target="_blank"][rel="noopener noreferrer"]`,
+                    )
+                  })`),
+                  true,
+                );
+              },
+            );
             await button(web, details, 'Reject proposal');
             await see(web, `${details} [role=status]`, 'rejected');
             await click(web, 'a.settings-back');
             await click(web, `a[href="#/settings/proposals/${photo.id}"]`);
             await see(web, `${details} h2`, 'Artist photo');
+            await see(web, details, 'reference:artist-photo');
+            assertEquals(
+              await web.evaluate(
+                `document.querySelectorAll(${
+                  JSON.stringify(`${details} a`)
+                }).length`,
+              ),
+              0,
+            );
             await button(web, details, 'Accept proposal');
             await see(web, `${details} [role=status]`, 'accepted');
+            await click(web, 'a.settings-back');
+            await click(web, `a[href="#/settings/proposals/${fields.id}"]`);
+            await step.step(
+              'show proposed and current metadata as text before decisions',
+              async () => {
+                await see(web, details, 'Old song title');
+                await see(web, details, '<em>Proposed song title</em>');
+                await web.poll(`(() => {
+                const panel = document.querySelector(${
+                  JSON.stringify(details)
+                });
+                const value = [...panel.querySelectorAll('dd')].find((el) =>
+                  el.textContent.includes('<em>Proposed song title</em>'));
+                const accept = [...panel.querySelectorAll('button')].find((el) =>
+                  el.textContent.trim() === 'Accept proposal');
+                return value && accept && !value.querySelector('em') &&
+                  !!(value.compareDocumentPosition(accept) & Node.DOCUMENT_POSITION_FOLLOWING);
+              })()`);
+              },
+            );
             await click(web, 'a.settings-back');
             await click(web, `a[href="#/settings/proposals/${lyrics.id}"]`);
             await see(web, details, 'Привет');
@@ -848,7 +1001,9 @@ for (const prefix of ['', '/music']) {
                 return (await Deno.readTextFile(`${downloads}/melofon.log`))
                   .includes(fixtureHost);
               } catch (error) {
-                if (error instanceof Deno.errors.NotFound) return false;
+                if (error instanceof Deno.errors.NotFound) {
+                  return false;
+                }
                 throw error;
               }
             });
@@ -928,7 +1083,8 @@ for (const prefix of ['', '/music']) {
         );
         await t.step(
           'self-service profile, preferences, bookmarks, sessions and password',
-          () => verifyAccount(web, page, base, reader, resetPass),
+          () =>
+            verifyAccount(web, page, base, reader, resetPass),
         );
         await t.step(
           'capture Account with sharing enabled, then verify typed deletion',
