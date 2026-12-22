@@ -48,11 +48,9 @@ export async function proposalPayload(
   context: HatContext,
   imageLinkPrefix: 'proposals/' | '' | '../',
 ): Promise<Proposal & { imageUrl: string | null }> {
-  const image = await context.app.decisions.openImage(proposal);
-  image?.file.close();
-  const imageUrl = image === null
-    ? null
-    : `${imageLinkPrefix}${encodeURIComponent(proposal.id)}/image`;
+  const imageUrl = await context.app.decisions.hasImage(proposal)
+    ? `${imageLinkPrefix}${encodeURIComponent(proposal.id)}/image`
+    : null;
   return {
     id: proposal.id,
     entityType: proposal.entityType,

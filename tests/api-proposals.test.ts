@@ -312,7 +312,48 @@ Deno.test('API proposals: serves a library candidate before and after accept or 
       assertEquals(await preview.bytes(), bytes);
     }
     assertEquals((await f.store.lookups.stats('core.unify')).waiting, 1);
-    await Deno.remove(candidateImagePath(library, image.hash, image.ext));
+    const candidatePath = candidateImagePath(library, image.hash, image.ext);
+    const lstat = Deno.lstat;
+    try {
+      // Fail the optional probe, not the bytes read during accept.
+      Deno.lstat = async (input) => {
+        if (input === candidatePath) throw new Error('Candidate lstat EIO');
+        return await lstat(input);
+      };
+      const list = await f.get(path, credential);
+      assertEquals(list.status, 200, await list.clone().text());
+      const { proposals } = await list.json();
+      assertEquals(
+        proposals.map(({ id, imageUrl }: {
+          id: string;
+          imageUrl: string | null;
+        }) => ({ id, imageUrl })),
+        [{ id: cover.id, imageUrl: null }],
+      );
+      const detail = await f.get(url, credential);
+      assertEquals(detail.status, 200);
+      assertEquals((await detail.json()).proposal.imageUrl, null);
+      for (const action of ['accept', 'reject']) {
+        const receipt = await f.json(
+          `${url}/${action}`,
+          'POST',
+          {},
+          credential,
+        );
+        const body = await receipt.json();
+        assertEquals(receipt.status, 200, JSON.stringify(body));
+        assertEquals(body.proposal.imageUrl, null);
+        assertEquals(body.proposal.state, `${action}ed`);
+        assertEquals(
+          (await f.store.candidates.byId(cover.id))?.state,
+          body.proposal.state,
+        );
+      }
+      await error(await f.get(imageUrl, credential), 500, 'internal_error');
+    } finally {
+      Deno.lstat = lstat;
+    }
+    await Deno.remove(candidatePath);
     await error(
       await f.get(imageUrl, credential, { 'If-None-Match': etag }),
       404,

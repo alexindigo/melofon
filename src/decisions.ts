@@ -3,6 +3,7 @@ import type { Notify } from './notify.ts';
 import { lyricsCollectionHash, LyricsSelectionError } from './lyrics.ts';
 import { type Candidate, CandidateNotFoundError } from './store/candidates.ts';
 import { candidateImagePath, imageContentType } from './images.ts';
+import { scopedLog } from './logging.ts';
 import {
   materializeArtistPhoto,
   materializeCandidate,
@@ -19,6 +20,8 @@ export function createDecisions(
   store: Store,
   options: { dataDir?: string; notify?: Notify } = {},
 ) {
+  const log = scopedLog('decisions');
+
   async function get(id: string): Promise<Candidate> {
     const candidate = await store.candidates.byId(id);
     if (!candidate) throw new CandidateNotFoundError();
@@ -62,6 +65,22 @@ export function createDecisions(
     }
   }
 
+  /** Optional response metadata must not change the outcome of a decision. */
+  async function hasImage(candidate: Candidate): Promise<boolean> {
+    try {
+      const image = await openImage(candidate);
+      if (image === null) return false;
+      image.file.close();
+      return true;
+    } catch (error) {
+      log.event('proposal_image_probe_failed', {
+        proposalId: candidate.id,
+        error,
+      });
+      return false;
+    }
+  }
+
   function notifyDecision(candidate: Candidate): Candidate {
     options.notify?.emit(['library'], undefined, 'all');
     options.notify?.emit(
@@ -74,6 +93,7 @@ export function createDecisions(
 
   return {
     get,
+    hasImage,
     openImage,
     page(options: Parameters<Store['candidates']['page']>[0]) {
       return store.candidates.page(options);
