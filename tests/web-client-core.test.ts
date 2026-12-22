@@ -460,12 +460,10 @@ Deno.test('Web events: hello, all 22 collections, coalescence and whole collecti
   f.bus.stop();
 });
 
-Deno.test('Web events: hidden watchdog resync, same-boot reconnect and 4401', () => {
+Deno.test('Web events: hidden watchdog resync, boot changes on reconnect and 4401', () => {
   const f = eventFixture();
-  let reconnects = 0;
-  f.bus.onReconnect(() => {
-    reconnects++;
-  });
+  const reconnects: (boolean | undefined)[] = [];
+  f.bus.onReconnect((bootChanged) => reconnects.push(bootChanged));
   f.bus.start();
   f.send(hello);
   f.clock.tick(2000);
@@ -482,12 +480,16 @@ Deno.test('Web events: hidden watchdog resync, same-boot reconnect and 4401', ()
   assertEquals(f.bus.state.hello, null);
   f.clock.tick(1000);
   f.send(hello);
-  assertEquals(reconnects, 1);
+  assertEquals(reconnects, [false]);
   assertEquals(f.sockets.length, 2);
+  f.close(1006);
+  f.clock.tick(1000);
+  f.send({ ...hello, bootId: 'new-boot' });
+  assertEquals(reconnects, [false, true]);
   f.close(4401);
   f.clock.tick(60_000);
   assertEquals(f.unauthorized, 1);
-  assertEquals(f.sockets.length, 2);
+  assertEquals(f.sockets.length, 3);
 });
 
 Deno.test('Web events: failed handshake probes auth, and offline backoff is capped', async () => {

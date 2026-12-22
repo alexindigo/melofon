@@ -171,7 +171,17 @@ export function createAdminLog(
       }
     }
 
-    const disconnect = ports.events.onReconnect(refresh);
+    function reconnect(bootChanged?: boolean): void {
+      if (!current()) return;
+      if (bootChanged) {
+        pause();
+        after = 0;
+        store.update({ ...initial, clearing });
+      }
+      void refresh();
+    }
+
+    const disconnect = ports.events.onReconnect(reconnect);
     void refresh();
     function dispose(): void {
       lifetime.abort();

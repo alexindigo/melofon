@@ -29,6 +29,7 @@ export function createBookmarks(ports: {
   const { api, events } = ports;
   const store = (ports.factory ?? createState)(empty);
   const reads = createCollectionReads(ports, (changes) => !!changes.bookmarks);
+  const mutations = new Map<string, Promise<unknown>>();
   let selected: Selection | undefined;
 
   async function readPage(offset: number, signal: AbortSignal) {
@@ -45,14 +46,44 @@ export function createBookmarks(ports: {
     return page;
   }
 
+  /** Now Playing and Settings write through the same per-song lane. */
+  async function mutate<T>(
+    id: string,
+    signal: AbortSignal | undefined,
+    request: () => Promise<T>,
+  ): Promise<T> {
+    const generation = api.generation;
+    const key = `${generation}:${id}`;
+    function send() {
+      if (generation !== api.generation) {
+        throw new DOMException('Session changed', 'AbortError');
+      }
+      signal?.throwIfAborted();
+      return request();
+    }
+    const previous = mutations.get(key);
+    const pending = previous ? previous.then(send, send) : send();
+    mutations.set(key, pending);
+    try {
+      return await pending;
+    } finally {
+      if (mutations.get(key) === pending) mutations.delete(key);
+    }
+  }
+
   async function removeSaved(id: string, signal?: AbortSignal): Promise<void> {
     const generation = api.generation;
     try {
-      await api.request(`/me/bookmarks/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-        priority: 'interactive',
+      await mutate(
+        id,
         signal,
-      });
+        () =>
+          api.request(`/me/bookmarks/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+            priority: 'interactive',
+            signal,
+          }),
+      );
     } catch (error) {
       if (!(error instanceof ApiError && error.status === 404)) throw error;
     }
@@ -132,14 +163,20 @@ export function createBookmarks(ports: {
       if (positionMs === undefined) {
         await removeSaved(id, options.signal);
       } else {
-        const { data } = await api.request<{ bookmark: Bookmark }>(path, {
-          ...options,
-          method: 'PUT',
-          body: {
-            positionMs: Math.max(0, Math.round(positionMs)),
-            comment: store.state.bookmark?.comment ?? null,
-          },
-        });
+        const comment = store.state.bookmark?.comment ?? null;
+        const { data } = await mutate(
+          id,
+          options.signal,
+          () =>
+            api.request<{ bookmark: Bookmark }>(path, {
+              ...options,
+              method: 'PUT',
+              body: {
+                positionMs: Math.max(0, Math.round(positionMs)),
+                comment,
+              },
+            }),
+        );
         if (applies(at)) {
           store.update({ bookmark: data.bookmark });
           void reads.refresh();

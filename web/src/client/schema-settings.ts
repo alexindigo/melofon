@@ -67,9 +67,12 @@ function parseField(schema: SettingSchema, input: FieldInput): SettingValue {
   if ('value' in input) return input.value;
   const { text } = input;
   if (schema.type !== 'array') return scalar(schema, text);
-  return text.trim() === ''
-    ? []
-    : text.split('\n').map((line) => scalar(schema.items!, line.trim()));
+  const items = schema.items!;
+  const strings = items.type === 'string';
+  if ((strings ? text : text.trim()) === '') return [];
+  return text.split('\n').map((line) =>
+    scalar(items, strings ? line : line.trim())
+  );
 }
 
 export function editSchemaDraft(

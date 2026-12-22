@@ -62,3 +62,24 @@ Deno.test('bookmark replies cannot overwrite a different song or session', async
   assertEquals(bookmarks.state.bookmark, null);
   assertEquals(fixture.calls.length, 0);
 });
+
+Deno.test('Settings bookmark removal follows an in-flight save of the same song', async () => {
+  const fixture = playbackFixture();
+  const bookmarks = createBookmarks(fixture);
+  const shown = bookmarks.show('track');
+  fixture.take(first).reply(page([bookmark]));
+  await shown;
+
+  const save = bookmarks.save('track', 6000);
+  const put = fixture.take(path, 'PUT');
+  const removal = bookmarks.removeSaved('track');
+  assertEquals(fixture.calls.length, 0);
+
+  put.reply({ bookmark: { ...bookmark, positionMs: 6000 } });
+  await save;
+  fixture.take(path, 'DELETE').reply(undefined);
+  await removal;
+  fixture.take(first).reply(page([]));
+  await settled();
+  assertEquals(bookmarks.state.bookmark, null);
+});

@@ -71,7 +71,7 @@ function fixture() {
   };
   const calls: { path: string; options?: ApiOptions }[] = [];
   const changed = new Set<(value: Invalidations) => void>();
-  const reconnected = new Set<() => void>();
+  const reconnected = new Set<(bootChanged?: boolean) => void>();
   let generation = 0;
   const ports: SettingsPorts = {
     account: () => account,
@@ -257,10 +257,45 @@ Deno.test('Web log drains pages, fences superseded reads, resumes the cursor aft
   );
   await reply(5, { records: [{ sequence: 48 }], next: null });
   assertEquals(tail.state.data?.map(({ sequence }) => sequence), [48]);
+  for (const listener of reconnected) listener(false);
+  assertEquals(
+    calls[6].path,
+    '/admin/log?after=48&level=warn&component=server',
+  );
+  assertEquals(tail.state.data?.map(({ sequence }) => sequence), [48]);
+  for (const listener of reconnected) listener(true);
+  assert(calls[6].options?.signal?.aborted);
+  assertEquals(calls[7].path, '/admin/log?after=0&level=warn&component=server');
+  assertEquals(tail.state.data, null);
+  await reply(7, { records: [{ sequence: 1 }], next: null });
+  await reply(6, { records: [{ sequence: 49 }], next: null });
+  assertEquals(tail.state.data?.map(({ sequence }) => sequence), [1]);
   assert(tick);
   tail.dispose();
   assertEquals(tick, undefined);
   assertEquals(reconnected.size, 0);
+});
+
+Deno.test('Web schema draft preserves string array items verbatim and trims other types', () => {
+  const cases = [
+    ['string', '  keep  \nnew', ['  keep  ', 'new']],
+    ['string', '   ', ['   ']],
+    ['string', '', []],
+    ['integer', ' 1 \n 2 ', [1, 2]],
+    ['boolean', ' true \n false ', [true, false]],
+  ] as const;
+  for (const [type, text, expected] of cases) {
+    const field: SchemaField = {
+      key: 'array',
+      schema: { type: 'array', items: { type } },
+      value: null,
+      revision: 1,
+    };
+    const draft = editSchemaDraft(new Map(), field, { text });
+    assertEquals(schemaChanges([field], draft).changes[0]?.value, [
+      ...expected,
+    ]);
+  }
 });
 
 Deno.test('Web schema draft pins the original revision and distinguishes no change from explicit null reset', () => {
