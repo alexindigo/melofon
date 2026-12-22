@@ -692,11 +692,7 @@ Deno.test({
 
     await click(page, '.playback-bar .player-picker');
     await click(page, `${menu} .picker-local button`);
-    await click(page, `${main} button[aria-label="Actions for Afterglow"]`);
-    await button(page, menu, 'Add to queue');
-    await waitForSavedQueue(page, [second.id]);
-    await click(page, `${main} button[aria-label="Actions for First Light"]`);
-    await button(page, menu, 'Add to queue');
+    await button(page, main, 'Add to queue');
     await waitForSavedQueue(page, [second.id, first.id]);
     await click(page, '.playback-bar [aria-label="Now playing and queue"]');
     await page.poll(
@@ -725,6 +721,17 @@ Deno.test({
       code: 'Escape',
       windowsVirtualKeyCode: 27,
     });
+
+    await button(page, main, 'Add to queue');
+    await waitForSavedQueue(page, [second.id, first.id, second.id, first.id]);
+    await button(page, main, 'Play now (replaces queue)');
+    await waitForSavedQueue(page, [second.id, first.id]);
+    await page.poll(
+      `fetch(${q(`${apiRoot}/now-playing`)}).then(r => r.json()).then(d =>
+        d.nowPlaying.some(row => row.playbackSource === 'app' && row.state === 'playing' && row.song?.id === ${
+        q(second.id)
+      }))`,
+    );
 
     await button(page, main, 'Delete playlist');
     await click(page, `${modal} button[type=submit]`);
@@ -1178,11 +1185,11 @@ Deno.test({
     await page.poll(
       `document.querySelector(${q(picker)})?.textContent.includes('1 speaker')`,
     );
-    await click(page, play);
+    await button(page, list, 'Play');
     await queued(1);
     await click(page, picker);
     await click(page, `${menu} .picker-local button`);
-    await click(page, play);
+    await button(page, list, 'Play');
     await page.poll(
       `document.querySelector(${
         q(menu)

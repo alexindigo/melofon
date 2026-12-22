@@ -151,4 +151,20 @@
   .download-link {
     text-decoration: none;
   }
+  .playlist-playback {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-block-start: var(--space-2);
+  }
+  .station-play {
+    padding-inline: var(--space-3);
+  }
+  .collection-grid > .station-card > .collection-row-facts,
+  .collection-grid > .station-card > .collection-actions {
+    grid-column: 1 / -1;
+  }
+  .collection-grid > .station-card > .collection-actions {
+    justify-content: space-between;
+  }
 }

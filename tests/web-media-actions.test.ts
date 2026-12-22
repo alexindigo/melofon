@@ -73,6 +73,23 @@ Deno.test('queue placements send only the corresponding intent; folder stays rec
   ]);
 });
 
+Deno.test('playlist actions leave expansion to the selected queue', async () => {
+  const ports = fixture();
+  const playlist = { kind: 'playlist', id: 'commute' } as const;
+  await runMediaAction(ports, 'play', playlist, [], signal);
+  await runMediaAction(ports, 'end', playlist, [], signal);
+  await assertRejects(
+    () => runMediaAction(ports, 'instant', playlist, [], signal),
+    Error,
+    'Instant Mix is not available for playlists.',
+  );
+  assertEquals(ports.reads, []);
+  assertEquals(ports.writes, [
+    { references: [playlist], options: { clear: true, startPlaying: true } },
+    { references: [playlist], options: { where: 'end' } },
+  ]);
+});
+
 Deno.test('scoped artist expands every album page only in scope and queues ordered tracks', async () => {
   const ports = fixture();
   await runMediaAction(ports, 'play', { kind: 'artist', id: 'artist' }, [

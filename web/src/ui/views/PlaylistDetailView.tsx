@@ -7,6 +7,7 @@ import {
 } from 'solid-js';
 import type { Playlist, Song } from '../../protocol/types.ts';
 import { durationText } from '../../client/library-display.ts';
+import { type MediaAction, mediaActions } from '../../client/media-actions.ts';
 import { CollectionDialog } from '../components/CollectionDialog.tsx';
 import {
   PageFooter,
@@ -46,6 +47,10 @@ export function PlaylistDetailView(props: { id: string }) {
   const editable = () =>
     !!detail.state.data && playlists.canEdit(detail.state.data);
   const rowBusy = () => writing() || songs.state.busy || !!songs.state.error;
+
+  function playPlaylist(action: MediaAction, playlist: Playlist) {
+    void app.runMediaAction(action, { kind: 'playlist', id: playlist.id }, []);
+  }
 
   function resetDrag() {
     setFrom(undefined);
@@ -228,6 +233,22 @@ export function PlaylistDetailView(props: { id: string }) {
                       <p class='collection-description'>{comment()}</p>
                     )}
                   </Show>
+                  <div class='playlist-playback'>
+                    <Button
+                      variant='primary'
+                      disabled={!playlist().songCount}
+                      onClick={() => playPlaylist('play', playlist())}
+                    >
+                      <Icon name='play' />
+                      {mediaActions.play.label}
+                    </Button>
+                    <Button
+                      disabled={!playlist().songCount}
+                      onClick={() => playPlaylist('end', playlist())}
+                    >
+                      {mediaActions.end.label}
+                    </Button>
+                  </div>
                 </div>
               </div>
               <Show when={error()}>
