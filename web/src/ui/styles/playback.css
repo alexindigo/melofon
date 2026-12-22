@@ -173,6 +173,7 @@
     grid-template-columns: auto minmax(0, 1fr) var(--picker-height);
     min-block-size: var(--picker-height);
     min-inline-size: 0;
+    max-inline-size: 14rem;
     padding: 0 0 0 var(--space-2);
     gap: var(--space-2);
     border: 0;
@@ -301,6 +302,7 @@
     }
     .player-picker {
       --picker-height: 52px;
+      max-inline-size: 17rem;
     }
     .player-speaker-count {
       font-size: 1.125rem;

@@ -163,6 +163,54 @@ async function sessionRequest(
   });
 }
 
+async function verifyPickerWidth(
+  browser: Browser,
+  prefix: string,
+  token: string,
+) {
+  const players = await sessionRequest(
+    prefix,
+    '/players',
+    'GET',
+    undefined,
+    token,
+  );
+  assertEquals(players.status, 200);
+  const [{ id, name }] = (await players.json()).players;
+  const longName = 'Household listening room '.repeat(12).trim();
+  const rename = async (name: string) => {
+    const result = await sessionRequest(prefix, `/players/${id}`, 'PATCH', {
+      name,
+    }, token);
+    assertEquals(result.status, 200);
+    await result.arrayBuffer();
+    await browser.poll(
+      `document.querySelector('.playback-bar .player-picker')?.getAttribute('aria-label') === ${
+        JSON.stringify(`Playback player: ${name}`)
+      }`,
+    );
+  };
+  await rename(longName);
+  await capture(browser, `picker-width-${prefix ? 'music' : 'root'}`);
+  const layout = await browser.evaluate<
+    { track: number; overflow: boolean; contained: boolean }
+  >(`(() => {
+    const box = selector => document.querySelector(selector).getBoundingClientRect();
+    const label = document.querySelector('.player-picker-name .line-label');
+    return {
+      track: box('.playback-bar .playback-track').width,
+      overflow: label.scrollWidth > label.clientWidth,
+      contained: box('.playback-output .queue-toggle').right < box('.playback-bar').right,
+    };
+  })()`);
+  assert(
+    layout.track >= 160,
+    `the timeline column must retain space: ${JSON.stringify(layout)}`,
+  );
+  assert(layout.contained && layout.overflow, JSON.stringify(layout));
+  await rename(name);
+}
+
 async function recordSocket(browser: Browser): Promise<void> {
   await browser.send('Page.addScriptToEvaluateOnNewDocument', {
     source: `window.shellEvents = { opened: '', frames: [], closes: [] };
@@ -267,6 +315,7 @@ for (const prefix of ['', '/music']) {
       await browser.poll(`localStorage.getItem('melofon.theme') === 'system'`);
       await verifyShellGeometry(browser);
       await capture(browser, `${evidence}-shell`);
+      await verifyPickerWidth(browser, prefix, token);
       await browser.send('Input.dispatchMouseEvent', {
         ...await point(browser, 'a[href="#/library/artists"]'),
         type: 'mouseMoved',
