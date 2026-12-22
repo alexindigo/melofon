@@ -2,6 +2,7 @@
 // timeline mixer, shipping FFI and the scheduled receiver model.
 import { assert, assertEquals, assertThrows } from '@std/assert';
 import { nativeHttpFixture } from './helpers/playback-native-http.ts';
+import { fixturePcm, stageDecodedPcm } from './helpers/decoded-pcm.ts';
 import { gateSuccessorHeads } from './helpers/crossfade-readiness.ts';
 import {
   assertExactPcm,
@@ -96,6 +97,9 @@ async function render(
     additionalPcm: parts.slice(1),
     crossfadeMs: () => crossfadeMs,
     crossfadeObserved: (record) => records.push(record),
+    // A ready successor alone does not keep the outgoing tail if its decoder
+    // still owes EOF. The exact mixer cases that gate successors stage EOF too.
+    bufferDecodedPcm: readiness !== undefined,
     ...readiness?.hooks,
   });
   let stop: ReturnType<typeof captureStopSnapshot> | undefined;
@@ -195,6 +199,34 @@ async function exact(
   );
   return { ...out, expected };
 }
+
+Deno.test('staged decoder preserves copied chunk boundaries, origin and EOF', async () => {
+  const samples = new Uint8Array([1, 2, 3, 4]);
+  let closed = false;
+  const original = fixturePcm(
+    (async function* () {
+      try {
+        yield samples;
+        samples.fill(5);
+        yield samples;
+      } finally {
+        closed = true;
+      }
+    })(),
+    undefined,
+    { startFrame: 123n },
+  );
+  Object.assign(original, { durationMs: 20 });
+  const staged = await stageDecodedPcm(original);
+  assert(closed && original.eof);
+  assertEquals(staged.originFrame, 123n);
+  assertEquals(staged.durationMs, 20);
+  assertEquals(staged.eof, false);
+  assertEquals((await staged.next()).value, new Uint8Array([1, 2, 3, 4]));
+  assertEquals((await staged.next()).value, new Uint8Array([5, 5, 5, 5]));
+  assert((await staged.next()).done && staged.eof);
+  await staged.completion;
+});
 
 test('settings enter core only within the approved 0 to 13 second range', () => {
   assertEquals(crossfadeFrames(0), 0n);

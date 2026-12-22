@@ -4,6 +4,31 @@ import type { InputPcm, PcmOptions } from '../../src/media.ts';
 import { pcmOrigin } from '../../src/pcm-origin.ts';
 import type { PlaybackPcm } from '../../src/playback-source.ts';
 
+/** Move real decode and cleanup before playback for tiny finite PCM fixtures. */
+export async function stageDecodedPcm(source: InputPcm): Promise<InputPcm> {
+  const chunks: Uint8Array[] = [];
+  try {
+    for await (const chunk of source) chunks.push(chunk.slice());
+    if (!source.eof) throw new Error('Staged decoder closed before EOF');
+  } finally {
+    try {
+      await source.return();
+    } finally {
+      await source.completion;
+    }
+  }
+  // Keep the real decoder's chunk boundaries and origin. Reads and EOF from
+  // the staged stream do not wait on asynchronous file I/O or decoder close.
+  const staged = fixturePcm(
+    (async function* () {
+      yield* chunks;
+    })(),
+    undefined,
+    { startFrame: source.originFrame },
+  );
+  return Object.assign(staged, { durationMs: source.durationMs });
+}
+
 /** Lifecycle-only source fixture; not evidence for decoded origins or retries. */
 export function fixturePlaybackPcm(
   iterable: AsyncIterable<Uint8Array>,

@@ -1,6 +1,6 @@
 // Cold plain-HTTP control -> real file decoder -> production boot -> native RAOP.
 import { assert, assertEquals } from '@std/assert';
-import { fixturePcm } from './decoded-pcm.ts';
+import { fixturePcm, stageDecodedPcm } from './decoded-pcm.ts';
 import { apiFixture } from './api.ts';
 import { createMedia } from '../../src/media.ts';
 import { createLibrary } from '../../src/library.ts';
@@ -113,6 +113,8 @@ export async function nativeHttpFixture(options: {
   receiverCount?: number;
   receiverSelection?: boolean[];
   beforeDecode?: (path: string, startMs: number) => Promise<void>;
+  /** Stage tiny file fixtures through real decode before giving PCM to the reader. */
+  bufferDecodedPcm?: boolean;
   afterDecodedChunk?: (
     path: string,
     frames: bigint,
@@ -130,6 +132,8 @@ export async function nativeHttpFixture(options: {
   restore?: boolean;
   targetChecks?: boolean;
   completionPublication?: () => Promise<void>;
+  /** Hold reader progress independently of direct reads from `native`. */
+  beforeProgress?: (source: bigint) => Promise<void>;
   cutoffCapture?: Promise<void>;
   beforeCutoff?: (epoch: bigint, source: bigint) => Promise<void>;
   copyObserved?: (playerId: number) => void;
@@ -243,6 +247,12 @@ export async function nativeHttpFixture(options: {
         completions.push(result);
         return result;
       },
+      ...(options.beforeProgress && {
+        async progress(epoch, source) {
+          if (source !== undefined) await options.beforeProgress!(source);
+          return await stream.progress(epoch, source);
+        },
+      }),
       get epoch() {
         return stream.epoch;
       },
@@ -384,6 +394,9 @@ export async function nativeHttpFixture(options: {
           await options.acquisition;
           await options.beforeDecode?.(path, settings?.startMs ?? 0);
           let decoded = await media.decodePcm(path, settings);
+          if (decoded && options.bufferDecodedPcm) {
+            decoded = await stageDecodedPcm(decoded);
+          }
           if (decoded && (options.decoderReturn || options.decoderHead)) {
             const original = decoded;
             let returned: Promise<IteratorResult<Uint8Array>> | undefined;

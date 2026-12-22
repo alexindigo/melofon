@@ -1,4 +1,6 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
+import { mock } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import {
   createLookupNetwork,
   intersectHosts,
@@ -364,13 +366,8 @@ Deno.test('lookup network checks redirects, sets user-agent, caps bodies and log
 });
 Deno.test('lookup network spaces plugin requests and aborts rate waits on timeout or revocation', async () => {
   const times: number[] = [];
-  const server = Deno.serve(
-    { port: 0, hostname: '127.0.0.1', onListen() {} },
-    () => {
-      times.push(performance.now());
-      return new Response('ok');
-    },
-  );
+  const admitted: number[] = [];
+  const delivery = Promise.withResolvers<void>();
   const controller = new AbortController();
   const authority = {
     plugin: 'fixture',
@@ -379,16 +376,44 @@ Deno.test('lookup network spaces plugin requests and aborts rate waits on timeou
     signal: controller.signal,
   };
   const network = createLookupNetwork({
-    fixtures: { 'fixture.test': `http://127.0.0.1:${server.addr.port}` },
+    resolve: () => Promise.resolve(['192.0.2.1']),
+    async request() {
+      admitted.push(Date.now());
+      // The earlier connection can reach the receiver after the later slot
+      // has opened. This delay belongs to transport, not the rate gate.
+      if (admitted.length === 2) delivery.resolve();
+      await delivery.promise;
+      times.push(Date.now());
+      return {
+        response: new Response('ok'),
+        representation: {},
+        close: () => Promise.resolve(),
+      };
+    },
   });
   const limits = { timeoutMs: 1000, maxBytes: 100 };
+  mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+  // Let the promise work between timers finish without moving virtual time.
+  async function tick(ms: number) {
+    await setImmediate();
+    mock.timers.tick(ms);
+    await setImmediate();
+  }
   try {
-    await Promise.all([
+    const both = Promise.all([
       network.fetch(authority, 'https://fixture.test/', {}, limits),
       network.fetch(authority, 'https://fixture.test/', {}, limits),
     ]);
-    assert(times[1] - times[0] >= 80);
-    await assertRejects(
+    await tick(0);
+    assertEquals(admitted, [1000]);
+    await tick(99);
+    assertEquals(admitted, [1000]);
+    await tick(1);
+    assert(admitted[1] - admitted[0] >= 80);
+    assertEquals(admitted, [1000, 1100]);
+    await both;
+    assertEquals(times, [1100, 1100]);
+    const timeout = assertRejects(
       () =>
         network.fetch(authority, 'https://fixture.test/', {}, {
           ...limits,
@@ -397,16 +422,23 @@ Deno.test('lookup network spaces plugin requests and aborts rate waits on timeou
       Error,
       'timed out',
     );
+    await tick(10);
+    await timeout;
     const pending = network.fetch(
       authority,
       'https://fixture.test/',
       {},
       limits,
     );
+    const revoked = assertRejects(() => pending, Error, 'revoked');
+    await tick(0);
     controller.abort(new Error('revoked'));
-    await assertRejects(() => pending, Error, 'revoked');
+    await revoked;
+    assertEquals(admitted, [1000, 1100]);
     assertEquals(times.length, 2);
   } finally {
-    await server.shutdown();
+    controller.abort();
+    delivery.resolve();
+    mock.timers.reset();
   }
 });
