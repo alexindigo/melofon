@@ -18,7 +18,11 @@ export default async function listProposals(
   const page = await offsetLimit(query, context);
   const result = await context.app.decisions.page({ ...page, ...filters });
   return {
-    proposals: result.rows.map(proposalPayload),
+    proposals: await Promise.all(
+      result.rows.map((proposal) =>
+        proposalPayload(proposal, context, 'proposals/')
+      ),
+    ),
     ...page,
     total: result.total,
   };

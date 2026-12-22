@@ -15,5 +15,5 @@ export default async function rejectProposal(
   const proposal = await core(() =>
     context.app.decisions.reject(request.params.id)
   );
-  return { proposal: proposalPayload(proposal) };
+  return { proposal: await proposalPayload(proposal, context, '../') };
 }

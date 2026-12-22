@@ -15,5 +15,5 @@ export default async function acceptProposal(
   const proposal = await core(() =>
     context.app.decisions.accept(request.params.id, selection)
   );
-  return { proposal: proposalPayload(proposal) };
+  return { proposal: await proposalPayload(proposal, context, '../') };
 }

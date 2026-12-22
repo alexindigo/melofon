@@ -2901,6 +2901,7 @@ type Proposal = {
   origin: string;
   imageHash: string;
   imageExt: string;
+  imageUrl: string | null;
   details: Record<string, JSONValue>;
   foundAtMs: number;
   decidedAtMs: number | null;
@@ -2909,7 +2910,9 @@ type Proposal = {
 
 `origin` identifies the source URL, a library-relative reference, or a song
 ID. `imageHash` and `imageExt` identify the stored payload (the extension is
-`lyrics` for lyrics). `details` contains source-specific evidence and payload
+`lyrics` for lyrics). `imageUrl` is a relative link to a stored cover or artist
+photo, or `null` when there is no servable image. Resolve it against the URL of
+the response that contains it. `details` contains source-specific evidence and payload
 data. For lyrics, index `details.lyrics.entries` in its stored order, or use
 index 0 for a single local `details.lyrics.entry`.
 
@@ -2923,6 +2926,15 @@ proposals before pagination. With no `state` filter, includes all states.
 #### `GET /api/v1/admin/proposals/{id}`
 
 **Admin.** Returns 200 `{proposal: Proposal}` or 404 `not_found`.
+
+#### `GET /api/v1/admin/proposals/{id}/image`
+
+**Admin.** Returns the original stored JPEG, PNG, WebP, GIF, or AVIF bytes.
+Uses `Cache-Control: private, max-age=31536000, immutable`, a strong `ETag`
+equal to the quoted image hash, and 304 for a matching `If-None-Match`.
+`HEAD` returns the same metadata without the body. Unknown proposals,
+non-cover proposals, and missing or unsupported images return 404 `not_found`.
+Deciding a proposal does not by itself remove its image.
 
 #### `POST /api/v1/admin/proposals/{id}/accept`
 

@@ -363,6 +363,9 @@ export interface HatContext {
     decisions: {
       page(options: PageWindow & ProposalFilters): Promise<PageRows<Proposal>>;
       get(id: string): Promise<Proposal>;
+      openImage(proposal: Proposal): Promise<
+        { file: Deno.FsFile; size: number; contentType: string } | null
+      >;
       accept(id: string, selection: { lyricsEntries?: number[] }): Promise<
         Proposal
       >;
