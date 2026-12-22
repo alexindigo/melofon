@@ -3,10 +3,10 @@ import {
   createLyrics,
   currentCue,
   currentLine,
-  hasForegroundVocals,
   lyricFragments,
   type LyricsVariant,
   preferredLyrics,
+  showVocalLayers,
 } from '../web/src/client/lyrics.ts';
 import { createNowPlaying } from '../web/src/client/now-playing.ts';
 import { playbackFixture, settled } from './helpers/web-playback.ts';
@@ -45,7 +45,7 @@ const synced: LyricsVariant = {
 };
 const plain = { ...synced, isSynced: false };
 
-Deno.test('only backing vocals fall back to the complete lyric line', () => {
+Deno.test('lyric layers keep complete backing lines without hiding untimed lead text', () => {
   const line = synced.lines[0];
   const layer = line.vocals![0];
   const background = { ...layer, agentId: 'backing' };
@@ -58,14 +58,32 @@ Deno.test('only backing vocals fall back to the complete lyric line', () => {
       { id: 'chorus', role: 'group', name: null },
     ],
   };
-  assertEquals(hasForegroundVocals(variant, synced.lines[1]), false);
+  assertEquals(showVocalLayers(variant, synced.lines[1]), false);
   assertEquals(
-    hasForegroundVocals(variant, { ...line, vocals: [background] }),
+    showVocalLayers(variant, { ...line, cues: null, vocals: [background] }),
     false,
+  );
+  assertEquals(
+    showVocalLayers(variant, {
+      ...line,
+      text: background.text,
+      cues: null,
+      vocals: [background],
+    }),
+    true,
+  );
+  assertEquals(
+    showVocalLayers(variant, {
+      ...line,
+      text: `${background.text} ${background.text}`,
+      cues: null,
+      vocals: [background, background],
+    }),
+    true,
   );
   for (const agentId of ['lead', 'v1', 'chorus', 'unlisted']) {
     assertEquals(
-      hasForegroundVocals(variant, {
+      showVocalLayers(variant, {
         ...line,
         vocals: [background, { ...layer, agentId }],
       }),

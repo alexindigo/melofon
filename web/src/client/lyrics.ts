@@ -87,15 +87,16 @@ export function currentLine(
     : -1;
 }
 
-export function hasForegroundVocals(
+export function showVocalLayers(
   variant: LyricsVariant,
   line: LyricsLine,
 ): boolean {
-  // Timed backing layers can be present even when the lead is untimed.
-  // Only replace the combined text if a non-backing layer is present.
-  return line.vocals?.some(({ agentId }) =>
+  const { vocals } = line;
+  if (!vocals?.length) return false;
+  // The combined text can include untimed lead words absent from the layers.
+  return vocals.some(({ agentId }) =>
     variant.agents?.find(({ id }) => id === agentId)?.role !== 'bg'
-  ) ?? false;
+  ) || vocals.map(({ text }) => text).join(' ') === line.text;
 }
 
 export function lyricFragments(text: string, cues: readonly LyricsCue[]) {

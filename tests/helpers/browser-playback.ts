@@ -1099,6 +1099,17 @@ export async function verifyExpanded(f: CompactFixture) {
   await sendPointer(browser, timeline, 0.20, 'mousePressed');
   await sendPointer(browser, timeline, 0.20, 'mouseReleased');
   await f.text('.lyric-line[aria-current=true]', 'The prism opens');
+  await f.capture('expanded-lyrics-untimed-lead');
+  await sendPointer(browser, timeline, 0.34, 'mousePressed');
+  await sendPointer(browser, timeline, 0.34, 'mouseReleased');
+  await f.text('.lyric-line[aria-current=true]', 'Oh');
+  await f.capture('expanded-lyrics-backing');
+  assertEquals(
+    await browser.evaluate(
+      `document.querySelector('.lyric-line[aria-current=true] .is-current-cue')?.textContent`,
+    ),
+    'Oh',
+  );
   await sendPointer(browser, timeline, 0.60, 'mousePressed');
   await sendPointer(browser, timeline, 0.60, 'mouseReleased');
   await f.text('.lyric-line[aria-current=true]', 'The light bends');

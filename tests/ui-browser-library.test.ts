@@ -217,6 +217,8 @@ async function seedMusic(root: string): Promise<void> {
       const lyrics = parseLyrics(
         '[00:00.000]The prism opens\n' +
           '[bg: <00:01.000>Echo<00:02.000>]\n' +
+          '[00:40.000]\n' +
+          '[bg: <00:40.000>Oh<00:55.000>]\n' +
           '[01:00.000]<01:00.000>The light bends<01:30.000>\n' +
           '[bg: <01:01.000>Again<01:02.000>]\n' +
           '[02:00.000]After the last reflection\n',
