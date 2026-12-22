@@ -1,0 +1,296 @@
+@layer settings {
+  .settings-layout {
+    display: grid;
+    grid-template-columns: minmax(10rem, 13rem) minmax(0, 1fr);
+    align-items: start;
+    gap: var(--space-6);
+    margin-block-start: var(--space-6);
+    padding-inline: var(--nav-pad);
+  }
+
+  .settings-nav,
+  .settings-page,
+  .settings-card,
+  .settings-form,
+  .settings-form fieldset {
+    display: grid;
+    align-content: start;
+    min-inline-size: 0;
+    gap: 12px;
+  }
+
+  .settings-nav {
+    gap: 4px;
+    background: var(--bg-sidebar);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-control);
+    padding: 8px;
+  }
+
+  .settings-nav h2 {
+    color: var(--fg-secondary);
+    font-size: 0.875rem;
+    margin: 12px var(--nav-pad) 0;
+  }
+
+  .settings-nav a[aria-current='page'] {
+    background: var(--bg-row-active);
+    font-weight: 600;
+  }
+
+  .settings-page {
+    max-inline-size: 56rem;
+    gap: 16px;
+  }
+
+  .settings-card {
+    padding: 16px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-control);
+  }
+
+  .settings-card h2 {
+    font-size: 1.125rem;
+  }
+  .settings-card h3 {
+    font-size: 1rem;
+  }
+  .settings-card p,
+  .settings-list {
+    overflow-wrap: anywhere;
+  }
+
+  .settings-form,
+  .settings-action-row {
+    justify-items: start;
+  }
+  .settings-form fieldset {
+    border: 0;
+    padding: 0;
+    margin: 0;
+    inline-size: 100%;
+  }
+  .settings-form label:not(.select-control),
+  .settings-field {
+    display: grid;
+    gap: 4px;
+  }
+  .settings-form .select-control {
+    justify-self: start;
+  }
+
+  .settings-form input:not([type='checkbox'], [type='radio']) {
+    inline-size: min(100%, 28rem);
+    min-block-size: var(--control-size);
+    border: 1px solid var(--border-control);
+    border-radius: var(--radius-control);
+    background: var(--bg-canvas);
+    color: var(--fg-primary);
+    padding-inline: var(--nav-pad);
+  }
+
+  .settings-action-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .settings-error,
+  .settings-danger:not(:disabled) {
+    color: var(--danger);
+  }
+  .settings-back {
+    justify-self: start;
+  }
+  .settings-metrics {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+    gap: 12px;
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+  }
+  .settings-metrics div {
+    padding: 12px;
+    background: var(--bg-row-alt);
+    border-radius: var(--radius-control);
+  }
+  .settings-metrics dt {
+    color: var(--fg-secondary);
+    font-size: 0.875rem;
+  }
+  .settings-metrics dd {
+    margin: 4px 0 0;
+    font-weight: 600;
+  }
+  .settings-list {
+    display: grid;
+    gap: 8px;
+    list-style: none;
+    padding: 0;
+    margin: 0;
+  }
+  .settings-list li {
+    display: grid;
+    gap: 4px;
+  }
+  .settings-library-list li {
+    border-block-start: 1px solid var(--border-subtle);
+    padding-block: 12px;
+  }
+
+  .settings-table-wrap {
+    overflow-x: auto;
+  }
+  .settings-table {
+    inline-size: 100%;
+    border-collapse: collapse;
+    text-align: start;
+  }
+  .settings-table th,
+  .settings-table td {
+    text-align: start;
+    padding: 8px 12px;
+    overflow-wrap: anywhere;
+  }
+  .settings-table thead {
+    color: var(--fg-secondary);
+  }
+  .settings-table tbody tr:nth-child(odd) {
+    background: var(--bg-row-alt);
+  }
+
+  @media (width < 900px) {
+    .settings-layout {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .settings-nav {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .settings-nav h2 {
+      margin: 0 8px;
+    }
+  }
+
+  .schema-form {
+    justify-items: stretch;
+  }
+  .schema-field > .settings-action-row:empty {
+    display: none;
+  }
+  .schema-form .schema-applied {
+    color: var(--fg-applied);
+  }
+  .schema-form .schema-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .schema-form small {
+    display: block;
+    color: var(--fg-secondary);
+  }
+  .schema-hosts legend {
+    margin-block-end: 8px;
+    font-weight: 600;
+  }
+  .schema-form textarea {
+    inline-size: min(100%, 28rem);
+    border: 1px solid var(--border-control);
+    border-radius: var(--radius-control);
+    background: var(--bg-canvas);
+    color: var(--fg-primary);
+    padding: 8px var(--nav-pad);
+    resize: vertical;
+  }
+
+  .settings-secondary {
+    color: var(--fg-secondary);
+  }
+  .settings-notice {
+    background: var(--bg-row-active);
+    padding: 12px;
+    border-radius: var(--radius-control);
+  }
+  .proposal-variants {
+    display: grid;
+    gap: 8px;
+    min-inline-size: 0;
+    margin: 0;
+    border: 0;
+    padding: 8px 0 0;
+  }
+  .proposal-variant {
+    display: grid;
+    gap: 8px;
+    padding: 12px;
+    background: var(--bg-row-alt);
+    border-radius: var(--radius-control);
+  }
+  .proposal-variant p {
+    white-space: pre-wrap;
+    padding-inline: 8px;
+  }
+  .proposal-evidence {
+    overflow-wrap: anywhere;
+  }
+  .log-table td,
+  .log-table th {
+    vertical-align: top;
+  }
+  .log-table td:first-child {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .log-table details {
+    color: var(--fg-secondary);
+    font-size: 0.875rem;
+  }
+  .log-table pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .account-settings-grid,
+  .account-preference-grid {
+    display: grid;
+    align-items: start;
+    gap: 16px;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  }
+  .account-preference-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  }
+  .account-preference-grid .settings-field {
+    justify-items: start;
+  }
+  .account-heading,
+  .account-device,
+  .account-device-facts,
+  .account-download-option {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .account-heading,
+  .account-device {
+    justify-content: space-between;
+  }
+  .account-device-list li {
+    padding-block: 12px;
+    border-block-start: 1px solid var(--border-subtle);
+  }
+  .account-device-facts p {
+    flex-basis: 100%;
+    font-variant-numeric: tabular-nums;
+  }
+  .account-current-device {
+    color: var(--fg-secondary);
+    background: var(--bg-row-active);
+    border-radius: var(--radius-control);
+    padding: 2px 8px;
+    font-size: 0.875rem;
+  }
+}

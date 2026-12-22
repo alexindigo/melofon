@@ -1,5 +1,12 @@
 import { render } from '@solidjs/web';
-import { createMemo, createSignal } from 'solid-js';
+import { createMemo, createSignal, flush } from 'solid-js';
+import { createAdminHats } from './client/admin-hats.ts';
+import { createAdminLibraries } from './client/admin-libraries.ts';
+import { createAdminLog } from './client/admin-log.ts';
+import { createAdminPlugins } from './client/admin-plugins.ts';
+import { createAdminProposals } from './client/admin-proposals.ts';
+import { createAdminSettings } from './client/admin-settings.ts';
+import { createAdminUsers } from './client/admin-users.ts';
 import { createApiClient } from './client/api.ts';
 import { createArtworkCache } from './client/artwork-cache.ts';
 import { createCapabilities } from './client/capabilities.ts';
@@ -28,9 +35,11 @@ import { createPlayers, isNoTarget, playingSong } from './client/players.ts';
 import { createQueue } from './client/queue.ts';
 import { createRadio } from './client/radio.ts';
 import { createRouter } from './client/router.ts';
+import { createServerOverview } from './client/server-overview.ts';
 import { createSession, type Session } from './client/session.ts';
 import {
   createSignIn,
+  defaultViewRoute,
   formatShellRoute,
   parseShellRoute,
   screenTitle,
@@ -119,15 +128,23 @@ function mountApp(): void {
   events.subscribe(function startOnHello(state) {
     if (state.hello) preferences.start();
   });
-  let dirty: (() => boolean) | undefined;
+  const dirty = new Set<() => boolean>();
+  function hasUnsavedChanges(): boolean {
+    // A successful save can reset a draft and navigate in the same turn.
+    flush();
+    return [...dirty].some((current) => current());
+  }
+  function confirmDiscard(): boolean {
+    return !hasUnsavedChanges() || confirm('Discard unsaved changes?');
+  }
   function guardNavigation(current: () => boolean): () => void {
     function beforeUnload(event: BeforeUnloadEvent): void {
       if (current()) event.preventDefault();
     }
-    dirty = current;
+    dirty.add(current);
     addEventListener('beforeunload', beforeUnload);
     return () => {
-      if (dirty === current) dirty = undefined;
+      dirty.delete(current);
       removeEventListener('beforeunload', beforeUnload);
     };
   }
@@ -136,8 +153,23 @@ function mountApp(): void {
     parse: parseShellRoute,
     format: formatShellRoute,
     factory: solidState,
-    canLeave: () => !dirty?.() || confirm('Discard your library details?'),
+    canLeave: confirmDiscard,
   });
+  const settingsPorts = {
+    api,
+    events,
+    factory: solidState,
+    account: () => session.state.me,
+    server: () => session.state.server,
+  };
+  const adminUsers = createAdminUsers(settingsPorts);
+  const adminLibraries = createAdminLibraries(settingsPorts);
+  const adminSettings = createAdminSettings(settingsPorts);
+  const adminPlugins = createAdminPlugins(settingsPorts);
+  const adminProposals = createAdminProposals(settingsPorts);
+  const adminHats = createAdminHats(settingsPorts);
+  const adminLog = createAdminLog({ ...settingsPorts, baseUri, clock });
+  const serverOverview = createServerOverview(settingsPorts);
   const session: Session = createSession({
     api,
     events,
@@ -151,7 +183,7 @@ function mountApp(): void {
       videoPlayer.close();
       videos.reset();
       local.reset();
-      void bookmarks.show(null);
+      bookmarks.reset();
       setPlaybackKind('household');
       preferences.reset();
       mediaActions.reset();
@@ -369,6 +401,12 @@ function mountApp(): void {
   });
   preferences.subscribe(function preferenceError(state) {
     if (state.error) setNotice('Could not sync preferences. Try again.');
+    if (state.snapshot) {
+      router.useInitialDefault(defaultViewRoute(
+        state.snapshot.preferences.defaultView,
+        hasFeature(session.state.server, 'personal'),
+      ));
+    }
   });
   router.start();
   render(() => {
@@ -379,9 +417,20 @@ function mountApp(): void {
     const bindings: AppBindings = {
       session,
       signIn,
+      preferences,
       navigate: router.navigate,
       route: () => router.state.route,
       account: () => session.state.me,
+      featureAvailable: (feature) => hasFeature(session.state.server, feature),
+      adminUsers,
+      adminLibraries,
+      adminSettings,
+      adminPlugins,
+      adminProposals,
+      adminHats,
+      adminLog,
+      serverOverview,
+      endSession: session.loseSession,
       favoritesAvailable: () => hasFeature(session.state.server, 'personal'),
       catalog,
       playlists,
@@ -426,6 +475,7 @@ function mountApp(): void {
       },
       preferencesReady: () => !!preferences.state.snapshot,
       guardNavigation,
+      confirmDiscard,
       now: clock.now,
       every(ms, tick) {
         const timer = setInterval(tick, ms);

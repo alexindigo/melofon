@@ -1,4 +1,5 @@
 import { createSignal, onCleanup, Show } from 'solid-js';
+import { libraryPathError } from '../../client/admin-libraries.ts';
 import { hasRight } from '../../protocol/capabilities.ts';
 import { useApp } from '../context.ts';
 import { Button } from '../primitives/Button.tsx';
@@ -23,9 +24,10 @@ export function EmptyLibraryOnboarding() {
       setSubmitted(true);
     } catch (error) {
       setFailure(
-        error instanceof Error
-          ? error.message
-          : 'Could not add the library. Try again.',
+        libraryPathError(error) ??
+          (error instanceof Error
+            ? error.message
+            : 'Could not add the library. Try again.'),
       );
     } finally {
       setBusy(false);

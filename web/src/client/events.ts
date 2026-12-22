@@ -87,11 +87,11 @@ export function createEventBus(ports: {
 }) {
   const store = (ports.factory ?? createState)<EventState>({ hello: null });
   const listeners = new Set<(changes: Invalidations) => void>();
-  const reconnectListeners = new Set<() => void>();
+  const reconnectListeners = new Set<(bootChanged?: boolean) => void>();
   let pending: Partial<Record<EventCollection, Invalidation>> = {};
   let socket: EventSocket | undefined;
   let active = false;
-  let connectedBefore = false;
+  let lastBootId: string | undefined;
   let retryMs = 1000;
   let heartbeatMs = MAX_HEARTBEAT_MS;
   let unlisten: (() => void) | undefined;
@@ -105,7 +105,7 @@ export function createEventBus(ports: {
     return () => listeners.delete(listener);
   }
 
-  function onReconnect(listener: () => void): () => void {
+  function onReconnect(listener: (bootChanged?: boolean) => void): () => void {
     reconnectListeners.add(listener);
     return () => reconnectListeners.delete(listener);
   }
@@ -119,7 +119,7 @@ export function createEventBus(ports: {
 
   function stop(): void {
     active = false;
-    connectedBefore = false;
+    lastBootId = undefined;
     retryMs = 1000;
     unlisten?.();
     unlisten = undefined;
@@ -211,16 +211,18 @@ export function createEventBus(ports: {
   }
 
   function acceptHello(hello: HelloFrame): void {
-    const isReconnect = connectedBefore;
-    connectedBefore = true;
+    const previousBootId = lastBootId;
+    lastBootId = hello.bootId;
     retryMs = 1000;
     probe?.abort();
     probe = undefined;
     heartbeatMs = hello.heartbeatMs;
     store.update({ hello });
     resetWatchdog();
-    if (active && isReconnect) {
-      for (const listener of reconnectListeners) listener();
+    if (active && previousBootId !== undefined) {
+      for (const listener of reconnectListeners) {
+        listener(previousBootId !== hello.bootId);
+      }
     }
   }
 

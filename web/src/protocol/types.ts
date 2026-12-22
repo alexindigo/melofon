@@ -19,6 +19,15 @@ export interface SessionLabel {
   deviceName: string;
 }
 
+export interface AccountSession extends SessionLabel {
+  userAgent: string;
+  createdAtMs: number;
+  lastUsedAtMs: number;
+  isCurrent: boolean;
+}
+
+export type SessionList = Page & { sessions: AccountSession[] };
+
 // `sessionId` is present when kind is session; other kinds are open on read.
 export interface MeAuth {
   kind: string;

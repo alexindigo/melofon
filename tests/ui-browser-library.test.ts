@@ -229,26 +229,42 @@ async function resize(browser: BrowserPage, width: number, height: number) {
 }
 
 async function point(browser: BrowserPage, selector: string) {
+  return await pointFor(
+    browser,
+    `document.querySelector(${q(selector)})`,
+    selector,
+  );
+}
+
+async function pointFor(
+  browser: BrowserPage,
+  find: string,
+  description: string,
+) {
   await browser.poll(`(() => {
-    const target = document.querySelector(${q(selector)});
+    const target = ${find};
     if (!target?.getBoundingClientRect().width) return false;
     target.scrollIntoView({block: 'nearest', inline: 'nearest'});
     const rect = target.getBoundingClientRect();
     return target.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
   })()`);
   return await browser.evaluate<{ x: number; y: number }>(`(() => {
-    const target = document.querySelector(${q(selector)});
+    const target = ${find};
+    if (!target) throw Error('Target disappeared: ' + ${q(description)});
     const r = target.getBoundingClientRect();
     const x = r.x + r.width / 2, y = r.y + r.height / 2;
     if (!target.contains(document.elementFromPoint(x, y))) throw Error('Not hit-testable: ' + ${
-    q(selector)
+    q(description)
   });
     return {x,y};
   })()`);
 }
 
 async function click(browser: BrowserPage, selector: string) {
-  const at = await point(browser, selector);
+  await clickAt(browser, await point(browser, selector));
+}
+
+async function clickAt(browser: BrowserPage, at: { x: number; y: number }) {
   for (const type of ['mousePressed', 'mouseReleased']) {
     await browser.send('Input.dispatchMouseEvent', {
       ...at,
@@ -709,15 +725,11 @@ async function verifyLocalPlayback(
     await text(page, picker, 'This browser');
   }
   async function bookmarkAction(label: string) {
-    const actions = `${panel} .surface-body > button`;
-    const matches = `() => [...document.querySelectorAll(${
+    const actions = `${panel} .surface-body > button:enabled`;
+    const find = `[...document.querySelectorAll(${
       q(actions)
-    })].findIndex(b => !b.disabled && b.textContent.trim().startsWith(${
-      q(label)
-    }))`;
-    await browser.poll(`(${matches})() >= 0`);
-    const index = await browser.evaluate<number>(`(${matches})()`);
-    await click(browser, `${actions}:nth-of-type(${index + 1})`);
+    })].find(button => button.textContent.trim().startsWith(${q(label)}))`;
+    await clickAt(browser, await pointFor(browser, find, label));
   }
   async function seekFraction(fraction: number) {
     await point(browser, progress);
