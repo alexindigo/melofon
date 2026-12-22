@@ -179,7 +179,7 @@ async function shuffleThroughQueue(
 }
 
 for (const mode of ['failure', 'conflict', 'superseded'] as const) {
-  Deno.test(`shuffle Previous preserves its history after a ${mode} write`, async () => {
+  Deno.test(`shuffle Previous follows the queue result after a ${mode} write`, async () => {
     const fixture = await localQueueFixture();
     const { target } = fixture;
     try {
@@ -192,6 +192,7 @@ for (const mode of ['failure', 'conflict', 'superseded'] as const) {
         apply();
         await previous;
         await pause;
+        assertEquals(fixture.currentIndex, 1);
         assertEquals(fixture.playing, false);
       } else if (mode === 'conflict') {
         request.reject(new ApiError(409, { code: 'queue_conflict' }));
@@ -203,11 +204,14 @@ for (const mode of ['failure', 'conflict', 'superseded'] as const) {
         assertEquals(fixture.currentIndex, 2);
       }
 
-      await target.command('previous');
-      assertEquals(fixture.currentIndex, 1);
-      assertEquals(fixture.playing, true);
+      if (mode !== 'superseded') {
+        await target.command('previous');
+        assertEquals(fixture.currentIndex, 1);
+        assertEquals(fixture.playing, true);
+      }
       await target.command('previous');
       assertEquals(fixture.currentIndex, 0);
+      assertEquals(fixture.playing, true);
     } finally {
       fixture.dispose();
     }

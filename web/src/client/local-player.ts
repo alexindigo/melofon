@@ -517,10 +517,11 @@ export function createLocalPlayer(ports: {
       if (index < 0) return;
       if (
         await saved.write({ entries, currentIndex: index, positionMs: 0 }) !==
-          'applied' || !owns() || active !== next
+          'applied' || active !== next
       ) return;
-      // A mode change can reset shuffle while the write is in flight.
+      // History follows the saved selection, even if Pause canceled playback.
       if (progress && shuffle === initialShuffle) shuffle = progress;
+      if (!owns()) return;
       void stop();
       prepareGain();
       await play(0);
