@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.5.0] - 2026-12-22
+
+### Native WebUI and library (#70, #71, #72)
+
+- Melofon serves its own WebUI at `/music/` on the default listener. A browser setup wizard guides first-run configuration.
+- Browse artists, albums, songs, genres and folders, search the library, and star and rate items.
+
+### Household and browser playback (#73, #75, #76, #78)
+
+- Control household players from the browser. Open Now Playing to read lyrics, reorder the queue, and pair or adjust AirPlay speakers.
+- Choose "This browser" to listen on the current device with a saved queue, media controls and song bookmarks.
+
+### Playlists, radio and media (#79)
+
+- Create and edit playlists, save the current queue as a playlist, and export playlists as M3U.
+- Manage radio stations and play them on household players. Subscribe to podcasts, refresh feeds, and manage episode downloads.
+- Watch videos with HLS, download songs and collections, and create and manage share links.
+
+### Account settings and administration (#81)
+
+- Manage your profile, password, sessions and bookmarks from account settings.
+- Use the admin console to manage users, libraries, scans, server settings, plugins and protocol hats, review lookup proposals, and read diagnostic logs.
+
+### Native API
+
+- `/api/v1` adds personal stars and ratings with browse filters, song bookmarks, share management, podcast management, playlist edits and M3U export, and radio station edits.
+- Download individual songs or stream ZIP archives of albums, artists and playlists without buffering the whole archive in memory.
+- Admins can delete user accounts and review, accept or reject lookup proposals.
+
+### Test reliability (#77)
+
+- Stabilized playback timing tests for natural transitions and metadata delivery, and covered both readiness orders for live sources at a crossfade boundary.
+
+### Known limits
+
+- Radio does not play in "This browser" yet; it needs a server stream route.
+- Edits to the same playlist from two devices can still race; preventing this needs a server-side precondition.
+- Proposal images are linked, not previewed on the page.
+
+[Full changes since 0.4.0](https://github.com/alexindigo/melofon/compare/v0.4.0...v0.5.0)
+
 ## [0.4.0] - 2026-12-17
 
 ### Shuffle (#46)
