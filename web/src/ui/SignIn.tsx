@@ -3,7 +3,9 @@ import type { JSX } from '@solidjs/web';
 import type { createSignIn } from '../client/shell.ts';
 import { Crystal } from './primitives/Icon.tsx';
 
-export function SignIn(props: { model: ReturnType<typeof createSignIn> }) {
+export function SignIn(
+  props: { model: ReturnType<typeof createSignIn>; ended: boolean },
+) {
   const model = props.model;
 
   const submit: JSX.EventHandler<HTMLFormElement, SubmitEvent> =
@@ -25,6 +27,9 @@ export function SignIn(props: { model: ReturnType<typeof createSignIn> }) {
           <h1>Melofon</h1>
         </header>
         <h2 id='sign-in-heading'>Sign in</h2>
+        <Show when={props.ended}>
+          <p role='status'>Your session ended. Sign in again.</p>
+        </Show>
         <form aria-label='Sign in' onSubmit={submit}>
           <label>
             Username

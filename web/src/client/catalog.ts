@@ -17,6 +17,7 @@ import type {
   Song,
 } from '../protocol/types.ts';
 import type { ApiClient } from './api.ts';
+import { addLibraryRoot } from './admin-libraries.ts';
 import type { ArtworkCache } from './artwork-cache.ts';
 import {
   catalogUrl,
@@ -449,11 +450,7 @@ export function createCatalog(ports: {
       generation !== api.generation ||
       !hasRight(ports.account(), 'admin.libraries')
     ) return;
-    await api.request('/admin/libraries', {
-      method: 'POST',
-      body: { name, path },
-      priority: 'interactive',
-    });
+    await addLibraryRoot(api, { name, path });
     void refresh();
   }
 

@@ -146,7 +146,7 @@ function AppScreen() {
         </OverlayScope>
       </Match>
       <Match when={app.session.state.status === 'signed-out'}>
-        <SignIn model={app.signIn} />
+        <SignIn model={app.signIn} ended={app.session.state.ended} />
       </Match>
       <Match when={app.session.state.status === 'unavailable'}>
         <main class='auth-screen'>

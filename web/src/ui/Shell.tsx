@@ -36,9 +36,8 @@ import { PodcastsView } from './views/PodcastsView.tsx';
 import { RadioView } from './views/RadioView.tsx';
 import { VideoPlayerView } from './views/VideoPlayerView.tsx';
 import { VideosView } from './views/VideosView.tsx';
-import { SharesView } from './views/SharesView.tsx';
-import { RouteLink } from './components/LibraryParts.tsx';
 import { SongsView } from './views/SongsView.tsx';
+import { SettingsLayout } from './views/settings/SettingsLayout.tsx';
 
 function NavLink(props: {
   route: ShellRoute;
@@ -259,46 +258,8 @@ function TopBar(
   );
 }
 
-function Settings() {
-  const app = useApp();
-  const [failed, setFailed] = createSignal(false);
-  async function exit(): Promise<void> {
-    setFailed(false);
-    try {
-      await app.session.signOut();
-    } catch {
-      setFailed(true);
-    }
-  }
-  return (
-    <section class='settings-account' aria-label='Account'>
-      <h2>Account</h2>
-      <p>{app.account()?.displayName}</p>
-      <Show when={app.shares.available()}>
-        <RouteLink route={{ section: 'settings', id: 'shares' }}>
-          Manage shares
-        </RouteLink>
-      </Show>
-      <button
-        class='secondary-action'
-        type='button'
-        disabled={app.session.state.isSigningOut}
-        onClick={exit}
-      >
-        <Icon name='signOut' />
-        <span>
-          {app.session.state.isSigningOut ? 'Signing out...' : 'Sign out'}
-        </span>
-      </button>
-      <Show when={failed()}>
-        <p class='auth-error' role='alert'>Could not sign out. Try again.</p>
-      </Show>
-    </section>
-  );
-}
-
 function RouteOutlet(props: { route: ShellRoute }) {
-  const { catalog, favoritesAvailable, shares } = useApp();
+  const { catalog, favoritesAvailable } = useApp();
   const libraries = catalog.libraries;
   function libraryRoute() {
     return props.route.section === 'library' ? props.route : undefined;
@@ -321,6 +282,9 @@ function RouteOutlet(props: { route: ShellRoute }) {
       />
     );
   }
+  function settingsRoute() {
+    return props.route.section === 'settings' ? props.route : undefined;
+  }
   return (
     <main class='main-region' aria-labelledby='screen-heading'>
       <Switch fallback={<Screen title={screenTitle(props.route)} />}>
@@ -331,19 +295,8 @@ function RouteOutlet(props: { route: ShellRoute }) {
             </Show>
           )}
         </Match>
-        <Match when={props.route.section === 'settings' && props.route}>
-          {(route) => (
-            <Show
-              when={route().id === 'shares' && shares.available()}
-              fallback={
-                <Screen title='Settings'>
-                  <Settings />
-                </Screen>
-              }
-            >
-              <SharesView />
-            </Show>
-          )}
+        <Match when={settingsRoute()}>
+          {(route) => <SettingsLayout view={route().view} id={route().id} />}
         </Match>
         <Match when={props.route.section === 'radio'}>
           <RadioView />

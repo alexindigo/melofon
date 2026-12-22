@@ -37,6 +37,7 @@ export function createNavigation(env: NavigationEnvironment, actions: {
   const { history, location } = env;
   let hash = location.hash;
   let index = 0;
+  let initial = hash === '' && location.search === '';
   let restore = false;
   let queued: string | undefined;
   let unlisten: (() => void) | undefined;
@@ -53,6 +54,7 @@ export function createNavigation(env: NavigationEnvironment, actions: {
     }
     if (next === hash) return true;
     if (!actions.canOpen(next)) return false;
+    initial = false;
     history.pushState(
       entry(index + 1),
       '',
@@ -86,6 +88,7 @@ export function createNavigation(env: NavigationEnvironment, actions: {
       return;
     }
     index = target;
+    initial = false;
     hash = next;
     actions.apply(next);
   }
@@ -106,7 +109,16 @@ export function createNavigation(env: NavigationEnvironment, actions: {
     queued = undefined;
   }
 
-  return { open, start, stop };
+  function useInitialDefault(next?: string): void {
+    const eligible = initial && unlisten && location.hash === '';
+    initial = false;
+    if (!eligible || !next) return;
+    history.replaceState(entry(index), '', location.pathname + next);
+    hash = next;
+    actions.apply(hash);
+  }
+
+  return { open, start, stop, useInitialDefault };
 }
 
 export type Overlay = 'closed' | 'compact' | 'expanded';
@@ -146,6 +158,10 @@ export function createRouter<Route>(options: {
     },
     subscribe: store.subscribe,
     navigate,
+    useInitialDefault: (route?: Route) =>
+      nav.useInitialDefault(
+        route === undefined ? undefined : options.format(route),
+      ),
     showOverlay,
     start: nav.start,
     stop: nav.stop,

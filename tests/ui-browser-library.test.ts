@@ -242,8 +242,18 @@ async function resize(browser: BrowserPage, width: number, height: number) {
 }
 
 async function point(browser: BrowserPage, selector: string) {
+  return await pointFor(
+    browser,
+    `document.querySelector(${q(selector)})`,
+  );
+}
+
+async function pointFor(
+  browser: BrowserPage,
+  find: string,
+) {
   return await browser.poll<{ x: number; y: number }>(`(() => {
-    const target = document.querySelector(${q(selector)});
+    const target = ${find};
     if (!target?.getBoundingClientRect().width) return false;
     target.scrollIntoView({block: 'nearest', inline: 'nearest'});
     const r = target.getBoundingClientRect();
@@ -253,7 +263,10 @@ async function point(browser: BrowserPage, selector: string) {
 }
 
 async function click(browser: BrowserPage, selector: string) {
-  const at = await point(browser, selector);
+  await clickAt(browser, await point(browser, selector));
+}
+
+async function clickAt(browser: BrowserPage, at: { x: number; y: number }) {
   for (const type of ['mousePressed', 'mouseReleased']) {
     await browser.send('Input.dispatchMouseEvent', {
       ...at,
@@ -815,15 +828,11 @@ async function verifyLocalPlayback(
     await text(page, picker, 'This browser');
   }
   async function bookmarkAction(label: string) {
-    const actions = `${panel} .surface-body > button`;
-    const matches = `() => [...document.querySelectorAll(${
+    const actions = `${panel} .surface-body > button:enabled`;
+    const find = `[...document.querySelectorAll(${
       q(actions)
-    })].findIndex(b => !b.disabled && b.textContent.trim().startsWith(${
-      q(label)
-    }))`;
-    await browser.poll(`(${matches})() >= 0`);
-    const index = await browser.evaluate<number>(`(${matches})()`);
-    await click(browser, `${actions}:nth-of-type(${index + 1})`);
+    })].find(button => button.textContent.trim().startsWith(${q(label)}))`;
+    await clickAt(browser, await pointFor(browser, find));
   }
   async function seekFraction(fraction: number) {
     await point(browser, progress);
