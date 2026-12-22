@@ -42,6 +42,7 @@ const paths = {
   signOut: 'M10 5H4v14h6m-2-7h13m-4-4 4 4-4 4',
   computer: 'M3 4h18v12H3zm9 12v4m-4 0h8',
   bookmark: 'M6 4h12v16l-6-4-6 4z',
+  lyrics: 'M3 5h18v12H11l-4 4v-4H3zM7 9h10M7 13h7',
 } as const;
 
 export type IconName = keyof typeof paths;

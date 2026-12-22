@@ -844,6 +844,44 @@ async function verifyTimelineStates(f: Fixture, expanded: string) {
   }
 }
 
+async function verifyExpandedTransport(f: CompactFixture, expanded: string) {
+  const { browser } = f;
+  const geometry = await browser.evaluate<{
+    metadata: string;
+    titleFits: boolean;
+    iconOnly: boolean;
+    pauseBackground: string;
+    larger: boolean;
+    accentModes: boolean;
+    aligned: boolean;
+  }>(`(() => {
+    const overlay = document.querySelector(${q(expanded)});
+    const controls = [...overlay.querySelectorAll('.expanded-transport button')];
+    const [shuffle, , pause, , repeat, lyrics] = controls;
+    const title = overlay.querySelector('.expanded-track h3');
+    const center = rect => rect.y + rect.height / 2;
+    return {
+      metadata: title.nextElementSibling.textContent,
+      titleFits: title.scrollWidth <= title.clientWidth,
+      iconOnly: lyrics.getAttribute('aria-label') === 'Lyrics' && !lyrics.textContent.trim(),
+      pauseBackground: getComputedStyle(pause).backgroundColor,
+      larger: pause.querySelector('svg').getBoundingClientRect().width >
+        document.querySelector('.playback-bar .transport-play svg').getBoundingClientRect().width,
+      accentModes: [shuffle, repeat].every(button =>
+        getComputedStyle(button).color === getComputedStyle(overlay.querySelector('.player-picker > .icon')).color),
+      aligned: controls.every(button => Math.abs(center(button.getBoundingClientRect()) -
+        center(pause.getBoundingClientRect())) < 0.5),
+    };
+  })()`);
+  assertEquals(geometry.metadata, 'Paper Observatory · 01 - Aperture');
+  assert(geometry.titleFits, 'expanded title fits between cover edges');
+  assert(geometry.iconOnly, 'Lyrics is an accessible icon-only button');
+  assert(geometry.larger, 'expanded transport glyphs are larger than the bar');
+  assertEquals(geometry.pauseBackground, 'rgba(0, 0, 0, 0)');
+  assert(geometry.accentModes, 'expanded shuffle and repeat are accent blue');
+  assert(geometry.aligned, 'expanded transport and Lyrics share a centerline');
+}
+
 export async function verifyExpanded(f: CompactFixture) {
   const { browser } = f;
   const expanded = '.now-playing-expanded';
@@ -1105,7 +1143,12 @@ export async function verifyExpanded(f: CompactFixture) {
     x: 0,
     y: 0,
   });
+  assertEquals((await f.readPlayer()).state, 'playing');
+  await browser.poll(
+    `!!document.querySelector(${q(`${expanded} button[aria-label="Pause"]`)})`,
+  );
   await f.capture('expanded');
+  await verifyExpandedTransport(f, expanded);
   const compactWidths = [500, 320];
   try {
     for (const width of compactWidths) {

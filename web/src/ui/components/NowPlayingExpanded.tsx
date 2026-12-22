@@ -1,7 +1,7 @@
 import { createEffect, createSignal, Show } from 'solid-js';
 import { playbackArtist, playbackTitle } from '../../client/players.ts';
 import { useApp } from '../context.ts';
-import { Button, IconButton } from '../primitives/Button.tsx';
+import { IconButton } from '../primitives/Button.tsx';
 import {
   boundaryStops,
   wrapBoundaryTab,
@@ -75,6 +75,7 @@ export function NowPlayingExpanded(
   };
   const artist = () => playbackArtist(current());
   const album = () => song()?.albumLabel ?? song()?.albumName;
+  const subtitle = () => [artist(), album()].filter(Boolean).join(' · ');
   const [showLyrics, setShowLyrics] = createSignal(false);
   let heading!: HTMLHeadingElement;
   function focusHeading(): void {
@@ -142,12 +143,12 @@ export function NowPlayingExpanded(
           <div class='expanded-track'>
             <div class='now-playing-track-labels'>
               <h3 class='line-label' title={title()}>{title()}</h3>
-              <Show when={artist() || album()}>
+              <Show when={subtitle()}>
                 <span
                   class='line-label'
-                  title={[artist(), album()].filter(Boolean).join(' / ')}
+                  title={subtitle()}
                 >
-                  {[artist(), album()].filter(Boolean).join(' / ')}
+                  {subtitle()}
                 </span>
               </Show>
             </div>
@@ -171,16 +172,16 @@ export function NowPlayingExpanded(
             )}
           </Show>
           <div class='expanded-transport'>
-            <TransportControls />
-            <Button
+            <TransportControls variant='expanded' />
+            <IconButton
               class='lyrics-toggle'
+              icon='lyrics'
+              label='Lyrics'
               aria-pressed={showLyrics() ? 'true' : 'false'}
               aria-controls={showLyrics() ? 'expanded-lyrics' : undefined}
               disabled={!song() && !showLyrics()}
               onClick={() => setShowLyrics(!showLyrics())}
-            >
-              Lyrics
-            </Button>
+            />
           </div>
         </div>
         <div class='expanded-side'>

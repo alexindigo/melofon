@@ -50,7 +50,7 @@ export function PlaybackTimeline(props: {
   );
 }
 
-export function TransportControls() {
+export function TransportControls(props: { variant?: 'expanded' }) {
   const app = useApp();
   const target = app.playback;
   const player = () => target().state.player;
@@ -71,7 +71,11 @@ export function TransportControls() {
     );
   }
   return (
-    <div class='transport' role='group' aria-label='Transport'>
+    <div
+      class={['transport', { 'is-expanded': props.variant === 'expanded' }]}
+      role='group'
+      aria-label='Transport'
+    >
       <IconButton
         icon='shuffle'
         label='Shuffle'
@@ -86,7 +90,7 @@ export function TransportControls() {
         onClick={() => command('previous')}
       />
       <IconButton
-        class='transport-play'
+        class={active() ? 'transport-play is-pause' : 'transport-play'}
         icon={active() ? 'pause' : 'play'}
         label={active() ? 'Pause' : 'Play'}
         disabled={blocked() && !(target().kind === 'local' && active())}
