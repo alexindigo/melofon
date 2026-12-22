@@ -4,7 +4,7 @@
 
 ### Native WebUI and library (#70, #71, #72)
 
-- Melofon serves its own WebUI at `/music/` on the default listener. A browser setup wizard guides first-run configuration.
+- Melofon serves its own WebUI on the default listener at `/`, or under the `server.baseUrl` path such as `/music/`. A browser setup wizard guides first-run configuration.
 - Browse artists, albums, songs, genres and folders, search the library, and star and rate items.
 
 ### Household and browser playback (#73, #75, #76, #78)
