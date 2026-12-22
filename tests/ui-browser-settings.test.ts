@@ -434,6 +434,7 @@ for (const prefix of ['', '/music']) {
                   type: 'string',
                   writeOnly: true,
                   title: 'Provider token',
+                  minLength: 8,
                 },
               },
             },
@@ -557,7 +558,7 @@ for (const prefix of ['', '/music']) {
 
         const readerHash = await web.evaluate<string>('location.hash');
         await step(
-          'a concurrent settings edit is not silently overwritten; reset restores the default',
+          'settings drafts validate before saving, fence concurrent edits, and reset to default',
           async () => {
             const key = 'melofon.logPageRecords';
             const form = 'form[aria-label="Server settings"]';
@@ -572,13 +573,22 @@ for (const prefix of ['', '/music']) {
               'change',
             );
             await see(web, applied, '1000 (default)');
-            await fill(web, input, '25');
             const credential = await bearer(
               base,
               username,
               password,
               'Concurrent editor',
             );
+            const readSetting = async () => {
+              const reply = await accountRequest(
+                base,
+                credential,
+                `admin/settings/${key}`,
+              );
+              assertEquals(reply.status, 200);
+              return (await reply.json()).setting;
+            };
+            await fill(web, input, '25');
             const response = await fetch(`${base}admin/settings`, {
               method: 'PATCH',
               headers: {
@@ -616,6 +626,7 @@ for (const prefix of ['', '/music']) {
             await fill(web, input, '75');
             await click(web, `${form} button[type=submit]`);
             await see(web, applied, '75 (stored)');
+            assertEquals((await readSetting()).value, 75);
             // Deep link loads the per-key API and sees the persisted value.
             await web.evaluate(`location.hash = '#/settings/server/${key}'`);
             await see(web, 'a.settings-back', 'All server settings');
@@ -623,6 +634,21 @@ for (const prefix of ['', '/music']) {
             await click(web, `${field} button.schema-reset`);
             await click(web, `${form} button[type=submit]`);
             await see(web, applied, '1000 (default)');
+            const original = await readSetting();
+            const writes = async () =>
+              (await Deno.readTextFile(`${root}/requests.log`)).split('\n')
+                .filter((line) =>
+                  line.startsWith(`PATCH ${prefix}/api/v1/admin/settings `)
+                );
+            const before = await writes();
+            await fill(web, input, '0');
+            await capture(web, `${evidence}-server-draft`);
+            await click(web, `${form} button[type=submit]`);
+            await see(web, `${field} .settings-error`, 'at least 1');
+            await capture(web, `${evidence}-server-invalid`);
+            assertEquals(await readSetting(), original);
+            assertEquals(await writes(), before);
+            await button(web, form, 'Discard changes');
             await click(web, 'a.settings-back');
             await fill(
               web,
@@ -656,6 +682,15 @@ for (const prefix of ['', '/music']) {
             );
             await click(web, '[name="configuration.enabled"]');
             await click(web, host);
+            await fill(web, `${secret} input[type=password]`, 'short');
+            await click(web, save);
+            await see(web, `${secret} .settings-error`, 'at least 8');
+            await see(web, '[aria-label="Plugin status"]', 'State: ready');
+            assert(
+              !(await Deno.readTextFile(`${root}/requests.log`)).includes(
+                `PATCH ${prefix}/api/v1/admin/plugins/fixture `,
+              ),
+            );
             await fill(
               web,
               `${secret} input[type=password]`,
