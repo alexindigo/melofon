@@ -11,5 +11,5 @@ export default async function getProposal(
   const proposal = await core(() =>
     context.app.decisions.get(request.params.id)
   );
-  return { proposal: proposalPayload(proposal) };
+  return { proposal: await proposalPayload(proposal, context, '') };
 }

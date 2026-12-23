@@ -2,20 +2,83 @@ import type { Store } from './store/index.ts';
 import type { Notify } from './notify.ts';
 import { lyricsCollectionHash, LyricsSelectionError } from './lyrics.ts';
 import { type Candidate, CandidateNotFoundError } from './store/candidates.ts';
+import { candidateImagePath, imageContentType } from './images.ts';
+import { scopedLog } from './logging.ts';
 import {
   materializeArtistPhoto,
   materializeCandidate,
   materializeLyrics,
 } from './unify.ts';
 
+function isImageUnavailable(error: unknown): boolean {
+  return error instanceof Deno.errors.NotFound ||
+    error instanceof Deno.errors.NotADirectory ||
+    error instanceof Deno.errors.PermissionDenied;
+}
+
 export function createDecisions(
   store: Store,
   options: { dataDir?: string; notify?: Notify } = {},
 ) {
+  const log = scopedLog('decisions');
+
   async function get(id: string): Promise<Candidate> {
     const candidate = await store.candidates.byId(id);
     if (!candidate) throw new CandidateNotFoundError();
     return candidate;
+  }
+
+  async function openImage(candidate: Candidate) {
+    const { kind, imageHash, imageExt, libraryId } = candidate;
+    if (
+      kind !== 'cover' || !/^[a-f0-9]{64}$/.test(imageHash) ||
+      !['jpg', 'png', 'webp', 'gif', 'avif'].includes(imageExt)
+    ) return null;
+    // Lookups store artist photos in the data directory and covers in the
+    // associated library. A removed library must not fall back to dataDir.
+    const root = libraryId === null
+      ? options.dataDir
+      : (await store.catalog.listLibraries()).find((row) =>
+        row.id === libraryId
+      )
+        ?.path;
+    if (root === undefined) return null;
+    const path = candidateImagePath({ path: root }, imageHash, imageExt);
+    let file: Deno.FsFile | undefined;
+    try {
+      if (!(await Deno.lstat(path)).isFile) return null;
+      file = await Deno.open(path, { read: true });
+      const info = await file.stat();
+      if (!info.isFile) return null;
+      const result = {
+        file,
+        size: info.size,
+        contentType: imageContentType(imageExt),
+      };
+      file = undefined; // ownership transfers to the caller
+      return result;
+    } catch (error) {
+      if (!isImageUnavailable(error)) throw error;
+      return null;
+    } finally {
+      file?.close();
+    }
+  }
+
+  /** Optional response metadata must not change the outcome of a decision. */
+  async function hasImage(candidate: Candidate): Promise<boolean> {
+    try {
+      const image = await openImage(candidate);
+      if (image === null) return false;
+      image.file.close();
+      return true;
+    } catch (error) {
+      log.event('proposal_image_probe_failed', {
+        proposalId: candidate.id,
+        error,
+      });
+      return false;
+    }
   }
 
   function notifyDecision(candidate: Candidate): Candidate {
@@ -30,6 +93,8 @@ export function createDecisions(
 
   return {
     get,
+    hasImage,
+    openImage,
     page(options: Parameters<Store['candidates']['page']>[0]) {
       return store.candidates.page(options);
     },

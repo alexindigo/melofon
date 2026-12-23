@@ -1,5 +1,5 @@
 import { invalidField } from './errors.ts';
-import type { Proposal, ProposalFilters } from './types.ts';
+import type { HatContext, Proposal, ProposalFilters } from './types.ts';
 
 function filterValue<T extends string>(
   query: URLSearchParams,
@@ -43,7 +43,14 @@ export function lyricsSelection(body: Record<string, unknown>) {
   return { lyricsEntries };
 }
 
-export function proposalPayload(proposal: Proposal): Proposal {
+export async function proposalPayload(
+  proposal: Proposal,
+  context: HatContext,
+  imageLinkPrefix: 'proposals/' | '' | '../',
+): Promise<Proposal & { imageUrl: string | null }> {
+  const imageUrl = await context.app.decisions.hasImage(proposal)
+    ? `${imageLinkPrefix}${encodeURIComponent(proposal.id)}/image`
+    : null;
   return {
     id: proposal.id,
     entityType: proposal.entityType,
@@ -56,6 +63,7 @@ export function proposalPayload(proposal: Proposal): Proposal {
     origin: proposal.origin,
     imageHash: proposal.imageHash,
     imageExt: proposal.imageExt,
+    imageUrl,
     details: proposal.details,
     foundAtMs: proposal.foundAtMs,
     decidedAtMs: proposal.decidedAtMs,

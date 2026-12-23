@@ -77,6 +77,7 @@ export interface EventFacts {
   lyrics_cleanup_failed: { path: string } & ErrorFacts;
   podcast_failed: ErrorFacts;
   artwork_facts_failed: { sourceHash?: string } & ErrorFacts;
+  proposal_image_probe_failed: { proposalId: string } & ErrorFacts;
   hat_image_cleanup_failed: ErrorFacts;
   radio_artwork_unavailable: {
     station: string;
@@ -345,6 +346,12 @@ export const events: Record<EventId, EventDefinition> = {
     'warn',
     'Artwork facts unavailable',
     'sourceHash error',
+  ),
+  proposal_image_probe_failed: definition(
+    'decisions',
+    'warn',
+    'Proposal image availability could not be checked',
+    'proposalId error',
   ),
   hat_image_cleanup_failed: definition(
     'hatData',

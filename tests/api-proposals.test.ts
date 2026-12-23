@@ -4,7 +4,7 @@ import {
   lyricsSelection,
   proposalFilters,
 } from '../layers/melofon/proposals.ts';
-import { writeCandidateImage } from '../src/images.ts';
+import { candidateImagePath, writeCandidateImage } from '../src/images.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { createLibrary } from '../src/library.ts';
 import { scanLibrary } from '../src/scan.ts';
@@ -110,7 +110,7 @@ Deno.test('API proposals: lists newest first with stable ties and totals indepen
     assertEquals(filtered.status, 200);
     assertEquals(filtered.headers.get('cache-control'), 'private, no-store');
     assertEquals(await filtered.json(), {
-      proposals: [first],
+      proposals: [{ ...first, imageUrl: null }],
       offset: 1,
       limit: 1,
       total: 2,
@@ -124,7 +124,9 @@ Deno.test('API proposals: lists newest first with stable ties and totals indepen
     });
     const detail = await f.get(`${path}/${second.id}`, credential);
     assertEquals(detail.status, 200);
-    assertEquals(await detail.json(), { proposal: second });
+    assertEquals(await detail.json(), {
+      proposal: { ...second, imageUrl: null },
+    });
     for (
       const [query, field] of [
         ['state=Open', 'state'],
@@ -177,6 +179,7 @@ Deno.test('API proposals: all endpoints require admin.plugins and reject unknown
       const [method, url] of [
         ['GET', path],
         ['GET', endpoint],
+        ['GET', `${endpoint}/image`],
         ['POST', `${endpoint}/accept`],
         ['POST', `${endpoint}/reject`],
       ]
@@ -232,7 +235,7 @@ Deno.test('API proposals: all endpoints require admin.plugins and reject unknown
   }
 });
 
-Deno.test('API proposals: accepts and rejects covers with an empty body or JSON object', async () => {
+Deno.test('API proposals: serves a library candidate before and after accept or reject until cleanup', async () => {
   const f = await apiFixture();
   try {
     const root = `${f.dir}/music`;
@@ -244,21 +247,47 @@ Deno.test('API proposals: accepts and rejects covers with an empty body or JSON 
       offset: 0,
       size: 1,
     });
-    const image = await writeCandidateImage(
-      library,
-      await Deno.readFile(
-        'tests/fixtures/library/Fixture Artist/Fixture Album/cover.jpg',
-      ),
-      'jpeg',
+    const bytes = await Deno.readFile(
+      'tests/fixtures/library/Fixture Artist/Fixture Album/cover.jpg',
     );
+    const image = (await writeCandidateImage(library, bytes, 'jpeg'))!;
     const [cover] = await f.store.candidates.addCandidates([input({
       entityId: song.albumId!,
       libraryId: library.id,
-      imageHash: image!.hash,
-      imageExt: image!.ext,
+      imageHash: image.hash,
+      imageExt: image.ext,
     })]);
     const { credential } = await f.login('bearer');
     const url = `${path}/${cover.id}`;
+    const imageUrl = `${url}/image`;
+    const response = await f.get(imageUrl, credential);
+    assertEquals(response.status, 200);
+    assertEquals(await response.bytes(), bytes);
+    const etag = `"${image.hash}"`;
+    for (
+      const [name, value] of Object.entries({
+        'Content-Type': 'image/jpeg',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'Cache-Control': 'private, max-age=31536000, immutable',
+        'Vary': 'Cookie, Authorization',
+        'ETag': etag,
+      })
+    ) assertEquals(response.headers.get(name), value, name);
+    const revalidated = await f.get(imageUrl, credential, {
+      'If-None-Match': `"other", W/${etag}`,
+    });
+    assertEquals(revalidated.status, 304);
+    assertEquals(revalidated.headers.get('etag'), etag);
+    assertEquals(await revalidated.text(), '');
+    const head = await f.request(imageUrl, {
+      method: 'HEAD',
+      headers: { Authorization: `Bearer ${credential}` },
+    });
+    assertEquals(head.status, 200);
+    assertEquals(head.headers.get('etag'), etag);
+    assertEquals(head.headers.get('content-length'), String(bytes.length));
+    assertEquals(await head.text(), '');
     for (const action of ['accept', 'reject', 'accept', 'reject']) {
       const command = action === 'accept'
         ? await f.request(`${url}/${action}`, {
@@ -271,9 +300,129 @@ Deno.test('API proposals: accepts and rejects covers with an empty body or JSON 
       assertEquals(receipt.proposal.id, cover.id);
       assertEquals(receipt.proposal.state, `${action}ed`);
       unixMs(receipt.proposal.decidedAtMs);
-      assertEquals(await (await f.get(url, credential)).json(), receipt);
+      const { imageUrl: receiptImage, ...decided } = receipt.proposal;
+      assertEquals(new URL(receiptImage, command.url).pathname, imageUrl);
+      const detail = await f.get(url, credential);
+      const { proposal: { imageUrl: detailImage, ...proposal } } = await detail
+        .json();
+      assertEquals(new URL(detailImage, detail.url).pathname, imageUrl);
+      assertEquals(proposal, decided);
+      const preview = await f.get(imageUrl, credential);
+      assertEquals(preview.status, 200);
+      assertEquals(await preview.bytes(), bytes);
     }
     assertEquals((await f.store.lookups.stats('core.unify')).waiting, 1);
+    const candidatePath = candidateImagePath(library, image.hash, image.ext);
+    const lstat = Deno.lstat;
+    try {
+      // Fail the optional probe, not the bytes read during accept.
+      Deno.lstat = async (input) => {
+        if (input === candidatePath) throw new Error('Candidate lstat EIO');
+        return await lstat(input);
+      };
+      const list = await f.get(path, credential);
+      assertEquals(list.status, 200, await list.clone().text());
+      const { proposals } = await list.json();
+      assertEquals(
+        proposals.map(({ id, imageUrl }: {
+          id: string;
+          imageUrl: string | null;
+        }) => ({ id, imageUrl })),
+        [{ id: cover.id, imageUrl: null }],
+      );
+      const detail = await f.get(url, credential);
+      assertEquals(detail.status, 200);
+      assertEquals((await detail.json()).proposal.imageUrl, null);
+      for (const action of ['accept', 'reject']) {
+        const receipt = await f.json(
+          `${url}/${action}`,
+          'POST',
+          {},
+          credential,
+        );
+        const body = await receipt.json();
+        assertEquals(receipt.status, 200, JSON.stringify(body));
+        assertEquals(body.proposal.imageUrl, null);
+        assertEquals(body.proposal.state, `${action}ed`);
+        assertEquals(
+          (await f.store.candidates.byId(cover.id))?.state,
+          body.proposal.state,
+        );
+      }
+      await error(await f.get(imageUrl, credential), 500, 'internal_error');
+    } finally {
+      Deno.lstat = lstat;
+    }
+    await Deno.remove(candidatePath);
+    await error(
+      await f.get(imageUrl, credential, { 'If-None-Match': etag }),
+      404,
+      'not_found',
+    );
+    assertEquals(
+      (await (await f.get(url, credential)).json()).proposal.imageUrl,
+      null,
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('API proposal images: lists an artist photo from the data directory but not unservable candidates', async () => {
+  const f = await apiFixture();
+  try {
+    const bytes = await Deno.readFile(
+      'tests/fixtures/library/Fixture Artist/Fixture Album/cover.jpg',
+    );
+    const { hash, ext } =
+      (await writeCandidateImage({ path: f.dir }, bytes, 'jpg'))!;
+    // The stored extension and kind must be checked even when the bytes exist.
+    await Deno.writeTextFile(
+      candidateImagePath({ path: f.dir }, hash, 'svg'),
+      '<svg/>',
+    );
+    const [artist, ...unavailable] = await f.store.candidates.addCandidates([
+      input({ entityType: 'artist', imageHash: hash, imageExt: ext }),
+      input({ kind: 'fields', imageHash: hash }),
+      input({ kind: 'lyrics', imageHash: hash }),
+      input({ imageHash: hash, imageExt: 'svg' }),
+      input({
+        entityId: 'missing library',
+        imageHash: hash,
+        libraryId: 'unknown',
+      }),
+      input({ imageHash: 'f'.repeat(64) }),
+      input(),
+    ]);
+    const { credential } = await f.login('bearer');
+    const list = await f.get(path, credential);
+    const { proposals } = await list.json();
+    assertEquals(proposals.length, 1 + unavailable.length);
+    const proposed = proposals.find(({ id }: { id: string }) =>
+      id === artist.id
+    );
+    assertEquals(typeof proposed.imageUrl, 'string');
+    const imageUrl = new URL(proposed.imageUrl, list.url);
+    assertEquals(imageUrl.pathname, `${path}/${artist.id}/image`);
+    const preview = await f.get(imageUrl.pathname, credential);
+    assertEquals(preview.status, 200);
+    assertEquals(await preview.bytes(), bytes);
+    for (const proposal of unavailable) {
+      assertEquals(
+        proposals.find(({ id }: { id: string }) => id === proposal.id).imageUrl,
+        null,
+      );
+      await error(
+        await f.get(`${path}/${proposal.id}/image`, credential),
+        404,
+        'not_found',
+      );
+    }
+    await error(
+      await f.get(`${path}/missing/image`, credential),
+      404,
+      'not_found',
+    );
   } finally {
     await f.close();
   }

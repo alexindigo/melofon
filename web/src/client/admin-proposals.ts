@@ -1,7 +1,9 @@
 import type { JsonValue, Page } from '../protocol/types.ts';
+import { resolveMediaUrl } from '../protocol/urls.ts';
+import type { ApiOptions } from './api.ts';
 import {
-  adminRequest,
   createSettingsRead,
+  requireAdmin,
   type SettingsPorts,
 } from './settings-resource.ts';
 
@@ -17,6 +19,7 @@ export interface Proposal {
   origin: string;
   imageHash: string;
   imageExt: string;
+  imageUrl: string | null;
   details: Record<string, JsonValue>;
   foundAtMs: number;
   decidedAtMs: number | null;
@@ -61,20 +64,55 @@ export const proposalsRight = 'admin.plugins';
 export const proposalsFeature = 'proposals';
 const root = '/admin/proposals';
 
+type WireProposal = Omit<Proposal, 'imageUrl'> & { imageUrl?: string | null };
+
+function proposalImageUrl(proposal: WireProposal, responseUrl: string) {
+  const { kind, imageUrl } = proposal;
+  if (kind !== 'cover' || typeof imageUrl !== 'string' || !imageUrl.trim()) {
+    return null;
+  }
+  try {
+    const url = resolveMediaUrl(responseUrl, imageUrl);
+    return (url.protocol === 'http:' || url.protocol === 'https:') &&
+        !url.username && !url.password &&
+        url.origin === new URL(responseUrl).origin
+      ? url.href
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveProposal(
+  proposal: WireProposal,
+  responseUrl: string,
+): Proposal {
+  return { ...proposal, imageUrl: proposalImageUrl(proposal, responseUrl) };
+}
+
 export function createAdminProposals(ports: SettingsPorts) {
+  async function request<T>(path: string, options: ApiOptions) {
+    requireAdmin(ports, proposalsRight, proposalsFeature);
+    return await ports.api.request<T>(path, options);
+  }
+
   function list(offset: number, openOnly: boolean) {
     const params = new URLSearchParams({ offset: String(offset) });
     if (openOnly) params.set('state', 'open');
     return createSettingsRead(
       ports,
-      (signal) =>
-        adminRequest<Page & { proposals: Proposal[] }>(
-          ports,
-          proposalsRight,
+      async function read(signal) {
+        const { data, url } = await request<
+          Page & { proposals: WireProposal[] }
+        >(
           `${root}?${params}`,
           { signal },
-          proposalsFeature,
-        ),
+        );
+        return {
+          ...data,
+          proposals: data.proposals.map((item) => resolveProposal(item, url)),
+        };
+      },
       (changes) => !!changes.proposals,
     );
   }
@@ -82,14 +120,11 @@ export function createAdminProposals(ports: SettingsPorts) {
   const proposalPath = (id: string) => `${root}/${encodeURIComponent(id)}`;
   function detail(id: string) {
     return createSettingsRead(ports, async function read(signal) {
-      const { proposal } = await adminRequest<{ proposal: Proposal }>(
-        ports,
-        proposalsRight,
+      const { data, url } = await request<{ proposal: WireProposal }>(
         proposalPath(id),
         { signal },
-        proposalsFeature,
       );
-      return proposal;
+      return resolveProposal(data.proposal, url);
     }, (changes) => {
       const ids = changes.proposals?.ids;
       return ids === '*' || !!ids?.includes(id);
@@ -101,9 +136,7 @@ export function createAdminProposals(ports: SettingsPorts) {
     decision: 'accept' | 'reject',
     lyricsEntries?: number[],
   ) {
-    const { proposal: receipt } = await adminRequest<{ proposal: Proposal }>(
-      ports,
-      proposalsRight,
+    const { data, url } = await request<{ proposal: WireProposal }>(
       `${proposalPath(proposal.id)}/${decision}`,
       {
         method: 'POST',
@@ -113,9 +146,8 @@ export function createAdminProposals(ports: SettingsPorts) {
             ? { lyricsEntries }
             : {},
       },
-      proposalsFeature,
     );
-    return receipt;
+    return resolveProposal(data.proposal, url);
   }
   return { list, detail, decide };
 }
