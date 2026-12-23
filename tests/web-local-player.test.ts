@@ -1,4 +1,4 @@
-import { assertEquals, assertRejects } from '@std/assert';
+import { assertEquals, assertExists, assertRejects } from '@std/assert';
 import { createCapabilities } from '../web/src/client/capabilities.ts';
 import {
   createLocalPlayer,
@@ -68,6 +68,12 @@ async function localQueueFixture(
       url: 'http://melofon.home/radio',
       contentType: 'audio/mpeg',
     }),
+  reportError: (
+    error: unknown,
+    retry?: () => Promise<void>,
+  ) => void = (error) => {
+    throw error;
+  },
 ) {
   const fixture = playbackFixture();
   const clock = playbackClock();
@@ -80,6 +86,7 @@ async function localQueueFixture(
     | undefined;
   let playing = false;
   let audioUrl: string | undefined;
+  let onAudioEvent!: (event: 'ended' | 'error') => void;
   let sample = 0;
   const reports: unknown[] = [];
   const api = {
@@ -124,9 +131,7 @@ async function localQueueFixture(
     resolveReferences,
     gainMode: () => 'off',
     random: () => 0,
-    reportError(error) {
-      throw error;
-    },
+    reportError,
     audio: {
       position: () => sample,
       load(url, position) {
@@ -148,7 +153,10 @@ async function localQueueFixture(
       volume() {},
       gain() {},
       prepareGain() {},
-      listen: () => () => {},
+      listen(listener) {
+        onAudioEvent = listener;
+        return () => {};
+      },
     },
   });
   local.start('user');
@@ -159,6 +167,7 @@ async function localQueueFixture(
     clock,
     channel,
     reports,
+    audioEvent: onAudioEvent,
     savedIdle: saved.idle,
     get audioUrl() {
       return audioUrl;
@@ -201,6 +210,58 @@ const station: RadioStation = {
   updatedAtMs: 0,
   artwork: null,
 };
+
+for (const event of ['error', 'ended'] as const) {
+  Deno.test(`local radio reports a retryable interruption on ${event} after playback starts`, async () => {
+    const failures: { message: string; retry?: () => Promise<void> }[] = [];
+    const opens: string[] = [];
+    const f = await localQueueFixture(
+      undefined,
+      (id) => {
+        opens.push(id);
+        return Promise.resolve({
+          url: station.streamUrl,
+          contentType: 'audio/mpeg',
+        });
+      },
+      (error, retry) =>
+        failures.push({ message: (error as Error).message, retry }),
+    );
+    try {
+      const { target, clock } = f;
+      const play = f.local.playStation(station);
+      clock.tick(150);
+      await play;
+      assertEquals(target.state.player?.state, 'playing');
+
+      f.audioEvent(event);
+      assertEquals(f.audioUrl, undefined);
+      assertEquals(target.state.player?.state, 'stopped');
+      assertEquals(failures.map(({ message }) => message), [
+        'The radio stream stopped.',
+      ]);
+      const retry = failures[0].retry;
+      assertExists(retry);
+      const resumed = retry();
+      clock.tick(150);
+      await resumed;
+      assertEquals(opens, [station.id, station.id]);
+      assertEquals(f.audioUrl, station.streamUrl);
+      assertEquals(target.state.player?.state, 'playing');
+
+      f.audioEvent(event);
+      const staleRetry = failures[1].retry;
+      assertExists(staleRetry);
+      const other = f.local.playStation({ ...station, id: 'other' });
+      clock.tick(150);
+      await other;
+      await staleRetry();
+      assertEquals(opens, [station.id, station.id, 'other']);
+    } finally {
+      f.dispose();
+    }
+  });
+}
 
 Deno.test('local radio keeps the saved song, closes on pause, reopens on play and never reports the station', async () => {
   let opens = 0;

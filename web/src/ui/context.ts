@@ -103,7 +103,7 @@ export interface AppBindings {
   confirmDiscard(): boolean;
   now(): number;
   every(ms: number, tick: () => void): () => void;
-  notice(): string | null;
+  notice(): { text: string; retry?: () => Promise<void> } | null;
   setNotice(text: string | null): void;
   reportError(error: unknown): void;
 }

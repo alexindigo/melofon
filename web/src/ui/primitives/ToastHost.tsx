@@ -1,8 +1,13 @@
 import { Show } from 'solid-js';
-import { IconButton } from './Button.tsx';
+import { Button, IconButton } from './Button.tsx';
 
 export function ToastHost(
-  props: { inline?: boolean; message: string | null; dismiss(): void },
+  props: {
+    inline?: boolean;
+    message: string | null;
+    retry?(): void;
+    dismiss(): void;
+  },
 ) {
   return (
     <div
@@ -13,6 +18,9 @@ export function ToastHost(
       <Show when={props.message}>
         <div class='surface toast'>
           <span>{props.message}</span>
+          <Show when={props.retry}>
+            {(retry) => <Button onClick={() => retry()()}>Retry</Button>}
+          </Show>
           <IconButton
             icon='close'
             label='Dismiss notice'

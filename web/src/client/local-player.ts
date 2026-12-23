@@ -114,7 +114,7 @@ export function createLocalPlayer(ports: {
   ): Promise<string[]>;
   gainMode(): ReplayGainMode;
   random(): number;
-  reportError(error: unknown): void;
+  reportError(error: unknown, retry?: () => Promise<void>): void;
   factory?: StateFactory;
 }) {
   const { audio, saved, reporter, api, clock } = ports;
@@ -686,16 +686,22 @@ export function createLocalPlayer(ports: {
     releaseAudio();
     return Promise.allSettled([persistence, stopping]).then(() => {});
   }
+  function interruptLive() {
+    const at = lifetime;
+    if (!applies(at) || store.state.player?.state !== 'playing') return;
+    const requested = ++intent;
+    void stop();
+    releaseAudio();
+    function retry() {
+      return isIntent(at, requested) ? command('play') : Promise.resolve();
+    }
+    ports.reportError(new Error('The radio stream stopped.'), retry);
+  }
   audio.listen((event) => {
     if (!election?.held) return;
     if (live) {
-      if (!operation) {
-        void stop();
-        releaseAudio();
-        if (event === 'error') {
-          ports.reportError(new Error(browserRadioUnavailable));
-        }
-      }
+      // During startup, the play() promise owns error reporting.
+      interruptLive();
       return;
     }
     if (!media) return;
