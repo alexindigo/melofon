@@ -1,5 +1,5 @@
 import { hasFeature, hasRight } from '../protocol/capabilities.ts';
-import { ApiError } from '../protocol/errors.ts';
+import { ApiError, StaleEditError } from '../protocol/errors.ts';
 import type {
   JsonValue,
   Me,
@@ -182,7 +182,7 @@ export function createPlaylists(
       checkSession(at, signal);
       await reads.refresh();
       checkSession(at, signal);
-      throw new Error(conflictMessage);
+      throw new StaleEditError(conflictMessage);
     }
     checkSession(at, signal);
     await reads.refresh();

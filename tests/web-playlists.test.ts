@@ -3,7 +3,7 @@ import { type ApiClient, createApiClient } from '../web/src/client/api.ts';
 import { createArtworkCache } from '../web/src/client/artwork-cache.ts';
 import { createCatalog } from '../web/src/client/catalog.ts';
 import { createPlaylists } from '../web/src/client/playlists.ts';
-import { ApiError } from '../web/src/protocol/errors.ts';
+import { ApiError, StaleEditError } from '../web/src/protocol/errors.ts';
 import type { Me, Playlist, Server, Song } from '../web/src/protocol/types.ts';
 import { playbackFixture, settled } from './helpers/web-playback.ts';
 
@@ -289,7 +289,7 @@ Deno.test('Web playlist preconditions: conflict reloads the displayed playlist a
   );
   const fails = assertRejects(
     () => remove,
-    Error,
+    StaleEditError,
     'The playlist changed on another device; your change was not applied',
   );
   f.take(`${songsPath}?indexes=0&expectedVersion=0`, 'DELETE').reject(

@@ -400,6 +400,44 @@ for (const mount of ['', '/music']) {
         204,
         '1',
       ]]);
+      await button(a, main, 'Edit playlist');
+      await fill(a, modal, 'name', 'My draft');
+      await write(b, `/playlists/${playlist.id}`, 'PATCH', {
+        name: 'Other session edit',
+        expectedVersion: 2,
+      }, api);
+      await button(a, modal, 'Save playlist');
+      await a.poll(
+        `document.querySelector(${
+          q(`${modal} [role="alert"]`)
+        })?.textContent.includes('Close and reopen this dialog')`,
+      );
+      assertEquals(
+        await a.evaluate(
+          `document.querySelector(${q(`${modal} input[name="name"]`)}).value`,
+        ),
+        'My draft',
+      );
+      assert(
+        await a.evaluate(
+          `document.querySelector(${
+            q(`${modal} button[type="submit"]`)
+          }).disabled`,
+        ),
+      );
+      await heading(a, 'Other session edit');
+      await a.evaluate('window.confirm = () => true');
+      await button(a, modal, 'Cancel');
+      await button(a, main, 'Edit playlist');
+      assertEquals(
+        await a.evaluate(
+          `document.querySelector(${q(`${modal} input[name="name"]`)}).value`,
+        ),
+        'Other session edit',
+      );
+      await fill(a, modal, 'name', 'Reviewed edit');
+      await button(a, modal, 'Save playlist');
+      await heading(a, 'Reviewed edit');
       assertEquals([...a.exceptions, ...b.exceptions], []);
     } finally {
       await cleanupBrowserFixture(
