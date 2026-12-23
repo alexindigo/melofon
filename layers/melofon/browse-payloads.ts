@@ -168,6 +168,7 @@ export function playlistSummary(playlist: PlaylistRow) {
     updatedAtMs: playlist.changedAtMs,
     songCount: playlist.songCount,
     durationMs: playlist.durationMs,
+    version: playlist.version,
   };
 }
 

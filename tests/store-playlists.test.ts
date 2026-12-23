@@ -1,5 +1,7 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import { createPlaylistsStore } from '../src/store/playlists.ts';
+import { openStore } from '../src/store/index.ts';
+import { rawSql } from '../src/store/testing.ts';
 import { domainFixture } from './helpers/store.ts';
 
 async function fixture() {
@@ -10,6 +12,60 @@ async function fixture() {
   );
   return t;
 }
+
+Deno.test('playlist version migration preserves v0.5.x playlist rows and occurrences', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'playlist-migration-' });
+  try {
+    const store = await openStore(dir);
+    try {
+      const q = rawSql(store);
+      // Model a v0.5.x database: the playlist tables exist without a version.
+      await q.run('ALTER TABLE playlists DROP COLUMN IF EXISTS version');
+      await q.run("DELETE FROM migrations WHERE id = 'playlists-version-001'");
+      await q.run(`INSERT INTO users (id, name, password_enc, role, created_at)
+        VALUES ('owner', 'alice', 'unused', 'user', now())`);
+      await q.run(`INSERT INTO files (id, path) VALUES ('track', '/track')`);
+      await q.run(
+        `INSERT INTO playlists (id, user_id, name, comment, public, created_at, changed_at)
+        VALUES ('list', 'owner', 'Old Mix', 'Keep me', true, to_timestamp(1), to_timestamp(2))`,
+      );
+      await q.run(`INSERT INTO playlist_tracks (playlist_id, position, track_id)
+        VALUES ('list', 0, 'track'), ('list', 1, 'missing'), ('list', 2, 'track')`);
+    } finally {
+      await store.close();
+    }
+    const upgraded = await openStore(dir);
+    try {
+      const playlist = await upgraded.playlists.get('alice', 'list');
+      assert(playlist);
+      assertEquals(playlist.version, 0);
+      assertEquals([playlist.name, playlist.comment, playlist.public], [
+        'Old Mix',
+        'Keep me',
+        true,
+      ]);
+      assertEquals([playlist.createdAtMs, playlist.changedAtMs], [1000, 2000]);
+      assertEquals(playlist.trackIds, ['track', 'track']);
+      assertEquals(
+        await rawSql(upgraded).all(
+          "SELECT track_id FROM playlist_tracks WHERE playlist_id = 'list' ORDER BY position",
+        ),
+        [{ track_id: 'track' }, { track_id: 'missing' }, { track_id: 'track' }],
+      );
+      await upgraded.playlists.update('alice', 'list', { name: 'Renamed' });
+    } finally {
+      await upgraded.close();
+    }
+    const reopened = await openStore(dir);
+    try {
+      assertEquals((await reopened.playlists.get('alice', 'list'))?.version, 1);
+    } finally {
+      await reopened.close();
+    }
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
 
 Deno.test('store own-only stable ID reads survive rename/name reuse and reject missing owners', async () => {
   const t = await fixture();
@@ -120,6 +176,7 @@ Deno.test('store.playlists.list sorts owned playlists and returns numeric aggreg
         changedAtMs: a.changedAtMs,
         songCount: 0,
         durationMs: 0,
+        version: 0,
       },
       {
         id: z.id,
@@ -132,6 +189,7 @@ Deno.test('store.playlists.list sorts owned playlists and returns numeric aggreg
         changedAtMs: z.changedAtMs,
         songCount: 2,
         durationMs: 2500,
+        version: 0,
       },
     ]);
     await assertRejects(() => t.domain.list('unknown'), Error, 'unknown user');

@@ -6,6 +6,7 @@ import { migrateAdoptedSpeakers } from './speakers.ts';
 import { migrateQueueReferences } from './playback.ts';
 import { migrateCrossfade, migratePlayers, migrateShuffle } from './players.ts';
 import { retireArtworkFacts } from './hat-data.ts';
+import { migratePlaylistVersion } from './playlists.ts';
 
 /** Run each release migration and its receipt in the same transaction. */
 export async function migrate(q: Queries): Promise<string[]> {
@@ -40,6 +41,9 @@ export async function migrate(q: Queries): Promise<string[]> {
   }, {
     id: 'hats-003',
     apply: seedUiHat,
+  }, {
+    id: 'playlists-version-001',
+    apply: migratePlaylistVersion,
   }];
   for (const migration of migrations) {
     await q.run('BEGIN TRANSACTION');

@@ -17,5 +17,6 @@ export default async function (request: HatRequest, context: HatContext) {
     ),
     ...query,
     total: page.total,
+    version: page.version,
   }, { headers: { 'Cache-Control': 'private, no-store' } });
 }

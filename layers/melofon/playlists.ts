@@ -1,6 +1,5 @@
 import type { HatContext, HatRequest, PlaylistRow } from './types.ts';
 import { browseArtwork } from './browse-payloads.ts';
-import { browseQuery } from './browse.ts';
 import { fail, invalidField } from './errors.ts';
 import {
   fields,
@@ -9,6 +8,7 @@ import {
   optionalText,
 } from './input.ts';
 import { songMediaUrls } from './media-urls.ts';
+import { expectedVersion } from './write-version.ts';
 
 export function playlistId(request: HatRequest): string {
   const id = request.params.id;
@@ -18,7 +18,10 @@ export function playlistId(request: HatRequest): string {
 
 export function playlistFields(context: HatContext, create = false) {
   const allowed = ['name', 'isPublic', 'comment'];
-  const body = fields(context, create ? [...allowed, 'songIds'] : allowed);
+  const body = fields(context, [
+    ...allowed,
+    create ? 'songIds' : 'expectedVersion',
+  ]);
   const name = optionalText(body, 'name');
   if (
     (create && name === undefined) ||
@@ -34,6 +37,7 @@ export function playlistFields(context: HatContext, create = false) {
     name,
     public: optionalBoolean(body, 'isPublic'),
     comment,
+    expectedVersion: expectedVersion(body.expectedVersion),
   };
 }
 
@@ -47,8 +51,8 @@ export function playlistSongIds(value: unknown): string[] {
   return value;
 }
 
-export function playlistIndexes(request: HatRequest): number[] {
-  const raw = browseQuery(request, ['indexes']).get('indexes');
+export function playlistIndexes(params: URLSearchParams): number[] {
+  const raw = params.get('indexes');
   if (raw === null || !/^\d+(?:,\d+)*$/.test(raw)) {
     invalidField(
       'indexes',

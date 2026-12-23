@@ -49,6 +49,7 @@ export interface Playlists {
     trackIds: string[],
     public_?: boolean,
     access?: 'ownerOrAdmin',
+    expectedVersion?: number,
   ): Promise<PlaylistWithTracks | null | 'forbidden'>;
   /** Metadata edits + incremental adds/removes (Subsonic updatePlaylist). */
   update(
@@ -57,7 +58,11 @@ export interface Playlists {
     opts: PlaylistUpdate,
     access?: 'ownerOrAdmin',
   ): Promise<PlaylistWithTracks | null | 'forbidden'>;
-  delete(username: string, id: string): Promise<boolean | 'forbidden'>;
+  delete(
+    username: string,
+    id: string,
+    expectedVersion?: number,
+  ): Promise<boolean | 'forbidden'>;
 }
 
 export function createPlaylists(store: Store, notify?: Notify): Playlists {
@@ -158,7 +163,7 @@ export function createPlaylists(store: Store, notify?: Notify): Playlists {
       changed(result);
       return result.after;
     },
-    async setTracks(username, id, trackIds, public_, access) {
+    async setTracks(username, id, trackIds, public_, access, expectedVersion) {
       const row = await writable(username, id, access);
       if (row === null || row === 'forbidden') return row;
       const result = await store.playlists.setTracks(
@@ -166,6 +171,7 @@ export function createPlaylists(store: Store, notify?: Notify): Playlists {
         id,
         trackIds,
         public_,
+        expectedVersion,
       );
       if (result) changed(result);
       return result?.after ?? null;
@@ -177,11 +183,15 @@ export function createPlaylists(store: Store, notify?: Notify): Playlists {
       if (result) changed(result);
       return result?.after ?? null;
     },
-    async delete(username, id) {
+    async delete(username, id, expectedVersion) {
       const row = await writable(username, id, 'ownerOrAdmin');
       if (row === null) return false;
       if (row === 'forbidden') return row;
-      const deleted = await store.playlists.delete(row.owner, id);
+      const deleted = await store.playlists.delete(
+        row.owner,
+        id,
+        expectedVersion,
+      );
       if (deleted) changed(deleted);
       return deleted !== null;
     },

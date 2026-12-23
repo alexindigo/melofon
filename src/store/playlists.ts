@@ -1,8 +1,10 @@
-import { type Engine, esc, type Queries } from './engine.ts';
+import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { requireUserId } from './users.ts';
 import { sortKeySql } from './catalog-sql.ts';
 import { catalogSongRows } from './catalog.ts';
 import { type PageWindow, pageWindowSql } from './paging.ts';
+import { PlaylistConflictError } from '../playlist-errors.ts';
+import { bumpPlaylistVersion } from './playlist-versions.ts';
 
 export interface PlaylistPageOptions {
   offset: number;
@@ -26,6 +28,7 @@ export interface PlaylistRow {
   changedAtMs: number;
   songCount: number;
   durationMs: number;
+  version: number;
 }
 
 export interface PlaylistWithTracks extends PlaylistRow {
@@ -53,6 +56,7 @@ export interface PlaylistUpdate {
   public?: boolean;
   addTrackIds?: string[];
   removeAtPositions?: number[];
+  expectedVersion?: number;
 }
 
 interface PlaylistSqlRow {
@@ -66,6 +70,7 @@ interface PlaylistSqlRow {
   changed_ms: number;
   song_count: number;
   duration_ms: number | null;
+  version: number;
 }
 
 function playlistOf(row: PlaylistSqlRow): PlaylistRow {
@@ -80,11 +85,12 @@ function playlistOf(row: PlaylistSqlRow): PlaylistRow {
     changedAtMs: Number(row.changed_ms),
     songCount: Number(row.song_count),
     durationMs: Number(row.duration_ms ?? 0),
+    version: row.version,
   };
 }
 
 const PLAYLIST_SELECT = `
-  SELECT p.id, p.name, p.comment, u.id AS owner_id, u.name AS owner, p.public,
+  SELECT p.id, p.name, p.comment, u.id AS owner_id, u.name AS owner, p.public, p.version,
          epoch_ms(p.created_at)::BIGINT AS created_ms,
          epoch_ms(p.changed_at)::BIGINT AS changed_ms,
          COUNT(f.id) AS song_count,
@@ -95,7 +101,7 @@ const PLAYLIST_SELECT = `
   LEFT JOIN files f ON f.id = pt.track_id`;
 
 const PLAYLIST_GROUP = `GROUP BY p.id, p.name, p.comment, u.id, u.name,
-  p.public, p.created_at, p.changed_at`;
+  p.public, p.created_at, p.changed_at, p.version`;
 
 async function visiblePlaylists(
   q: Queries,
@@ -173,10 +179,27 @@ async function getOwned(
   return { ...playlistOf(row), trackIds: await trackIdsOf(q, id) };
 }
 
-async function bumpChanged(q: Queries, playlistId: string): Promise<void> {
+async function playlistForWrite(
+  q: Queries,
+  ownerId: string,
+  id: string,
+  expectedVersion?: number,
+) {
+  const before = await getOwned(q, ownerId, id);
+  if (
+    before && expectedVersion !== undefined &&
+    before.version !== expectedVersion
+  ) {
+    throw new PlaylistConflictError(before.version);
+  }
+  return before;
+}
+
+export async function migratePlaylistVersion(q: Queries): Promise<void> {
   await q.run(
-    `UPDATE playlists SET changed_at = now() WHERE id = ${esc(playlistId)}`,
+    'ALTER TABLE playlists ADD COLUMN IF NOT EXISTS version BIGINT DEFAULT 0',
   );
+  await q.run('ALTER TABLE playlists ALTER COLUMN version SET NOT NULL');
 }
 
 export function createPlaylistsStore(engine: Engine) {
@@ -212,7 +235,7 @@ export function createPlaylistsStore(engine: Engine) {
         );
         const rows = await q.all<PlaylistSqlRow>(`${PLAYLIST_SELECT}
           WHERE ${eligible}
-          GROUP BY p.id, p.name, p.comment, u.id, u.name, p.public, p.created_at, p.changed_at
+          ${PLAYLIST_GROUP}
           ORDER BY ${sortKeySql('p.name', opts.ignoredArticles)}, p.id
           LIMIT ${Math.max(0, Math.trunc(opts.limit))}
           OFFSET ${Math.max(0, Math.trunc(opts.offset))}`);
@@ -250,8 +273,10 @@ export function createPlaylistsStore(engine: Engine) {
     songPage(id: string, pageWindow: PageWindow, username?: string) {
       return engine.exclusive(async (q) => {
         const where = await visiblePlaylists(q, username, true);
-        const [playlist] = await q.all<{ id: string }>(
-          `SELECT p.id FROM playlists p WHERE p.id = ${esc(id)} AND ${where}`,
+        const [playlist] = await q.all<{ version: number }>(
+          `SELECT p.version FROM playlists p WHERE p.id = ${
+            esc(id)
+          } AND ${where}`,
         );
         if (!playlist) return null;
         const tracks = `playlist_tracks pt ON pt.track_id = f.id
@@ -263,7 +288,7 @@ export function createPlaylistsStore(engine: Engine) {
           q,
           `JOIN ${tracks} ORDER BY pt.position ${pageWindowSql(pageWindow)}`,
         );
-        return { rows, total: Number(total) };
+        return { rows, total: Number(total), version: playlist.version };
       });
     },
     find(id: string): Promise<PlaylistWithTracks | null> {
@@ -313,28 +338,21 @@ export function createPlaylistsStore(engine: Engine) {
       id: string,
       trackIds: string[],
       public_?: boolean,
+      expectedVersion?: number,
     ): Promise<PlaylistMutation | null> {
-      return engine.exclusive(async (q) => {
+      return atomic(engine, async (q) => {
         const userId_ = await requireUserId(q, username);
-        const before = await getOwned(q, userId_, id);
+        const before = await playlistForWrite(q, userId_, id, expectedVersion);
         if (before === null) return null;
-        await q.run('BEGIN TRANSACTION');
-        try {
-          await rewriteTracks(q, id, trackIds);
-          if (public_ !== undefined) {
-            await q.run(
-              `UPDATE playlists SET public = ${public_} WHERE id = ${esc(id)}`,
-            );
-          }
-          await bumpChanged(q, id);
-          const after = (await getOwned(q, userId_, id))!;
-          const receipt = await publicationReceipt(q, userId_, before, after);
-          await q.run('COMMIT');
-          return receipt;
-        } catch (err) {
-          await q.run('ROLLBACK');
-          throw err;
+        await rewriteTracks(q, id, trackIds);
+        if (public_ !== undefined) {
+          await q.run(
+            `UPDATE playlists SET public = ${public_} WHERE id = ${esc(id)}`,
+          );
         }
+        await bumpPlaylistVersion(q, id);
+        const after = (await getOwned(q, userId_, id))!;
+        return await publicationReceipt(q, userId_, before, after);
       });
     },
     update(
@@ -342,91 +360,81 @@ export function createPlaylistsStore(engine: Engine) {
       id: string,
       opts: PlaylistUpdate,
     ): Promise<PlaylistMutation | null> {
-      return engine.exclusive(async (q) => {
+      return atomic(engine, async (q) => {
         const userId_ = await requireUserId(q, username);
-        const existing = await getOwned(q, userId_, id);
+        const existing = await playlistForWrite(
+          q,
+          userId_,
+          id,
+          opts.expectedVersion,
+        );
         if (existing === null) return null;
-        await q.run('BEGIN TRANSACTION');
-        try {
-          if (opts.name !== undefined) {
-            await q.run(
-              `UPDATE playlists SET name = ${esc(opts.name)} WHERE id = ${
-                esc(id)
-              }`,
-            );
-          }
-          if (opts.comment !== undefined) {
-            await q.run(
-              `UPDATE playlists SET comment = ${
-                opts.comment === null ? 'NULL' : esc(opts.comment)
-              } WHERE id = ${esc(id)}`,
-            );
-          }
-          if (opts.public !== undefined) {
-            await q.run(
-              `UPDATE playlists SET public = ${opts.public} WHERE id = ${
-                esc(id)
-              }`,
-            );
-          }
-          // Resolve visible indices and edit the stored occurrences in this one
-          // exclusive transaction. Orphans stay at their original relative place.
-          const occurrences = await q.all<
-            { track_id: string; visible: boolean }
-          >(
-            `SELECT pt.track_id, f.id IS NOT NULL AS visible FROM playlist_tracks pt
+        if (opts.name !== undefined) {
+          await q.run(
+            `UPDATE playlists SET name = ${esc(opts.name)} WHERE id = ${
+              esc(id)
+            }`,
+          );
+        }
+        if (opts.comment !== undefined) {
+          await q.run(
+            `UPDATE playlists SET comment = ${
+              opts.comment === null ? 'NULL' : esc(opts.comment)
+            } WHERE id = ${esc(id)}`,
+          );
+        }
+        if (opts.public !== undefined) {
+          await q.run(
+            `UPDATE playlists SET public = ${opts.public} WHERE id = ${
+              esc(id)
+            }`,
+          );
+        }
+        // Resolve visible indices and edit the stored occurrences in this one
+        // exclusive transaction. Orphans stay at their original relative place.
+        const occurrences = await q.all<
+          { track_id: string; visible: boolean }
+        >(
+          `SELECT pt.track_id, f.id IS NOT NULL AS visible FROM playlist_tracks pt
              LEFT JOIN files f ON f.id = pt.track_id
              WHERE pt.playlist_id = ${esc(id)} ORDER BY pt.position`,
-          );
-          let trackIds = occurrences.map((r) => r.track_id);
-          if (opts.removeAtPositions !== undefined) {
-            const drop = new Set(opts.removeAtPositions);
-            let visibleIndex = 0;
-            trackIds = occurrences.filter((row) =>
-              !row.visible || !drop.has(visibleIndex++)
-            ).map((row) => row.track_id);
-          }
-          if (opts.addTrackIds !== undefined) {
-            trackIds = [...trackIds, ...opts.addTrackIds];
-          }
-          if (
-            opts.removeAtPositions !== undefined ||
-            opts.addTrackIds !== undefined
-          ) {
-            await rewriteTracks(q, id, trackIds);
-          }
-          await bumpChanged(q, id);
-          const after = (await getOwned(q, userId_, id))!;
-          const receipt = await publicationReceipt(q, userId_, existing, after);
-          await q.run('COMMIT');
-          return receipt;
-        } catch (err) {
-          await q.run('ROLLBACK');
-          throw err;
+        );
+        let trackIds = occurrences.map((r) => r.track_id);
+        if (opts.removeAtPositions !== undefined) {
+          const drop = new Set(opts.removeAtPositions);
+          let visibleIndex = 0;
+          trackIds = occurrences.filter((row) =>
+            !row.visible || !drop.has(visibleIndex++)
+          ).map((row) => row.track_id);
         }
+        if (opts.addTrackIds !== undefined) {
+          trackIds = [...trackIds, ...opts.addTrackIds];
+        }
+        if (
+          opts.removeAtPositions !== undefined ||
+          opts.addTrackIds !== undefined
+        ) {
+          await rewriteTracks(q, id, trackIds);
+        }
+        await bumpPlaylistVersion(q, id);
+        const after = (await getOwned(q, userId_, id))!;
+        return await publicationReceipt(q, userId_, existing, after);
       });
     },
     delete(
       username: string,
       id: string,
+      expectedVersion?: number,
     ): Promise<PlaylistPublication<PlaylistWithTracks, null> | null> {
-      return engine.exclusive(async (q) => {
+      return atomic(engine, async (q) => {
         const userId_ = await requireUserId(q, username);
-        const before = await getOwned(q, userId_, id);
+        const before = await playlistForWrite(q, userId_, id, expectedVersion);
         if (before === null) return null;
-        await q.run('BEGIN TRANSACTION');
-        try {
-          await q.run(
-            `DELETE FROM playlist_tracks WHERE playlist_id = ${esc(id)}`,
-          );
-          await q.run(`DELETE FROM playlists WHERE id = ${esc(id)}`);
-          const receipt = await publicationReceipt(q, userId_, before, null);
-          await q.run('COMMIT');
-          return receipt;
-        } catch (err) {
-          await q.run('ROLLBACK');
-          throw err;
-        }
+        await q.run(
+          `DELETE FROM playlist_tracks WHERE playlist_id = ${esc(id)}`,
+        );
+        await q.run(`DELETE FROM playlists WHERE id = ${esc(id)}`);
+        return await publicationReceipt(q, userId_, before, null);
       });
     },
   };

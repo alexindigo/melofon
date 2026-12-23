@@ -178,7 +178,9 @@ export function createCatalog(ports: {
   ): PageReader<T> {
     return async function readPage(offset, signal) {
       const admission = artwork.capture(signal);
-      const { data, url } = await api.request<IndexedPage<K, T>>(
+      const { data, url } = await api.request<
+        IndexedPage<K, T> & { version?: number }
+      >(
         catalogUrl(path, { ...params, offset }),
         { signal },
       );
@@ -189,6 +191,7 @@ export function createCatalog(ports: {
         offset: data.offset,
         total: data.total,
         index: data.index,
+        ...(data.version !== undefined && { version: data.version }),
       };
     };
   }

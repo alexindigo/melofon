@@ -1,13 +1,20 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { browseQuery } from '#melofon/browse.ts';
+import { core } from '#melofon/errors.ts';
 import { playlistId, requirePlaylist } from '#melofon/playlists.ts';
+import { queryExpectedVersion } from '#melofon/write-version.ts';
 
 export default async function (request: HatRequest, context: HatContext) {
-  browseQuery(request);
+  const version = queryExpectedVersion(
+    browseQuery(request, ['expectedVersion']),
+  );
   requirePlaylist(
-    await context.app.playlists.delete(
-      context.state.user.username,
-      playlistId(request),
+    await core(() =>
+      context.app.playlists.delete(
+        context.state.user.username,
+        playlistId(request),
+        version,
+      )
     ),
   );
   return new Response(null, {

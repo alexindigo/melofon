@@ -24,6 +24,7 @@ import type { AlbumInput } from '../albums.ts';
 import { covered, type ScanCoverage } from '../scan-scope.ts';
 import { type ScanResult, writeScanResult } from './scan.ts';
 import { advanceCatalogRevision, catalogRevision } from './catalog-revision.ts';
+import { trackPlaylistVisibility } from './playlist-versions.ts';
 import { type PersonalFilter, personalPredicates } from './annotations.ts';
 import {
   albumMetadataColumns,
@@ -2402,7 +2403,7 @@ export function createCatalogStore(engine: Engine) {
             throw new LibrarySourcesChanged();
           }
         }
-        await replaceCatalog(q, snapshot);
+        await trackPlaylistVisibility(q, () => replaceCatalog(q, snapshot));
         const changed = snapshot.scanResult
           ? await writeScanResult(q, snapshot.scanResult)
           : [];
@@ -2562,7 +2563,10 @@ export function createCatalogStore(engine: Engine) {
         );
         if (existing.length === 0) return false;
         await q.run(`DELETE FROM libraries WHERE id = ${esc(id)}`);
-        await q.run(`DELETE FROM files WHERE library_id = ${esc(id)}`);
+        await trackPlaylistVisibility(
+          q,
+          () => q.run(`DELETE FROM files WHERE library_id = ${esc(id)}`),
+        );
         await q.run(
           `DELETE FROM albums WHERE id NOT IN
              (SELECT DISTINCT album_id FROM files WHERE album_id IS NOT NULL)`,

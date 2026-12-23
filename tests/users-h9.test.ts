@@ -51,6 +51,9 @@ Deno.test('H9 BASE-shaped upgrade promotes only the seeded user, defaults privat
     for (const statement of fixture.split(';')) {
       if (statement.trim()) await rawSql(store).run(statement);
     }
+    await rawSql(store).run(
+      "DELETE FROM migrations WHERE id = 'playlists-version-001'",
+    );
     const enc = quote(await encryptPassword('h9-secret', 'test'));
     await rawSql(store).run(
       `INSERT INTO users VALUES ('seed', 'seeded', ${enc}, epoch_ms(1000)), ('other', 'other', ${enc}, epoch_ms(2000))`,

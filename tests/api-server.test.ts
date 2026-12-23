@@ -50,6 +50,7 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
         'podcasts-write',
         'shares',
         'playlists-write',
+        'playlists-versioned',
         'radio-write',
         'personal',
         'bookmarks',
