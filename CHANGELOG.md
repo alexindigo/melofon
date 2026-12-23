@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.5.3] - 2026-12-23
+
+### Radio in "This browser" (#89)
+
+- `GET /api/v1/radio-stations/{id}/stream` relays a saved station's audio through Melofon, using the same playlist resolution and private-network rules as household playback, with ICY metadata stripped. It is advertised as the `radio-stream` feature.
+- Each session can open 2 relays and the server 8 in total (`radio.relayMaxPerSession`, `radio.relayMaxTotal`); excess requests return 429 `too_many_streams` without contacting the station.
+- With "This browser" selected, Play on a station plays it on the current device as a live stream.
+- Station actions stay open while the station list refreshes.
+
+### Conditional playlist edits (#90)
+
+- Playlists carry a `version` that every change increases. Playlist writes accept `expectedVersion`; a stale edit returns 409 `playlist_conflict` with the current version and changes nothing. Omitting it keeps the previous behavior. Advertised as `playlists-versioned`.
+- The WebUI sends the version with every playlist edit. When another device changed the playlist first, it reloads the playlist, keeps your unsaved draft visible and explains that your change was not applied.
+
+### Upgrade notes
+
+- A migration adds the playlist version (existing playlists start at 0).
+
+### Known limits
+
+- Lyrics proposal decisions cannot yet be restored after a failed publication; the server does not report publication status.
+
+[Full changes since 0.5.2](https://github.com/alexindigo/melofon/compare/v0.5.2...v0.5.3)
+
 ## [0.5.2] - 2026-12-23
 
 ### Proposal image preview (#86)
