@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.5.2] - 2026-12-23
+
+### Proposal image preview (#86)
+
+- `GET /api/v1/admin/proposals/{id}/image` serves a cover or artist-photo proposal's stored candidate image to admins, and proposals carry `imageUrl` when the image is available.
+- The WebUI Proposals page shows the candidate image above Accept and Reject, with a neutral placeholder when the image is missing or cannot load.
+
+### Test reliability (#87)
+
+- Playback timeline and crossfade tests read the test receiver only after it has scheduled every captured packet.
+
+### Known limits
+
+- Radio does not play in "This browser" yet; it needs a server stream route.
+- Edits to the same playlist from two devices can still race; preventing this needs a server-side precondition.
+- Lyrics proposal decisions cannot yet be restored after a failed publication; the server does not report publication status.
+
+[Full changes since 0.5.1](https://github.com/alexindigo/melofon/compare/v0.5.1...v0.5.2)
+
 ## [0.5.1] - 2026-12-22
 
 ### WebUI fixes (#80)
