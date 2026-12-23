@@ -209,7 +209,12 @@ function mountApp(): void {
   const [playbackKind, setPlaybackKind] = createSignal<'household' | 'local'>(
     'household',
   );
-  const [notice, setNotice] = createSignal<string | null>(null);
+  const [notice, updateNotice] = createSignal<
+    ReturnType<AppBindings['notice']>
+  >(null);
+  function setNotice(text: string | null, retry?: () => Promise<void>) {
+    updateNotice(text === null ? null : { text, retry });
+  }
   const [management, setManagement] = createSignal<Management | null>(null);
   let randomSeed = '';
   const covers = createArtworkCache({ api, events, factory: solidState });
@@ -332,7 +337,7 @@ function mountApp(): void {
       return mode === 'album' || mode === 'track' ? mode : 'off';
     },
     random: Math.random,
-    reportError: (error) => setNotice(playerMessage(error)),
+    reportError: (error, retry) => setNotice(playerMessage(error), retry),
   });
   const mediaSession = createMediaSession(navigator.mediaSession, {
     command: (command) => void local.target.command(command).catch(reportError),

@@ -1466,9 +1466,10 @@ for (const mount of ['', prefix]) {
     let ingress: BrowserIngress | undefined;
     let browser: Browser | undefined;
     let stream: Deno.HttpServer | undefined;
-    const clients = new Set<number>();
+    const clients = new Map<number, () => void>();
     const hlsReply = Promise.withResolvers<void>();
     let connections = 0;
+    let upstreamAvailable = true;
     using ports = reservePorts(3);
     const [port, own, ws] = ports.ports;
     try {
@@ -1499,6 +1500,7 @@ for (const mount of ['', prefix]) {
             );
           }
           if (pathname !== '/live') return new Response(null, { status: 404 });
+          if (!upstreamAvailable) return new Response(null, { status: 503 });
           const headers = { 'Content-Type': 'audio/mpeg' };
           if (request.method === 'HEAD') return new Response(null, { headers });
           const id = ++connections;
@@ -1509,7 +1511,10 @@ for (const mount of ['', prefix]) {
           }
           const body = new ReadableStream<Uint8Array>({
             start(controller) {
-              clients.add(id);
+              clients.set(id, () => {
+                release();
+                controller.error(new Error('Fixture stream disconnected'));
+              });
               controller.enqueue(bytes);
               tick = setInterval(() => {
                 if ((controller.desiredSize ?? 0) > 0) {
@@ -1610,6 +1615,51 @@ for (const mount of ['', prefix]) {
         ['Live', false, 'Night Signal'],
       );
       if (mount === prefix) await capture(page, 'radio-browser');
+      const transport = (scope: string) =>
+        page.evaluate(
+          `Array.from(document.querySelectorAll(${
+            q(`${scope} .transport button`)
+          }), button => [button.getAttribute('aria-label'), button.disabled])`,
+        );
+      const barControls = await transport('.playback-bar');
+      await click(page, '.playback-title');
+      await click(
+        page,
+        '.now-playing-compact [aria-label="Expand now playing"]',
+      );
+      await page.poll(
+        `!!document.querySelector('.now-playing-expanded .transport')`,
+      );
+      if (mount === prefix) await capture(page, 'radio-browser-expanded');
+      const expandedControls = await transport('.now-playing-expanded');
+      const liveControls = [
+        ['Shuffle', true],
+        ['Previous', true],
+        ['Pause', false],
+        ['Next', true],
+        ['Repeat: off', true],
+      ];
+      assertEquals(barControls, liveControls, 'Live playback bar controls');
+      assertEquals(expandedControls, liveControls, 'Live expanded controls');
+      await click(page, '.expanded-library');
+      const droppedConnections = connections;
+      const drop = clients.get(droppedConnections);
+      assert(drop, 'The active upstream can be disconnected');
+      // Keep the upstream down until the interruption is visible: Chromium
+      // can make its own recovery request before surfacing a media error.
+      upstreamAvailable = false;
+      drop();
+      await page.poll(
+        `!${audioElement}?.hasAttribute('src') && document.querySelector('.toast-host')?.textContent.includes('The radio stream stopped.')`,
+      );
+      upstreamAvailable = true;
+      await button(page, '.toast-host', 'Retry');
+      await waitForPlaying();
+      assert(connections > droppedConnections, 'Retry opens a fresh relay');
+      assertEquals(
+        await page.evaluate(`!!document.querySelector('.toast')`),
+        false,
+      );
       await pauseAndJoin();
       const pausedConnections = connections;
       await click(page, resume);
@@ -1627,6 +1677,12 @@ for (const mount of ['', prefix]) {
       hlsReply.resolve();
       await page.poll(
         `document.querySelector('.toast-host')?.textContent.includes("This station can't play in the browser.")`,
+      );
+      assertEquals(
+        await page.evaluate(
+          `!!document.querySelector('.toast .secondary-action')`,
+        ),
+        false,
       );
       assertEquals(
         await page.evaluate(`${audioElement}.hasAttribute('src')`),

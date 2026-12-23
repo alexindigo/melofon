@@ -7,7 +7,17 @@ export function AppNotice(props: { inline?: boolean; onDismiss?(): void }) {
     props.onDismiss?.();
     app.setNotice(null);
   }
+  function retry(): void {
+    const action = app.notice()?.retry;
+    dismiss();
+    void action?.().catch(app.reportError);
+  }
   return (
-    <ToastHost inline={props.inline} message={app.notice()} dismiss={dismiss} />
+    <ToastHost
+      inline={props.inline}
+      message={app.notice()?.text ?? null}
+      retry={app.notice()?.retry ? retry : undefined}
+      dismiss={dismiss}
+    />
   );
 }

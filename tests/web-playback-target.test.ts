@@ -1,13 +1,73 @@
 import { assert, assertEquals, assertThrows } from '@std/assert';
 import { createArtworkCache } from '../web/src/client/artwork-cache.ts';
 import { createPlayersTarget } from '../web/src/client/players-target.ts';
-import { createPlayers } from '../web/src/client/players.ts';
+import {
+  createPlayers,
+  transportAvailability,
+} from '../web/src/client/players.ts';
 import { createQueue } from '../web/src/client/queue.ts';
 import {
   playbackFixture,
   settled,
   testPlayer,
 } from './helpers/web-playback.ts';
+
+Deno.test('local unseekable live transport disables navigation and queue modes but keeps play and pause', () => {
+  const live = testPlayer({
+    state: 'playing',
+    capabilities: { isLive: true, isSeekable: false },
+  });
+  const state = {
+    player: live,
+    busy: false,
+    hasQueueItems: true,
+  };
+  assertEquals(transportAvailability({ kind: 'local', state }), {
+    active: true,
+    canPlayPause: true,
+    canNavigate: false,
+    canChangeQueueModes: false,
+  });
+  assertEquals(
+    transportAvailability({
+      kind: 'local',
+      state: { ...state, busy: true, hasQueueItems: false },
+    }).canPlayPause,
+    true,
+  );
+  assertEquals(
+    transportAvailability({
+      kind: 'local',
+      state: {
+        ...state,
+        player: { ...live, state: 'stopped' },
+        hasQueueItems: false,
+      },
+    }).canPlayPause,
+    true,
+  );
+  assertEquals(transportAvailability({ kind: 'household', state }), {
+    active: true,
+    canPlayPause: true,
+    canNavigate: true,
+    canChangeQueueModes: true,
+  });
+  assertEquals(
+    transportAvailability({
+      kind: 'local',
+      state: {
+        ...state,
+        player: { ...live, capabilities: { isLive: false, isSeekable: true } },
+      },
+    }),
+    {
+      active: true,
+      canPlayPause: true,
+      canNavigate: true,
+      canChangeQueueModes: true,
+    },
+  );
+});
 
 Deno.test('household target exposes the live player, server clock and queue', async () => {
   const fixture = playbackFixture();

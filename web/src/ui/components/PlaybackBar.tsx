@@ -1,8 +1,9 @@
-import { createEffect, createSignal, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import {
   nextRepeat,
   playbackArtist,
   playbackTitle,
+  transportAvailability,
 } from '../../client/players.ts';
 import type {
   PlaybackDetails,
@@ -54,12 +55,8 @@ export function TransportControls(props: { variant?: 'expanded' }) {
   const app = useApp();
   const target = app.playback;
   const player = () => target().state.player;
-  const blocked = () => !target().state.hasQueueItems || target().state.busy;
-  const localStation = () =>
-    target().kind === 'local' &&
-    player()?.current?.kind === 'station';
-  const active = () =>
-    player()?.state === 'playing' || player()?.state === 'starting';
+  const controls = createMemo(() => transportAvailability(target()));
+  const active = () => controls().active;
   function command(intent: TransportCommand): void {
     void target().command(intent).catch(app.reportError);
   }
@@ -82,35 +79,33 @@ export function TransportControls(props: { variant?: 'expanded' }) {
       <IconButton
         icon='shuffle'
         label='Shuffle'
-        disabled={!player() || target().state.busy}
+        disabled={!controls().canChangeQueueModes}
         aria-pressed={player()?.isShuffleEnabled ? 'true' : 'false'}
         onClick={shuffle}
       />
       <IconButton
         icon='prev'
         label='Previous'
-        disabled={blocked() || localStation()}
+        disabled={!controls().canNavigate}
         onClick={() => command('previous')}
       />
       <IconButton
         class={active() ? 'transport-play is-pause' : 'transport-play'}
         icon={active() ? 'pause' : 'play'}
         label={active() ? 'Pause' : 'Play'}
-        disabled={!(target().kind === 'local' && active()) &&
-          (target().state.busy ||
-            (!target().state.hasQueueItems && !localStation()))}
+        disabled={!controls().canPlayPause}
         onClick={() => command(active() ? 'pause' : 'play')}
       />
       <IconButton
         icon='next'
         label='Next'
-        disabled={blocked() || localStation()}
+        disabled={!controls().canNavigate}
         onClick={() => command('next')}
       />
       <IconButton
         icon={player()?.repeat === 'single' ? 'repeatOne' : 'repeat'}
         label={`Repeat: ${player()?.repeat ?? 'off'}`}
-        disabled={!player() || target().state.busy}
+        disabled={!controls().canChangeQueueModes}
         aria-pressed={player() && player()!.repeat !== 'off' ? 'true' : 'false'}
         onClick={repeat}
       />
