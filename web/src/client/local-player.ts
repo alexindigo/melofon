@@ -139,7 +139,7 @@ export function createLocalPlayer(ports: {
   let reported = false;
   let active: SavedOccurrence | undefined;
   // A station temporarily owns audio, never the saved song selection.
-  let live: RadioStation | undefined;
+  let live: { station: RadioStation } | undefined;
   let media: { url: string; direct: boolean; offset: number } | undefined;
   let operation: AbortController | undefined;
   let intent = 0;
@@ -194,7 +194,11 @@ export function createLocalPlayer(ports: {
     const duration = store.state.player?.durationMs;
     return Math.max(0, duration ? Math.min(duration, value) : value);
   }
-  function persist(critical = false, keepalive = false) {
+  function persist(
+    critical = false,
+    keepalive = false,
+    ownsHandoff?: () => boolean,
+  ) {
     if (live) return Promise.resolve();
     const entry = active;
     const at = lifetime;
@@ -204,7 +208,8 @@ export function createLocalPlayer(ports: {
       const selection = saved.state;
       if (
         !entry || selection.entries[selection.currentIndex] !== entry ||
-        !applies(at) || requested !== intent || selection.conflicted
+        !applies(at) || (requested !== intent && !ownsHandoff?.()) ||
+        selection.conflicted
       ) return Promise.resolve();
       return saved.write({ ...selection, positionMs }, keepalive).then(
         () => {},
@@ -441,9 +446,17 @@ export function createLocalPlayer(ports: {
     const at = lifetime;
     const requested = ++intent;
     await withAudioClaim(at, requested, async () => {
-      if (media) void persist(true).catch(ports.reportError);
+      const handoff = live ?? { station };
+      // Retire the song position with the current live selection, not with
+      // an individual station attempt (which Pause can cancel immediately).
+      if (media) {
+        void persist(true, false, () => live === handoff).catch(
+          ports.reportError,
+        );
+      }
       void stop();
-      live = station;
+      handoff.station = station;
+      live = handoff;
       audio.prepareGain(false);
       const read = operation = new AbortController();
       provisionalClaim = undefined;
@@ -627,7 +640,7 @@ export function createLocalPlayer(ports: {
     return run(async () => {
       if (live) {
         if (command === 'play' && store.state.player?.state !== 'playing') {
-          await playLive(live);
+          await playLive(live.station);
         }
         return;
       }
@@ -818,6 +831,14 @@ export function createLocalPlayer(ports: {
       if (!applies(at)) {
         throw new Error('The playback session changed. Try again.');
       }
+      function requirePlaybackSlot() {
+        if (options.startPlaying && live && store.state.busy) {
+          throw new Error(
+            'Wait for the station to finish starting, then try again.',
+          );
+        }
+      }
+      requirePlaybackSlot();
       if (options.startPlaying) prepareGain();
       const requested = intent;
       const combined = signal
@@ -830,6 +851,7 @@ export function createLocalPlayer(ports: {
         await saved.idle();
         combined.throwIfAborted();
         if (!applies(at) || (owns && !owns())) return;
+        requirePlaybackSlot();
         if (!ids.length) {
           throw new Error('No songs are available for this action.');
         }
@@ -929,7 +951,7 @@ export function createLocalPlayer(ports: {
     subscribe: store.subscribe,
     artwork: () =>
       live
-        ? live.artwork
+        ? live.station.artwork
         : active
         ? view.state.songs.get(active.songId)?.artwork ?? null
         : null,

@@ -23,9 +23,12 @@ function StationPlay(props: { station: RadioStation }) {
   const app = useApp();
   const label = () => `Play ${props.station.name}`;
   const [playing, setPlaying] = createSignal(false);
+  const busy = () =>
+    playing() ||
+    (app.playback().kind === 'local' && app.playback().state.busy);
 
   async function play(): Promise<void> {
-    if (playing()) return;
+    if (busy()) return;
     setPlaying(true);
     try {
       const target = app.playback();
@@ -55,7 +58,7 @@ function StationPlay(props: { station: RadioStation }) {
       variant='primary'
       class='station-play'
       aria-label={label()}
-      disabled={playing()}
+      disabled={busy()}
       onClick={() => void play()}
     >
       <Icon name='play' />

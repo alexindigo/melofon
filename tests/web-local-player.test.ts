@@ -159,6 +159,7 @@ async function localQueueFixture(
     clock,
     channel,
     reports,
+    savedIdle: saved.idle,
     get audioUrl() {
       return audioUrl;
     },
@@ -277,6 +278,19 @@ Deno.test('local radio aborts a pending probe on pause and does not load a late 
     const play = f.local.playStation(station);
     f.clock.tick(150);
     const signal = await started.promise;
+    await assertRejects(
+      () =>
+        f.target.captureQueueTarget()!([{ kind: 'song', id: 'a' }], {
+          clear: true,
+          startPlaying: true,
+        }),
+      Error,
+      'Wait for the station',
+    );
+    assertEquals(
+      await f.target.captureQueueSongs()!(new AbortController().signal),
+      ['a', 'b', 'c'],
+    );
     await f.target.command('pause');
     assertEquals(signal.aborted, true);
     probe.resolve({ url: station.streamUrl, contentType: 'audio/unsupported' });
@@ -292,6 +306,31 @@ Deno.test('local radio aborts a pending probe on pause and does not load a late 
     );
     assertEquals(f.audioUrl, undefined);
     assertEquals(f.reports, []);
+  } finally {
+    f.dispose();
+  }
+});
+
+Deno.test('pausing radio cannot cancel the outgoing song position save', async () => {
+  const f = await localQueueFixture();
+  try {
+    const songPlay = f.target.command('play');
+    f.clock.tick(150);
+    await songPlay;
+    const olderSave = f.holdWrite();
+    f.samplePosition(3000);
+    f.clock.tick(15_000);
+    const { apply } = await olderSave;
+    f.samplePosition(4700);
+    await f.local.playStation(station);
+    await f.target.command('pause');
+    assertEquals(f.audioUrl, undefined);
+    apply();
+    await f.savedIdle();
+    // Join the handoff's idle continuation and the write it starts.
+    await settled();
+    await f.savedIdle();
+    assertEquals(f.savedPosition, 4700);
   } finally {
     f.dispose();
   }

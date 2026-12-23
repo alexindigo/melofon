@@ -1267,6 +1267,7 @@ for (const mount of ['', prefix]) {
     let browser: Browser | undefined;
     let stream: Deno.HttpServer | undefined;
     const clients = new Set<number>();
+    const hlsReply = Promise.withResolvers<void>();
     let connections = 0;
     using ports = reservePorts(3);
     const [port, own, ws] = ports.ports;
@@ -1286,9 +1287,10 @@ for (const mount of ['', prefix]) {
       const bytes = await Deno.readFile(audio);
       stream = Deno.serve(
         { hostname: '0.0.0.0', port: 0, onListen() {} },
-        (request) => {
+        async (request) => {
           const { pathname } = new URL(request.url);
-          if (pathname === '/live.m3u8') {
+          if (pathname === '/hls') {
+            await hlsReply.promise;
             return new Response(
               '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nsegment.ts\n',
               {
@@ -1416,9 +1418,13 @@ for (const mount of ['', prefix]) {
       await pauseAndJoin();
       await write(page, '/radio-stations', 'POST', {
         name: 'HLS Signal',
-        streamUrl: `${source}/live.m3u8`,
+        streamUrl: `${source}/hls`,
       }, api);
       await click(page, 'button[aria-label="Play HLS Signal"]');
+      await page.poll(
+        `document.querySelector('button[aria-label="Play Night Signal"]')?.disabled === true`,
+      );
+      hlsReply.resolve();
       await page.poll(
         `document.querySelector('.toast-host')?.textContent.includes("This station can't play in the browser.")`,
       );
@@ -1434,6 +1440,7 @@ for (const mount of ['', prefix]) {
       );
       assertEquals(page.exceptions, []);
     } finally {
+      hlsReply.resolve();
       await cleanupBrowserFixture(
         root,
         ingress,
