@@ -27,7 +27,7 @@ import type { Speakers } from '../client/speakers.ts';
 import type { VideoPlayer } from '../client/video-player.ts';
 import type { Videos } from '../client/videos.ts';
 import type { PlaybackTarget } from '../protocol/playback.ts';
-import type { Me, PlaybackSong } from '../protocol/types.ts';
+import type { Me, PlaybackSong, RadioStation } from '../protocol/types.ts';
 
 export type Management =
   & { opener: HTMLElement | null }
@@ -80,6 +80,7 @@ export interface AppBindings {
   players: ReturnType<typeof createPlayers>;
   playback(): PlaybackTarget;
   localPlayback: PlaybackTarget;
+  playStation(station: RadioStation): Promise<void>;
   selectPlayback(target: 'local' | 'household', playerId?: string): void;
   bookmarksAvailable(): boolean;
   bookmarks: ReturnType<typeof createBookmarks>;

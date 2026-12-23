@@ -11,6 +11,9 @@ import { createBookmarks } from '../../src/bookmarks.ts';
 import { createLibrary } from '../../src/library.ts';
 import { createPlaylists } from '../../src/playlists.ts';
 import { createRadio } from '../../src/radio.ts';
+import { createRadioRelay } from '../../src/radio-relay.ts';
+import { createRadioSource } from '../../src/radio-source.ts';
+import { createNetwork } from '../../src/lookups/net.ts';
 import { createShares } from '../../src/shares.ts';
 import { createPortMapping } from '../../src/binds.ts';
 import {
@@ -60,10 +63,20 @@ export async function apiFixture(
   notify.subscribe((names, keys) => {
     if (names.includes('settings') && keys) settingNotifications.push(keys);
   });
+  const radioRelay = createRadioRelay({
+    store: f.store,
+    state: f.state,
+    sessions: f.auth.sessions,
+    sources: createRadioSource({
+      network: createNetwork({ state: f.state }),
+      state: f.state,
+    }),
+  });
   const radio = createRadio(f.store, {
     dataDir: f.cfg.dataDir,
     state: f.state,
     notify,
+    onStationChanged: radioRelay.stationChanged,
   });
   const library = createLibrary(f.store);
   const playlists = createPlaylists(f.store, notify);
@@ -81,6 +94,7 @@ export async function apiFixture(
     hats: createHatServices(f.store, () => hats!),
     hatData: f.hatData,
     radio,
+    radioRelay,
     shares: createShares(f.store, f.state, library, playlists, notify),
     artwork: createArtwork(library, {
       state: f.state,
@@ -323,6 +337,7 @@ export async function apiFixture(
       login,
       get,
       async close() {
+        await radioRelay.close();
         await shutdown();
         stopLoggingSettings?.();
         client?.close();
@@ -330,6 +345,7 @@ export async function apiFixture(
       },
     };
   } catch (error) {
+    await radioRelay.close();
     stopLoggingSettings?.();
     await f.close();
     throw error;

@@ -220,7 +220,12 @@ export function createRadioSource(options: {
   return {
     /** Only this explicitly entered URL grants host trust. Neither the final
      * redirect URL nor any parsed entry can enlarge that context. */
-    session(enteredUrl: string, signal: AbortSignal): RadioSource {
+    session(
+      enteredUrl: string,
+      signal: AbortSignal,
+      // Isolate relay admission waits from the household rate bucket.
+      caller: 'core.radio-source' | 'core.radio-relay' = 'core.radio-source',
+    ): RadioSource {
       const root = address(enteredUrl);
       const shutdown = new AbortController();
       const lifetime = AbortSignal.any([signal, shutdown.signal]);
@@ -256,7 +261,7 @@ export function createRadioSource(options: {
               new RadioSourceError('Radio source resolution timed out'),
             ), settings.resolveTimeoutSeconds * 1000);
           const authority: CoreNetworkAuthority = {
-            caller: 'core.radio-source',
+            caller,
             hosts: (url) => ['http:', 'https:'].includes(url.protocol),
             trustedHosts: [new URL(root).hostname],
             ratePerMinute: settings.sourceRequestsPerMinute,

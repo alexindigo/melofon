@@ -266,6 +266,23 @@ export interface HatContext {
       >;
       removeArtwork(id: string): Promise<boolean>;
     };
+    radioRelay: {
+      open(
+        id: string,
+        userId: string,
+        sessionId: string,
+        signal: AbortSignal,
+      ): Promise<
+        | { contentType: string; body: ReadableStream<Uint8Array> }
+        | {
+          error:
+            | 'not_found'
+            | 'unauthenticated'
+            | 'source_unavailable'
+            | 'too_many_streams';
+        }
+      >;
+    };
     podcasts: {
       channels(): Promise<PodcastChannel[]>;
       addChannel(url: string): Promise<PodcastChannel>;

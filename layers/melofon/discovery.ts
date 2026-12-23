@@ -6,6 +6,7 @@ export const apiIdentity = {
     'playlists-write',
     'playlists-versioned',
     'radio-write',
+    'radio-stream',
     'personal',
     'bookmarks',
     'downloads',

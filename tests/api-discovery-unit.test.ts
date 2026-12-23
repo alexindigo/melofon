@@ -19,6 +19,7 @@ Deno.test('withApiIdentity adds API discovery separately from the build version'
         'playlists-write',
         'playlists-versioned',
         'radio-write',
+        'radio-stream',
         'personal',
         'bookmarks',
         'downloads',

@@ -1,4 +1,5 @@
 import { hasFeature } from '../protocol/capabilities.ts';
+import { ApiError } from '../protocol/errors.ts';
 import type { JsonValue, Me, RadioStation, Server } from '../protocol/types.ts';
 import { absoluteHttpUrl } from '../protocol/urls.ts';
 import { resolveArtwork } from './catalog-query.ts';
@@ -13,6 +14,9 @@ export interface StationFields {
   streamUrl: string;
   homePageUrl: string;
 }
+
+export const browserRadioUnavailable =
+  "This station can't play in the browser.";
 
 const path = '/radio-stations';
 const detailPath = (id: string) => `${path}/${encodeURIComponent(id)}`;
@@ -70,6 +74,29 @@ export function createRadio(
     return resolveArtwork(data.radioStation, url);
   }
 
+  async function stream(id: string, signal: AbortSignal) {
+    if (!hasFeature(ports.server(), 'radio-stream')) {
+      throw new Error(browserRadioUnavailable);
+    }
+    try {
+      const { url, headers } = await api.request(`${detailPath(id)}/stream`, {
+        method: 'HEAD',
+        priority: 'interactive',
+        signal,
+      });
+      return { url, contentType: headers.get('Content-Type') ?? '' };
+    } catch (error) {
+      // A HEAD failure has no structured response body to identify HLS.
+      if (
+        error instanceof ApiError &&
+        (error.status === 502 || error.status === 415)
+      ) {
+        throw new Error(browserRadioUnavailable, { cause: error });
+      }
+      throw error;
+    }
+  }
+
   async function write(
     path: string,
     method: 'POST' | 'PATCH' | 'DELETE' | 'PUT',
@@ -93,6 +120,7 @@ export function createRadio(
   return {
     open,
     detail,
+    stream,
     reset: reads.reset,
     canWrite,
     create: (fields: StationFields, signal: AbortSignal) =>

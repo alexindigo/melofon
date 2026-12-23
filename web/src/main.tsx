@@ -315,6 +315,8 @@ function mountApp(): void {
     api,
     clock,
     audio,
+    radioStream: radio.stream,
+    supportsAudio: audio.supports,
     factory: solidState,
     saved: createSavedQueue({ api, events, factory: solidState }),
     reporter,
@@ -450,6 +452,7 @@ function mountApp(): void {
       players,
       playback,
       localPlayback: local.target,
+      playStation: local.playStation,
       selectPlayback(target, id) {
         if (target === 'household' && id) players.select(id);
         setPlaybackKind(target);

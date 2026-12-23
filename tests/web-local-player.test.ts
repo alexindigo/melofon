@@ -10,7 +10,7 @@ import {
 } from '../web/src/client/playback-reporter.ts';
 import { createSavedQueue } from '../web/src/client/saved-queue.ts';
 import { ApiError } from '../web/src/protocol/errors.ts';
-import type { Song } from '../web/src/protocol/types.ts';
+import type { RadioStation, Song } from '../web/src/protocol/types.ts';
 import { playbackChannels, playbackClock } from './helpers/local-playback.ts';
 import { playbackFixture, settled } from './helpers/web-playback.ts';
 
@@ -63,6 +63,11 @@ async function localQueueFixture(
   resolveReferences: Parameters<
     typeof createLocalPlayer
   >[0]['resolveReferences'] = () => Promise.resolve(['a']),
+  radioStream: Parameters<typeof createLocalPlayer>[0]['radioStream'] = () =>
+    Promise.resolve({
+      url: 'http://melofon.home/radio',
+      contentType: 'audio/mpeg',
+    }),
 ) {
   const fixture = playbackFixture();
   const clock = playbackClock();
@@ -74,6 +79,9 @@ async function localQueueFixture(
     | ((request: Request, apply: () => void) => void)
     | undefined;
   let playing = false;
+  let audioUrl: string | undefined;
+  let sample = 0;
+  const reports: unknown[] = [];
   const api = {
     ...fixture.api,
     request<T>(
@@ -94,7 +102,10 @@ async function localQueueFixture(
       } else if (path === '/me/queue') request.reply({ version, queue });
       else if (options?.method === 'HEAD') {
         request.reply(undefined, { 'Accept-Ranges': 'bytes' });
-      } else request.reply({ accepted: true });
+      } else {
+        if (path === '/me/playback') reports.push(options?.body);
+        request.reply({ accepted: true });
+      }
       return pending;
     },
   };
@@ -104,6 +115,8 @@ async function localQueueFixture(
     clock,
     saved,
     reporter: createPlaybackReporter(api, clock),
+    radioStream,
+    supportsAudio: (mime) => mime === 'audio/mpeg',
     channel,
     tabId: 'a',
     capabilitiesReady: () => Promise.resolve(),
@@ -115,8 +128,11 @@ async function localQueueFixture(
       throw error;
     },
     audio: {
-      position: () => 0,
-      load() {},
+      position: () => sample,
+      load(url, position) {
+        audioUrl = url;
+        sample = position;
+      },
       seek() {},
       play() {
         playing = true;
@@ -127,6 +143,7 @@ async function localQueueFixture(
       },
       clear() {
         playing = false;
+        audioUrl = undefined;
       },
       volume() {},
       gain() {},
@@ -141,6 +158,17 @@ async function localQueueFixture(
     target: local.target,
     clock,
     channel,
+    reports,
+    savedIdle: saved.idle,
+    get audioUrl() {
+      return audioUrl;
+    },
+    get savedPosition() {
+      return saved.state.positionMs;
+    },
+    samplePosition(value: number) {
+      sample = value;
+    },
     writeOnce(intercept: NonNullable<typeof interceptWrite>) {
       interceptWrite = intercept;
     },
@@ -163,6 +191,150 @@ async function localQueueFixture(
     },
   };
 }
+
+const station: RadioStation = {
+  id: 'signal',
+  name: 'Night Signal',
+  streamUrl: 'https://radio.example/live',
+  homePageUrl: null,
+  createdAtMs: 0,
+  updatedAtMs: 0,
+  artwork: null,
+};
+
+Deno.test('local radio keeps the saved song, closes on pause, reopens on play and never reports the station', async () => {
+  let opens = 0;
+  const url = 'http://melofon.home/music/api/v1/radio-stations/signal/stream';
+  const f = await localQueueFixture(undefined, (id) => {
+    assertEquals(id, station.id);
+    opens++;
+    return Promise.resolve({ url, contentType: 'audio/mpeg' });
+  });
+  const { local, target, clock } = f;
+  try {
+    const songPlay = target.command('play');
+    clock.tick(150);
+    await songPlay;
+    f.samplePosition(4230);
+    await local.playStation(station);
+    assertEquals(target.state.player?.current?.kind, 'station');
+    assertEquals(target.state.player?.capabilities, {
+      isLive: true,
+      isSeekable: false,
+    });
+    assertEquals(f.audioUrl, url);
+    assertEquals(f.savedPosition, 4230);
+    await target.seek(7500);
+    await target.command('next');
+    assertEquals(f.savedPosition, 4230);
+    assertEquals(f.currentIndex, 0);
+    assertEquals(f.audioUrl, url);
+
+    await target.command('pause');
+    assertEquals(f.audioUrl, undefined);
+    assertEquals(target.state.player?.state, 'paused');
+    const resume = target.command('play');
+    clock.tick(150);
+    await resume;
+    assertEquals(opens, 2);
+    assertEquals(f.audioUrl, url);
+    assertEquals(target.state.player?.state, 'playing');
+    clock.tick(30_000);
+    await local.pageHide();
+    assertEquals(f.audioUrl, undefined);
+    assertEquals(
+      f.reports.map((body) =>
+        (body as { songId: string; state: string }).state
+      ),
+      [
+        'starting',
+        'playing',
+        'stopped',
+      ],
+    );
+    assertEquals(f.reports.map((body) => (body as { songId: string }).songId), [
+      'a',
+      'a',
+      'a',
+    ]);
+    assertEquals(f.savedPosition, 4230);
+    assertEquals(
+      await target.captureQueueSongs()!(new AbortController().signal),
+      ['a', 'b', 'c'],
+    );
+  } finally {
+    f.dispose();
+  }
+});
+
+Deno.test('local radio aborts a pending probe on pause and does not load a late or unsupported source', async () => {
+  const probe = Promise.withResolvers<{ url: string; contentType: string }>();
+  const started = Promise.withResolvers<AbortSignal>();
+  const f = await localQueueFixture(undefined, (_, signal) => {
+    started.resolve(signal);
+    return probe.promise;
+  });
+  try {
+    const play = f.local.playStation(station);
+    f.clock.tick(150);
+    const signal = await started.promise;
+    await assertRejects(
+      () =>
+        f.target.captureQueueTarget()!([{ kind: 'song', id: 'a' }], {
+          clear: true,
+          startPlaying: true,
+        }),
+      Error,
+      'Wait for the station',
+    );
+    assertEquals(
+      await f.target.captureQueueSongs()!(new AbortController().signal),
+      ['a', 'b', 'c'],
+    );
+    await f.target.command('pause');
+    assertEquals(signal.aborted, true);
+    probe.resolve({ url: station.streamUrl, contentType: 'audio/unsupported' });
+    await play;
+    assertEquals(f.audioUrl, undefined);
+    assertEquals(f.target.state.player?.state, 'paused');
+    const resume = f.target.command('play');
+    f.clock.tick(150);
+    await assertRejects(
+      () => resume,
+      Error,
+      "This station can't play in the browser.",
+    );
+    assertEquals(f.audioUrl, undefined);
+    assertEquals(f.reports, []);
+  } finally {
+    f.dispose();
+  }
+});
+
+Deno.test('pausing radio cannot cancel the outgoing song position save', async () => {
+  const f = await localQueueFixture();
+  try {
+    const songPlay = f.target.command('play');
+    f.clock.tick(150);
+    await songPlay;
+    const olderSave = f.holdWrite();
+    f.samplePosition(3000);
+    f.clock.tick(15_000);
+    const { apply } = await olderSave;
+    f.samplePosition(4700);
+    await f.local.playStation(station);
+    await f.target.command('pause');
+    assertEquals(f.audioUrl, undefined);
+    apply();
+    await f.savedIdle();
+    // Join the handoff's idle continuation and the write it starts.
+    await settled();
+    await f.savedIdle();
+    assertEquals(f.savedPosition, 4700);
+  } finally {
+    f.dispose();
+  }
+});
 
 async function shuffleThroughQueue(
   fixture: Awaited<ReturnType<typeof localQueueFixture>>,
@@ -456,6 +628,9 @@ for (const direct of [true, false]) {
       reporter: createPlaybackReporter(api, clock),
       channel: playbackChannels(),
       tabId: 'a',
+      radioStream: () =>
+        Promise.reject(new Error('Unexpected station request')),
+      supportsAudio: () => true,
       capabilitiesReady: () => Promise.resolve(),
       readSong: () => Promise.resolve(song),
       resolveReferences: () => Promise.resolve(['a']),

@@ -1,5 +1,4 @@
 import { createSignal, For, onCleanup, Show } from 'solid-js';
-import { playerMessage } from '../../client/library-display.ts';
 import type { RadioStation } from '../../protocol/types.ts';
 import { absoluteHttpUrl } from '../../protocol/urls.ts';
 import { PageFooter } from '../components/LibraryParts.tsx';
@@ -24,85 +23,47 @@ function StationPlay(props: { station: RadioStation }) {
   const app = useApp();
   const label = () => `Play ${props.station.name}`;
   const [playing, setPlaying] = createSignal(false);
+  const busy = () =>
+    playing() ||
+    (app.playback().kind === 'local' && app.playback().state.busy);
 
-  async function play(player?: { id: string; name: string }): Promise<void> {
-    if (playing()) return;
-    const enqueue = player ? null : app.playback().captureQueueTarget();
-    if (!player && !enqueue) {
-      app.setNotice('Wait for the household player to load, then try again.');
-      return;
-    }
+  async function play(): Promise<void> {
+    if (busy()) return;
     setPlaying(true);
     try {
-      if (player) await app.players.playStationOn(player.id, props.station.id);
-      else {await enqueue!([{ kind: 'station', id: props.station.id }], {
-          where: 'next',
-          startPlaying: true,
-        });}
+      const target = app.playback();
+      if (target.kind === 'local') {
+        await app.playStation(props.station);
+        return;
+      }
+      const enqueue = target.captureQueueTarget();
+      if (!enqueue) {
+        app.setNotice('Wait for the household player to load, then try again.');
+        return;
+      }
+      await enqueue([{ kind: 'station', id: props.station.id }], {
+        where: 'next',
+        startPlaying: true,
+      });
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return;
-      // Do not open speaker management against a different selected player.
-      if (player) app.setNotice(`${player.name}: ${playerMessage(error)}`);
-      else app.reportError(error);
+      app.reportError(error);
     } finally {
       setPlaying(false);
     }
   }
 
   return (
-    <Show
-      when={app.playback().kind === 'local'}
-      fallback={
-        <Button
-          variant='primary'
-          class='station-play'
-          aria-label={label()}
-          disabled={playing()}
-          onClick={() => void play()}
-        >
-          <Icon name='play' />
-          Play
-        </Button>
-      }
+    <Button
+      variant='primary'
+      class='station-play'
+      aria-label={label()}
+      disabled={busy()}
+      onClick={() => void play()}
     >
-      <Menu
-        label={label()}
-        title={label()}
-        triggerClass='primary-action station-play'
-        trigger={
-          <>
-            <Icon name='play' />Play
-          </>
-        }
-        panelClass='station-play-menu'
-      >
-        {(close) => (
-          <>
-            <p class='collection-instruction'>
-              Browser radio preview needs a server stream route.
-            </p>
-            <For
-              each={app.players.state.players}
-              fallback={<p>No household players available.</p>}
-            >
-              {(player) => (
-                <button
-                  type='button'
-                  class='menu-action'
-                  disabled={playing()}
-                  onClick={() => {
-                    close();
-                    void play(player);
-                  }}
-                >
-                  <span class='line-label'>Play on {player.name}</span>
-                </button>
-              )}
-            </For>
-          </>
-        )}
-      </Menu>
-    </Show>
+      <Icon name='play' />
+      Play
+    </Button>
   );
 }
 
@@ -226,8 +187,8 @@ export function RadioView() {
             'collection-grid': app.viewMode() === 'grid',
           }]}
         >
-          <For each={page.state.data?.items}>
-            {(station) => <StationCard station={station} edit={setForm} />}
+          <For each={page.state.data?.items} keyed={(station) => station.id}>
+            {(station) => <StationCard station={station()} edit={setForm} />}
           </For>
         </ul>
         <PageFooter

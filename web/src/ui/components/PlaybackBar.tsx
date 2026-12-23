@@ -55,6 +55,9 @@ export function TransportControls(props: { variant?: 'expanded' }) {
   const target = app.playback;
   const player = () => target().state.player;
   const blocked = () => !target().state.hasQueueItems || target().state.busy;
+  const localStation = () =>
+    target().kind === 'local' &&
+    player()?.current?.kind === 'station';
   const active = () =>
     player()?.state === 'playing' || player()?.state === 'starting';
   function command(intent: TransportCommand): void {
@@ -86,20 +89,22 @@ export function TransportControls(props: { variant?: 'expanded' }) {
       <IconButton
         icon='prev'
         label='Previous'
-        disabled={blocked()}
+        disabled={blocked() || localStation()}
         onClick={() => command('previous')}
       />
       <IconButton
         class={active() ? 'transport-play is-pause' : 'transport-play'}
         icon={active() ? 'pause' : 'play'}
         label={active() ? 'Pause' : 'Play'}
-        disabled={blocked() && !(target().kind === 'local' && active())}
+        disabled={!(target().kind === 'local' && active()) &&
+          (target().state.busy ||
+            (!target().state.hasQueueItems && !localStation()))}
         onClick={() => command(active() ? 'pause' : 'play')}
       />
       <IconButton
         icon='next'
         label='Next'
-        disabled={blocked()}
+        disabled={blocked() || localStation()}
         onClick={() => command('next')}
       />
       <IconButton
