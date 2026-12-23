@@ -1,6 +1,10 @@
 import type { JSX } from '@solidjs/web';
 import { createSignal, onCleanup, Show } from 'solid-js';
-import { ApiError, originGuidance } from '../../protocol/errors.ts';
+import {
+  ApiError,
+  originGuidance,
+  StaleEditError,
+} from '../../protocol/errors.ts';
 import { useApp } from '../context.ts';
 import { Button } from '../primitives/Button.tsx';
 import { Dialog } from '../primitives/Dialog.tsx';
@@ -20,6 +24,8 @@ export function CollectionDialog(props: {
   // Do not read the deferred presentation signal to authorize either action.
   let dirty = false;
   let saving = false;
+  let stale = false;
+  const [staleDraft, setStaleDraft] = createSignal(false);
   const [error, setError] = createSignal('');
   const request = new AbortController();
   onCleanup(() => request.abort());
@@ -30,7 +36,7 @@ export function CollectionDialog(props: {
     close: () => void,
   ) {
     event.preventDefault();
-    if (saving) return;
+    if (saving || stale) return;
     saving = true;
     setBusy(true);
     setError('');
@@ -44,12 +50,20 @@ export function CollectionDialog(props: {
       props.saved?.();
     } catch (error) {
       if (!request.signal.aborted) {
-        setError(
-          originGuidance(error) ??
-            (error instanceof Error && !(error instanceof ApiError)
-              ? error.message
-              : 'Could not save changes. Try again.'),
-        );
+        if (error instanceof StaleEditError) {
+          stale = true;
+          setStaleDraft(true);
+          setError(
+            `${error.message} Close and reopen this dialog to review the updated item before trying again.`,
+          );
+        } else {
+          setError(
+            originGuidance(error) ??
+              (error instanceof Error && !(error instanceof ApiError)
+                ? error.message
+                : 'Could not save changes. Try again.'),
+          );
+        }
       }
     } finally {
       saving = false;
@@ -81,7 +95,11 @@ export function CollectionDialog(props: {
           </Show>
           <div class='collection-actions'>
             <Button onClick={close} disabled={busy()}>Cancel</Button>
-            <Button variant='primary' type='submit' disabled={busy()}>
+            <Button
+              variant='primary'
+              type='submit'
+              disabled={busy() || staleDraft()}
+            >
               {busy() ? 'Working...' : props.action}
             </Button>
           </div>

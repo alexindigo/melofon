@@ -32,6 +32,11 @@ export class ApiError extends Error {
   }
 }
 
+/** The original draft is no longer a valid basis for another submission. */
+export class StaleEditError extends Error {
+  override name = 'StaleEditError';
+}
+
 export function originGuidance(error: unknown): string | null {
   return error instanceof ApiError && error.status === 403 &&
       error.code === 'origin'

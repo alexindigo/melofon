@@ -38,6 +38,7 @@ const statuses = {
   default_player: 409,
   queue_limit: 409,
   queue_conflict: 409,
+  playlist_conflict: 409,
   revision_conflict: 409,
   no_target: 409,
   target_unavailable: 409,
@@ -139,6 +140,7 @@ const mappings: Record<string, Record<string, Mapping>> = {
     queue_limit: 'queue_limit',
     queue_conflict: 'queue_conflict',
   },
+  PlaylistConflictError: { playlist_conflict: 'playlist_conflict' },
   HlsError: { invalid_field: { code: 'invalid_field', field: 'bitRateKbps' } },
   SecretError: {
     secret_missing: 'secret_missing',
@@ -268,7 +270,8 @@ function coreDetails(
     details.limit = error.limit;
   }
   if (
-    code === 'queue_conflict' && 'version' in error &&
+    (code === 'queue_conflict' || code === 'playlist_conflict') &&
+    'version' in error &&
     typeof error.version === 'number'
   ) {
     details.version = error.version;

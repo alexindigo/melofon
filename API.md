@@ -111,6 +111,7 @@ embedded status diagnostics are not always API error envelopes.
 | `name_conflict`                                                                                                                                               | 409         | Username or player name already in use.                                                             |
 | `last_admin`, `last_player`, `default_player`                                                                                                                 | 409         | Attempt to remove the last admin or delete the last or default player.                              |
 | `queue_limit`, `queue_conflict`                                                                                                                               | 409         | Queue capacity exceeded (`details.limit`) or stale edit (`details.version` is the current version). |
+| `playlist_conflict`                                                                                                                                           | 409         | Stale playlist edit (`details.version` is the current version); no change was applied.              |
 | `revision_conflict`                                                                                                                                           | 409         | Optimistic settings/preferences write failed; may include `details.key` or `details.revisions`.     |
 | `no_target`, `target_unavailable`, `playback_cancelled`, `playback_conflict`                                                                                  | 409         | No usable speaker target, cancelled playback, or stale client playback report.                      |
 | `not_adopted`, `already_adopted`, `speaker_in_use`, `speaker_busy`, `pairing_required`                                                                        | 409         | Speaker state prevents the requested operation.                                                     |
@@ -182,6 +183,7 @@ sending its new options. Ignore feature names you do not recognize.
 those routes are available at runtime.
 
 `playlists-write` advertises playlist mutations and M3U export.
+`playlists-versioned` advertises playlist versions and conditional edits.
 `radio-write` advertises creation, updates and deletion of radio stations.
 `radio-stream` advertises the signed-in station audio relay.
 
@@ -1114,6 +1116,7 @@ type Playlist = {
   songCount: number;
   durationMs: number;
   artwork: Artwork | null;
+  version: number;
 };
 ```
 
@@ -1126,7 +1129,9 @@ no-store`. Read its tracks from the songs collection below.
 #### `GET /api/v1/playlists/{id}/songs`
 
 **Signed in.** Page through a visible playlist's songs. Accepts `offset` and
-`limit`. 200 `Page & {songs: Song[]}`. Playlist order and duplicate occurrences
+`limit`. 200 `Page & {songs: Song[], version: number}`. The version is read
+with the song page; use it when submitting an edit based on those positions.
+Playlist order and duplicate occurrences
 are preserved; missing catalog tracks are omitted before counting and paging.
 Unknown and invisible playlists give `not_found`. `Cache-Control: private,
 no-store`.
@@ -1137,12 +1142,24 @@ no-store`.
 `{name: string, isPublic?: boolean, comment?: string | null, songIds?: string[]}`.
 Name must be nonblank. The defaults are private, no comment and no songs.
 Song IDs are stored in the supplied order with duplicates kept. Missing
-catalog songs are omitted on read. 201 `{playlist: Playlist}`.
+catalog songs are omitted on read. 201 `{playlist: Playlist}` with `version: 0`.
 Emits `playlists` and `libraries` (`catalog`), with the playlist audience.
+
+Existing playlists start at `version: 0` on upgrade. Each successful edit
+increments the playlist version once, including edits made by OpenSubsonic
+clients. A catalog change also advances the version of each affected playlist
+if one or more of its tracks become visible or hidden. The following mutations
+accept an optional `expectedVersion`, a
+nonnegative safe integer. If it does not match the current playlist version,
+the server atomically rejects the edit with 409 `playlist_conflict` and the
+current `details.version`. Clients should reload rather than replay the edit.
+Invalid values return 400 `invalid_field` with `details.field` set to
+`expectedVersion`. Omitting `expectedVersion` keeps writes unconditional.
 
 #### `PATCH /api/v1/playlists/{id}`
 
-**Owner or admin.** Send `{name?: string, isPublic?: boolean, comment?: string | null}`.
+**Owner or admin.** Send
+`{name?: string, isPublic?: boolean, comment?: string | null, expectedVersion?: number}`.
 Omitted fields stay unchanged; `comment: null` clears the comment.
 200 `{playlist: Playlist}`. A visible playlist owned by another account gives
 403 `forbidden` to a non-admin. A missing or invisible playlist gives 404
@@ -1150,27 +1167,29 @@ Omitted fields stay unchanged; `comment: null` clears the comment.
 
 #### `DELETE /api/v1/playlists/{id}`
 
-**Owner or admin.** Delete the playlist. No request body. 204, no response
+**Owner or admin.** Delete the playlist. Accepts `?expectedVersion=...`.
+No request body. 204, no response
 body. Same ownership and visibility errors as playlist PATCH.
 Emits `playlists` and `libraries` (`catalog`).
 
 #### `POST /api/v1/playlists/{id}/songs`
 
-**Owner or admin.** Send `{songIds: string[], replace?: boolean}`. Appends
+**Owner or admin.** Send `{songIds: string[], replace?: boolean, expectedVersion?: number}`. Appends
 by default; `replace: true` replaces the entire order. Duplicates are kept.
 200 `{playlist: Playlist}`. Same ownership and visibility errors as playlist
 PATCH. Emits `playlists` and `libraries` (`catalog`).
 
 #### `PATCH /api/v1/playlists/{id}/songs`
 
-**Owner or admin.** Send `{songIds: string[]}` to replace the entire order.
+**Owner or admin.** Send `{songIds: string[], expectedVersion?: number}` to replace the entire order.
 An empty array clears the playlist. 200 `{playlist: Playlist}`.
 Same ownership and visibility errors as playlist PATCH.
 Emits `playlists` and `libraries` (`catalog`).
 
 #### `DELETE /api/v1/playlists/{id}/songs`
 
-**Owner or admin.** Send `?indexes=0,2` with no body. Positions are
+**Owner or admin.** Send `?indexes=0,2` with no body, optionally adding
+`&expectedVersion=...`. Positions are
 nonnegative safe integers in the full, unpaged visible song list before any
 removal. Repeats remove an occurrence once, out-of-range positions are
 ignored, and missing catalog occurrences are kept. 204, no body.

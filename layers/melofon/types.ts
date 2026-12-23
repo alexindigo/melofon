@@ -528,6 +528,7 @@ export interface HatContext {
           public?: boolean;
           addTrackIds?: string[];
           removeAtPositions?: number[];
+          expectedVersion?: number;
         },
         access?: 'ownerOrAdmin',
       ): Promise<PlaylistRow | 'forbidden' | null>;
@@ -537,8 +538,13 @@ export interface HatContext {
         trackIds: string[],
         public_?: boolean,
         access?: 'ownerOrAdmin',
+        expectedVersion?: number,
       ): Promise<PlaylistRow | 'forbidden' | null>;
-      delete(username: string, id: string): Promise<boolean | 'forbidden'>;
+      delete(
+        username: string,
+        id: string,
+        expectedVersion?: number,
+      ): Promise<boolean | 'forbidden'>;
       page(
         username: string,
         pageWindow: PageWindow,
@@ -548,7 +554,7 @@ export interface HatContext {
         username: string,
         id: string,
         pageWindow: PageWindow,
-      ): Promise<PageRows<SongRow> | null>;
+      ): Promise<(PageRows<SongRow> & { version: number }) | null>;
       containingSong(
         username: string,
         songId: string,
@@ -1178,6 +1184,7 @@ export interface PlaylistRow {
   changedAtMs: number;
   songCount: number;
   durationMs: number;
+  version: number;
 }
 export interface FolderPageOptions {
   articleRevision?: number;

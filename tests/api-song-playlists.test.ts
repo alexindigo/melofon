@@ -3,6 +3,7 @@ import { apiFixture, error, unixMs } from './helpers/api.ts';
 import { tagged } from './helpers/tagged.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { createLibrary } from '../src/library.ts';
+import { createListens } from '../src/listens.ts';
 import { createPlaylists, type PlaylistRow } from '../src/playlists.ts';
 import { createUserService } from '../src/user.ts';
 import { scanLibrary } from '../src/scan.ts';
@@ -23,6 +24,7 @@ async function fixture() {
         await scanLibrary(f.store);
         return {
           library: createLibrary(f.store),
+          listens: createListens(f.store),
           playlists: createPlaylists(f.store),
           user: createUserService(f.store, f.cfg),
         };
@@ -120,6 +122,210 @@ async function emptyPlaylistWrite(response: Response) {
   assertEquals(await response.text(), '');
 }
 
+Deno.test('playlist preconditions: native writes advance once and reject stale versions without changing the snapshot', async () => {
+  const f = await fixture();
+  try {
+    const { credential } = await f.login('bearer');
+    const created = await playlistWrite(
+      await f.json('/api/v1/playlists', 'POST', {
+        name: 'Versioned',
+        songIds: [f.one.id, f.two.id],
+      }, credential),
+      201,
+    );
+    assertEquals(created.version, 0);
+    const path = `/api/v1/playlists/${created.id}`;
+    const songs = `${path}/songs`;
+    const patch = (expectedVersion: number) =>
+      f.json(path, 'PATCH', { name: 'Renamed', expectedVersion }, credential);
+    const append = (expectedVersion: number) =>
+      f.json(
+        songs,
+        'POST',
+        { songIds: [f.one.id], expectedVersion },
+        credential,
+      );
+    const replace = (expectedVersion: number) =>
+      f.json(songs, 'POST', {
+        replace: true,
+        songIds: [f.one.id, f.two.id],
+        expectedVersion,
+      }, credential);
+    const reorder = (expectedVersion: number) =>
+      f.json(songs, 'PATCH', {
+        songIds: [f.two.id, f.one.id],
+        expectedVersion,
+      }, credential);
+    const remove = (expectedVersion: number) =>
+      removePlaylistOccurrence(
+        f,
+        `${songs}?indexes=0&expectedVersion=${expectedVersion}`,
+        credential,
+      );
+    const destroy = (expectedVersion: number) =>
+      removePlaylistOccurrence(
+        f,
+        `${path}?expectedVersion=${expectedVersion}`,
+        credential,
+      );
+    const detail = () =>
+      f.get(path, credential).then((r) => playlistWrite(r, 200));
+    const page = () => f.get(songs, credential).then((r) => r.json());
+
+    let version = 0;
+    for (const write of [patch, append, replace, reorder, remove]) {
+      const before = await detail();
+      const beforePage = await page();
+      assertEquals(before.version, version);
+      assertEquals(beforePage.version, version);
+      const conflict = await write(version + 1);
+      assertEquals(conflict.status, 409);
+      const body = await conflict.json();
+      assertEquals(body.code, 'playlist_conflict');
+      assertEquals(body.details, { version });
+      assertEquals(await detail(), before);
+      assertEquals(await page(), beforePage);
+      const accepted = await write(version++);
+      if (write === remove) await emptyPlaylistWrite(accepted);
+      else assertEquals((await playlistWrite(accepted, 200)).version, version);
+    }
+    const finalPage = await page();
+    assertEquals(finalPage.version, version);
+    assertEquals(ids(finalPage.songs), [f.one.id]);
+    const staleDelete = await destroy(version - 1);
+    assertEquals(staleDelete.status, 409);
+    assertEquals((await staleDelete.json()).details, { version });
+    assertEquals(await page(), finalPage);
+    await emptyPlaylistWrite(await destroy(version));
+    await error(await f.get(path, credential), 404, 'not_found');
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('playlist preconditions: concurrent writes from one version have exactly one winner', async () => {
+  const f = await fixture();
+  try {
+    const { credential } = await f.login('bearer');
+    const path = `/api/v1/playlists/${f.own.id}`;
+    const names = ['First writer', 'Second writer'];
+    const responses = await Promise.all(
+      names.map((name) =>
+        f.json(path, 'PATCH', { name, expectedVersion: 1 }, credential)
+      ),
+    );
+    assertEquals(responses.map((r) => r.status).sort(), [200, 409]);
+    const winner = responses.findIndex((r) => r.status === 200);
+    assertEquals((await playlistWrite(responses[winner], 200)).version, 2);
+    const conflict = await responses[1 - winner].json();
+    assertEquals(conflict.code, 'playlist_conflict');
+    assertEquals(conflict.details, { version: 2 });
+    const saved = await playlistWrite(await f.get(path, credential), 200);
+    assertEquals([saved.name, saved.version], [names[winner], 2]);
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('playlist preconditions: native write routes reject invalid expectedVersion', async () => {
+  const f = await fixture();
+  try {
+    const { credential } = await f.login('bearer');
+    const path = `/api/v1/playlists/${f.own.id}`;
+    const songs = `${path}/songs`;
+    for (const expectedVersion of [-1, 1.5, '1', null, 2 ** 53]) {
+      for (
+        const [route, method] of [[path, 'PATCH'], [songs, 'POST'], [
+          songs,
+          'PATCH',
+        ]] as const
+      ) {
+        await error(
+          await f.json(route, method, {
+            ...(route === songs ? { songIds: [] } : { name: 'Invalid edit' }),
+            expectedVersion,
+          }, credential),
+          400,
+          'invalid_field',
+          'expectedVersion',
+        );
+      }
+    }
+    for (
+      const value of [
+        '-1',
+        '1.5',
+        'x',
+        '',
+        '9007199254740992',
+        '1&expectedVersion=1',
+      ]
+    ) {
+      for (const route of [`${path}?`, `${songs}?indexes=0&`]) {
+        await error(
+          await removePlaylistOccurrence(
+            f,
+            `${route}expectedVersion=${value}`,
+            credential,
+          ),
+          400,
+          'invalid_field',
+          'expectedVersion',
+        );
+      }
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('playlist preconditions: OpenSubsonic writes advance the native version without changing their wire shape', async () => {
+  const f = await fixture();
+  try {
+    const { credential } = await f.login('bearer');
+    const call = async (op: string, params: Record<string, string>) => {
+      const query = new URLSearchParams({
+        u: 'admin',
+        p: 'password-admin',
+        v: '1.16.1',
+        c: 'test',
+        f: 'json',
+        ...params,
+      });
+      const response = await f.request(`/rest/${op}?${query}`);
+      const envelope = (await response.json())['subsonic-response'];
+      assertEquals(envelope.status, 'ok');
+      return envelope;
+    };
+    const { playlist } = await call('createPlaylist', {
+      name: 'Subsonic',
+      songId: f.one.id,
+    });
+    assert(!Object.hasOwn(playlist, 'version'));
+    const id: string = playlist.id;
+    const path = `/api/v1/playlists/${id}`;
+    const snapshot = async () =>
+      await playlistWrite(await f.get(path, credential), 200);
+    assertEquals((await snapshot()).version, 0);
+    await call('createPlaylist', { playlistId: id, songId: f.two.id });
+    assertEquals((await snapshot()).version, 1);
+    await call('updatePlaylist', {
+      playlistId: id,
+      name: 'Edited',
+      songIndexToRemove: '0',
+      songIdToAdd: f.one.id,
+    });
+    const after = await snapshot();
+    assertEquals([after.name, after.version], ['Edited', 2]);
+    const page = await (await f.get(`${path}/songs`, credential)).json();
+    assertEquals(ids(page.songs), [f.one.id]);
+    await call('deletePlaylist', { id });
+    await error(await f.get(path, credential), 404, 'not_found');
+  } finally {
+    await f.close();
+  }
+});
+
 Deno.test('API playlist writes: create, patch metadata, append, remove, replace and delete persist', async () => {
   const f = await fixture();
   try {
@@ -159,6 +365,7 @@ Deno.test('API playlist writes: create, patch metadata, append, remove, replace 
       ),
       {
         ...detail,
+        version: 1,
         name: 'Renamed',
         comment: null,
         isPublic: true,
@@ -174,6 +381,7 @@ Deno.test('API playlist writes: create, patch metadata, append, remove, replace 
       200,
     );
     assertEquals(appended.songCount, 4);
+    assertEquals(appended.version, 2);
     await emptyPlaylistWrite(
       await removePlaylistOccurrence(f, `${songsPath}?indexes=0,2`, admin),
     );
@@ -192,6 +400,7 @@ Deno.test('API playlist writes: create, patch metadata, append, remove, replace 
       200,
     );
     assertEquals(replaced.songCount, 3);
+    assertEquals(replaced.version, 4);
     assertEquals(
       ids((await (await f.get(songsPath, credential)).json()).songs),
       [
@@ -207,6 +416,7 @@ Deno.test('API playlist writes: create, patch metadata, append, remove, replace 
       200,
     );
     assertEquals(cleared.songCount, 0);
+    assertEquals(cleared.version, 5);
     assertEquals((await (await f.get(songsPath, credential)).json()).songs, []);
     await emptyPlaylistWrite(await removePlaylistOccurrence(f, path, admin));
     await error(await f.get(path, credential), 404, 'not_found');
@@ -416,6 +626,7 @@ Deno.test('API playlists: page visible playlists and ordered song occurrences', 
         offset,
         limit: 2,
         total: 4,
+        version: playlist.version,
       });
     }
     await error(
@@ -449,6 +660,7 @@ async function read(
         owner: { id: string; username: string };
         artwork: null;
         updatedAtMs: number;
+        version: number;
       })[];
     total: number;
     offset: number;
@@ -525,6 +737,7 @@ Deno.test('API song playlists: core own/public/admin visibility agrees with the 
             'owner',
             'songCount',
             'updatedAtMs',
+            'version',
           ]);
         }
         const own = body.playlists.find((p) => p.id === f.own.id);
@@ -760,6 +973,53 @@ Deno.test('API song playlists: catalog removal retains occurrences but unknown t
         .songCount,
       2,
     );
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('playlist preconditions: scan disappearance, reappearance and library removal invalidate visible positions', async () => {
+  const f = await fixture();
+  try {
+    const { credential } = await f.login('bearer');
+    const list = await f.playlists.create('admin', 'Catalog positions', [
+      f.two.id,
+      f.one.id,
+      f.one.id,
+    ]);
+    const path = `/api/v1/playlists/${list.id}/songs`;
+    const page = async () => await (await f.get(path, credential)).json();
+    const staleRemove = async (version: number) => {
+      const reply = await removePlaylistOccurrence(
+        f,
+        `${path}?indexes=1&expectedVersion=${version}`,
+        credential,
+      );
+      assertEquals(reply.status, 409);
+      const body = await reply.json();
+      assertEquals(body.code, 'playlist_conflict');
+      assertEquals(body.details, { version: version + 1 });
+    };
+    const { version } = await page();
+    await Deno.remove(`${f.root}/two.mp3`);
+    await scanLibrary(f.store);
+    await staleRemove(version);
+    assertEquals(ids((await page()).songs), [f.one.id, f.one.id]);
+    assertEquals(
+      (await f.playlists.summary('admin', f.publicTwo.id))?.version,
+      0,
+    );
+    await scanLibrary(f.store);
+    assertEquals((await page()).version, version + 1);
+    await tagged(`${f.root}/two.mp3`, { TIT2: 'Two' });
+    await scanLibrary(f.store);
+    await staleRemove(version + 1);
+    assertEquals(ids((await page()).songs), [f.two.id, f.one.id, f.one.id]);
+
+    const [library] = await f.store.catalog.listLibraries();
+    assert(await f.store.catalog.removeLibrary(library.id));
+    await staleRemove(version + 2);
+    assertEquals(ids((await page()).songs), []);
   } finally {
     await f.close();
   }

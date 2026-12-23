@@ -10,6 +10,7 @@ export interface CatalogPage<T> {
   offset: number;
   total: number;
   index?: IndexEntry[] | null;
+  version?: number;
 }
 
 export type PageReader<T> = (
@@ -119,12 +120,15 @@ export function createPager<T>(
       from + items.length < page.total
     ) {
       signal.throwIfAborted();
-      page = await fetchPage(from + items.length, signal);
+      const next = await fetchPage(from + items.length, signal);
+      // Keep only rows from the same snapshot, including during a refresh.
+      if (next.version !== page.version) break;
+      page = next;
       for (const item of page.items) items.push(item);
     }
     signal.throwIfAborted();
     loaded = items.length;
-    return { items, offset: from, total: page.total, index: page.index };
+    return { ...page, items, offset: from };
   }
 
   function start(reader: PageReader<T>, offset = 0): Promise<void> {
@@ -147,6 +151,7 @@ export function createPager<T>(
     return read.run(async function append(signal) {
       const next = await fetchPage(data.offset + data.items.length, signal);
       signal.throwIfAborted();
+      if (next.version !== data.version) return await window(signal);
       const items = [...data.items, ...next.items];
       loaded = items.length;
       return { ...next, offset: data.offset, items };
