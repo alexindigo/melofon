@@ -8,7 +8,6 @@ import {
   assertExactPcm,
   captureStopSnapshot,
 } from './helpers/terminal-audio-proof.ts';
-import { renderScheduledAudio } from './helpers/raop-scheduled-consumer.ts';
 import { crossfadeFrames, type CrossfadeRecord } from '../src/playback-mix.ts';
 import { createPlayer } from '../src/player.ts';
 
@@ -140,14 +139,15 @@ async function render(
       assertEquals(range.transportStart, boundary, 'no gap between sources');
       boundary += range.frames;
     }
-    const replay = renderScheduledAudio(session, atMs);
+    const scheduled = f.audio.scheduledAudio(session, atMs);
+    const replay = scheduled.replay;
     assertEquals(replay.issues, []);
     await libraryProof();
     return {
       records,
       entries,
       audio: f.audio.realAudio(session),
-      scheduled: f.audio.scheduledRealAudio(session, atMs),
+      scheduled: scheduled.real,
       rendered: replay.pcm,
       // Native frames per source, in transport order.
       realFrames: [...Map.groupBy(real, (r) => r.source).values()].map((

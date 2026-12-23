@@ -134,6 +134,26 @@ export function renderScheduledAudio(
   session: Pick<FakeRaopSession, 'sdp' | 'wire' | 'endpoints'>,
   throughMs: number,
 ): ScheduledAudio {
+  return replayAudio(session, throughMs).replay;
+}
+
+/** Join the receiver's presentation event at an exclusive transport frame in
+ * each requested wire epoch. Only replay time can advance: wire evidence is
+ * frozen at the observation. Receiver clock uncertainty bounds the join, so a
+ * missing/late packet or a genuinely premature transition cannot pass. */
+export function replayScheduledBoundary(
+  session: Parameters<typeof renderScheduledAudio>[0],
+  observedMs: number,
+  transportEnds: ReadonlyMap<number, number>,
+) {
+  return replayAudio(session, observedMs, transportEnds);
+}
+
+function replayAudio(
+  session: Parameters<typeof renderScheduledAudio>[0],
+  throughMs: number,
+  transportEnds?: ReadonlyMap<number, number>,
+) {
   if (!Number.isFinite(throughMs) || throughMs < 0) {
     throw new Error('invalid receiver snapshot time');
   }
@@ -176,6 +196,16 @@ export function renderScheduledAudio(
     return clock.localMs + milliseconds(sync.ntp - clock.sender) +
       (packet.timestamp - sync.timestamp + sync.latency) * 1000 / RATE;
   };
+  const presentationStart = (packet: Queued): number | null => {
+    const mapped = startMs(packet);
+    if (mapped === null) return null;
+    // A refresh can refine future scheduling, never rewrite time already
+    // rendered. Carry one frontier across packets and fractional advances.
+    return presentationEnd === null ? mapped : Math.max(
+      mapped,
+      presentationEnd - (presentationFrame - packet.timestamp) * 1000 / RATE,
+    );
+  };
   const discard = (packet: Queued, frames: number, reason: string) => {
     if (frames <= 0) return;
     result.discarded.push({
@@ -200,14 +230,8 @@ export function renderScheduledAudio(
         );
       }
       if (packet.used >= frames) continue;
-      const mapped = startMs(packet);
-      if (mapped === null) continue;
-      // A refresh can refine future scheduling, never rewrite time already
-      // rendered. Carry one frontier across packets and fractional advances.
-      const start = presentationEnd === null ? mapped : Math.max(
-        mapped,
-        presentationEnd - (presentationFrame - packet.timestamp) * 1000 / RATE,
-      );
+      const start = presentationStart(packet);
+      if (start === null) continue;
       result.lastPresentationAtMs = Math.max(
         result.lastPresentationAtMs ?? -Infinity,
         start + frames * 1000 / RATE,
@@ -460,6 +484,26 @@ export function renderScheduledAudio(
     seen.set(sequence, packet);
   }
   advance(throughMs);
+  // After processing wire events through the observation, only the current
+  // epoch can still have queued frames. Find the exact presentation event for
+  // the target, not the end of its packet or the buffered suffix. This is a
+  // virtual replay: no wall-clock sleep, poll or new packet can extend it.
+  const transportEnd = transportEnds?.get(epoch);
+  if (transportEnd !== undefined && transportEnd > 0) {
+    const timestamp = originTimestamp + transportEnd;
+    const tail = queued.find((packet) =>
+      packet.timestamp + packet.used < timestamp &&
+      timestamp <= packet.timestamp + BLOCK
+    );
+    const start = tail && presentationStart(tail);
+    if (tail && start != null) {
+      const due = start + (timestamp - tail.timestamp) * 1000 / RATE;
+      if (due > throughMs && due <= clockSettledAt(result, throughMs)) {
+        throughMs = due;
+        advance(throughMs);
+      }
+    }
+  }
   if (audioSeen && !clock) issue('missing timing exchange');
   if (queued.some((packet) => packet.used < BLOCK) && !sync) {
     issue('missing sync');
@@ -475,5 +519,5 @@ export function renderScheduledAudio(
     result.pcm.set(range.pcm, offset);
     offset += range.pcm.length;
   }
-  return result;
+  return { throughMs, replay: result };
 }

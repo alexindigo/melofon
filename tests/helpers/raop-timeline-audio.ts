@@ -8,38 +8,22 @@ import type {
 import type { FakeRaopSession } from './fake-raop.ts';
 import { decodeReceiverAudio } from './raop-audio-consumer.ts';
 import {
-  clockSettledAt,
   parseRtpInfo,
-  renderScheduledAudio,
+  type renderScheduledAudio,
+  replayScheduledBoundary,
 } from './raop-scheduled-consumer.ts';
 
 type ScheduledSession = Parameters<typeof renderScheduledAudio>[0];
-/** Opt-in for scheduledRealAudio: judge at the receiver clock's settled
- * instant rather than at an exact snapshot. */
-export type SettleOnClock = {
-  settle: 'clockUncertainty';
-  nowMs: () => number;
-};
 
-/** Waits until the receiver clock has passed `clockSettledAt` for the instant
- * of the call and returns the receiver time to judge at. */
-async function settledInstant(
-  session: ScheduledSession,
-  { nowMs }: SettleOnClock,
-  timeoutMs = 20000,
-): Promise<number> {
-  const snapshotMs = nowMs(), deadline = performance.now() + timeoutMs;
-  for (;;) {
-    const now = nowMs();
-    if (now >= clockSettledAt(renderScheduledAudio(session, now), snapshotMs)) {
-      return now;
-    }
-    assert(
-      performance.now() < deadline,
-      `timed out: receiver clock settled past ${snapshotMs} ms`,
-    );
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
+function limitRanges(
+  ranges: AirplayRangeSnapshot[],
+  end: bigint,
+): AirplayRangeSnapshot[] {
+  return ranges.filter((range) => range.transportStart < end).map((range) =>
+    range.transportStart + range.frames > end
+      ? { ...range, frames: end - range.transportStart }
+      : range
+  );
 }
 
 export function traceTimelineAudio(factory: () => AirplayTimelineStream) {
@@ -48,38 +32,38 @@ export function traceTimelineAudio(factory: () => AirplayTimelineStream) {
     ranges: AirplayRangeSnapshot[];
     completedThrough: bigint;
   }[] = [];
-  /** The receiver's audio as scheduled through `throughMs` on its clock, with
-   * every completed real frame required to have rendered. Opt-in `settle`:
-   * the replay maps sender time through its measured clock and may place audio
-   * up to its reported clockUncertaintyMs later, so wait until the receiver's
-   * clock has passed the snapshot instant plus that uncertainty, then judge. */
-  function scheduledRealAudio(
+  /** Exact timeline PCM and its replay, using the same receiver boundary for
+   * both. Native completion identifies the expected ranges, not their receiver
+   * time. Join the independent replay's exact real-frame presentation event. */
+  function scheduledAudio(
     session: ScheduledSession,
-    throughMs: number,
-    firstEpoch?: number,
-    completedOnly?: boolean,
-  ): Uint8Array;
-  function scheduledRealAudio(
-    session: ScheduledSession,
-    settle: SettleOnClock,
-    firstEpoch?: number,
-    completedOnly?: boolean,
-  ): Promise<Uint8Array>;
-  function scheduledRealAudio(
-    session: ScheduledSession,
-    throughMs: number | SettleOnClock,
+    observedMs: number,
     firstEpoch = 0,
     completedOnly = false,
-  ): Uint8Array | Promise<Uint8Array> {
-    if (typeof throughMs !== 'number') {
-      return settledInstant(session, throughMs).then((settledMs) =>
-        scheduledRealAudio(session, settledMs, firstEpoch, completedOnly)
-      );
+  ) {
+    const expected = epochs.map((epoch) =>
+      completedOnly
+        ? limitRanges(epoch.ranges, epoch.completedThrough)
+        : epoch.ranges
+    );
+    const transportEnds = new Map<number, number>();
+    for (const [i, ranges] of expected.entries()) {
+      const tail = ranges.findLast((range) => range.kind === 'real');
+      if (tail) {
+        transportEnds.set(
+          firstEpoch + i + 1,
+          Number(tail.transportStart + tail.frames),
+        );
+      }
     }
-    const replay = renderScheduledAudio(session, throughMs);
+    const { replay, throughMs } = replayScheduledBoundary(
+      session,
+      observedMs,
+      transportEnds,
+    );
     assertEquals(replay.issues, []);
     const anchors = session.wire.flatMap((e) =>
-      e.kind === 'record' || e.kind === 'flush'
+      (e.kind === 'record' || e.kind === 'flush') && e.atMs <= observedMs
         ? [Number(/rtptime=(\d+)/.exec(e.rtpInfo)![1])]
         : []
     );
@@ -91,16 +75,7 @@ export function traceTimelineAudio(factory: () => AirplayTimelineStream) {
         ...r,
         offset: (r.timestamp - anchors[firstEpoch + i] + 2 ** 32) % 2 ** 32,
       }));
-      for (const original of epoch.ranges) {
-        const range = completedOnly
-          ? {
-            ...original,
-            frames: original.transportStart + original.frames >
-                epoch.completedThrough
-              ? epoch.completedThrough - original.transportStart
-              : original.frames,
-          }
-          : original;
+      for (const range of expected[i]) {
         if (range.frames <= 0n) break;
         const start = Number(range.transportStart),
           end = start + Number(range.frames);
@@ -136,7 +111,7 @@ export function traceTimelineAudio(factory: () => AirplayTimelineStream) {
               `scheduled through ${real}; pending ${replay.pendingFrames} frames, ` +
               `discarded ${
                 replay.discarded.reduce((n, r) => n + r.frames, 0)
-              } frames`,
+              } frames, clock uncertainty ${replay.clockUncertaintyMs} ms`,
           );
         }
       }
@@ -147,7 +122,7 @@ export function traceTimelineAudio(factory: () => AirplayTimelineStream) {
       result.set(piece, at);
       at += piece.length;
     }
-    return result;
+    return { real: result, replay, throughMs };
   }
 
   return {
@@ -305,6 +280,15 @@ export function traceTimelineAudio(factory: () => AirplayTimelineStream) {
       }
       return result;
     },
-    scheduledRealAudio,
+    scheduledAudio,
+    scheduledRealAudio(
+      session: ScheduledSession,
+      observedMs: number,
+      firstEpoch = 0,
+      completedOnly = false,
+    ) {
+      return scheduledAudio(session, observedMs, firstEpoch, completedOnly)
+        .real;
+    },
   };
 }
