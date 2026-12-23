@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.4] - 2026-12-23
+
+### Radio in "This browser" (#92)
+
+- When a station stops after playback started, the player says the stream stopped and offers Retry, which opens a fresh relay. The "can't play in the browser" message is kept for stations that cannot start.
+- While a live station plays, Shuffle and Repeat are disabled alongside Previous and Next.
+
+[Full changes since 0.5.3](https://github.com/alexindigo/melofon/compare/v0.5.3...v0.5.4)
+
 ## [0.5.3] - 2026-12-23
 
 ### Radio in "This browser" (#89)
