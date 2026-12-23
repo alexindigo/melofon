@@ -501,28 +501,6 @@ export function createPlayers(ports: {
     });
   }
 
-  /** Start a station on an explicit household destination without taking over its controls. */
-  async function playStationOn(
-    playerId: string,
-    stationId: string,
-  ): Promise<void> {
-    if (
-      !isCurrent() || !store.state.players.some(({ id }) => id === playerId)
-    ) {
-      throw new Error('That household player is no longer available.');
-    }
-    const at = api.generation;
-    await api.request(`${playerPath(playerId)}/queue/items`, {
-      method: 'POST',
-      priority: 'interactive',
-      body: enqueueBody([{ kind: 'station', id: stationId }], {
-        where: 'next',
-        startPlaying: true,
-      }, 0), // Only version-dependent edits need a destination version.
-    });
-    if (isCurrent() && at === api.generation) await refreshAffected([playerId]);
-  }
-
   /** Snapshot the destination before asynchronous catalog expansion. */
   function captureQueueTarget() {
     if (!isCurrent() || !store.state.player) return null;
@@ -600,7 +578,6 @@ export function createPlayers(ports: {
     refreshDetail,
     refreshAffected,
     enqueue,
-    playStationOn,
     captureQueueTarget,
     refresh: refreshList,
     dispose,

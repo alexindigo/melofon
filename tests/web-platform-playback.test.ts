@@ -30,8 +30,11 @@ Deno.test('Web audio restores user volume when disabling fallback ReplayGain', a
 
 Deno.test('Web media session replaces same-track placeholder metadata', async () => {
   type Metadata = { title: string; artwork: { src: string }[] };
+  const actions = new Map<string, unknown>();
   const session = {
-    setActionHandler() {},
+    setActionHandler(action: string, handler: unknown) {
+      actions.set(action, handler);
+    },
     playbackState: 'none',
     metadata: null as Metadata | null,
   };
@@ -85,6 +88,21 @@ Deno.test('Web media session replaces same-track placeholder metadata', async ()
   sync(player(resolved, 'paused'), art);
   assertEquals(session.playbackState, 'paused');
   assertEquals(updates, 3);
+  const live = {
+    ...player(resolved, 'playing'),
+    current: { kind: 'station', media: { title: 'Night Signal' } },
+  } as PlaybackDetails;
+  sync(live, null);
+  assertEquals(session.metadata?.title, 'Night Signal');
+  const enabled = () =>
+    [...actions].filter(([, handler]) => !!handler)
+      .map(([action]) => action);
+  assertEquals(enabled(), ['play', 'pause']);
+  sync({ ...live, state: 'paused' }, null);
+  assertEquals(session.playbackState, 'paused');
+  sync(player(resolved, 'paused'), art);
+  assertEquals(enabled().length, 7);
   sync(null, null);
   assertEquals(session.metadata, null);
+  assertEquals(enabled(), []);
 });

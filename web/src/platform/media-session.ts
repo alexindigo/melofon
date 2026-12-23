@@ -28,36 +28,45 @@ export function createMediaSession(session: MediaSession | undefined, ports: {
         ports.seek(ports.position() + (seekOffset ?? 10) * 1000),
     ],
   ];
-  let current: PlaybackSong | null = null;
+  let current: PlaybackSong | string | null = null;
   let artworkUrl: string | undefined;
   return (player: PlaybackDetails | null, art: Artwork | null) => {
     if (!session) return;
     const song = player?.current?.kind === 'song' ? player.current.song : null;
-    const cover = song ? art?.url : undefined;
-    if (song !== current || cover !== artworkUrl) {
+    const station = player?.current?.kind === 'station'
+      ? player.current.media.title
+      : null;
+    const next = song ?? station;
+    const cover = next ? art?.url : undefined;
+    if (next !== current || cover !== artworkUrl) {
       if (typeof MediaMetadata !== 'undefined') {
-        session.metadata = song
+        session.metadata = next
           ? new MediaMetadata({
-            title: song.label,
-            album: song.albumLabel ?? '',
-            artist: song.artistLabel,
+            title: song?.label ?? station ?? '',
+            album: song?.albumLabel ?? '',
+            artist: song?.artistLabel ?? '',
             artwork: cover ? [{ src: cover }] : [],
           })
           : null;
       }
-      if (!!song !== !!current) {
+      if (typeof next !== typeof current || !!next !== !!current) {
         for (const [action, handler] of handlers) {
           try {
-            session.setActionHandler(action, song ? handler : null);
+            session.setActionHandler(
+              action,
+              song || (station && (action === 'play' || action === 'pause'))
+                ? handler
+                : null,
+            );
           } catch { /* optional action */ }
         }
       }
-      current = song;
+      current = next;
       artworkUrl = cover;
     }
     session.playbackState = player?.state === 'playing'
       ? 'playing'
-      : song
+      : next
       ? 'paused'
       : 'none';
   };

@@ -103,9 +103,6 @@
   .station-card > .collection-row-facts {
     flex: 1;
   }
-  .station-play-menu {
-    max-inline-size: 18rem;
-  }
   .podcast-card-link {
     display: grid;
     gap: var(--space-2);

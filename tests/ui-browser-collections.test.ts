@@ -996,7 +996,7 @@ async function ffmpegFixture(args: string[]) {
 }
 
 Deno.test({
-  name: 'WebUI browser: radio CRUD, raw artwork and both household play paths',
+  name: 'WebUI browser: radio CRUD, raw artwork and household playback',
   ignore,
 }, async () => {
   const root = await Deno.makeTempDir({ prefix: 'melofon-browser-radio-' });
@@ -1207,19 +1207,10 @@ Deno.test({
     await queued(1);
     await click(page, picker);
     await click(page, `${menu} .picker-local button`);
-    await button(page, list, 'Play');
     await page.poll(
       `document.querySelector(${
-        q(menu)
-      })?.textContent.includes('Browser radio preview needs a server stream route.')`,
-    );
-    await button(page, menu, 'Play on Home');
-    await queued(2);
-    assertEquals(
-      await page.evaluate(
-        `document.querySelector(${q(picker)})?.getAttribute('aria-label')`,
-      ),
-      'Playback player: This browser',
+        q(picker)
+      })?.getAttribute('aria-label') === 'Playback player: This browser'`,
     );
 
     await click(page, actions);
@@ -1252,6 +1243,195 @@ Deno.test({
     );
   }
 });
+
+for (const mount of ['', prefix]) {
+  Deno.test({
+    name: `WebUI browser: live radio on This browser at ${mount}/`,
+    ignore,
+  }, async () => {
+    const root = await Deno.makeTempDir({ prefix: 'melofon-browser-live-' });
+    let server: Awaited<ReturnType<typeof startServer>> | undefined;
+    let ingress: BrowserIngress | undefined;
+    let browser: Browser | undefined;
+    let stream: Deno.HttpServer | undefined;
+    const clients = new Set<number>();
+    let connections = 0;
+    using ports = reservePorts(3);
+    const [port, own, ws] = ports.ports;
+    try {
+      const audio = `${root}/station.mp3`;
+      await ffmpegFixture([
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=440:duration=2',
+        '-write_xing',
+        '0',
+        '-id3v2_version',
+        '0',
+        audio,
+      ]);
+      const bytes = await Deno.readFile(audio);
+      stream = Deno.serve(
+        { hostname: '0.0.0.0', port: 0, onListen() {} },
+        (request) => {
+          const { pathname } = new URL(request.url);
+          if (pathname === '/live.m3u8') {
+            return new Response(
+              '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nsegment.ts\n',
+              {
+                headers: { 'Content-Type': 'application/vnd.apple.mpegurl' },
+              },
+            );
+          }
+          if (pathname !== '/live') return new Response(null, { status: 404 });
+          const headers = { 'Content-Type': 'audio/mpeg' };
+          if (request.method === 'HEAD') return new Response(null, { headers });
+          const id = ++connections;
+          let tick: ReturnType<typeof setInterval> | undefined;
+          function release() {
+            clearInterval(tick);
+            clients.delete(id);
+          }
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              clients.add(id);
+              controller.enqueue(bytes);
+              tick = setInterval(() => {
+                if ((controller.desiredSize ?? 0) > 0) {
+                  controller.enqueue(bytes);
+                }
+              }, 500);
+            },
+            cancel: release,
+          });
+          return new Response(body, { headers });
+        },
+      );
+      assert(stream.addr.transport === 'tcp');
+      const source = `${origin}:${stream.addr.port}`;
+      ports.release();
+      server = await startServer({
+        exit: (code) => assertEquals(code, 0),
+        env: {
+          MELOFON_DATA: `${root}/data`,
+          MELOFON_SECRET: 'browser-live-disposable-secret',
+          MELOFON_USER: 'collections-admin',
+          MELOFON_PASSWORD: 'browser-collections-password',
+          MELOFON_LISTEN: `0.0.0.0:${port}`,
+          MELOFON_LISTEN_owntone: `${own},${ws}`,
+          MELOFON_BASE_URL: `${origin}${mount}`,
+          MELOFON_AIRPLAY_MDNS: 'off',
+        },
+      });
+      const proxy = ingress = browserIngress(`http://127.0.0.1:${port}`, root);
+      await proxy.start();
+      const page = browser = await chromium();
+      await page.send('Emulation.setDeviceMetricsOverride', {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await page.send('Page.navigate', { url: `${origin}${mount}/#/radio` });
+      await fill(page, '.sign-in', 'username', 'collections-admin');
+      await fill(page, '.sign-in', 'password', 'browser-collections-password');
+      await click(page, '.sign-in button[type=submit]');
+      await heading(page, 'Radio');
+      assertEquals(await page.evaluate('isSecureContext'), false);
+      const api = `${mount}/api/v1`;
+      const { radioStation } = await write<{ radioStation: RadioStation }>(
+        page,
+        '/radio-stations',
+        'POST',
+        { name: 'Night Signal', streamUrl: `${source}/live` },
+        api,
+      );
+      const picker = '.playback-bar .player-picker';
+      await click(page, picker);
+      await click(page, `${menu} .picker-local button`);
+      await page.poll(
+        `document.querySelector(${
+          q(picker)
+        })?.getAttribute('aria-label') === 'Playback player: This browser'`,
+      );
+      const initialQueue = await read(page, '/me/queue', api);
+      const relay = `${origin}${api}/radio-stations/${radioStation.id}/stream`;
+      const audioElement = `document.querySelector('audio')`;
+      const pause = '.playback-bar .transport button[aria-label="Pause"]';
+      const resume = '.playback-bar .transport button[aria-label="Play"]';
+      const waitForPlaying = async () => {
+        await page.poll(`(() => {
+          const audio = ${audioElement};
+          return audio?.currentSrc === ${
+          q(relay)
+        } && !audio.paused && audio.currentTime > 0.1;
+        })()`);
+        assert(clients.size > 0, 'Upstream is open during live playback');
+      };
+      const pauseAndJoin = async () => {
+        await click(page, pause);
+        await page.poll(`!${audioElement}?.hasAttribute('src')`);
+        // The browser, relay and upstream are independent HTTP consumers.
+        const deadline = AbortSignal.timeout(5000);
+        while (clients.size) {
+          deadline.throwIfAborted();
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      };
+      if (mount === prefix) {
+        await page.poll(
+          `!!document.querySelector('button[aria-label="Play Night Signal"]')`,
+        );
+        await capture(page, 'radio-browser-idle');
+      }
+      await click(page, 'button[aria-label="Play Night Signal"]');
+      await waitForPlaying();
+      assertEquals(
+        await page.evaluate(`[
+        document.querySelector('.playback-bar .timeline-live')?.textContent,
+        !!document.querySelector('.playback-bar [aria-label="Track progress"]'),
+        navigator.mediaSession.metadata?.title,
+      ]`),
+        ['Live', false, 'Night Signal'],
+      );
+      if (mount === prefix) await capture(page, 'radio-browser');
+      await pauseAndJoin();
+      const pausedConnections = connections;
+      await click(page, resume);
+      await waitForPlaying();
+      assert(connections > pausedConnections, 'Resume opens a fresh relay');
+      await pauseAndJoin();
+      await write(page, '/radio-stations', 'POST', {
+        name: 'HLS Signal',
+        streamUrl: `${source}/live.m3u8`,
+      }, api);
+      await click(page, 'button[aria-label="Play HLS Signal"]');
+      await page.poll(
+        `document.querySelector('.toast-host')?.textContent.includes("This station can't play in the browser.")`,
+      );
+      assertEquals(
+        await page.evaluate(`${audioElement}.hasAttribute('src')`),
+        false,
+      );
+      assertEquals(await read(page, '/me/queue', api), initialQueue);
+      const requests = await Deno.readTextFile(`${root}/requests.log`);
+      assert(
+        !requests.includes(`POST ${api}/me/playback `),
+        'No local catalog reports for live radio',
+      );
+      assertEquals(page.exceptions, []);
+    } finally {
+      await cleanupBrowserFixture(
+        root,
+        ingress,
+        () => browser?.close(),
+        () => server?.shutdown(),
+        () => stream?.shutdown(),
+      );
+    }
+  });
+}
 
 Deno.test({
   name:

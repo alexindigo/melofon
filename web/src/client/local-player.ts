@@ -12,6 +12,7 @@ import type {
   PlaybackSong,
   PlaybackState,
   QueueItem,
+  RadioStation,
   Song,
 } from '../protocol/types.ts';
 import type { ApiClient } from './api.ts';
@@ -21,6 +22,7 @@ import {
   createPlaybackLeadership,
   type createPlaybackReporter,
 } from './playback-reporter.ts';
+import { browserRadioUnavailable, type Radio } from './radio.ts';
 import type {
   createSavedQueue,
   SavedOccurrence,
@@ -98,6 +100,8 @@ export function createLocalPlayer(ports: {
   saved: ReturnType<typeof createSavedQueue>;
   reporter: ReturnType<typeof createPlaybackReporter>;
   audio: AudioPort;
+  radioStream: Radio['stream'];
+  supportsAudio(mime: string): boolean;
   clock: Clock;
   channel(account: string): PlaybackChannel;
   tabId: string;
@@ -134,6 +138,8 @@ export function createLocalPlayer(ports: {
   let video: Focus | undefined;
   let reported = false;
   let active: SavedOccurrence | undefined;
+  // A station temporarily owns audio, never the saved song selection.
+  let live: RadioStation | undefined;
   let media: { url: string; direct: boolean; offset: number } | undefined;
   let operation: AbortController | undefined;
   let intent = 0;
@@ -165,7 +171,7 @@ export function createLocalPlayer(ports: {
     const read = ports.readSong(id, at.signal).then((value) => {
       if (applies(at)) {
         view.update({ songs: new Map(view.state.songs).set(id, value) });
-        if (active?.songId === id && !media) attachSong(active, value);
+        if (!live && active?.songId === id && !media) attachSong(active, value);
       }
       return value;
     }).finally(() => cache.delete(id));
@@ -181,6 +187,7 @@ export function createLocalPlayer(ports: {
     }
   }
   function position(): number {
+    if (live) return 0;
     const value = media
       ? media.offset + audio.position()
       : store.state.player?.positionMs ?? 0;
@@ -188,6 +195,7 @@ export function createLocalPlayer(ports: {
     return Math.max(0, duration ? Math.min(duration, value) : value);
   }
   function persist(critical = false, keepalive = false) {
+    if (live) return Promise.resolve();
     const entry = active;
     const at = lifetime;
     const requested = intent;
@@ -217,7 +225,7 @@ export function createLocalPlayer(ports: {
     });
   }
   function report(state: Exclude<PlaybackState, 'stopped'>) {
-    if (active && election?.held && applies()) {
+    if (!live && active && election?.held && applies()) {
       reported = true;
       void reporter.report(active.songId, state, position);
     }
@@ -238,24 +246,27 @@ export function createLocalPlayer(ports: {
     reported = false;
     return reporter.stop(at, keepalive);
   }
+  function showSavedSong(positionMs: number) {
+    if (active) {
+      const id = active.songId;
+      attachSong(active, view.state.songs.get(id) ?? placeholder(id));
+      void song(id).catch(() => {});
+    } else update({ current: null, durationMs: 0 });
+    update({
+      positionMs,
+      capabilities: { isSeekable: !!active, isLive: false },
+    });
+  }
   function adopt(restorePosition: boolean) {
     if (!applies()) return;
     const { entries, currentIndex, positionMs } = saved.state;
     const entry = entries[currentIndex];
-    if (entry !== active) {
+    if (live) {
+      active = entry;
+    } else if (entry !== active) {
       void stop();
       active = entry;
-      if (entry) {
-        attachSong(
-          entry,
-          view.state.songs.get(entry.songId) ?? placeholder(entry.songId),
-        );
-        void song(entry.songId).catch(() => {});
-      } else update({ current: null, durationMs: 0 });
-      update({
-        positionMs,
-        capabilities: { isSeekable: !!entry, isLive: false },
-      });
+      showSavedSong(positionMs);
     } else if (restorePosition && !media && !operation) update({ positionMs });
     hydrate();
   }
@@ -277,6 +288,7 @@ export function createLocalPlayer(ports: {
     reporter.reset();
     saved.reset();
     active = undefined;
+    live = undefined;
     reads = new Map();
     shuffle = { history: [], visited: new Set() };
     view.update({
@@ -363,6 +375,11 @@ export function createLocalPlayer(ports: {
   async function play(selectedPosition?: number) {
     const at = lifetime;
     if (!active || !applies(at) || !election?.held) return;
+    if (live) {
+      void stop();
+      live = undefined;
+      showSavedSong(saved.state.positionMs);
+    }
     const entry = active;
     const read = new AbortController();
     operation?.abort();
@@ -420,11 +437,77 @@ export function createLocalPlayer(ports: {
     }
   }
 
+  async function playLive(station: RadioStation) {
+    const at = lifetime;
+    const requested = ++intent;
+    await withAudioClaim(at, requested, async () => {
+      if (media) void persist(true).catch(ports.reportError);
+      void stop();
+      live = station;
+      audio.prepareGain(false);
+      const read = operation = new AbortController();
+      provisionalClaim = undefined;
+      const owns = () =>
+        isIntent(at, requested) && !!election?.held &&
+        operation === read;
+      try {
+        update({
+          current: {
+            kind: 'station',
+            entryId: `station-${station.id}`,
+            playbackRate: 1,
+            media: {
+              title: station.name,
+              artistName: null,
+              durationMs: null,
+              mode: 'live',
+              isSeekable: false,
+              streamTitle: null,
+            },
+          },
+          durationMs: 0,
+          positionMs: 0,
+          capabilities: { isSeekable: false, isLive: true },
+          state: 'starting',
+        });
+        const { url, contentType } = await ports.radioStream(
+          station.id,
+          read.signal,
+        );
+        if (!owns()) return;
+        if (!ports.supportsAudio(contentType)) {
+          throw new Error(browserRadioUnavailable);
+        }
+        audio.load(url, 0);
+        try {
+          await audio.play();
+        } catch (error) {
+          throw new Error(browserRadioUnavailable, { cause: error });
+        }
+        if (owns()) update({ state: 'playing' });
+      } catch (error) {
+        if (owns()) {
+          void stop();
+          releaseAudio();
+          throw error;
+        }
+      } finally {
+        if (operation === read) operation = undefined;
+      }
+    });
+  }
+
   function prepareGain() {
     audio.prepareGain(ports.gainMode() !== 'off');
   }
   function pause() {
     intent++;
+    if (live) {
+      void stop();
+      update({ state: 'paused' });
+      releaseAudio();
+      return Promise.resolve();
+    }
     cancelOperation();
     if (!election?.held || provisionalClaim) {
       releaseAudio();
@@ -542,6 +625,12 @@ export function createLocalPlayer(ports: {
     if (!applies()) return Promise.resolve();
     if (command === 'pause') return pause();
     return run(async () => {
+      if (live) {
+        if (command === 'play' && store.state.player?.state !== 'playing') {
+          await playLive(live);
+        }
+        return;
+      }
       if (!active) return;
       if (command === 'play' && store.state.player?.state === 'playing') return;
       prepareGain();
@@ -554,7 +643,7 @@ export function createLocalPlayer(ports: {
   }
   function seek(request: number) {
     return run(async () => {
-      if (!active || !Number.isFinite(request)) return;
+      if (live || !active || !Number.isFinite(request)) return;
       const at = lifetime;
       const requested = intent;
       const entry = active;
@@ -585,7 +674,18 @@ export function createLocalPlayer(ports: {
     return Promise.allSettled([persistence, stopping]).then(() => {});
   }
   audio.listen((event) => {
-    if (!media || !election?.held) return;
+    if (!election?.held) return;
+    if (live) {
+      if (!operation) {
+        void stop();
+        releaseAudio();
+        if (event === 'error') {
+          ports.reportError(new Error(browserRadioUnavailable));
+        }
+      }
+      return;
+    }
+    if (!media) return;
     if (event === 'ended') {
       void run(() => advance(false, true)).catch(ports.reportError);
     } else if (!operation) {
@@ -601,7 +701,11 @@ export function createLocalPlayer(ports: {
     return {
       entries,
       currentIndex: Math.max(0, currentIndex),
-      positionMs: currentIndex < 0 ? 0 : position(),
+      positionMs: currentIndex < 0
+        ? 0
+        : live
+        ? saved.state.positionMs
+        : position(),
     };
   }
   async function editQueue(entries: SavedOccurrence[]) {
@@ -817,12 +921,17 @@ export function createLocalPlayer(ports: {
     target,
     start,
     reset,
+    playStation: (station: RadioStation) => run(() => playLive(station)),
     pageHide,
     acquireVideo: (current: () => boolean) =>
       video?.acquire(current) ?? Promise.resolve(false),
     releaseVideo: () => video?.release(),
     subscribe: store.subscribe,
     artwork: () =>
-      active ? view.state.songs.get(active.songId)?.artwork ?? null : null,
+      live
+        ? live.artwork
+        : active
+        ? view.state.songs.get(active.songId)?.artwork ?? null
+        : null,
   };
 }

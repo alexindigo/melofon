@@ -130,3 +130,52 @@ Deno.test('Web radio artwork upload sends the original bytes through the fenced 
   });
   await radio.uploadArtwork(station.id, image, signal());
 });
+
+for (const baseUri of ['http://melofon.home/', base]) {
+  Deno.test(`Web radio probes the discovered same-origin relay at ${baseUri}`, async () => {
+    const { events } = playbackFixture();
+    const url = `${baseUri}api/v1${path}/${
+      encodeURIComponent(station.id)
+    }/stream`;
+    let features: string[] = [];
+    const probes: string[] = [];
+    const api = createApiClient({
+      baseUri,
+      onUnauthorized() {},
+      fetch(request, init) {
+        probes.push(request);
+        assertEquals(init.method, 'HEAD');
+        assertEquals(init.credentials, 'same-origin');
+        return Promise.resolve(
+          probes.length === 1
+            ? new Response(null, { headers: { 'Content-Type': 'audio/mpeg' } })
+            : new Response(null, { status: 502 }),
+        );
+      },
+    });
+    const radio = createRadio({
+      api,
+      events,
+      account: () => ({} as Me),
+      server: () => ({ api: { features } } as Server),
+    });
+    const unsupported = "This station can't play in the browser.";
+    await assertRejects(
+      () => radio.stream(station.id, signal()),
+      Error,
+      unsupported,
+    );
+    assertEquals(probes, []);
+    features = ['radio-stream'];
+    assertEquals(await radio.stream(station.id, signal()), {
+      url,
+      contentType: 'audio/mpeg',
+    });
+    await assertRejects(
+      () => radio.stream(station.id, signal()),
+      Error,
+      unsupported,
+    );
+    assertEquals(probes, [url, url]);
+  });
+}
