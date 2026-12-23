@@ -1,7 +1,9 @@
 import type { HatRequest } from './types.ts';
 import { fail, invalidField, unknownField } from './errors.ts';
 import { decodeNumericId } from './ids.ts';
-import { browseInteger, browseQuery } from './browse.ts';
+import { browseQuery } from './browse.ts';
+import { queryExpectedVersion } from './write-version.ts';
+export { expectedVersion } from './write-version.ts';
 
 export function queueDestination(
   value: unknown,
@@ -57,21 +59,7 @@ export function entryId(raw: string): number {
   return id;
 }
 
-export function expectedVersion(value: unknown): number | undefined {
-  if (value === undefined) return;
-  if (!Number.isSafeInteger(value) || Number(value) < 0) {
-    invalidField(
-      'expectedVersion',
-      'expectedVersion must be a nonnegative integer',
-    );
-  }
-  return Number(value);
-}
-
 /** DELETE has no JSON body in the native API; condition travels in the query. */
 export function deleteVersion(request: HatRequest): number | undefined {
-  const params = browseQuery(request, ['expectedVersion']);
-  return params.has('expectedVersion')
-    ? browseInteger(params, 'expectedVersion', 0, 0)
-    : undefined;
+  return queryExpectedVersion(browseQuery(request, ['expectedVersion']));
 }
