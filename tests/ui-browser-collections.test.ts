@@ -1219,6 +1219,18 @@ Deno.test({
     await page.poll(`!document.querySelector(${q(modal)})`);
     assertEquals(await fallbackArtwork(), original);
     await click(page, actions);
+    await page.poll(`!!document.querySelector(${q(menu)})`);
+    // An edit from another client invalidates the list while Actions is open.
+    // Observe the new facts before clicking; do not reopen the menu.
+    const updatedWebsite = 'https://example.org/updated';
+    await write(page, `/radio-stations/${station.id}`, 'PATCH', {
+      homePageUrl: updatedWebsite,
+    });
+    await page.poll(
+      `document.querySelector(${q(`${list} a`)})?.href === ${
+        q(updatedWebsite)
+      }`,
+    );
     await button(page, menu, 'Delete station');
     await button(page, modal, 'Delete station');
     await page.poll(

@@ -184,8 +184,8 @@ export function RadioView() {
             'collection-grid': app.viewMode() === 'grid',
           }]}
         >
-          <For each={page.state.data?.items}>
-            {(station) => <StationCard station={station} edit={setForm} />}
+          <For each={page.state.data?.items} keyed={(station) => station.id}>
+            {(station) => <StationCard station={station()} edit={setForm} />}
           </For>
         </ul>
         <PageFooter
