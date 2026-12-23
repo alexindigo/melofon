@@ -7,6 +7,7 @@ import type {
 import { ApiError } from '../protocol/errors.ts';
 import type {
   PlaybackDetails,
+  PlaybackTarget,
   TransportCommand,
 } from '../protocol/playback.ts';
 import type { ApiClient } from './api.ts';
@@ -115,6 +116,23 @@ export function nextRepeat(
   repeat: PlayerDetails['repeat'],
 ): PlayerDetails['repeat'] {
   return repeat === 'off' ? 'all' : repeat === 'all' ? 'single' : 'off';
+}
+
+export function transportAvailability(target: {
+  kind: PlaybackTarget['kind'];
+  state: Pick<PlaybackTarget['state'], 'player' | 'busy' | 'hasQueueItems'>;
+}) {
+  const { player, busy, hasQueueItems } = target.state;
+  const localStream = target.kind === 'local' &&
+    !!player?.capabilities.isLive && !player.capabilities.isSeekable;
+  const active = player?.state === 'playing' || player?.state === 'starting';
+  return {
+    active,
+    canPlayPause: (target.kind === 'local' && active) ||
+      (!busy && (hasQueueItems || localStream)),
+    canNavigate: !busy && hasQueueItems && !localStream,
+    canChangeQueueModes: !!player && !busy && !localStream,
+  };
 }
 
 function affected(change: Invalidation | undefined, id: string): boolean {

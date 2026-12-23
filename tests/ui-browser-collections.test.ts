@@ -1615,6 +1615,33 @@ for (const mount of ['', prefix]) {
         ['Live', false, 'Night Signal'],
       );
       if (mount === prefix) await capture(page, 'radio-browser');
+      const transport = (scope: string) =>
+        page.evaluate(
+          `Array.from(document.querySelectorAll(${
+            q(`${scope} .transport button`)
+          }), button => [button.getAttribute('aria-label'), button.disabled])`,
+        );
+      const barControls = await transport('.playback-bar');
+      await click(page, '.playback-title');
+      await click(
+        page,
+        '.now-playing-compact [aria-label="Expand now playing"]',
+      );
+      await page.poll(
+        `!!document.querySelector('.now-playing-expanded .transport')`,
+      );
+      if (mount === prefix) await capture(page, 'radio-browser-expanded');
+      const expandedControls = await transport('.now-playing-expanded');
+      const liveControls = [
+        ['Shuffle', true],
+        ['Previous', true],
+        ['Pause', false],
+        ['Next', true],
+        ['Repeat: off', true],
+      ];
+      assertEquals(barControls, liveControls, 'Live playback bar controls');
+      assertEquals(expandedControls, liveControls, 'Live expanded controls');
+      await click(page, '.expanded-library');
       const droppedConnections = connections;
       const drop = clients.get(droppedConnections);
       assert(drop, 'The active upstream can be disconnected');
