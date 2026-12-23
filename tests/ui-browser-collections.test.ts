@@ -158,7 +158,12 @@ async function heading(browser: Browser, title: string) {
   );
 }
 
-async function expectOrder(browser: Browser, ids: string[], labels: string[]) {
+async function expectOrder(
+  browser: Browser,
+  ids: string[],
+  labels: string[],
+  root = apiRoot,
+) {
   await browser.poll(
     `JSON.stringify([...document.querySelectorAll('[aria-label="Playlist tracks"] tbody tr button[aria-label^="Reorder "]')].map(b => b.getAttribute('aria-label'))) === ${
       q(JSON.stringify(
@@ -173,6 +178,7 @@ async function expectOrder(browser: Browser, ids: string[], labels: string[]) {
     (await read<{ songs: Song[] }>(
       browser,
       `/playlists/${encodeURIComponent(id)}/songs`,
+      root,
     )).songs.map((s) => s.id),
     ids,
   );
@@ -250,6 +256,162 @@ async function dragDown(browser: Browser, grip: string, target: string) {
 }
 
 const ignore = await browserTestsIgnored();
+
+for (const mount of ['', '/music']) {
+  Deno.test({
+    name: `WebUI browser: stale playlist removal at ${mount}/`,
+    ignore,
+  }, async () => {
+    const root = await Deno.makeTempDir({
+      prefix: 'melofon-browser-playlist-conflict-',
+    });
+    using ports = reservePorts(3);
+    const [port, own, ws] = ports.ports;
+    const api = `${mount}/api/v1`;
+    const username = 'playlist-admin';
+    const password = 'browser-playlist-password';
+    let server: Awaited<ReturnType<typeof startServer>> | undefined;
+    let ingress: BrowserIngress | undefined;
+    let firstSession: Browser | undefined;
+    let secondSession: Browser | undefined;
+    async function signIn(browser: Browser, hash = '') {
+      await browser.send('Page.navigate', { url: `${origin}${mount}/${hash}` });
+      await fill(browser, '.sign-in', 'username', username);
+      await fill(browser, '.sign-in', 'password', password);
+      await click(browser, '.sign-in button[type=submit]');
+      await browser.poll(`!!document.querySelector(${q(sidebar)})`);
+    }
+    try {
+      await seedTracks(root);
+      ports.release();
+      server = await startServer({
+        exit: (code) => assertEquals(code, 0),
+        env: {
+          MELOFON_DATA: `${root}/data`,
+          MELOFON_SECRET: 'browser-playlist-disposable-secret',
+          MELOFON_USER: username,
+          MELOFON_PASSWORD: password,
+          MELOFON_LISTEN: `0.0.0.0:${port}`,
+          MELOFON_LISTEN_owntone: `${own},${ws}`,
+          MELOFON_BASE_URL: `${origin}${mount}`,
+          MELOFON_AIRPLAY_MDNS: 'off',
+        },
+      });
+      const fixtureIngress = ingress = browserIngress(
+        `http://127.0.0.1:${port}`,
+        root,
+      );
+      await fixtureIngress.start();
+      const a = firstSession = await chromium();
+      const b = secondSession = await chromium();
+      // Model delivery lag in A only. The server still processes B's write and
+      // A's DELETE normally; record the real status and query from A's fetch.
+      await a.send('Page.addScriptToEvaluateOnNewDocument', {
+        source: `{
+        window.playlistDeletes = [];
+        window.WebSocket = class extends window.WebSocket {
+          constructor(...args) {
+            super(...args);
+            this.addEventListener('message', event => {
+              if (window.holdPlaylistEvents) event.stopImmediatePropagation();
+            });
+          }
+        };
+        const fetchNative = window.fetch;
+        window.fetch = async (input, options) => {
+          const response = await fetchNative(input, options);
+          const url = new URL(response.url);
+          if (options?.method === 'DELETE' && url.searchParams.has('indexes')) {
+            window.playlistDeletes.push([response.status, url.searchParams.get('expectedVersion')]);
+          }
+          return response;
+        };
+      }`,
+      });
+      await signIn(a);
+      await write(a, '/admin/libraries', 'POST', {
+        name: 'Music',
+        path: `${root}/media`,
+      }, api);
+      await a.poll(
+        `fetch(${
+          q(`${api}/songs`)
+        }).then(r => r.json()).then(d => d.songs?.length === 2)`,
+      );
+      const { songs } = await read<{ songs: Song[] }>(a, '/songs', api);
+      const first = songs.find((song) => song.label === 'First Light')!;
+      const second = songs.find((song) => song.label === 'Afterglow')!;
+      assert(first && second);
+      const { playlist } = await write<{ playlist: Playlist }>(
+        a,
+        '/playlists',
+        'POST',
+        {
+          name: 'Two sessions',
+          songIds: [first.id, second.id],
+        },
+        api,
+      );
+      const hash = `#/playlists/${encodeURIComponent(playlist.id)}`;
+      await a.evaluate(`location.hash = ${q(hash)}`);
+      await signIn(b, hash);
+      await heading(a, 'Two sessions');
+      await heading(b, 'Two sessions');
+      await expectOrder(
+        a,
+        [first.id, second.id],
+        [first.label, second.label],
+        api,
+      );
+      await a.evaluate('window.holdPlaylistEvents = true');
+
+      await click(b, 'button[aria-label="Reorder Afterglow at position 2"]');
+      for (const type of ['rawKeyDown', 'keyUp']) {
+        await b.send('Input.dispatchKeyEvent', {
+          type,
+          key: 'ArrowUp',
+          code: 'ArrowUp',
+          windowsVirtualKeyCode: 38,
+        });
+      }
+      await expectOrder(
+        b,
+        [second.id, first.id],
+        [second.label, first.label],
+        api,
+      );
+      await click(a, 'button[aria-label="Remove First Light at position 1"]');
+      await a.poll(
+        `document.querySelector(${
+          q(`${main} [role="alert"]`)
+        })?.textContent === 'The playlist changed on another device; your change was not applied.'`,
+      );
+      await expectOrder(
+        a,
+        [second.id, first.id],
+        [second.label, first.label],
+        api,
+      );
+      assertEquals(await a.evaluate('window.playlistDeletes'), [[409, '0']]);
+
+      await click(a, 'button[aria-label="Remove First Light at position 2"]');
+      await expectOrder(a, [second.id], [second.label], api);
+      assertEquals(await a.evaluate('window.playlistDeletes'), [[409, '0'], [
+        204,
+        '1',
+      ]]);
+      assertEquals([...a.exceptions, ...b.exceptions], []);
+    } finally {
+      await cleanupBrowserFixture(
+        root,
+        ingress,
+        () => firstSession?.close(),
+        () => secondSession?.close(),
+        () => server?.shutdown(),
+      );
+    }
+  });
+}
 
 Deno.test({
   name:

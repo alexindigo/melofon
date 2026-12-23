@@ -29,6 +29,14 @@ export function playlistPath(id: string): string {
 
 type PositionEdit = { from: number; to: number } | { index: number };
 
+const conflictMessage =
+  'The playlist changed on another device; your change was not applied.';
+
+function isPlaylistConflict(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 &&
+    error.code === 'playlist_conflict';
+}
+
 async function readSongIds(
   read: PageReader<Song>,
   total: number,
@@ -36,6 +44,7 @@ async function readSongIds(
   end: number,
   signal: AbortSignal,
   mismatch: Error,
+  version?: number,
 ): Promise<string[]> {
   const ids: string[] = [];
   // Even an empty range after deleting the last song must verify the total.
@@ -45,6 +54,7 @@ async function readSongIds(
     signal.throwIfAborted();
     if (
       page.offset !== offset || page.total !== total ||
+      (version !== undefined && page.version !== version) ||
       offset + page.items.length > total ||
       (!page.items.length && offset < end)
     ) throw mismatch;
@@ -70,6 +80,7 @@ export function createPlaylists(
   const list = reads.page<Playlist>();
   const canCreate = () =>
     !!ports.account() && hasFeature(ports.server(), 'playlists-write');
+  const versioned = () => hasFeature(ports.server(), 'playlists-versioned');
   const canEdit = (playlist: Playlist) =>
     canCreate() && (
       playlist.owner.id === ports.account()?.id ||
@@ -109,6 +120,17 @@ export function createPlaylists(
     }
   }
 
+  function snapshotVersion(version: number | undefined): number {
+    if (
+      version === undefined || !Number.isSafeInteger(version) || version < 0
+    ) {
+      throw new Error(
+        'Could not verify the playlist version. Reload it and try again.',
+      );
+    }
+    return version;
+  }
+
   function checkSession(at: number, signal: AbortSignal): void {
     signal.throwIfAborted();
     if (api.generation !== at) {
@@ -143,10 +165,25 @@ export function createPlaylists(
     path: string,
     method: 'POST' | 'PATCH' | 'DELETE',
     signal: AbortSignal,
-    body?: JsonValue,
+    body?: Record<string, JsonValue>,
+    version?: number,
   ) {
     const at = api.generation;
-    const result = await requestWrite(playlist, path, method, signal, body);
+    let result: Playlist | undefined;
+    try {
+      if (version !== undefined) {
+        if (method === 'DELETE') {
+          path += `${path.includes('?') ? '&' : '?'}expectedVersion=${version}`;
+        } else body = { ...body, expectedVersion: version };
+      }
+      result = await requestWrite(playlist, path, method, signal, body);
+    } catch (error) {
+      if (!isPlaylistConflict(error)) throw error;
+      checkSession(at, signal);
+      await reads.refresh();
+      checkSession(at, signal);
+      throw new Error(conflictMessage);
+    }
     checkSession(at, signal);
     await reads.refresh();
     checkSession(at, signal);
@@ -177,11 +214,18 @@ export function createPlaylists(
     await write(playlist, playlistPath(playlist.id), 'PATCH', signal, {
       ...fields,
       name,
-    });
+    }, versioned() ? snapshotVersion(playlist.version) : undefined);
   }
 
   async function remove(playlist: Playlist, signal: AbortSignal) {
-    await write(playlist, playlistPath(playlist.id), 'DELETE', signal);
+    await write(
+      playlist,
+      playlistPath(playlist.id),
+      'DELETE',
+      signal,
+      undefined,
+      versioned() ? snapshotVersion(playlist.version) : undefined,
+    );
   }
 
   async function append(
@@ -196,10 +240,60 @@ export function createPlaylists(
       'POST',
       signal,
       { songIds },
+      versioned() ? snapshotVersion(playlist.version) : undefined,
     );
   }
 
-  async function editPositions(
+  async function editVersionedPositions(
+    playlist: Playlist,
+    visible: CatalogPage<Song>,
+    edit: PositionEdit,
+    signal: AbortSignal,
+  ): Promise<void> {
+    checkWrite(playlist);
+    const version = snapshotVersion(visible.version);
+    const path = `${playlistPath(playlist.id)}/songs`;
+    if ('index' in edit) {
+      await write(
+        playlist,
+        `${path}?indexes=${edit.index}`,
+        'DELETE',
+        signal,
+        undefined,
+        version,
+      );
+      return;
+    }
+    const at = api.generation;
+    const changed = new Error(conflictMessage);
+    const { from, to } = edit;
+    let ids: string[];
+    try {
+      ids = visible.offset === 0 && visible.items.length === visible.total
+        ? visible.items.map(({ id }) => id)
+        : await readSongIds(
+          ports.songs(playlist.id),
+          visible.total,
+          0,
+          visible.total,
+          signal,
+          changed,
+          version,
+        );
+      checkSession(at, signal);
+      if (!ids[from] || !ids[to]) throw changed;
+    } catch (error) {
+      checkSession(at, signal);
+      if (error !== changed) throw error;
+      await reads.refresh();
+      checkSession(at, signal);
+      throw changed;
+    }
+    ids.splice(to, 0, ...ids.splice(from, 1));
+    await write(playlist, path, 'PATCH', signal, { songIds: ids }, version);
+  }
+
+  async function editLegacyPositions(
     playlist: Playlist,
     visible: CatalogPage<Song>,
     edit: PositionEdit,
@@ -248,7 +342,7 @@ export function createPlaylists(
         // the entire multiset, including duplicate song IDs.
         ids.splice(to, 0, ...ids.splice(from, 1));
         await checkSnapshot();
-        // The API has no atomic write precondition (webui-api-prep item 10).
+        // Older servers cannot bind this write to the verified snapshot.
         checkSession(at, signal);
         await requestWrite(playlist, path, 'PATCH', signal, { songIds: ids });
       } else {
@@ -297,6 +391,16 @@ export function createPlaylists(
       if (!signal.aborted && at === api.generation) await reads.refresh();
     }
     checkSession(at, signal);
+  }
+
+  function editPositions(
+    playlist: Playlist,
+    visible: CatalogPage<Song>,
+    edit: PositionEdit,
+    signal: AbortSignal,
+  ) {
+    const apply = versioned() ? editVersionedPositions : editLegacyPositions;
+    return apply(playlist, visible, edit, signal);
   }
 
   async function reorder(

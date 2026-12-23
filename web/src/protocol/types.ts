@@ -269,6 +269,8 @@ export interface Playlist {
   songCount: number;
   durationMs: number;
   artwork: Artwork | null;
+  /** Absent on servers without playlists-versioned. */
+  version?: number;
 }
 
 export interface RadioStation {

@@ -3,6 +3,7 @@ import { type ApiClient, createApiClient } from '../web/src/client/api.ts';
 import { createArtworkCache } from '../web/src/client/artwork-cache.ts';
 import { createCatalog } from '../web/src/client/catalog.ts';
 import { createPlaylists } from '../web/src/client/playlists.ts';
+import { ApiError } from '../web/src/protocol/errors.ts';
 import type { Me, Playlist, Server, Song } from '../web/src/protocol/types.ts';
 import { playbackFixture, settled } from './helpers/web-playback.ts';
 
@@ -58,8 +59,10 @@ function fixture(api?: ApiClient) {
         session: null,
       };
     },
-    enableWrites() {
-      features = ['playlists-write'];
+    enableWrites(versioned = false) {
+      features = versioned
+        ? ['playlists-write', 'playlists-versioned']
+        : ['playlists-write'];
     },
   };
 }
@@ -210,6 +213,168 @@ Deno.test('Web playlist writes preserve duplicate song IDs and fence delayed com
   const remove = f.playlists.remove(playlist, signal());
   f.take(detailPath, 'DELETE').reply(undefined);
   await remove;
+});
+
+Deno.test('Web playlist preconditions: every edit sends its own snapshot version', async () => {
+  const f = fixture();
+  f.signIn(owner.id);
+  f.enableWrites(true);
+  const snapshot = { ...playlist, version: 0 };
+  const visible = {
+    items: ['a', 'b', 'a'].map(song),
+    offset: 0,
+    total: 3,
+    version: 4,
+  };
+  const append = f.playlists.append(snapshot, ['a', 'a'], signal());
+  const posted = f.take(songsPath, 'POST');
+  assertEquals(posted.options.body, {
+    songIds: ['a', 'a'],
+    expectedVersion: 0,
+  });
+  posted.reply({ playlist: snapshot });
+  await append;
+  const meta = f.playlists.edit(snapshot, fields, signal());
+  const patched = f.take(detailPath, 'PATCH');
+  assertEquals(patched.options.body, {
+    ...fields,
+    name: 'Evening',
+    expectedVersion: 0,
+  });
+  patched.reply({ playlist: snapshot });
+  await meta;
+  const remove = f.playlists.remove(snapshot, signal());
+  f.take(`${detailPath}?expectedVersion=0`, 'DELETE').reply(undefined);
+  await remove;
+  const removeSong = f.playlists.removeSong(snapshot, visible, 1, signal());
+  f.take(`${songsPath}?indexes=1&expectedVersion=4`, 'DELETE').reply(undefined);
+  await removeSong;
+  const reorder = f.playlists.reorder(snapshot, visible, 1, 0, signal());
+  const ordered = f.take(songsPath, 'PATCH');
+  assertEquals(ordered.options.body, {
+    songIds: ['b', 'a', 'a'],
+    expectedVersion: 4,
+  });
+  ordered.reply({ playlist: snapshot });
+  await reorder;
+  assertEquals(f.calls.length, 0);
+});
+
+Deno.test('Web playlist preconditions: conflict reloads the displayed playlist and never replays', async () => {
+  const f = fixture();
+  f.signIn(owner.id);
+  f.enableWrites(true);
+  const snapshot = { ...playlist, version: 0 };
+  const detail = f.playlists.resource<Playlist>();
+  const tracks = f.playlists.page<Song>();
+  const initialDetail = detail.start((signal) =>
+    f.playlists.detail(playlist.id, signal)
+  );
+  f.take(detailPath).reply({ playlist: snapshot });
+  await initialDetail;
+  const initialTracks = tracks.start(f.playlists.songs(playlist.id));
+  f.take(`${songsPath}?offset=0`).reply({
+    songs: ['a', 'b'].map(song),
+    offset: 0,
+    total: 2,
+    version: 0,
+  });
+  await initialTracks;
+  assert(tracks.state.data);
+  const remove = f.playlists.removeSong(
+    snapshot,
+    tracks.state.data,
+    0,
+    signal(),
+  );
+  const fails = assertRejects(
+    () => remove,
+    Error,
+    'The playlist changed on another device; your change was not applied',
+  );
+  f.take(`${songsPath}?indexes=0&expectedVersion=0`, 'DELETE').reject(
+    new ApiError(409, { code: 'playlist_conflict', details: { version: 1 } }),
+  );
+  await settled();
+  f.take(detailPath).reply({ playlist: { ...snapshot, version: 1 } });
+  f.take(`${songsPath}?offset=0`).reply({
+    songs: ['b', 'a'].map(song),
+    offset: 0,
+    total: 2,
+    version: 1,
+  });
+  await fails;
+  assertEquals(tracks.state.data?.items.map((song) => song.id), ['b', 'a']);
+  assertEquals(tracks.state.data?.version, 1);
+  assertEquals(f.calls.length, 0);
+});
+
+Deno.test('Web playlist preconditions: paging never gives mixed rows a single version', async () => {
+  const f = fixture();
+  f.enableWrites(true);
+  const tracks = f.playlists.page<Song>();
+  function reply(offset: number, ids: string[], version: number) {
+    f.take(`${songsPath}?offset=${offset}`).reply({
+      songs: ids.map(song),
+      offset,
+      total: 4,
+      version,
+    });
+  }
+  const initial = tracks.start(f.playlists.songs(playlist.id));
+  reply(0, ['a', 'b'], 0);
+  await initial;
+  const more = tracks.more();
+  reply(2, ['a', 'd'], 1);
+  await settled();
+  reply(0, ['c', 'b'], 1);
+  await more;
+  assertEquals(tracks.state.data?.items.map(({ id }) => id), ['c', 'b']);
+  assertEquals(tracks.state.data?.version, 1);
+});
+
+Deno.test('Web playlist preconditions: a partial reorder builds only from pages of the rendered version', async () => {
+  for (const lastVersion of [2, 3]) {
+    const f = fixture();
+    f.signIn(owner.id);
+    f.enableWrites(true);
+    const visible = {
+      items: ['a', 'b'].map(song),
+      offset: 0,
+      total: 3,
+      version: 2,
+    };
+    const reorder = f.playlists.reorder(playlist, visible, 0, 1, signal());
+    f.take(`${songsPath}?offset=0`).reply({
+      songs: visible.items,
+      offset: 0,
+      total: 3,
+      version: 2,
+    });
+    await settled();
+    f.take(`${songsPath}?offset=2`).reply({
+      songs: [song('a')],
+      offset: 2,
+      total: 3,
+      version: lastVersion,
+    });
+    if (lastVersion === 2) {
+      // The next task follows all promise continuations from the last page.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const write = f.take(songsPath, 'PATCH');
+      assertEquals(write.options.body, {
+        songIds: ['b', 'a', 'a'],
+        expectedVersion: 2,
+      });
+      write.reply({ playlist });
+      await reorder;
+    } else {await assertRejects(
+        () => reorder,
+        Error,
+        'your change was not applied',
+      );}
+    assertEquals(f.calls.length, 0);
+  }
 });
 
 function positionFixture(initial = ['a', 'b', 'c', 'd', 'e', 'a']) {
