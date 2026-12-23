@@ -977,3 +977,50 @@ Deno.test('API song playlists: catalog removal retains occurrences but unknown t
     await f.close();
   }
 });
+
+Deno.test('playlist preconditions: scan disappearance, reappearance and library removal invalidate visible positions', async () => {
+  const f = await fixture();
+  try {
+    const { credential } = await f.login('bearer');
+    const list = await f.playlists.create('admin', 'Catalog positions', [
+      f.two.id,
+      f.one.id,
+      f.one.id,
+    ]);
+    const path = `/api/v1/playlists/${list.id}/songs`;
+    const page = async () => await (await f.get(path, credential)).json();
+    const staleRemove = async (version: number) => {
+      const reply = await removePlaylistOccurrence(
+        f,
+        `${path}?indexes=1&expectedVersion=${version}`,
+        credential,
+      );
+      assertEquals(reply.status, 409);
+      const body = await reply.json();
+      assertEquals(body.code, 'playlist_conflict');
+      assertEquals(body.details, { version: version + 1 });
+    };
+    const { version } = await page();
+    await Deno.remove(`${f.root}/two.mp3`);
+    await scanLibrary(f.store);
+    await staleRemove(version);
+    assertEquals(ids((await page()).songs), [f.one.id, f.one.id]);
+    assertEquals(
+      (await f.playlists.summary('admin', f.publicTwo.id))?.version,
+      0,
+    );
+    await scanLibrary(f.store);
+    assertEquals((await page()).version, version + 1);
+    await tagged(`${f.root}/two.mp3`, { TIT2: 'Two' });
+    await scanLibrary(f.store);
+    await staleRemove(version + 1);
+    assertEquals(ids((await page()).songs), [f.two.id, f.one.id, f.one.id]);
+
+    const [library] = await f.store.catalog.listLibraries();
+    assert(await f.store.catalog.removeLibrary(library.id));
+    await staleRemove(version + 2);
+    assertEquals(ids((await page()).songs), []);
+  } finally {
+    await f.close();
+  }
+});

@@ -1144,7 +1144,9 @@ Emits `playlists` and `libraries` (`catalog`), with the playlist audience.
 
 Existing playlists start at `version: 0` on upgrade. Each successful edit
 increments the playlist version once, including edits made by OpenSubsonic
-clients. The following mutations accept an optional `expectedVersion`, a
+clients. A catalog change also advances the version of each affected playlist
+if one or more of its tracks become visible or hidden. The following mutations
+accept an optional `expectedVersion`, a
 nonnegative safe integer. If it does not match the current playlist version,
 the server atomically rejects the edit with 409 `playlist_conflict` and the
 current `details.version`. Clients should reload rather than replay the edit.

@@ -4,6 +4,7 @@ import { sortKeySql } from './catalog-sql.ts';
 import { catalogSongRows } from './catalog.ts';
 import { type PageWindow, pageWindowSql } from './paging.ts';
 import { PlaylistConflictError } from '../playlist-errors.ts';
+import { bumpPlaylistVersion } from './playlist-versions.ts';
 
 export interface PlaylistPageOptions {
   offset: number;
@@ -178,14 +179,6 @@ async function getOwned(
   return { ...playlistOf(row), trackIds: await trackIdsOf(q, id) };
 }
 
-async function bumpVersion(q: Queries, playlistId: string): Promise<void> {
-  await q.run(
-    `UPDATE playlists SET changed_at = now(), version = version + 1 WHERE id = ${
-      esc(playlistId)
-    }`,
-  );
-}
-
 async function playlistForWrite(
   q: Queries,
   ownerId: string,
@@ -357,7 +350,7 @@ export function createPlaylistsStore(engine: Engine) {
             `UPDATE playlists SET public = ${public_} WHERE id = ${esc(id)}`,
           );
         }
-        await bumpVersion(q, id);
+        await bumpPlaylistVersion(q, id);
         const after = (await getOwned(q, userId_, id))!;
         return await publicationReceipt(q, userId_, before, after);
       });
@@ -423,7 +416,7 @@ export function createPlaylistsStore(engine: Engine) {
         ) {
           await rewriteTracks(q, id, trackIds);
         }
-        await bumpVersion(q, id);
+        await bumpPlaylistVersion(q, id);
         const after = (await getOwned(q, userId_, id))!;
         return await publicationReceipt(q, userId_, existing, after);
       });
