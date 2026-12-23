@@ -192,9 +192,9 @@ for (const order of ['late', 'ready'] as const) {
         order === 'late' ? 'incoming-not-ready' : 'ineligible',
       ]]);
       assertEquals(
-        await f.audio.scheduledRealAudio(
+        f.audio.scheduledRealAudio(
           f.receiver.sessions[0],
-          { settle: 'clockUncertainty', nowMs: f.receiver.nowMs },
+          f.receiver.nowMs(),
           0,
           true,
         ),

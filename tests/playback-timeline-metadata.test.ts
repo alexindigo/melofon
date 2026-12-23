@@ -256,10 +256,7 @@ async function naturalMarkers(timingReplyDelayMs: number) {
     // At stop the sender has presented every frame; the replay may place the
     // last ones up to its clock uncertainty later.
     assertEquals(
-      await f.audio.scheduledRealAudio(session, {
-        settle: 'clockUncertainty',
-        nowMs: f.receiver.nowMs,
-      }),
+      f.audio.scheduledRealAudio(session, f.receiver.nowMs()),
       concatenate(parts),
     );
     await timelineLibraryProof();

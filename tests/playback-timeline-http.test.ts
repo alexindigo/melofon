@@ -11,10 +11,6 @@ import {
   assertExactPcm,
   captureStopSnapshot,
 } from './helpers/terminal-audio-proof.ts';
-import {
-  clockSettledAt,
-  renderScheduledAudio,
-} from './helpers/raop-scheduled-consumer.ts';
 
 async function resolverEntry(pending: Promise<void>) {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -168,15 +164,9 @@ for (
         at += part.length;
       }
       assertExactPcm(f.audio.realAudio(session), expected, 'gapless arrival');
-      // Keep the wire frozen at stop. Only the replay clock may advance, by
-      // the uncertainty of its mapping from sender time.
-      const settledAt = clockSettledAt(
-        renderScheduledAudio(session, atMs),
-        atMs,
-      );
-      await until(() => f.receiver.nowMs() >= settledAt);
+      const scheduled = f.audio.scheduledAudio(session, atMs);
       assertExactPcm(
-        f.audio.scheduledRealAudio(session, settledAt),
+        scheduled.real,
         expected,
         'gapless scheduled real PCM',
       );
@@ -196,7 +186,7 @@ for (
         );
         boundary += range.frames;
       }
-      const replay = renderScheduledAudio(session, settledAt);
+      const replay = scheduled.replay;
       assertEquals(replay.issues, []);
       assertExactPcm(
         replay.pcm.subarray(0, expected.length),
@@ -225,7 +215,7 @@ for (
     }
   });
 }
-async function assertCompletedOccurrences(
+function assertCompletedOccurrences(
   f: Awaited<ReturnType<typeof nativeHttpFixture>>,
   bytes: Uint8Array,
   completed: number,
@@ -242,11 +232,9 @@ async function assertCompletedOccurrences(
   const session = f.receiver.sessions[0];
   const snapshot = { ...session, wire: session.wire.slice() };
   const at = f.receiver.nowMs();
-  const settledAt = clockSettledAt(renderScheduledAudio(snapshot, at), at);
-  await until(() => f.receiver.nowMs() >= settledAt);
   assertEquals(f.audio.realAudio(snapshot, 0, true), expectedPcm);
   assertEquals(
-    f.audio.scheduledRealAudio(snapshot, settledAt, 0, true),
+    f.audio.scheduledRealAudio(snapshot, at, 0, true),
     expectedPcm,
   );
 }
@@ -315,7 +303,7 @@ for (const repeat of ['off', 'all', 'single'] as const) {
         // The original repeat-single proof observes exactly one complete copy
         // while the same entry ID is playing as a fresh occurrence.
         if (repeat === 'single') {
-          await assertCompletedOccurrences(f, bytes, 1);
+          assertCompletedOccurrences(f, bytes, 1);
         }
         second.release();
         if (repeat !== 'off') {
@@ -334,7 +322,7 @@ for (const repeat of ['off', 'all', 'single'] as const) {
           assertEquals((await c.current()).state, 'stopped');
           assertEquals(f.playback.queueView().items.length, consume ? 0 : 2);
         }
-        await assertCompletedOccurrences(f, bytes, 2);
+        assertCompletedOccurrences(f, bytes, 2);
         await libraryProof();
       } finally {
         second.release();

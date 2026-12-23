@@ -9,6 +9,7 @@ import {
   rangeFrom,
   renderScheduledAudio,
 } from './helpers/raop-scheduled-consumer.ts';
+import { traceTimelineAudio } from './helpers/raop-timeline-audio.ts';
 
 const SDP = 'a=rtpmap:96 AppleLossless\r\n' +
   'a=fmtp:96 352 0 16 40 10 14 2 255 0 0 44100\r\n';
@@ -148,6 +149,63 @@ function arrival(capture: Capture) {
     ),
   );
 }
+
+Deno.test('scheduled timeline joins a completed interior packet boundary', () => {
+  const capture = fixture();
+  const trace = traceTimelineAudio(() => {
+    throw new Error('native completion facts are supplied by the fixture');
+  });
+  const completed = 500;
+  trace.epochs.push({
+    id: 1n,
+    completedThrough: BigInt(completed),
+    ranges: [{
+      streamId: 1n,
+      epoch: 1n,
+      index: 0n,
+      kind: 'real',
+      source: 1n,
+      segment: 1n,
+      sourceOffset: 0n,
+      transportStart: 0n,
+      frames: 704n,
+    }],
+  });
+  // Native has reported 500 complete frames during a continuous epoch. Both
+  // packets are already on the wire, but the receiver clock is held 30 frames
+  // short of the exact target (inside the fixture's measured 1 ms uncertainty).
+  const observed = START + 470 * 1000 / 44100;
+  assertEquals(arrival(capture), pcm(0, 704));
+  const early = renderScheduledAudio(capture, observed);
+  assertEquals(early.pcm, pcm(0, 470));
+  assertEquals(early.pendingFrames, 234);
+  assertEquals(early.discarded, []);
+  assertEquals(
+    trace.scheduledRealAudio(capture, observed, 0, true),
+    pcm(0, completed),
+  );
+  const scheduled = trace.scheduledAudio(capture, observed, 0, true);
+  assertEquals(scheduled.replay.pcm, pcm(0, completed));
+  assertEquals(scheduled.replay.pendingFrames, 204, 'do not drain the suffix');
+  assertEquals(scheduled.replay.discarded, []);
+
+  const checkFails = (observation: number) =>
+    assertThrows(
+      () => trace.scheduledRealAudio(capture, observation, 0, true),
+      Error,
+      'every real frame renders before transition',
+    );
+  // Native completion is not permission to bridge a larger timing gap.
+  checkFails(START + 450 * 1000 / 44100);
+  // A real transition still discards pending audio; nothing in the next wire
+  // epoch is allowed to satisfy this epoch's completion.
+  capture.wire.push({ kind: 'teardown', atMs: observed });
+  checkFails(observed);
+  capture.wire.pop();
+  // A packet observed after the cut cannot retroactively prove completion.
+  capture.wire[5].atMs = observed + 0.25;
+  checkFails(observed);
+});
 
 Deno.test('scheduled receiver: known ALAC and wire clocks render only when due', () => {
   const capture = fixture();
