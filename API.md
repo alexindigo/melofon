@@ -120,9 +120,11 @@ embedded status diagnostics are not always API error envelopes.
 | `incompatible_media`                                                                                                                                          | 422         | No compatible stream, including an unavailable requested encoder.                                   |
 | `upgrade_required`                                                                                                                                            | 426         | The events route requires a WebSocket upgrade.                                                      |
 | `too_many_attempts`                                                                                                                                           | 429         | Sign-in temporarily locked out; observe `Retry-After` when present.                                 |
+| `too_many_streams`                                                                                                                                            | 429         | The session or server has reached its radio relay limit.                                            |
 | `internal_error`                                                                                                                                              | 500         | Unexpected error or media preparation failed.                                                       |
 | `persistence_failed`                                                                                                                                          | 500         | Could not save speaker configuration.                                                               |
 | `secret_missing`, `secret_unavailable`, `invalid_ciphertext`, `unsupported_ciphertext`, `authentication_failed`                                               | 500         | Saved speaker credential configuration, encryption or recovery error.                               |
+| `source_unavailable`                                                                                                                                          | 502         | Station audio could not be opened for relay.                                                        |
 | `closed`                                                                                                                                                      | 503         | Player registry closed.                                                                             |
 
 ### IDs, units and conditional requests
@@ -181,6 +183,7 @@ those routes are available at runtime.
 
 `playlists-write` advertises playlist mutations and M3U export.
 `radio-write` advertises creation, updates and deletion of radio stations.
+`radio-stream` advertises the signed-in station audio relay.
 
 `"admin-users-delete"` advertises account deletion.
 `"proposals"` advertises lookup proposal review.
@@ -1359,6 +1362,24 @@ type RadioStation = {
 
 **Signed in.** Read a saved station. 200 `{radioStation: RadioStation}`;
 unknown station gives `not_found`. Catalog cache.
+
+#### `GET /api/v1/radio-stations/{id}/stream`
+
+**Signed in.** Available with the `radio-stream` feature. Relays audio for a
+saved station after resolving HTTP redirects and ordinary PLS/M3U playlists.
+Only the entered host grants access to private addresses. The live response
+preserves the upstream audio `Content-Type` (`audio/*`) and strips ICY metadata.
+It sends `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and
+`Accept-Ranges: none`, without a content length. Range requests are ignored.
+`HEAD` resolves the same source and closes it without returning any bytes.
+This route does not change household playback or report listening activity.
+
+Opening and active relays share `radio.relayMaxPerSession` (default 2) and
+`radio.relayMaxTotal` (default 8). Excess requests return `too_many_streams`
+(429) without contacting the station. Disconnecting, revoking the session, or
+editing or deleting the station ends the relay. Unknown station IDs return
+`not_found` (404). Resolution or opening failures, including HLS and non-audio
+content, return `source_unavailable` (502). There is no transcoding or retry.
 
 #### `POST /api/v1/radio-stations`
 

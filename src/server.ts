@@ -19,6 +19,7 @@ import { createIdentity } from './identity.ts';
 import { createPlaylists } from './playlists.ts';
 import { createQueueExpansion } from './queue-expansion.ts';
 import { createRadio } from './radio.ts';
+import { createRadioRelay } from './radio-relay.ts';
 import { createRadioSource } from './radio-source.ts';
 import { createPlaybackSource } from './playback-source.ts';
 import { createShares } from './shares.ts';
@@ -184,15 +185,24 @@ async function startServerRuntime(
     notify,
   });
   const network = createNetwork({ state });
+  const radioSource = createRadioSource({ network, state });
+  const radioRelay = createRadioRelay({
+    store,
+    state,
+    sessions: authentication.sessions,
+    sources: radioSource,
+  });
+  own('radio relays', () => radioRelay.close(), 10);
   const radio = createRadio(store, {
     dataDir: cfg.dataDir,
     state,
     notify,
     network,
+    onStationChanged: radioRelay.stationChanged,
   });
   const playbackSources = createPlaybackSource({
     media,
-    radio: createRadioSource({ network, state }),
+    radio: radioSource,
     artwork: radio,
     state,
   });
@@ -478,6 +488,7 @@ async function startServerRuntime(
     listens: createListens(store),
     playlists,
     radio,
+    radioRelay,
     shares: createShares(store, state, library, playlists, notify),
     podcasts,
     clientQueue: createClientQueue(store, notify),

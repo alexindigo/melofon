@@ -48,6 +48,7 @@ export function createRadio(store: Store, options: {
   notify?: Notify;
   log?: Log;
   network?: Pick<LookupNetwork, 'fetch'>;
+  onStationChanged?: (id: string) => void;
 } = {}) {
   const log = options.log ?? scopedLog('radio');
   const defaults: Record<string, number> = {
@@ -98,6 +99,7 @@ export function createRadio(store: Store, options: {
     const old = moved ? await store.radio.streamArtwork(id) : null;
     if (moved) revoke(id);
     const updated = await store.radio.update(id, input);
+    if (updated) options.onStationChanged?.(id);
     if (updated && old && files) await files.retire(old);
     if (updated) changed(id);
     return updated;
@@ -338,7 +340,10 @@ export function createRadio(store: Store, options: {
         const payload = await store.radio.artwork(id);
         const stream = await store.radio.streamArtwork(id);
         const deleted = await store.radio.delete(id);
-        if (deleted) changed(id);
+        if (deleted) {
+          options.onStationChanged?.(id);
+          changed(id);
+        }
         if (deleted && payload && files) await files.retire(payload);
         if (deleted && stream && files) await files.retire(stream);
         return deleted;

@@ -57,6 +57,7 @@ const statuses = {
   incompatible_media: 422,
   upgrade_required: 426,
   too_many_attempts: 429,
+  too_many_streams: 429,
   internal_error: 500,
   persistence_failed: 500,
   secret_missing: 500,
@@ -64,6 +65,7 @@ const statuses = {
   invalid_ciphertext: 500,
   unsupported_ciphertext: 500,
   authentication_failed: 500,
+  source_unavailable: 502,
   closed: 503,
 } as const;
 
