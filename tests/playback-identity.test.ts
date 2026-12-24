@@ -254,7 +254,7 @@ Deno.test('queue add rechecks the version after reserving occurrence IDs', async
   );
   try {
     await Promise.race([reserving.promise, rejected]);
-    f.playback.queueMove(f.entries[0].id, 1, expectedVersion);
+    f.playback.queueMove(f.entries[0].id, 1, { expectedVersion });
     const moved = f.playback.queueView();
     reserved.resolve(100);
     assertEquals((await rejected).version, moved.version);

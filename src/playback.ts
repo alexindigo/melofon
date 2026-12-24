@@ -306,8 +306,11 @@ export interface Playback {
   ): void | Promise<void>;
   queueMove(
     entryId: number,
-    position: number,
-    expectedVersion?: number,
+    destination: number | 'next',
+    preconditions?: {
+      expectedVersion?: number;
+      expectedCurrentEntryId?: number | null;
+    },
     source?: CommandSource,
   ): QueueMoveResult | Promise<QueueMoveResult>;
   queueCopyView(): QueueCopyCapture;
@@ -1304,12 +1307,21 @@ export function createPlayback(deps: {
     }
     return true;
   };
-  const checkVersion = (expectedVersion?: number) => {
-    if (
-      expectedVersion !== undefined &&
-      expectedVersion !== player.queue().version
-    ) {
-      throw new QueueConflictError(player.queue().version);
+  const checkVersion = (
+    expectedVersion?: number,
+    expectedCurrentEntryId?: number | null,
+  ) => {
+    if (expectedVersion === undefined && expectedCurrentEntryId === undefined) {
+      return;
+    }
+    const { version } = player.queue();
+    const currentEntryId = expectedCurrentEntryId === undefined
+      ? undefined
+      : player.status().current?.id ?? null;
+    const versionChanged = expectedVersion !== undefined &&
+      expectedVersion !== version;
+    if (versionChanged || expectedCurrentEntryId !== currentEntryId) {
+      throw new QueueConflictError(version, currentEntryId, versionChanged);
     }
   };
   function requireEntry(entryId: number): QueueMoveResult {
@@ -2481,16 +2493,21 @@ export function createPlayback(deps: {
         existingActivation(future, index),
       );
     },
-    queueMove(entryId, position, expectedVersion, source) {
+    queueMove(entryId, destination, preconditions, source) {
       requireOpen();
-      checkVersion(expectedVersion);
+      // No await between checking the observed snapshot and applying the move.
+      checkVersion(
+        preconditions?.expectedVersion,
+        preconditions?.expectedCurrentEntryId,
+      );
       requireEntry(entryId);
       if (pendingStart && sourcePlans.reading?.command !== pendingStart) {
         cancelStart(pendingStart);
       }
-      player.queueMove(entryId, position);
+      player.queueMove(entryId, destination);
       // Reanchor readiness can outlive this queue version.
       const moved = structuredClone(requireEntry(entryId));
+      const position = destination === 'next' ? moved.position : destination;
       record(
         'queueMove',
         `entryId=${entryId} position=${position}`,
