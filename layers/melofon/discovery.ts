@@ -14,6 +14,7 @@ export const apiIdentity = {
     'proposals',
     'proposal-publication-status',
     'songs-batch',
+    'queue-move-relative',
   ] as readonly string[],
 } as const;
 

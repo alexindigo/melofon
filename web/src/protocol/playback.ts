@@ -59,7 +59,12 @@ export interface PlaybackQueue {
   show(id: string | null): Promise<void> | undefined;
   refresh(): Promise<void>;
   more(): Promise<void>;
-  move(entryId: string, position: number): QueueWrite | undefined;
+  /** For next intent, position is the fallback for queues without relative moves. */
+  move(
+    entryId: string,
+    position: number,
+    intent?: 'next',
+  ): QueueWrite | undefined;
   remove(entryId: string): QueueWrite;
   beginDrag(entryId: string): boolean;
   cancelDrag(): void;

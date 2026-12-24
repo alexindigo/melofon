@@ -1,4 +1,5 @@
 import { HttpError } from '@pathfinder/pathfinder';
+import { nullableWireId } from './ids.ts';
 
 const statuses = {
   invalid_field: 400,
@@ -73,6 +74,7 @@ const statuses = {
 
 type ErrorCode = keyof typeof statuses;
 type ErrorDetails = {
+  currentEntryId?: string | null;
   entryId?: string;
   field?: string;
   key?: string;
@@ -280,6 +282,10 @@ function coreDetails(
   ) {
     details.version = error.version;
   }
+  if (
+    code === 'queue_conflict' && 'currentEntryId' in error &&
+    (typeof error.currentEntryId === 'number' || error.currentEntryId === null)
+  ) details.currentEntryId = nullableWireId(error.currentEntryId);
   if (error.name === 'SettingsError' || error.name === 'PreferenceError') {
     if ('key' in error && typeof error.key === 'string') {
       details.key = error.key;

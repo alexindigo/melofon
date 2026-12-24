@@ -462,7 +462,7 @@ export interface Player {
   /** Remove one occurrence; current advances without changing play/pause. */
   queueRemove(entryId: number): void;
   /** Final zero-based position, clamped to the end; current keeps its lease. */
-  queueMove(entryId: number, position: number): void;
+  queueMove(entryId: number, destination: number | 'next'): void;
   /** End-of-item transition (the engine's clock — driven by the playback
    * core): progress at item length means the item ENDED. repeat `single`
    * replays; `all` wraps to the head past the last item; consume drops the
@@ -1823,9 +1823,14 @@ export function createPlayer(options: {
       reconcileRandomPool();
     },
 
-    queueMove(entryId, position) {
+    queueMove(entryId, destination) {
       const at = items.findIndex((entry) => entry.id === entryId);
       if (at < 0) return;
+      const anchor = state === 'stop' ? null : currentIndex;
+      if (destination === 'next' && at === anchor) return;
+      const position = destination === 'next'
+        ? anchor === null ? 0 : anchor + (at > anchor ? 1 : 0)
+        : destination;
       const currentId = currentEntry()?.id;
       const entry = items[at];
       const future = items.filter((item) => item.id !== entryId);

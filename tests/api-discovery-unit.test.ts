@@ -27,6 +27,7 @@ Deno.test('withApiIdentity adds API discovery separately from the build version'
         'proposals',
         'proposal-publication-status',
         'songs-batch',
+        'queue-move-relative',
       ],
     },
   });
