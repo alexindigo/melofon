@@ -333,7 +333,7 @@ async function fakePairing(f: ManagementFixture, path: string) {
   // API responses are simulated; real WS speaker invalidations trigger reads.
   await f.browser.evaluate(`(() => {
     const original = window.fetch;
-    const fixture = window.pairingFixture = { state: null, writes: [], restore: () => { window.fetch = original; } };
+    const fixture = window.pairingFixture = { state: null, writes: [], commitWon: false, restore: () => { window.fetch = original; } };
     function snapshot() {
       return fixture.state ? { state: fixture.state, isSaved: false,
         error: fixture.state === 'failed' ? { code: 'pairing_timeout', message: 'Pairing timed out' } : null } : null;
@@ -342,6 +342,15 @@ async function fakePairing(f: ManagementFixture, path: string) {
       const url = new URL(input, location.href);
       const path = ${q(f.base + path)};
       const method = init?.method ?? 'GET';
+      if (method === 'DELETE' && url.pathname === path + '/pair') {
+        fixture.writes.push({ method, path: '/pair', body: null });
+        if (fixture.commitWon) {
+          fixture.state = 'complete';
+          return Response.json({ code: 'pairing_completed', details: { state: 'complete' } }, { status: 409 });
+        }
+        fixture.state = null;
+        return new Response(null, { status: 204 });
+      }
       if (method === 'POST' && [path + '/pair', path + '/pin'].includes(url.pathname)) {
         const pin = url.pathname.endsWith('/pin');
         fixture.writes.push({ method, path: url.pathname.slice(path.length), body: init.body ? JSON.parse(init.body) : null });
@@ -402,10 +411,55 @@ export async function verifySpeakerManagement(
   );
   assertEquals((await details()).playerId, other.id);
   await f.capture('speaker-transfer');
-  await button(f, 'Move speaker', kitchen);
+  const { player: newOwner } = await f.request<{ player: PlayerSummary }>(
+    '/players',
+    'POST',
+    { name: 'Terrace' },
+  );
+  await browser.evaluate(`(() => {
+    const original = window.fetch;
+    const fixture = window.transferFixture = { attempts: [], restore() { window.fetch = original; } };
+    const target = ${q(`${f.base}/players/${player.id}${path}`)};
+    const next = ${q(`${f.base}/players/${newOwner.id}${path}`)};
+    window.fetch = async (input, init) => {
+      if (init?.method !== 'PUT' || new URL(input, location.href).pathname !== target) {
+        return original(input, init);
+      }
+      if (!fixture.attempts.length) {
+        const response = await original(next, { ...init, body: '{}' });
+        if (!response.ok) throw new Error('Fixture could not change the owner');
+      }
+      const response = await original(input, init);
+      fixture.attempts.push({ status: response.status, body: init.body ? JSON.parse(init.body) : null });
+      return response;
+    };
+  })()`);
+  try {
+    await button(f, 'Move speaker', kitchen);
+    await browser.poll('window.transferFixture.attempts.length === 1');
+    const attempts = () => browser.evaluate('window.transferFixture.attempts');
+    assertEquals(await attempts(), [
+      { status: 409, body: { expectedOwner: other.id } },
+    ]);
+    await f.text(
+      `${kitchen} .manager-confirm`,
+      `Move Kitchen from ${newOwner.name} to ${player.name}?`,
+    );
+    assertEquals((await details()).playerId, newOwner.id);
+    await f.capture('speaker-transfer-conflict');
+    await button(f, 'Move speaker', kitchen);
+    await browser.poll('window.transferFixture.attempts.length === 2');
+    assertEquals(await attempts(), [
+      { status: 409, body: { expectedOwner: other.id } },
+      { status: 200, body: { expectedOwner: newOwner.id } },
+    ]);
+  } finally {
+    await browser.evaluate('window.transferFixture.restore()');
+  }
   const attached = `${modal} .manager-section:first-of-type`;
   await f.text(attached, 'Kitchen');
   assertEquals((await details()).playerId, player.id);
+  await f.request(`/players/${newOwner.id}`, 'DELETE');
   const attachedKitchen = await speakerRow(f, 'Kitchen');
   await f.click(`${attachedKitchen} summary`);
   await choose(
@@ -463,17 +517,43 @@ export async function verifySpeakerManagement(
     await change('failed');
     await f.text(`${modal} [role=status]`, 'Pairing timed out');
     await f.capture('speaker-timeout');
+    await button(f, 'Pair again');
+    await f.text(`${modal} [role=status]`, 'Waiting for the speaker');
+    await change('awaitingPin');
+    await f.text(`${modal} [role=status]`, 'Enter the PIN shown');
+    await browser.evaluate('window.pairingFixture.commitWon = true');
+    await button(f, 'Cancel pairing');
+    await f.text(
+      `${modal} [role=alert]`,
+      'Pairing finished before it could be cancelled',
+    );
+    await f.text(`${modal} [role=status]`, 'Adopt the speaker to save');
+    await button(f, 'Pair again');
+    await f.text(`${modal} [role=status]`, 'Waiting for the speaker');
+    await change('awaitingPin');
+    await f.text(`${modal} [role=status]`, 'Enter the PIN shown');
+    await browser.evaluate('window.pairingFixture.commitWon = false');
+    await button(f, 'Cancel pairing');
+    await browser.poll(
+      `!document.querySelector(${q(modal)}) && document.activeElement.matches(${
+        q(plus)
+      })`,
+    );
+    assertEquals(await browser.evaluate('window.pairingFixture.state'), null);
     assertEquals(
       await browser.evaluate(
-        'window.pairingFixture.writes.map(({path,body}) => ({path,body}))',
+        'window.pairingFixture.writes',
       ),
       [
-        { path: '/pair', body: null },
-        { path: '/pin', body: { pin: '0042' } },
-        { path: '/pair', body: null },
+        { method: 'POST', path: '/pair', body: null },
+        { method: 'POST', path: '/pin', body: { pin: '0042' } },
+        { method: 'POST', path: '/pair', body: null },
+        { method: 'POST', path: '/pair', body: null },
+        { method: 'DELETE', path: '/pair', body: null },
+        { method: 'POST', path: '/pair', body: null },
+        { method: 'DELETE', path: '/pair', body: null },
       ],
     );
-    await close();
   } finally {
     await browser.evaluate('window.pairingFixture.restore()');
   }

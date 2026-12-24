@@ -115,6 +115,8 @@ embedded status diagnostics are not always API error envelopes.
 | `revision_conflict`                                                                                                                                           | 409         | Optimistic settings/preferences write failed; may include `details.key` or `details.revisions`.     |
 | `no_target`, `target_unavailable`, `playback_cancelled`, `playback_conflict`                                                                                  | 409         | No usable speaker target, cancelled playback, or stale client playback report.                      |
 | `not_adopted`, `already_adopted`, `speaker_in_use`, `speaker_busy`, `pairing_required`                                                                        | 409         | Speaker state prevents the requested operation.                                                     |
+| `speaker_owner_conflict`                                                                                                                                      | 409         | The speaker's owner differs from `expectedOwner`; `details.owner` is its current player ID or null. |
+| `pairing_completed`                                                                                                                                           | 409         | The credential committed before pairing could be cancelled; `details.state` is `"complete"`.        |
 | `hat_failed`, `hat_reserved`, `hat_self`, `activation_failed`                                                                                                 | 409         | Hat in failed state, reserved setup hat, self-deactivation, or listener activation failure.         |
 | `too_large`                                                                                                                                                   | 413         | Per-user preference quota or request, capability, or artwork size limit exceeded.                   |
 | `unsupported_media_type`                                                                                                                                      | 415         | Expected `application/json`.                                                                        |
@@ -1916,9 +1918,15 @@ and may emit `speakers` for changed speaker levels.
 
 #### `PUT /api/v1/players/{id}/speakers/{speakerId}`
 
-**Signed in.** Attach an existing speaker. No body or JSON `{}`. Membership is
-exclusive; a speaker can transfer from another player. A new member is
-linked and keeps its existing volume. 200 `{speaker: PlayerSpeaker}`.
+**Signed in.** Attach an existing speaker. Membership is exclusive; a speaker
+can transfer from another player. With the `speaker-transfer-precondition`
+feature, send JSON `{"expectedOwner": "<playerId>"}` to transfer only from that
+player, or `{"expectedOwner": null}` to attach only if unassigned. The owner
+is checked atomically with the membership change. A mismatch returns
+`speaker_owner_conflict` with `details.owner` (player ID or null), without
+changing membership. No body or JSON `{}` still attaches unconditionally.
+A new member is linked and keeps its existing volume. 200
+`{speaker: PlayerSpeaker}`.
 Unknown speaker gives `not_found`; unavailable membership gives
 `speaker_busy`. Invalidates
 `speakers` and may change the affected players' state and `now-playing`.
@@ -2508,6 +2516,20 @@ bounds the operation (default 120 seconds); Pause, Stop, changes to
 membership or endpoint, and forget can cancel it. In-use speakers can give
 `speaker_busy`, non-AirPlay speakers `unsupported_protocol`, and speakers
 that cannot be prepared for PIN pairing `pairing_unavailable`.
+
+#### `DELETE /api/v1/speakers/{id}/pair`
+
+**Signed in.** Available with `speaker-pair-cancel`. No body. Cancels an
+explicit pairing before its credential commit starts, aborts the exchange,
+keeps any previously saved key, clears `airplay.pairing` to `null`, and
+invalidates `speakers`. 204, no body. Also 204 with no change if there is
+no active pairing; a completed pairing is not undone. An unknown speaker
+returns `not_found`.
+
+If the credential commit has already started, DELETE waits for its result.
+A successful commit returns 409 `pairing_completed` with
+`details.state: "complete"`; a failed commit returns the credential write
+error. This does not cancel a playback PIN challenge.
 
 #### `POST /api/v1/speakers/{id}/pin`
 

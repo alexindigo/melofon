@@ -1455,7 +1455,10 @@ async function verifyLibraryCreationRetry(browser: Browser, prefix: string) {
   const retry = '.results-status button';
   await browser.evaluate(`(() => {
     const original = window.fetch;
-    const probe = window.libraryCreation = { posts: 0, failedReads: 0, clicks: 0, retries: 0 };
+    const probe = window.libraryCreation = {
+      posts: 0, failedReads: 0, clicks: 0, retries: 0, heldReads: 0,
+    };
+    const refresh = Promise.withResolvers();
     const base = ${q(`${prefix}/api/v1`)};
     function admitRetry(event) {
       if (event.isTrusted && event.target.closest(${q(retry)})) probe.clicks++;
@@ -1472,13 +1475,31 @@ async function verifyLibraryCreationRetry(browser: Browser, prefix: string) {
       if (path === base + '/libraries' && probe.created) {
         if (!probe.clicks) {
           probe.failedReads++;
+          if (probe.retryButton) {
+            probe.heldReads++;
+            await refresh.promise;
+          }
           return new Response(null, { status: 503 });
         }
         probe.retries++;
       }
       return original(input, init);
     };
+    probe.invalidate = () => {
+      const button = document.querySelector(${q(retry)});
+      if (!button || window.librarySocket?.readyState !== WebSocket.OPEN) return false;
+      probe.retryButton = button;
+      button.focus();
+      window.librarySocket.dispatchEvent(new MessageEvent('message', { data: ${
+    q(q({
+      type: 'changed',
+      events: { libraries: { ids: '*', aspects: ['catalog'] } },
+    }))
+  } }));
+      return true;
+    };
     probe.restore = () => {
+      refresh.resolve();
       window.fetch = original;
       document.removeEventListener('click', admitRetry, true);
     };
@@ -1497,6 +1518,19 @@ async function verifyLibraryCreationRetry(browser: Browser, prefix: string) {
         '!!document.querySelector(".onboarding-form button[type=submit]")',
       ),
       false,
+    );
+    // Force another catalog refresh while Retry is actionable. The response
+    // stays held until after the guarded click, independent of scan timing.
+    await browser.poll('window.libraryCreation.invalidate()');
+    await browser.poll('window.libraryCreation.heldReads > 0');
+    assertEquals(
+      await browser.evaluate(`(() => {
+        const button = window.libraryCreation.retryButton;
+        return button === document.querySelector(${q(retry)}) &&
+          button === document.activeElement;
+      })()`),
+      true,
+      'A catalog refresh must not revoke the visible Retry or its focus',
     );
     await click(browser, retry);
     await browser.poll('window.libraryCreation.retries > 0');

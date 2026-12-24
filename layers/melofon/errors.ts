@@ -50,7 +50,9 @@ const statuses = {
   publication_pending: 409,
   speaker_in_use: 409,
   speaker_busy: 409,
+  speaker_owner_conflict: 409,
   pairing_required: 409,
+  pairing_completed: 409,
   hat_failed: 409,
   hat_reserved: 409,
   hat_self: 409,
@@ -80,6 +82,8 @@ type ErrorDetails = {
   key?: string;
   limit?: number;
   version?: number;
+  owner?: string | null;
+  state?: 'complete';
   revisions?: unknown;
 };
 
@@ -144,6 +148,10 @@ const mappings: Record<string, Record<string, Mapping>> = {
     queue_conflict: 'queue_conflict',
   },
   PlaylistConflictError: { playlist_conflict: 'playlist_conflict' },
+  PairingCompletedError: { pairing_completed: 'pairing_completed' },
+  SpeakerOwnerConflictError: {
+    speaker_owner_conflict: 'speaker_owner_conflict',
+  },
   HlsError: { invalid_field: { code: 'invalid_field', field: 'bitRateKbps' } },
   SecretError: {
     secret_missing: 'secret_missing',
@@ -265,6 +273,11 @@ function coreDetails(
   defaultField?: string,
 ): ErrorDetails | undefined {
   const details: ErrorDetails = {};
+  if (code === 'pairing_completed') details.state = 'complete';
+  if (
+    code === 'speaker_owner_conflict' && 'owner' in error &&
+    (error.owner === null || typeof error.owner === 'number')
+  ) details.owner = error.owner === null ? null : String(error.owner);
   if (
     error.name === 'PlaybackError' && 'anchorEntryId' in error &&
     typeof error.anchorEntryId === 'number'

@@ -1,5 +1,6 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
-import { core, fail } from '#melofon/errors.ts';
+import { core, fail, invalidField } from '#melofon/errors.ts';
+import { decodeNumericId } from '#melofon/ids.ts';
 import { fields } from '#melofon/input.ts';
 import { source } from '#melofon/libraries.ts';
 import { playerId, playerSpeakerPayload } from '#melofon/players.ts';
@@ -7,7 +8,11 @@ import { playerId, playerSpeakerPayload } from '#melofon/players.ts';
 export const allowEmptyJsonBody = true;
 
 export default function (request: HatRequest, context: HatContext) {
-  fields(context, []);
+  const { expectedOwner: raw } = fields(context, ['expectedOwner']);
+  const expectedOwner = raw === null ? null : decodeNumericId(raw);
+  if (raw !== undefined && expectedOwner === undefined) {
+    invalidField('expectedOwner', 'Expected a player ID or null');
+  }
   const id = playerId(request.params.id);
   const { speakerId } = request.params;
   return core(async () => {
@@ -15,6 +20,7 @@ export default function (request: HatRequest, context: HatContext) {
       id,
       speakerId,
       source(request, context),
+      expectedOwner,
     );
     const member = context.app.players.members(id).find((row) =>
       row.id === speakerId

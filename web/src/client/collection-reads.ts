@@ -28,6 +28,7 @@ export function createRead<T>(
   factory: StateFactory,
   api: ApiClient,
   watch: Watcher,
+  options: { keepErrorOnInvalidation?: boolean } = {},
 ) {
   const empty = { data: null as T | null, busy: false, error: null as unknown };
   const store = factory(empty);
@@ -42,17 +43,19 @@ export function createRead<T>(
     store.update(empty);
   }
 
-  async function run(read: Reader<T>): Promise<void> {
+  async function run(read: Reader<T>, keepError = false): Promise<void> {
     pending?.abort();
     const request = pending = new AbortController();
     const generation = api.generation;
     function current(): boolean {
       return pending === request && generation === api.generation;
     }
-    store.update({ error: null, busy: true });
+    // An invalidation may revalidate the last result without changing which
+    // actions it offers. A manual retry still clears the error immediately.
+    store.update(keepError ? { busy: true } : { error: null, busy: true });
     try {
       const data = await read(request.signal);
-      if (current()) store.update({ data });
+      if (current()) store.update({ data, error: null });
     } catch (error) {
       if (current()) store.update({ error });
     } finally {
@@ -70,11 +73,19 @@ export function createRead<T>(
     return run(read);
   }
 
-  function refresh(): Promise<void> | undefined {
+  function repeat(keepError: boolean): Promise<void> | undefined {
     if (!retry) return;
     const done = settlement.wait();
-    void run(retry);
+    void run(retry, keepError);
     return done;
+  }
+
+  function refresh(): Promise<void> | undefined {
+    return repeat(false);
+  }
+
+  function revalidate(): Promise<void> | undefined {
+    return repeat(options.keepErrorOnInvalidation ?? false);
   }
 
   function clear(): void {
@@ -82,7 +93,7 @@ export function createRead<T>(
     cancel();
   }
 
-  const unwatch = watch(refresh, clear);
+  const unwatch = watch(revalidate, clear);
   function dispose(): void {
     unwatch();
     clear();

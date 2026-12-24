@@ -171,6 +171,36 @@ async function settle() {
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
 }
 
+Deno.test('Web catalog: library invalidation preserves Retry until a read succeeds', async () => {
+  const { change, catalog, start, take } = catalogFixture();
+  await start();
+  const libraries = catalog.libraries;
+  const initial = libraries.refresh();
+  const unavailable = new Error('Library read unavailable');
+  take('libraries').reject(unavailable);
+  await initial;
+  assertEquals(libraries.state.error, unavailable);
+
+  const invalidation = {
+    libraries: { ids: '*' as const, aspects: ['catalog'] },
+  };
+  change(invalidation);
+  assertEquals(libraries.state.busy, true);
+  assertEquals(libraries.state.error, unavailable);
+  const stillUnavailable = new Error('Library read still unavailable');
+  take('libraries').reject(stillUnavailable);
+  await settle();
+  assertEquals(libraries.state.error, stillUnavailable);
+
+  change(invalidation);
+  assertEquals(libraries.state.error, stillUnavailable);
+  take('libraries').reply({ libraries: [] });
+  await settle();
+  assertEquals(libraries.state.error, null);
+  assertEquals(libraries.state.busy, false);
+  catalog.dispose();
+});
+
 Deno.test('Web catalog: batch song reads dedupe pending IDs, chunk, and cache hits and misses', async () => {
   const { catalog, server, take, calls, artwork } = catalogFixture();
   server.api.features.push('songs-batch');

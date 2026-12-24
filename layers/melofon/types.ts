@@ -244,6 +244,7 @@ export interface HatContext {
       ): Promise<{ passwordSet: boolean }>;
       clearPassword(id: string): Promise<{ passwordSet: boolean }>;
       pair(id: string, input: unknown): Promise<SpeakerPairingView>;
+      cancelPairing(id: string): Promise<void>;
       submitPin(id: string, input: unknown): Promise<SpeakerPairingView>;
       forget(id: string, source?: Source): Promise<void>;
       setVolume(
@@ -449,7 +450,12 @@ export interface HatContext {
       delete(id: number): Promise<void>;
       setDefault(id: number): Promise<void>;
       members(id: number): { id: string; name: string; linked?: boolean }[];
-      join(id: number, speakerId: string, source?: Source): Promise<void>;
+      join(
+        id: number,
+        speakerId: string,
+        source?: Source,
+        expectedOwner?: number | null,
+      ): Promise<void>;
       leave(id: number, speakerId: string, source?: Source): Promise<void>;
       setLinked(
         id: number,

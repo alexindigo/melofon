@@ -149,7 +149,9 @@ export function createCatalog(ports: {
     await Promise.all([...watchers.keys()].map((read) => read()));
   }
 
-  const libraries = resource<Library[]>();
+  const libraries = createRead<Library[]>(factory, api, watch, {
+    keepErrorOnInvalidation: true,
+  });
 
   async function listLibraries(signal: AbortSignal): Promise<Library[]> {
     const { data } = await api.request<CollectionPage<'libraries', Library>>(

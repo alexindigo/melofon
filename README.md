@@ -744,6 +744,9 @@ Pair uses a control-only probe, does not select a speaker or start the player,
 and requests a fresh PIN even if a previous key exists. The setting
 `airplay.pairingSeconds` bounds the whole operation (default 120 seconds).
 Pause, Stop, selection changes, endpoint replacement and forget cancel it.
+Use `DELETE /api/v1/speakers/{id}/pair` to cancel an active attempt before
+its credential commit starts. If the commit has started, the server waits
+for the outcome and reports completion or the write error instead.
 A current playback PIN challenge can also accept a PIN through the same owner;
 OwnTone's existing output `pin` field uses that owner. A PIN without either
 an explicit pairing operation or a current challenge fails instead of succeeding
