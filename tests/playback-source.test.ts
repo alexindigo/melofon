@@ -1,9 +1,9 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
-import { createMedia } from '../src/media.ts';
+import { createMedia, type InputPcm } from '../src/media.ts';
 import { createNetwork } from '../src/lookups/net.ts';
 import { createRadioSource } from '../src/radio-source.ts';
 import { createPlaybackSource } from '../src/playback-source.ts';
-import { createQueueResolver } from '../src/queue-source.ts';
+import { catalogMedia, createQueueResolver } from '../src/queue-source.ts';
 import { httpRadio, icyBlock, type RadioReply } from './helpers/http-radio.ts';
 import { until } from './helpers/speaker-consumer.ts';
 
@@ -30,6 +30,92 @@ async function collect(pcm: AsyncIterable<Uint8Array> | null) {
   return bytes;
 }
 const signal = () => new AbortController().signal;
+
+Deno.test('finite playback PCM exposes decoder EOF while the read still owns cleanup', async () => {
+  const reading = Promise.withResolvers<void>();
+  const finishDecode = Promise.withResolvers<void>();
+  const reachedEof = Promise.withResolvers<void>();
+  const finishCleanup = Promise.withResolvers<void>();
+  let eof = false, offered = false;
+  const done = { done: true, value: undefined } as const;
+  const input: InputPcm = {
+    originFrame: 0n,
+    durationMs: 1,
+    get eof() {
+      return eof;
+    },
+    completion: finishCleanup.promise,
+    [Symbol.asyncIterator]() {
+      return this;
+    },
+    async next() {
+      if (!offered) {
+        offered = true;
+        return { done: false, value: new Uint8Array(4) };
+      }
+      reading.resolve();
+      await finishDecode.promise;
+      eof = true;
+      reachedEof.resolve();
+      await finishCleanup.promise;
+      return done;
+    },
+    return: () => Promise.resolve(done),
+  };
+  const source = await createPlaybackSource({
+    media: {
+      decodePcm: () => Promise.resolve(input),
+      decodeInputPcm: () =>
+        Promise.reject(new Error('expected a catalog read')),
+    },
+  }).open(
+    catalogMedia({
+      id: 'fixture',
+      path: 'fixture.wav',
+      fileName: 'fixture',
+      title: null,
+      artistName: null,
+      durationMs: 1,
+      libraryId: null,
+      libraryPath: null,
+      albumId: null,
+      albumName: null,
+      albumFolderName: null,
+      artistId: null,
+      track: null,
+      disc: null,
+      size: null,
+      genre: null,
+      year: null,
+      firstSeenMs: null,
+      isVideo: false,
+      suffix: 'wav',
+      contentType: 'audio/wav',
+    }),
+    { signal: signal() },
+  );
+  assert(source);
+  let last: ReturnType<typeof source.next> | undefined;
+  try {
+    const head = await source.next();
+    assert(!head.done);
+    source.accept(head.value, 1n);
+    last = source.next();
+    await reading.promise;
+    assertEquals(source.eof, false, 'genuinely pending decoder input');
+    finishDecode.resolve();
+    await reachedEof.promise;
+    assertEquals(source.eof, true, 'known EOF before the read has settled');
+    finishCleanup.resolve();
+    assert((await last).done && source.eof);
+  } finally {
+    finishDecode.resolve();
+    finishCleanup.resolve();
+    await last;
+    await source.return();
+    await source.completion;
+  }
+});
 
 Deno.test('playback source composes direct MP3/AAC and nested playlist ICY into exact PCM', async () => {
   const media = createMedia();

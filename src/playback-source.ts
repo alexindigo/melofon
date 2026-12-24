@@ -14,6 +14,7 @@ import { createReleaseSet, releaseOrThrow } from './releases.ts';
 export interface PlaybackPcm extends AsyncIterableIterator<Uint8Array> {
   readonly originFrame: bigint;
   readonly acceptedFrames: bigint;
+  /** Natural finite EOF can be known before the final read or cleanup settles. */
   readonly eof: boolean;
   /** Cleanup settlement only, never decoder EOF or scheduled sink completion. */
   readonly completion: Promise<void>;
@@ -97,7 +98,12 @@ function ownPlaybackPcm(options: {
       return acceptedFrames;
     },
     get eof() {
-      return eof;
+      // Reflect an active decoder's EOF even while its last next() is still
+      // closing. Live ends and empty retryable attempts are not source EOF.
+      return eof || (
+        options.finite && !signal.aborted &&
+        (!options.retry || decodedFrames > 0n) && attempt?.pcm.eof === true
+      );
     },
     completion: settled.promise,
     [Symbol.asyncIterator]() {
@@ -151,9 +157,9 @@ function ownPlaybackPcm(options: {
               reason = options.failureReason();
             }
             // Cleanup failures are terminal, not another retryable decode error.
+            if (natural && options.finite) eof = true;
             await releaseAttempt();
             if (natural && options.finite) {
-              eof = true;
               await finish();
               return { done: true, value: undefined };
             }

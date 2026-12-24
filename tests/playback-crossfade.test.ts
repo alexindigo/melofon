@@ -8,6 +8,12 @@ import {
   assertExactPcm,
   captureStopSnapshot,
 } from './helpers/terminal-audio-proof.ts';
+import {
+  concatenate,
+  timelineControl,
+  timelinePcm,
+  timelineUntil,
+} from './helpers/timeline-proof.ts';
 import { crossfadeFrames, type CrossfadeRecord } from '../src/playback-mix.ts';
 import { createPlayer } from '../src/player.ts';
 
@@ -224,7 +230,9 @@ Deno.test('staged decoder preserves copied chunk boundaries, origin and EOF', as
   assertEquals(staged.eof, false);
   assertEquals((await staged.next()).value, new Uint8Array([1, 2, 3, 4]));
   assertEquals((await staged.next()).value, new Uint8Array([5, 5, 5, 5]));
-  assert((await staged.next()).done && staged.eof);
+  const last = staged.next();
+  assert(staged.eof, 'EOF is known before the final receipt is awaited');
+  assert((await last).done);
   await staged.completion;
 });
 
@@ -310,6 +318,120 @@ test('ramps across nonaligned packet boundaries', async () => {
   );
   assertEquals(out.expected.applied, [441, 441]);
 });
+
+for (const stalled of [false, true]) {
+  test(
+    `exhausted native reserve ${
+      stalled
+        ? 'releases a stalled decoder tail'
+        : 'keeps the fade at known EOF'
+    }`,
+    async () => {
+      const parts = [
+        timelinePcm(1073),
+        timelinePcm(1351, 2),
+        timelinePcm(705, 3),
+      ];
+      const successor = [
+        Promise.withResolvers<void>(),
+        Promise.withResolvers<void>(),
+      ];
+      const resume = Promise.withResolvers<void>();
+      const records: CrossfadeRecord[] = [];
+      let outgoingAppends = 0, waitingForRead = false, tailReleased = false;
+      const f = await nativeHttpFixture({
+        pcm: parts[0],
+        additionalPcm: parts.slice(1),
+        crossfadeMs: () => 10,
+        bufferDecodedPcm: (path) => !stalled || !path.endsWith('/source.wav'),
+        crossfadeObserved: (record) => records.push(record),
+        decoderHead(path, frames) {
+          const index = path.endsWith('/next-0.wav')
+            ? 0
+            : path.endsWith('/next-1.wav')
+            ? 1
+            : -1;
+          if (index === -1) return;
+          assert(
+            frames > 441n,
+            'the first incoming chunk contains a full fade and a solo frame',
+          );
+          successor[index].resolve();
+        },
+        ...(stalled && {
+          async afterDecodedChunk(path) {
+            if (!path.endsWith('/source.wav')) return;
+            waitingForRead = true;
+            // Hold the next decoder read, not the EOF result or cleanup.
+            await resume.promise;
+          },
+        }),
+        async append(request, append) {
+          if (request.source === 1n || request.source === 2n) {
+            await successor[Number(request.source) - 1].promise;
+          }
+          const receipt = await append(request);
+          if (request.source !== 1n) return receipt;
+          if (++outgoingAppends === 1) {
+            // Withhold only the receipt, not the PCM. Native drains the
+            // accepted prefix before A requests its final decoder result.
+            assertEquals(receipt.acceptedFrames, 632n);
+            await timelineUntil(
+              'native has used the outgoing input reserve',
+              async () => {
+                const snapshot = await f.native.source(
+                  request.epoch,
+                  request.source,
+                );
+                return !!snapshot &&
+                  snapshot.acceptedFrames - snapshot.fedFrames <= 352n;
+              },
+            );
+          } else if (stalled) {
+            assert(
+              waitingForRead,
+              'A tail is accepted while its read is still blocked',
+            );
+            assertEquals(receipt.acceptedFrames, 441n);
+            tailReleased = true;
+            resume.resolve();
+          }
+          return receipt;
+        },
+      });
+      const stop = captureStopSnapshot(
+        f.fixture.notify!,
+        () => f.playback.playerView().state,
+        f.receiver,
+      );
+      try {
+        const c = await timelineControl(f);
+        await c.add();
+        await c.command('play');
+        const { sessions } = await stop.wait(20000);
+        assertEquals(sessions.length, 1);
+        const expected = stalled
+          ? concatenate([parts[0], model(parts.slice(1), 441).pcm])
+          : model(parts, 441).pcm;
+        assertExactPcm(
+          f.audio.realAudio(sessions[0]),
+          expected,
+          'arrival with depleted reserve',
+        );
+        assertEquals(records.map((r) => [r.appliedFrames, r.reason]), [
+          stalled ? [0n, 'short-outgoing'] : [441n, 'applied'],
+          [441n, 'applied'],
+        ]);
+        assertEquals(tailReleased, stalled);
+      } finally {
+        stop.close();
+        resume.resolve();
+        for (const ready of successor) ready.resolve();
+        await f.close();
+      }
+    },
+  );
+}
 
 test('zero crossfade is byte-identical to gapless and records nothing', async () => {
   const parts = [

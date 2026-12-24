@@ -436,12 +436,13 @@ export function createPlaybackReader(deps: {
       const remaining = acceptedInput
         ? await inputWindow() - performance.now()
         : Number(body.hold.frames) * 1000 / 44100;
-      if (!settled && remaining > 0) {
+      if (!settled && !pcm.eof && remaining > 0) {
         await Promise.race([pending, wait(remaining, source)]);
       }
-      if (!settled && owns(source)) {
+      if (!settled && !pcm.eof && owns(source)) {
         // Retained PCM is still valid outgoing audio. A slow decoder cannot
         // starve an established stream just to preserve a possible future fade.
+        // Known EOF means no more PCM is due; a pending cleanup is not a stall.
         if (!await append(body, body.hold.take())) {
           return { done: true, value: undefined };
         }
