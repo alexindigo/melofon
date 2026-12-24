@@ -13,6 +13,7 @@ export function rightsForRole(role: User['role']): string[] {
     'admin.log',
     'admin.plugins',
     'admin.privatePlaylists',
+    'admin.proposals',
     'admin.scans',
     'admin.serverDiagnostics',
     'admin.settings',

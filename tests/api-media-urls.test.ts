@@ -41,7 +41,7 @@ Deno.test('episode is reserved without relaxing supported reference validation',
   });
 });
 
-Deno.test('web playback media kind follows the leaf reference, not the transport mode', () => {
+Deno.test('web playback media kind follows the leaf reference, not the transport mode', async () => {
   const facts = {
     kind: 'web',
     title: 'Live',
@@ -56,16 +56,24 @@ Deno.test('web playback media kind follows the leaf reference, not the transport
     url: 'http://radio.home/live',
   }] as const;
   for (const reference of refs) {
-    assertEquals(queueMediaPayload({ id: 1, reference, facts }, ''), {
-      kind: reference.kind,
-      media: {
-        title: 'Live',
-        artistName: null,
-        durationMs: null,
-        mode: 'live',
-        isSeekable: false,
-        streamTitle: 'On air',
+    assertEquals(
+      await queueMediaPayload({ id: 1, reference, facts }, {
+        prefix: '',
+        artwork() {
+          throw new Error('Non-song playback does not resolve artwork');
+        },
+      }),
+      {
+        kind: reference.kind,
+        media: {
+          title: 'Live',
+          artistName: null,
+          durationMs: null,
+          mode: 'live',
+          isSeekable: false,
+          streamTitle: 'On air',
+        },
       },
-    });
+    );
   }
 });

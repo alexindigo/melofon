@@ -25,7 +25,7 @@ export function artworkDescriptorPayload(
 
 /** Core owns discovery, background computation and persistence. A hat only
  * projects currently available facts after authorized source resolution. */
-export function artworkFacts(context: HatContext) {
+export function artworkFacts(context: HatContext, prefix?: string) {
   return async (ref: ArtworkRef) => {
     const result = await context.app.artwork.describe(ref, {
       username: context.state.user.username,
@@ -36,7 +36,7 @@ export function artworkFacts(context: HatContext) {
       url: artworkUrl(
         ref,
         descriptor.version,
-        await context.app.publicAddress.prefix(),
+        prefix ?? await context.app.publicAddress.prefix(),
       ),
       version: descriptor.version,
       width: descriptor.width,

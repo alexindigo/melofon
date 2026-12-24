@@ -4,6 +4,7 @@ import { decodeNumericId } from '#melofon/ids.ts';
 import { fields } from '#melofon/input.ts';
 import { source } from '#melofon/libraries.ts';
 import { playerId, queueEntryPayload } from '#melofon/players.ts';
+import { playbackMediaOptions } from '#melofon/now-playing.ts';
 import { entryId, expectedVersion } from '#melofon/queue-edit.ts';
 
 export default function (request: HatRequest, context: HatContext) {
@@ -43,7 +44,7 @@ export default function (request: HatRequest, context: HatContext) {
       { expectedVersion: version, expectedCurrentEntryId: current },
       source(request, context),
     );
-    const prefix = await context.app.publicAddress.prefix();
-    return { entry: queueEntryPayload(entry, finalPosition, prefix) };
+    const media = await playbackMediaOptions(context);
+    return { entry: await queueEntryPayload(entry, finalPosition, media) };
   });
 }

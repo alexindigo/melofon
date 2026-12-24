@@ -1,15 +1,32 @@
-import type { NowPlayingViewRow, PlayerQueueEntry } from './types.ts';
+import type {
+  HatContext,
+  NowPlayingViewRow,
+  PlayerQueueEntry,
+} from './types.ts';
+import { artworkFacts } from './artwork-facts.ts';
 import { songDetail } from './browse-payloads.ts';
 import { playbackState } from './playback-state.ts';
 
+export interface PlaybackMediaOptions {
+  prefix: string;
+  artwork: ReturnType<typeof artworkFacts>;
+}
+
+export async function playbackMediaOptions(
+  context: HatContext,
+): Promise<PlaybackMediaOptions> {
+  const prefix = await context.app.publicAddress.prefix();
+  return { prefix, artwork: artworkFacts(context, prefix) };
+}
+
 /** Reuse catalog labels, explicitly selecting household-safe display facts. */
-export function nowPlayingPayload(
+export async function nowPlayingPayload(
   row: NowPlayingViewRow,
-  prefix: string,
+  media: PlaybackMediaOptions,
   observedAtMs: number,
 ) {
   return {
-    ...currentPlaybackPayload(row, prefix, observedAtMs),
+    ...await currentPlaybackPayload(row, media, observedAtMs),
     state: playbackState({
       state: row.state,
       stoppedAtBookmark: row.kind === 'server'
@@ -20,9 +37,9 @@ export function nowPlayingPayload(
 }
 
 /** Player detail already has a state at the top level. */
-export function currentPlaybackPayload(
+export async function currentPlaybackPayload(
   row: NowPlayingViewRow,
-  prefix: string,
+  media: PlaybackMediaOptions,
   observedAtMs: number,
 ) {
   return {
@@ -41,7 +58,7 @@ export function currentPlaybackPayload(
         commander: row.commander,
         speakers: row.speakers.map(({ id, name }) => ({ id, name })),
       }),
-    ...queueMediaPayload(row, prefix),
+    ...await queueMediaPayload(row, media),
     positionMs: row.positionMs,
     positionAtMs: row.state === 'paused'
       ? observedAtMs
@@ -53,9 +70,9 @@ export function currentPlaybackPayload(
 }
 
 /** Queue and current rows share safe display facts, never resolved source URLs. */
-export function queueMediaPayload(
+export async function queueMediaPayload(
   row: PlayerQueueEntry | NowPlayingViewRow,
-  prefix: string,
+  { prefix, artwork }: PlaybackMediaOptions,
 ) {
   if (row.facts.kind === 'song') {
     const song = songDetail(row.facts.song, prefix);
@@ -75,6 +92,7 @@ export function queueMediaPayload(
         isVideo: song.isVideo,
         streamUrl: song.streamUrl,
         hlsUrl: song.hlsUrl,
+        artwork: await artwork({ kind: 'song', id: song.id }),
       },
     };
   }
