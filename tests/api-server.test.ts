@@ -60,6 +60,7 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
         'admin-users-delete',
         'proposals',
         'songs-batch',
+        'queue-move-relative',
         'speaker-transfer-precondition',
         'speaker-pair-cancel',
       ],

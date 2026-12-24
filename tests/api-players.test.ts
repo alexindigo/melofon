@@ -1833,6 +1833,139 @@ Deno.test('queue edit HTTP removes current into its successor preserving play or
   }
 });
 
+Deno.test('queue move HTTP resolves next against the current occurrence at apply time', async () => {
+  const t = await setup();
+  try {
+    const { credential } = await t.f.login('bearer');
+    const home = t.players.get(1);
+    await t.addSpeaker('edit-target');
+    await t.players.join(1, 'edit-target');
+    const [a, b, c, d] = await home.queueAdd(
+      [t.songs[0], t.songs[0], t.songs[1], t.songs[0]],
+      { play: true },
+    );
+    const path = '/api/v1/players/1/queue';
+    const read = () => t.read(`${path}?view=all`, credential);
+    const next = (id: number) =>
+      t.command(
+        `${path}/items/${id}`,
+        'PATCH',
+        credential,
+        { where: 'next' },
+        200,
+      );
+    const observed = await read();
+    assertEquals(observed.currentEntryId, String(a.id));
+    await home.next();
+    const advanced = await read();
+    assertEquals(advanced.currentEntryId, String(b.id));
+    assertEquals(advanced.version, observed.version);
+
+    const beforeMove = home.playerView();
+    assertEquals((await next(d.id)).entry.position, 2);
+    assertEquals(home.queueView().items.map(({ id }) => id), [
+      a.id,
+      b.id,
+      d.id,
+      c.id,
+    ]);
+    assertEquals((await next(a.id)).entry.position, 1);
+    assertEquals(home.queueView().items.map(({ id }) => id), [
+      b.id,
+      a.id,
+      d.id,
+      c.id,
+    ]);
+    assertEquals((await next(b.id)).entry.position, 0);
+    assertEquals(home.playerView(), beforeMove);
+
+    home.queueClear();
+    const [head, tail] = await home.queueAdd(t.songs);
+    assertEquals((await read()).currentEntryId, null);
+    assertEquals((await next(tail.id)).entry.position, 0);
+    assertEquals(home.queueView().items.map(({ id }) => id), [
+      tail.id,
+      head.id,
+    ]);
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('queue move HTTP rejects an observed-current mismatch at the same version', async () => {
+  const t = await setup();
+  try {
+    const { credential } = await t.f.login('bearer');
+    const home = t.players.get(1);
+    await t.addSpeaker('edit-target');
+    await t.players.join(1, 'edit-target');
+    const [a, b, c] = await home.queueAdd(
+      [t.songs[0], t.songs[0], t.songs[1]],
+      { play: true },
+    );
+    const path = '/api/v1/players/1/queue';
+    const observed = await t.read(`${path}?view=upNext`, credential);
+    assertEquals(observed.currentEntryId, String(a.id));
+    await home.next();
+    assertEquals(home.playerView().current?.id, b.id);
+    const before = home.queueView();
+    assertEquals(before.version, observed.version);
+    const last = home.lastCommand();
+    const move = (extra: object, id = c.id) =>
+      t.f.json(`${path}/items/${id}`, 'PATCH', {
+        position: 1,
+        expectedVersion: observed.version,
+        ...extra,
+      }, credential);
+    for (const expectedCurrentEntryId of [observed.currentEntryId, null]) {
+      const conflict = await move({ expectedCurrentEntryId });
+      assertEquals(conflict.status, 409, await conflict.clone().text());
+      const { code, details } = await conflict.json();
+      assertEquals(code, 'queue_conflict');
+      assertEquals(details, {
+        version: before.version,
+        currentEntryId: String(b.id),
+      });
+      assertEquals(home.queueView(), before);
+      assertEquals(home.lastCommand(), last);
+    }
+    // Legacy clients can still edit absolute positions with only the version.
+    const legacy = await move({});
+    assertEquals(legacy.status, 200, await legacy.text());
+    assertEquals(home.queueView().items.map(({ id }) => id), [
+      a.id,
+      c.id,
+      b.id,
+    ]);
+
+    home.queueClear();
+    const [head, tail] = await home.queueAdd(t.songs);
+    const stopped = home.queueView();
+    const conflict = await move({
+      expectedVersion: stopped.version,
+      expectedCurrentEntryId: String(b.id),
+    }, tail.id);
+    assertEquals(conflict.status, 409, await conflict.clone().text());
+    assertEquals((await conflict.json()).details, {
+      version: stopped.version,
+      currentEntryId: null,
+    });
+    assertEquals(home.queueView(), stopped);
+    const accepted = await move({
+      expectedVersion: stopped.version,
+      expectedCurrentEntryId: null,
+      position: 0,
+    }, tail.id);
+    assertEquals(accepted.status, 200, await accepted.text());
+    assertEquals(home.queueView().items.map(({ id }) => id), [
+      tail.id,
+      head.id,
+    ]);
+  } finally {
+    await t.close();
+  }
+});
+
 Deno.test('queue edit HTTP refuses stale versions before mutation or provenance and reports the current version', async () => {
   const t = await setup();
   try {
@@ -1907,6 +2040,11 @@ Deno.test('queue edit HTTP validates ids, positions, versions, Origin and authen
         { position: 0, expectedVersion: -1 },
         { position: 0, expectedVersion: null },
         { position: 0, expectedVersion: '1' },
+        { where: 'end' },
+        { where: 'next', position: 0 },
+        { where: 'next', expectedCurrentEntryId: null },
+        { position: 0, expectedCurrentEntryId: 1 },
+        { position: 0, expectedCurrentEntryId: 'not-an-entry-id' },
         { position: 0, extra: true },
       ]
     ) {

@@ -289,6 +289,7 @@ function mountApp(): void {
   const bookmarks = createBookmarks({ api, events, factory: solidState });
   const queue = createQueue({
     api,
+    server: () => session.state.server,
     events,
     factory: solidState,
     covers,

@@ -1,10 +1,12 @@
 import { ApiError } from '../protocol/errors.ts';
+import { hasFeature } from '../protocol/capabilities.ts';
 import type { EnqueueOptions, MediaReference } from '../protocol/playback.ts';
 import type {
   Artwork,
   PlayerDetails,
   QueueItem,
   QueuePage,
+  Server,
   Song,
 } from '../protocol/types.ts';
 import type { ApiClient, ApiOptions } from './api.ts';
@@ -91,6 +93,7 @@ const empty: QueueState = {
 
 export function createQueue(ports: {
   api: ApiClient;
+  server(): Server | null;
   events: Pick<EventBus, 'onChanged' | 'onReconnect'>;
   covers: ArtworkCache;
   readSong(id: string, signal?: AbortSignal): Promise<Song>;
@@ -242,12 +245,19 @@ export function createQueue(ports: {
     return result;
   }
 
-  function move(entryId: string, position: number) {
+  function move(entryId: string, position: number, intent?: 'next') {
     const page = store.state.page;
     if (!page?.items.some((item) => item.entryId === entryId)) return;
+    const relative = hasFeature(ports.server(), 'queue-move-relative');
     return write(`/items/${encodeURIComponent(entryId)}`, {
       method: 'PATCH',
-      body: { position, expectedVersion: page.version },
+      body: relative && intent === 'next' ? { where: 'next' } : {
+        position,
+        expectedVersion: page.version,
+        ...(relative && page.view === 'upNext'
+          ? { expectedCurrentEntryId: page.currentEntryId }
+          : {}),
+      },
     });
   }
 
