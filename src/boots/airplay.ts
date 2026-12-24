@@ -381,6 +381,8 @@ export function createAirplayBoot(
     );
   };
   const hasPairing = (id: string) => {
+    // Authority can expire while COMMIT still owns the attempt and transport.
+    // Admission must wait for that owner, then for the retirement barrier.
     const work = pairings.get(id);
     return !!work && !work.controller.signal.aborted;
   };
@@ -1316,7 +1318,7 @@ export function createAirplayBoot(
     for (const out of snapshot) {
       if (!known.has(out.id)) continue;
       const id = out.id;
-      if (pairings.get(id)?.current()) continue;
+      if (hasPairing(id)) continue;
       epoch(id);
       const r = runtimes.get(id);
       if (blocked.has(id)) {
@@ -1526,7 +1528,7 @@ export function createAirplayBoot(
         requireControl(out);
         if (
           closed || blocked.has(id) || retiring.has(id) || runtimes.has(id) ||
-          preparing.has(id) || pairings.get(id)?.current()
+          preparing.has(id) || hasPairing(id)
         ) {
           throw new SpeakerError('speaker_busy', 'Speaker is already in use');
         }
@@ -1794,7 +1796,7 @@ export function createAirplayBoot(
     retry: (id: string) =>
       operations.run(async ({ signal }) => {
         consumeCommands();
-        if (pairings.get(id)?.current()) {
+        if (hasPairing(id)) {
           throw new SpeakerError(
             'speaker_busy',
             'Speaker pairing is in progress',

@@ -278,7 +278,8 @@ async function startServerRuntime(
     prepare: airplay.preparePlayback,
     registerAddress: airplay.registerAddress,
     adapterView: airplay.describe,
-    retry: (id) => players.bootForSpeaker(id).retry(id),
+    retry: (id) =>
+      (players.pairingBoot(id) ?? players.bootForSpeaker(id)).retry(id),
     credentials,
     changeCredentials: (id, save) =>
       players.bootForSpeaker(id).changeCredentials(id, save),

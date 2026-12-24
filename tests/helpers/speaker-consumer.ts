@@ -267,6 +267,8 @@ export async function speakerConsumer(
     f,
     outputs,
     devices,
+    pair: (id: string) => boot.pair(id),
+    retry: (id: string) => boot.retry(id),
     cancelPairing: (id: string) => boot.cancelPairing(id),
     credentials,
     playback,

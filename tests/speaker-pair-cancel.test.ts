@@ -2,6 +2,7 @@ import { assert, assertEquals, assertRejects } from '@std/assert';
 import { HttpError } from '@pathfinder/pathfinder';
 import { core } from '../layers/melofon/errors.ts';
 import type { AirplaySpawn } from '../src/boots/airplay-profile.ts';
+import { SpeakerError } from '../src/speaker-errors.ts';
 import { engineForTesting, type Queries } from '../src/store/engine.ts';
 import {
   pairingKey,
@@ -184,6 +185,44 @@ for (const outcome of ['cancelled', 'complete', 'failed'] as const) {
     }
   });
 }
+
+Deno.test('pairing keeps the receiver reserved after losing membership during commit', async () => {
+  const t = await setup();
+  const hold = holdWrite(t, 'commit', false);
+  let receipt: Promise<void> | undefined;
+  try {
+    await t.response(await t.write('1', 'pair'), 202);
+    await t.submit();
+    receipt = t.receipt();
+    void receipt.catch(() => {});
+    await hold.seen;
+    // Change membership without waiting in the held store lane. This also
+    // interrupts the attempt, but COMMIT still owns its transport.
+    assert(t.outputs.setMembers(1, ['1']));
+    assertEquals(t.closed(), false);
+    const start = t.pair('1');
+    void start.catch(() => {});
+    // An admitted Pair publishes 'preparing' synchronously, then waits for
+    // settings from the held store lane. Fail before awaiting in that case.
+    assertEquals(t.devices.describe('1').session?.pairing, undefined);
+    const pairBusy = await assertRejects(() => start, SpeakerError);
+    assertEquals(pairBusy.code, 'speaker_busy');
+    const retryBusy = await assertRejects(() => t.retry('1'), SpeakerError);
+    assertEquals(retryBusy.code, 'speaker_busy');
+    hold.release();
+    await receipt;
+    assert(t.closed());
+    // The fake transport physically closes before the retirement promise's
+    // continuations finish. Use the normal authenticated path for the next Pair.
+    await t.response(await t.write('1', 'pair'), 202);
+    assertEquals(await t.state(), 'awaitingPin');
+    assertEquals(t.closed(), false);
+  } finally {
+    hold.restore();
+    await receipt?.catch(() => {});
+    await t.close();
+  }
+});
 
 /** Hold the real credential transaction before or after its commit decision.
  * No sleeps, no parallel connection and no credential values in the receipt. */
