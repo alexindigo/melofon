@@ -61,6 +61,42 @@ function booleanOption(params: URLSearchParams, key: string) {
 }
 
 const personalKeys = ['isStarred', 'minRating'];
+const songPageKeys = [
+  'libraryId',
+  'offset',
+  'limit',
+  'sort',
+  'genre',
+  'seed',
+  'fromYear',
+  'toYear',
+  'natural',
+  'sortTags',
+  'index',
+];
+
+export async function songBatchIds(request: HatRequest, context: HatContext) {
+  if (!new URL(request._raw.url).searchParams.has('ids')) return undefined;
+  const params = browseQuery(request, [
+    'ids',
+    ...songPageKeys,
+    ...personalKeys,
+  ]);
+  for (const key of params.keys()) {
+    if (key !== 'ids') invalidField(key, `${key} cannot be combined with ids`);
+  }
+  const ids = params.get('ids')!.split(',');
+  const limit = await songBatchLimit(context);
+  if (ids.length > limit) {
+    fail(400, 'invalid_field', 'Too many song IDs', { field: 'ids', limit });
+  }
+  if (ids.includes('')) invalidField('ids', 'Song IDs must not be empty');
+  return ids;
+}
+
+export async function songBatchLimit(context: HatContext): Promise<number> {
+  return Number(await context.app.state.getTyped('songs.batchMaxIds'));
+}
 
 export function personalFilter(
   params: URLSearchParams,
@@ -297,20 +333,7 @@ export async function browsePageQuery(
   context: HatContext,
   collection?: 'albums',
 ): Promise<AlbumPageOptions> {
-  const params = browseQuery(request, [
-    'libraryId',
-    'offset',
-    'limit',
-    'sort',
-    'genre',
-    'seed',
-    'fromYear',
-    'toYear',
-    'natural',
-    'sortTags',
-    'index',
-    ...personalKeys,
-  ]);
+  const params = browseQuery(request, [...songPageKeys, ...personalKeys]);
   const rawSort = params.get('sort') ?? 'name';
   const sort = rawSort.startsWith('-') ? rawSort.slice(1) : rawSort;
   const personal = collection === 'albums' && personalAlbumSort(sort);

@@ -494,7 +494,8 @@ async function verifyMountedCoverRefresh(f: CompactFixture) {
   const { browser } = f;
   const current = (await f.readPlayer()).current;
   assert(current?.kind === 'song');
-  const song = `${f.base}/songs/${encodeURIComponent(current.song.id)}`;
+  const songs = `${f.base}/songs`;
+  const id = current.song.id;
   const image =
     `${compact} .now-playing-track .playback-artwork .artwork-cover`;
   await browser.poll(`document.querySelector(${q(image)})?.naturalWidth > 0`);
@@ -507,24 +508,47 @@ async function verifyMountedCoverRefresh(f: CompactFixture) {
       }))
     }
   }))`;
+  const invalidatePersonal =
+    `window.librarySocket.dispatchEvent(new MessageEvent('message', {
+    data: ${
+      q(q({
+        type: 'changed',
+        events: { personal: { ids: [id], aspects: [] } },
+      }))
+    }
+  }))`;
   await browser.evaluate(`(() => {
     const original = window.fetch;
     const slot = document.querySelector(${
     q(image)
   }).closest('.playback-artwork');
-    window.coverProbe = { slot, restore: () => { window.fetch = original; } };
+    const probe = window.coverProbe = { slot, restore: () => { window.fetch = original; } };
     window.fetch = async (url, init) => {
+      const target = new URL(url, location.href);
+      if (target.pathname !== ${q(songs)} ||
+          !target.searchParams.get('ids')?.split(',').includes(${q(id)})) {
+        return original(url, init);
+      }
+      if (!probe.held) {
+        probe.held = init.signal;
+        await new Promise(resolve => init.signal.addEventListener('abort', resolve, { once: true }));
+        throw init.signal.reason;
+      }
       const response = await original(url, init);
-      if (new URL(url, location.href).pathname !== ${q(song)}) return response;
+      if (!response.ok) return response;
       const data = await response.json();
-      const cover = new URL(data.song.artwork.url, response.url);
+      const song = data.songs.find(song => song.id === ${q(id)});
+      const cover = new URL(song.artwork.url, response.url);
       cover.searchParams.set('v', 'cover-probe-new');
-      data.song.artwork.url = cover.href;
+      song.artwork.url = cover.href;
       return Response.json(data);
     };
   })()`);
   try {
     await browser.evaluate(invalidate);
+    await browser.poll('!!window.coverProbe.held');
+    await browser.evaluate(invalidatePersonal);
+    await browser.poll('window.coverProbe.held.aborted');
     await browser.poll(`(() => {
       const image = document.querySelector(${q(image)});
       return image?.naturalWidth > 0 && image.currentSrc.includes('v=cover-probe-new') &&
@@ -668,7 +692,10 @@ export async function verifyCompact(f: CompactFixture) {
   );
 }
 
-export async function waitForQueueCovers(browser: Browser, count: number) {
+export async function waitForQueueCovers(
+  browser: Pick<Browser, 'poll'>,
+  count: number,
+) {
   await browser.poll(`(() => {
     const list = [...document.querySelectorAll('#now-playing .queue-row')].slice(0, ${count});
     const images = list.map(row => row.querySelector('.artwork-cover'));

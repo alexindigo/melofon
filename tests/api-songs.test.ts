@@ -4,16 +4,21 @@ import { tagged } from './helpers/tagged.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { createLibrary, type SongRow } from '../src/library.ts';
 import { scanLibrary } from '../src/scan.ts';
+import { createCatalogStore } from '../src/store/catalog.ts';
+import { engineForTesting } from '../src/store/engine.ts';
 
 const base = '/api/v1/songs';
 
-async function songFixture() {
+async function songFixture(onSongRead?: () => void) {
   const root = await Deno.makeTempDir({ prefix: 'melofon-api-songs-' });
   let songs: SongRow[] = [];
+  let librariesService!: ReturnType<typeof createLibraries>;
   try {
     const f = await apiFixture({
       services: async (f) => {
-        const libraries = createLibraries(f.store, { notify: f.notify });
+        const libraries = librariesService = createLibraries(f.store, {
+          notify: f.notify,
+        });
         for (const name of ['Music', 'Second', 'Empty']) {
           await Deno.mkdir(`${root}/${name}`);
           await libraries.add(name, `${root}/${name}`);
@@ -64,7 +69,27 @@ async function songFixture() {
         const library = createLibrary(f.store);
         songs = await library.listSongs({ offset: 0, size: 100 });
         assertEquals(songs.length, 6);
-        return { libraries, library };
+        if (!onSongRead) return { libraries, library };
+        const engine = engineForTesting(f.store);
+        const catalog = createCatalogStore({
+          ...engine,
+          exclusive: (fn) =>
+            engine.exclusive((q) =>
+              fn({
+                ...q,
+                all(sql, values) {
+                  // Count song row projections, not revision or artwork reads.
+                  if (
+                    sql.includes('AS file_name') && sql.includes('FROM files f')
+                  ) {
+                    onSongRead();
+                  }
+                  return q.all(sql, values);
+                },
+              })
+            ),
+        });
+        return { libraries, library: createLibrary({ ...f.store, catalog }) };
       },
     });
     await f.auth.users.create(f.admin.id, {
@@ -76,6 +101,7 @@ async function songFixture() {
       ...f,
       root,
       songs,
+      librariesService,
       libraries: await f.store.catalog.listLibraries(),
       async close() {
         await f.close();
@@ -91,6 +117,131 @@ async function songFixture() {
 type Fixture = Awaited<ReturnType<typeof songFixture>>;
 const ids = (rows: { id: string }[]): string[] => rows.map((row) => row.id);
 const byId = (a: { id: string }, b: { id: string }) => a.id < b.id ? -1 : 1;
+
+function batch(ids: string[]) {
+  return base + '?' + new URLSearchParams({ ids: ids.join(',') });
+}
+
+Deno.test('API songs batch: one song read, ordered duplicates, invisible IDs and private cache', async () => {
+  let reads = 0;
+  const f = await songFixture(() => reads++);
+  try {
+    const { credential } = await f.login(
+      'bearer',
+      'listener',
+      'password-listener',
+    );
+    const second = f.libraries.find((library) => library.name === 'Second')!;
+    const removed = f.songs.find((song) => song.libraryId === second.id)!.id;
+    const [a, b] = f.songs.filter((song) => song.libraryId !== second.id);
+    // There is no per-user library ACL for details. Removing a library retires
+    // its tracks from that same catalog while their historical IDs persist.
+    assertEquals((await f.get(`${base}/${removed}`, credential)).status, 200);
+    assert(await f.librariesService.remove(second.id));
+    await error(
+      await f.get(`${base}/${removed}`, credential),
+      404,
+      'not_found',
+    );
+    const detail = async (id: string) =>
+      (await (await f.get(`${base}/${id}`, credential)).json()).song;
+    const aDetail = await detail(a.id);
+    const bDetail = await detail(b.id);
+    const unknown = "opaque' /&+";
+    const path = batch([b.id, unknown, removed, a.id, b.id, removed, unknown]);
+    reads = 0;
+    const response = await f.get(path, credential);
+    assertEquals(response.status, 200, await response.clone().text());
+    assertEquals(reads, 1);
+    assertEquals(await response.json(), {
+      songs: [bDetail, aDetail, bDetail],
+      missingIds: [unknown, removed],
+    });
+    assertEquals(response.headers.get('cache-control'), 'private, no-cache');
+    assertEquals(response.headers.get('vary'), 'Cookie, Authorization');
+    const etag = response.headers.get('etag')!;
+    assert(etag.startsWith('W/'));
+    assertEquals(
+      (await f.get(path, credential, { 'If-None-Match': etag })).status,
+      304,
+    );
+    assertEquals(await read(f, credential, `?ids=${removed}`), {
+      songs: [],
+      missingIds: [removed],
+    });
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('API songs batch: validates IDs, cap and exclusive query fields after authentication', async () => {
+  const f = await songFixture();
+  try {
+    const id = f.songs[0].id;
+    await error(await f.get(batch([id])), 401, 'unauthenticated');
+    const { credential } = await f.login('cookie');
+    for (const ids of [[], ['', id], [id, '', id], [id, '']]) {
+      await error(
+        await f.get(batch(ids), credential),
+        400,
+        'invalid_field',
+        'ids',
+      );
+    }
+    for (
+      const field of [
+        'offset',
+        'limit',
+        'sort',
+        'seed',
+        'index',
+        'genre',
+        'libraryId',
+        'fromYear',
+        'toYear',
+        'natural',
+        'sortTags',
+        'isStarred',
+        'minRating',
+      ]
+    ) {
+      await error(
+        await f.get(`${batch([id])}&${field}=`, credential),
+        400,
+        'invalid_field',
+        field,
+      );
+    }
+    await error(
+      await f.get(`${batch([id])}&ids=${id}`, credential),
+      400,
+      'invalid_field',
+      'ids',
+    );
+    await error(
+      await f.get(`${batch([id])}&unexpected=1`, credential),
+      400,
+      'unknown_field',
+      'unexpected',
+    );
+    const overDefault = await f.get(batch(Array(201).fill(id)), credential);
+    assertEquals(overDefault.status, 400);
+    const body = await overDefault.json();
+    assertEquals(body.code, 'invalid_field');
+    assertEquals(body.details, { field: 'ids', limit: 200 });
+    await f.state.set('songs.batchMaxIds', '2');
+    assertEquals(ids((await read(f, credential, `?ids=${id},${id}`)).songs), [
+      id,
+      id,
+    ]);
+    const overCustom = await f.get(batch([id, id, id]), credential);
+    assertEquals(overCustom.status, 400);
+    assertEquals((await overCustom.json()).details, { field: 'ids', limit: 2 });
+  } finally {
+    await f.close();
+  }
+});
+
 async function read(f: Fixture, credential: string, query = '') {
   const response = await f.get(base + query, credential, {
     Origin: 'http://foreign.home',

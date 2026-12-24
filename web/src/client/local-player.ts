@@ -169,9 +169,23 @@ export function createLocalPlayer(ports: {
     const at = lifetime!;
     const cache = reads;
     const read = ports.readSong(id, at.signal).then((value) => {
-      if (applies(at)) {
-        view.update({ songs: new Map(view.state.songs).set(id, value) });
-        if (!live && active?.songId === id && !media) attachSong(active, value);
+      if (!applies(at) || cache !== reads) {
+        throw new DOMException('Song facts changed', 'AbortError');
+      }
+      view.update({ songs: new Map(view.state.songs).set(id, value) });
+      if (!live && active?.songId === id) {
+        if (!media) {
+          attachSong(active, value);
+        } else {
+          update({
+            current: {
+              kind: 'song',
+              song: value,
+              entryId: active.id,
+              playbackRate: 1,
+            },
+          });
+        }
       }
       return value;
     }).finally(() => cache.delete(id));
@@ -185,6 +199,23 @@ export function createLocalPlayer(ports: {
     for (const entry of entries.slice(start, start + view.state.limit)) {
       void song(entry.songId).catch(() => {});
     }
+  }
+  function invalidateSongs() {
+    if (!applies()) return;
+    reads = new Map();
+    view.update({ songs: new Map() });
+    if (active && !live) {
+      const entry = active;
+      const cache = reads;
+      void song(entry.songId).catch((error) => {
+        if (
+          cache === reads && active === entry && !live && !media &&
+          error instanceof ApiError &&
+          error.status === 404
+        ) attachSong(entry, placeholder(entry.songId));
+      });
+    }
+    hydrate();
   }
   function position(): number {
     if (live) return 0;
@@ -401,14 +432,28 @@ export function createLocalPlayer(ports: {
       if (!media) {
         await ports.capabilitiesReady();
         if (!owns()) return;
-        const [track, head] = await Promise.all([
-          song(entry.songId),
-          api.request(`/songs/${encodeURIComponent(entry.songId)}/stream`, {
+        const head = await api.request(
+          `/songs/${encodeURIComponent(entry.songId)}/stream`,
+          {
             method: 'HEAD',
             priority: 'interactive',
             signal: read.signal,
-          }),
-        ]);
+          },
+        );
+        // Restore warms the song read. Commit only facts from the current
+        // catalog epoch, even if it changed while HEAD was in flight.
+        let track: Song;
+        while (true) {
+          if (!owns()) return;
+          const cache = reads;
+          try {
+            track = await song(entry.songId);
+          } catch (error) {
+            if (cache !== reads) continue;
+            throw error;
+          }
+          if (cache === reads) break;
+        }
         if (!owns()) return;
         const direct = head.headers.get('Accept-Ranges') === 'bytes';
         const durationMs = streamDurationMs(
@@ -949,6 +994,7 @@ export function createLocalPlayer(ports: {
     target,
     start,
     reset,
+    invalidateSongs,
     playStation: (station: RadioStation) => run(() => playLive(station)),
     pageHide,
     acquireVideo: (current: () => boolean) =>

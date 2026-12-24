@@ -10,6 +10,7 @@ import type {
   PlayerDetails,
   PlayerSummary,
   QueuePage,
+  Song,
 } from '../web/src/protocol/types.ts';
 import {
   type BrowserIngress,
@@ -54,6 +55,8 @@ const opener = `button[aria-label="Actions for ${albumTitle}"]`;
 const favorite = `${panel} button[aria-label="Favorite"]`;
 const elapsed = '.timeline [aria-label="Elapsed time"]';
 const transport = '.playback-bar .transport-play';
+const picker = '.playback-bar .player-picker';
+const openCompact = '.playback-bar [aria-label="Now playing and queue"]';
 
 async function advertiseSink(port: number, second = false) {
   // Manual speaker registration uses legacy unicast DNS-SD before RTSP.
@@ -782,9 +785,7 @@ async function verifyLocalPlayback(
   const url = `${origin}${prefix}/`;
   const transcode = prefix === '/music';
   const fixture = prefix ? 'music' : 'root';
-  const picker = '.playback-bar .player-picker';
   const local = `${panel} .picker-local button`;
-  const openCompact = '.playback-bar [aria-label="Now playing and queue"]';
   const progress = '.playback-bar [role="slider"][aria-label="Track progress"]';
   const bookmarkControl =
     '.now-playing-compact [aria-label="Bookmark position"]';
@@ -1075,6 +1076,102 @@ async function verifyLocalPlayback(
     assertEquals(observer.exceptions, []);
   } finally {
     await browser.close();
+  }
+}
+
+async function verifyBatchedQueueRestore(
+  page: Browser,
+  prefix: string,
+  request: ReturnType<typeof api>,
+) {
+  const cap = 20;
+  await request('/admin/settings', 'PATCH', {
+    changes: [{ key: 'songs.batchMaxIds', value: cap }],
+  });
+  const { songs } = await request<{ songs: Song[] }>(
+    '/songs?sort=name&limit=100',
+  );
+  // Keep artwork on the current track and the first and last queue rows.
+  const covered = songs.filter(({ artwork }) => artwork !== null);
+  const ordered = [
+    ...covered.slice(0, -1),
+    ...songs.filter(({ artwork }) => artwork === null),
+    covered.at(-1)!,
+  ];
+  const songIds = ordered.map(({ id }) => id);
+  assertEquals(new Set(songIds).size, albumCount + 1);
+  const { version } = await request<{ version: number }>('/me/queue');
+  await request('/me/queue', 'PUT', {
+    expectedVersion: version,
+    songIds,
+    currentIndex: 0,
+    positionMs: 0,
+  });
+
+  const tab = await page.openTab();
+  try {
+    const songsPath = `${prefix}/api/v1/songs`;
+    await tab.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(() => {
+        const original = window.fetch;
+        const base = ${q(songsPath)};
+        const probe = window.songLookup = { batches: [], details: [] };
+        window.fetch = (input, init) => {
+          const { pathname, searchParams } = new URL(input, location.href);
+          if (pathname === base && searchParams.has('ids')) {
+            probe.batches.push(searchParams.get('ids').split(','));
+          } else if (pathname.startsWith(base + '/') &&
+              !pathname.slice(base.length + 1).includes('/')) {
+            probe.details.push(pathname);
+          }
+          return original(input, init);
+        };
+      })()`,
+    });
+    await resize(tab, 1920, 1200);
+    await tab.send('Page.navigate', { url: `${origin}${prefix}/` });
+    await tab.poll(`!!document.querySelector(${q(picker)})`);
+    const documentStart = await tab.evaluate<number>('performance.timeOrigin');
+    await tab.send('Page.reload');
+    await tab.poll(`performance.timeOrigin !== ${documentStart}`);
+    await click(tab, picker);
+    await click(tab, `${panel} .picker-local button`);
+    await text(tab, picker, 'This browser');
+    await text(tab, '.playback-title', ordered[0].label);
+    await click(tab, openCompact);
+    const rows = '#now-playing .queue-row';
+    await text(tab, rows, ordered[1].label);
+    await waitForQueueCovers(tab, 1);
+    await click(tab, '#now-playing .queue-more:enabled');
+    const labels = `Array.from(document.querySelectorAll(${
+      q(`${rows} .now-playing-track-labels .line-label:first-child`)
+    }), el => el.textContent)`;
+    await tab.poll(
+      `JSON.stringify(${labels}) === ${
+        q(q(ordered.slice(1).map(({ label }) => label)))
+      }`,
+    );
+    await point(tab, `${rows}:last-child .line-label:first-child`);
+    await tab.poll(
+      `document.querySelector(${
+        q(`${rows}:last-child .artwork-cover`)
+      })?.naturalWidth > 0`,
+    );
+    const { batches, details } = await tab.evaluate<{
+      batches: string[][];
+      details: string[];
+    }>('window.songLookup');
+    assertEquals(details, []);
+    assert(batches.every((ids) => ids.length > 0 && ids.length <= cap));
+    assertEquals([...new Set(batches.flat())].sort(), [...songIds].sort());
+    // The current song and the last page can each leave a partial batch.
+    assert(batches.length <= Math.ceil(songIds.length / cap) + 2, q(batches));
+    console.log(
+      `Queue restore at ${prefix}/: ${songIds.length} songs in ${batches.length} batches, 0 detail requests`,
+    );
+    assertEquals(tab.exceptions, []);
+  } finally {
+    await tab.send('Page.close');
   }
 }
 
@@ -1816,6 +1913,12 @@ for (const prefix of ['', '/music']) {
               kitchenSpeaker.id,
             );
           },
+        ),
+      );
+      assert(
+        await t.step(
+          'Reload This browser and hydrate all saved queue titles and artwork in bounded batches',
+          async () => await verifyBatchedQueueRestore(page, prefix, request),
         ),
       );
       assertEquals(page.exceptions, []);

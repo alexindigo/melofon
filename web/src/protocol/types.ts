@@ -52,6 +52,7 @@ export interface ApiIdentity {
 export interface Server {
   version: string;
   api: ApiIdentity;
+  songsBatchMaxIds?: number;
   startedAtMs: number;
   uptimeMs: number;
   listens: {

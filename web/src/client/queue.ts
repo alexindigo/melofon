@@ -5,6 +5,7 @@ import type {
   PlayerDetails,
   QueueItem,
   QueuePage,
+  Song,
 } from '../protocol/types.ts';
 import type { ApiClient, ApiOptions } from './api.ts';
 import type { ArtworkCache } from './artwork-cache.ts';
@@ -92,6 +93,7 @@ export function createQueue(ports: {
   api: ApiClient;
   events: Pick<EventBus, 'onChanged' | 'onReconnect'>;
   covers: ArtworkCache;
+  readSong(id: string, signal?: AbortSignal): Promise<Song>;
   factory?: StateFactory;
 }) {
   const { api, covers } = ports;
@@ -379,17 +381,24 @@ export function createQueue(ports: {
     const admission = covers.capture(signal);
     const known = covers.known(reference);
     if (known !== undefined) return known;
-    const song = reference.kind === 'song';
+    if (reference.kind === 'song') {
+      try {
+        return admission.detail(
+          reference,
+          (await ports.readSong(reference.id, signal)).artwork,
+        );
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) return null;
+        throw error;
+      }
+    }
     const { data, url } = await api.request<
-      Record<string, { artwork: Artwork | null }>
+      { radioStation: { artwork: Artwork | null } }
     >(
-      `/${song ? 'songs' : 'radio-stations'}/${
-        encodeURIComponent(reference.id)
-      }`,
+      `/radio-stations/${encodeURIComponent(reference.id)}`,
       { signal, priority: 'normal' },
     );
-    const art =
-      resolveArtwork(data[song ? 'song' : 'radioStation'], url).artwork;
+    const art = resolveArtwork(data.radioStation, url).artwork;
     return admission.detail(reference, art);
   }
 

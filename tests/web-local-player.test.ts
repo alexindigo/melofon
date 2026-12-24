@@ -74,6 +74,8 @@ async function localQueueFixture(
   ) => void = (error) => {
     throw error;
   },
+  readSong: Parameters<typeof createLocalPlayer>[0]['readSong'] = (id) =>
+    Promise.resolve({ ...song, id }),
 ) {
   const fixture = playbackFixture();
   const clock = playbackClock();
@@ -84,6 +86,7 @@ async function localQueueFixture(
   let interceptWrite:
     | ((request: Request, apply: () => void) => void)
     | undefined;
+  let interceptHead: ((request: Request) => void) | undefined;
   let playing = false;
   let audioUrl: string | undefined;
   let onAudioEvent!: (event: 'ended' | 'error') => void;
@@ -108,7 +111,8 @@ async function localQueueFixture(
         else apply();
       } else if (path === '/me/queue') request.reply({ version, queue });
       else if (options?.method === 'HEAD') {
-        request.reply(undefined, { 'Accept-Ranges': 'bytes' });
+        if (interceptHead) interceptHead(request);
+        else request.reply(undefined, { 'Accept-Ranges': 'bytes' });
       } else {
         if (path === '/me/playback') reports.push(options?.body);
         request.reply({ accepted: true });
@@ -127,7 +131,7 @@ async function localQueueFixture(
     channel,
     tabId: 'a',
     capabilitiesReady: () => Promise.resolve(),
-    readSong: (id) => Promise.resolve({ ...song, id }),
+    readSong,
     resolveReferences,
     gainMode: () => 'off',
     random: () => 0,
@@ -188,6 +192,14 @@ async function localQueueFixture(
       interceptWrite = (request, apply) => writing.resolve({ request, apply });
       return writing.promise;
     },
+    holdHead() {
+      const head = Promise.withResolvers<Request>();
+      interceptHead = (request) => {
+        interceptHead = undefined;
+        head.resolve(request);
+      };
+      return head.promise;
+    },
     get currentIndex() {
       return saved.state.currentIndex;
     },
@@ -200,6 +212,72 @@ async function localQueueFixture(
     },
   };
 }
+
+Deno.test('local song invalidation reloads current and visible rows without publishing stale facts', async () => {
+  const old = Promise.withResolvers<Song>();
+  const latest = Promise.withResolvers<Song>();
+  let aReads = 0;
+  let revision = 'old';
+  const f = await localQueueFixture(undefined, undefined, undefined, (id) => {
+    if (id === 'a') return ++aReads === 1 ? old.promise : latest.promise;
+    return Promise.resolve({ ...song, id, label: `${revision} ${id}` });
+  });
+  try {
+    await f.target.queue.show('local');
+    await settled();
+    assertEquals(
+      f.target.queue.state.page?.items.map((item) =>
+        item.kind === 'song' && item.song.label
+      ),
+      ['old b', 'old c'],
+    );
+    revision = 'new';
+    f.local.invalidateSongs();
+    latest.resolve({ ...song, id: 'a', label: 'new a' });
+    await settled();
+    old.resolve({ ...song, id: 'a', label: 'stale a' });
+    await settled();
+    const current = f.target.state.player?.current;
+    assertEquals(current?.kind === 'song' && current.song.label, 'new a');
+    assertEquals(
+      f.target.queue.state.page?.items.map((item) =>
+        item.kind === 'song' && item.song.label
+      ),
+      ['new b', 'new c'],
+    );
+    assertEquals(f.target.state.player?.state, 'stopped');
+  } finally {
+    f.dispose();
+  }
+});
+
+Deno.test('local playback uses refreshed song duration after a held stream HEAD', async () => {
+  let durationMs = 90000;
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    (id) => Promise.resolve({ ...song, id, durationMs }),
+  );
+  try {
+    await settled();
+    const head = f.holdHead();
+    const play = f.target.command('play');
+    f.clock.tick(150);
+    const request = await head;
+    await settled();
+    durationMs = 180000;
+    f.local.invalidateSongs();
+    await settled();
+    assertEquals(f.target.state.player?.durationMs, 180000);
+    request.reply(undefined, { 'Accept-Ranges': 'bytes' });
+    await play;
+    assertEquals(f.target.state.player?.state, 'playing');
+    assertEquals(f.target.state.player?.durationMs, 180000);
+  } finally {
+    f.dispose();
+  }
+});
 
 const station: RadioStation = {
   id: 'signal',
