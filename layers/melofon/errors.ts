@@ -47,6 +47,7 @@ const statuses = {
   playback_conflict: 409,
   not_adopted: 409,
   already_adopted: 409,
+  publication_pending: 409,
   speaker_in_use: 409,
   speaker_busy: 409,
   pairing_required: 409,
@@ -178,6 +179,9 @@ const mappings: Record<string, Record<string, Mapping>> = {
   },
   CandidateNotFoundError: {
     not_found: { code: 'not_found', message: 'Proposal not found' },
+  },
+  PublicationPendingError: {
+    publication_pending: 'publication_pending',
   },
   LyricsSelectionError: {
     invalid_selection: {

@@ -106,7 +106,9 @@ function ProposalList() {
 
 function ProposalDecision(props: {
   proposal: Proposal;
-  queued: boolean;
+  pending: boolean;
+  legacyQueued: boolean;
+  refreshing: boolean;
   decided(proposal: Proposal, accepted: boolean): void;
 }) {
   const app = useApp();
@@ -117,6 +119,13 @@ function ProposalDecision(props: {
       !excluded().includes(index)
     );
   const action = useSettingsAction();
+  const canDecide = () =>
+    !props.legacyQueued && (
+      props.proposal.state === 'open' ||
+      props.proposal.state === 'accepted' &&
+        props.proposal.publication?.state === 'failed'
+    );
+  const disabled = () => action.busy() || props.pending || props.refreshing;
   function decide(decision: 'accept' | 'reject') {
     void action.run(
       () => app.adminProposals.decide(props.proposal, decision, selected()),
@@ -128,8 +137,7 @@ function ProposalDecision(props: {
       <Show when={variants().length > 0}>
         <fieldset
           class='proposal-variants'
-          disabled={action.busy() || props.proposal.state !== 'open' ||
-            props.queued}
+          disabled={disabled() || !canDecide()}
         >
           <legend>Lyrics variants</legend>
           <For each={variants()}>
@@ -156,11 +164,11 @@ function ProposalDecision(props: {
           </For>
         </fieldset>
       </Show>
-      <Show when={props.proposal.state === 'open' && !props.queued}>
+      <Show when={canDecide()}>
         <div class='settings-action-row'>
           <Button
             variant='primary'
-            disabled={action.busy() ||
+            disabled={disabled() ||
               (props.proposal.kind === 'lyrics' && !selected().length)}
             onClick={() => decide('accept')}
           >
@@ -168,7 +176,7 @@ function ProposalDecision(props: {
           </Button>
           <Button
             class='settings-danger'
-            disabled={action.busy()}
+            disabled={disabled()}
             onClick={() => decide('reject')}
           >
             Reject proposal
@@ -270,7 +278,7 @@ function ProposalEvidence(props: { proposal: Proposal }) {
 function ProposalDetail(
   props: {
     id: string;
-    queued: boolean;
+    legacyQueued: boolean;
     decided(proposal: Proposal, accepted: boolean): void;
   },
 ) {
@@ -285,10 +293,14 @@ function ProposalDetail(
           <section class='settings-card' aria-label='Proposal details'>
             <h2>{proposalKind(proposal())}</h2>
             <p role='status'>
-              State: {props.queued && proposal().state === 'open'
+              State: {props.legacyQueued && proposal().publication === null &&
+                  proposal().state === 'open'
                 ? 'Open (publication queued)'
                 : proposal().state}
+              {proposal().publication?.state === 'pending' &&
+                ' - Publishing...'}
             </p>
+            <SettingsError message={proposal().publication?.error?.message} />
             <dl class='settings-metrics'>
               <div>
                 <dt>Source</dt>
@@ -309,7 +321,11 @@ function ProposalDetail(
             <ProposalEvidence proposal={proposal()} />
             <ProposalDecision
               proposal={proposal()}
-              queued={props.queued}
+              pending={proposal().publication?.state === 'pending'}
+              legacyQueued={props.legacyQueued &&
+                proposal().publication === null}
+              refreshing={proposal().publication !== null &&
+                (detail.state.busy || !!detail.state.error)}
               decided={(receipt, accepted) => {
                 props.decided(receipt, accepted);
                 if (receipt.id === props.id) {
@@ -326,17 +342,26 @@ function ProposalDetail(
 
 export function ProposalsView(props: { id?: string }) {
   const app = useApp();
-  const [queuedId, setQueuedId] = createSignal<string>();
+  // Older servers can't distinguish terminal failure from waiting; preserve
+  // their existing receipt-based behavior, but never use it for durable status.
+  const [legacyQueuedId, setLegacyQueuedId] = createSignal<string>();
   function follow(receipt: Proposal, accepted: boolean) {
-    if (accepted && receipt.kind === 'lyrics' && receipt.state === 'open') {
-      setQueuedId(receipt.id);
+    if (
+      accepted && receipt.kind === 'lyrics' && receipt.state === 'open' &&
+      receipt.publication === null
+    ) {
+      setLegacyQueuedId(receipt.id);
     }
     if (receipt.id !== props.id) app.navigate({ ...route, id: receipt.id });
   }
   return (
     <Show when={props.id} keyed fallback={<ProposalList />}>
       {(id) => (
-        <ProposalDetail id={id} queued={queuedId() === id} decided={follow} />
+        <ProposalDetail
+          id={id}
+          legacyQueued={legacyQueuedId() === id}
+          decided={follow}
+        />
       )}
     </Show>
   );
