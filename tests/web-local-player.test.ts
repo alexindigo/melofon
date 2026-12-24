@@ -74,6 +74,8 @@ async function localQueueFixture(
   ) => void = (error) => {
     throw error;
   },
+  readSong: Parameters<typeof createLocalPlayer>[0]['readSong'] = (id) =>
+    Promise.resolve({ ...song, id }),
 ) {
   const fixture = playbackFixture();
   const clock = playbackClock();
@@ -127,7 +129,7 @@ async function localQueueFixture(
     channel,
     tabId: 'a',
     capabilitiesReady: () => Promise.resolve(),
-    readSong: (id) => Promise.resolve({ ...song, id }),
+    readSong,
     resolveReferences,
     gainMode: () => 'off',
     random: () => 0,
@@ -200,6 +202,44 @@ async function localQueueFixture(
     },
   };
 }
+
+Deno.test('local song invalidation reloads current and visible rows without publishing stale facts', async () => {
+  const old = Promise.withResolvers<Song>();
+  const latest = Promise.withResolvers<Song>();
+  let aReads = 0;
+  let revision = 'old';
+  const f = await localQueueFixture(undefined, undefined, undefined, (id) => {
+    if (id === 'a') return ++aReads === 1 ? old.promise : latest.promise;
+    return Promise.resolve({ ...song, id, label: `${revision} ${id}` });
+  });
+  try {
+    await f.target.queue.show('local');
+    await settled();
+    assertEquals(
+      f.target.queue.state.page?.items.map((item) =>
+        item.kind === 'song' && item.song.label
+      ),
+      ['old b', 'old c'],
+    );
+    revision = 'new';
+    f.local.invalidateSongs();
+    latest.resolve({ ...song, id: 'a', label: 'new a' });
+    await settled();
+    old.resolve({ ...song, id: 'a', label: 'stale a' });
+    await settled();
+    const current = f.target.state.player?.current;
+    assertEquals(current?.kind === 'song' && current.song.label, 'new a');
+    assertEquals(
+      f.target.queue.state.page?.items.map((item) =>
+        item.kind === 'song' && item.song.label
+      ),
+      ['new b', 'new c'],
+    );
+    assertEquals(f.target.state.player?.state, 'stopped');
+  } finally {
+    f.dispose();
+  }
+});
 
 const station: RadioStation = {
   id: 'signal',

@@ -34,6 +34,7 @@ import {
 } from './collection-reads.ts';
 import type { Clock, EventBus } from './events.ts';
 import { createSearch } from './search.ts';
+import { createSongResolver } from './song-resolver.ts';
 import { createState, type StateFactory } from './state.ts';
 
 export type { LibraryScope } from './catalog-query.ts';
@@ -103,6 +104,7 @@ export function createCatalog(ports: {
   server(): Server | null;
   account(): Me | null;
   seed(): string;
+  onSongsInvalidated?(): void;
   factory?: StateFactory;
 }) {
   const { api, artwork } = ports;
@@ -112,6 +114,7 @@ export function createCatalog(ports: {
     pending: new Map<string, AbortController>(),
   });
   let generation: number | null = null;
+  const songResolver = createSongResolver({ ...ports, resolve: resolveSong });
 
   function resolveSong(
     song: Song,
@@ -138,6 +141,8 @@ export function createCatalog(ports: {
 
   async function refresh(): Promise<void> {
     if (generation !== api.generation) return;
+    songResolver.invalidate();
+    ports.onSongsInvalidated?.();
     await Promise.all([...watchers.keys()].map((read) => read()));
   }
 
@@ -159,6 +164,7 @@ export function createCatalog(ports: {
 
   function reset(): void {
     generation = null;
+    songResolver.invalidate();
     for (const request of personalWrites.state.pending.values()) {
       request.abort();
     }
@@ -336,15 +342,6 @@ export function createCatalog(ports: {
     return generatedSongs(`${mediaPath(kind, id)}/mix`, libraryIds, signal);
   }
 
-  async function song(id: string, signal?: AbortSignal): Promise<Song> {
-    const admission = artwork.capture(signal);
-    const { data, url } = await api.request<{ song: Song }>(
-      mediaPath('song', id),
-      { signal },
-    );
-    return resolveSong(data.song, url, admission);
-  }
-
   function songPlaylists(id: string): PageReader<Playlist> {
     return browse(
       `${mediaPath('song', id)}/playlists`,
@@ -492,7 +489,7 @@ export function createCatalog(ports: {
     artistAlbums,
     artistInfo,
     topSongs,
-    song,
+    song: songResolver.read,
     songPlaylists,
     playlistSongs,
     mix,

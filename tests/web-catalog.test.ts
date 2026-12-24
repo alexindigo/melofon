@@ -129,7 +129,16 @@ function catalogFixture() {
   const f = fixture();
   const clock = fakeClock();
   let seeds = 0;
-  const server = { api: { version: 1, features: ['personal'] } } as Server;
+  const server = {
+    version: 'test',
+    api: { version: 1, features: ['personal'] },
+    startedAtMs: 0,
+    uptimeMs: 0,
+    listens: null,
+    hats: null,
+    warnings: null,
+    songsBatchMaxIds: 2,
+  } as Server & { songsBatchMaxIds: number };
   const account = { rights: ['admin.libraries'] } as Me;
   const artwork = createArtworkCache(f);
   const catalog = createCatalog({
@@ -161,6 +170,124 @@ async function settle() {
   // Drain continuations for invalidation-triggered reads, not a speed check.
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
 }
+
+Deno.test('Web catalog: batch song reads dedupe pending IDs, chunk, and cache hits and misses', async () => {
+  const { catalog, server, take, calls, artwork } = catalogFixture();
+  server.api.features.push('songs-batch');
+  const controller = new AbortController();
+  const abandoned = assertRejects(
+    () => catalog.song('s&1', controller.signal),
+    DOMException,
+  );
+  const one = catalog.song('s&1');
+  const two = catalog.song('s/2');
+  const missing = assertRejects(
+    () => catalog.song('missing'),
+    ApiError,
+    'Song not found',
+  );
+  await settle();
+  const chunk = take('songs', { ids: 's&1,s/2' });
+  const tail = take('songs', { ids: 'missing' });
+  controller.abort();
+  await abandoned;
+  assertEquals(chunk.options.signal?.aborted, false);
+  const duplicate = catalog.song('s/2');
+  chunk.reply({
+    songs: [{ id: 's&1', artwork: cover }, { id: 's/2', artwork: null }],
+    missingIds: [],
+  });
+  tail.reply({ songs: [], missingIds: ['missing'] });
+  const art = (await one).artwork;
+  assertEquals(art?.url, `${base}artwork/cover?v=123`);
+  assertEquals(artwork.known({ kind: 'song', id: 's&1' }), art);
+  assertEquals(await two, await duplicate);
+  assertEquals(await catalog.song('s&1'), await one);
+  const error = await missing;
+  assertEquals([error.status, error.code], [404, 'not_found']);
+  await assertRejects(() => catalog.song('missing'), ApiError);
+  assertEquals(calls.length, 0);
+});
+
+Deno.test('Web catalog: song invalidations cancel stale chunks and reload catalog and personal facts', async () => {
+  const { catalog, server, take, start, change, reconnect } = catalogFixture();
+  server.api.features.push('songs-batch');
+  await start();
+  const stale = assertRejects(() => catalog.song('s'), DOMException);
+  await settle();
+  const old = take('songs', { ids: 's' });
+  change({ libraries: { ids: '*', aspects: ['catalog'] } });
+  take('libraries').reply({ libraries: [] });
+  await stale;
+  assertEquals(old.options.signal?.aborted, true);
+  old.reply({ songs: [{ id: 's', title: 'stale' }], missingIds: [] });
+  for (
+    const [title, invalidate] of [
+      ['rescanned', () => {}],
+      ['starred', () => change({ personal: { ids: ['s'], aspects: [] } })],
+      ['reconnected', reconnect],
+    ] as const
+  ) {
+    invalidate();
+    if (title !== 'rescanned') take('libraries').reply({ libraries: [] });
+    const fresh = catalog.song('s');
+    await settle();
+    take('songs', { ids: 's' }).reply({
+      songs: [{ id: 's', title }],
+      missingIds: [],
+    });
+    assertEquals((await fresh).title, title);
+  }
+});
+
+Deno.test('Web catalog: song lookup falls back to detail without discovery and cancels on session change', async () => {
+  const { catalog, api, take, calls, server } = catalogFixture();
+  const legacy = catalog.song('one/two');
+  await settle();
+  take('songs/one%2Ftwo').reply({ song: { id: 'one/two' } });
+  assertEquals((await legacy).id, 'one/two');
+
+  server.api.features.push('songs-batch');
+  const queued = assertRejects(() => catalog.song('queued'), DOMException);
+  api.advanceGeneration();
+  await queued;
+  assertEquals(calls.length, 0);
+  const stale = assertRejects(() => catalog.song('s'), DOMException);
+  await settle();
+  const old = take('songs', { ids: 's' });
+  api.advanceGeneration();
+  catalog.reset();
+  await stale;
+  assertEquals(old.options.signal?.aborted, true);
+  old.reply({ songs: [{ id: 's', title: 'prior account' }], missingIds: [] });
+  const fresh = catalog.song('s');
+  await settle();
+  take('songs', { ids: 's' }).reply({
+    songs: [{ id: 's', title: 'new account' }],
+    missingIds: [],
+  });
+  assertEquals((await fresh).title, 'new account');
+});
+
+Deno.test('Web catalog: a stale advertised song cap only reissues the rejected chunk', async () => {
+  const { catalog, server, take, calls } = catalogFixture();
+  server.api.features.push('songs-batch');
+  const results = Promise.all(['a', 'b', 'c'].map((id) => catalog.song(id)));
+  await settle();
+  take('songs', { ids: 'a,b' }).reject(
+    new ApiError(400, {
+      code: 'invalid_field',
+      details: { field: 'ids', limit: 1 },
+    }),
+  );
+  take('songs', { ids: 'c' }).reply({ songs: [{ id: 'c' }], missingIds: [] });
+  await settle();
+  for (const id of ['a', 'b']) {
+    take('songs', { ids: id }).reply({ songs: [{ id }], missingIds: [] });
+  }
+  assertEquals((await results).map(({ id }) => id), ['a', 'b', 'c']);
+  assertEquals(calls.length, 0);
+});
 
 Deno.test('Web catalog: late scoped album and mix results cannot restore cleared song artwork', async () => {
   const { artwork, catalog, take, change, start } = catalogFixture();

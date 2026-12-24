@@ -1,5 +1,6 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import { createArtworkCache } from '../web/src/client/artwork-cache.ts';
+import { resolveArtwork } from '../web/src/client/catalog-query.ts';
 import type { Invalidations } from '../web/src/client/events.ts';
 import {
   createQueue,
@@ -9,7 +10,7 @@ import {
   queueRows,
 } from '../web/src/client/queue.ts';
 import { ApiError } from '../web/src/protocol/errors.ts';
-import type { QueueItem, QueuePage } from '../web/src/protocol/types.ts';
+import type { QueueItem, QueuePage, Song } from '../web/src/protocol/types.ts';
 import {
   playbackFixture,
   settled,
@@ -57,7 +58,18 @@ Deno.test('Web playlist queue capture reads the complete household queue in orde
 function queueFixture() {
   const fixture = playbackFixture();
   const covers = createArtworkCache(fixture);
-  return { ...fixture, covers, queue: createQueue({ ...fixture, covers }) };
+  const queue = createQueue({
+    ...fixture,
+    covers,
+    async readSong(id, signal) {
+      const { data, url } = await fixture.api.request<{ song: Song }>(
+        `/songs/${encodeURIComponent(id)}`,
+        { signal },
+      );
+      return resolveArtwork(data.song, url);
+    },
+  });
+  return { ...fixture, covers, queue };
 }
 
 function page(currentEntryId = 'current', version = 1): QueuePage {
