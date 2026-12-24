@@ -1014,7 +1014,7 @@ export async function verifyExpanded(f: CompactFixture) {
       window.fetch = original;
     };
   })()`);
-  async function drag(from: string, to: string, count: number) {
+  async function drag(from: string, to: string, count?: number) {
     const source = await rectPoint(grip(from));
     const target = await rectPoint(row(to));
     await browser.send('Input.dispatchMouseEvent', {
@@ -1067,7 +1067,12 @@ export async function verifyExpanded(f: CompactFixture) {
         }).classList.contains('is-drop-target')`,
       );
     }
-    assertEquals(await browser.evaluate('window.expandedMoves.length'), count);
+    if (count !== undefined) {
+      assertEquals(
+        await browser.evaluate('window.expandedMoves.length'),
+        count,
+      );
+    }
     await browser.send('Input.dispatchMouseEvent', {
       ...target,
       type: 'mouseReleased',
@@ -1089,6 +1094,7 @@ export async function verifyExpanded(f: CompactFixture) {
     assertEquals(after.items.slice(1).map((item) => item.entryId), swapped);
     assertEquals(await browser.evaluate('window.expandedMoves[0].body'), {
       expectedVersion: initial.version,
+      expectedCurrentEntryId: initial.currentEntryId,
       position: initial.items.find((item) => item.entryId === ids[1])!.position,
     });
     await browser.evaluate(
@@ -1129,6 +1135,7 @@ export async function verifyExpanded(f: CompactFixture) {
     const restored = await readQueue();
     assertEquals(await browser.evaluate('window.expandedMoves[1].body'), {
       expectedVersion: after.version,
+      expectedCurrentEntryId: after.currentEntryId,
       position: after.items.find((item) => item.entryId === ids[1])!.position,
     });
     await browser.evaluate('window.expandedConflict = true');
@@ -1243,5 +1250,78 @@ export async function verifyExpanded(f: CompactFixture) {
   }
   await verifyTimelineStates(f, expanded);
   await verifyExpandedNotice(f, expanded);
+  await verifyAdvanceDuringDrop();
   await f.click(`${expanded} .expanded-library`);
+
+  async function verifyAdvanceDuringDrop() {
+    const before = await readQueue();
+    const [next, moved] = before.items.slice(
+      before.items.findIndex((item) => item.entryId === before.currentEntryId) +
+        1,
+    );
+    assert(before.currentEntryId && next && moved);
+    await browser.poll(`${rows}.includes(${q(moved.entryId)})`);
+    await browser.evaluate(`(() => {
+      const original = window.fetch;
+      const gate = Promise.withResolvers();
+      const probe = window.advanceDuringDrop = {patches: [], readsAfterConflict: 0};
+      probe.release = gate.resolve;
+      probe.restore = () => { gate.resolve(); window.fetch = original; };
+      window.fetch = async (url, init) => {
+        const path = new URL(url, location.href).pathname;
+        if (path === ${
+      q(f.base + queuePath)
+    } && init?.method === 'GET' && probe.status === 409) {
+          probe.readsAfterConflict++;
+        }
+        if (!path.startsWith(${
+      q(f.base + queuePath + '/items/')
+    }) || init?.method !== 'PATCH') {
+          return original(url, init);
+        }
+        probe.patches.push(JSON.parse(init.body));
+        await gate.promise;
+        const result = await original(url, init);
+        probe.status = result.status;
+        return result;
+      };
+    })()`);
+    try {
+      await drag(moved.entryId, next.entryId);
+      await browser.poll('window.advanceDuringDrop.patches.length === 1');
+      await f.request(
+        `/players/${encodeURIComponent(f.active.id)}/next`,
+        'POST',
+      );
+      const advanced = await readQueue();
+      assertEquals(advanced, { ...before, currentEntryId: next.entryId });
+      await browser.evaluate('window.advanceDuringDrop.release()');
+      await browser.poll('window.advanceDuringDrop.status !== undefined');
+      assertEquals(
+        await browser.evaluate('window.advanceDuringDrop.status'),
+        409,
+      );
+      await f.text(
+        `${expanded} .playback-queue [role=status]`,
+        'The queue changed',
+      );
+      const remaining = advanced.items.slice(next.position + 1)
+        .map((item) => item.entryId);
+      await browser.poll(`window.advanceDuringDrop.readsAfterConflict > 0 &&
+        JSON.stringify(${rows}) === ${q(q(remaining))} &&
+        document.querySelector(${
+        q(grip(moved.entryId))
+      })?.getAttribute('aria-disabled') === 'false'`);
+      assertEquals(await browser.evaluate('window.advanceDuringDrop.patches'), [
+        {
+          position: next.position,
+          expectedVersion: before.version,
+          expectedCurrentEntryId: before.currentEntryId,
+        },
+      ]);
+      assertEquals(await readQueue(), advanced);
+    } finally {
+      await browser.evaluate('window.advanceDuringDrop.restore()');
+    }
+  }
 }

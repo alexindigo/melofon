@@ -1505,10 +1505,14 @@ Deno.test('R14 duplicate selection failed, cancelled and interrupted publication
       selectedFrom: proposal.id,
       lyrics: { origin: proposal.origin, entries: lookupLyrics.slice(0, 2) },
     });
-    // Equivalent index choices reuse the immutable selection and active job.
-    await createDecisions(s.store).accept(proposal.id, {
-      lyricsEntries: [2, 0],
-    });
+    // Equivalent index choices resolve to the immutable selection and must
+    // not change it or queue a duplicate while that job is active.
+    await assertRejects(
+      () =>
+        createDecisions(s.store).accept(proposal.id, { lyricsEntries: [2, 0] }),
+      Error,
+      'Proposal publication is already pending',
+    );
     assertEquals(await s.store.candidates.byId(job.factsHash), selected);
     assertEquals(
       await rawSql(s.store).all(

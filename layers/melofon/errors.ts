@@ -1,4 +1,5 @@
 import { HttpError } from '@pathfinder/pathfinder';
+import { nullableWireId } from './ids.ts';
 
 const statuses = {
   invalid_field: 400,
@@ -46,6 +47,7 @@ const statuses = {
   playback_conflict: 409,
   not_adopted: 409,
   already_adopted: 409,
+  publication_pending: 409,
   speaker_in_use: 409,
   speaker_busy: 409,
   pairing_required: 409,
@@ -72,6 +74,7 @@ const statuses = {
 
 type ErrorCode = keyof typeof statuses;
 type ErrorDetails = {
+  currentEntryId?: string | null;
   entryId?: string;
   field?: string;
   key?: string;
@@ -177,6 +180,9 @@ const mappings: Record<string, Record<string, Mapping>> = {
   CandidateNotFoundError: {
     not_found: { code: 'not_found', message: 'Proposal not found' },
   },
+  PublicationPendingError: {
+    publication_pending: 'publication_pending',
+  },
   LyricsSelectionError: {
     invalid_selection: {
       code: 'invalid_field',
@@ -276,6 +282,10 @@ function coreDetails(
   ) {
     details.version = error.version;
   }
+  if (
+    code === 'queue_conflict' && 'currentEntryId' in error &&
+    (typeof error.currentEntryId === 'number' || error.currentEntryId === null)
+  ) details.currentEntryId = nullableWireId(error.currentEntryId);
   if (error.name === 'SettingsError' || error.name === 'PreferenceError') {
     if ('key' in error && typeof error.key === 'string') {
       details.key = error.key;

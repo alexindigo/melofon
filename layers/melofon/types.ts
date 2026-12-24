@@ -40,6 +40,12 @@ export interface Proposal {
   details: Record<string, unknown>;
   foundAtMs: number;
   decidedAtMs: number | null;
+  publication: {
+    state: 'none' | 'pending' | 'failed';
+    error: { code: string; message: string } | null;
+    attempts: number;
+    updatedAtMs: number | null;
+  };
 }
 export type ProposalFilters = Partial<
   Pick<Proposal, 'state' | 'kind' | 'entityType' | 'entityId'>
@@ -911,8 +917,11 @@ export interface PlayerPlayback {
   ): void | Promise<void>;
   queueMove(
     entryId: number,
-    position: number,
-    expectedVersion?: number,
+    destination: number | 'next',
+    preconditions?: {
+      expectedVersion?: number;
+      expectedCurrentEntryId?: number | null;
+    },
     source?: Source,
   ): PlayerQueueMoveResult | Promise<PlayerQueueMoveResult>;
   queueClear(source?: Source, expectedVersion?: number): void;

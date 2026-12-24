@@ -56,7 +56,12 @@ function QueueRow(
     const position = positionFor(to);
     if (position === undefined) return;
     close();
-    void queue.move(props.item.entryId, position)?.catch(reportError);
+    void queue.move(
+      props.item.entryId,
+      position,
+      to === 'next' ? to : undefined,
+    )
+      ?.catch(reportError);
   }
   function hitRow(event: PointerEvent): string | undefined {
     const list = (event.currentTarget as HTMLElement).closest('.queue-items');
