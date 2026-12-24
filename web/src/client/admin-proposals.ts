@@ -1,4 +1,5 @@
 import type { JsonValue, Page } from '../protocol/types.ts';
+import { hasFeature } from '../protocol/capabilities.ts';
 import { resolveMediaUrl } from '../protocol/urls.ts';
 import type { ApiOptions } from './api.ts';
 import {
@@ -23,6 +24,14 @@ export interface Proposal {
   details: Record<string, JsonValue>;
   foundAtMs: number;
   decidedAtMs: number | null;
+  publication: PublicationStatus | null;
+}
+
+interface PublicationStatus {
+  state: 'none' | 'pending' | 'failed';
+  error: { code: string; message: string } | null;
+  attempts: number;
+  updatedAtMs: number | null;
 }
 
 function object(value: JsonValue | undefined) {
@@ -62,9 +71,13 @@ export function proposalLyrics(proposal: Pick<Proposal, 'kind' | 'details'>) {
 
 export const proposalsRight = 'admin.plugins';
 export const proposalsFeature = 'proposals';
+const publicationFeature = 'proposal-publication-status';
 const root = '/admin/proposals';
 
-type WireProposal = Omit<Proposal, 'imageUrl'> & { imageUrl?: string | null };
+type WireProposal = Omit<Proposal, 'imageUrl' | 'publication'> & {
+  imageUrl?: string | null;
+  publication?: PublicationStatus | null;
+};
 
 function proposalImageUrl(proposal: WireProposal, responseUrl: string) {
   const { kind, imageUrl } = proposal;
@@ -83,14 +96,20 @@ function proposalImageUrl(proposal: WireProposal, responseUrl: string) {
   }
 }
 
-function resolveProposal(
-  proposal: WireProposal,
-  responseUrl: string,
-): Proposal {
-  return { ...proposal, imageUrl: proposalImageUrl(proposal, responseUrl) };
-}
-
 export function createAdminProposals(ports: SettingsPorts) {
+  function resolveProposal(
+    proposal: WireProposal,
+    responseUrl: string,
+  ): Proposal {
+    return {
+      ...proposal,
+      imageUrl: proposalImageUrl(proposal, responseUrl),
+      publication: hasFeature(ports.server(), publicationFeature)
+        ? proposal.publication ?? null
+        : null,
+    };
+  }
+
   async function request<T>(path: string, options: ApiOptions) {
     requireAdmin(ports, proposalsRight, proposalsFeature);
     return await ports.api.request<T>(path, options);

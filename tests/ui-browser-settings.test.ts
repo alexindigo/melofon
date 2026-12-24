@@ -417,6 +417,7 @@ for (const prefix of ['', '/music']) {
       let browser: Browser | undefined;
       let fixtureStore!: Awaited<ReturnType<typeof openStore>>;
       let publication: PromiseWithResolvers<void> | undefined;
+      let failLyrics: PromiseWithResolvers<void> | undefined;
       try {
         const source = `${root}/music`;
         await Deno.mkdir(source);
@@ -458,6 +459,20 @@ for (const prefix of ['', '/music']) {
             fixtureStore = store;
             return {
               ...store,
+              candidates: {
+                ...store.candidates,
+                async assertLyricsSelectionCurrent(candidate) {
+                  await store.candidates.assertLyricsSelectionCurrent(
+                    candidate,
+                  );
+                  if (failLyrics && candidate.details.selectedFrom) {
+                    await failLyrics.promise;
+                    throw new Error(
+                      'Forced terminal lyrics publication failure',
+                    );
+                  }
+                },
+              },
               catalog: {
                 ...store.catalog,
                 // Hold the real scan at publication so running -> idle does not
@@ -1171,12 +1186,71 @@ for (const prefix of ['', '/music']) {
               web,
               `${details} .proposal-variant:nth-of-type(2) input`,
             );
+            const credential = await bearer(
+              base,
+              username,
+              password,
+              'Publication test',
+            );
+            const setting = await accountRequest(
+              base,
+              credential,
+              'admin/settings',
+              {
+                method: 'PATCH',
+                body: JSON.stringify({
+                  changes: [{ key: 'lookups.maxAttempts', value: 1 }],
+                }),
+              },
+            );
+            assertEquals(setting.status, 200, await setting.text());
+            failLyrics = Promise.withResolvers<void>();
             await button(web, details, 'Accept proposal');
             await web.poll(
               `location.hash.startsWith('#/settings/proposals/') && !location.hash.endsWith(${
                 JSON.stringify(lyrics.id)
               })`,
             );
+            const subset = await web.evaluate('location.hash');
+            assert(
+              await step.step(
+                'disable decisions during publication and restore them after failure and reload',
+                async () => {
+                  const decisions =
+                    `Array.from(${panelQuery}?.querySelectorAll('button') ?? []).filter((button) => /^(Accept|Reject) proposal$/.test(button.textContent.trim()))`;
+                  await see(web, `${details} [role=status]`, 'Publishing...');
+                  await web.poll(
+                    `${decisions}.length === 2 && ${decisions}.every((button) => button.disabled)`,
+                  );
+                  failLyrics!.resolve();
+                  await see(
+                    web,
+                    `${details} [role=alert]`,
+                    'Could not publish this proposal',
+                  );
+                  await web.poll(
+                    `${decisions}.length === 2 && ${decisions}.every((button) => !button.disabled)`,
+                  );
+                  await web.evaluate('window.publicationProbe = true');
+                  await web.send('Page.reload');
+                  await web.poll(
+                    `!window.publicationProbe && location.hash === ${
+                      JSON.stringify(subset)
+                    }`,
+                  );
+                  await see(
+                    web,
+                    `${details} [role=alert]`,
+                    'Could not publish this proposal',
+                  );
+                  await web.poll(
+                    `${decisions}.length === 2 && ${decisions}.every((button) => !button.disabled)`,
+                  );
+                  failLyrics = undefined;
+                },
+              ),
+            );
+            await button(web, details, 'Accept proposal');
             await see(web, `${details} [role=status]`, 'accepted');
             await see(web, details, 'Another version');
             assert(
@@ -1421,6 +1495,7 @@ for (const prefix of ['', '/music']) {
         assertEquals(web.exceptions, []);
       } finally {
         publication?.resolve();
+        failLyrics?.resolve();
         await cleanupBrowserFixture(
           root,
           fixtureIngress,

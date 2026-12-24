@@ -189,6 +189,7 @@ those routes are available at runtime.
 
 `"admin-users-delete"` advertises account deletion.
 `"proposals"` advertises lookup proposal review.
+`"proposal-publication-status"` advertises durable proposal publication status.
 `songs-batch` advertises batch lookup by song ID; `server.songsBatchMaxIds`
 in `GET /api/v1/server` gives the current request cap.
 
@@ -229,34 +230,34 @@ role. A revocation, password change, or detected expiry can close a
 socket with code 4401 and reason `signed_out`. There are no replay or
 resume tokens: reconnect and refetch, even if the new `bootId` matches.
 
-| Name               | Aspect          | Audience            | Payload and trigger                                                                                                        |
-| ------------------ | --------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `players`          | `list`          | All signed-in users | Player IDs on create, rename, delete or default change. Refetch the list (a default change affects other rows too).        |
-| `players`          | `state`         | All                 | Player IDs on transport, position anchor, current item or default changes.                                                 |
-| `players`          | `options`       | All                 | Player IDs on playback mode writes, shuffle method changes on shuffled players, copied modes or default changes.           |
-| `players`          | `volume`        | All                 | Player IDs on player/speaker level or default changes.                                                                     |
-| `queue`            | None            | All                 | Player IDs on queue edits, changed media facts or queue version, or default changes.                                       |
-| `speakers`         | None            | All                 | Broad output invalidation, e.g. discovery, configuration, membership, pairing or preparation changes.                      |
-| `now-playing`      | None            | All                 | Broad household view invalidation: client reports, expiry, current item/clock/attribution or displayed speaker changes.    |
-| `libraries`        | `catalog`       | Affected readers    | Broad catalog invalidation: committed catalog, library source, order, reference facts, radio, playlist or podcast changes. |
-| `playlists`        | None            | Visible readers     | Playlist IDs after creation, edits or deletion. Public before or after the write: all. Otherwise: owner and admins.        |
-| `radio-stations`   | None            | All                 | Station IDs on creation, edits, deletion or artwork changes.                                                               |
-| `podcasts`         | None            | All                 | Channel IDs on subscription, refresh completion or failure, download status or artwork changes, and removal.               |
-| `podcast-episodes` | None            | All                 | Episode IDs for download or deletion changes; broad invalidation for channel-wide changes.                                 |
-| `shares`           | None            | Owner and admins    | Share IDs on creation, update or deletion.                                                                                 |
-| `libraries`        | `configuration` | Admins              | Source IDs when library configuration or scan availability changes.                                                        |
-| `scans`            | None            | Admins              | Broad scan start, progress and finish invalidations.                                                                       |
-| `hats`             | None            | Admins              | Broad installed/active hat registry change.                                                                                |
-| `settings`         | None            | Admins              | Changed setting keys.                                                                                                      |
-| `plugins`          | None            | Admins              | Changed plugin IDs, including lifecycle state changes.                                                                     |
-| `proposals`        | None            | Admins              | Proposal IDs on lookup results and review decisions; broad invalidation after queued publication.                          |
-| `users`            | None            | Admins              | Changed account IDs.                                                                                                       |
-| `me`               | None            | Affected user       | That user's ID when account facts change.                                                                                  |
-| `sessions`         | None            | Affected user       | Session IDs on login, revocation or detected expiry.                                                                       |
-| `preferences`      | None            | Affected user       | Changed preference keys after a saved update.                                                                              |
-| `saved-queue`      | None            | Affected user       | `"*"` after a saved client queue write. Refetch `/me/queue`.                                                               |
-| `personal`         | None            | Affected user       | Catalog item IDs after a native star, unstar or rating write. Refetch the affected detail and listings.                    |
-| `bookmarks`        | None            | Affected user       | Song IDs after a native bookmark write or deletion. Refetch `/me/bookmarks`.                                               |
+| Name               | Aspect          | Audience            | Payload and trigger                                                                                                           |
+| ------------------ | --------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `players`          | `list`          | All signed-in users | Player IDs on create, rename, delete or default change. Refetch the list (a default change affects other rows too).           |
+| `players`          | `state`         | All                 | Player IDs on transport, position anchor, current item or default changes.                                                    |
+| `players`          | `options`       | All                 | Player IDs on playback mode writes, shuffle method changes on shuffled players, copied modes or default changes.              |
+| `players`          | `volume`        | All                 | Player IDs on player/speaker level or default changes.                                                                        |
+| `queue`            | None            | All                 | Player IDs on queue edits, changed media facts or queue version, or default changes.                                          |
+| `speakers`         | None            | All                 | Broad output invalidation, e.g. discovery, configuration, membership, pairing or preparation changes.                         |
+| `now-playing`      | None            | All                 | Broad household view invalidation: client reports, expiry, current item/clock/attribution or displayed speaker changes.       |
+| `libraries`        | `catalog`       | Affected readers    | Broad catalog invalidation: committed catalog, library source, order, reference facts, radio, playlist or podcast changes.    |
+| `playlists`        | None            | Visible readers     | Playlist IDs after creation, edits or deletion. Public before or after the write: all. Otherwise: owner and admins.           |
+| `radio-stations`   | None            | All                 | Station IDs on creation, edits, deletion or artwork changes.                                                                  |
+| `podcasts`         | None            | All                 | Channel IDs on subscription, refresh completion or failure, download status or artwork changes, and removal.                  |
+| `podcast-episodes` | None            | All                 | Episode IDs for download or deletion changes; broad invalidation for channel-wide changes.                                    |
+| `shares`           | None            | Owner and admins    | Share IDs on creation, update or deletion.                                                                                    |
+| `libraries`        | `configuration` | Admins              | Source IDs when library configuration or scan availability changes.                                                           |
+| `scans`            | None            | Admins              | Broad scan start, progress and finish invalidations.                                                                          |
+| `hats`             | None            | Admins              | Broad installed/active hat registry change.                                                                                   |
+| `settings`         | None            | Admins              | Changed setting keys.                                                                                                         |
+| `plugins`          | None            | Admins              | Changed plugin IDs, including lifecycle state changes.                                                                        |
+| `proposals`        | None            | Admins              | Proposal IDs on lookup results, review decisions and terminal publication failure; broad invalidation on publication success. |
+| `users`            | None            | Admins              | Changed account IDs.                                                                                                          |
+| `me`               | None            | Affected user       | That user's ID when account facts change.                                                                                     |
+| `sessions`         | None            | Affected user       | Session IDs on login, revocation or detected expiry.                                                                          |
+| `preferences`      | None            | Affected user       | Changed preference keys after a saved update.                                                                                 |
+| `saved-queue`      | None            | Affected user       | `"*"` after a saved client queue write. Refetch `/me/queue`.                                                                  |
+| `personal`         | None            | Affected user       | Catalog item IDs after a native star, unstar or rating write. Refetch the affected detail and listings.                       |
+| `bookmarks`        | None            | Affected user       | Song IDs after a native bookmark write or deletion. Refetch `/me/bookmarks`.                                                  |
 
 ## Endpoint reference
 
@@ -2961,6 +2962,12 @@ type Proposal = {
   details: Record<string, JSONValue>;
   foundAtMs: number;
   decidedAtMs: number | null;
+  publication: {
+    state: 'none' | 'pending' | 'failed';
+    error: { code: string; message: string } | null;
+    attempts: number;
+    updatedAtMs: number | null;
+  };
 };
 ```
 
@@ -2971,6 +2978,15 @@ photo, or `null` when there is no servable image. Resolve it against the URL of
 the response that contains it. `details` contains source-specific evidence and payload
 data. For lyrics, index `details.lyrics.entries` in its stored order, or use
 index 0 for a single local `details.lyrics.entry`.
+
+When `proposal-publication-status` is advertised, `publication` reports the
+durable lyrics, cover art, or artist photo job for this proposal. `pending`
+covers queued, active, and retry-scheduled work; `attempts` is the number of
+attempts started for the current job and `updatedAtMs` is its last update time.
+`failed` is terminal, with error code `publication_failed`; the server logs
+contain diagnostic details. With no job or after success, status is `none`
+with zero attempts and null error and timestamp. Proposals that do not queue
+publication always report `none`.
 
 #### `GET /api/v1/admin/proposals`
 
@@ -3006,7 +3022,11 @@ become `accepted` when their publication job is queued. A lyrics subset can
 have a different proposal ID and includes `details.selectedFrom` with the
 original ID. Follow the returned ID: lyrics remain `open` until publication
 succeeds, then become `accepted`. Unknown ID: 404 `not_found`. Emits
-`proposals` and a catalog invalidation.
+`proposals` and a catalog invalidation. Accepting while the requested proposal
+or the selected subset is still publishing returns 409 `publication_pending`.
+After terminal failure, a new accept can queue another job. Terminal failure
+emits an admin `proposals` invalidation for the accepted proposal ID (the
+returned ID when accepting a subset).
 
 #### `POST /api/v1/admin/proposals/{id}/reject`
 

@@ -1,7 +1,11 @@
 import type { Store } from './store/index.ts';
 import type { Notify } from './notify.ts';
 import { lyricsCollectionHash, LyricsSelectionError } from './lyrics.ts';
-import { type Candidate, CandidateNotFoundError } from './store/candidates.ts';
+import {
+  type Candidate,
+  CandidateNotFoundError,
+  type CandidateWithPublication,
+} from './store/candidates.ts';
 import { candidateImagePath, imageContentType } from './images.ts';
 import { scopedLog } from './logging.ts';
 import {
@@ -24,6 +28,12 @@ export function createDecisions(
 
   async function get(id: string): Promise<Candidate> {
     const candidate = await store.candidates.byId(id);
+    if (!candidate) throw new CandidateNotFoundError();
+    return candidate;
+  }
+
+  async function getProposal(id: string): Promise<CandidateWithPublication> {
+    const candidate = await store.candidates.proposal(id);
     if (!candidate) throw new CandidateNotFoundError();
     return candidate;
   }
@@ -81,7 +91,9 @@ export function createDecisions(
     }
   }
 
-  function notifyDecision(candidate: Candidate): Candidate {
+  function notifyDecision(
+    candidate: CandidateWithPublication,
+  ): CandidateWithPublication {
     options.notify?.emit(['library'], undefined, 'all');
     options.notify?.emit(
       ['proposals'],
@@ -92,7 +104,7 @@ export function createDecisions(
   }
 
   return {
-    get,
+    get: getProposal,
     hasImage,
     openImage,
     page(options: Parameters<Store['candidates']['page']>[0]) {
@@ -101,7 +113,7 @@ export function createDecisions(
     async accept(
       candidateId: string,
       selection: { lyricsEntries?: number[] } = {},
-    ): Promise<Candidate> {
+    ): Promise<CandidateWithPublication> {
       const candidate = await get(candidateId);
       if (candidate.kind !== 'lyrics' && 'lyricsEntries' in selection) {
         throw new LyricsSelectionError(
@@ -133,13 +145,8 @@ export function createDecisions(
       } else await materializeCandidate(store, candidate);
       return notifyDecision(await store.candidates.accept(candidateId));
     },
-    async reject(candidateId: string): Promise<Candidate> {
-      // Only write a known row using its canonical store ID.
-      const candidate = await get(candidateId);
-      const rejected = await store.candidates.setState(
-        candidate.id,
-        'rejected',
-      );
+    async reject(candidateId: string): Promise<CandidateWithPublication> {
+      const rejected = await store.candidates.reject(candidateId);
       if (!rejected) throw new CandidateNotFoundError();
       return notifyDecision(rejected);
     },
