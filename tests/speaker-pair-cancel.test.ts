@@ -17,21 +17,27 @@ async function setup() {
   let holdStart = false;
   let active!: {
     closed: boolean;
+    event: Parameters<AirplaySpawn>[0];
     receipt: NonNullable<Parameters<AirplaySpawn>[1]>;
   };
   const started = Promise.withResolvers<void>();
   const releaseStart = Promise.withResolvers<void>();
+  let closeGate: ReturnType<typeof Promise.withResolvers<boolean>> | undefined;
+  const closing = Promise.withResolvers<void>();
   const spawn: AirplaySpawn = (event, receipt) => {
-    const driver: typeof active = { closed: false, receipt: receipt! };
+    const driver: typeof active = { closed: false, event, receipt: receipt! };
     active = driver;
     return {
       transport: {
         send: () => Promise.resolve(),
         pcm: () => Promise.resolve(),
-        close() {
+        async close() {
           driver.closed = true;
           releaseStart.resolve();
-          return Promise.resolve();
+          closing.resolve();
+          if (closeGate && !(await closeGate.promise)) {
+            throw new Error('Fixture transport close failure');
+          }
         },
         cancelPcm() {},
         ownsSharedFeed: () => false,
@@ -67,12 +73,21 @@ async function setup() {
     state: async () => (await t.read('1')).airplay.pairing?.state ?? null,
     close: async () => {
       releaseStart.resolve();
+      closeGate?.resolve(true);
       await t.close();
       await Deno.remove(dir, { recursive: true });
     },
     holdStart: () => {
       holdStart = true;
       return started.promise;
+    },
+    holdClose: () => {
+      closeGate = Promise.withResolvers<boolean>();
+      return { seen: closing.promise, release: closeGate.resolve };
+    },
+    complete: () => {
+      active.event('credential', 'saved');
+      active.event('state', 'stopped');
     },
     submit: async () => {
       await response(await t.write('1', 'pin', 'POST', { pin: '1234' }), 202);
@@ -220,6 +235,37 @@ Deno.test('pairing keeps the receiver reserved after losing membership during co
   } finally {
     hold.restore();
     await receipt?.catch(() => {});
+    await t.close();
+  }
+});
+
+Deno.test('credential replacement joins the retirement of a completed pairing', async () => {
+  const t = await setup();
+  const close = t.holdClose();
+  let replacement: Promise<void> | undefined;
+  try {
+    await t.response(await t.write('1', 'pair'), 202);
+    await t.submit();
+    await t.receipt();
+    t.complete();
+    await close.seen;
+    assertEquals(await t.state(), 'complete');
+    const saved = Promise.withResolvers<void>();
+    replacement = t.changeCredentials('1', () => {
+      saved.resolve();
+      return Promise.resolve();
+    });
+    void replacement.catch(() => {});
+    await saved.promise;
+    close.release(false);
+    await assertRejects(
+      () => replacement!,
+      Error,
+      'Speaker session could not be released',
+    );
+  } finally {
+    close.release(true);
+    await replacement?.catch(() => {});
     await t.close();
   }
 });

@@ -270,6 +270,8 @@ export async function speakerConsumer(
     pair: (id: string) => boot.pair(id),
     retry: (id: string) => boot.retry(id),
     cancelPairing: (id: string) => boot.cancelPairing(id),
+    changeCredentials: (id: string, save: () => Promise<void>) =>
+      boot.changeCredentials(id, save),
     credentials,
     playback,
     credential,

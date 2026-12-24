@@ -142,6 +142,7 @@ interface PairingWork {
   stopped: boolean;
   commit?: Promise<PairingCommitResult>;
   interruption?: Promise<boolean | undefined>;
+  release?: Promise<boolean>;
   authority(): boolean;
   current(): boolean;
 }
@@ -324,7 +325,9 @@ export function createAirplayBoot(
     code?: string,
     idle = false,
   ) => {
-    if (pairings.get(id) !== work || work.controller.signal.aborted) return;
+    if (pairings.get(id) !== work || work.controller.signal.aborted) {
+      return work.release;
+    }
     // A terminal cleanup view may publish while close is joining, but can
     // never overwrite a successor endpoint/membership/challenge.
     const publish = work.authority();
@@ -335,6 +338,25 @@ export function createAirplayBoot(
         ? { error: { code, message: 'Speaker pairing did not complete' } }
         : {}),
     };
+    const transport = work.transport;
+    work.transport = undefined;
+    if (transport) {
+      // Install the barrier before abort or publication can synchronously
+      // reenter admission. Every finisher of this attempt joins its close.
+      const closing = Promise.resolve().then(() => transport.close()).then(
+        () => true,
+        () => {
+          blocked.add(id);
+          return false;
+        },
+      );
+      work.release = closing;
+      retiring.set(id, closing);
+      void closing.then(() => {
+        if (retiring.get(id) === closing) retiring.delete(id);
+        reconcile();
+      });
+    }
     work.controller.abort();
     clearTimeout(work.timer);
     if (publish) {
@@ -348,20 +370,7 @@ export function createAirplayBoot(
         });
       } else publishPairing(id, work);
     }
-    const transport = work.transport;
-    work.transport = undefined;
-    if (transport) {
-      const closing = transport.close().then(() => true).catch(() => {
-        blocked.add(id);
-        return false;
-      });
-      retiring.set(id, closing);
-      void closing.then(() => {
-        if (retiring.get(id) === closing) retiring.delete(id);
-        reconcile();
-      });
-      return closing;
-    }
+    return work.release;
   };
   const finishPairing = (
     id: string,
@@ -388,7 +397,11 @@ export function createAirplayBoot(
   };
   const cancelPairing = (id: string) => {
     const work = pairings.get(id);
-    if (work) return finishPairing(id, work, 'cancelled');
+    // Terminal work is no longer an active attempt. The caller can join the
+    // existing retirement, without attaching to a settled credential commit.
+    if (work && !work.controller.signal.aborted) {
+      return finishPairing(id, work, 'cancelled');
+    }
   };
   // Reservation, receipt flags and timeout have one lifetime. Identity guards
   // keep a stale async exit from releasing a later challenge's attempt.
