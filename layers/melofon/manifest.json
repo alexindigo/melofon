@@ -13,6 +13,12 @@
       "default": 500,
       "description": "Maximum number of records per native catalog page"
     },
+    "songs.batchMaxIds": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 200,
+      "description": "Maximum number of song IDs per native batch lookup"
+    },
     "melofon.queuePageRecords": {
       "type": "integer",
       "minimum": 1,

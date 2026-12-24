@@ -25,6 +25,7 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
       'api',
       'hats',
       'listens',
+      'songsBatchMaxIds',
       'startedAtMs',
       'uptimeMs',
       'version',
@@ -58,9 +59,14 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
         'downloads',
         'admin-users-delete',
         'proposals',
+        'songs-batch',
       ],
     });
     assertEquals(status.api, basic.api);
+    assertEquals(basic.songsBatchMaxIds, 200);
+    await f.state.set('songs.batchMaxIds', '37');
+    const { server: updated } = await (await f.get(base, reader)).json();
+    assertEquals(updated.songsBatchMaxIds, 37);
     assertEquals(status.startedAtMs, basic.startedAtMs);
     assert(status.uptimeMs >= basic.uptimeMs);
     assertEquals(status.hats.failed, ['bad']);

@@ -34,6 +34,7 @@ import {
 } from './collection-reads.ts';
 import type { Clock, EventBus } from './events.ts';
 import { createSearch } from './search.ts';
+import { createSongResolver } from './song-resolver.ts';
 import { createState, type StateFactory } from './state.ts';
 
 export type { LibraryScope } from './catalog-query.ts';
@@ -103,6 +104,7 @@ export function createCatalog(ports: {
   server(): Server | null;
   account(): Me | null;
   seed(): string;
+  onSongsInvalidated?(): void;
   factory?: StateFactory;
 }) {
   const { api, artwork } = ports;
@@ -112,6 +114,7 @@ export function createCatalog(ports: {
     pending: new Map<string, AbortController>(),
   });
   let generation: number | null = null;
+  const songResolver = createSongResolver({ ...ports, resolve: resolveSong });
 
   function resolveSong(
     song: Song,
@@ -136,8 +139,13 @@ export function createCatalog(ports: {
     return createPager<T>(factory, api, watch);
   }
 
-  async function refresh(): Promise<void> {
+  async function refresh(catalogChanged = false): Promise<void> {
     if (generation !== api.generation) return;
+    songResolver.invalidate();
+    ports.onSongsInvalidated?.();
+    // The artwork cache already observes library catalog events. Other
+    // refreshes must also notify mounted artwork readers of the new epoch.
+    if (!catalogChanged) artwork.invalidateSongs();
     await Promise.all([...watchers.keys()].map((read) => read()));
   }
 
@@ -159,6 +167,7 @@ export function createCatalog(ports: {
 
   function reset(): void {
     generation = null;
+    songResolver.invalidate();
     for (const request of personalWrites.state.pending.values()) {
       request.abort();
     }
@@ -336,15 +345,6 @@ export function createCatalog(ports: {
     return generatedSongs(`${mediaPath(kind, id)}/mix`, libraryIds, signal);
   }
 
-  async function song(id: string, signal?: AbortSignal): Promise<Song> {
-    const admission = artwork.capture(signal);
-    const { data, url } = await api.request<{ song: Song }>(
-      mediaPath('song', id),
-      { signal },
-    );
-    return resolveSong(data.song, url, admission);
-  }
-
   function songPlaylists(id: string): PageReader<Playlist> {
     return browse(
       `${mediaPath('song', id)}/playlists`,
@@ -462,11 +462,12 @@ export function createCatalog(ports: {
   }
 
   const releaseChanges = ports.events.onChanged(function invalidate(changes) {
-    if (changes.personal || changes.libraries?.aspects.includes('catalog')) {
-      void refresh();
+    const catalogChanged = changes.libraries?.aspects.includes('catalog');
+    if (changes.personal || catalogChanged) {
+      void refresh(catalogChanged);
     }
   });
-  const releaseReconnect = ports.events.onReconnect(refresh);
+  const releaseReconnect = ports.events.onReconnect(() => refresh());
 
   function dispose(): void {
     reset();
@@ -492,7 +493,7 @@ export function createCatalog(ports: {
     artistAlbums,
     artistInfo,
     topSongs,
-    song,
+    song: songResolver.read,
     songPlaylists,
     playlistSongs,
     mix,

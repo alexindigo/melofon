@@ -336,6 +336,10 @@ export interface CatalogReads {
   getSongSnapshot(
     id: string,
   ): Promise<{ song: SongRow | null; revision: string }>;
+  songsSnapshot(ids: readonly string[]): Promise<{
+    rows: SongRow[];
+    revision: string;
+  }>;
   /** Bounded eligible songs, exact pre-page total and revision in one slot. */
   songsPage(opts: SongPageOptions): Promise<{
     index?: CatalogIndexEntry[];
@@ -519,8 +523,11 @@ const SONG_SELECT = `
 export async function catalogSongRows(
   q: Queries,
   tail: string,
+  bindings?: string[],
 ): Promise<SongRow[]> {
-  return (await q.all<SongSqlRow>(`${SONG_SELECT} ${tail}`)).map(songOf);
+  return (await q.all<SongSqlRow>(`${SONG_SELECT} ${tail}`, bindings)).map(
+    songOf,
+  );
 }
 
 interface AlbumSqlRow {
@@ -1421,11 +1428,8 @@ function catalogReads(
     },
 
     async getSong(id) {
-      const res = await q.all(
-        `${SONG_SELECT} WHERE f.id = ${esc(id)}`,
-      );
-      const row = (res as unknown as SongSqlRow[])[0];
-      return row ? songOf(row) : null;
+      const [row] = await catalogSongRows(q, `WHERE f.id = ${esc(id)}`);
+      return row ?? null;
     },
 
     async getSongSnapshot(id) {
@@ -1433,6 +1437,16 @@ function catalogReads(
         song: await catalogReads(q).getSong(id),
         revision: await catalogRevision(q),
       };
+    },
+
+    async songsSnapshot(ids) {
+      // Like getSong, read the live files catalog, not historical identities.
+      const rows = ids.length === 0 ? [] : await catalogSongRows(
+        q,
+        `WHERE f.id IN (${ids.map(() => '?').join(', ')})`,
+        [...ids],
+      );
+      return { rows, revision: await catalogRevision(q) };
     },
 
     songsPage: (opts) => songPage(opts),
@@ -1887,6 +1901,8 @@ function createCatalogReadStore(engine: Engine): CatalogReads {
     getSong: (id) => engine.exclusive((q) => catalogReads(q).getSong(id)),
     getSongSnapshot: (id) =>
       engine.exclusive((q) => catalogReads(q).getSongSnapshot(id)),
+    songsSnapshot: (ids) =>
+      engine.exclusive((q) => catalogReads(q).songsSnapshot(ids)),
     songsPage: (opts) =>
       engine.exclusive((q) => catalogReads(q).songsPage(opts)),
     videosPage: (opts) =>

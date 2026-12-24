@@ -640,6 +640,10 @@ export interface HatContext {
       getSongSnapshot(
         id: string,
       ): Promise<{ song: SongRow | null; revision: string }>;
+      songsSnapshot(ids: readonly string[]): Promise<{
+        rows: SongRow[];
+        revision: string;
+      }>;
       songsPage(opts: SongPageOptions): Promise<{
         index?: CatalogIndexEntry[];
         rows: SongRow[];

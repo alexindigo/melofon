@@ -79,6 +79,9 @@ Deno.test('household target exposes the live player, server clock and queue', as
   const queue = createQueue({
     ...fixture,
     covers: createArtworkCache(fixture),
+    readSong() {
+      throw new Error('Unexpected song lookup');
+    },
   });
   let clockOffset = 100;
   const target = createPlayersTarget(players, queue, () => clockOffset);

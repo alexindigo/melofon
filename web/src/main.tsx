@@ -227,6 +227,7 @@ function mountApp(): void {
     server: () => session.state.server,
     account: () => session.state.me,
     seed: () => randomSeed,
+    onSongsInvalidated: () => local.invalidateSongs(),
   });
   const players = createPlayers({
     api,
@@ -291,6 +292,7 @@ function mountApp(): void {
     events,
     factory: solidState,
     covers,
+    readSong: catalog.song,
   });
   const speakers = createSpeakers({
     api,

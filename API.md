@@ -143,7 +143,7 @@ embedded status diagnostics are not always API error envelopes.
 - Instants are Unix milliseconds in fields ending in `AtMs` (for example,
   `createdAtMs`). Durations and positions ending in `Ms` are relative.
   Calendar metadata such as `releaseDate` is not an instant. Stream offsets
-  in seconds are called out at the route.
+  use `startMs` in milliseconds with one-second precision.
 - Native JSON responses default to `Cache-Control: private, no-store`
   unless an endpoint sets a more specific policy.
 - **Catalog cache** below means a weak `ETag` and
@@ -189,6 +189,8 @@ those routes are available at runtime.
 
 `"admin-users-delete"` advertises account deletion.
 `"proposals"` advertises lookup proposal review.
+`songs-batch` advertises batch lookup by song ID; `server.songsBatchMaxIds`
+in `GET /api/v1/server` gives the current request cap.
 
 ## Events
 
@@ -804,6 +806,20 @@ empty list for that category. Catalog cache.
 200 `Page & {songs: Song[], ignoredArticles: string[] | null, index:
 IndexEntry[] | null}`. Catalog cache.
 Both personal filters apply before paging and indexing and can be combined.
+
+With `songs-batch` advertised, pass `ids` instead of browse options:
+`GET /api/v1/songs?ids=<id>,<id>,...`. Supply 1 through
+`songs.batchMaxIds` IDs (default 200, counting duplicates). `ids` is a
+single comma-separated parameter and cannot be combined with pagination,
+sorting, indexing, `libraryId`, or any other browse option. Empty items
+and repeated `ids` parameters give 400 `invalid_field` for `ids`. An
+over-cap request also includes the current `details.limit`. A conflicting
+browse option gives 400 `invalid_field` naming that option.
+
+200 `{songs: Song[], missingIds: string[]}`. `songs` contains one entry in
+request order for each occurrence visible to the caller, using the same
+visibility as the song detail route. `missingIds` contains unknown or
+invisible IDs in first-occurrence order, without duplicates. Catalog cache.
 
 #### `GET /api/v1/songs/{id}`
 
@@ -3125,6 +3141,7 @@ empty array. Reset an override with `value: null`.
 | `preferences.uiMaxBytes`       | integer 2-65536                                                                       | 65536                       | Serialized UTF-8 byte quota for one account's `ui.*` preferences.                                                                                                                                                         |
 | `melofon.browsePageRecords`    | integer >= 1                                                                          | 50                          | Default native catalog page size, capped by `melofon.browseMaxPageRecords`.                                                                                                                                               |
 | `melofon.browseMaxPageRecords` | integer >= 1                                                                          | 500                         | Maximum native catalog page size.                                                                                                                                                                                         |
+| `songs.batchMaxIds`            | integer >= 1                                                                          | 200                         | Maximum song IDs (including duplicates) per native batch lookup.                                                                                                                                                          |
 | `melofon.queuePageRecords`     | integer >= 1                                                                          | 50                          | Default native player queue page size, capped by `melofon.queueMaxPageRecords`.                                                                                                                                           |
 | `melofon.queueMaxPageRecords`  | integer >= 1                                                                          | 500                         | Maximum native player queue page size.                                                                                                                                                                                    |
 | `melofon.logPageRecords`       | integer 1-1000                                                                        | 1000                        | Default records per native log page.                                                                                                                                                                                      |
