@@ -402,10 +402,55 @@ export async function verifySpeakerManagement(
   );
   assertEquals((await details()).playerId, other.id);
   await f.capture('speaker-transfer');
-  await button(f, 'Move speaker', kitchen);
+  const { player: newOwner } = await f.request<{ player: PlayerSummary }>(
+    '/players',
+    'POST',
+    { name: 'Terrace' },
+  );
+  await browser.evaluate(`(() => {
+    const original = window.fetch;
+    const fixture = window.transferFixture = { attempts: [], restore() { window.fetch = original; } };
+    const target = ${q(`${f.base}/players/${player.id}${path}`)};
+    const next = ${q(`${f.base}/players/${newOwner.id}${path}`)};
+    window.fetch = async (input, init) => {
+      if (init?.method !== 'PUT' || new URL(input, location.href).pathname !== target) {
+        return original(input, init);
+      }
+      if (!fixture.attempts.length) {
+        const response = await original(next, { ...init, body: '{}' });
+        if (!response.ok) throw new Error('Fixture could not change the owner');
+      }
+      const response = await original(input, init);
+      fixture.attempts.push({ status: response.status, body: init.body ? JSON.parse(init.body) : null });
+      return response;
+    };
+  })()`);
+  try {
+    await button(f, 'Move speaker', kitchen);
+    await browser.poll('window.transferFixture.attempts.length === 1');
+    const attempts = () => browser.evaluate('window.transferFixture.attempts');
+    assertEquals(await attempts(), [
+      { status: 409, body: { expectedOwner: other.id } },
+    ]);
+    await f.text(
+      `${kitchen} .manager-confirm`,
+      `Move Kitchen from ${newOwner.name} to ${player.name}?`,
+    );
+    assertEquals((await details()).playerId, newOwner.id);
+    await f.capture('speaker-transfer-conflict');
+    await button(f, 'Move speaker', kitchen);
+    await browser.poll('window.transferFixture.attempts.length === 2');
+    assertEquals(await attempts(), [
+      { status: 409, body: { expectedOwner: other.id } },
+      { status: 200, body: { expectedOwner: newOwner.id } },
+    ]);
+  } finally {
+    await browser.evaluate('window.transferFixture.restore()');
+  }
   const attached = `${modal} .manager-section:first-of-type`;
   await f.text(attached, 'Kitchen');
   assertEquals((await details()).playerId, player.id);
+  await f.request(`/players/${newOwner.id}`, 'DELETE');
   const attachedKitchen = await speakerRow(f, 'Kitchen');
   await f.click(`${attachedKitchen} summary`);
   await choose(

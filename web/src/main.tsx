@@ -298,6 +298,7 @@ function mountApp(): void {
     api,
     events,
     factory: solidState,
+    featureAvailable: (feature) => hasFeature(session.state.server, feature),
     refreshPlayers: players.refreshAffected,
   });
   const householdTarget = createPlayersTarget(

@@ -19,3 +19,12 @@ export class SpeakerError extends Error {
     super(message);
   }
 }
+
+export class SpeakerOwnerConflictError extends Error {
+  override name = 'SpeakerOwnerConflictError';
+  readonly code = 'speaker_owner_conflict';
+
+  constructor(readonly owner: number | null) {
+    super('Speaker owner has changed');
+  }
+}

@@ -89,7 +89,17 @@ export function speakerRecovery(
   return 'retry';
 }
 
-export type AttachResult = { transferFrom: string } | undefined;
+export type AttachResult = { transferFrom: string | null } | undefined;
+
+function conflictingOwner(error: unknown): string | null | undefined {
+  if (
+    error instanceof ApiError && error.status === 409 &&
+    error.code === 'speaker_owner_conflict'
+  ) {
+    const owner = error.details?.owner;
+    if (owner === null || typeof owner === 'string') return owner;
+  }
+}
 
 interface SpeakersState {
   entries: SpeakerEntry[];
@@ -118,6 +128,7 @@ const empty: SpeakersState = {
 export function createSpeakers(ports: {
   api: ApiClient;
   events: Pick<EventBus, 'onChanged' | 'onReconnect'>;
+  featureAvailable(name: string): boolean;
   refreshPlayers(ids: readonly string[]): Promise<unknown>;
   factory?: StateFactory;
 }) {
@@ -247,18 +258,21 @@ export function createSpeakers(ports: {
     if (!current()) return;
     const at = generation;
     const applies = () => current() && at === generation;
+    let affected = players;
     if (speakerId) setRoomError(speakerId, null);
     try {
       await api.request(path, { ...options, priority: 'interactive' });
     } catch (error) {
       if (!applies()) return;
+      const owner = conflictingOwner(error);
+      if (owner && !players.includes(owner)) affected = [...players, owner];
       if (speakerId && isRoomError(error)) setRoomError(speakerId, error);
       else throw error;
     } finally {
       if (applies()) {
         await Promise.all([
           refresh(),
-          players.length && ports.refreshPlayers(players),
+          affected.length && ports.refreshPlayers(affected),
         ]);
       }
     }
@@ -271,23 +285,37 @@ export function createSpeakers(ports: {
   async function attach(
     playerId: string,
     id: string,
-    confirmedOwner?: string,
+    confirmedOwner?: string | null,
   ): Promise<AttachResult> {
     if (!current()) return;
     const at = generation;
-    const speaker = await detail(id);
-    if (!current() || generation !== at || speaker.playerId === playerId) {
-      return;
+    const applies = () => current() && generation === at;
+    const conditional = ports.featureAvailable('speaker-transfer-precondition');
+    let owner = confirmedOwner;
+    if (!conditional || owner === undefined) {
+      const speaker = await detail(id);
+      if (!applies() || speaker.playerId === playerId) return;
+      owner = speaker.playerId;
+      if (owner !== null && owner !== confirmedOwner) {
+        return { transferFrom: owner };
+      }
     }
-    if (speaker.playerId && speaker.playerId !== confirmedOwner) {
-      return { transferFrom: speaker.playerId };
+    try {
+      await mutate(
+        membership(playerId, id),
+        {
+          method: 'PUT',
+          ...(conditional && { body: { expectedOwner: owner } }),
+        },
+        id,
+        owner ? [playerId, owner] : [playerId],
+      );
+    } catch (error) {
+      if (!applies()) return;
+      const latest = conflictingOwner(error);
+      if (latest === undefined) throw error;
+      if (latest !== playerId) return { transferFrom: latest };
     }
-    await mutate(
-      membership(playerId, id),
-      { method: 'PUT' },
-      id,
-      speaker.playerId ? [playerId, speaker.playerId] : [playerId],
-    );
   }
 
   function detach(playerId: string, id: string): Promise<void> {

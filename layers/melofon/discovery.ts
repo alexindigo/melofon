@@ -13,6 +13,7 @@ export const apiIdentity = {
     'admin-users-delete',
     'proposals',
     'songs-batch',
+    'speaker-transfer-precondition',
   ] as readonly string[],
 } as const;
 

@@ -187,6 +187,77 @@ function assertUnchangedStoppedPlayer(
   assertEquals(actual, { ...before, positionAtMs: actual.positionAtMs });
 }
 
+Deno.test('speaker transfer checks the observed owner atomically', async () => {
+  const t = await setup();
+  try {
+    const { credential } = await t.f.login('bearer');
+    const from = String((await t.players.create('Kitchen')).id);
+    const left = String((await t.players.create('Office')).id);
+    const right = String((await t.players.create('Library')).id);
+    const speaker = '/api/v1/speakers/room';
+    const member = (id: string) => `/api/v1/players/${id}/speakers/room`;
+    const owner = async () =>
+      (await t.read(speaker, credential)).speaker.playerId;
+    const put = (id: string, body?: unknown) =>
+      t.f.json(member(id), 'PUT', body, credential);
+    const conflict = async (response: Response, owner: string | null) => {
+      assertEquals(response.status, 409, await response.clone().text());
+      const { code, details } = await response.json();
+      assertEquals({ code, details }, {
+        code: 'speaker_owner_conflict',
+        details: { owner },
+      });
+    };
+    await t.addSpeaker('room');
+    await conflict(await put(left, { expectedOwner: from }), null);
+    assertEquals(await owner(), null);
+    const initial = await put(from, { expectedOwner: null });
+    assertEquals(initial.status, 200, await initial.text());
+    await conflict(await put(left, { expectedOwner: null }), from);
+    assertEquals(await owner(), from);
+
+    const targets = [left, right];
+    const results = await Promise.all(
+      targets.map((id) => put(id, { expectedOwner: from })),
+    );
+    assertEquals(results.map((r) => r.status).sort(), [200, 409]);
+    const winner = targets[results.findIndex((r) => r.ok)];
+    await conflict(results.find((r) => !r.ok)!, winner);
+    await results.find((r) => r.ok)!.body?.cancel();
+    assertEquals(await owner(), winner);
+    assertEquals(
+      [from, ...targets].filter((id) => t.players.members(Number(id)).length),
+      [winner],
+    );
+    await t.persistence.drain();
+    assertEquals(
+      (await t.f.store.speakers.loadMemberships()).map((row) =>
+        String(row.playerId)
+      ),
+      [winner],
+    );
+
+    for (const expectedOwner of [1, '', '01', {}]) {
+      const invalid = await put(from, { expectedOwner });
+      assertEquals(invalid.status, 400);
+      const { code, details } = await invalid.json();
+      assertEquals({ code, details }, {
+        code: 'invalid_field',
+        details: { field: 'expectedOwner' },
+      });
+    }
+    assertEquals(await owner(), winner);
+    const legacy = await t.f.request(member(from), {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${credential}` },
+    });
+    assertEquals(legacy.status, 200, await legacy.text());
+    assertEquals(await owner(), from);
+  } finally {
+    await t.close();
+  }
+});
+
 Deno.test('player PATCH leaves every field unchanged when shuffle is superseded', async () => {
   const t = await setup();
   const entered = Promise.withResolvers<void>();

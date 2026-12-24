@@ -1,7 +1,11 @@
 import type { JSX } from '@solidjs/web';
 import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import { playerMessage } from '../../client/library-display.ts';
-import { isSpeaker, speakerRecovery } from '../../client/speakers.ts';
+import {
+  type AttachResult,
+  isSpeaker,
+  speakerRecovery,
+} from '../../client/speakers.ts';
 import type { ConnectionStrategy, SpeakerEntry } from '../../protocol/types.ts';
 import { type Management, useApp } from '../context.ts';
 import { Button } from '../primitives/Button.tsx';
@@ -39,7 +43,7 @@ function SpeakerSettings(props: {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
   const [password, setPassword] = createSignal('');
-  const [transfer, setTransfer] = createSignal<string>();
+  const [transfer, setTransfer] = createSignal<AttachResult>();
   const [forget, setForget] = createSignal(false);
   let attachButton: HTMLButtonElement | undefined;
   let keepButton: HTMLButtonElement | undefined;
@@ -71,12 +75,12 @@ function SpeakerSettings(props: {
     done?.();
   }
 
-  function attach(confirmedOwner?: string): void {
+  function attach(confirmedOwner?: string | null): void {
     const player = props.playerId;
     if (!player) return;
     void run(async () => {
       const result = await speakers.attach(player, id(), confirmedOwner);
-      setTransfer(result?.transferFrom);
+      setTransfer(result);
     }, () => {
       if (transfer()) keepButton?.focus({ preventScroll: true });
     });
@@ -140,13 +144,25 @@ function SpeakerSettings(props: {
         </Show>
       </div>
       <Show when={transfer()}>
-        {(from) => (
+        {(confirmation) => (
           <div class='manager-confirm'>
-            <p>
-              Move {name()} from {playerName(from())} to{' '}
-              {playerName(props.playerId!)}? It will stop playing in the other
-              player.
-            </p>
+            <Show
+              when={confirmation().transferFrom}
+              fallback={
+                <p>
+                  {name()} is no longer on another player. Attach it to{' '}
+                  {playerName(props.playerId!)}?
+                </p>
+              }
+            >
+              {(from) => (
+                <p>
+                  Move {name()} from {playerName(from())} to{' '}
+                  {playerName(props.playerId!)}? It will stop playing in the
+                  other player.
+                </p>
+              )}
+            </Show>
             <div class='manager-actions'>
               <button
                 ref={keepButton}
@@ -158,14 +174,16 @@ function SpeakerSettings(props: {
                   attachButton?.focus({ preventScroll: true });
                 }}
               >
-                Keep there
+                {confirmation().transferFrom ? 'Keep there' : 'Keep unassigned'}
               </button>
               <Button
                 variant='primary'
                 disabled={busy()}
-                onClick={() => attach(from())}
+                onClick={() => attach(confirmation().transferFrom)}
               >
-                Move speaker
+                {confirmation().transferFrom
+                  ? 'Move speaker'
+                  : 'Attach speaker'}
               </Button>
             </div>
           </div>

@@ -443,7 +443,12 @@ export interface HatContext {
       delete(id: number): Promise<void>;
       setDefault(id: number): Promise<void>;
       members(id: number): { id: string; name: string; linked?: boolean }[];
-      join(id: number, speakerId: string, source?: Source): Promise<void>;
+      join(
+        id: number,
+        speakerId: string,
+        source?: Source,
+        expectedOwner?: number | null,
+      ): Promise<void>;
       leave(id: number, speakerId: string, source?: Source): Promise<void>;
       setLinked(
         id: number,

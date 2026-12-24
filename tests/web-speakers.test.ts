@@ -39,11 +39,13 @@ function speaker(active: SpeakerPairing | null = null): Speaker {
   } as Speaker;
 }
 
-async function setup() {
+async function setup(transferPrecondition = false) {
   const fixture = playbackFixture();
   const refreshed: (readonly string[])[] = [];
   const speakers = createSpeakers({
     ...fixture,
+    featureAvailable: (name) =>
+      name === 'speaker-transfer-precondition' && transferPrecondition,
     refreshPlayers(ids) {
       refreshed.push(ids);
       return Promise.resolve();
@@ -73,11 +75,47 @@ Deno.test('Web speakers join membership, confirm exclusive transfer, refresh bot
   const transfer = speakers.attach('home', 'room', 'old');
   take(entry).reply({ speaker: speaker() });
   await settled();
-  take(`/players/home${entry}`, 'PUT').reply({ speaker: member });
+  const write = take(`/players/home${entry}`, 'PUT');
+  assertEquals(write.options.body, undefined);
+  write.reply({ speaker: member });
   await settled();
   take(inventory).reply({ speakers: [{ ...speaker(), playerId: 'home' }] });
   await transfer;
   assertEquals(refreshed, [['home', 'old']]);
+});
+
+Deno.test('Web transfer sends only the confirmed owner and does not replay on conflict', async () => {
+  const { speakers, refreshed, take, calls } = await setup(true);
+  const membership = `/players/home${entry}`;
+  const check = speakers.attach('home', 'room');
+  take(entry).reply({ speaker: speaker() });
+  assertEquals(await check, { transferFrom: 'old' });
+  assertEquals(calls.length, 0);
+
+  const transfer = speakers.attach('home', 'room', 'old');
+  const write = take(membership, 'PUT');
+  assertEquals(write.options.body, { expectedOwner: 'old' });
+  write.reject(
+    new ApiError(409, {
+      code: 'speaker_owner_conflict',
+      message: 'Speaker owner has changed',
+      details: { owner: null },
+    }),
+  );
+  await settled();
+  const unassigned = { ...speaker(), playerId: null };
+  take(inventory).reply({ speakers: [unassigned] });
+  assertEquals(await transfer, { transferFrom: null });
+  assertEquals(refreshed, [['home', 'old']]);
+  assertEquals(calls.length, 0);
+
+  const confirmed = speakers.attach('home', 'room', null);
+  const next = take(membership, 'PUT');
+  assertEquals(next.options.body, { expectedOwner: null });
+  next.reply({});
+  await settled();
+  take(inventory).reply({ speakers: [{ ...speaker(), playerId: 'home' }] });
+  await confirmed;
 });
 
 Deno.test('Web room writes honor abilities, preserve link intent, and expose retryable room errors', async () => {
