@@ -6,6 +6,7 @@ import { createPlaybackSource } from '../src/playback-source.ts';
 import { catalogMedia, createQueueResolver } from '../src/queue-source.ts';
 import { httpRadio, icyBlock, type RadioReply } from './helpers/http-radio.ts';
 import { until } from './helpers/speaker-consumer.ts';
+import { fixturePcm } from './helpers/decoded-pcm.ts';
 
 const encode = (text: string) => new TextEncoder().encode(text);
 const resolve = createQueueResolver({
@@ -30,6 +31,59 @@ async function collect(pcm: AsyncIterable<Uint8Array> | null) {
   return bytes;
 }
 const signal = () => new AbortController().signal;
+
+Deno.test('an empty finite decoder attempt is retryable, not a disposal failure', async () => {
+  const server = httpRadio(() => ({ body: [encode('fixture')] }));
+  const samples = new Uint8Array([1, 2, 3, 4]);
+  let attempts = 0, released = 0;
+  const retries: string[] = [];
+  try {
+    const media = await urlMedia(`${server.origin}/finite`);
+    assert(media.facts.kind === 'web');
+    media.facts.mode = 'finite';
+    const sources = createPlaybackSource({
+      media: {
+        decodePcm: () => Promise.resolve(null),
+        decodeInputPcm(input) {
+          const attempt = ++attempts;
+          return Promise.resolve(fixturePcm((async function* () {
+            try {
+              if (attempt === 2) yield samples;
+            } finally {
+              await input.body.cancel();
+              await input.close();
+              released++;
+            }
+          })()));
+        },
+      },
+      radio: createRadioSource({ network: createNetwork() }),
+    });
+    const pcm = await sources.open(media, {
+      signal: signal(),
+      retry(reason) {
+        retries.push(reason);
+        assertEquals(released, 1, 'release the empty attempt before retry');
+        return Promise.resolve(true);
+      },
+    });
+    assert(pcm);
+    try {
+      const head = await pcm.next();
+      assert(!head.done);
+      assertEquals(head.value, samples);
+      pcm.accept(head.value, 1n);
+      assert((await pcm.next()).done && pcm.eof);
+      assertEquals(retries, ['decode-error']);
+      assertEquals([attempts, released], [2, 2]);
+    } finally {
+      await pcm.return();
+      await pcm.completion;
+    }
+  } finally {
+    await server.close();
+  }
+});
 
 Deno.test('finite playback PCM exposes decoder EOF while the read still owns cleanup', async () => {
   const reading = Promise.withResolvers<void>();

@@ -328,10 +328,12 @@ for (
     'slow cleanup',
     'failed cleanup',
     'shutdown during cleanup',
+    'late head during cleanup',
   ] as const
 ) {
   const stalled = phase === 'stalled read';
   const cleanupHeld = phase.endsWith('cleanup');
+  const lateHead = phase === 'late head during cleanup';
   test(
     `ready fade boundary: ${phase}`,
     async () => {
@@ -361,6 +363,9 @@ for (
           !path.endsWith('/source.wav'),
         crossfadeObserved: (record) => records.push(record),
         ...(cleanupHeld && {
+          async beforeDecode(path: string) {
+            if (lateHead && path.endsWith('/next-0.wav')) await resume.promise;
+          },
           async decoderReturn(path: string) {
             if (!path.endsWith('/source.wav')) return;
             cleanupStarted = true;
@@ -390,7 +395,7 @@ for (
           },
         }),
         async append(request, append) {
-          if (request.source === 1n || request.source === 2n) {
+          if (request.source === 2n || request.source === 1n && !lateHead) {
             await successor[Number(request.source) - 1].promise;
           }
           const receipt = await append(request);
@@ -443,7 +448,7 @@ for (
         if (cleanupHeld) {
           let underrun = false;
           await timelineUntil(
-            'accept mix before outgoing cleanup or native underrun',
+            'accept tail before outgoing cleanup or native underrun',
             async () => {
               if (!cleanupStarted) return false;
               if (mixAccepted) return true;
@@ -456,8 +461,12 @@ for (
           );
           assert(
             !underrun && mixAccepted,
-            'native must accept the mixed tail before cleanup is released',
+            'native must accept the tail before cleanup is released',
           );
+          if (lateHead) {
+            cleanup.resolve();
+            resume.resolve();
+          }
           if (phase === 'shutdown during cleanup') {
             // Wait for B to become the playing source: A's decoder is now
             // retired from playback but still owned by this player.
@@ -482,7 +491,7 @@ for (
         }
         const { sessions } = await stop.wait(20000);
         assertEquals(sessions.length, 1);
-        const expected = stalled
+        const expected = stalled || lateHead
           ? concatenate([parts[0], model(parts.slice(1), 441).pcm])
           : model(parts, 441).pcm;
         assertExactPcm(
@@ -491,15 +500,18 @@ for (
           'arrival with depleted reserve',
         );
         assertEquals(records.map((r) => [r.appliedFrames, r.reason]), [
-          stalled ? [0n, 'short-outgoing'] : [441n, 'applied'],
+          stalled || lateHead ? [0n, 'short-outgoing'] : [441n, 'applied'],
           [441n, 'applied'],
         ]);
         assertEquals(tailReleased, stalled);
         if (cleanupHeld) {
+          // No silence before A's tail ends. A deliberately late B may insert
+          // silence after A; arrival must still include every expected frame.
+          const through = lateHead ? aFrames : expected.length / 4;
           assertEquals(
             f.audio.epochs[0].ranges.filter((r) =>
               r.kind === 'underrun' &&
-              r.transportStart < BigInt(expected.length / 4)
+              r.transportStart < BigInt(through)
             ),
             [],
           );

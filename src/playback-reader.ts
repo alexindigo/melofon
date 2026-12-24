@@ -461,9 +461,13 @@ export function createPlaybackReader(deps: {
       // Before the first append there is no native input window. Spend at most
       // the held chunk's own playing time on another read, so ready startup PCM
       // cannot wait indefinitely while prompt decoders retain their fade tail.
-      const remaining = acceptedInput
-        ? await inputWindow() - performance.now()
-        : Number(body.hold.frames) * 1000 / 44100;
+      const deadline = acceptedInput
+        ? await inputWindow()
+        : performance.now() + Number(body.hold.frames) * 1000 / 44100;
+      const remaining = deadline - performance.now();
+      const untilDeadline = remaining > 0
+        ? wait(remaining, source)
+        : Promise.resolve();
       if (!settled && !pcm.eof && remaining > 0) {
         const signal = pcm.eofReached;
         const eof = Promise.withResolvers<void>();
@@ -471,7 +475,7 @@ export function createPlaybackReader(deps: {
         if (signal?.aborted) onEof();
         else signal?.addEventListener('abort', onEof, { once: true });
         try {
-          await Promise.race([pending, wait(remaining, source), eof.promise]);
+          await Promise.race([pending, untilDeadline, eof.promise]);
         } finally {
           signal?.removeEventListener('abort', onEof);
         }
@@ -479,15 +483,23 @@ export function createPlaybackReader(deps: {
       while (!settled && pcm.eof && owns(source)) {
         const readiness = fadeReadiness(body);
         if (readiness === true) return finishAtEof();
-        if (readiness === false) break;
-        // The candidate may become ready after EOF but before disposal ends.
-        // Do not tie that newly ready mix to the final read's cleanup receipt.
-        await Promise.race([pending, readiness]);
+        if (performance.now() >= deadline) break;
+        // A head may become ready after EOF. Give it only the time already
+        // budgeted for this read, even if the decoder is still being disposed.
+        const boundary = [pending, untilDeadline];
+        if (readiness === false) {
+          await Promise.race(boundary);
+          break;
+        }
+        const readinessChanged = await Promise.race([
+          ...boundary.map((event) => event.then(() => false)),
+          readiness.then(() => true),
+        ]);
+        if (!readinessChanged) break;
       }
-      if (!settled && !pcm.eof && owns(source)) {
-        // Retained PCM is still valid outgoing audio. A slow decoder cannot
-        // starve an established stream just to preserve a possible future fade.
-        // Known EOF means no more PCM is due; a pending cleanup is not a stall.
+      if (!settled && owns(source)) {
+        // No mix is ready. Spend the retained PCM before a slow read or
+        // disposal can starve native output.
         if (!await append(body, body.hold.take())) {
           return { done: true, value: undefined };
         }

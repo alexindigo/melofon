@@ -132,16 +132,20 @@ function ownPlaybackPcm(options: {
         try {
           while (true) {
             let reason: SourceOutcome = 'decode-error', failure: unknown;
-            let natural = false;
+            let natural = false, reading = false;
             try {
               if (!attempt && !await acquire()) {
                 await finish();
                 return { done: true, value: undefined };
               }
+              reading = true;
               const read = await attempt!.pcm.next();
+              reading = false;
               // A published EOF remains natural if its lease is retired
               // while this read is only joining cleanup.
-              if (!read.done || !attempt!.pcm.eof) signal.throwIfAborted();
+              if (!options.finite || !read.done || !attempt!.pcm.eof) {
+                signal.throwIfAborted();
+              }
               if (!read.done) {
                 if (read.value.length % 4) {
                   throw new Error('Incomplete PCM frame');
@@ -160,7 +164,7 @@ function ownPlaybackPcm(options: {
               }
               natural = true;
             } catch (error) {
-              if (options.finite && attempt?.pcm.eof) {
+              if (reading && options.finite && attempt?.pcm.eof) {
                 // An ended decoder cannot retry a disposal failure as input.
                 throw error;
               }
