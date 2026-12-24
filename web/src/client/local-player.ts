@@ -217,18 +217,6 @@ export function createLocalPlayer(ports: {
     }
     hydrate();
   }
-  async function playbackSong(id: string, owns: () => boolean): Promise<Song> {
-    while (true) {
-      const cache = reads;
-      try {
-        return await song(id);
-      } catch (error) {
-        // Catalog invalidation may overlap Play. Follow the fresh facts while
-        // this playback attempt still owns the same occurrence.
-        if (cache === reads || !owns()) throw error;
-      }
-    }
-  }
   function position(): number {
     if (live) return 0;
     const value = media
@@ -444,14 +432,28 @@ export function createLocalPlayer(ports: {
       if (!media) {
         await ports.capabilitiesReady();
         if (!owns()) return;
-        const [track, head] = await Promise.all([
-          playbackSong(entry.songId, owns),
-          api.request(`/songs/${encodeURIComponent(entry.songId)}/stream`, {
+        const head = await api.request(
+          `/songs/${encodeURIComponent(entry.songId)}/stream`,
+          {
             method: 'HEAD',
             priority: 'interactive',
             signal: read.signal,
-          }),
-        ]);
+          },
+        );
+        // Restore warms the song read. Commit only facts from the current
+        // catalog epoch, even if it changed while HEAD was in flight.
+        let track: Song;
+        while (true) {
+          if (!owns()) return;
+          const cache = reads;
+          try {
+            track = await song(entry.songId);
+          } catch (error) {
+            if (cache !== reads) continue;
+            throw error;
+          }
+          if (cache === reads) break;
+        }
         if (!owns()) return;
         const direct = head.headers.get('Accept-Ranges') === 'bytes';
         const durationMs = streamDurationMs(

@@ -139,10 +139,13 @@ export function createCatalog(ports: {
     return createPager<T>(factory, api, watch);
   }
 
-  async function refresh(): Promise<void> {
+  async function refresh(catalogChanged = false): Promise<void> {
     if (generation !== api.generation) return;
     songResolver.invalidate();
     ports.onSongsInvalidated?.();
+    // The artwork cache already observes library catalog events. Other
+    // refreshes must also notify mounted artwork readers of the new epoch.
+    if (!catalogChanged) artwork.invalidateSongs();
     await Promise.all([...watchers.keys()].map((read) => read()));
   }
 
@@ -459,11 +462,12 @@ export function createCatalog(ports: {
   }
 
   const releaseChanges = ports.events.onChanged(function invalidate(changes) {
-    if (changes.personal || changes.libraries?.aspects.includes('catalog')) {
-      void refresh();
+    const catalogChanged = changes.libraries?.aspects.includes('catalog');
+    if (changes.personal || catalogChanged) {
+      void refresh(catalogChanged);
     }
   });
-  const releaseReconnect = ports.events.onReconnect(refresh);
+  const releaseReconnect = ports.events.onReconnect(() => refresh());
 
   function dispose(): void {
     reset();

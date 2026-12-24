@@ -56,6 +56,14 @@ export function createArtworkCache(ports: {
     invalidate(true);
   }
 
+  function invalidateSongs(): void {
+    catalogSongs.clear();
+    for (const id of details.keys()) {
+      if (id.startsWith('song:')) details.delete(id);
+    }
+    store.update({ revision: store.state.revision + 1 });
+  }
+
   function capture(signal?: AbortSignal) {
     if (generation !== api.generation) reset();
     const at = api.generation;
@@ -80,7 +88,7 @@ export function createArtworkCache(ports: {
     const catalog = changes.libraries?.aspects.includes('catalog') ?? false;
     if (catalog || changes['radio-stations']) invalidate(catalog);
   });
-  return { reset, revision, catalogSong, known, capture };
+  return { reset, invalidateSongs, revision, catalogSong, known, capture };
 }
 
 export type ArtworkCache = ReturnType<typeof createArtworkCache>;

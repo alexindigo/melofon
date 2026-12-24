@@ -86,6 +86,7 @@ async function localQueueFixture(
   let interceptWrite:
     | ((request: Request, apply: () => void) => void)
     | undefined;
+  let interceptHead: ((request: Request) => void) | undefined;
   let playing = false;
   let audioUrl: string | undefined;
   let onAudioEvent!: (event: 'ended' | 'error') => void;
@@ -110,7 +111,8 @@ async function localQueueFixture(
         else apply();
       } else if (path === '/me/queue') request.reply({ version, queue });
       else if (options?.method === 'HEAD') {
-        request.reply(undefined, { 'Accept-Ranges': 'bytes' });
+        if (interceptHead) interceptHead(request);
+        else request.reply(undefined, { 'Accept-Ranges': 'bytes' });
       } else {
         if (path === '/me/playback') reports.push(options?.body);
         request.reply({ accepted: true });
@@ -190,6 +192,14 @@ async function localQueueFixture(
       interceptWrite = (request, apply) => writing.resolve({ request, apply });
       return writing.promise;
     },
+    holdHead() {
+      const head = Promise.withResolvers<Request>();
+      interceptHead = (request) => {
+        interceptHead = undefined;
+        head.resolve(request);
+      };
+      return head.promise;
+    },
     get currentIndex() {
       return saved.state.currentIndex;
     },
@@ -236,6 +246,34 @@ Deno.test('local song invalidation reloads current and visible rows without publ
       ['new b', 'new c'],
     );
     assertEquals(f.target.state.player?.state, 'stopped');
+  } finally {
+    f.dispose();
+  }
+});
+
+Deno.test('local playback uses refreshed song duration after a held stream HEAD', async () => {
+  let durationMs = 90000;
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    (id) => Promise.resolve({ ...song, id, durationMs }),
+  );
+  try {
+    await settled();
+    const head = f.holdHead();
+    const play = f.target.command('play');
+    f.clock.tick(150);
+    const request = await head;
+    await settled();
+    durationMs = 180000;
+    f.local.invalidateSongs();
+    await settled();
+    assertEquals(f.target.state.player?.durationMs, 180000);
+    request.reply(undefined, { 'Accept-Ranges': 'bytes' });
+    await play;
+    assertEquals(f.target.state.player?.state, 'playing');
+    assertEquals(f.target.state.player?.durationMs, 180000);
   } finally {
     f.dispose();
   }

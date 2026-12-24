@@ -508,18 +508,34 @@ async function verifyMountedCoverRefresh(f: CompactFixture) {
       }))
     }
   }))`;
+  const invalidatePersonal =
+    `window.librarySocket.dispatchEvent(new MessageEvent('message', {
+    data: ${
+      q(q({
+        type: 'changed',
+        events: { personal: { ids: [id], aspects: [] } },
+      }))
+    }
+  }))`;
   await browser.evaluate(`(() => {
     const original = window.fetch;
     const slot = document.querySelector(${
     q(image)
   }).closest('.playback-artwork');
-    window.coverProbe = { slot, restore: () => { window.fetch = original; } };
+    const probe = window.coverProbe = { slot, restore: () => { window.fetch = original; } };
     window.fetch = async (url, init) => {
-      const response = await original(url, init);
       const target = new URL(url, location.href);
       if (target.pathname !== ${q(songs)} ||
-          !target.searchParams.get('ids')?.split(',').includes(${q(id)}) ||
-          !response.ok) return response;
+          !target.searchParams.get('ids')?.split(',').includes(${q(id)})) {
+        return original(url, init);
+      }
+      if (!probe.held) {
+        probe.held = init.signal;
+        await new Promise(resolve => init.signal.addEventListener('abort', resolve, { once: true }));
+        throw init.signal.reason;
+      }
+      const response = await original(url, init);
+      if (!response.ok) return response;
       const data = await response.json();
       const song = data.songs.find(song => song.id === ${q(id)});
       const cover = new URL(song.artwork.url, response.url);
@@ -530,6 +546,9 @@ async function verifyMountedCoverRefresh(f: CompactFixture) {
   })()`);
   try {
     await browser.evaluate(invalidate);
+    await browser.poll('!!window.coverProbe.held');
+    await browser.evaluate(invalidatePersonal);
+    await browser.poll('window.coverProbe.held.aborted');
     await browser.poll(`(() => {
       const image = document.querySelector(${q(image)});
       return image?.naturalWidth > 0 && image.currentSrc.includes('v=cover-probe-new') &&
