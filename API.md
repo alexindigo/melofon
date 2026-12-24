@@ -191,6 +191,8 @@ those routes are available at runtime.
 `"proposals"` advertises lookup proposal review.
 `songs-batch` advertises batch lookup by song ID; `server.songsBatchMaxIds`
 in `GET /api/v1/server` gives the current request cap.
+`queue-move-relative` advertises relative queue moves and the current-entry
+precondition for positional moves.
 
 ## Events
 
@@ -2091,10 +2093,25 @@ nonnegative safe integer, as described in [Conventions](#conventions).
 
 #### `PATCH /api/v1/players/{id}/queue/items/{entryId}`
 
-**Signed in.** Move an occurrence. JSON `{position: number,
-expectedVersion?: number}`. `position` is the final zero-based index,
-a nonnegative safe integer clamped to the end. The ID, current item and
-playback position are preserved. 200 `{entry: QueueItem}`. Emits `queue`.
+**Signed in.** Move an occurrence. Send exactly one of `position` or `where`:
+
+- `{position: number, expectedVersion?: number, expectedCurrentEntryId?: string | null}`.
+  `position` is the final zero-based index, a nonnegative safe integer
+  clamped to the end. When the server advertises `queue-move-relative`,
+  `expectedCurrentEntryId` can be the observed `currentEntryId` from the
+  queue page, including `null` for no current entry. Playback can advance
+  without changing `version`. If either supplied precondition fails, the
+  move changes nothing and returns 409 `queue_conflict` with
+  `details.version` and, when `expectedCurrentEntryId` was supplied,
+  `details.currentEntryId` (string or null).
+- `{where: "next", expectedVersion?: number}` requires `queue-move-relative`.
+  Insert immediately after the current occurrence at the time of the move,
+  or at the head if none is current. `expectedVersion` is not needed to
+  move next. If the entry to move is itself current, its order is unchanged.
+  In random shuffle, this changes queue order, not the draw order.
+
+The check and move are atomic. The ID, current item and playback position are
+preserved. 200 `{entry: QueueItem}` includes the final position. Emits `queue`.
 
 #### `DELETE /api/v1/players/{id}/queue/items/{entryId}`
 
@@ -3371,7 +3388,10 @@ approval is always limited to hosts the plugin requested.
    not combine pages from different versions.
 2. Keep the occurrence's `entryId`, not its `songId` or current index.
    To move it, PATCH the item path with the final zero-based `position`
-   and the read `expectedVersion`. For DELETE on an item or the whole
+   and the read `expectedVersion`. With `queue-move-relative` advertised,
+   also send `expectedCurrentEntryId` from the same page for positional
+   moves, or use `{where: "next"}` to move after whichever item is current
+   when the edit applies. For DELETE on an item or the whole
    queue, pass `expectedVersion` in the query. On queue add and copy, pass it
    in the body to check the destination's version.
 3. On 409 `queue_conflict`, refetch and recalculate the edit against the

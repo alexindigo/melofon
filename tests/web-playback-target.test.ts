@@ -77,6 +77,7 @@ Deno.test('household target exposes the live player, server clock and queue', as
     remember() {},
   });
   const queue = createQueue({
+    server: () => null,
     ...fixture,
     covers: createArtworkCache(fixture),
     readSong() {

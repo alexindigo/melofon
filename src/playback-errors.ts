@@ -31,7 +31,16 @@ export class QueueLimitError extends PlaybackError {
 }
 
 export class QueueConflictError extends PlaybackError {
-  constructor(readonly version: number) {
-    super('queue_conflict', 'Queue version has changed');
+  constructor(
+    readonly version: number,
+    readonly currentEntryId?: number | null,
+    versionChanged = true,
+  ) {
+    super(
+      'queue_conflict',
+      versionChanged
+        ? 'Queue version has changed'
+        : 'Current queue entry has changed',
+    );
   }
 }

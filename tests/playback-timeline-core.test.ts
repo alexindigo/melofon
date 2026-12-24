@@ -666,7 +666,9 @@ test('stale expectedVersion neither mutates nor fences accepted future input', a
   try {
     const b = await f.next();
     f.sealed(b.source);
-    assertThrows(() => f.playback.queueMove(b.source.entryId, 2, 0));
+    assertThrows(() =>
+      f.playback.queueMove(b.source.entryId, 2, { expectedVersion: 0 })
+    );
     assertEquals(b.source.signal.aborted, false);
     assertEquals(f.primary.signal.aborted, false);
     assertEquals(f.playback.queueView().items.map((e) => e.id), [1, 2, 3]);

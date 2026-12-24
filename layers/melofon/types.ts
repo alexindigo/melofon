@@ -911,8 +911,11 @@ export interface PlayerPlayback {
   ): void | Promise<void>;
   queueMove(
     entryId: number,
-    position: number,
-    expectedVersion?: number,
+    destination: number | 'next',
+    preconditions?: {
+      expectedVersion?: number;
+      expectedCurrentEntryId?: number | null;
+    },
     source?: Source,
   ): PlayerQueueMoveResult | Promise<PlayerQueueMoveResult>;
   queueClear(source?: Source, expectedVersion?: number): void;

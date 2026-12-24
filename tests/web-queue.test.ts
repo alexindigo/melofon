@@ -10,7 +10,12 @@ import {
   queueRows,
 } from '../web/src/client/queue.ts';
 import { ApiError } from '../web/src/protocol/errors.ts';
-import type { QueueItem, QueuePage, Song } from '../web/src/protocol/types.ts';
+import type {
+  QueueItem,
+  QueuePage,
+  Server,
+  Song,
+} from '../web/src/protocol/types.ts';
 import {
   playbackFixture,
   settled,
@@ -55,11 +60,12 @@ Deno.test('Web playlist queue capture reads the complete household queue in orde
   assertEquals(fixture.calls.length, 0);
 });
 
-function queueFixture() {
+function queueFixture(features: string[] = []) {
   const fixture = playbackFixture();
   const covers = createArtworkCache(fixture);
   const queue = createQueue({
     ...fixture,
+    server: () => ({ api: { version: 1, features } } as Server),
     covers,
     async readSong(id, signal) {
       const { data, url } = await fixture.api.request<{ song: Song }>(
@@ -72,7 +78,10 @@ function queueFixture() {
   return { ...fixture, covers, queue };
 }
 
-function page(currentEntryId = 'current', version = 1): QueuePage {
+function page(
+  currentEntryId: string | null = 'current',
+  version = 1,
+): QueuePage {
   return {
     currentEntryId,
     version,
@@ -253,8 +262,8 @@ Deno.test('Web queue versioned move and clear, ID-only delete, and 409 reload wi
   assertEquals(fixture.calls.length, 0);
 });
 
-Deno.test('Web queue grip drops on a visible occurrence, with its actual position and original version', async () => {
-  const fixture = queueFixture();
+Deno.test('Web queue grip drops with the actual position and rendered version and current entry', async () => {
+  const fixture = queueFixture(['queue-move-relative']);
   const { queue } = fixture;
   const start = queue.show('home');
   const initial = page('current', 7);
@@ -271,7 +280,11 @@ Deno.test('Web queue grip drops on a visible occurrence, with its actual positio
   assertEquals(queue.beginDrag('duplicate'), true);
   const drop = queue.drop('target');
   const request = fixture.take(`${path}/items/duplicate`, 'PATCH');
-  assertEquals(request.options.body, { position: 8, expectedVersion: 7 });
+  assertEquals(request.options.body, {
+    position: 8,
+    expectedVersion: 7,
+    expectedCurrentEntryId: 'current',
+  });
   request.reject(new ApiError(409, { code: 'queue_conflict' }));
   await settled();
   fixture.take(first).reply({ ...initial, version: 8 });
@@ -279,6 +292,28 @@ Deno.test('Web queue grip drops on a visible occurrence, with its actual positio
   assertEquals(queue.drop('target'), undefined);
   assertEquals(fixture.calls.length, 0);
 });
+
+for (const advertised of [false, true]) {
+  Deno.test(`Web queue Move to next ${advertised ? 'uses the relative intent' : 'falls back to a versioned position'}`, async () => {
+    const fixture = queueFixture(advertised ? ['queue-move-relative'] : []);
+    const { queue } = fixture;
+    const shown = queue.show('home');
+    const initial = page(null, 7);
+    fixture.take(first).reply(initial);
+    await shown;
+    const result = queue.move('duplicate', 2, 'next');
+    const request = fixture.take(`${path}/items/duplicate`, 'PATCH');
+    assertEquals(
+      request.options.body,
+      advertised ? { where: 'next' } : { position: 2, expectedVersion: 7 },
+    );
+    request.reply(undefined);
+    await settled();
+    fixture.take(first).reply(initial);
+    assertEquals(await result, 'applied');
+    assertEquals(fixture.calls.length, 0);
+  });
+}
 
 for (const conflict of [false, true]) {
   Deno.test(`Web queue move waits for an invalidation that supersedes its ${conflict ? 'conflict' : 'success'} reread`, async () => {
