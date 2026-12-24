@@ -100,6 +100,21 @@ export function frameAt(
   }
 }
 
+/** An exclusive transport end is reached only after its final sample renders
+ * in the specified wire epoch. Neither a queued packet nor a later epoch counts. */
+export function transportEndPresented(
+  audio: Pick<ScheduledAudio, 'ranges'>,
+  epoch: number,
+  origin: number,
+  end: bigint,
+): boolean {
+  return end > 0n && !!frameAt(
+    audio,
+    epoch,
+    Number(BigInt.asUintN(32, BigInt(origin) + end - 1n)),
+  );
+}
+
 /** Receiver-clock instant by which audio the sender had presented at
  * `snapshotMs` must have rendered: the replay may place it up to its reported
  * clock uncertainty later. */
