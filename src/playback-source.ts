@@ -14,7 +14,10 @@ import { createReleaseSet, releaseOrThrow } from './releases.ts';
 export interface PlaybackPcm extends AsyncIterableIterator<Uint8Array> {
   readonly originFrame: bigint;
   readonly acceptedFrames: bigint;
+  /** Natural finite EOF can be known before the final read or cleanup settles. */
   readonly eof: boolean;
+  /** Wakes a pending read's consumer at EOF, not at resource release. */
+  readonly eofReached?: AbortSignal;
   /** Cleanup settlement only, never decoder EOF or scheduled sink completion. */
   readonly completion: Promise<void>;
   /** Report only the copied whole-frame prefix of this exact outstanding chunk.
@@ -93,11 +96,19 @@ function ownPlaybackPcm(options: {
   };
   const result: PlaybackPcm = Object.freeze({
     originFrame: options.originFrame,
+    get eofReached() {
+      return options.finite ? attempt?.pcm.eofReached : undefined;
+    },
     get acceptedFrames() {
       return acceptedFrames;
     },
     get eof() {
-      return eof;
+      // Reflect an active decoder's EOF even while its last next() is still
+      // closing. Live ends and empty retryable attempts are not source EOF.
+      return eof || (
+        options.finite && !signal.aborted &&
+        (!options.retry || decodedFrames > 0n) && attempt?.pcm.eof === true
+      );
     },
     completion: settled.promise,
     [Symbol.asyncIterator]() {
@@ -121,14 +132,20 @@ function ownPlaybackPcm(options: {
         try {
           while (true) {
             let reason: SourceOutcome = 'decode-error', failure: unknown;
-            let natural = false;
+            let natural = false, reading = false;
             try {
               if (!attempt && !await acquire()) {
                 await finish();
                 return { done: true, value: undefined };
               }
+              reading = true;
               const read = await attempt!.pcm.next();
-              signal.throwIfAborted();
+              reading = false;
+              // A published EOF remains natural if its lease is retired
+              // while this read is only joining cleanup.
+              if (!options.finite || !read.done || !attempt!.pcm.eof) {
+                signal.throwIfAborted();
+              }
               if (!read.done) {
                 if (read.value.length % 4) {
                   throw new Error('Incomplete PCM frame');
@@ -147,13 +164,17 @@ function ownPlaybackPcm(options: {
               }
               natural = true;
             } catch (error) {
+              if (reading && options.finite && attempt?.pcm.eof) {
+                // An ended decoder cannot retry a disposal failure as input.
+                throw error;
+              }
               failure = error;
               reason = options.failureReason();
             }
             // Cleanup failures are terminal, not another retryable decode error.
+            if (natural && options.finite) eof = true;
             await releaseAttempt();
             if (natural && options.finite) {
-              eof = true;
               await finish();
               return { done: true, value: undefined };
             }

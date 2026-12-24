@@ -220,6 +220,8 @@ export interface InputPcm extends AsyncIterableIterator<Uint8Array> {
   /** Natural decoder EOF only. Cancellation/cleanup is never evidence of EOF,
    * and neither fact means that an output sink has played the samples. */
   readonly eof: boolean;
+  /** Notifies on natural EOF, before the final read joins decoder disposal. */
+  readonly eofReached?: AbortSignal;
   /** Available container/stream duration, including native size/bitrate facts. */
   durationMs: number | null;
   /** Settles after reader/source/native cleanup attempts finish. Cleanup errors
@@ -741,6 +743,7 @@ function ownedPcm(
   releases.add('heartbeat', () => heartbeat[Symbol.dispose](), 3);
   let skipFrames = originFrame;
   let eof = false;
+  const eofReached = new AbortController();
   const durationMs = inputDuration(input);
   let complete!: () => void;
   const completion = new Promise<void>((resolve) => complete = resolve);
@@ -823,6 +826,7 @@ function ownedPcm(
       }
       owner?.check();
       eof = true;
+      eofReached.abort();
     } catch (error) {
       owner?.check(); // Native EIO/EOF must not hide the original byte failure.
       throw error;
@@ -832,6 +836,7 @@ function ownedPcm(
   })();
   const result: InputPcm = {
     originFrame,
+    eofReached: eofReached.signal,
     get eof() {
       return eof;
     },

@@ -57,11 +57,13 @@ export async function enqueueLookups(
     ) continue;
     const id = crypto.randomUUID();
     await q.run(`INSERT INTO lookup_jobs
-      (id, plugin, entity_type, entity_id, facts_hash, mode, state, queued_at, not_before)
+      (id, plugin, entity_type, entity_id, facts_hash, mode, state, queued_at, not_before, updated_at)
       VALUES (${esc(id)}, ${esc(job.plugin)}, ${esc(job.entityType)}, ${
       esc(job.entityId)
     },
-        ${esc(job.factsHash)}, ${esc(job.mode)}, 'waiting', now(), now())`);
+        ${esc(job.factsHash)}, ${
+      esc(job.mode)
+    }, 'waiting', now(), now(), now())`);
     ids.push(id);
   }
   return ids;
@@ -83,7 +85,7 @@ export function createLookupsStore(engine: Engine) {
         const id = esc(rows[0].id);
         await q.run(
           `UPDATE lookup_jobs SET state = 'active', attempts = attempts + 1,
-          started_at = now(), finished_at = NULL WHERE id = ${id}`,
+          started_at = now(), finished_at = NULL, updated_at = now() WHERE id = ${id}`,
         );
         return (await q.all<LookupJob>(
           `SELECT ${projection} FROM lookup_jobs WHERE id = ${id}`,
@@ -94,6 +96,7 @@ export function createLookupsStore(engine: Engine) {
     finish(id: string, outcome: LookupOutcome): Promise<void> {
       return engine.exclusive((q) =>
         q.run(`UPDATE lookup_jobs SET state = ${esc(outcome.state)},
+        updated_at = now(),
         last_error = ${
           'error' in outcome && outcome.error !== undefined
             ? esc(outcome.error)
@@ -116,7 +119,8 @@ export function createLookupsStore(engine: Engine) {
     resetActive(): Promise<void> {
       return engine.exclusive((q) =>
         q.run(`UPDATE lookup_jobs SET state = 'waiting',
-        started_at = NULL, finished_at = NULL, not_before = now() WHERE state = 'active'`)
+        started_at = NULL, finished_at = NULL, not_before = now(), updated_at = now()
+        WHERE state = 'active'`)
       );
     },
     /** Absolute cutoff in epoch milliseconds. Failed jobs are retained. */

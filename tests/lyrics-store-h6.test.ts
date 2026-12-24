@@ -11,7 +11,11 @@ import {
   type LyricsEntry,
   selectLyricsEntries,
 } from '../src/lyrics.ts';
-import type { Candidate, CandidateInput } from '../src/store/candidates.ts';
+import {
+  type Candidate,
+  type CandidateInput,
+  PublicationPendingError,
+} from '../src/store/candidates.ts';
 
 async function selectionInput(
   original: Candidate,
@@ -55,7 +59,7 @@ Deno.test('R14 selections and jobs are atomic immutable snapshots; stale authori
       firstInput,
     );
     const firstId = first.id;
-    assertEquals(await store.candidates.byId(firstId), first);
+    assertEquals(await store.candidates.proposal(firstId), first);
     await rawSql(store).run(
       `UPDATE lookup_jobs SET state='active' WHERE facts_hash='${firstId}'`,
     );
@@ -64,11 +68,14 @@ Deno.test('R14 selections and jobs are atomic immutable snapshots; stale authori
       await selectionInput(original, [entries[1], entries[2]]),
     );
     assertNotEquals(firstId, secondId);
-    assertEquals(await store.candidates.byId(firstId), first);
-    assertEquals(await store.candidates.byId(original.id), original);
     assertEquals(
-      await store.candidates.acceptLyricsSelection(original, firstInput),
-      first,
+      (await store.candidates.proposal(firstId))?.publication.state,
+      'pending',
+    );
+    assertEquals(await store.candidates.byId(original.id), original);
+    await assertRejects(
+      () => store.candidates.acceptLyricsSelection(original, firstInput),
+      PublicationPendingError,
     );
     const jobs = await rawSql(store).all<{ facts_hash: string }>(
       "SELECT facts_hash FROM lookup_jobs WHERE plugin='core.unify' ORDER BY seq",
@@ -108,7 +115,10 @@ Deno.test('R14 selections and jobs are atomic immutable snapshots; stale authori
       (await store.candidates.acceptLyricsSelection(current)).id,
       original.id,
     );
-    await store.candidates.accept(original.id);
+    await assertRejects(
+      () => store.candidates.accept(original.id),
+      PublicationPendingError,
+    );
     assertEquals(
       (await store.candidates.byId(original.id))?.details,
       original.details,
@@ -149,15 +159,16 @@ Deno.test('R14 duplicate proposals retain their hash and reuse one immutable sel
     const id = selected.id;
     assertNotEquals(id, original.id);
     assertNotEquals(input.imageHash, original.imageHash);
-    assertEquals(
-      await store.candidates.acceptLyricsSelection(
-        original,
-        await selectionInput(original, selectLyricsEntries(entries, [1, 0])),
-      ),
-      selected,
+    await assertRejects(
+      async () =>
+        await store.candidates.acceptLyricsSelection(
+          original,
+          await selectionInput(original, selectLyricsEntries(entries, [1, 0])),
+        ),
+      PublicationPendingError,
     );
     assertEquals(await store.candidates.byId(original.id), original);
-    assertEquals(await store.candidates.byId(id), selected);
+    assertEquals(await store.candidates.proposal(id), selected);
     assertEquals(selected.details, {
       selectedFrom: original.id,
       lyrics: { origin: original.origin, entries: [entry] },
@@ -165,13 +176,14 @@ Deno.test('R14 duplicate proposals retain their hash and reuse one immutable sel
     await store.close();
     store = await openStore(dir);
     assertEquals(await store.candidates.byId(original.id), original);
-    assertEquals(await store.candidates.byId(id), selected);
-    assertEquals(
-      await store.candidates.acceptLyricsSelection(
-        original,
-        await selectionInput(original, selectLyricsEntries(entries, [1])),
-      ),
-      selected,
+    assertEquals(await store.candidates.proposal(id), selected);
+    await assertRejects(
+      async () =>
+        await store.candidates.acceptLyricsSelection(
+          original,
+          await selectionInput(original, selectLyricsEntries(entries, [1])),
+        ),
+      PublicationPendingError,
     );
     assertEquals(
       await rawSql(store).all(

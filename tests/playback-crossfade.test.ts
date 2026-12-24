@@ -4,10 +4,18 @@ import { assert, assertEquals, assertThrows } from '@std/assert';
 import { nativeHttpFixture } from './helpers/playback-native-http.ts';
 import { fixturePcm, stageDecodedPcm } from './helpers/decoded-pcm.ts';
 import { gateSuccessorHeads } from './helpers/crossfade-readiness.ts';
+import { captureLogs } from './helpers/logging.ts';
+import { appLogger, installLogger } from '../src/logging.ts';
 import {
   assertExactPcm,
   captureStopSnapshot,
 } from './helpers/terminal-audio-proof.ts';
+import {
+  concatenate,
+  timelineControl,
+  timelinePcm,
+  timelineUntil,
+} from './helpers/timeline-proof.ts';
 import { crossfadeFrames, type CrossfadeRecord } from '../src/playback-mix.ts';
 import { createPlayer } from '../src/player.ts';
 
@@ -224,7 +232,9 @@ Deno.test('staged decoder preserves copied chunk boundaries, origin and EOF', as
   assertEquals(staged.eof, false);
   assertEquals((await staged.next()).value, new Uint8Array([1, 2, 3, 4]));
   assertEquals((await staged.next()).value, new Uint8Array([5, 5, 5, 5]));
-  assert((await staged.next()).done && staged.eof);
+  const last = staged.next();
+  assert(staged.eof, 'EOF is known before the final receipt is awaited');
+  assert((await last).done);
   await staged.completion;
 });
 
@@ -310,6 +320,236 @@ test('ramps across nonaligned packet boundaries', async () => {
   );
   assertEquals(out.expected.applied, [441, 441]);
 });
+
+for (
+  const phase of [
+    'known EOF',
+    'stalled read',
+    'slow cleanup',
+    'failed cleanup',
+    'shutdown during cleanup',
+    'late head during cleanup',
+  ] as const
+) {
+  const stalled = phase === 'stalled read';
+  const cleanupHeld = phase.endsWith('cleanup');
+  const lateHead = phase === 'late head during cleanup';
+  test(
+    `ready fade boundary: ${phase}`,
+    async () => {
+      const aFrames = cleanupHeld ? 352 * 30 + 17 : 1073;
+      const parts = [
+        timelinePcm(aFrames),
+        timelinePcm(1351, 2),
+        timelinePcm(705, 3),
+      ];
+      const successor = [
+        Promise.withResolvers<void>(),
+        Promise.withResolvers<void>(),
+      ];
+      const resume = Promise.withResolvers<void>();
+      const cleanup = Promise.withResolvers<void>();
+      let cleanupStarted = false, mixAccepted = false, shutdownSettled = false;
+      let shutdown: Promise<void> | undefined;
+      const records: CrossfadeRecord[] = [];
+      let outgoingAppends = 0, waitingForRead = false, tailReleased = false;
+      let outgoingAccepted = 0n;
+      const f = await nativeHttpFixture({
+        pcm: parts[0],
+        additionalPcm: parts.slice(1),
+        crossfadeMs: () => 10,
+        bufferDecodedPcm: (path) =>
+          phase === 'known EOF' ||
+          !path.endsWith('/source.wav'),
+        crossfadeObserved: (record) => records.push(record),
+        ...(cleanupHeld && {
+          async beforeDecode(path: string) {
+            if (lateHead && path.endsWith('/next-0.wav')) await resume.promise;
+          },
+          async decoderReturn(path: string) {
+            if (!path.endsWith('/source.wav')) return;
+            cleanupStarted = true;
+            await cleanup.promise;
+            if (phase === 'failed cleanup') throw new Error('late A cleanup');
+          },
+        }),
+        decoderHead(path, frames) {
+          const index = path.endsWith('/next-0.wav')
+            ? 0
+            : path.endsWith('/next-1.wav')
+            ? 1
+            : -1;
+          if (index === -1) return;
+          assert(
+            frames > 441n,
+            'the first incoming chunk contains a full fade and a solo frame',
+          );
+          successor[index].resolve();
+        },
+        ...(stalled && {
+          async afterDecodedChunk(path) {
+            if (!path.endsWith('/source.wav')) return;
+            waitingForRead = true;
+            // Hold the next decoder read, not the EOF result or cleanup.
+            await resume.promise;
+          },
+        }),
+        async append(request, append) {
+          if (request.source === 2n || request.source === 1n && !lateHead) {
+            await successor[Number(request.source) - 1].promise;
+          }
+          const receipt = await append(request);
+          if (request.source !== 1n) return receipt;
+          outgoingAccepted += receipt.acceptedFrames;
+          if (cleanupHeld) {
+            if (outgoingAccepted === BigInt(aFrames)) mixAccepted = true;
+            return receipt;
+          }
+          if (++outgoingAppends === 1) {
+            // Withhold only the receipt, not the PCM. Native drains the
+            // accepted prefix before A requests its final decoder result.
+            assertEquals(receipt.acceptedFrames, BigInt(aFrames - 441));
+            await timelineUntil(
+              'native has used the outgoing input reserve',
+              async () => {
+                const snapshot = await f.native.source(
+                  request.epoch,
+                  request.source,
+                );
+                return !!snapshot &&
+                  snapshot.acceptedFrames - snapshot.fedFrames <= 352n;
+              },
+            );
+          } else if (stalled) {
+            assert(
+              waitingForRead,
+              'A tail is accepted while its read is still blocked',
+            );
+            assertEquals(receipt.acceptedFrames, 441n);
+            tailReleased = true;
+            resume.resolve();
+          }
+          return receipt;
+        },
+      });
+      const stop = captureStopSnapshot(
+        f.fixture.notify!,
+        () => f.playback.playerView().state,
+        f.receiver,
+      );
+      const previousLogger = appLogger();
+      const logs = captureLogs();
+      if (cleanupHeld) installLogger(logs.log);
+      try {
+        const c = await timelineControl(f);
+        await c.add();
+        const [outgoing] = f.playback.queueView().items;
+        await c.command('play');
+        if (cleanupHeld) {
+          let underrun = false;
+          await timelineUntil(
+            'accept tail before outgoing cleanup or native underrun',
+            async () => {
+              if (!cleanupStarted) return false;
+              if (mixAccepted) return true;
+              for (let i = 0n;; i++) {
+                const range = await f.native.range(f.native.epoch, i);
+                if (!range) return false;
+                if (range.kind === 'underrun') return underrun = true;
+              }
+            },
+          );
+          assert(
+            !underrun && mixAccepted,
+            'native must accept the tail before cleanup is released',
+          );
+          if (lateHead) {
+            cleanup.resolve();
+            resume.resolve();
+          }
+          if (phase === 'shutdown during cleanup') {
+            // Wait for B to become the playing source: A's decoder is now
+            // retired from playback but still owned by this player.
+            await timelineUntil(
+              'B owns public playback',
+              () =>
+                f.playback.playerView().current?.id ===
+                  f.playback.queueView().items[1].id,
+            );
+            const signal = f.token!.signal;
+            shutdown = f.close().finally(() => shutdownSettled = true);
+            void shutdown.catch(() => {});
+            await timelineUntil('shutdown revoked B', () => signal.aborted);
+            assert(!shutdownSettled, 'shutdown cannot abandon retiring A');
+            cleanup.resolve();
+            await shutdown;
+            return;
+          }
+          // Fail disposal as soon as native has accepted the mix. In the slow
+          // case, keep disposal blocked until all three tracks have played.
+          if (phase === 'failed cleanup') cleanup.resolve();
+        }
+        const { sessions } = await stop.wait(20000);
+        assertEquals(sessions.length, 1);
+        const expected = stalled || lateHead
+          ? concatenate([parts[0], model(parts.slice(1), 441).pcm])
+          : model(parts, 441).pcm;
+        assertExactPcm(
+          f.audio.realAudio(sessions[0]),
+          expected,
+          'arrival with depleted reserve',
+        );
+        assertEquals(records.map((r) => [r.appliedFrames, r.reason]), [
+          stalled || lateHead ? [0n, 'short-outgoing'] : [441n, 'applied'],
+          [441n, 'applied'],
+        ]);
+        assertEquals(tailReleased, stalled);
+        if (cleanupHeld) {
+          // No silence before A's tail ends. A deliberately late B may insert
+          // silence after A; arrival must still include every expected frame.
+          const through = lateHead ? aFrames : expected.length / 4;
+          assertEquals(
+            f.audio.epochs[0].ranges.filter((r) =>
+              r.kind === 'underrun' &&
+              r.transportStart < BigInt(through)
+            ),
+            [],
+          );
+          cleanup.resolve();
+          if (phase === 'failed cleanup') {
+            const failures = () =>
+              logs.log.records({ component: 'media', limit: 100 }).records
+                .filter((
+                  event,
+                ) =>
+                  event.event === 'media_failed' &&
+                  event.fields.operation === 'source-cleanup'
+                );
+            await timelineUntil(
+              'A cleanup rejection reported',
+              () => failures().length > 0,
+            );
+            shutdown = f.close();
+            await shutdown;
+            assertEquals(failures().map((event) => event.fields.path), [
+              String(outgoing.id),
+            ]);
+          }
+        }
+      } finally {
+        stop.close();
+        resume.resolve();
+        cleanup.resolve();
+        for (const ready of successor) ready.resolve();
+        try {
+          await (shutdown ?? f.close());
+        } finally {
+          if (cleanupHeld) installLogger(previousLogger);
+        }
+      }
+    },
+  );
+}
 
 test('zero crossfade is byte-identical to gapless and records nothing', async () => {
   const parts = [

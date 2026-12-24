@@ -114,14 +114,14 @@ export async function nativeHttpFixture(options: {
   receiverSelection?: boolean[];
   beforeDecode?: (path: string, startMs: number) => Promise<void>;
   /** Stage tiny file fixtures through real decode before giving PCM to the reader. */
-  bufferDecodedPcm?: boolean;
+  bufferDecodedPcm?: boolean | ((path: string) => boolean);
   afterDecodedChunk?: (
     path: string,
     frames: bigint,
     signal?: AbortSignal,
   ) => Promise<void>;
   decoderReturn?: (path: string, startMs: number) => Promise<void>;
-  decoderHead?: (path: string) => void;
+  decoderHead?: (path: string, frames: bigint) => void;
   readSourceHead?: (
     entry: QueueMedia,
     next: PlaybackPcm['next'],
@@ -394,7 +394,10 @@ export async function nativeHttpFixture(options: {
           await options.acquisition;
           await options.beforeDecode?.(path, settings?.startMs ?? 0);
           let decoded = await media.decodePcm(path, settings);
-          if (decoded && options.bufferDecodedPcm) {
+          const buffer = options.bufferDecodedPcm;
+          if (
+            decoded && (typeof buffer === 'function' ? buffer(path) : buffer)
+          ) {
             decoded = await stageDecodedPcm(decoded);
           }
           if (decoded && (options.decoderReturn || options.decoderHead)) {
@@ -407,7 +410,9 @@ export async function nativeHttpFixture(options: {
               },
               async next() {
                 const result = await original.next();
-                if (!result.done) options.decoderHead?.(path);
+                if (!result.done) {
+                  options.decoderHead?.(path, BigInt(result.value.length / 4));
+                }
                 return result;
               },
               return() {

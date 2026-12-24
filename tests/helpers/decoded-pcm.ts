@@ -17,16 +17,42 @@ export async function stageDecodedPcm(source: InputPcm): Promise<InputPcm> {
       await source.completion;
     }
   }
-  // Keep the real decoder's chunk boundaries and origin. Reads and EOF from
-  // the staged stream do not wait on asynchronous file I/O or decoder close.
-  const staged = fixturePcm(
-    (async function* () {
-      yield* chunks;
-    })(),
-    undefined,
-    { startFrame: source.originFrame },
-  );
-  return Object.assign(staged, { durationMs: source.durationMs });
+  // Preserve the decoder's chunks and origin. A staged read discovers EOF
+  // synchronously; its promise only delivers the already determined result.
+  let index = 0, eof = false, closed = false;
+  const eofReached = new AbortController();
+  const completion = Promise.withResolvers<void>();
+  const done = Promise.resolve({ done: true, value: undefined } as const);
+  const staged: InputPcm & { eofReached: AbortSignal } = {
+    originFrame: source.originFrame,
+    durationMs: source.durationMs,
+    completion: completion.promise,
+    eofReached: eofReached.signal,
+    get eof() {
+      return eof;
+    },
+    [Symbol.asyncIterator]() {
+      return this;
+    },
+    next() {
+      if (index < chunks.length) {
+        return Promise.resolve({ done: false, value: chunks[index++] });
+      }
+      if (!closed && !eof) {
+        eof = true;
+        eofReached.abort();
+      }
+      completion.resolve();
+      return done;
+    },
+    return() {
+      closed = true;
+      index = chunks.length;
+      completion.resolve();
+      return done;
+    },
+  };
+  return staged;
 }
 
 /** Lifecycle-only source fixture; not evidence for decoded origins or retries. */

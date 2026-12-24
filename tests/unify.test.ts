@@ -165,12 +165,21 @@ async function setup(
   }
 }
 
-Deno.test('accept persists the decision and one coalesced core.unify job atomically', async () => {
+Deno.test('accept persists one decision and core.unify job atomically under concurrent accepts', async () => {
   await setup(async ({ store, albumId, candidateId }) => {
     const decisions = createDecisions(store);
-    await Promise.all(
+    const outcomes = await Promise.allSettled(
       Array.from({ length: 8 }, () => decisions.accept(candidateId)),
     );
+    assertEquals(
+      outcomes.filter(({ status }) => status === 'fulfilled').length,
+      1,
+    );
+    for (const outcome of outcomes) {
+      if (outcome.status === 'rejected') {
+        assertEquals(outcome.reason.code, 'publication_pending');
+      }
+    }
     const [candidate] = await store.candidates.candidatesFor('album', albumId);
     assertEquals(candidate.state, 'accepted');
     assert(candidate.decidedAtMs !== null);

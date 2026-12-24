@@ -40,6 +40,12 @@ export interface Proposal {
   details: Record<string, unknown>;
   foundAtMs: number;
   decidedAtMs: number | null;
+  publication: {
+    state: 'none' | 'pending' | 'failed';
+    error: { code: string; message: string } | null;
+    attempts: number;
+    updatedAtMs: number | null;
+  };
 }
 export type ProposalFilters = Partial<
   Pick<Proposal, 'state' | 'kind' | 'entityType' | 'entityId'>

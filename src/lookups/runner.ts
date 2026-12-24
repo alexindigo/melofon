@@ -1,7 +1,11 @@
 import type { Store } from '../store/index.ts';
 import { createReleaseSet, releaseOrThrow } from '../releases.ts';
 import { dirname, resolve } from 'node:path';
-import type { LookupInput, LookupJob } from '../store/lookups.ts';
+import type {
+  LookupInput,
+  LookupJob,
+  LookupOutcome,
+} from '../store/lookups.ts';
 import type { CandidateInput } from '../store/candidates.ts';
 import type { State } from '../state.ts';
 import type { SettingValue } from '../settings-schema.ts';
@@ -615,18 +619,23 @@ export async function createLookupRunner(options: {
         'lookups.retryDelaysSeconds',
       ) as number[];
       const wait = delays[Math.min(job.attempts - 1, delays.length - 1)] ?? 60;
-      await store.lookups.finish(
-        job.id,
-        disabled
-          ? { state: 'waiting', notBeforeMs: Date.now(), countAttempt: false }
-          : job.attempts >= max
-          ? { state: 'failed', error: String(error) }
-          : {
-            state: 'waiting',
-            notBeforeMs: Date.now() + wait * 1000,
-            error: String(error),
-          },
-      );
+      const outcome: LookupOutcome = disabled
+        ? { state: 'waiting', notBeforeMs: Date.now(), countAttempt: false }
+        : job.attempts >= max
+        ? { state: 'failed', error: String(error) }
+        : {
+          state: 'waiting',
+          notBeforeMs: Date.now() + wait * 1000,
+          error: String(error),
+        };
+      await store.lookups.finish(job.id, outcome);
+      if (!host && outcome.state === 'failed') {
+        options.notify?.emit(
+          ['proposals'],
+          { proposals: [job.factsHash] },
+          'admins',
+        );
+      }
     } finally {
       clearTimeout(timer);
     }

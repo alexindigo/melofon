@@ -28,6 +28,15 @@ export interface Candidate
   foundAtMs: number;
   decidedAtMs: number | null;
 }
+export interface PublicationStatus {
+  state: 'none' | 'pending' | 'failed';
+  error: { code: string; message: string } | null;
+  attempts: number;
+  updatedAtMs: number | null;
+}
+export type CandidateWithPublication = Candidate & {
+  publication: PublicationStatus;
+};
 type CandidateFilters = Partial<
   Pick<Candidate, 'state' | 'kind' | 'entityType' | 'entityId'>
 >;
@@ -38,6 +47,15 @@ export class CandidateNotFoundError extends Error {
 
   constructor() {
     super('Candidate not found');
+  }
+}
+
+export class PublicationPendingError extends Error {
+  override name = 'PublicationPendingError';
+  readonly code = 'publication_pending';
+
+  constructor() {
+    super('Proposal publication is already pending');
   }
 }
 
@@ -80,6 +98,47 @@ async function read(
 
 async function byId(q: Queries, id: string): Promise<Candidate | null> {
   return (await read(q, 'WHERE id = ?', [id]))[0] ?? null;
+}
+
+async function withPublication(
+  q: Queries,
+  candidates: Candidate[],
+): Promise<CandidateWithPublication[]> {
+  if (!candidates.length) return [];
+  const ids = candidates.map(({ id }) => id);
+  const jobs = await q.all<{
+    id: string;
+    state: 'waiting' | 'active' | 'failed';
+    attempts: number;
+    updatedAtMs: number;
+  }>(
+    `SELECT c.id, j.state, j.attempts,
+      epoch_ms(coalesce(j.updated_at, greatest(j.queued_at, j.started_at, j.finished_at))) AS updatedAtMs
+    FROM candidates c JOIN lookup_jobs j ON j.id = c.publication_job_id
+    WHERE c.id IN (${ids.map(() => '?').join(', ')}) AND j.state <> 'done'`,
+    ids,
+  );
+  const byCandidate = new Map(jobs.map((job) => [job.id, job]));
+  return candidates.map((candidate) => {
+    const job = byCandidate.get(candidate.id);
+    const failed = job?.state === 'failed';
+    return {
+      ...candidate,
+      publication: {
+        state: failed ? 'failed' : job ? 'pending' : 'none',
+        // Job diagnostics can contain internal paths; the public error is safe.
+        error: failed
+          ? {
+            code: 'publication_failed',
+            message:
+              'Could not publish this proposal. See the server logs for details.',
+          }
+          : null,
+        attempts: job?.attempts ?? 0,
+        updatedAtMs: job?.updatedAtMs ?? null,
+      },
+    };
+  });
 }
 
 function candidateWhere(filters: CandidateFilters) {
@@ -187,7 +246,10 @@ async function writeState(q: Queries, id: string, state: CandidateState) {
   return await byId(q, id);
 }
 
-async function acceptInSlot(q: Queries, id: string): Promise<Candidate> {
+async function acceptInSlot(
+  q: Queries,
+  id: string,
+): Promise<CandidateWithPublication> {
   const candidate = await byId(q, id);
   if (!candidate) throw new CandidateNotFoundError();
   if (
@@ -197,20 +259,27 @@ async function acceptInSlot(q: Queries, id: string): Promise<Candidate> {
       candidate.entityType === 'song' && candidate.kind === 'lyrics'
     )
   ) throw new Error('Unifiable candidate not found');
-  await enqueueLookups(q, [{
+  const [jobId] = await enqueueLookups(q, [{
     plugin: 'core.unify',
     entityType: candidate.entityType,
     entityId: candidate.entityId,
     factsHash: candidate.id,
     mode: 'all',
   }]);
+  if (!jobId) throw new PublicationPendingError();
+  await q.run(
+    `UPDATE candidates SET publication_job_id = ${esc(jobId)} WHERE id = ${
+      esc(id)
+    }`,
+  );
   // Lyrics are confirmed only after publication. In particular an unsupported
   // native write must leave the choice open while its job reports failure.
-  return (await writeState(
+  const written = (await writeState(
     q,
     id,
     candidate.kind === 'lyrics' ? 'open' : 'accepted',
   ))!;
+  return (await withPublication(q, [written]))[0];
 }
 
 function sameLyricsCandidate(current: Candidate, expected: Candidate): boolean {
@@ -232,11 +301,17 @@ async function requireLyricsSelection(q: Queries, expected: Candidate) {
 }
 
 export function createCandidatesStore(engine: Engine) {
-  const accept = (id: string): Promise<Candidate> =>
+  const accept = (id: string): Promise<CandidateWithPublication> =>
     atomic(engine, (q) => acceptInSlot(q, id));
   return {
     byId(id: string): Promise<Candidate | null> {
       return engine.exclusive((q) => byId(q, id));
+    },
+    proposal(id: string): Promise<CandidateWithPublication | null> {
+      return engine.exclusive(async (q) =>
+        (await withPublication(q, await read(q, 'WHERE id = ?', [id])))[0] ??
+          null
+      );
     },
     page(options: PageWindow & CandidateFilters) {
       return engine.exclusive(async (q) => {
@@ -250,7 +325,13 @@ export function createCandidatesStore(engine: Engine) {
           `${where} ORDER BY ${strongestOrder} ${pageWindowSql(options)}`,
           values,
         );
-        return { rows, total: Number(total) };
+        return { rows: await withPublication(q, rows), total: Number(total) };
+      });
+    },
+    reject(id: string): Promise<CandidateWithPublication | null> {
+      return engine.exclusive(async (q) => {
+        const candidate = await writeState(q, id, 'rejected');
+        return candidate ? (await withPublication(q, [candidate]))[0] : null;
       });
     },
     /** The decision and its durable work commit together, with no nested slot. */
@@ -261,7 +342,7 @@ export function createCandidatesStore(engine: Engine) {
     acceptLyricsSelection(
       original: Candidate,
       selection?: CandidateInput,
-    ): Promise<Candidate> {
+    ): Promise<CandidateWithPublication> {
       return atomic(engine, async (q) => {
         const current = await byId(q, original.id);
         if (!current) throw new CandidateNotFoundError();
@@ -271,6 +352,12 @@ export function createCandidatesStore(engine: Engine) {
         ) throw new Error('Lyrics proposal changed before acceptance');
         let selected = current;
         if (selection) {
+          if (
+            (await withPublication(q, [current]))[0].publication.state ===
+              'pending'
+          ) {
+            throw new PublicationPendingError();
+          }
           if (
             selection.kind !== 'lyrics' || selection.entityType !== 'song' ||
             selection.entityId !== current.entityId ||
@@ -478,6 +565,20 @@ export function createCandidatesStore(engine: Engine) {
       });
     },
   };
+}
+
+/** Link existing durable work on upgrade, then track the exact accepted job.
+ * An older failed job must not reappear when lookup housekeeping purges success. */
+export async function migrateProposalPublication(q: Queries): Promise<void> {
+  await q.run(
+    'ALTER TABLE candidates ADD COLUMN IF NOT EXISTS publication_job_id VARCHAR',
+  );
+  await q.run(`UPDATE candidates c SET publication_job_id = latest.id
+    FROM (SELECT id, facts_hash, state, finished_at FROM lookup_jobs
+      WHERE plugin = 'core.unify'
+      QUALIFY row_number() OVER (PARTITION BY facts_hash ORDER BY seq DESC) = 1) latest
+    WHERE c.id = latest.facts_hash AND (latest.state <> 'failed'
+      OR c.decided_at IS NULL OR latest.finished_at >= c.decided_at)`);
 }
 
 /** DuckDB cannot alter a CHECK constraint, and DROP NOT NULL on this sequence-

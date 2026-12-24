@@ -25,6 +25,7 @@ Deno.test('withApiIdentity adds API discovery separately from the build version'
         'downloads',
         'admin-users-delete',
         'proposals',
+        'proposal-publication-status',
         'songs-batch',
         'queue-move-relative',
         'speaker-transfer-precondition',

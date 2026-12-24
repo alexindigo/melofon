@@ -1,4 +1,4 @@
-import { assertEquals, assertThrows } from '@std/assert';
+import { assert, assertEquals, assertThrows } from '@std/assert';
 import { HttpError } from '@pathfinder/pathfinder';
 import {
   lyricsSelection,
@@ -7,12 +7,22 @@ import {
 import { candidateImagePath, writeCandidateImage } from '../src/images.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { createLibrary } from '../src/library.ts';
+import { createLookupRunner } from '../src/lookups/runner.ts';
+import { lyricsCollectionHash } from '../src/lyrics.ts';
 import { scanLibrary } from '../src/scan.ts';
 import type { CandidateInput } from '../src/store/candidates.ts';
+import { createUnify } from '../src/unify.ts';
 import { apiFixture, error, unixMs } from './helpers/api.ts';
+import { eventually } from './helpers/lookup.ts';
 import { lyricMp3 } from './helpers/lyrics.ts';
 
 const path = '/api/v1/admin/proposals';
+const noPublication = {
+  state: 'none',
+  error: null,
+  attempts: 0,
+  updatedAtMs: null,
+};
 
 function input(changes: Partial<CandidateInput> = {}): CandidateInput {
   return {
@@ -30,6 +40,114 @@ function input(changes: Partial<CandidateInput> = {}): CandidateInput {
     ...changes,
   };
 }
+
+Deno.test('API proposals: durable lyrics publication status, retry admission, and terminal invalidation', async () => {
+  const f = await apiFixture();
+  const fail = Promise.withResolvers<void>();
+  let runner: Awaited<ReturnType<typeof createLookupRunner>> | undefined;
+  try {
+    const root = `${f.dir}/music`;
+    await Deno.mkdir(root);
+    await lyricMp3(`${root}/song.mp3`);
+    const library = await createLibraries(f.store).add('Music', root);
+    await scanLibrary(f.store);
+    const [song] = await createLibrary(f.store).listSongs({
+      offset: 0,
+      size: 1,
+    });
+    const entries = [{
+      language: 'eng',
+      synced: false,
+      lines: [{ text: 'Fixture' }],
+    }];
+    const [lyrics] = await f.store.candidates.addCandidates([input({
+      entityType: 'song',
+      entityId: song.id,
+      kind: 'lyrics',
+      libraryId: library.id,
+      imageHash: await lyricsCollectionHash(entries),
+      imageExt: 'lyrics',
+      details: { lyrics: { entries } },
+    })]);
+    const { credential } = await f.login('bearer');
+    const url = `${path}/${lyrics.id}`;
+    const read = async () =>
+      (await (await f.get(url, credential)).json()).proposal;
+    const accept = () => f.json(`${url}/accept`, 'POST', {}, credential);
+    assertEquals((await read()).publication, noPublication);
+    const racing = await Promise.all([accept(), accept()]);
+    assertEquals(racing.map(({ status }) => status).sort(), [200, 409]);
+    const [receipt, conflict] = racing.sort((a, b) => a.status - b.status);
+    await error(conflict, 409, 'publication_pending');
+    const pending = (await receipt.json()).proposal.publication;
+    assertEquals(pending.state, 'pending');
+    assertEquals(pending.attempts, 0);
+    unixMs(pending.updatedAtMs);
+    assertEquals((await read()).publication, pending);
+
+    const first = await f.store.lookups.claimNext('core.unify');
+    assert(first);
+    assertEquals((await read()).publication.attempts, 1);
+    await error(await accept(), 409, 'publication_pending');
+    await f.store.lookups.finish(first.id, {
+      state: 'waiting',
+      notBeforeMs: 0,
+      error: 'fixture retry',
+    });
+    const scheduled = (await read()).publication;
+    assertEquals([scheduled.state, scheduled.attempts, scheduled.error], [
+      'pending',
+      1,
+      null,
+    ]);
+    assert(scheduled.updatedAtMs >= pending.updatedAtMs);
+    await error(await accept(), 409, 'publication_pending');
+
+    let invalidated = false;
+    f.notify.subscribe((names, keys, audience) => {
+      if (
+        audience === 'admins' && names.includes('proposals') &&
+        keys?.proposals?.includes(lyrics.id)
+      ) invalidated = true;
+    });
+    let started = false;
+    const unify = createUnify(f.store);
+    runner = await createLookupRunner({
+      store: f.store,
+      state: f.state,
+      dataDir: f.cfg.dataDir,
+      notify: f.notify,
+      async unify(job, signal) {
+        if (job.id !== first.id) return await unify(job, signal);
+        started = true;
+        await fail.promise;
+        throw new Error('private fixture failure');
+      },
+    });
+    await f.state.set('lookups.maxAttempts', '2');
+    await eventually(() => started);
+    assertEquals((await read()).publication.attempts, 2);
+    fail.resolve();
+    await eventually(() => invalidated);
+    const failed = await read();
+    assertEquals(failed.state, 'open');
+    assertEquals(failed.publication.state, 'failed');
+    assertEquals(failed.publication.error.code, 'publication_failed');
+    assertEquals(failed.publication.attempts, 2);
+    assert(failed.publication.updatedAtMs >= scheduled.updatedAtMs);
+    const retry = await accept();
+    assertEquals(retry.status, 200, await retry.clone().text());
+    assertEquals((await retry.json()).proposal.publication.state, 'pending');
+    await eventually(async () => (await read()).publication.state === 'none');
+    assertEquals((await read()).state, 'accepted');
+    await f.store.lookups.purgeDone(Date.now() + 1000);
+    assertEquals((await read()).publication, noPublication);
+  } finally {
+    fail.resolve();
+    await runner?.close();
+    await f.close();
+  }
+});
 
 Deno.test('proposal filters parse exact, case-sensitive names and preserve an opaque entity ID', () => {
   assertEquals(proposalFilters(new URLSearchParams()), {
@@ -110,7 +228,7 @@ Deno.test('API proposals: lists newest first with stable ties and totals indepen
     assertEquals(filtered.status, 200);
     assertEquals(filtered.headers.get('cache-control'), 'private, no-store');
     assertEquals(await filtered.json(), {
-      proposals: [{ ...first, imageUrl: null }],
+      proposals: [{ ...first, imageUrl: null, publication: noPublication }],
       offset: 1,
       limit: 1,
       total: 2,
@@ -125,7 +243,7 @@ Deno.test('API proposals: lists newest first with stable ties and totals indepen
     const detail = await f.get(`${path}/${second.id}`, credential);
     assertEquals(detail.status, 200);
     assertEquals(await detail.json(), {
-      proposal: { ...second, imageUrl: null },
+      proposal: { ...second, imageUrl: null, publication: noPublication },
     });
     for (
       const [query, field] of [
@@ -299,6 +417,14 @@ Deno.test('API proposals: serves a library candidate before and after accept or 
       const receipt = await command.json();
       assertEquals(receipt.proposal.id, cover.id);
       assertEquals(receipt.proposal.state, `${action}ed`);
+      if (action === 'accept') {
+        assertEquals(receipt.proposal.publication.state, 'pending');
+        await error(
+          await f.json(`${url}/accept`, 'POST', {}, credential),
+          409,
+          'publication_pending',
+        );
+      }
       unixMs(receipt.proposal.decidedAtMs);
       const { imageUrl: receiptImage, ...decided } = receipt.proposal;
       assertEquals(new URL(receiptImage, command.url).pathname, imageUrl);
@@ -310,8 +436,13 @@ Deno.test('API proposals: serves a library candidate before and after accept or 
       const preview = await f.get(imageUrl, credential);
       assertEquals(preview.status, 200);
       assertEquals(await preview.bytes(), bytes);
+      if (action === 'reject') {
+        const job = await f.store.lookups.claimNext('core.unify');
+        assert(job);
+        await f.store.lookups.finish(job.id, { state: 'done' });
+      }
     }
-    assertEquals((await f.store.lookups.stats('core.unify')).waiting, 1);
+    assertEquals((await f.store.lookups.stats('core.unify')).done, 2);
     const candidatePath = candidateImagePath(library, image.hash, image.ext);
     const lstat = Deno.lstat;
     try {

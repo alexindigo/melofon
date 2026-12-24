@@ -130,6 +130,7 @@ Deno.test('Web proposals require both feature and exact right, retain variant in
     imageUrl: null,
     foundAtMs: 1,
     decidedAtMs: null,
+    publication: null,
     details: {
       lyrics: {
         entries: [null, { language: 'eng', lines: [{ text: 'Second' }] }],
@@ -168,6 +169,18 @@ Deno.test('Web proposals require both feature and exact right, retain variant in
   assertEquals((await admin.decide(proposal, 'accept', [1])).id, 'selection');
   assertEquals(calls[0].path, '/admin/proposals/original/accept');
   assertEquals(calls[0].options?.body, { lyricsEntries: [1] });
+  receipt.publication = {
+    state: 'pending',
+    attempts: 0,
+    updatedAtMs: 1,
+    error: null,
+  };
+  assertEquals((await admin.decide(proposal, 'accept', [1])).publication, null);
+  server.api.features.push('proposal-publication-status');
+  assertEquals(
+    (await admin.decide(proposal, 'accept', [1])).publication,
+    receipt.publication,
+  );
 });
 
 for (const prefix of ['', '/music']) {
@@ -251,7 +264,10 @@ for (const prefix of ['', '/music']) {
       assertEquals(detail.state.data?.imageUrl, expected);
       for (const decision of ['accept', 'reject'] as const) {
         assertEquals(
-          (await admin.decide({ ...cover, imageUrl: null }, decision)).imageUrl,
+          (await admin.decide(
+            { ...cover, imageUrl: null, publication: null },
+            decision,
+          )).imageUrl,
           expected,
         );
       }

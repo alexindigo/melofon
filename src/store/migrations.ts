@@ -7,6 +7,7 @@ import { migrateQueueReferences } from './playback.ts';
 import { migrateCrossfade, migratePlayers, migrateShuffle } from './players.ts';
 import { retireArtworkFacts } from './hat-data.ts';
 import { migratePlaylistVersion } from './playlists.ts';
+import { migrateProposalPublication } from './candidates.ts';
 
 /** Run each release migration and its receipt in the same transaction. */
 export async function migrate(q: Queries): Promise<string[]> {
@@ -44,6 +45,9 @@ export async function migrate(q: Queries): Promise<string[]> {
   }, {
     id: 'playlists-version-001',
     apply: migratePlaylistVersion,
+  }, {
+    id: 'proposal-publication-001',
+    apply: migrateProposalPublication,
   }];
   for (const migration of migrations) {
     await q.run('BEGIN TRANSACTION');
