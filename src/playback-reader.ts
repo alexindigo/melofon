@@ -322,6 +322,14 @@ export function createPlaybackReader(deps: {
     hold: ReturnType<typeof createTailHold>;
     committed?: () => void;
   };
+  function needsCompatibility(body: Body) {
+    const { source, entry } = body.read;
+    const decoded = (heads.get(source) ?? 0n) + BigInt(body.written / 4) +
+      body.hold.frames;
+    return entry.facts.kind === 'song' &&
+      Math.round(Number(decoded) * 1000 / 44100) + source.startMs <
+        (queueDuration(entry) ?? 0);
+  }
   // Append one range under its source until fully accepted. A decoder chunk
   // reports exact native acceptance; held or pre-copied ranges were already
   // taken from the decoder.
@@ -397,6 +405,7 @@ export function createPlaybackReader(deps: {
     mapping: TimelineSource,
     input: NonNullable<Acquired>,
     holdFrames: () => bigint,
+    fadeReadiness: (body: Body) => boolean | Promise<unknown>,
     committed: () => void,
   ): Promise<Body | null> => {
     const { source } = read, { pcm } = input;
@@ -408,6 +417,7 @@ export function createPlaybackReader(deps: {
       committed,
     };
     let observed = false;
+    let releaseOwned = false;
     const feed = async (chunk: Uint8Array, decoded: boolean) => {
       if (!observed && chunk.length) {
         observed = true;
@@ -430,6 +440,24 @@ export function createPlaybackReader(deps: {
       let settled = false;
       const pending = next().finally(() => settled = true);
       void pending.catch(() => {});
+      function finishAtEof() {
+        // Only this reader owns the outgoing decoder. Join its last read
+        // and release in the same scope as sink completions and shutdown,
+        // but do not make the admitted mix depend on resource disposal.
+        releaseOwned = true;
+        void operations.run(async () => {
+          try {
+            try {
+              await pending;
+            } finally {
+              await releaseInput(pcm);
+            }
+          } catch (error) {
+            deps.sourceCleanupFailed(read.entry, error);
+          }
+        }).catch(deps.transportFailed);
+        return { done: true, value: undefined } as const;
+      }
       // Before the first append there is no native input window. Spend at most
       // the held chunk's own playing time on another read, so ready startup PCM
       // cannot wait indefinitely while prompt decoders retain their fade tail.
@@ -437,7 +465,24 @@ export function createPlaybackReader(deps: {
         ? await inputWindow() - performance.now()
         : Number(body.hold.frames) * 1000 / 44100;
       if (!settled && !pcm.eof && remaining > 0) {
-        await Promise.race([pending, wait(remaining, source)]);
+        const signal = pcm.eofReached;
+        const eof = Promise.withResolvers<void>();
+        const onEof = () => eof.resolve();
+        if (signal?.aborted) onEof();
+        else signal?.addEventListener('abort', onEof, { once: true });
+        try {
+          await Promise.race([pending, wait(remaining, source), eof.promise]);
+        } finally {
+          signal?.removeEventListener('abort', onEof);
+        }
+      }
+      while (!settled && pcm.eof && owns(source)) {
+        const readiness = fadeReadiness(body);
+        if (readiness === true) return finishAtEof();
+        if (readiness === false) break;
+        // The candidate may become ready after EOF but before disposal ends.
+        // Do not tie that newly ready mix to the final read's cleanup receipt.
+        await Promise.race([pending, readiness]);
       }
       if (!settled && !pcm.eof && owns(source)) {
         // Retained PCM is still valid outgoing audio. A slow decoder cannot
@@ -473,7 +518,7 @@ export function createPlaybackReader(deps: {
       playback.reportSourceOutcome(source, 'eof');
       return owns(source) ? body : null;
     } finally {
-      await releaseInput(pcm);
+      if (!releaseOwned) await releaseInput(pcm);
     }
   };
   // Append the held tail (optionally its overlap with the incoming head) and
@@ -560,10 +605,11 @@ export function createPlaybackReader(deps: {
         // Preparation and one incoming head run concurrently with the outgoing
         // decoder, while the core keeps public current at the playing cursor.
         let pendingReady = false;
+        let successor: Awaited<ReturnType<typeof future>> = null;
         const pending = natural(read.entry)
           ? future(read.source).then((next) => {
             pendingReady = true;
-            return next;
+            return successor = next;
           })
           : null;
         void pending?.catch(() => {});
@@ -578,6 +624,26 @@ export function createPlaybackReader(deps: {
               mapping,
               writing,
               () => pending ? requestedFrames() : 0n,
+              (outgoing) => {
+                const requested = requestedFrames();
+                const tail = outgoing.hold.frames;
+                const overlap = requested < tail ? requested : tail;
+                if (
+                  overlap < 2n || !finite(outgoing.read.entry) ||
+                  needsCompatibility(outgoing)
+                ) return false;
+                if (!pendingReady && pending) return pending;
+                if (
+                  !successor || 'preparationFailed' in successor ||
+                  successor.read.source.signal.aborted ||
+                  !finite(successor.read.entry)
+                ) return false;
+                const head = successor.input?.prefetch;
+                if (!head) return false;
+                if (head.finished) return head.frames >= 3n;
+                if (head.frames > overlap) return true;
+                return head.changed;
+              },
               () => {
                 if (!handoff) return;
                 publications.get(handoff.body.read.source)?.resolve();
@@ -600,13 +666,6 @@ export function createPlaybackReader(deps: {
         }
         if (!body || !live()) return;
         const outgoing = body;
-        const head = heads.get(read.source) ?? 0n;
-        const decoded = head + BigInt(outgoing.written / 4) +
-          outgoing.hold.frames;
-        const length = queueDuration(read.entry) ?? 0;
-        const compatibility = read.entry.facts.kind === 'song' &&
-          Math.round(Number(decoded) * 1000 / 44100) + read.source.startMs <
-            length;
         let requested = requestedFrames();
         let skippedReason: CrossfadeRecord['reason'] = 'compatibility';
         let inputDeadline: number | undefined;
@@ -621,7 +680,7 @@ export function createPlaybackReader(deps: {
           }
         };
         const plain = async () => (end ??= await finalize(outgoing));
-        if (compatibility) {
+        if (needsCompatibility(outgoing)) {
           if (!await plain()) return;
           await transport(() =>
             sink.compatibilitySilence(epoch, mapping!.source)

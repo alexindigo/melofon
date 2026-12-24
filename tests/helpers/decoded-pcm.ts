@@ -20,12 +20,14 @@ export async function stageDecodedPcm(source: InputPcm): Promise<InputPcm> {
   // Preserve the decoder's chunks and origin. A staged read discovers EOF
   // synchronously; its promise only delivers the already determined result.
   let index = 0, eof = false, closed = false;
+  const eofReached = new AbortController();
   const completion = Promise.withResolvers<void>();
   const done = Promise.resolve({ done: true, value: undefined } as const);
-  const staged: InputPcm = {
+  const staged: InputPcm & { eofReached: AbortSignal } = {
     originFrame: source.originFrame,
     durationMs: source.durationMs,
     completion: completion.promise,
+    eofReached: eofReached.signal,
     get eof() {
       return eof;
     },
@@ -36,7 +38,10 @@ export async function stageDecodedPcm(source: InputPcm): Promise<InputPcm> {
       if (index < chunks.length) {
         return Promise.resolve({ done: false, value: chunks[index++] });
       }
-      if (!closed) eof = true;
+      if (!closed && !eof) {
+        eof = true;
+        eofReached.abort();
+      }
       completion.resolve();
       return done;
     },

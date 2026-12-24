@@ -16,6 +16,8 @@ export interface PlaybackPcm extends AsyncIterableIterator<Uint8Array> {
   readonly acceptedFrames: bigint;
   /** Natural finite EOF can be known before the final read or cleanup settles. */
   readonly eof: boolean;
+  /** Wakes a pending read's consumer at EOF, not at resource release. */
+  readonly eofReached?: AbortSignal;
   /** Cleanup settlement only, never decoder EOF or scheduled sink completion. */
   readonly completion: Promise<void>;
   /** Report only the copied whole-frame prefix of this exact outstanding chunk.
@@ -94,6 +96,9 @@ function ownPlaybackPcm(options: {
   };
   const result: PlaybackPcm = Object.freeze({
     originFrame: options.originFrame,
+    get eofReached() {
+      return options.finite ? attempt?.pcm.eofReached : undefined;
+    },
     get acceptedFrames() {
       return acceptedFrames;
     },
@@ -134,7 +139,9 @@ function ownPlaybackPcm(options: {
                 return { done: true, value: undefined };
               }
               const read = await attempt!.pcm.next();
-              signal.throwIfAborted();
+              // A published EOF remains natural if its lease is retired
+              // while this read is only joining cleanup.
+              if (!read.done || !attempt!.pcm.eof) signal.throwIfAborted();
               if (!read.done) {
                 if (read.value.length % 4) {
                   throw new Error('Incomplete PCM frame');
@@ -153,6 +160,10 @@ function ownPlaybackPcm(options: {
               }
               natural = true;
             } catch (error) {
+              if (options.finite && attempt?.pcm.eof) {
+                // An ended decoder cannot retry a disposal failure as input.
+                throw error;
+              }
               failure = error;
               reason = options.failureReason();
             }
