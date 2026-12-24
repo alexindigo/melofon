@@ -897,7 +897,10 @@ Deno.test('events: cookie/Bearer hello, forced mount, no replay and stable proce
       assertEquals(hello.bootId, f.notify!.bootId);
       const status = await f.get('/api/v1/server', credential);
       assertEquals(status.status, 200);
-      assertEquals((await status.json()).server.api, hello.api);
+      const { server } = await status.json();
+      assertEquals(server.api, hello.api);
+      assert(hello.api?.features.includes('songs-batch'));
+      assertEquals(server.songsBatchMaxIds, 200);
       f.notify.emit(
         ['update', 'database', 'pairing', 'spotify', 'lastfm'],
         undefined,

@@ -204,6 +204,7 @@ export function createLibrary(
     getAlbumSnapshot: catalog.getAlbumSnapshot,
     getSong: catalog.getSong,
     getSongSnapshot: catalog.getSongSnapshot,
+    songsSnapshot: catalog.songsSnapshot,
     songsPage: catalog.songsPage,
     search3: catalog.search3,
     searchSongs: catalog.searchSongs,
