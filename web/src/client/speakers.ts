@@ -417,9 +417,9 @@ export function createSpeakers(ports: {
   }
 
   async function pairingAction(
-    action: 'pair' | 'pin',
+    action: 'pair' | 'pin' | 'cancel',
     pin?: string,
-  ): Promise<void> {
+  ): Promise<boolean | undefined> {
     const { pairingId: id, pairingBusy, checkingPairing, pairingSpeaker } =
       store.state;
     if (
@@ -433,25 +433,38 @@ export function createSpeakers(ports: {
       action === 'pin' &&
       (!pin || !validPin(pin) || !acceptsPin(pairingSpeaker))
     ) return;
+    if (
+      action === 'cancel' && (!ports.featureAvailable('speaker-pair-cancel') ||
+        !pairingInProgress(pairingSpeaker.airplay.pairing))
+    ) return;
     detailRead?.abort();
     detailRead = undefined;
     const at = generation;
     const applies = () =>
       current() && generation === at && store.state.pairingId === id;
+    let cancelled = false;
     store.update({ pairingBusy: true, pairingError: null });
     try {
-      const { data: { pairing } } = await api.request<
-        { pairing: SpeakerPairing }
-      >(`${speakerPath(id)}/${action}`, {
-        method: 'POST',
-        priority: 'interactive',
-        ...(pin === undefined ? {} : { body: { pin } }),
-      });
+      const result = await api.request<{ pairing: SpeakerPairing }>(
+        `${speakerPath(id)}/${action === 'cancel' ? 'pair' : action}`,
+        {
+          method: action === 'cancel' ? 'DELETE' : 'POST',
+          priority: 'interactive',
+          ...(pin === undefined ? {} : { body: { pin } }),
+        },
+      );
+      cancelled = action === 'cancel';
       if (applies()) {
         store.update({
           pairingSpeaker: {
             ...pairingSpeaker,
-            airplay: { ...pairingSpeaker.airplay, pairing },
+            airplay: cancelled
+              ? {
+                ...pairingSpeaker.airplay,
+                authentication: 'none',
+                pairing: null,
+              }
+              : { ...pairingSpeaker.airplay, pairing: result.data.pairing },
           },
         });
       }
@@ -463,6 +476,7 @@ export function createSpeakers(ports: {
         await refreshPairing();
       }
     }
+    return cancelled && applies() && pairingVisible;
   }
 
   function refreshVisible(): void {
@@ -507,6 +521,7 @@ export function createSpeakers(ports: {
     showPairing,
     closePairing,
     startPairing: () => pairingAction('pair'),
+    cancelPairing: () => pairingAction('cancel'),
     submitPin: (pin: string) => pairingAction('pin', pin),
   };
 }

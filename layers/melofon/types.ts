@@ -238,6 +238,7 @@ export interface HatContext {
       ): Promise<{ passwordSet: boolean }>;
       clearPassword(id: string): Promise<{ passwordSet: boolean }>;
       pair(id: string, input: unknown): Promise<SpeakerPairingView>;
+      cancelPairing(id: string): Promise<void>;
       submitPin(id: string, input: unknown): Promise<SpeakerPairingView>;
       forget(id: string, source?: Source): Promise<void>;
       setVolume(

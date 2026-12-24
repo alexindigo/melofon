@@ -95,11 +95,13 @@ function plain(value: unknown): unknown {
 export function atomic<T>(
   engine: Engine,
   fn: (q: Queries) => Promise<T>,
+  beforeCommit?: () => void,
 ): Promise<T> {
   return engine.exclusive(async (q) => {
     await q.run('BEGIN TRANSACTION');
     try {
       const result = await fn(q);
+      beforeCommit?.();
       await q.run('COMMIT');
       return result;
     } catch (error) {

@@ -39,6 +39,8 @@ export function playerMessage(error: unknown): string {
         return 'The selected output is not available. Choose another player or try again.';
       case 'queue_conflict':
         return 'The queue changed. Check the selected player and try again.';
+      case 'pairing_completed':
+        return 'Pairing finished before it could be cancelled';
     }
   }
   return error instanceof Error

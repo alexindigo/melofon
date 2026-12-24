@@ -10,8 +10,8 @@ import { useApp } from '../context.ts';
 import { Button } from '../primitives/Button.tsx';
 
 /** Swaps into the speaker manager's existing native dialog. */
-export function PairingView() {
-  const { speakers } = useApp();
+export function PairingView(props: { onCancelled(): void }) {
+  const { speakers, featureAvailable } = useApp();
   const [pin, setPin] = createSignal('');
   const speaker = () => speakers.state.pairingSpeaker;
   const pairing = () => speaker()?.airplay?.pairing;
@@ -27,6 +27,11 @@ export function PairingView() {
     if (!validPin(value)) return;
     setPin('');
     void speakers.submitPin(value);
+  }
+
+  async function cancel(): Promise<void> {
+    setPin('');
+    if (await speakers.cancelPairing()) props.onCancelled();
   }
 
   return (
@@ -79,6 +84,14 @@ export function PairingView() {
       <Show when={canStart()}>
         <Button variant='primary' onClick={() => void speakers.startPairing()}>
           {pairing() ? 'Pair again' : 'Start pairing'}
+        </Button>
+      </Show>
+      <Show
+        when={featureAvailable('speaker-pair-cancel') &&
+          pairingInProgress(pairing())}
+      >
+        <Button disabled={busy() || checking()} onClick={() => void cancel()}>
+          Cancel pairing
         </Button>
       </Show>
       <Show when={speakers.state.pairingError}>

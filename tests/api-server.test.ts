@@ -61,6 +61,7 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
         'proposals',
         'songs-batch',
         'speaker-transfer-precondition',
+        'speaker-pair-cancel',
       ],
     });
     assertEquals(status.api, basic.api);

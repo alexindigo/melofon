@@ -13,7 +13,10 @@ import {
 import { createMdnsResolver, type MdnsResolver } from '../mdns-resolver.ts';
 import type { MdnsService } from '../mdns.ts';
 import type { SpeakerAdapterView, SpeakerSessionView } from '../speakers.ts';
-import type { SpeakerCredentials } from '../speaker-credentials.ts';
+import type {
+  BeginPairingCommit,
+  SpeakerCredentials,
+} from '../speaker-credentials.ts';
 import { outputAuthority, outputPlayerId } from '../player-outputs.ts';
 import {
   airplayInstance,
@@ -440,13 +443,19 @@ export function createAirplayDevices(deps: {
       stream?: StreamOwner;
     }
   >();
-  const protocol: Omit<typeof admitted, 'prepare'> & {
+  const protocol: Omit<typeof admitted, 'prepare' | 'activate'> & {
     prepare(
       request: PreparationRequest & {
         capacity?: PlaybackCapacity;
         stream?: AirplayPlaybackStream;
       },
     ): ReturnType<typeof admitted.prepare>;
+    activate(
+      permit: Parameters<typeof admitted.activate>[0],
+      input: AirplayInput,
+      lifecycle: Parameters<typeof admitted.activate>[2],
+      beginPairingCommit?: BeginPairingCommit,
+    ): ReturnType<typeof admitted.activate>;
   } = {
     ...admitted,
     async prepare(request) {
@@ -500,7 +509,12 @@ export function createAirplayDevices(deps: {
         };
       }
     },
-    async activate(permit, input, lifecycle) {
+    async activate(
+      permit,
+      input,
+      lifecycle,
+      beginPairingCommit?: BeginPairingCommit,
+    ) {
       const context = contexts.get(permit);
       contexts.delete(permit);
       if (!context) {
@@ -557,6 +571,9 @@ export function createAirplayDevices(deps: {
             const row = outputs.get(context.id);
             const incarnation = outputs.revision(context.id);
             receipts.set(privateInput, async (change) => {
+              if (beginPairingCommit && change.key === null) {
+                throw new Error('Explicit pairing did not produce a key');
+              }
               const current = () => {
                 const latest = outputs.get(context.id);
                 return change.isCurrent() && context.authority() &&
@@ -565,7 +582,11 @@ export function createAirplayDevices(deps: {
                   latest?.host === row?.host && latest?.port === row?.port &&
                   latest?.receiverIdentity === row?.receiverIdentity;
               };
-              await snapshot.acceptPairing(change.key, current);
+              await snapshot.acceptPairing(
+                change.key,
+                current,
+                beginPairingCommit,
+              );
             });
           }
           const result = await admitted.activate(permit, privateInput, {

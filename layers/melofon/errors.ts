@@ -50,6 +50,7 @@ const statuses = {
   speaker_busy: 409,
   speaker_owner_conflict: 409,
   pairing_required: 409,
+  pairing_completed: 409,
   hat_failed: 409,
   hat_reserved: 409,
   hat_self: 409,
@@ -79,6 +80,7 @@ type ErrorDetails = {
   limit?: number;
   version?: number;
   owner?: string | null;
+  state?: 'complete';
   revisions?: unknown;
 };
 
@@ -143,6 +145,7 @@ const mappings: Record<string, Record<string, Mapping>> = {
     queue_conflict: 'queue_conflict',
   },
   PlaylistConflictError: { playlist_conflict: 'playlist_conflict' },
+  PairingCompletedError: { pairing_completed: 'pairing_completed' },
   SpeakerOwnerConflictError: {
     speaker_owner_conflict: 'speaker_owner_conflict',
   },
@@ -264,6 +267,7 @@ function coreDetails(
   defaultField?: string,
 ): ErrorDetails | undefined {
   const details: ErrorDetails = {};
+  if (code === 'pairing_completed') details.state = 'complete';
   if (
     code === 'speaker_owner_conflict' && 'owner' in error &&
     (error.owner === null || typeof error.owner === 'number')

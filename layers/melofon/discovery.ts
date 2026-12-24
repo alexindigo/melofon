@@ -14,6 +14,7 @@ export const apiIdentity = {
     'proposals',
     'songs-batch',
     'speaker-transfer-precondition',
+    'speaker-pair-cancel',
   ] as readonly string[],
 } as const;
 

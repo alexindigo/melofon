@@ -28,3 +28,12 @@ export class SpeakerOwnerConflictError extends Error {
     super('Speaker owner has changed');
   }
 }
+
+export class PairingCompletedError extends Error {
+  override name = 'PairingCompletedError';
+  readonly code = 'pairing_completed';
+
+  constructor() {
+    super('Pairing finished before it could be cancelled');
+  }
+}

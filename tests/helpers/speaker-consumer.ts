@@ -175,6 +175,7 @@ export async function speakerConsumer(
         playback: { pause: (source) => playback.pause(source) },
         changeCredentials: (id, save) => boot.changeCredentials(id, save),
         pair: (id) => boot.pair(id),
+        cancelPairing: (id) => boot.cancelPairing(id),
         submitPin: (id, pin) => boot.submitPin(id, pin),
       });
       playback = createPlayback({
@@ -266,6 +267,7 @@ export async function speakerConsumer(
     f,
     outputs,
     devices,
+    cancelPairing: (id: string) => boot.cancelPairing(id),
     credentials,
     playback,
     credential,

@@ -53,6 +53,8 @@ export interface PlayerBoot {
   retry(id: string): Promise<void>;
   changeCredentials(id: string, save: () => Promise<void>): Promise<void>;
   pair(id: string): Promise<SpeakerPairingView>;
+  hasPairing?(id: string): boolean;
+  cancelPairing?(id: string): Promise<void>;
   submitPin(id: string, pin: string): Promise<SpeakerPairingView>;
   close(): Promise<void>;
 }
@@ -330,6 +332,9 @@ export async function createPlayers(deps: {
   // These functions are captured by hats at load time. Resolve the engine at
   // invocation, not when constructing the service bag. Reports never retarget.
   const current = () => defaultEngine().playback;
+  const pairingBoot = (id: string) =>
+    [...engines.values()]
+      .map((engine) => engine.boot).find((boot) => boot?.hasPairing?.(id));
   const members = (id: number) =>
     deps.outputs.list().filter((row) => outputPlayerId(row) === id);
   const changeMembers = (id: number, ids: string[], source?: CommandSource) => {
@@ -590,6 +595,7 @@ export async function createPlayers(deps: {
       if (!engine.boot) throw new Error('Speaker boot unavailable');
       return engine.boot;
     },
+    pairingBoot,
     create: (name: string) =>
       mutate(async () => {
         name = nameFor(name);

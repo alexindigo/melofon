@@ -257,6 +257,7 @@ export function createSpeakersStore(engine: Engine) {
       id: string,
       kind: EncryptedSpeakerCredential['kind'],
       ciphertext: string | null,
+      beforeCommit?: () => void,
     ): Promise<void> {
       return atomic(engine, async (q) => {
         const adopted = await q.all(
@@ -272,7 +273,7 @@ export function createSpeakersStore(engine: Engine) {
             } AND kind = ${esc(kind)}`,
           );
         } else await saveCredential(q, id, { kind, ciphertext });
-      });
+      }, beforeCommit);
     },
 
     saveIgnored(id: string): Promise<void> {

@@ -4,6 +4,9 @@ import { SpeakerError } from './speaker-errors.ts';
 import type { Store } from './store/index.ts';
 import type { EncryptedSpeakerCredential } from './store/speakers.ts';
 
+export type PairingCommitResult = { ok: true } | { ok: false; error: unknown };
+export type BeginPairingCommit = () => (result: PairingCommitResult) => void;
+
 /** Private core owner. Never injected into hats or public Output/Speaker views.
  * Output incarnations fence delayed crypto/store results across forget/release.
  * Adapter-specific validation and playback authority belong to the adapter. */
@@ -108,7 +111,11 @@ export function createSpeakerCredentials(deps: {
           isCurrent,
           /** One session's mailbox cannot overwrite a newer explicit credential
            * mutation or cross release/re-registration, even during encryption. */
-          async acceptPairing(value: string | null, current: () => boolean) {
+          async acceptPairing(
+            value: string | null,
+            current: () => boolean,
+            beginCommit?: BeginPairingCommit,
+          ) {
             if (value !== null) deps.secrets.register(value);
             const check = () => {
               if (!isCurrent() || !current()) {
@@ -118,32 +125,51 @@ export function createSpeakerCredentials(deps: {
                 );
               }
             };
-            check();
-            await serialize(id, async () => {
+            let settle: ReturnType<BeginPairingCommit> | undefined;
+            const beforeCommit = () => {
               check();
-              if (requireCurrent(id, revision).adopted) {
-                const ciphertext = value === null
-                  ? null
-                  : await deps.secrets.encrypt({
-                    speakerId: id,
-                    kind: 'pairing-key',
-                  }, value);
+              settle = beginCommit?.();
+            };
+            try {
+              check();
+              await serialize(id, async () => {
                 check();
-                await durable(() =>
-                  deps.store.saveCredential(id, 'pairing-key', ciphertext)
-                );
-                check();
-              } else {
-                const values = memory.get(id) ??
-                  new Map<SpeakerCredentialKind, string>();
-                if (value === null) values.delete('pairing-key');
-                else values.set('pairing-key', value);
-                if (values.size) memory.set(id, values);
-                else memory.delete(id);
-              }
-              changed(id);
-              version = versions.get(id);
-            });
+                if (requireCurrent(id, revision).adopted) {
+                  const ciphertext = value === null
+                    ? null
+                    : await deps.secrets.encrypt({
+                      speakerId: id,
+                      kind: 'pairing-key',
+                    }, value);
+                  check();
+                  await durable(() =>
+                    deps.store.saveCredential(
+                      id,
+                      'pairing-key',
+                      ciphertext,
+                      beforeCommit,
+                    )
+                  );
+                  // Once claimed, the result records what actually committed,
+                  // even if an endpoint or playback command ran during COMMIT.
+                  if (!settle) check();
+                } else {
+                  beforeCommit();
+                  const values = memory.get(id) ??
+                    new Map<SpeakerCredentialKind, string>();
+                  if (value === null) values.delete('pairing-key');
+                  else values.set('pairing-key', value);
+                  if (values.size) memory.set(id, values);
+                  else memory.delete(id);
+                }
+                changed(id);
+                version = versions.get(id);
+              });
+            } catch (error) {
+              settle?.({ ok: false, error });
+              throw error;
+            }
+            settle?.({ ok: true });
           },
         };
       });

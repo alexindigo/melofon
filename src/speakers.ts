@@ -130,6 +130,7 @@ export function createSpeakers(deps: {
   /** Reuse household publication and retained whole-batch saving for preferences. */
   changePreferences?<T>(change: () => T): Promise<T>;
   pair?(id: string): Promise<SpeakerPairingView>;
+  cancelPairing?(id: string): Promise<void>;
   submitPin?(id: string, pin: string): Promise<SpeakerPairingView>;
   state?: State;
   prepare?(id: string, signal: AbortSignal): Promise<boolean>;
@@ -251,6 +252,10 @@ export function createSpeakers(deps: {
       }
       if (!deps.pair) throw new Error('Speaker pairing unavailable');
       return await deps.pair(id);
+    },
+    async cancelPairing(id: string): Promise<void> {
+      requireRow(id);
+      await deps.cancelPairing?.(id);
     },
     async submitPin(id: string, input: unknown): Promise<SpeakerPairingView> {
       if (

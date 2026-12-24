@@ -31,11 +31,13 @@ import {
   RAOP_MD_ARTWORK,
 } from './airplay-profile.ts';
 import { outputAuthority, outputPlayerId } from '../player-outputs.ts';
+import type { PairingCommitResult } from '../speaker-credentials.ts';
 import {
   SpeakerError,
   type SpeakerPairingView,
   type SpeakerSessionView,
 } from '../speakers.ts';
+import { PairingCompletedError } from '../speaker-errors.ts';
 export { airplayOutputId } from './airplay-profile.ts';
 export type { AirplayTransport, HelperEventFn } from './airplay-profile.ts';
 export interface AirplayBootDeps {
@@ -138,6 +140,8 @@ interface PairingWork {
   view: SpeakerPairingView;
   saved: boolean;
   stopped: boolean;
+  commit?: Promise<PairingCommitResult>;
+  interruption?: Promise<boolean | undefined>;
   authority(): boolean;
   current(): boolean;
 }
@@ -148,6 +152,8 @@ export function createAirplayBoot(
   retry(id: string): Promise<void>;
   changeCredentials(id: string, save: () => Promise<void>): Promise<void>;
   pair(id: string): Promise<SpeakerPairingView>;
+  hasPairing(id: string): boolean;
+  cancelPairing(id: string): Promise<void>;
   submitPin(id: string, pin: string): Promise<SpeakerPairingView>;
   close(): Promise<void>;
 } {
@@ -311,11 +317,12 @@ export function createAirplayBoot(
       pairing: structuredClone(work.view),
     });
   };
-  const finishPairing = (
+  const endPairing = (
     id: string,
     work: PairingWork,
     state: SpeakerPairingView['state'],
     code?: string,
+    idle = false,
   ) => {
     if (pairings.get(id) !== work || work.controller.signal.aborted) return;
     // A terminal cleanup view may publish while close is joining, but can
@@ -330,7 +337,17 @@ export function createAirplayBoot(
     };
     work.controller.abort();
     clearTimeout(work.timer);
-    if (publish) publishPairing(id, work);
+    if (publish) {
+      if (state === 'complete') {
+        outputs.update(id, { needsAuthKey: false }, ownedSource);
+      }
+      if (idle) {
+        devices.sessionChanged(id, {
+          connection: 'disconnected',
+          authentication: 'none',
+        });
+      } else publishPairing(id, work);
+    }
     const transport = work.transport;
     work.transport = undefined;
     if (transport) {
@@ -343,11 +360,33 @@ export function createAirplayBoot(
         if (retiring.get(id) === closing) retiring.delete(id);
         reconcile();
       });
+      return closing;
     }
+  };
+  const finishPairing = (
+    id: string,
+    work: PairingWork,
+    state: SpeakerPairingView['state'],
+    code?: string,
+  ) => {
+    if (!work.commit || state === 'complete') {
+      return endPairing(id, work, state, code);
+    }
+    // An automatic interruption (timeout, Stop, forget, shutdown) must not
+    // publish cancellation once the credential commit owns the result.
+    return work.interruption ??= work.commit.then((result) =>
+      result.ok
+        ? endPairing(id, work, 'complete')
+        : endPairing(id, work, state, code)
+    );
+  };
+  const hasPairing = (id: string) => {
+    const work = pairings.get(id);
+    return !!work && !work.controller.signal.aborted;
   };
   const cancelPairing = (id: string) => {
     const work = pairings.get(id);
-    if (work) finishPairing(id, work, 'cancelled');
+    if (work) return finishPairing(id, work, 'cancelled');
   };
   // Reservation, receipt flags and timeout have one lifetime. Identity guards
   // keep a stale async exit from releasing a later challenge's attempt.
@@ -1436,14 +1475,14 @@ export function createAirplayBoot(
   }
   const unsubscribeCommands = outputs.onCommand((id, cmd) => {
     if (cmd.forget) {
-      cancelPairing(id);
+      const pairing = cancelPairing(id);
       revoke(id);
       const runtime = runtimes.get(id);
       const retirement = runtime
         ? retire(id, runtime, 'forget')
-        : retiring.get(id);
+        : pairing ?? retiring.get(id);
       return retirement?.then((ok) => {
-        if (!ok) throw new Error('Speaker retirement failed');
+        if (ok === false) throw new Error('Speaker retirement failed');
       });
     }
   });
@@ -1460,6 +1499,25 @@ export function createAirplayBoot(
   });
   if (startupIds.length) reconcile();
   const controls = {
+    hasPairing,
+    cancelPairing: (id: string): Promise<void> =>
+      operations.run(async () => {
+        const work = pairings.get(id);
+        if (!work || work.controller.signal.aborted) return;
+        // The commit claim and endPairing's abort are synchronous transitions
+        // on this same work. Exactly one can acquire the still-active attempt.
+        if (work.commit) {
+          const result = await work.commit;
+          if (!result.ok) throw result.error;
+          await endPairing(id, work, 'complete');
+          throw new PairingCompletedError();
+        }
+        if (
+          await endPairing(id, work, 'cancelled', undefined, true) === false
+        ) {
+          throw new Error('Speaker session could not be released');
+        }
+      }),
     pair: (id: string): Promise<SpeakerPairingView> =>
       operations.run(async ({ signal }) => {
         consumeCommands();
@@ -1553,7 +1611,6 @@ export function createAirplayBoot(
                   work.stopped = true;
                 }
                 if (work.saved && work.stopped) {
-                  outputs.update(id, { needsAuthKey: false }, ownedSource);
                   finishPairing(id, work, 'complete');
                 } else if (event === 'state' && value === 'password') {
                   if (work.view.state === 'pairing') {
@@ -1567,6 +1624,21 @@ export function createAirplayBoot(
                   finishPairing(id, work, 'failed', 'pairing_failed');
                 }
               },
+            }, () => {
+              if (
+                !work.current() || work.commit || work.view.state !== 'pairing'
+              ) {
+                throw new SpeakerError(
+                  'speaker_busy',
+                  'Pairing result expired',
+                );
+              }
+              const commit = Promise.withResolvers<PairingCommitResult>();
+              work.commit = commit.promise;
+              return (result) => {
+                if (!result.ok) work.commit = undefined;
+                commit.resolve(result);
+              };
             });
             // Only a successfully activated operation transfers cleanup to its
             // event/timeout owner. Every other exit finishes in the same finally.
@@ -1677,7 +1749,7 @@ export function createAirplayBoot(
     changeCredentials: (id: string, save: () => Promise<void>) =>
       operations.run(async () => {
         consumeCommands();
-        cancelPairing(id);
+        const pairing = cancelPairing(id);
         const out = outputs.get(id);
         if (closed || !out) throw new Error('Speaker lifecycle unavailable');
         requireControl(out);
@@ -1698,10 +1770,10 @@ export function createAirplayBoot(
         const runtime = runtimes.get(id);
         const released = runtime
           ? retire(id, runtime, 'credentials')
-          : retiring.get(id) ?? Promise.resolve(true);
+          : pairing ?? retiring.get(id) ?? Promise.resolve(true);
         if (authorized) pauseWithoutPeer();
         await save();
-        if (!await released) {
+        if (await released === false) {
           throw new Error('Speaker session could not be released');
         }
         consumeCommands();
@@ -1764,7 +1836,7 @@ export function createAirplayBoot(
       const completion = Promise.withResolvers<void>();
       closeWork = completion.promise;
       closed = true;
-      for (const id of pairings.keys()) cancelPairing(id);
+      const pairingCleanup = [...pairings.keys()].map(cancelPairing);
       for (const id of resuming.keys()) cancelResume(id);
       unsubscribe();
       if (typeof unsubscribeCommands === 'function') unsubscribeCommands();
@@ -1788,6 +1860,7 @@ export function createAirplayBoot(
         // admitted work first, then its remaining retirements, not a snapshot
         // taken before those starts settle. Failed native close stays blocked.
         await settled;
+        await Promise.all(pairingCleanup);
         await Promise.all(retiring.values());
         await releaseStream();
         await releasing;

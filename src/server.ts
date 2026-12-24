@@ -282,8 +282,15 @@ async function startServerRuntime(
     credentials,
     changeCredentials: (id, save) =>
       players.bootForSpeaker(id).changeCredentials(id, save),
-    pair: (id) => players.bootForSpeaker(id).pair(id),
-    submitPin: (id, pin) => players.bootForSpeaker(id).submitPin(id, pin),
+    pair: (id) =>
+      (players.pairingBoot(id) ?? players.bootForSpeaker(id)).pair(id),
+    cancelPairing: async (id) =>
+      await players.pairingBoot(id)?.cancelPairing?.(id),
+    submitPin: (id, pin) =>
+      (players.pairingBoot(id) ?? players.bootForSpeaker(id)).submitPin(
+        id,
+        pin,
+      ),
   });
   const reports: PlaybackReports = createPlaybackReports({
     nowPlaying,

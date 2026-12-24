@@ -497,7 +497,7 @@ export function SpeakerManagerDialog(
             </div>
           }
         >
-          <PairingView />
+          <PairingView onCancelled={() => showManagement(null)} />
         </Show>
       )}
     </ManagementDialog>
