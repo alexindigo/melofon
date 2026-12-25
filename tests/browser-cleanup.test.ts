@@ -1,5 +1,5 @@
 import { assertEquals, assertRejects } from '@std/assert';
-import { cleanupBrowserFixture } from './helpers/browser.ts';
+import { browserCommand, cleanupBrowserFixture } from './helpers/browser.ts';
 import { waitForBrowser } from './helpers/browser-wait.ts';
 
 Deno.test('a browser step waiting for a missing request fails by name', async () => {
@@ -18,6 +18,31 @@ Deno.test('a browser step waiting for a missing request fails by name', async ()
     );
   } finally {
     clearTimeout(watchdog);
+  }
+});
+
+Deno.test('browser fixture commands reap a timed-out child that ignores SIGTERM', async () => {
+  const root = await Deno.makeTempDir({ prefix: 'melofon-browser-command-' });
+  const pidFile = `${root}/child.pid`;
+  const child = `
+    Deno.addSignalListener('SIGTERM', () => {});
+    Deno.writeTextFileSync(${JSON.stringify(pidFile)}, String(Deno.pid));
+    setTimeout(() => Deno.exit(0), 35_000);
+  `;
+  try {
+    await assertRejects(
+      () =>
+        browserCommand(Deno.execPath(), ['eval', child], {
+          root,
+          timeoutMs: 2_000,
+        }),
+      DOMException,
+      'Browser timeout waiting for',
+    );
+    const pid = Number(await Deno.readTextFile(pidFile));
+    await assertRejects(() => Deno.stat(`/proc/${pid}`), Deno.errors.NotFound);
+  } finally {
+    await cleanupBrowserFixture(root, undefined);
   }
 });
 

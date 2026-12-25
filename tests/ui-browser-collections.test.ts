@@ -206,7 +206,7 @@ async function seedTracks(root: string) {
       '-metadata',
       `track=${index + 1}`,
       `${media}/${title}.flac`,
-    ]);
+    ], { root });
     assert(result.success, new TextDecoder().decode(result.stderr));
   }
 }
@@ -988,7 +988,7 @@ Deno.test({
   try {
     const media = `${root}/media`;
     await Deno.mkdir(media);
-    await ffmpegFixture([
+    await ffmpegFixture(root, [
       '-f',
       'lavfi',
       '-i',
@@ -1209,8 +1209,10 @@ async function radioReceiver() {
   };
 }
 
-async function ffmpegFixture(args: string[]) {
-  const result = await browserCommand('ffmpeg', ['-v', 'error', ...args]);
+async function ffmpegFixture(root: string, args: string[]) {
+  const result = await browserCommand('ffmpeg', ['-v', 'error', ...args], {
+    root,
+  });
   assert(result.success, new TextDecoder().decode(result.stderr));
 }
 
@@ -1229,7 +1231,7 @@ Deno.test({
   try {
     const image = `${root}/station.png`;
     const audio = `${root}/station.mp3`;
-    await ffmpegFixture([
+    await ffmpegFixture(root, [
       '-f',
       'lavfi',
       '-i',
@@ -1240,7 +1242,7 @@ Deno.test({
       '1',
       image,
     ]);
-    await ffmpegFixture([
+    await ffmpegFixture(root, [
       '-f',
       'lavfi',
       '-i',
@@ -1501,7 +1503,7 @@ for (const mount of ['', prefix]) {
     const [port, own, ws] = ports.ports;
     try {
       const audio = `${root}/station.mp3`;
-      await ffmpegFixture([
+      await ffmpegFixture(root, [
         '-f',
         'lavfi',
         '-i',

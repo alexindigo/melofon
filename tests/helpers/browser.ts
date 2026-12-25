@@ -4,23 +4,56 @@ import { waitForBrowser } from './browser-wait.ts';
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const browserWaitMs = 20_000;
 const clickBinding = '__melofonBrowserClickDelivered';
+const fixtureCommands = new Map<string, Set<Promise<Deno.CommandStatus>>>();
 
-export async function browserCommand(command: string, args: string[]) {
-  const controller = new AbortController();
-  const output = new Deno.Command(command, {
+function trackBrowserCommand(root: string, exit: Promise<Deno.CommandStatus>) {
+  const commands = fixtureCommands.get(root) ?? new Set();
+  fixtureCommands.set(root, commands);
+  commands.add(exit);
+  void exit.then(() => {
+    commands.delete(exit);
+    if (!commands.size) fixtureCommands.delete(root);
+  }, () => {
+    // A failed status read is not proof that the child released the fixture.
+  });
+}
+
+export async function browserCommand(
+  command: string,
+  args: string[],
+  { root, timeoutMs = browserWaitMs }: { root?: string; timeoutMs?: number } =
+    {},
+) {
+  const child = new Deno.Command(command, {
     args,
-    signal: controller.signal,
-  }).output();
+    stdout: 'piped',
+    stderr: 'piped',
+  }).spawn();
+  if (root) trackBrowserCommand(root, child.status);
+  const output = child.output();
+  let exited = false;
+  void child.status.then(() => {
+    exited = true;
+  }, () => {});
   const description = `${command} ${args.join(' ')}`;
   try {
-    return await waitForBrowser(description, output);
+    return await waitForBrowser(description, output, timeoutMs);
   } catch (error) {
-    controller.abort();
-    await waitForBrowser(
-      `cancelled ${description} to exit`,
-      output.catch(() => {}),
-      5_000,
-    );
+    if (!exited) child.kill('SIGTERM');
+    try {
+      await waitForBrowser(
+        `${description} to exit after SIGTERM`,
+        child.status,
+        1_000,
+      );
+    } catch {
+      if (!exited) child.kill('SIGKILL');
+      await waitForBrowser(
+        `${description} to exit after SIGKILL`,
+        child.status,
+        5_000,
+      );
+    }
     throw error;
   }
 }
@@ -88,7 +121,7 @@ export interface BrowserIngress {
   waitForExit(): Promise<void>;
 }
 
-/** Run each teardown step, but never remove data an owned ingress may still use. */
+/** Run each teardown step, keeping data that a fixture process may still use. */
 export async function cleanupBrowserFixture(
   root: string,
   ingress: BrowserIngress | undefined,
@@ -115,11 +148,16 @@ export async function cleanupBrowserFixture(
     'nginx exit',
     () => ingress?.waitForExit(),
   );
+  const commands = fixtureCommands.get(root);
+  const commandsExited = !commands || await attempt(
+    `fixture commands using ${root} to exit`,
+    () => Promise.all(commands),
+  );
   // A timeout only stops our wait. The operation may still own fixture data.
   const pendingRelease = failures.some((error) =>
     error instanceof DOMException && error.name === 'TimeoutError'
   );
-  if (ingressExited && !pendingRelease) {
+  if (ingressExited && commandsExited && !pendingRelease) {
     await attempt(
       `removal of ${root}`,
       () => Deno.remove(root, { recursive: true }),
@@ -233,7 +271,7 @@ http {
       await Deno.writeTextFile(config, contents);
       attempted = true;
       try {
-        const start = await browserCommand('sudo', args);
+        const start = await browserCommand('sudo', args, { root });
         assert(start.success, new TextDecoder().decode(start.stderr));
         let pid: number | undefined;
         await waitForIngress(
@@ -260,7 +298,9 @@ http {
         'No owned nginx to stop at the recorded PID',
       );
       // Don't drain outstanding media or WebSocket traffic after assertions.
-      const stop = await browserCommand('sudo', [...args, '-s', 'stop']);
+      const stop = await browserCommand('sudo', [...args, '-s', 'stop'], {
+        root,
+      });
       assert(stop.success, new TextDecoder().decode(stop.stderr));
     },
     async waitForExit() {

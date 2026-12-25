@@ -146,7 +146,7 @@ async function makeCover(directory: string, index: number): Promise<string> {
     '-threads',
     '1',
     path,
-  ]);
+  ], { root: directory });
   assert(result.success, new TextDecoder().decode(result.stderr));
   return path;
 }
@@ -219,7 +219,7 @@ async function seedMusic(root: string): Promise<void> {
         '-q:a',
         '8',
         `${directory}/${track + 1}.mp3`,
-      ]);
+      ], { root });
       assert(process.success, new TextDecoder().decode(process.stderr));
     }
     // Use the committed catalog cover and deliberately keep some missing covers.
