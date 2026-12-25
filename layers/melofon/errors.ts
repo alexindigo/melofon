@@ -22,6 +22,7 @@ const statuses = {
   path_duplicate: 400,
   path_in_data_dir: 400,
   path_outside_library: 400,
+  upload_incomplete: 400,
   unknown_preference: 400,
   unauthenticated: 401,
   invalid_credentials: 401,
@@ -49,6 +50,9 @@ const statuses = {
   not_adopted: 409,
   already_adopted: 409,
   publication_pending: 409,
+  file_exists: 409,
+  library_unavailable: 409,
+  library_read_only: 409,
   speaker_in_use: 409,
   speaker_busy: 409,
   speaker_owner_conflict: 409,
@@ -64,6 +68,7 @@ const statuses = {
   upgrade_required: 426,
   too_many_attempts: 429,
   too_many_streams: 429,
+  too_many_uploads: 429,
   internal_error: 500,
   persistence_failed: 500,
   secret_missing: 500,
@@ -73,6 +78,7 @@ const statuses = {
   authentication_failed: 500,
   source_unavailable: 502,
   closed: 503,
+  storage_full: 507,
 } as const;
 
 type ErrorCode = keyof typeof statuses;
@@ -214,6 +220,19 @@ const mappings: Record<string, Record<string, Mapping>> = {
     path_duplicate: 'path_duplicate',
     path_in_data_dir: 'path_in_data_dir',
     path_outside_library: 'path_outside_library',
+  },
+  LibraryUploadError: {
+    not_found: 'not_found',
+    library_unavailable: 'library_unavailable',
+    library_read_only: 'library_read_only',
+    invalid_field: { code: 'invalid_field', field: 'path' },
+    upload_incomplete: 'upload_incomplete',
+    unsupported_media_type: 'unsupported_media_type',
+    too_large: 'too_large',
+    too_many_uploads: 'too_many_uploads',
+    storage_full: 'storage_full',
+    file_exists: 'file_exists',
+    closed: 'closed',
   },
   PodcastFeedUrlError: {
     invalid_feed_url: {

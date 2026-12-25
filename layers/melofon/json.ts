@@ -15,6 +15,7 @@ export async function hasBodyBytes(
 
 export default async function json(request: HatRequest, context: HatContext) {
   if (
+    context.meta.rawBody ||
     context.miss !== undefined ||
     !['POST', 'PUT', 'PATCH'].includes(request.method)
   ) return;

@@ -17,6 +17,13 @@ export interface AdminLibrary {
   isAvailable: boolean;
 }
 
+export interface UploadedLibraryFile {
+  libraryId: string;
+  path: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
 export interface LibraryStats {
   songCount: number;
   albumCount: number;

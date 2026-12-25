@@ -61,7 +61,8 @@ export type ApiFeature =
   | 'songs-batch'
   | 'queue-move-relative'
   | 'speaker-transfer-precondition'
-  | 'speaker-pair-cancel';
+  | 'speaker-pair-cancel'
+  | 'library-upload';
 
 export interface ApiIdentity {
   version: 1;

@@ -209,7 +209,11 @@ export interface Hat {
   settings: string[];
 }
 export interface HatContext {
-  meta: { jsonMaxBytesSetting?: string; allowEmptyJsonBody?: boolean };
+  meta: {
+    jsonMaxBytesSetting?: string;
+    allowEmptyJsonBody?: boolean;
+    rawBody?: boolean;
+  };
   app: {
     cfg: { dataDir?: string };
     annotation: {
@@ -521,6 +525,24 @@ export interface HatContext {
         source?: Source,
       ): Promise<Library>;
       remove(id: string, source?: Source): Promise<boolean>;
+    };
+    libraryUpload: {
+      put(input: {
+        libraryId: string;
+        path: string;
+        body: ReadableStream<Uint8Array> | null;
+        contentLength?: string | null;
+        contentDigest?: string | null;
+        signal?: AbortSignal;
+      }): Promise<{
+        created: boolean;
+        file: {
+          libraryId: string;
+          path: string;
+          sizeBytes: number;
+          sha256: string;
+        };
+      }>;
     };
     folders: {
       browse(options: FolderPageOptions): Promise<{

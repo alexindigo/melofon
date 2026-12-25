@@ -12,6 +12,7 @@ import type {
   Scan,
   ScanProblem,
   Setting,
+  UploadedLibraryFile,
   User,
 } from './admin.ts';
 import type {
@@ -173,6 +174,7 @@ export interface ApiResponses {
     library: AdminLibrary & { stats: LibraryStats | null };
   };
   'PATCH /admin/libraries/{id}': { library: AdminLibrary };
+  'PUT /admin/libraries/{id}/files': { file: UploadedLibraryFile };
   'POST /admin/scans': { scan: Scan };
   'GET /admin/scans/current': { scan: Scan };
   'GET /admin/scans/last/problems': CollectionPage<'problems', ScanProblem> & {
