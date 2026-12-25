@@ -13,12 +13,14 @@ import type {
   Song,
 } from '../web/src/protocol/types.ts';
 import {
+  browserCommand,
   type BrowserIngress,
   browserIngress,
   browserTestsIgnored,
   chromium,
   cleanupBrowserFixture,
 } from './helpers/browser.ts';
+import { browserHold, waitForBrowser } from './helpers/browser-wait.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import {
   verifyAttachRecovery,
@@ -62,10 +64,19 @@ async function advertiseSink(port: number, second = false) {
   // Manual speaker registration uses legacy unicast DNS-SD before RTSP.
   // Match the existing native consumer fixture, confined to this container.
   const dns = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-  await new Promise<void>((resolve, reject) => {
-    dns.once('error', reject);
-    dns.bind(5353, second ? '127.0.0.2' : '127.0.0.1', resolve);
-  });
+  const address = second ? '127.0.0.2' : '127.0.0.1';
+  try {
+    await waitForBrowser(
+      `AirPlay advertisement DNS bind at ${address}:5353`,
+      new Promise<void>((resolve, reject) => {
+        dns.once('error', reject);
+        dns.bind(5353, address, resolve);
+      }),
+    );
+  } catch (error) {
+    dns.close();
+    throw error;
+  }
   dns.on('message', (message, peer) => {
     const questions = dnsQuestions(message);
     if (!questions || (message[2] & 0x80) !== 0) return;
@@ -86,7 +97,11 @@ async function advertiseSink(port: number, second = false) {
       peer.address,
     );
   });
-  return () => new Promise<void>((resolve) => dns.close(resolve));
+  return () =>
+    waitForBrowser(
+      `AirPlay advertisement DNS close at ${address}:5353`,
+      new Promise<void>((resolve) => dns.close(resolve)),
+    );
 }
 
 async function makeCover(directory: string, index: number): Promise<string> {
@@ -118,22 +133,20 @@ async function makeCover(directory: string, index: number): Promise<string> {
   }:w=${188 - index * 13}:h=${170 - index * 14}:c=${
     ink[index]
   }:t=fill,drawbox=x=32:y=260:w=${174 + index * 6}:h=3:c=${ink[index]}:t=fill`;
-  const result = await new Deno.Command('ffmpeg', {
-    args: [
-      '-hide_banner',
-      '-loglevel',
-      'error',
-      '-f',
-      'lavfi',
-      '-i',
-      canvas,
-      '-frames:v',
-      '1',
-      '-threads',
-      '1',
-      path,
-    ],
-  }).output();
+  const result = await browserCommand('ffmpeg', [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-f',
+    'lavfi',
+    '-i',
+    canvas,
+    '-frames:v',
+    '1',
+    '-threads',
+    '1',
+    path,
+  ]);
   assert(result.success, new TextDecoder().decode(result.stderr));
   return path;
 }
@@ -179,37 +192,34 @@ async function seedMusic(root: string): Promise<void> {
         of (i === 0 ? [firstSong, secondSong] : [`Movement ${i + 1}`]).entries()
     ) {
       const tone = 215 + i * 13 + track * 7;
-      const process = await new Deno.Command('ffmpeg', {
-        args: [
-          '-hide_banner',
-          '-loglevel',
-          'error',
-          '-f',
-          'lavfi',
-          '-i',
-          `sine=frequency=${tone}:duration=${i === 0 ? 140 : 3}`,
-          '-metadata',
-          `title=${song}`,
-          '-metadata',
-          `artist=${artist}`,
-          '-metadata',
-          `album_artist=${artist}`,
-          '-metadata',
-          `album=${title}`,
-          '-metadata',
-          'genre=Ambient',
-          '-metadata',
-          `date=${1990 + i % 30}`,
-          '-metadata',
-          `track=${track + 1}`,
-          '-c:a',
-          'libmp3lame',
-          '-q:a',
-          '8',
-          `${directory}/${track + 1}.mp3`,
-        ],
-        stderr: 'piped',
-      }).output();
+      const process = await browserCommand('ffmpeg', [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        `sine=frequency=${tone}:duration=${i === 0 ? 140 : 3}`,
+        '-metadata',
+        `title=${song}`,
+        '-metadata',
+        `artist=${artist}`,
+        '-metadata',
+        `album_artist=${artist}`,
+        '-metadata',
+        `album=${title}`,
+        '-metadata',
+        'genre=Ambient',
+        '-metadata',
+        `date=${1990 + i % 30}`,
+        '-metadata',
+        `track=${track + 1}`,
+        '-c:a',
+        'libmp3lame',
+        '-q:a',
+        '8',
+        `${directory}/${track + 1}.mp3`,
+      ]);
       assert(process.success, new TextDecoder().decode(process.stderr));
     }
     // Use the committed catalog cover and deliberately keep some missing covers.
@@ -838,13 +848,15 @@ async function verifyLocalPlayback(
           }
           if (window.holdStreamHead) {
             window.holdStreamHead = false;
-            await new Promise((_resolve, reject) => {
-              window.streamHeadPending = true;
-              init.signal.addEventListener('abort', () => {
-                window.streamHeadAborted = true;
-                reject(init.signal.reason);
-              }, { once: true });
-            });
+            init.signal.throwIfAborted();
+            await (${browserHold})('abort of local playback stream HEAD',
+              new Promise((_resolve, reject) => {
+                window.streamHeadPending = true;
+                init.signal.addEventListener('abort', () => {
+                  window.streamHeadAborted = true;
+                  reject(init.signal.reason);
+                }, { once: true });
+              }));
           }
           if (${transcode}) url.searchParams.set('format', 'mp3');
           const response = await fetchOriginal(url.href, init);
@@ -1361,10 +1373,11 @@ async function verifyStarReconciliation(browser: Browser, prefix: string) {
       if (probe.writes && pathname === ${q(albums)} && init?.method === 'GET') {
         probe.reads++;
         const signal = init.signal;
-        await Promise.race([gate.promise, new Promise((_, reject) => {
+        await (${browserHold})('release or abort of album revalidation',
+          Promise.race([gate.promise, new Promise((_, reject) => {
           if (signal.aborted) reject(signal.reason);
           else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-        })]);
+        })]));
       }
       return original(url, init);
     };
@@ -1422,7 +1435,7 @@ async function verifyActionSurvivesRemount(
       if (pathname.startsWith(${q(albums)}) && pathname.endsWith('/mix')) {
         probe.signal = init.signal;
         probe.ids = (await response.clone().json()).songs.map(song => song.id);
-        await gate.promise;
+        await (${browserHold})('release of Instant Mix response', gate.promise);
       }
       return response;
     };
@@ -1477,7 +1490,7 @@ async function verifyLibraryCreationRetry(browser: Browser, prefix: string) {
           probe.failedReads++;
           if (probe.retryButton) {
             probe.heldReads++;
-            await refresh.promise;
+            await (${browserHold})('release of library revalidation', refresh.promise);
           }
           return new Response(null, { status: 503 });
         }
@@ -1961,13 +1974,27 @@ for (const prefix of ['', '/music']) {
       await cleanupBrowserFixture(
         root,
         fixtureIngress,
-        () => observer.close(),
-        () => browser?.close(),
-        () => server?.shutdown(),
-        () => kitchen?.close(),
-        () => receiver?.close(),
-        () => stopKitchenAdvertisement?.(),
-        () => stopAdvertisement?.(),
+        function closeObserver() {
+          return observer.close();
+        },
+        function closeChromium() {
+          return browser?.close();
+        },
+        function shutDownMelofon() {
+          return server?.shutdown();
+        },
+        function closeKitchenReceiver() {
+          return kitchen?.close();
+        },
+        function closeAirPlayReceiver() {
+          return receiver?.close();
+        },
+        function stopKitchenDns() {
+          return stopKitchenAdvertisement?.();
+        },
+        function stopSpeakerDns() {
+          return stopAdvertisement?.();
+        },
       );
     }
   });

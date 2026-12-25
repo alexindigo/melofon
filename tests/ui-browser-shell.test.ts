@@ -419,8 +419,12 @@ for (const prefix of ['', '/music']) {
       await cleanupBrowserFixture(
         root,
         fixtureIngress,
-        () => browser?.close(),
-        () => server?.shutdown(),
+        function closeChromium() {
+          return browser?.close();
+        },
+        function shutDownMelofon() {
+          return server?.shutdown();
+        },
       );
     }
   });

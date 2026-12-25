@@ -6,6 +6,7 @@ import type {
   Speaker,
 } from '../../web/src/protocol/types.ts';
 import type { chromium } from './browser.ts';
+import { browserHold } from './browser-wait.ts';
 
 type Browser = Awaited<ReturnType<typeof chromium>>;
 
@@ -72,12 +73,16 @@ async function intercept(f: Fixture) {
       const response = await original(input, init);
       if (gate) {
         held[gate] = response.status;
-        await new Promise(resolve => release[gate] = resolve);
+        await (${browserHold})('release of playback ' + gate + ' response',
+          new Promise(resolve => release[gate] = resolve));
         held[gate] = 0;
       }
       return response;
     };
-    playbackProbe.restore = () => { window.fetch = original; };
+    playbackProbe.restore = () => {
+      for (const resume of Object.values(release)) resume();
+      window.fetch = original;
+    };
   })() && true`);
   return detail;
 }
@@ -392,7 +397,8 @@ async function verifyQueueCopy(f: CompactFixture, sourcePath: string) {
       if (mode) calls.push({mode, status: response.status,
         body: mode === 'read' ? (await response.clone().json()).version : JSON.parse(init.body)});
       if (mode === 'add' && gate.hold) {
-        await new Promise(resolve => { gate.release = resolve; });
+        await (${browserHold})('release of queue copy response',
+          new Promise(resolve => { gate.release = resolve; }));
         gate.release = null;
       }
       return response;
@@ -495,6 +501,7 @@ async function verifyMountedCoverRefresh(f: CompactFixture) {
   const current = (await f.readPlayer()).current;
   assert(current?.kind === 'song');
   const songs = `${f.base}/songs`;
+  const detail = `${f.base}/players/${encodeURIComponent(f.active.id)}`;
   const id = current.song.id;
   const image =
     `${compact} .now-playing-track .playback-artwork .artwork-cover`;
@@ -525,14 +532,32 @@ async function verifyMountedCoverRefresh(f: CompactFixture) {
     const probe = window.coverProbe = { slot, restore: () => { window.fetch = original; } };
     window.fetch = async (url, init) => {
       const target = new URL(url, location.href);
+      // Force only the probed song down the fallback path. Other rows keep
+      // their real artwork, and the batch response still uses the real catalog.
+      if (target.pathname === ${
+    q(detail)
+  } && (init?.method ?? 'GET') === 'GET') {
+        const response = await original(url, init);
+        if (!response.ok) return response;
+        const data = await response.json();
+        const current = data.player.current;
+        if (current?.kind === 'song' && current.song.id === ${q(id)}) {
+          current.song.artwork = null;
+        }
+        return Response.json(data);
+      }
       if (target.pathname !== ${q(songs)} ||
           !target.searchParams.get('ids')?.split(',').includes(${q(id)})) {
         return original(url, init);
       }
       if (!probe.held) {
         probe.held = init.signal;
-        await new Promise(resolve => init.signal.addEventListener('abort', resolve, { once: true }));
-        throw init.signal.reason;
+        const signal = init.signal;
+        signal.throwIfAborted();
+        await (${browserHold})('abort of mounted song artwork batch',
+          new Promise((_, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          }));
       }
       const response = await original(url, init);
       if (!response.ok) return response;
@@ -546,7 +571,11 @@ async function verifyMountedCoverRefresh(f: CompactFixture) {
   })()`);
   try {
     await browser.evaluate(invalidate);
-    await browser.poll('!!window.coverProbe.held');
+    await browser.poll(
+      '!!window.coverProbe.held',
+      undefined,
+      `song batch request for mounted artwork (${id})`,
+    );
     await browser.evaluate(invalidatePersonal);
     await browser.poll('window.coverProbe.held.aborted');
     await browser.poll(`(() => {
@@ -985,12 +1014,14 @@ export async function verifyExpanded(f: CompactFixture) {
   } && init?.method === 'GET' && readGate.wait) {
         const first = ++readGate.reads === 1;
         const signal = init.signal;
-        await Promise.race([readGate.wait, new Promise((_, reject) => {
+        signal.throwIfAborted();
+        await (${browserHold})('release or abort of post-PATCH queue read',
+          Promise.race([readGate.wait, new Promise((_, reject) => {
           signal.addEventListener('abort', () => {
             if (first) readGate.aborted = true;
             reject(signal.reason);
           }, {once: true});
-        })]);
+        })]));
       }
       if (!route.startsWith(${
     q(`${f.base}${queuePath}/items/`)
@@ -1280,7 +1311,7 @@ export async function verifyExpanded(f: CompactFixture) {
           return original(url, init);
         }
         probe.patches.push(JSON.parse(init.body));
-        await gate.promise;
+        await (${browserHold})('release of queue move after playback advances', gate.promise);
         const result = await original(url, init);
         probe.status = result.status;
         return result;

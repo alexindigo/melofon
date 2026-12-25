@@ -14,12 +14,14 @@ import type {
 } from '../web/src/protocol/types.ts';
 import type { VideoDiscovery } from '../web/src/protocol/video.ts';
 import {
+  browserCommand,
   type BrowserIngress,
   browserIngress,
   browserTestsIgnored,
   chromium,
   cleanupBrowserFixture,
 } from './helpers/browser.ts';
+import { waitForBrowser } from './helpers/browser-wait.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import { airplayAnswer } from './mdns-builder.ts';
@@ -188,25 +190,23 @@ async function seedTracks(root: string) {
   const media = `${root}/media`;
   await Deno.mkdir(media);
   for (const [index, title] of ['First Light', 'Afterglow'].entries()) {
-    const result = await new Deno.Command('ffmpeg', {
-      args: [
-        '-v',
-        'error',
-        '-f',
-        'lavfi',
-        '-i',
-        `sine=frequency=${220 + index * 110}:duration=2`,
-        '-metadata',
-        'artist=Paper Observatory',
-        '-metadata',
-        'album=Daybreak',
-        '-metadata',
-        `title=${title}`,
-        '-metadata',
-        `track=${index + 1}`,
-        `${media}/${title}.flac`,
-      ],
-    }).output();
+    const result = await browserCommand('ffmpeg', [
+      '-v',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      `sine=frequency=${220 + index * 110}:duration=2`,
+      '-metadata',
+      'artist=Paper Observatory',
+      '-metadata',
+      'album=Daybreak',
+      '-metadata',
+      `title=${title}`,
+      '-metadata',
+      `track=${index + 1}`,
+      `${media}/${title}.flac`,
+    ]);
     assert(result.success, new TextDecoder().decode(result.stderr));
   }
 }
@@ -443,9 +443,15 @@ for (const mount of ['', '/music']) {
       await cleanupBrowserFixture(
         root,
         ingress,
-        () => firstSession?.close(),
-        () => secondSession?.close(),
-        () => server?.shutdown(),
+        function closeFirstChromium() {
+          return firstSession?.close();
+        },
+        function closeSecondChromium() {
+          return secondSession?.close();
+        },
+        function shutDownMelofon() {
+          return server?.shutdown();
+        },
       );
     }
   });
@@ -722,8 +728,12 @@ Deno.test({
     await cleanupBrowserFixture(
       root,
       fixtureIngress,
-      () => browser?.close(),
-      () => server?.shutdown(),
+      function closeChromium() {
+        return browser?.close();
+      },
+      function shutDownMelofon() {
+        return server?.shutdown();
+      },
     );
   }
 });
@@ -954,8 +964,12 @@ Deno.test({
     await cleanupBrowserFixture(
       root,
       fixtureIngress,
-      () => browser?.close(),
-      () => server?.shutdown(),
+      function closeChromium() {
+        return browser?.close();
+      },
+      function shutDownMelofon() {
+        return server?.shutdown();
+      },
     );
   }
 });
@@ -1122,8 +1136,12 @@ Deno.test({
     await cleanupBrowserFixture(
       root,
       fixtureIngress,
-      () => browser?.close(),
-      () => server?.shutdown(),
+      function closeChromium() {
+        return browser?.close();
+      },
+      function shutDownMelofon() {
+        return server?.shutdown();
+      },
     );
   }
 });
@@ -1153,10 +1171,13 @@ async function radioReceiver() {
   const receiver = await startFakeRaop({ captureAudio: true });
   const dns = dgram.createSocket({ type: 'udp4', reuseAddr: true });
   try {
-    await new Promise<void>((done, reject) => {
-      dns.once('error', reject);
-      dns.bind(5353, '127.0.0.1', done);
-    });
+    await waitForBrowser(
+      'radio receiver DNS bind at 127.0.0.1:5353',
+      new Promise<void>((done, reject) => {
+        dns.once('error', reject);
+        dns.bind(5353, '127.0.0.1', done);
+      }),
+    );
     dns.on('message', (message, peer) => {
       const questions = dnsQuestions(message);
       if (!questions || (message[2] & 0x80) !== 0) return;
@@ -1189,9 +1210,7 @@ async function radioReceiver() {
 }
 
 async function ffmpegFixture(args: string[]) {
-  const result = await new Deno.Command('ffmpeg', {
-    args: ['-v', 'error', ...args],
-  }).output();
+  const result = await browserCommand('ffmpeg', ['-v', 'error', ...args]);
   assert(result.success, new TextDecoder().decode(result.stderr));
 }
 
@@ -1448,10 +1467,18 @@ Deno.test({
     await cleanupBrowserFixture(
       root,
       fixtureIngress,
-      () => browser?.close(),
-      () => server?.shutdown(),
-      () => receiver?.close(),
-      () => stream?.shutdown(),
+      function closeChromium() {
+        return browser?.close();
+      },
+      function shutDownMelofon() {
+        return server?.shutdown();
+      },
+      function closeRadioReceiver() {
+        return receiver?.close();
+      },
+      function shutDownRadioStream() {
+        return stream?.shutdown();
+      },
     );
   }
 });
@@ -1491,7 +1518,11 @@ for (const mount of ['', prefix]) {
         async (request) => {
           const { pathname } = new URL(request.url);
           if (pathname === '/hls') {
-            await hlsReply.promise;
+            await waitForBrowser(
+              'release of radio HLS reply',
+              hlsReply.promise,
+              60_000,
+            );
             return new Response(
               '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nsegment.ts\n',
               {
@@ -1594,7 +1625,10 @@ for (const mount of ['', prefix]) {
         // The browser, relay and upstream are independent HTTP consumers.
         const deadline = AbortSignal.timeout(5000);
         while (clients.size) {
-          deadline.throwIfAborted();
+          assert(
+            !deadline.aborted,
+            'Browser timeout waiting for live radio upstream to close',
+          );
           await new Promise((resolve) => setTimeout(resolve, 20));
         }
       };
@@ -1700,9 +1734,15 @@ for (const mount of ['', prefix]) {
       await cleanupBrowserFixture(
         root,
         ingress,
-        () => browser?.close(),
-        () => server?.shutdown(),
-        () => stream?.shutdown(),
+        function closeChromium() {
+          return browser?.close();
+        },
+        function shutDownMelofon() {
+          return server?.shutdown();
+        },
+        function shutDownRadioStream() {
+          return stream?.shutdown();
+        },
       );
     }
   });
@@ -1724,7 +1764,11 @@ Deno.test({
       const url = new URL(request.url);
       if (url.pathname === '/episode.mp3') {
         enclosureRequested.resolve();
-        await releaseEnclosure.promise;
+        await waitForBrowser(
+          'release of podcast enclosure response',
+          releaseEnclosure.promise,
+          60_000,
+        );
         return new Response(null, { status: 404 });
       }
       return new Response(
@@ -1829,7 +1873,10 @@ Deno.test({
     await heading(page, feedTitle);
     await button(page, rows, 'Download');
     await badge('downloading');
-    await enclosureRequested.promise;
+    await waitForBrowser(
+      'GET /episode.mp3 to reach the fixture',
+      enclosureRequested.promise,
+    );
     assert(
       await page.evaluate(`(() => {
       const row = document.querySelector('.episode-row');
@@ -1878,9 +1925,15 @@ Deno.test({
     await cleanupBrowserFixture(
       root,
       fixtureIngress,
-      () => browser?.close(),
-      () => server?.shutdown(),
-      () => feed.shutdown(),
+      function closeChromium() {
+        return browser?.close();
+      },
+      function shutDownMelofon() {
+        return server?.shutdown();
+      },
+      function shutDownPodcastFeed() {
+        return feed.shutdown();
+      },
     );
   }
 });

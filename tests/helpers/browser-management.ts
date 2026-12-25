@@ -5,6 +5,7 @@ import type {
   Speaker,
 } from '../../web/src/protocol/types.ts';
 import type { chromium } from './browser.ts';
+import { browserHold } from './browser-wait.ts';
 
 type Browser = Awaited<ReturnType<typeof chromium>>;
 export interface ManagementFixture {
@@ -75,7 +76,7 @@ export async function verifyManagementPlaybackError(
           ${q(`${f.base}${player}/queue/items`)}) {
           outcome.code = (await response.clone().json()).code;
           outcome.status = response.status;
-          await gate.promise;
+          await (${browserHold})('release of household play response', gate.promise);
         }
         return response;
       };

@@ -1,8 +1,29 @@
 import { assert } from '@std/assert';
+import { waitForBrowser } from './browser-wait.ts';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const browserWaitMs = 20_000;
 const clickBinding = '__melofonBrowserClickDelivered';
+
+export async function browserCommand(command: string, args: string[]) {
+  const controller = new AbortController();
+  const output = new Deno.Command(command, {
+    args,
+    signal: controller.signal,
+  }).output();
+  const description = `${command} ${args.join(' ')}`;
+  try {
+    return await waitForBrowser(description, output);
+  } catch (error) {
+    controller.abort();
+    await waitForBrowser(
+      `cancelled ${description} to exit`,
+      output.catch(() => {}),
+      5_000,
+    );
+    throw error;
+  }
+}
 
 // CDP mouse commands only take coordinates. At capture time the native event
 // has a target, and the renderer can check both its identity and the current
@@ -74,19 +95,35 @@ export async function cleanupBrowserFixture(
   ...release: (() => unknown)[]
 ): Promise<void> {
   const failures: unknown[] = [];
-  async function attempt(step: () => unknown): Promise<boolean> {
+  async function attempt(
+    description: string,
+    step: () => unknown,
+  ): Promise<boolean> {
     try {
-      await step();
+      await waitForBrowser(description, Promise.resolve(step()), 60_000);
       return true;
     } catch (error) {
       failures.push(error);
       return false;
     }
   }
-  for (const step of release) await attempt(step);
-  await attempt(() => ingress?.stop());
-  if (await attempt(() => ingress?.waitForExit())) {
-    await attempt(() => Deno.remove(root, { recursive: true }));
+  for (const [index, step] of release.entries()) {
+    await attempt(step.name || `fixture cleanup step ${index + 1}`, step);
+  }
+  await attempt('nginx stop', () => ingress?.stop());
+  const ingressExited = await attempt(
+    'nginx exit',
+    () => ingress?.waitForExit(),
+  );
+  // A timeout only stops our wait. The operation may still own fixture data.
+  const pendingRelease = failures.some((error) =>
+    error instanceof DOMException && error.name === 'TimeoutError'
+  );
+  if (ingressExited && !pendingRelease) {
+    await attempt(
+      `removal of ${root}`,
+      () => Deno.remove(root, { recursive: true }),
+    );
   }
   if (failures.length === 1) throw failures[0];
   if (failures.length) {
@@ -97,8 +134,7 @@ export async function cleanupBrowserFixture(
 /** Skip only an absent browser, not a broken installed browser. */
 export async function browserTestsIgnored() {
   try {
-    const output = await new Deno.Command('chromium', { args: ['--version'] })
-      .output();
+    const output = await browserCommand('chromium', ['--version']);
     assert(output.success, 'Installed Chromium failed its version check');
     return false;
   } catch (error) {
@@ -197,7 +233,7 @@ http {
       await Deno.writeTextFile(config, contents);
       attempted = true;
       try {
-        const start = await new Deno.Command('sudo', { args }).output();
+        const start = await browserCommand('sudo', args);
         assert(start.success, new TextDecoder().decode(start.stderr));
         let pid: number | undefined;
         await waitForIngress(
@@ -224,9 +260,7 @@ http {
         'No owned nginx to stop at the recorded PID',
       );
       // Don't drain outstanding media or WebSocket traffic after assertions.
-      const stop = await new Deno.Command('sudo', {
-        args: [...args, '-s', 'stop'],
-      }).output();
+      const stop = await browserCommand('sudo', [...args, '-s', 'stop']);
       assert(stop.success, new TextDecoder().decode(stop.stderr));
     },
     async waitForExit() {
@@ -285,6 +319,8 @@ export async function chromium() {
     params = {},
     sessionId?: string,
     signal?: AbortSignal,
+    description = method,
+    ms = browserWaitMs,
   ): Promise<T> {
     signal?.throwIfAborted();
     assert(ws?.readyState === WebSocket.OPEN, 'CDP is connected');
@@ -296,14 +332,10 @@ export async function chromium() {
       pending.get(requestId)?.reject(signal!.reason);
     }
     signal?.addEventListener('abort', abort, { once: true });
-    const timer = setTimeout(() => {
-      pending.get(requestId)?.reject(new Error(`CDP timeout: ${method}`));
-    }, browserWaitMs);
     try {
       ws!.send(JSON.stringify({ id: requestId, method, params, sessionId }));
-      return await result as T;
+      return await waitForBrowser(`CDP ${description}`, result, ms) as T;
     } finally {
-      clearTimeout(timer);
       pending.delete(requestId);
       signal?.removeEventListener('abort', abort);
     }
@@ -334,12 +366,17 @@ export async function chromium() {
           });
       }
     });
-    async function dispatch<T>(method: string, params = {}) {
+    async function dispatch<T>(
+      method: string,
+      params = {},
+      description = method,
+    ) {
       const result = await send<T>(
         method,
         params,
         sessionId,
         unexpectedDialog.signal,
+        description,
       );
       unexpectedDialog.signal.throwIfAborted();
       return result;
@@ -348,20 +385,27 @@ export async function chromium() {
       const result = await dispatch<{
         result: { value: T };
         exceptionDetails?: unknown;
-      }>('Runtime.evaluate', {
-        expression,
-        awaitPromise: true,
-        returnByValue: true,
-      });
+      }>(
+        'Runtime.evaluate',
+        { expression, awaitPromise: true, returnByValue: true },
+        `Runtime.evaluate: ${expression}`,
+      );
       assert(!result.exceptionDetails, JSON.stringify(result.exceptionDetails));
       return result.result.value;
     }
-    async function poll<T>(expression: string, ms = browserWaitMs): Promise<T> {
+    async function poll<T>(
+      expression: string,
+      ms = browserWaitMs,
+      description = expression,
+    ): Promise<T> {
       const deadline = Date.now() + ms;
       while (true) {
         const value = await evaluate<T>(expression);
         if (value) return value;
-        assert(Date.now() < deadline, `Browser timeout: ${expression}`);
+        assert(
+          Date.now() < deadline,
+          `Browser timeout waiting for ${description}`,
+        );
         await sleep(50);
       }
     }
@@ -442,14 +486,38 @@ export async function chromium() {
     return await enablePage(tab(sessionId));
   }
   async function close() {
-    if (ws?.readyState === WebSocket.OPEN) {
-      await send('Browser.close').catch(() => {});
-    } else {
-      process.kill('SIGTERM');
+    let exitError: unknown;
+    try {
+      if (ws?.readyState === WebSocket.OPEN) {
+        // Chromium can close the socket before acknowledging the command.
+        await send(
+          'Browser.close',
+          {},
+          undefined,
+          undefined,
+          'Browser.close',
+          5_000,
+        )
+          .catch(() => {});
+      } else {
+        process.kill('SIGTERM');
+      }
+      try {
+        await waitForBrowser('Chromium to exit', process.status, 5_000);
+      } catch (error) {
+        exitError = error;
+        process.kill('SIGKILL');
+        await waitForBrowser(
+          'Chromium to exit after SIGKILL',
+          process.status,
+          5_000,
+        );
+      }
+      await Deno.remove(dir, { recursive: true });
+    } finally {
+      if (ws && ws.readyState < WebSocket.CLOSING) ws.close();
     }
-    await process.status;
-    if (ws && ws.readyState < WebSocket.CLOSING) ws.close();
-    await Deno.remove(dir, { recursive: true });
+    if (exitError) throw exitError;
   }
   try {
     const deadline = Date.now() + 15000;
@@ -464,10 +532,13 @@ export async function chromium() {
       assert(Date.now() < deadline, 'Chromium debugging endpoint started');
       if (!port) await sleep(50);
     }
-    const targets = await (await fetch(
-      `http://127.0.0.1:${port}/json/list`,
-      { signal: AbortSignal.timeout(5000) },
-    )).json();
+    const endpoint = `http://127.0.0.1:${port}/json/list`;
+    const targets = await waitForBrowser(
+      `Chromium targets from ${endpoint}`,
+      fetch(endpoint, { signal: AbortSignal.timeout(6000) })
+        .then((response) => response.json()),
+      5000,
+    );
     ws = new WebSocket(
       targets.find((t: { type: string }) => t.type === 'page')
         .webSocketDebuggerUrl,
@@ -487,20 +558,14 @@ export async function chromium() {
       }
       pending.clear();
     };
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error('CDP open timeout')),
-        5000,
-      );
-      ws!.onopen = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-      ws!.onerror = () => {
-        clearTimeout(timer);
-        reject(new Error('CDP error'));
-      };
-    });
+    await waitForBrowser(
+      'CDP socket to open',
+      new Promise<void>((resolve, reject) => {
+        ws!.onopen = () => resolve();
+        ws!.onerror = () => reject(new Error('CDP socket failed to open'));
+      }),
+      5000,
+    );
     const page = await enablePage(tab());
     return { ...page, close, openTab };
   } catch (error) {
