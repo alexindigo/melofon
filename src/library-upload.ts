@@ -1,7 +1,14 @@
 // Core owns receiving and exclusive publication. No catalog identity is assigned here.
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, type FileHandle, link, mkdir, open } from 'node:fs/promises';
+import {
+  access,
+  type FileHandle,
+  link,
+  mkdir,
+  open,
+  unlink,
+} from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { inLibrary } from './libraries.ts';
 import type { LibraryRow } from './store/catalog.ts';
@@ -103,7 +110,13 @@ function ioCode(error: unknown): string | undefined {
   return (error as { code?: string } | null)?.code;
 }
 
-export function uploadFailure(error: unknown): LibraryUploadError {
+export function uploadFailure(
+  error: unknown,
+  signal?: AbortSignal,
+): LibraryUploadError {
+  if (signal?.aborted) {
+    return new LibraryUploadError('upload_incomplete', 'Upload cancelled');
+  }
   if (error instanceof LibraryUploadError) return error;
   if (
     error instanceof Deno.errors.PermissionDenied ||
@@ -195,18 +208,20 @@ async function cleanUploadParts(root: string) {
   try {
     directory = await uploadDirectory(root, false);
   } catch (error) {
-    if (
-      error instanceof Deno.errors.NotFound ||
-      error instanceof Deno.errors.PermissionDenied ||
-      error instanceof LibraryUploadError
-    ) return;
+    if (error instanceof Deno.errors.NotFound) return;
     throw error;
   }
   for await (const entry of Deno.readDir(directory)) {
     if (
       entry.isFile &&
       /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.part$/.test(entry.name)
-    ) await Deno.remove(join(directory, entry.name));
+    ) {
+      try {
+        await unlink(join(directory, entry.name));
+      } catch (error) {
+        if (ioCode(error) !== 'ENOENT') throw error;
+      }
+    }
   }
 }
 
@@ -215,10 +230,31 @@ async function removeUploadPart(root: string, part: string) {
   const directory = await uploadDirectory(root, false);
   if (dirname(part) !== directory) throw new Error('Unowned upload part');
   try {
-    await Deno.remove(part);
+    await unlink(part);
   } catch (error) {
-    if (!(error instanceof Deno.errors.NotFound)) throw error;
+    if (ioCode(error) !== 'ENOENT') throw error;
   }
+}
+
+function deferredCleanupError(error: unknown): boolean {
+  return error instanceof Deno.errors.NotFound ||
+    error instanceof Deno.errors.NotADirectory ||
+    error instanceof Deno.errors.PermissionDenied ||
+    error instanceof Deno.errors.NotCapable ||
+    (error instanceof LibraryUploadError &&
+      ['library_unavailable', 'library_read_only'].includes(error.code)) ||
+    [
+      'ENOENT',
+      'ENOTDIR',
+      'EACCES',
+      'EPERM',
+      'EROFS',
+      'EIO',
+      'ESTALE',
+      'ENOSPC',
+      'EDQUOT',
+    ]
+      .includes(ioCode(error) ?? '');
 }
 
 /** Reader cancellation unblocks an indefinitely pending body on close/disconnect. */
@@ -412,10 +448,38 @@ export async function createLibraryUpload(options: {
     minimum: 1,
     default: 4,
   });
-  const roots = new Set<string>();
+  const roots = new Map<string, string>();
+  function cleanupFailure(
+    error: unknown,
+    library: string,
+    phase: 'startup' | 'upload' | 'close',
+  ) {
+    const failure = uploadFailure(error);
+    log.event('library_upload_cleanup_failed', {
+      library,
+      phase,
+      code: failure.code,
+      error,
+    });
+    return failure;
+  }
+  async function collectParts(
+    root: string,
+    library: string,
+    phase: 'startup' | 'close',
+  ) {
+    try {
+      await cleanUploadParts(root);
+    } catch (error) {
+      cleanupFailure(error, library, phase);
+      // A library's unavailable storage cannot stop unrelated libraries or boot.
+      // Owned names remain on disk for the next cleanup after access recovers.
+      if (!deferredCleanupError(error)) throw error;
+    }
+  }
   for (const library of await libraries.list()) {
-    roots.add(library.path);
-    await cleanUploadParts(library.path);
+    roots.set(library.path, library.id);
+    await collectParts(library.path, library.id, 'startup');
   }
   const operations = createOperationScope('Library uploads');
   let active = 0;
@@ -427,153 +491,172 @@ export async function createLibraryUpload(options: {
     let part: string | undefined;
     let admitted = false;
     let published = false;
+    let failure: LibraryUploadError | undefined;
+    let result: { created: boolean; file: UploadedFile } | undefined;
+    // Admission lasts through cleanup and the scan-request receipt.
     try {
-      signal.throwIfAborted();
-      const library = (await libraries.list()).find((row) =>
-        row.id === input.libraryId
-      );
-      if (!library) {
-        throw new LibraryUploadError('not_found', 'Library not found');
-      }
-      root = library.path;
-      roots.add(root);
-      if (!library.available || !(await existing(root))?.isDirectory) {
-        throw new LibraryUploadError(
-          'library_unavailable',
-          'Library is unavailable',
+      try {
+        signal.throwIfAborted();
+        const library = (await libraries.list()).find((row) =>
+          row.id === input.libraryId
         );
-      }
-      validateUploadPath(input.path);
-      const length = uploadLength(input.contentLength);
-      const digest = uploadDigest(input.contentDigest);
-      const max = Number(await state.getTyped('uploads.maxMegabytes')) * 1024 *
-        1024;
-      if (length !== undefined && length > max) {
-        throw new LibraryUploadError('too_large', 'Upload is too large');
-      }
-      const parent = await uploadAncestors(root, input.path);
-      if (!scannerSupportsMedia(input.path)) {
-        throw new LibraryUploadError(
-          'unsupported_media_type',
-          'Unsupported media file',
-        );
-      }
-      await access(root, constants.W_OK | constants.X_OK);
-      await access(parent, constants.W_OK | constants.X_OK);
-      const limit = Number(await state.getTyped('uploads.maxConcurrent'));
-      signal.throwIfAborted();
-      if (active >= limit) {
-        throw new LibraryUploadError('too_many_uploads', 'Too many uploads');
-      }
-      active++;
-      admitted = true;
-      const destination = join(root, input.path);
-      const previous = await existing(destination);
-      let received: { sizeBytes: number; sha256: string };
-      if (previous) {
-        received = await receiveUpload(input.body, signal, max, length, digest);
-        if (!await sameUpload(root, input.path, received, signal)) {
+        if (!library) {
+          throw new LibraryUploadError('not_found', 'Library not found');
+        }
+        root = library.path;
+        roots.set(root, library.id);
+        if (!library.available || !(await existing(root))?.isDirectory) {
           throw new LibraryUploadError(
-            'file_exists',
-            'A different file already exists',
+            'library_unavailable',
+            'Library is unavailable',
           );
         }
-        if (!(await media.probe(destination)).hasAudio) {
+        validateUploadPath(input.path);
+        const length = uploadLength(input.contentLength);
+        const digest = uploadDigest(input.contentDigest);
+        const max = Number(await state.getTyped('uploads.maxMegabytes')) *
+          1024 *
+          1024;
+        if (length !== undefined && length > max) {
+          throw new LibraryUploadError('too_large', 'Upload is too large');
+        }
+        const parent = await uploadAncestors(root, input.path);
+        if (!scannerSupportsMedia(input.path)) {
           throw new LibraryUploadError(
             'unsupported_media_type',
-            'File has no supported audio',
+            'Unsupported media file',
           );
         }
-      } else {
-        const directory = await uploadDirectory(root, true);
-        const temporary = join(directory, `${crypto.randomUUID()}.part`);
-        // Node's filesystem errors retain errno codes (notably ENOSPC/EDQUOT).
-        const file = await open(temporary, 'wx', 0o600);
-        part = temporary;
-        try {
+        await access(root, constants.W_OK | constants.X_OK);
+        await access(parent, constants.W_OK | constants.X_OK);
+        const limit = Number(await state.getTyped('uploads.maxConcurrent'));
+        signal.throwIfAborted();
+        if (active >= limit) {
+          throw new LibraryUploadError('too_many_uploads', 'Too many uploads');
+        }
+        active++;
+        admitted = true;
+        const destination = join(root, input.path);
+        const previous = await existing(destination);
+        let received: { sizeBytes: number; sha256: string };
+        if (previous) {
           received = await receiveUpload(
             input.body,
             signal,
             max,
             length,
             digest,
-            file,
           );
-          await file.sync();
-          signal.throwIfAborted();
-          if (!(await media.probe(part)).hasAudio) {
+          if (!await sameUpload(root, input.path, received, signal)) {
+            throw new LibraryUploadError(
+              'file_exists',
+              'A different file already exists',
+            );
+          }
+          if (!(await media.probe(destination)).hasAudio) {
             throw new LibraryUploadError(
               'unsupported_media_type',
               'File has no supported audio',
             );
           }
-          await uploadAncestors(root, input.path);
-          const folders = await createUploadParents(root, input.path);
-          await uploadAncestors(root, input.path);
-          signal.throwIfAborted();
-          await file.chmod(0o666 & ~Deno.umask());
-          await file.sync();
-          signal.throwIfAborted();
+        } else {
+          const directory = await uploadDirectory(root, true);
+          const temporary = join(directory, `${crypto.randomUUID()}.part`);
+          // Node's filesystem errors retain errno codes (notably ENOSPC/EDQUOT).
+          const file = await open(temporary, 'wx', 0o600);
+          part = temporary;
           try {
-            await (options.link ?? link)(part, destination);
-            published = true;
-            await syncUploadFolders(folders);
-          } catch (error) {
-            if (published) throw error;
-            if (!alreadyExists(error)) {
-              await uploadLinkFailure(error, dirname(destination));
-            }
-            if (!await sameUpload(root, input.path, received, signal)) {
+            received = await receiveUpload(
+              input.body,
+              signal,
+              max,
+              length,
+              digest,
+              file,
+            );
+            await file.sync();
+            signal.throwIfAborted();
+            if (!(await media.probe(part)).hasAudio) {
               throw new LibraryUploadError(
-                'file_exists',
-                'A different file already exists',
+                'unsupported_media_type',
+                'File has no supported audio',
               );
             }
+            await uploadAncestors(root, input.path);
+            const folders = await createUploadParents(root, input.path);
+            await uploadAncestors(root, input.path);
+            signal.throwIfAborted();
+            await file.chmod(0o666 & ~Deno.umask());
+            await file.sync();
+            signal.throwIfAborted();
+            try {
+              await (options.link ?? link)(part, destination);
+              published = true;
+              await syncUploadFolders(folders);
+            } catch (error) {
+              if (published) throw error;
+              if (!alreadyExists(error)) {
+                await uploadLinkFailure(error, dirname(destination));
+              }
+              if (!await sameUpload(root, input.path, received, signal)) {
+                throw new LibraryUploadError(
+                  'file_exists',
+                  'A different file already exists',
+                );
+              }
+            }
+          } finally {
+            await file.close();
           }
-        } finally {
-          await file.close();
+        }
+        result = {
+          created: published,
+          file: { libraryId: input.libraryId, path: input.path, ...received },
+        };
+      } catch (error) {
+        failure = uploadFailure(error, signal);
+      } finally {
+        try {
+          if (root && part) await removeUploadPart(root, part);
+        } catch (error) {
+          const cleanup = cleanupFailure(error, input.libraryId, 'upload');
+          failure ??= cleanup;
         }
       }
-      if (part) {
-        await removeUploadPart(root, part);
-        part = undefined;
+      if (!failure) {
+        try {
+          // Publication is never rolled back. An identical retry also requests a
+          // scan, so recovery never needs replacing the song.
+          await scan.request({
+            mode: 'quick',
+            folder: {
+              libraryId: input.libraryId,
+              path: dirname(input.path) === '.' ? '' : dirname(input.path),
+            },
+          });
+        } catch (error) {
+          failure = uploadFailure(error, signal);
+        }
       }
-      // Publication is not rolled back if a scan request fails. An identical retry
-      // also requests the scan, so recovery never needs replacing the song.
-      await scan.request({
-        mode: 'quick',
-        folder: {
-          libraryId: input.libraryId,
-          path: dirname(input.path) === '.' ? '' : dirname(input.path),
-        },
-      });
-      const result = {
-        created: published,
-        file: { libraryId: input.libraryId, path: input.path, ...received },
-      };
+      // Cleanup settles before the single public result/error and its diagnostic.
+      if (failure) {
+        log.event('library_upload_failed', {
+          library: input.libraryId,
+          code: failure.code,
+          published,
+        });
+        throw failure;
+      }
       log.event('library_upload_complete', {
         library: input.libraryId,
-        path: input.path,
-        ...received,
+        path: result!.file.path,
+        sizeBytes: result!.file.sizeBytes,
+        sha256: result!.file.sha256,
         created: published,
       });
-      return result;
-    } catch (error) {
-      const failure = signal.aborted
-        ? new LibraryUploadError('upload_incomplete', 'Upload cancelled')
-        : uploadFailure(error);
-      log.event('library_upload_failed', {
-        library: input.libraryId,
-        code: failure.code,
-        published,
-      });
-      throw failure;
+      return result!;
     } finally {
-      try {
-        if (root && part) await removeUploadPart(root, part);
-      } finally {
-        if (admitted) active--;
-      }
+      if (admitted) active--;
     }
   }
   return {
@@ -587,8 +670,12 @@ export async function createLibraryUpload(options: {
     },
     async close() {
       await operations.close();
-      for (const library of await libraries.list()) roots.add(library.path);
-      for (const root of roots) await cleanUploadParts(root);
+      for (const library of await libraries.list()) {
+        roots.set(library.path, library.id);
+      }
+      for (const [root, library] of roots) {
+        await collectParts(root, library, 'close');
+      }
     },
   };
 }

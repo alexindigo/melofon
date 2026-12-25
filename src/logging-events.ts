@@ -63,6 +63,11 @@ export interface EventFacts {
     created: boolean;
   };
   library_upload_failed: { library: string; code: string; published: boolean };
+  library_upload_cleanup_failed: {
+    library: string;
+    phase: 'startup' | 'upload' | 'close';
+    code: string;
+  } & ErrorFacts;
   scan_complete: {
     files: number;
     skipped: number;
@@ -319,6 +324,12 @@ export const events: Record<EventId, EventDefinition> = {
     'warn',
     'Library upload failed',
     'library code published',
+  ),
+  library_upload_cleanup_failed: definition(
+    'library-upload',
+    'warn',
+    'Library upload cleanup deferred',
+    'library phase code error',
   ),
   scan_skipped: definition(
     'scan',

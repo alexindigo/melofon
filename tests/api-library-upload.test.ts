@@ -465,3 +465,37 @@ Deno.test('library upload API: HTTP disconnect aborts the exact service input an
     await f.close();
   }
 });
+
+Deno.test('library upload API: cleanup failure does not replace the public upload error', async () => {
+  const f = await fixture();
+  const directory = `${f.root}/.melofon/uploads`;
+  try {
+    f.observe((input) => {
+      const reader = input.body!.getReader();
+      input.body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          const chunk = await reader.read();
+          if (chunk.done) controller.close();
+          else {
+            await Deno.chmod(directory, 0o555);
+            controller.enqueue(chunk.value);
+          }
+        },
+        cancel: (reason) => reader.cancel(reason),
+      }, { highWaterMark: 0 });
+    });
+    await error(
+      await f.put('incomplete.mp3', await Deno.readFile(mp3), {
+        'Content-Digest': `sha-256=:${btoa('\0'.repeat(32))}:`,
+      }),
+      400,
+      'upload_incomplete',
+    );
+    await Deno.chmod(directory, 0o755);
+    await f.uploads.close();
+    assertEquals(await f.parts(), []);
+  } finally {
+    await Deno.chmod(directory, 0o755);
+    await f.close();
+  }
+});

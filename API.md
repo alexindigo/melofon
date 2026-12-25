@@ -2759,6 +2759,10 @@ directories. It never falls back to an overwrite-capable rename. Interrupted
 or cancelled requests remove their temporary parts; startup collects leftover
 parts after a crash.
 
+If library storage becomes inaccessible or read-only, cleanup failures are
+logged and deferred until a later cleanup after access recovers. They do
+not stop other libraries or replace an upload's original error.
+
 Missing library: 404 `not_found`. Offline or inaccessible library, or a
 filesystem that cannot publish exclusively: 409 `library_unavailable`.
 Unwritable library/destination folder: 409 `library_read_only`. Interrupted,

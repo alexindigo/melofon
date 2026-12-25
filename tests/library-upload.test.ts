@@ -201,6 +201,12 @@ Deno.test('upload I/O failures expose safe typed errors', () => {
   );
   const typed = new LibraryUploadError('file_exists', 'Exists');
   assertEquals(uploadFailure(typed), typed);
+  const cancelled = new AbortController();
+  cancelled.abort();
+  assertEquals(
+    uploadFailure(typed, cancelled.signal).code,
+    'upload_incomplete',
+  );
 });
 
 Deno.test('upload classifies a real filesystem ENOSPC without parsing an error message', async () => {
@@ -713,6 +719,149 @@ Deno.test('startup and close collect only owned regular parts, never other files
     assertEquals((await f.parts()).length, 3);
     assertEquals(await Deno.readFile(target), bytes);
   } finally {
+    await f.close();
+  }
+});
+
+Deno.test('startup and close defer inaccessible stale parts and continue with other libraries', async () => {
+  for (const mode of [0o555, 0o111]) {
+    const f = await fixture();
+    const other = await Deno.makeTempDir({ prefix: 'upload-other-' });
+    const directory = `${f.root}/.melofon/uploads`;
+    const otherDirectory = `${other}/.melofon/uploads`;
+    const stale = `${crypto.randomUUID()}.part`;
+    let restarted: Awaited<ReturnType<typeof createLibraryUpload>> | undefined;
+    try {
+      await f.service.close();
+      await Deno.mkdir(directory, { recursive: true });
+      await Deno.mkdir(otherDirectory, { recursive: true });
+      await Deno.writeFile(`${directory}/${stale}`, bytes);
+      await Deno.writeFile(`${otherDirectory}/${stale}`, bytes);
+      f.rows.push({ id: 'other', name: 'Other', path: other, available: true });
+      await Deno.chmod(directory, mode);
+      restarted = await createLibraryUpload(f.settings);
+      assertEquals(await Deno.readFile(`${directory}/${stale}`), bytes);
+      await assertRejects(
+        () => Deno.stat(`${otherDirectory}/${stale}`),
+        Deno.errors.NotFound,
+      );
+      await Deno.writeFile(`${otherDirectory}/${stale}`, bytes);
+      await restarted.close();
+      assertEquals(await Deno.readFile(`${directory}/${stale}`), bytes);
+      await assertRejects(
+        () => Deno.stat(`${otherDirectory}/${stale}`),
+        Deno.errors.NotFound,
+      );
+      const diagnostics = f.logs.map(parseLogfmt).filter((event) =>
+        event.event === 'library_upload_cleanup_failed'
+      );
+      assert(
+        diagnostics.some((event) =>
+          event.phase === 'startup' && event.library === 'music'
+        ),
+      );
+      assert(
+        diagnostics.some((event) =>
+          event.phase === 'close' && event.library === 'music'
+        ),
+      );
+      await Deno.chmod(directory, 0o755);
+      await restarted.close();
+      assertEquals(await f.parts(), []);
+    } finally {
+      await Deno.chmod(directory, 0o755);
+      await restarted?.close();
+      await f.close();
+      await Deno.remove(other, { recursive: true });
+    }
+  }
+});
+
+function readOnlyUploadBody(directory: string) {
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      await Deno.chmod(directory, 0o555);
+      controller.enqueue(bytes);
+      controller.close();
+    },
+  }, { highWaterMark: 0 });
+}
+
+Deno.test('startup does not hide unexpected cleanup failures', async () => {
+  const f = await fixture();
+  const readDir = Deno.readDir;
+  const directory = `${f.root}/.melofon/uploads`;
+  try {
+    await Deno.mkdir(directory, { recursive: true });
+    Deno.readDir = (path) => {
+      if (String(path) === directory) {
+        throw new Error('fixture cleanup failure');
+      }
+      return readDir(path);
+    };
+    await assertRejects(
+      () => createLibraryUpload(f.settings),
+      Error,
+      'fixture cleanup failure',
+    );
+    assert(
+      f.logs.map(parseLogfmt).some((event) =>
+        event.event === 'library_upload_cleanup_failed' &&
+        event.phase === 'startup'
+      ),
+    );
+  } finally {
+    Deno.readDir = readDir;
+    await f.close();
+  }
+});
+
+Deno.test('failed part cleanup preserves the original upload error and releases admission', async () => {
+  const f = await fixture({ concurrent: 1 });
+  const directory = `${f.root}/.melofon/uploads`;
+  try {
+    await failure(() =>
+      f.service.put({
+        libraryId: 'music',
+        path: 'incomplete.mp3',
+        body: readOnlyUploadBody(directory),
+        contentDigest: `sha-256=:${btoa('\0'.repeat(32))}:`,
+      }), 'upload_incomplete');
+    assertEquals((await f.parts()).length, 1);
+    assert(
+      f.logs.map(parseLogfmt).some((event) =>
+        event.event === 'library_upload_cleanup_failed' &&
+        event.phase === 'upload' &&
+        event.code === 'library_read_only'
+      ),
+    );
+    await Deno.chmod(directory, 0o755);
+    assertEquals((await f.put('next.mp3')).created, true);
+    await f.service.close();
+    assertEquals(await f.parts(), []);
+  } finally {
+    await Deno.chmod(directory, 0o755);
+    await f.close();
+  }
+});
+
+Deno.test('cleanup-only errors remain typed and never remove a published song', async () => {
+  const f = await fixture();
+  const directory = `${f.root}/.melofon/uploads`;
+  try {
+    await failure(() =>
+      f.service.put({
+        libraryId: 'music',
+        path: 'published.mp3',
+        body: readOnlyUploadBody(directory),
+      }), 'library_read_only');
+    assertEquals(await Deno.readFile(`${f.root}/published.mp3`), bytes);
+    await Deno.chmod(directory, 0o755);
+    assertEquals((await f.put('published.mp3')).created, false);
+    await f.service.close();
+    assertEquals(await f.parts(), []);
+  } finally {
+    await Deno.chmod(directory, 0o755);
     await f.close();
   }
 });
