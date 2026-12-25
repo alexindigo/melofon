@@ -3,7 +3,7 @@
 import { constants } from 'node:fs';
 import { Buffer } from 'node:buffer';
 import { access } from 'node:fs/promises';
-import { dirname, extname } from 'node:path';
+import { dirname, extname, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { type IAudioMetadata, parseFile } from 'music-metadata';
 import type { Store } from './store/index.ts';
@@ -40,6 +40,15 @@ import {
   selectLyricsEntries,
   serializeLyrics,
 } from './lyrics.ts';
+import type { ScanService } from './scan.ts';
+import {
+  assertFieldValues,
+  fieldPublication,
+  fieldPublicationAlreadyWritten,
+  fieldTarget,
+  publicationExpected,
+  publicationValues,
+} from './field-fixes.ts';
 
 export type UnifyHandler = (
   job: LookupJob,
@@ -613,17 +622,71 @@ async function unifyLyrics(
 
 export function createUnify(
   store: Store,
-  options: { writeTags?: typeof writeTags; dataDir?: string } = {},
+  options: {
+    writeTags?: typeof writeTags;
+    dataDir?: string;
+    scan?: Pick<ScanService, 'request'>;
+  } = {},
 ): UnifyHandler {
   const media = createMedia();
   const write = options.writeTags ?? writeTags;
   return async (job, signal) => {
     signal.throwIfAborted();
     const candidate = await store.candidates.byId(job.factsHash);
-    if (!candidate || candidate.state === 'rejected') return;
+    if (!candidate) return;
     if (candidate.entityId !== job.entityId) {
       throw new Error('Unify job target differs');
     }
+    if (candidate.kind === 'fields') {
+      const { song, library } = await fieldTarget(store, candidate);
+      const payload = fieldPublication(candidate);
+      if (!payload) throw new Error('Missing durable field publication');
+      let current = candidate;
+      if (!payload.completed) {
+        if (!await fieldPublicationAlreadyWritten(song.path, payload)) {
+          await assertFieldValues(song.path, publicationExpected(payload));
+          await write(song.path, {
+            text: publicationValues(payload),
+            expectedText: publicationExpected(payload),
+            ...(payload.direction === 'revert'
+              ? { restoreText: payload.original }
+              : {}),
+            async beforePublish(stagedFileHash) {
+              signal.throwIfAborted();
+              await inLibrary(song.path, library.path);
+              const live = await store.catalog.getSong(song.id);
+              if (live?.path !== song.path || live.libraryId !== library.id) {
+                throw new Error('Song moved during field publication');
+              }
+              current = await store.candidates.stageFieldPublication(
+                current,
+                job.id,
+                stagedFileHash,
+              );
+            },
+          }, signal);
+        }
+        signal.throwIfAborted();
+        await assertFieldValues(song.path, publicationValues(payload));
+        if (!fieldPublication(current)?.stagedFileHash) {
+          throw new Error(
+            'Field write returned without a staged publication receipt',
+          );
+        }
+        await store.candidates.finishFieldPublication(current, job.id);
+      }
+      // Publication is durable first. A failed request is retried without
+      // rewriting tags; startup scans also see already-published bytes.
+      await options.scan?.request({
+        mode: 'quick',
+        folder: {
+          libraryId: library.id,
+          path: relative(library.path, dirname(song.path)),
+        },
+      });
+      return;
+    }
+    if (candidate.state === 'rejected') return;
     if (candidate.kind === 'lyrics') {
       await unifyLyrics(
         store,

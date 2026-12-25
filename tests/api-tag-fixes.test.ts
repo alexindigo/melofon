@@ -1,0 +1,753 @@
+import { assert, assertEquals } from '@std/assert';
+import { TagLib } from 'taglib-wasm';
+import { parseFile } from 'music-metadata';
+import { Buffer } from 'node:buffer';
+import { apiFixture, error } from './helpers/api.ts';
+import { eventually } from './helpers/lookup.ts';
+import { textFixture } from './helpers/text-tags.ts';
+import { tagged } from './helpers/tagged.ts';
+import { createLibraries } from '../src/libraries.ts';
+import { createScan, type ScanService } from '../src/scan.ts';
+import { createLookupRunner } from '../src/lookups/runner.ts';
+import { createMedia } from '../src/media.ts';
+import { readTextTags, unchangedTagFacts, writeTags } from '../src/tags.ts';
+import { fieldFixHash } from '../src/cleanup.ts';
+import type { FieldFixes, TextTags } from '../src/cleanup-rules.ts';
+import { writeCandidateImage } from '../src/images.ts';
+import { createPlaylists } from '../src/playlists.ts';
+import { createLibrary } from '../src/library.ts';
+import { createUnify } from '../src/unify.ts';
+
+const base = '/api/v1/admin/proposals';
+type Fixture = Awaited<ReturnType<typeof apiFixture>>;
+
+async function fixture(storeDir?: string) {
+  let scan!: ScanService;
+  const f = await apiFixture({
+    storeDir,
+    services({ store, state, notify }) {
+      scan = createScan(store, undefined, { state, notify });
+      return Promise.resolve({
+        scan,
+        playlists: createPlaylists(store, notify),
+        library: createLibrary(store),
+      });
+    },
+  });
+  return { f, scan };
+}
+
+function start(f: Fixture, scan: ScanService) {
+  return createLookupRunner({
+    store: f.store,
+    state: f.state,
+    dataDir: f.cfg.dataDir,
+    notify: f.notify,
+    builtin: `${f.dir}/no-plugins`,
+    ...{ scan },
+  });
+}
+
+async function proposal(f: Fixture, path: string, after: Partial<TextTags>) {
+  const song = (await f.store.catalog.scanFilesSnapshot()).find((s) =>
+    s.path === path
+  )!;
+  const before = await readTextTags(path);
+  const fields = Object.fromEntries(
+    Object.entries(after).map(([key, value]) => [
+      key,
+      {
+        before: before[key as keyof TextTags],
+        after: value,
+        reason: 'transport_characters',
+      },
+    ]),
+  ) as FieldFixes;
+  const [candidate] = await f.store.candidates.addCandidates([{
+    entityType: 'song',
+    entityId: song.id,
+    libraryId: song.libraryId!,
+    kind: 'fields',
+    source: 'fixture',
+    confidence: 'medium',
+    origin: song.id,
+    imageHash: await fieldFixHash(fields),
+    imageExt: 'fields',
+    details: { ruleVersion: 1, fields }, // Deliberately no suggestion-time file hash.
+  }]);
+  return { candidate, song, before };
+}
+
+async function settled(f: Fixture, id: string) {
+  await eventually(async () =>
+    (await f.store.candidates.proposal(id))!.publication.state !== 'pending'
+  );
+  const result = (await f.store.candidates.proposal(id))!;
+  assertEquals(
+    result.publication.state,
+    'none',
+    JSON.stringify(result.publication),
+  );
+  return result;
+}
+
+async function json(response: Response) {
+  assertEquals(response.status, 200, await response.clone().text());
+  return await response.json();
+}
+
+for (
+  const format of [
+    'mp3',
+    'mp3-v23',
+    'mp3-v1',
+    'mp3-dual',
+    'flac',
+    'm4a',
+    'ogg',
+    'opus',
+  ]
+) {
+  Deno.test(`API tag fixes ${format}: file, catalog, album identity, personal data and exact undo`, async () => {
+    const { f, scan } = await fixture();
+    let runner: Awaited<ReturnType<typeof start>> | undefined;
+    try {
+      const root = `${f.dir}/music`;
+      const path = `${root}/Album/song.${
+        format.startsWith('mp3') ? 'mp3' : format
+      }`;
+      await textFixture(path, format, true);
+      await createLibraries(f.store).add('Fixture', root);
+      await scan.run();
+      const text: Partial<TextTags> = {
+        title: ['Fixed title'],
+        album: ['Fixed album'],
+        artists: ['Artist', 'Guest'],
+        albumArtists: ['Album Artist', 'Guest'],
+        genre: null,
+      };
+      const { candidate, song, before } = await proposal(f, path, text);
+      const meta = await parseFile(path);
+      const afp = await createMedia().fingerprint(path);
+      const { credential } = await f.login('bearer');
+      for (const endpoint of [`/songs/${song.id}`, `/albums/${song.albumId}`]) {
+        await json(
+          await f.json(`/api/v1${endpoint}/star`, 'PUT', {}, credential),
+        );
+        await json(
+          await f.json(
+            `/api/v1${endpoint}/rating`,
+            'PUT',
+            { rating: 4 },
+            credential,
+          ),
+        );
+      }
+      await f.store.listens.record('admin', song.id, { source: 'fixture' });
+      const playlistResponse = await f.json('/api/v1/playlists', 'POST', {
+        name: 'Keep me',
+        songIds: [song.id],
+      }, credential);
+      assertEquals(playlistResponse.status, 201);
+      const { playlist } = await playlistResponse.json();
+      const facts = await f.store.listens.facts('admin', {
+        songs: [song.id],
+        albums: [song.albumId!],
+      });
+      const personalBefore = await f.store.annotations.current(f.admin.id, [
+        song.id,
+        song.albumId!,
+      ]);
+      const accept = await json(
+        await f.json(`${base}/${candidate.id}/accept`, 'POST', {}, credential),
+      );
+      assertEquals(accept.proposal.state, 'open');
+      assertEquals(accept.proposal.publication.state, 'pending');
+      runner = await start(f, scan);
+      assertEquals((await settled(f, candidate.id)).state, 'accepted');
+      await eventually(async () =>
+        (await f.store.catalog.getSong(song.id))?.title === 'Fixed title'
+      );
+      const wire = await json(
+        await f.get(`/api/v1/songs/${song.id}`, credential),
+      );
+      assertEquals(wire.song.title, 'Fixed title');
+      assertEquals(
+        (await f.store.catalog.getSong(song.id))!.albumId,
+        song.albumId,
+      );
+      assertEquals(
+        (await f.store.catalog.getAlbum(song.albumId!))!.album.name,
+        'Fixed album',
+      );
+      const after = await readTextTags(path);
+      for (const field of Object.keys(text) as (keyof TextTags)[]) {
+        assertEquals(after[field], text[field]);
+      }
+      assertEquals(await createMedia().fingerprint(path), afp);
+      assertEquals(
+        unchangedTagFacts(await parseFile(path), { text }),
+        unchangedTagFacts(meta, { text }),
+      );
+      // Undo checks selected values, not the whole file since acceptance.
+      await writeTags(path, {
+        lyrics: { text: 'Later unrelated lyrics', lang: 'eng' },
+      });
+      const later = await parseFile(path);
+      await json(
+        await f.json(`${base}/${candidate.id}/revert`, 'POST', {}, credential),
+      );
+      assertEquals((await settled(f, candidate.id)).state, 'rejected');
+      await eventually(async () =>
+        (await f.store.catalog.getSong(song.id))?.title !== 'Fixed title'
+      );
+      assertEquals(await readTextTags(path), before);
+      assertEquals(
+        unchangedTagFacts(await parseFile(path), { text }),
+        unchangedTagFacts(later, { text }),
+      );
+      assertEquals(await createMedia().fingerprint(path), afp);
+      assertEquals(
+        (await f.store.catalog.getSong(song.id))!.albumId,
+        song.albumId,
+      );
+      assertEquals(
+        await f.store.listens.facts('admin', {
+          songs: [song.id],
+          albums: [song.albumId!],
+        }),
+        facts,
+      );
+      assertEquals(
+        await f.store.annotations.current(f.admin.id, [song.id, song.albumId!]),
+        personalBefore,
+      );
+      const members = await json(
+        await f.get(`/api/v1/playlists/${playlist.id}/songs`, credential),
+      );
+      assertEquals(members.songs.map((s: { id: string }) => s.id), [song.id]);
+    } finally {
+      await runner?.close();
+      await scan.close();
+      await f.close();
+    }
+  });
+}
+
+Deno.test('API tag fixes: subset validation, read-only/stale refusal and independent batch results', async () => {
+  const { f, scan } = await fixture();
+  let runner: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    const root = `${f.dir}/music`;
+    const path = `${root}/song.mp3`;
+    await textFixture(path, 'mp3');
+    await createLibraries(f.store).add('Fixture', root);
+    await scan.run();
+    const { candidate, before } = await proposal(f, path, {
+      title: ['Fixed'],
+      album: ['Fixed album'],
+    });
+    const { credential } = await f.login('bearer');
+    for (const fields of [[], ['title', 'title'], ['missing'], [0]]) {
+      await error(
+        await f.json(
+          `${base}/${candidate.id}/accept`,
+          'POST',
+          { fields },
+          credential,
+        ),
+        400,
+        'invalid_field',
+        'fields',
+      );
+    }
+    await writeTags(path, {
+      text: { title: ['External title before accept'] },
+    });
+    await error(
+      await f.json(`${base}/${candidate.id}/accept`, 'POST', {}, credential),
+      409,
+      'proposal_changed',
+    );
+    await writeTags(path, { text: { title: before.title } });
+    await Deno.chmod(path, 0o444);
+    await error(
+      await f.json(`${base}/${candidate.id}/accept`, 'POST', {}, credential),
+      409,
+      'library_read_only',
+    );
+    await Deno.chmod(path, 0o644);
+    assertEquals((await f.store.lookups.stats('core.unify')).waiting, 0);
+    await writeTags(path, { text: { album: ['External album'] } });
+    // The unselected changed album does not invalidate a selected title.
+    await json(
+      await f.json(`${base}/${candidate.id}/accept`, 'POST', {
+        fields: ['title'],
+      }, credential),
+    );
+    runner = await start(f, scan);
+    await settled(f, candidate.id);
+    assertEquals((await readTextTags(path)).album, ['External album']);
+    await writeTags(path, { text: { title: ['External title'] } });
+    await error(
+      await f.json(`${base}/${candidate.id}/revert`, 'POST', {}, credential),
+      409,
+      'proposal_changed',
+    );
+    const secondPath = `${root}/second.mp3`;
+    await textFixture(secondPath, 'mp3');
+    await scan.request({ mode: 'full' });
+    await eventually(async () =>
+      (await f.store.catalog.scanFilesSnapshot()).some((s) =>
+        s.path === secondPath
+      )
+    );
+    const second = await proposal(f, secondPath, { title: ['Batch title'] });
+    const batch = await json(
+      await f.json(`${base}/accept`, 'POST', {
+        ids: ['missing', second.candidate.id, candidate.id],
+      }, credential),
+    );
+    assertEquals(
+      batch.results.map((r: { error: { code: string } | null }) =>
+        r.error?.code ?? null
+      ),
+      ['not_found', null, 'proposal_changed'],
+    );
+    await settled(f, second.candidate.id);
+    assertEquals((await readTextTags(secondPath)).title, ['Batch title']);
+    assertEquals((await readTextTags(path)).artists, before.artists);
+    for (const ids of [[], Array(201).fill('missing')]) {
+      await error(
+        await f.json(`${base}/accept`, 'POST', { ids }, credential),
+        400,
+        'invalid_field',
+        'ids',
+      );
+    }
+  } finally {
+    await runner?.close();
+    await scan.close();
+    await f.close();
+  }
+});
+
+for (const first of ['cover', 'title']) {
+  Deno.test(`API tag fixes: open cover and title proposals compose, ${first} first`, async () => {
+    const { f, scan } = await fixture();
+    let runner: Awaited<ReturnType<typeof start>> | undefined;
+    try {
+      const root = `${f.dir}/music`;
+      const path = `${root}/song.mp3`;
+      await Deno.mkdir(root);
+      await tagged(path, {
+        TIT2: 'Artist - Song',
+        TPE1: 'Artist',
+        TALB: 'Album',
+      });
+      const library = await createLibraries(f.store).add('Fixture', root);
+      await scan.run();
+      const [song] = await f.store.catalog.scanFilesSnapshot();
+      const [title] = await f.store.candidates.candidatesFor('song', song.id);
+      const bytes = new Uint8Array(
+        Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+          'base64',
+        ),
+      );
+      const ref = (await writeCandidateImage(library, bytes, 'png'))!;
+      const [cover] = await f.store.candidates.addCandidates([{
+        entityType: 'album',
+        entityId: song.albumId!,
+        libraryId: library.id,
+        kind: 'cover',
+        source: 'fixture',
+        confidence: 'medium',
+        imageHash: ref.hash,
+        imageExt: ref.ext,
+        origin: 'fixture',
+      }]);
+      const { credential } = await f.login('bearer');
+      runner = await start(f, scan);
+      const order = first === 'cover' ? [cover, title] : [title, cover];
+      for (const candidate of order) {
+        assertEquals(
+          (await f.store.candidates.byId(candidate.id))!.state,
+          'open',
+        );
+        await json(
+          await f.json(
+            `${base}/${candidate.id}/accept`,
+            'POST',
+            {},
+            credential,
+          ),
+        );
+        await settled(f, candidate.id);
+        await scan.run({ mode: 'quick' });
+      }
+      assertEquals((await readTextTags(path)).title, ['Song']);
+      assertEquals((await parseFile(path)).common.picture?.map((p) => p.data), [
+        bytes,
+      ]);
+    } finally {
+      await runner?.close();
+      await scan.close();
+      await f.close();
+    }
+  });
+}
+
+Deno.test('API tag fixes: queued accept and undo survive restarts, moves and an unrelated comment', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'tag-fixes-restart-' });
+  const data = `${dir}/data`;
+  const root = `${dir}/music`;
+  let current: Awaited<ReturnType<typeof fixture>> | undefined;
+  let runner: Awaited<ReturnType<typeof start>> | undefined;
+  async function close() {
+    await runner?.close();
+    runner = undefined;
+    await current?.scan.close();
+    await current?.f.close();
+    current = undefined;
+  }
+  try {
+    await Deno.mkdir(data);
+    current = await fixture(data);
+    const path = `${root}/Album/song.mp3`;
+    await textFixture(path, 'mp3-v1');
+    await createLibraries(current.f.store).add('Fixture', root);
+    await current.scan.run();
+    const { candidate, song, before } = await proposal(current.f, path, {
+      title: ['Restart title'],
+      album: ['Restart album'],
+      albumArtists: ['A', 'B'],
+    });
+    const credential = (await current.f.login('bearer')).credential;
+    await json(
+      await current.f.json(
+        `${base}/${candidate.id}/accept`,
+        'POST',
+        {},
+        credential,
+      ),
+    );
+    await close(); // No runner has claimed the durable job.
+    const moved = `${root}/Moved/song.mp3`;
+    await Deno.mkdir(`${root}/Moved`);
+    await Deno.rename(path, moved);
+    current = await fixture(data);
+    await current.scan.run();
+    assertEquals((await current.f.store.catalog.getSong(song.id))!.path, moved);
+    runner = await start(current.f, current.scan);
+    await settled(current.f, candidate.id);
+    await eventually(async () =>
+      (await current!.f.store.catalog.getSong(song.id))!.title ===
+        'Restart title'
+    );
+    await current.f.store.lookups.purgeDone(Date.now() + 1000);
+    await close();
+    const lib = await TagLib.initialize({ forceWasmType: 'wasi' });
+    {
+      using file = await lib.open(moved);
+      file.setProperty('comment', 'Later unrelated comment');
+      await file.saveToFile(moved);
+    }
+    const later = await parseFile(moved);
+    current = await fixture(data);
+    await current.scan.run();
+    const nextCredential = (await current.f.login('bearer')).credential;
+    await json(
+      await current.f.json(
+        `${base}/${candidate.id}/revert`,
+        'POST',
+        {},
+        nextCredential,
+      ),
+    );
+    await close(); // Revert is also a durable job, not an in-memory callback.
+    current = await fixture(data);
+    await current.scan.run();
+    runner = await start(current.f, current.scan);
+    assertEquals((await settled(current.f, candidate.id)).state, 'rejected');
+    await eventually(async () =>
+      (await current!.f.store.catalog.getSong(song.id))!.title !==
+        'Restart title'
+    );
+    assertEquals(await readTextTags(moved), before);
+    const text = { title: null, album: null, albumArtists: null };
+    assertEquals(
+      unchangedTagFacts(await parseFile(moved), { text }),
+      unchangedTagFacts(later, { text }),
+    );
+  } finally {
+    await close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('API tag fixes: M4A restores empty and mixed values; an unsupported before cannot queue', async () => {
+  const { f, scan } = await fixture();
+  let runner: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    const root = `${f.dir}/music`;
+    const path = `${root}/song.m4a`;
+    await textFixture(path, 'm4a');
+    const lib = await TagLib.initialize({ forceWasmType: 'wasi' });
+    {
+      using file = await lib.open(path);
+      file.setProperties({
+        ...file.properties(),
+        title: [''],
+        artist: [' A ', '', 'B'],
+      });
+      await file.saveToFile(path);
+    }
+    await createLibraries(f.store).add('Fixture', root);
+    await scan.run();
+    const { candidate, before } = await proposal(f, path, {
+      title: ['Filled'],
+      artists: ['A', '', 'B'],
+    });
+    const { credential } = await f.login('bearer');
+    await json(
+      await f.json(`${base}/${candidate.id}/accept`, 'POST', {}, credential),
+    );
+    runner = await start(f, scan);
+    await settled(f, candidate.id);
+    await json(
+      await f.json(`${base}/${candidate.id}/revert`, 'POST', {}, credential),
+    );
+    await settled(f, candidate.id);
+    assertEquals(await readTextTags(path), before);
+    const mp3 = `${root}/empty.mp3`;
+    await tagged(mp3, { TIT2: '' });
+    await scan.request({ mode: 'full' });
+    await eventually(async () =>
+      (await f.store.catalog.scanFilesSnapshot()).some((s) => s.path === mp3)
+    );
+    const empty = await proposal(f, mp3, { title: ['Filled'] });
+    await error(
+      await f.json(
+        `${base}/${empty.candidate.id}/accept`,
+        'POST',
+        {},
+        credential,
+      ),
+      409,
+      'proposal_changed',
+    );
+    assertEquals(
+      (await f.store.candidates.proposal(empty.candidate.id))!.publication
+        .state,
+      'none',
+    );
+  } finally {
+    await runner?.close();
+    await scan.close();
+    await f.close();
+  }
+});
+
+Deno.test('API tag fixes: lost unrelated empty tag reports a clear failed publication without changing bytes', async () => {
+  const { f, scan } = await fixture();
+  let runner: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    const root = `${f.dir}/music`;
+    const path = `${root}/song.mp3`;
+    await Deno.mkdir(root);
+    await tagged(path, { TIT2: 'Artist - Song', TPE1: 'Artist', TCOM: '' });
+    await createLibraries(f.store).add('Fixture', root);
+    await scan.run();
+    const [song] = await f.store.catalog.scanFilesSnapshot();
+    const [candidate] = await f.store.candidates.candidatesFor('song', song.id);
+    const before = await Deno.readFile(path);
+    const { credential } = await f.login('bearer');
+    await f.state.set('lookups.maxAttempts', '1');
+    await json(
+      await f.json(`${base}/${candidate.id}/accept`, 'POST', {}, credential),
+    );
+    runner = await start(f, scan);
+    await eventually(async () =>
+      (await f.store.candidates.proposal(candidate.id))!.publication.state ===
+        'failed'
+    );
+    const { proposal: failed } = await json(
+      await f.get(`${base}/${candidate.id}`, credential),
+    );
+    assertEquals(failed.state, 'open');
+    assertEquals(failed.publication.error.code, 'publication_failed');
+    assert(failed.publication.error.message.includes('unrelated tag'));
+    assertEquals(await Deno.readFile(path), before);
+  } finally {
+    await runner?.close();
+    await scan.close();
+    await f.close();
+  }
+});
+
+for (const failure of ['before_swap', 'after_swap']) {
+  Deno.test(`API tag fixes: durable recovery from ${failure} failure without partial or repeated writes`, async () => {
+    const { f, scan } = await fixture();
+    let runner: Awaited<ReturnType<typeof start>> | undefined;
+    const finish = f.store.candidates.finishFieldPublication;
+    try {
+      const root = `${f.dir}/music`;
+      const path = `${root}/song.mp3`;
+      await textFixture(path, 'mp3');
+      await createLibraries(f.store).add('Fixture', root);
+      await scan.run();
+      const { candidate } = await proposal(f, path, { title: ['Recovered'] });
+      const { credential } = await f.login('bearer');
+      const accept = () =>
+        f.json(`${base}/${candidate.id}/accept`, 'POST', {}, credential);
+      await f.state.set('lookups.maxAttempts', '1');
+      const original = await Deno.readFile(path);
+      await json(await accept());
+      await error(await accept(), 409, 'publication_pending');
+      await error(
+        await f.json(`${base}/${candidate.id}/reject`, 'POST', {}, credential),
+        409,
+        'publication_pending',
+      );
+      if (failure === 'after_swap') {
+        f.store.candidates.finishFieldPublication = () =>
+          Promise.reject(new Error('injected finish failure after swap'));
+      }
+      const unify = createUnify(f.store, {
+        scan,
+        writeTags: (path, change, signal) =>
+          writeTags(path, {
+            ...change,
+            async beforePublish(hash) {
+              await change.beforePublish?.(hash);
+              if (failure === 'before_swap') {
+                throw new Error('injected before swap');
+              }
+            },
+          }, signal),
+      });
+      runner = await createLookupRunner({
+        store: f.store,
+        state: f.state,
+        dataDir: f.cfg.dataDir,
+        builtin: `${f.dir}/no-plugins`,
+        unify,
+      });
+      await eventually(async () =>
+        (await f.store.candidates.proposal(candidate.id))!.publication.state ===
+          'failed'
+      );
+      const failedBytes = await Deno.readFile(path);
+      if (failure === 'before_swap') assertEquals(failedBytes, original);
+      else assertEquals((await readTextTags(path)).title, ['Recovered']);
+      await runner.close();
+      runner = undefined;
+      f.store.candidates.finishFieldPublication = finish;
+      await json(await accept());
+      runner = await start(f, scan);
+      assertEquals((await settled(f, candidate.id)).state, 'accepted');
+      assertEquals((await readTextTags(path)).title, ['Recovered']);
+      if (failure === 'after_swap') {
+        assertEquals(await Deno.readFile(path), failedBytes);
+      }
+    } finally {
+      f.store.candidates.finishFieldPublication = finish;
+      await runner?.close();
+      await scan.close();
+      await f.close();
+    }
+  });
+}
+
+Deno.test('API tag fixes: new routes enforce admin, origin and strict request fields', async () => {
+  const { f, scan } = await fixture();
+  try {
+    await f.auth.users.create(f.admin.id, {
+      username: 'reader',
+      password: 'password-reader',
+      role: 'user',
+    });
+    const reader =
+      (await f.login('bearer', 'reader', 'password-reader')).credential;
+    const admin = (await f.login('bearer')).credential;
+    for (
+      const [url, body] of [
+        [`${base}/accept`, { ids: ['missing'] }],
+        [`${base}/missing/revert`, {}],
+      ] as const
+    ) {
+      await error(await f.json(url, 'POST', body), 401, 'unauthenticated');
+      await error(await f.json(url, 'POST', body, reader), 403, 'forbidden');
+      await error(
+        await f.json(url, 'POST', body, admin, 'http://other.invalid'),
+        403,
+        'origin',
+      );
+      await error(
+        await f.json(url, 'POST', { ...body, extra: true }, admin),
+        400,
+        'unknown_field',
+        'extra',
+      );
+    }
+  } finally {
+    await scan.close();
+    await f.close();
+  }
+});
+
+Deno.test('API tag fixes: publication stays pending through its scan-request receipt', async () => {
+  const { f, scan } = await fixture();
+  const gate = Promise.withResolvers<void>();
+  let requested = false;
+  let runner: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    const root = `${f.dir}/music`;
+    const path = `${root}/song.mp3`;
+    await textFixture(path, 'mp3');
+    await createLibraries(f.store).add('Fixture', root);
+    await scan.run();
+    const { candidate } = await proposal(f, path, { title: ['Published'] });
+    const { credential } = await f.login('bearer');
+    await json(
+      await f.json(`${base}/${candidate.id}/accept`, 'POST', {}, credential),
+    );
+    runner = await createLookupRunner({
+      store: f.store,
+      state: f.state,
+      dataDir: f.cfg.dataDir,
+      builtin: `${f.dir}/no-plugins`,
+      scan: {
+        request() {
+          requested = true;
+          return gate.promise;
+        },
+      },
+    });
+    await eventually(() => requested);
+    assertEquals(
+      (await f.store.candidates.byId(candidate.id))!.state,
+      'accepted',
+    );
+    for (const action of ['accept', 'revert']) {
+      await error(
+        await f.json(
+          `${base}/${candidate.id}/${action}`,
+          'POST',
+          {},
+          credential,
+        ),
+        409,
+        'publication_pending',
+      );
+    }
+    gate.resolve();
+    await settled(f, candidate.id);
+  } finally {
+    gate.resolve();
+    await runner?.close();
+    await scan.close();
+    await f.close();
+  }
+});

@@ -59,6 +59,14 @@ export class PublicationPendingError extends Error {
   }
 }
 
+export class ProposalChangedError extends Error {
+  override name = 'ProposalChangedError';
+  readonly code = 'proposal_changed';
+  constructor() {
+    super('The chosen tag values or proposal changed');
+  }
+}
+
 export type LocalVersion = Pick<
   CandidateInput,
   'imageHash' | 'imageExt' | 'libraryId' | 'origin' | 'details'
@@ -111,9 +119,11 @@ async function withPublication(
     state: 'waiting' | 'active' | 'failed';
     attempts: number;
     updatedAtMs: number;
+    lastError: string | null;
   }>(
     `SELECT c.id, j.state, j.attempts,
-      epoch_ms(coalesce(j.updated_at, greatest(j.queued_at, j.started_at, j.finished_at))) AS updatedAtMs
+      epoch_ms(coalesce(j.updated_at, greatest(j.queued_at, j.started_at, j.finished_at))) AS updatedAtMs,
+      j.last_error AS lastError
     FROM candidates c JOIN lookup_jobs j ON j.id = c.publication_job_id
     WHERE c.id IN (${ids.map(() => '?').join(', ')}) AND j.state <> 'done'`,
     ids,
@@ -130,8 +140,10 @@ async function withPublication(
         error: failed
           ? {
             code: 'publication_failed',
-            message:
-              'Could not publish this proposal. See the server logs for details.',
+            message: candidate.kind === 'fields' &&
+                job?.lastError?.includes('Tag write changed an unrelated tag')
+              ? 'The file was not changed because saving would alter an unrelated tag.'
+              : 'Could not publish this proposal. See the server logs for details.',
           }
           : null,
         attempts: job?.attempts ?? 0,
@@ -300,6 +312,25 @@ async function requireLyricsSelection(q: Queries, expected: Candidate) {
   }
 }
 
+async function requireFieldPublication(
+  q: Queries,
+  expected: Candidate,
+  jobId: string,
+) {
+  const current = await byId(q, expected.id);
+  const [binding] = await q.all<{ jobId: string }>(
+    'SELECT publication_job_id AS jobId FROM candidates WHERE id = ?',
+    [expected.id],
+  );
+  if (
+    !current || current.kind !== 'fields' || current.entityType !== 'song' ||
+    binding?.jobId !== jobId || !isDeepStrictEqual(current, expected)
+  ) {
+    throw new ProposalChangedError();
+  }
+  return current;
+}
+
 export function createCandidatesStore(engine: Engine) {
   const accept = (id: string): Promise<CandidateWithPublication> =>
     atomic(engine, (q) => acceptInSlot(q, id));
@@ -330,6 +361,16 @@ export function createCandidatesStore(engine: Engine) {
     },
     reject(id: string): Promise<CandidateWithPublication | null> {
       return engine.exclusive(async (q) => {
+        const current = await byId(q, id);
+        if (current?.kind === 'fields') {
+          if (
+            (await withPublication(q, [current]))[0].publication.state ===
+              'pending'
+          ) {
+            throw new PublicationPendingError();
+          }
+          if (current.state === 'accepted') throw new ProposalChangedError();
+        }
         const candidate = await writeState(q, id, 'rejected');
         return candidate ? (await withPublication(q, [candidate]))[0] : null;
       });
@@ -337,6 +378,84 @@ export function createCandidatesStore(engine: Engine) {
     /** The decision and its durable work commit together, with no nested slot. */
     accept,
     acceptCover: accept,
+    queueFieldPublication(
+      expected: Candidate,
+      payload: Record<string, unknown>,
+    ): Promise<CandidateWithPublication> {
+      return atomic(engine, async (q) => {
+        const current = await byId(q, expected.id);
+        if (!current) throw new CandidateNotFoundError();
+        if (
+          (await withPublication(q, [current]))[0].publication.state ===
+            'pending'
+        ) {
+          throw new PublicationPendingError();
+        }
+        if (
+          current.kind !== 'fields' || current.entityType !== 'song' ||
+          !isDeepStrictEqual(current, expected)
+        ) throw new ProposalChangedError();
+        const [jobId] = await enqueueLookups(q, [{
+          plugin: 'core.unify',
+          entityType: 'song',
+          entityId: current.entityId,
+          factsHash: current.id,
+          mode: 'all',
+        }]);
+        if (!jobId) throw new PublicationPendingError();
+        const details = {
+          ...current.details,
+          selectedFields: Object.keys(payload.after as object),
+          fieldPublication: payload,
+        };
+        await q.run(`UPDATE candidates SET publication_job_id = ${esc(jobId)},
+          details = ${esc(JSON.stringify(details))} WHERE id = ${
+          esc(current.id)
+        }`);
+        return (await withPublication(q, [(await byId(q, current.id))!]))[0];
+      });
+    },
+    stageFieldPublication(
+      expected: Candidate,
+      jobId: string,
+      stagedFileHash: string,
+    ): Promise<Candidate> {
+      return atomic(engine, async (q) => {
+        const current = await requireFieldPublication(q, expected, jobId);
+        const details = {
+          ...current.details,
+          fieldPublication: {
+            ...current.details.fieldPublication as object,
+            stagedFileHash,
+          },
+        };
+        await q.run(
+          `UPDATE candidates SET details = ${esc(JSON.stringify(details))}
+          WHERE id = ${esc(current.id)}`,
+        );
+        return (await byId(q, current.id))!;
+      });
+    },
+    finishFieldPublication(expected: Candidate, jobId: string): Promise<void> {
+      return atomic(engine, async (q) => {
+        const current = await requireFieldPublication(q, expected, jobId);
+        const payload = current.details.fieldPublication as {
+          direction: string;
+        };
+        const details = {
+          ...current.details,
+          fieldPublication: { ...payload, completed: true },
+        };
+        await q.run(
+          `UPDATE candidates SET state = ${
+            esc(payload.direction === 'accept' ? 'accepted' : 'rejected')
+          },
+          decided_at = now(), details = ${
+            esc(JSON.stringify(details))
+          } WHERE id = ${esc(current.id)}`,
+        );
+      });
+    },
     /** Recheck filesystem-validated authority, publish immutable selection and job
      * together. Reselection creates another payload, never edits a running job. */
     acceptLyricsSelection(

@@ -26,6 +26,8 @@ export interface TagChange {
   text?: Partial<TextTags>;
   expectedText?: Partial<TextTags>;
   restoreText?: TextTagSnapshot;
+  /** Persist this job's verified private-copy digest before the atomic swap. */
+  beforePublish?: (stagedFileHash: string) => Promise<void>;
 }
 
 export interface TextTagSnapshot {
@@ -656,6 +658,7 @@ export function createTagWriter(options: { editCopy?: typeof editCopy } = {}) {
         await file.sync();
       }
       await assertTextValues(path, change.expectedText);
+      await change.beforePublish?.(await textTagFileHash(temporary));
       if (
         await textTagFileHash(path) !== beforeHash ||
         !isDeepStrictEqual(

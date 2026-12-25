@@ -58,6 +58,7 @@ export type ApiFeature =
   | 'admin-users-delete'
   | 'proposals'
   | 'proposal-publication-status'
+  | 'tag-fixes'
   | 'songs-batch'
   | 'queue-move-relative'
   | 'speaker-transfer-precondition'

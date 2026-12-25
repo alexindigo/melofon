@@ -1,0 +1,157 @@
+import { assertEquals, assertRejects, assertThrows } from '@std/assert';
+import {
+  fieldPublication,
+  proposalFieldFixes,
+  publicationExpected,
+  publicationValues,
+  selectFieldFixes,
+  TagFixSelectionError,
+} from '../src/field-fixes.ts';
+import {
+  type Candidate,
+  ProposalChangedError,
+} from '../src/store/candidates.ts';
+import type { FieldFixes, TextField } from '../src/cleanup-rules.ts';
+import { openStore } from '../src/store/index.ts';
+import { createLibraries } from '../src/libraries.ts';
+import { scanLibrary } from '../src/scan.ts';
+import { createDecisions } from '../src/decisions.ts';
+import { createUnify } from '../src/unify.ts';
+import { tagged } from './helpers/tagged.ts';
+
+const fields: FieldFixes = {
+  title: {
+    before: [' Artist - Song '],
+    after: ['Song'],
+    reason: 'title_cleanup',
+  },
+  artists: {
+    before: [' Artist ', 'Guest'],
+    after: ['Artist', 'Guest'],
+    reason: 'transport_characters',
+  },
+};
+const candidate: Candidate = {
+  id: 'fixture',
+  entityType: 'song',
+  entityId: 'song',
+  kind: 'fields',
+  source: 'fixture',
+  confidence: 'medium',
+  imageHash: 'payload',
+  imageExt: 'fields',
+  libraryId: 'library',
+  origin: 'song',
+  state: 'open',
+  foundAtMs: 1,
+  decidedAtMs: null,
+  details: { fields },
+};
+
+Deno.test('field fixes: validate payloads and select exact original order without guessing fields', () => {
+  assertEquals(proposalFieldFixes(candidate), fields);
+  assertEquals(selectFieldFixes(fields), fields);
+  assertEquals(Object.keys(selectFieldFixes(fields, ['artists', 'title'])), [
+    'title',
+    'artists',
+  ]);
+  assertEquals(selectFieldFixes(fields, ['title']), { title: fields.title });
+  for (
+    const selection of [[], ['title', 'title'], ['album']] as TextField[][]
+  ) {
+    assertThrows(
+      () => selectFieldFixes(fields, selection),
+      TagFixSelectionError,
+    );
+  }
+  for (
+    const input of [null, [], {}, { unknown: fields.title }, {
+      title: { before: [], after: ['Song'] },
+    }, { title: { before: null, after: ['Bad\0value'] } }]
+  ) {
+    assertThrows(
+      () => proposalFieldFixes({ ...candidate, details: { fields: input } }),
+      ProposalChangedError,
+    );
+  }
+});
+
+Deno.test('field fixes: durable receipts bind accept and revert to their opposite exact values', () => {
+  const original = { values: { title: null } };
+  const after = { title: ['Song'] };
+  const payload = {
+    token: 'fixture',
+    direction: 'accept' as const,
+    original,
+    after,
+  };
+  assertEquals(fieldPublication(candidate), undefined);
+  assertEquals(
+    fieldPublication({ ...candidate, details: { fieldPublication: payload } }),
+    payload,
+  );
+  assertEquals(publicationExpected(payload), original.values);
+  assertEquals(publicationValues(payload), after);
+  const revert = { ...payload, direction: 'revert' as const };
+  assertEquals(publicationExpected(revert), after);
+  assertEquals(publicationValues(revert), original.values);
+  assertThrows(
+    () =>
+      fieldPublication({
+        ...candidate,
+        details: { fieldPublication: { token: 3 } },
+      }),
+    ProposalChangedError,
+  );
+});
+
+Deno.test('field fixes: a payload persistence failure rolls its already-enqueued job back', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'fields-atomic-' });
+  const store = await openStore(dir);
+  try {
+    const [saved] = await store.candidates.addCandidates([candidate]);
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    await assertRejects(
+      () =>
+        store.candidates.queueFieldPublication(saved, {
+          after: { title: ['Song'] },
+          circular,
+        }),
+      TypeError,
+      'circular',
+    );
+    assertEquals(await store.candidates.byId(saved.id), saved);
+    assertEquals((await store.lookups.stats('core.unify')).waiting, 0);
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('field fixes: an injected writer returning without publication cannot confirm the proposal', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'fields-no-publication-' });
+  const root = `${dir}/music`;
+  const store = await openStore(`${dir}/db`);
+  try {
+    await Deno.mkdir(root);
+    const path = `${root}/song.mp3`;
+    await tagged(path, { TIT2: 'Artist - Song', TPE1: 'Artist' });
+    await createLibraries(store).add('Fixture', root);
+    await scanLibrary(store);
+    const [song] = await store.catalog.scanFilesSnapshot();
+    const [choice] = await store.candidates.candidatesFor('song', song.id);
+    const bytes = await Deno.readFile(path);
+    await createDecisions(store).accept(choice.id);
+    const job = (await store.lookups.claimNext('core.unify'))!;
+    await assertRejects(() =>
+      createUnify(store, {
+        writeTags: () => Promise.resolve(),
+      })(job, new AbortController().signal), Error);
+    assertEquals((await store.candidates.byId(choice.id))!.state, 'open');
+    assertEquals(await Deno.readFile(path), bytes);
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});

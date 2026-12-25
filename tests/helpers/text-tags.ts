@@ -9,7 +9,11 @@ let instance: Promise<TagLib> | undefined;
 
 /** Repository/generated audio only. Nonempty native properties exercise the
  * real dependency, independently of the production text-edit implementation. */
-export async function textFixture(path: string, variant: string) {
+export async function textFixture(
+  path: string,
+  variant: string,
+  missingAlbumArtists = false,
+) {
   const format = variant.startsWith('mp3') ? 'mp3' : variant;
   await Deno.mkdir(path.slice(0, path.lastIndexOf('/')), { recursive: true });
   if (format === 'ogg' || format === 'opus') {
@@ -30,7 +34,7 @@ export async function textFixture(path: string, variant: string) {
       title: [' Artist - Song '],
       artist: [' Artist ', 'Guest'],
       album: [' Old album '],
-      albumArtist: [' Album Artist ', 'Guest'],
+      albumArtist: missingAlbumArtists ? [] : [' Album Artist ', 'Guest'],
       genre: ['Entertainment'],
       trackNumber: ['4/12'],
       discNumber: ['2/3'],

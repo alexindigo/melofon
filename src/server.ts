@@ -247,8 +247,9 @@ async function startServerRuntime(
     dataDir: cfg.dataDir,
     notify,
     network,
+    scan,
   });
-  own('lookups', () => lookups.close(), 10);
+  own('lookups', () => lookups.close(), 5);
   const counts = await scan.run();
   log.event('scan_complete', counts);
   const mapping = createPortMapping(env);
