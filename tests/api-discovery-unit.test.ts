@@ -30,6 +30,7 @@ Deno.test('withApiIdentity adds API discovery separately from the build version'
         'queue-move-relative',
         'speaker-transfer-precondition',
         'speaker-pair-cancel',
+        'library-upload',
       ],
     },
   });

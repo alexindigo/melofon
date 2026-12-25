@@ -57,7 +57,7 @@ and are case-sensitive where enumerated: old spellings such as `AirPlay`,
 `AudioCodec`, `Equals` and `HTTP` are rejected on input, not aliases.
 HTTP error codes retain their documented snake_case spellings.
 JSON writes default to a 64 KiB cap; the saved-queue PUT uses
-2 MiB. Caps apply even without `Content-Length`. Raw artwork uploads
+2 MiB. Caps apply even without `Content-Length`. Raw artwork and library file uploads
 have a separate limit. Server player queues default to at most 8192
 entries each (`playback.queueLimit`). Sign-in rate limits are keyed by
 case-insensitive username and the transport peer address. A rate-limit
@@ -97,42 +97,46 @@ resource IDs in paths return 404 `not_found`, like IDs that do not exist.
 A method miss can include an `Allow` header. Media HTTP responses and
 embedded status diagnostics are not always API error envelopes.
 
-| Code                                                                                                                                                          | HTTP status | Meaning or extra fields                                                                             |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- | --------------------------------------------------------------------------------------------------- |
-| `invalid_field`, `unknown_field`, `not_json`                                                                                                                  | 400         | Invalid input, unexpected field, or body not a JSON object.                                         |
-| `invalid_name`, `same_player`, `invalid_reference`                                                                                                            | 400         | Invalid player name, queue copy to self, or invalid media reference.                                |
-| `invalid_image`, `unsupported_protocol`, `pairing_unavailable`                                                                                                | 400         | Invalid artwork, unsupported speaker protocol, or unavailable pairing.                              |
-| `password_too_short`, `host_not_requested`                                                                                                                    | 400         | Password below policy, or plugin host not requested by its manifest.                                |
-| `path_not_absolute`, `path_not_found`, `path_not_directory`, `path_unreadable`, `path_overlaps`, `path_duplicate`, `path_in_data_dir`, `path_outside_library` | 400         | Invalid library or scan scope path.                                                                 |
-| `unknown_preference`                                                                                                                                          | 400         | Unknown preference; includes `details.key`.                                                         |
-| `unauthenticated`, `invalid_credentials`                                                                                                                      | 401         | No valid session or incorrect sign-in credentials.                                                  |
-| `forbidden`, `origin`                                                                                                                                         | 403         | Role or ownership failure, admin self-reset or self-delete, or origin check failed.                 |
-| `wrong_password`                                                                                                                                              | 403         | Incorrect current password on a password change.                                                    |
-| `sharing_disabled`                                                                                                                                            | 403         | Share management is disabled by `sharing.enabled`.                                                  |
-| `not_found`, `missing_reference`, `missing_entry`                                                                                                             | 404         | Missing or invisible resource, referenced media, or queue occurrence.                               |
-| `unknown_setting`                                                                                                                                             | 404         | Undeclared setting in a read or write; includes `details.key`.                                      |
-| `method_not_allowed`                                                                                                                                          | 405         | Method not available at this path.                                                                  |
-| `name_conflict`                                                                                                                                               | 409         | Username or player name already in use.                                                             |
-| `last_admin`, `last_player`, `default_player`                                                                                                                 | 409         | Attempt to remove the last admin or delete the last or default player.                              |
-| `queue_limit`, `queue_conflict`                                                                                                                               | 409         | Queue capacity exceeded (`details.limit`) or stale edit (`details.version` is the current version). |
-| `playlist_conflict`                                                                                                                                           | 409         | Stale playlist edit (`details.version` is the current version); no change was applied.              |
-| `revision_conflict`                                                                                                                                           | 409         | Optimistic settings/preferences write failed; may include `details.key` or `details.revisions`.     |
-| `no_target`, `target_unavailable`, `playback_cancelled`, `playback_conflict`                                                                                  | 409         | No usable speaker target, cancelled playback, or stale client playback report.                      |
-| `not_adopted`, `already_adopted`, `speaker_in_use`, `speaker_busy`, `pairing_required`                                                                        | 409         | Speaker state prevents the requested operation.                                                     |
-| `speaker_owner_conflict`                                                                                                                                      | 409         | The speaker's owner differs from `expectedOwner`; `details.owner` is its current player ID or null. |
-| `pairing_completed`                                                                                                                                           | 409         | The credential committed before pairing could be cancelled; `details.state` is `"complete"`.        |
-| `hat_failed`, `hat_reserved`, `hat_self`, `activation_failed`                                                                                                 | 409         | Hat in failed state, reserved setup hat, self-deactivation, or listener activation failure.         |
-| `too_large`                                                                                                                                                   | 413         | Per-user preference quota or request, capability, or artwork size limit exceeded.                   |
-| `unsupported_media_type`                                                                                                                                      | 415         | Expected `application/json`.                                                                        |
-| `incompatible_media`                                                                                                                                          | 422         | No compatible stream, including an unavailable requested encoder.                                   |
-| `upgrade_required`                                                                                                                                            | 426         | The events route requires a WebSocket upgrade.                                                      |
-| `too_many_attempts`                                                                                                                                           | 429         | Sign-in temporarily locked out; observe `Retry-After` when present.                                 |
-| `too_many_streams`                                                                                                                                            | 429         | The session or server has reached its radio relay limit.                                            |
-| `internal_error`                                                                                                                                              | 500         | Unexpected error or media preparation failed.                                                       |
-| `persistence_failed`                                                                                                                                          | 500         | Could not save speaker configuration.                                                               |
-| `secret_missing`, `secret_unavailable`, `invalid_ciphertext`, `unsupported_ciphertext`, `authentication_failed`                                               | 500         | Saved speaker credential configuration, encryption or recovery error.                               |
-| `source_unavailable`                                                                                                                                          | 502         | Station audio could not be opened for relay.                                                        |
-| `closed`                                                                                                                                                      | 503         | Player registry closed.                                                                             |
+| Code                                                                                                                                                          | HTTP status | Meaning or extra fields                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_field`, `unknown_field`, `not_json`                                                                                                                  | 400         | Invalid input, unexpected field, or body not a JSON object.                                                                 |
+| `invalid_name`, `same_player`, `invalid_reference`                                                                                                            | 400         | Invalid player name, queue copy to self, or invalid media reference.                                                        |
+| `invalid_image`, `unsupported_protocol`, `pairing_unavailable`                                                                                                | 400         | Invalid artwork, unsupported speaker protocol, or unavailable pairing.                                                      |
+| `password_too_short`, `host_not_requested`                                                                                                                    | 400         | Password below policy, or plugin host not requested by its manifest.                                                        |
+| `path_not_absolute`, `path_not_found`, `path_not_directory`, `path_unreadable`, `path_overlaps`, `path_duplicate`, `path_in_data_dir`, `path_outside_library` | 400         | Invalid library or scan scope path.                                                                                         |
+| `unknown_preference`                                                                                                                                          | 400         | Unknown preference; includes `details.key`.                                                                                 |
+| `unauthenticated`, `invalid_credentials`                                                                                                                      | 401         | No valid session or incorrect sign-in credentials.                                                                          |
+| `forbidden`, `origin`                                                                                                                                         | 403         | Role or ownership failure, admin self-reset or self-delete, or origin check failed.                                         |
+| `wrong_password`                                                                                                                                              | 403         | Incorrect current password on a password change.                                                                            |
+| `sharing_disabled`                                                                                                                                            | 403         | Share management is disabled by `sharing.enabled`.                                                                          |
+| `not_found`, `missing_reference`, `missing_entry`                                                                                                             | 404         | Missing or invisible resource, referenced media, or queue occurrence.                                                       |
+| `unknown_setting`                                                                                                                                             | 404         | Undeclared setting in a read or write; includes `details.key`.                                                              |
+| `method_not_allowed`                                                                                                                                          | 405         | Method not available at this path.                                                                                          |
+| `name_conflict`                                                                                                                                               | 409         | Username or player name already in use.                                                                                     |
+| `file_exists`, `library_unavailable`, `library_read_only`                                                                                                     | 409         | Different bytes at the upload path, unavailable library/exclusive publication, or an unwritable library/destination folder. |
+| `upload_incomplete`                                                                                                                                           | 400         | Interrupted, empty or length/digest-mismatched library upload.                                                              |
+| `last_admin`, `last_player`, `default_player`                                                                                                                 | 409         | Attempt to remove the last admin or delete the last or default player.                                                      |
+| `queue_limit`, `queue_conflict`                                                                                                                               | 409         | Queue capacity exceeded (`details.limit`) or stale edit (`details.version` is the current version).                         |
+| `playlist_conflict`                                                                                                                                           | 409         | Stale playlist edit (`details.version` is the current version); no change was applied.                                      |
+| `revision_conflict`                                                                                                                                           | 409         | Optimistic settings/preferences write failed; may include `details.key` or `details.revisions`.                             |
+| `no_target`, `target_unavailable`, `playback_cancelled`, `playback_conflict`                                                                                  | 409         | No usable speaker target, cancelled playback, or stale client playback report.                                              |
+| `not_adopted`, `already_adopted`, `speaker_in_use`, `speaker_busy`, `pairing_required`                                                                        | 409         | Speaker state prevents the requested operation.                                                                             |
+| `speaker_owner_conflict`                                                                                                                                      | 409         | The speaker's owner differs from `expectedOwner`; `details.owner` is its current player ID or null.                         |
+| `pairing_completed`                                                                                                                                           | 409         | The credential committed before pairing could be cancelled; `details.state` is `"complete"`.                                |
+| `hat_failed`, `hat_reserved`, `hat_self`, `activation_failed`                                                                                                 | 409         | Hat in failed state, reserved setup hat, self-deactivation, or listener activation failure.                                 |
+| `too_large`                                                                                                                                                   | 413         | Per-user preference quota or request, capability, artwork or upload size limit exceeded.                                    |
+| `unsupported_media_type`                                                                                                                                      | 415         | Expected `application/json`, or unsupported uploaded media.                                                                 |
+| `incompatible_media`                                                                                                                                          | 422         | No compatible stream, including an unavailable requested encoder.                                                           |
+| `upgrade_required`                                                                                                                                            | 426         | The events route requires a WebSocket upgrade.                                                                              |
+| `too_many_attempts`                                                                                                                                           | 429         | Sign-in temporarily locked out; observe `Retry-After` when present.                                                         |
+| `too_many_streams`                                                                                                                                            | 429         | The session or server has reached its radio relay limit.                                                                    |
+| `too_many_uploads`                                                                                                                                            | 429         | The concurrent library upload limit has been reached.                                                                       |
+| `storage_full`                                                                                                                                                | 507         | The library has no space left for the upload.                                                                               |
+| `internal_error`                                                                                                                                              | 500         | Unexpected error or media preparation failed.                                                                               |
+| `persistence_failed`                                                                                                                                          | 500         | Could not save speaker configuration.                                                                                       |
+| `secret_missing`, `secret_unavailable`, `invalid_ciphertext`, `unsupported_ciphertext`, `authentication_failed`                                               | 500         | Saved speaker credential configuration, encryption or recovery error.                                                       |
+| `source_unavailable`                                                                                                                                          | 502         | Station audio could not be opened for relay.                                                                                |
+| `closed`                                                                                                                                                      | 503         | Player registry closed.                                                                                                     |
 
 ### IDs, units and conditional requests
 
@@ -192,6 +196,7 @@ those routes are available at runtime.
 `playlists-versioned` advertises playlist versions and conditional edits.
 `radio-write` advertises creation, updates and deletion of radio stations.
 `radio-stream` advertises the signed-in station audio relay.
+`library-upload` advertises admin-only raw media uploads to library paths.
 
 `"admin-users-delete"` advertises account deletion.
 `"proposals"` advertises lookup proposal review.
@@ -2729,6 +2734,53 @@ No JSON body. 204 with no body, or `not_found` for an unknown ID. Emits
 `libraries` (`configuration` to admins, `catalog` to all signed-in users),
 and schedules a follow-up if a scan is running.
 
+#### `PUT /api/v1/admin/libraries/{id}/files?path={relativePath}`
+
+**Admin.** Available with `library-upload`. The body is one raw media file,
+not JSON or multipart data; `Content-Type: application/octet-stream` is suitable.
+Optional `Content-Digest: sha-256=:<base64>:` verifies the complete body.
+`Content-Length`, when sent, must match the received byte count.
+
+New file: 201 `{file: {libraryId: string, path: string, sizeBytes: number,
+sha256: string}}`, with a lowercase hexadecimal SHA-256. An existing path
+with identical bytes returns 200 and the same file facts without writing the
+existing file. Different bytes at that path return 409 `file_exists`; this
+operation never replaces an existing file.
+
+`path` is relative to the selected library root and uses `/` separators.
+Unicode spelling is preserved. Empty segments, dot-prefixed segments
+(including `.` and `..`), controls, NUL, backslashes, symlinks and segments
+over 255 UTF-8 bytes are rejected with 400 `invalid_field`,
+`details.field: "path"`. The scanner's supported extensions are MP3, FLAC,
+M4A, OGG, OPUS, WAV, MP4, MKV, WEBM and M4V (case-insensitive); the received
+file must contain audio. Unsupported files return 415 `unsupported_media_type`.
+
+The server streams to a private temporary file, verifies it, and publishes
+with an exclusive hard link. It syncs the file and the destination directory
+chain before acknowledging publication where the filesystem supports syncing
+directories. It never falls back to an overwrite-capable rename. Interrupted
+or cancelled requests remove their temporary parts; startup collects leftover
+parts after a crash.
+
+If library storage becomes inaccessible or read-only, cleanup failures are
+logged and deferred until a later cleanup after access recovers. They do
+not stop other libraries or replace an upload's original error.
+
+Missing library: 404 `not_found`. Offline or inaccessible library, or a
+filesystem that cannot publish exclusively: 409 `library_unavailable`.
+Unwritable library/destination folder: 409 `library_read_only`. Interrupted,
+empty or length/digest-mismatched body: 400 `upload_incomplete`. A malformed
+digest header gives 400 `invalid_field` with `details.field: "Content-Digest"`.
+Exceeding `uploads.maxMegabytes` (default 4096 MiB) gives 413 `too_large`,
+including chunked bodies. Exceeding `uploads.maxConcurrent` (default 4)
+gives 429 `too_many_uploads`. Full storage gives 507 `storage_full`.
+
+A successful upload requests a quick scan of its destination folder.
+Uploads finishing during another scan merge into the queued scan. The
+upload response has no song ID: IDs are assigned by the scanner. Wait for
+the `libraries` event, then look up the song by its returned library ID and
+relative path in the songs API.
+
 ```ts
 type ScanScope = {
   libraries: string[] | null;
@@ -3231,6 +3283,8 @@ empty array. Reset an override with `value: null`.
 | `scan.tagWorkerStartupSeconds` | number 0.001-3600                                           | 120                                                                    | Time limit for a tag parser worker to start.                                                          |
 | `scan.tagParseMaxBytes`        | integer >= 1                                                | 20971520                                                               | Byte budget for tag parsing.                                                                          |
 | `scan.problemListLimit`        | integer 1-1000                                              | 1000                                                                   | Maximum scan problems retained in the recent problem list.                                            |
+| `uploads.maxMegabytes`         | integer >= 1                                                | 4096                                                                   | Maximum library upload size in MiB, including streaming bodies.                                       |
+| `uploads.maxConcurrent`        | integer >= 1                                                | 4                                                                      | Concurrent admitted library uploads.                                                                  |
 | `scan.progressIntervalMs`      | integer 1000-2147483647                                     | 1000                                                                   | Interval in ms for scan progress reporting.                                                           |
 | `artwork.jpegQuality`          | integer 1-100                                               | 75                                                                     | Quality used when encoding artwork renditions.                                                        |
 | `artwork.maxSourceMegabytes`   | number >= 0                                                 | 20                                                                     | Source artwork size cap in MiB.                                                                       |

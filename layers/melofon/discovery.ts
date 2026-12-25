@@ -20,6 +20,7 @@ export const apiIdentity = {
     'queue-move-relative',
     'speaker-transfer-precondition',
     'speaker-pair-cancel',
+    'library-upload',
   ],
 } satisfies { version: 1; features: ApiFeature[] };
 

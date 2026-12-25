@@ -61,7 +61,8 @@ export type ApiFeature =
   | 'songs-batch'
   | 'queue-move-relative'
   | 'speaker-transfer-precondition'
-  | 'speaker-pair-cancel';
+  | 'speaker-pair-cancel'
+  | 'library-upload';
 
 /** Names this contract defines. Received lists stay open: ignore the rest. */
 export type ApiRight =
