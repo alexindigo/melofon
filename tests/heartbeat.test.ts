@@ -42,8 +42,9 @@ Deno.test('heartbeat ticks the real loop and stops after its final owner release
 });
 
 // Imports run first, so the deadline starts with the code under test, not with
-// the process. Once that code is done, only a process that something keeps alive
-// can turn its loop again and again: it reports that itself.
+// the process, whose start only has a hang guard. Once that code is done, only a
+// process that something keeps alive can turn its loop again and again: it
+// reports that itself.
 const watched = (code: string) => `
   console.log('started');
   ${code}
@@ -70,15 +71,17 @@ async function exits(code: string) {
     stderr: 'piped',
   }).spawn();
   const stderr = new Response(child.stderr).text();
-  let stdout = '', timer: ReturnType<typeof setTimeout> | undefined;
+  let stdout = '', running = false;
+  let timer = setTimeout(() => child.kill(), 120_000);
   try {
     for await (
       const chunk of child.stdout.pipeThrough(new TextDecoderStream())
     ) {
       stdout += chunk;
-      if (stdout.includes('started')) {
-        timer ??= setTimeout(() => child.kill(), 20_000);
-      }
+      if (running || !stdout.includes('started')) continue;
+      running = true;
+      clearTimeout(timer);
+      timer = setTimeout(() => child.kill(), 20_000);
     }
     const { code } = await child.status;
     assertEquals(
