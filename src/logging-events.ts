@@ -111,6 +111,7 @@ export interface EventFacts {
     waitMs: number;
   };
   source_exhausted: { entry: number; reason: string; attempts: number };
+  successor_unavailable: { entry: number; reason: string };
   state_listener_failed: ErrorFacts;
   notify_listener_failed: ErrorFacts;
   output_listener_failed: ErrorFacts;
@@ -450,6 +451,12 @@ export const events: Record<EventId, EventDefinition> = {
     'warn',
     'Web source retries exhausted',
     'entry reason attempts',
+  ),
+  successor_unavailable: definition(
+    'playback',
+    'warn',
+    'Playback stopped: the next source could not be prepared',
+    'entry reason',
   ),
   state_listener_failed: definition(
     'state',
