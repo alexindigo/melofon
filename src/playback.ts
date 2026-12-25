@@ -736,9 +736,11 @@ export function createPlayback(deps: {
     pendingStart = undefined;
     return commands.submit();
   };
-  const cancelStart = (expected = commands.capture()) => {
-    expected?.cancel();
-    if (pendingStart === expected) pendingStart = undefined;
+  // A completed start stays the authority for its natural successors. Callers
+  // name what they revoke: `pendingStart`, or the lane's current command.
+  const cancelStart = (command: CommandHandle | undefined) => {
+    command?.cancel();
+    if (pendingStart === command) pendingStart = undefined;
   };
   const targetKey = () =>
     JSON.stringify(
@@ -998,16 +1000,16 @@ export function createPlayback(deps: {
       const key = targetKey();
       if (key !== targets) {
         targets = key;
-        cancelStart();
+        cancelStart(pendingStart);
       }
       if (pendingStart && deps.targets && !deps.targets.hasPlaybackTarget()) {
-        cancelStart();
+        cancelStart(pendingStart);
       }
       if (
         deps.targets && player.status().state === 'play' &&
         !deps.targets.hasPlaybackTarget()
       ) {
-        cancelStart();
+        cancelStart(commands.capture());
         pauseAtCutoff();
         record('pause', undefined, {
           kind: 'internal',
@@ -1692,7 +1694,7 @@ export function createPlayback(deps: {
       outcome !== 'eof' || view.current?.facts.kind === 'web' &&
         view.current.facts.mode !== 'finite'
     ) {
-      cancelStart();
+      cancelStart(commands.capture());
       if (view.current?.facts.kind === 'web') {
         failedSources.add(view.current.id);
         failedSource = source;
@@ -2874,7 +2876,7 @@ export function createPlayback(deps: {
       // Fence intake before cancellation can synchronously reenter the player.
       const settled = operations.close();
       const prepared = sourcePlans.close();
-      cancelStart();
+      cancelStart(commands.capture());
       cancelAdditions();
       activeReservation?.release();
       activeReservation = undefined;
