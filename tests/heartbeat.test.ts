@@ -41,25 +41,51 @@ Deno.test('heartbeat ticks the real loop and stops after its final owner release
   }
 });
 
+// Imports run first, so the deadline starts with the code under test, not with
+// the process. Once that code is done, only a process that something keeps alive
+// can turn its loop again and again: it reports that itself.
+const watched = (code: string) => `
+  console.log('started');
+  ${code}
+  console.log('clean exit');
+  let turns = 0;
+  Deno.unrefTimer(setInterval(() => {
+    if (++turns < 5) return;
+    console.log('kept alive');
+    Deno.exit(1);
+  }, 50));
+`;
+
 async function exits(code: string) {
-  const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), 20_000);
+  const child = new Deno.Command(Deno.execPath(), {
+    args: [
+      'eval',
+      '--frozen',
+      '--cached-only',
+      '--node-modules-dir=manual',
+      watched(code),
+    ],
+    cwd: new URL('../', import.meta.url),
+    stdout: 'piped',
+    stderr: 'piped',
+  }).spawn();
+  const stderr = new Response(child.stderr).text();
+  let stdout = '', timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const output = await new Deno.Command(Deno.execPath(), {
-      args: [
-        'eval',
-        '--frozen',
-        '--cached-only',
-        '--node-modules-dir=manual',
-        code,
-      ],
-      cwd: new URL('../', import.meta.url),
-      signal: abort.signal,
-      stdout: 'piped',
-      stderr: 'piped',
-    }).output();
-    assertEquals(output.code, 0, new TextDecoder().decode(output.stderr));
-    assertEquals(new TextDecoder().decode(output.stdout).trim(), 'clean exit');
+    for await (
+      const chunk of child.stdout.pipeThrough(new TextDecoderStream())
+    ) {
+      stdout += chunk;
+      if (stdout.includes('started')) {
+        timer ??= setTimeout(() => child.kill(), 20_000);
+      }
+    }
+    const { code } = await child.status;
+    assertEquals(
+      { code, stdout: stdout.trim().split('\n') },
+      { code: 0, stdout: ['started', 'clean exit'] },
+      await stderr,
+    );
   } finally {
     clearTimeout(timer);
   }
@@ -69,7 +95,6 @@ Deno.test('an acquired heartbeat alone never keeps a standalone process alive', 
   await exits(`
     import { acquireHeartbeat } from './src/heartbeat.ts';
     acquireHeartbeat();
-    console.log('clean exit');
   `);
 });
 
@@ -98,6 +123,5 @@ Deno.test('a standalone store drains its last save, stops the heartbeat and exit
     } finally {
       await Deno.remove(dir, { recursive: true });
     }
-    console.log('clean exit');
   `);
 });
