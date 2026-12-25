@@ -76,6 +76,10 @@ Single JSON resources are wrapped under their name, such as `{player}`,
 `{user}` or `{server}`. Sign-in returns `{me, key}`; `key` is non-null only
 for bearer sign-in.
 
+TypeScript clients can import the type of every JSON response from
+`web/src/protocol/responses.ts` in the server's repository, keyed by route.
+The server is type-checked against the same definitions.
+
 Missing response values are `null`; flags are booleans. The speaker ignore
 marker is a separate identity-only variant, not a full speaker with empty
 fields. Optional fields on requests are unchanged: profile and admin user

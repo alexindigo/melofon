@@ -1,0 +1,182 @@
+import { assert, assertEquals } from '@std/assert';
+import type { Sent } from '../web/src/protocol/compatibility.ts';
+import type { Playlist } from '../web/src/protocol/types.ts';
+import {
+  contractProblems,
+  contractRoutes,
+  linkedRoutes,
+  routeKey,
+} from './helpers/api-contract.ts';
+
+const api = 'layers/melofon/api';
+
+/** Every handler that does not answer with JSON, by what it answers with. */
+const withoutJson = {
+  'DELETE /admin/libraries/{id}': 'no content',
+  'DELETE /admin/log': 'no content',
+  'GET /admin/log/text': 'text',
+  'GET /admin/proposals/{id}/image': 'image',
+  'HEAD /admin/proposals/{id}/image': 'image',
+  'DELETE /admin/users/{id}': 'no content',
+  'DELETE /admin/users/{id}/sessions': 'no content',
+  'GET /albums/{id}/download': 'archive',
+  'HEAD /albums/{id}/download': 'archive',
+  'DELETE /albums/{id}/star': 'no content',
+  'GET /artists/{id}/download': 'archive',
+  'HEAD /artists/{id}/download': 'archive',
+  'DELETE /artists/{id}/star': 'no content',
+  'GET /artwork/{id}': 'image',
+  'GET /events': 'WebSocket',
+  'DELETE /me/bookmarks/{songId}': 'no content',
+  'DELETE /me/sessions': 'no content',
+  'DELETE /me/sessions/{id}': 'no content',
+  'DELETE /players/{id}': 'no content',
+  'POST /players/{id}/default': 'no content',
+  'POST /players/{id}/next': 'no content',
+  'POST /players/{id}/pause': 'no content',
+  'POST /players/{id}/play': 'no content',
+  'POST /players/{id}/previous': 'no content',
+  'DELETE /players/{id}/queue': 'no content',
+  'POST /players/{id}/queue/copy/add': 'no content',
+  'POST /players/{id}/queue/copy/replace': 'no content',
+  'DELETE /players/{id}/queue/items/{entryId}': 'no content',
+  'POST /players/{id}/restart': 'no content',
+  'POST /players/{id}/seek': 'no content',
+  'DELETE /players/{id}/speakers/{speakerId}': 'no content',
+  'POST /players/{id}/stop': 'no content',
+  'DELETE /playlists/{id}': 'no content',
+  'GET /playlists/{id}/download': 'archive',
+  'HEAD /playlists/{id}/download': 'archive',
+  'GET /playlists/{id}/m3u': 'playlist',
+  'DELETE /playlists/{id}/songs': 'no content',
+  'DELETE /podcast-episodes/{id}/download': 'no content',
+  'DELETE /podcasts/{id}': 'no content',
+  'DELETE /radio-stations/{id}': 'no content',
+  'DELETE /radio-stations/{id}/artwork': 'no content',
+  'GET /radio-stations/{id}/stream': 'media',
+  'HEAD /radio-stations/{id}/stream': 'media',
+  'DELETE /session': 'no content',
+  'DELETE /shares/{id}': 'no content',
+  'GET /songs/{id}/download': 'media',
+  'HEAD /songs/{id}/download': 'media',
+  'DELETE /songs/{id}/star': 'no content',
+  'GET /songs/{id}/stream': 'media',
+  'HEAD /songs/{id}/stream': 'media',
+  'DELETE /speakers/{id}': 'no content',
+  'DELETE /speakers/{id}/ignore': 'no content',
+  'DELETE /speakers/{id}/pair': 'no content',
+  'DELETE /speakers/{id}/password': 'no content',
+  'GET /videos/{id}/captions': 'text',
+  'GET /videos/{id}/hls.m3u8': 'playlist',
+  'GET /videos/{id}/hls/segments/{index}.ts': 'media',
+};
+
+async function handlerSources(directory: string, prefix = '') {
+  const found = new Map<string, string>();
+  for await (const entry of Deno.readDir(directory)) {
+    const path = `${prefix}${entry.name}`;
+    const file = `${directory}/${entry.name}`;
+    if (entry.isDirectory) {
+      for (const [route, source] of await handlerSources(file, `${path}/`)) {
+        found.set(route, source);
+      }
+    } else {
+      const route = routeKey(path);
+      if (route) found.set(route, await Deno.readTextFile(file));
+    }
+  }
+  return found;
+}
+
+Deno.test('API contract: a handler path converts to the route it serves', () => {
+  assertEquals(routeKey('players/get.ts'), 'GET /players');
+  assertEquals(
+    routeKey('players/#id/queue/items/#entryId/patch.ts'),
+    'PATCH /players/{id}/queue/items/{entryId}',
+  );
+  assertEquals(
+    routeKey('videos/#id/hls/segments/#index.ts/get.ts'),
+    'GET /videos/{id}/hls/segments/{index}.ts',
+  );
+  for (const path of ['404.ts', '05-cache-control.ts', 'me/20-auth.ts']) {
+    assertEquals(routeKey(path), undefined);
+  }
+});
+
+Deno.test('API contract: links are type arguments and table keys are routes', () => {
+  assertEquals(
+    linkedRoutes(`
+      // GET /comment and 'GET /quoted' are not links
+      a satisfies SentResponse<'GET /a'>;
+      b<'GET /a'>(request);
+      c<
+        'PUT /c/{id}',
+      >(request);`),
+    ['GET /a', 'PUT /c/{id}'],
+  );
+  assertEquals(
+    contractRoutes(`
+type Other = {
+  'GET /other': 1;
+};
+export interface ApiResponses {
+  'GET /a': { a: 1 };
+  'PUT /c/{id}': {
+    'GET /nested': 1;
+  };
+}
+`),
+    ['GET /a', 'PUT /c/{id}'],
+  );
+});
+
+Deno.test('API contract: unlinked, mislinked and stale routes are problems', () => {
+  const linked = (route: string) => `x satisfies SentResponse<'${route}'>`;
+  const good = {
+    handlers: new Map([['GET /a', linked('GET /a')], ['DELETE /a', '204']]),
+    contract: ['GET /a'],
+    withoutJson: { 'DELETE /a': 'no content' },
+  };
+  assertEquals(contractProblems(good), []);
+  const problems = (handlers: [string, string][]) =>
+    contractProblems({
+      ...good,
+      handlers: new Map([...good.handlers, ...handlers]),
+    });
+  assertEquals(problems([['GET /b', 'return {}']]), [
+    'GET /b is not linked to the contract',
+  ]);
+  assertEquals(problems([['GET /b', linked('GET /a')]]), [
+    'GET /b is checked as GET /a',
+    'GET /b is not linked to the contract',
+  ]);
+  assertEquals(problems([['GET /b', linked('GET /b')]]), [
+    'GET /b is missing from the contract',
+  ]);
+  assertEquals(problems([['DELETE /a', linked('DELETE /a')]]), [
+    'DELETE /a is linked but listed as no content',
+  ]);
+  assertEquals(contractProblems({ ...good, handlers: new Map() }), [
+    'GET /a has no handler',
+    'DELETE /a is listed as no content but has no handler',
+  ]);
+});
+
+Deno.test('API contract: every handler is tied to its own response type', async () => {
+  const handlers = await handlerSources(api);
+  const contract = contractRoutes(
+    await Deno.readTextFile('web/src/protocol/responses.ts'),
+  );
+  assert(handlers.size > 0 && contract.length > 0);
+  assertEquals(contractProblems({ handlers, contract, withoutJson }), []);
+});
+
+Deno.test('API contract: fields added later are optional to read, required to send', () => {
+  type Optional<T, K extends keyof T> = undefined extends T[K] ? true : false;
+  const read: Optional<Playlist, 'version'> = true;
+  const sent: Optional<
+    Sent<{ playlists: Playlist[] }>['playlists'][0],
+    'version'
+  > = false;
+  assert(read && !sent);
+});

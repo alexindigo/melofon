@@ -1,3 +1,6 @@
+import type { Sent } from '#protocol/compatibility.ts';
+import type { RoutesSending } from '#protocol/responses.ts';
+import type { VideoDiscovery } from '#protocol/video.ts';
 import { browseQuery } from './browse.ts';
 import { videoFacts } from './browse-payloads.ts';
 import { core, fail, invalidField } from './errors.ts';
@@ -9,21 +12,26 @@ export async function getVideo(context: HatContext, id: string) {
   return detail;
 }
 
-export async function videoPlayback(request: HatRequest, context: HatContext) {
+export async function videoPlayback<
+  _Route extends RoutesSending<Sent<VideoDiscovery>>,
+>(request: HatRequest, context: HatContext) {
   browseQuery(request);
   const detail = await getVideo(context, request.params.id);
   const facts = videoFacts(detail.details);
-  return Response.json({
-    audioTracks: facts?.audio ?? [],
-    captions: (facts?.captions ?? []).map((caption) => ({
-      ...caption,
-      href: `captions?${new URLSearchParams({
-        key: caption.key,
-        format: 'vtt',
-      })}`,
-    })),
-    hls: 'hls.m3u8',
-  }, { headers: { 'cache-control': 'no-store' } });
+  return Response.json(
+    {
+      audioTracks: facts?.audio ?? [],
+      captions: (facts?.captions ?? []).map((caption) => ({
+        ...caption,
+        href: `captions?${new URLSearchParams({
+          key: caption.key,
+          format: 'vtt',
+        })}`,
+      })),
+      hls: 'hls.m3u8',
+    } satisfies Sent<VideoDiscovery>,
+    { headers: { 'cache-control': 'no-store' } },
+  );
 }
 
 export async function videoCaption(request: HatRequest, context: HatContext) {

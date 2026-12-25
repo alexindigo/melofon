@@ -2,5 +2,5 @@ import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { mixResponse } from '#melofon/mix.ts';
 
 export default function (request: HatRequest, context: HatContext) {
-  return mixResponse(request, context, 'song');
+  return mixResponse<'GET /songs/{id}/mix'>(request, context, 'song');
 }

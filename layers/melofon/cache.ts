@@ -1,3 +1,4 @@
+import type { ApiRoute, SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from './types.ts';
 
 /** HTTP weak comparison, including lists and commas inside opaque tags. A
@@ -18,12 +19,13 @@ export function matches(field: string | null, etag: string): boolean {
  * The representation key includes its version and canonical query inputs.
  * Include the returned body: lazy artwork readiness and source versions can
  * change independently of the catalog revision. Representations with personal
- * facts also vary by account and its annotation revision. */
-export async function catalogResponse(
+ * facts also vary by account and its annotation revision. Callers name their
+ * route: without it, no body type fits. */
+export async function catalogResponse<R extends ApiRoute = never>(
   request: HatRequest,
   revision: string,
   representation: unknown,
-  body: unknown,
+  body: SentResponse<NoInfer<R>>,
   personal?: HatContext,
 ): Promise<Response> {
   const annotationRevision = personal === undefined

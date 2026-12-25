@@ -10,7 +10,11 @@ export default async function (request: HatRequest, context: HatContext) {
     row.id === request.params.id
   );
   if (!row) fail(404, 'not_found', 'Podcast not found');
-  return catalogResponse(request, '', ['podcast', 1, row.id], {
+  return catalogResponse<'GET /podcasts/{id}'>(request, '', [
+    'podcast',
+    1,
+    row.id,
+  ], {
     podcast: await browseArtwork(context).podcast(row),
   });
 }

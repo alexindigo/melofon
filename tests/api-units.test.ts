@@ -5,7 +5,10 @@ import {
   capabilitiesPayload,
 } from '../layers/melofon/playback-capabilities.ts';
 import { hlsOptions, hlsQuery } from '../layers/melofon/hls.ts';
-import type { HatRequest } from '../layers/melofon/types.ts';
+import type {
+  HatRequest,
+  PlaybackCapabilities,
+} from '../layers/melofon/types.ts';
 
 Deno.test('native stream options floor milliseconds to whole core seconds', () => {
   assertEquals(
@@ -38,25 +41,25 @@ Deno.test('native stream options opt in only to ID3v2.3', () => {
 });
 
 Deno.test('native capability mappers convert ceilings and only bitrate limitation values', () => {
-  const comparison = { comparison: 'equals', isRequired: true };
-  const coreComparison = { comparison: 'Equals', required: true };
-  const other = { name: 'audioChannels', values: ['2'] };
+  const comparison = { comparison: 'equals', isRequired: true } as const;
+  const coreComparison = { comparison: 'Equals', required: true } as const;
+  const other = { name: 'audioChannels' as const, values: ['2'] };
   const native = {
     name: 'Browser',
     platform: 'Linux',
     maxAudioBitrateKbps: 320,
     maxTranscodingAudioBitrateKbps: 192,
     codecProfiles: [{
-      type: 'audioCodec',
+      type: 'audioCodec' as const,
       name: 'mp3',
       limitations: [{
         ...comparison,
-        name: 'audioBitrateKbps',
+        name: 'audioBitrateKbps' as const,
         values: ['64', '160'],
       }, { ...comparison, ...other }],
     }],
   };
-  const core = {
+  const core: PlaybackCapabilities = {
     name: 'Browser',
     platform: 'Linux',
     maxAudioBitrate: 320000,
@@ -85,6 +88,38 @@ Deno.test('native capability mappers convert ceilings and only bitrate limitatio
     capabilitiesInput({ maxTranscodingAudioBitrateKbps: 9007199254741 }, 65536)
   );
   assertThrows(() => capabilitiesInput(native, 1));
+});
+
+Deno.test('native capability comparisons map both ways', () => {
+  const pairs = [
+    ['Equals', 'equals'],
+    ['NotEquals', 'notEquals'],
+    ['LessThanEqual', 'lessThanEqual'],
+    ['GreaterThanEqual', 'greaterThanEqual'],
+  ] as const;
+  for (const [core, native] of pairs) {
+    const payload = capabilitiesPayload({
+      name: 'Browser',
+      platform: 'Linux',
+      codecProfiles: [{
+        type: 'AudioCodec',
+        name: 'mp3',
+        limitations: [{
+          name: 'audioChannels',
+          comparison: core,
+          values: ['2'],
+          required: true,
+        }],
+      }],
+    });
+    const [limitation] = payload.codecProfiles[0].limitations;
+    assertEquals(limitation.comparison, native);
+    const input = capabilitiesInput(
+      { codecProfiles: payload.codecProfiles },
+      65536,
+    ) as PlaybackCapabilities;
+    assertEquals(input.codecProfiles?.[0].limitations?.[0].comparison, core);
+  }
 });
 
 Deno.test('native HLS maps bitrate kbps rendition parameters both ways', () => {

@@ -27,6 +27,7 @@ import type {
   SearchResults,
   SongBatch,
 } from './catalog.ts';
+import type { Sent } from './compatibility.ts';
 import type { LyricsVariant } from './lyrics.ts';
 import type {
   Album,
@@ -195,6 +196,15 @@ export interface ApiResponses {
 
 export type ApiRoute = keyof ApiResponses;
 export type ApiResponse<R extends ApiRoute> = ApiResponses[R];
+
+/** What this server must send for a route, including later additions. */
+export type SentResponse<R extends ApiRoute> = Sent<ApiResponse<R>>;
+
+/** Routes that a payload `T` answers in full. Lets a shared handler name the
+ * route it is serving. */
+export type RoutesSending<T> = {
+  [R in ApiRoute]: [T] extends [SentResponse<R>] ? R : never;
+}[ApiRoute];
 
 /** Routes whose answer, or the variant the request selects, reads as `T`.
  * Lets a shared reader name the route it is reading. */

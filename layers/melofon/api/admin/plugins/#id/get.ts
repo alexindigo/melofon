@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core } from '#melofon/errors.ts';
 import { pluginDetailPayload } from '#melofon/admin-payloads.ts';
@@ -9,5 +10,5 @@ export default function (request: HatRequest, context: HatContext) {
         request.params.id,
       ),
     ),
-  }));
+  } satisfies SentResponse<'GET /admin/plugins/{id}'>));
 }

@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core } from '#melofon/errors.ts';
 import { onePage } from '#melofon/list.ts';
@@ -9,5 +10,5 @@ export default async function (_request: HatRequest, context: HatContext) {
   return {
     plugins: result.plugins.map(pluginPayload),
     ...onePage(result.plugins),
-  };
+  } satisfies SentResponse<'GET /admin/plugins'>;
 }

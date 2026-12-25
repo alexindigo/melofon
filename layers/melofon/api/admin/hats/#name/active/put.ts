@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core, invalidField } from '#melofon/errors.ts';
 import { fields } from '#melofon/input.ts';
@@ -16,5 +17,5 @@ export default function (request: HatRequest, context: HatContext) {
           request.params.name,
         )),
     ),
-  }));
+  } satisfies SentResponse<'PUT /admin/hats/{name}/active'>));
 }

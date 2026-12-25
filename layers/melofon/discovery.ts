@@ -1,3 +1,6 @@
+import type { NoneMissing } from '#protocol/compatibility.ts';
+import type { ApiFeature } from '#protocol/types.ts';
+
 export const apiIdentity = {
   version: 1,
   features: [
@@ -17,8 +20,12 @@ export const apiIdentity = {
     'queue-move-relative',
     'speaker-transfer-precondition',
     'speaker-pair-cancel',
-  ] as readonly string[],
-} as const;
+  ],
+} satisfies { version: 1; features: ApiFeature[] };
+
+export type UnadvertisedFeatures = NoneMissing<
+  Exclude<ApiFeature, typeof apiIdentity.features[number]>
+>;
 
 export function withApiIdentity<T extends object>(status: T) {
   return { ...status, api: apiIdentity };

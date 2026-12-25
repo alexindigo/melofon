@@ -6,15 +6,22 @@ import type {
   LyricsVocal,
 } from './types.ts';
 
+import type * as wire from '#protocol/lyrics.ts';
+import type { Sent } from '#protocol/compatibility.ts';
+
 function lyricsTiming({ start, end }: Pick<LyricsText, 'start' | 'end'>) {
   return { startMs: start ?? null, endMs: end ?? null };
 }
 
-function cuePayload({ start, end, ...cue }: LyricsCue) {
+function cuePayload(
+  { start, end, ...cue }: LyricsCue,
+): Sent<wire.LyricsCue> {
   return { ...cue, startMs: start, endMs: end ?? null };
 }
 
-function vocalPayload({ start, end, cues, ...vocal }: LyricsVocal) {
+function vocalPayload(
+  { start, end, cues, ...vocal }: LyricsVocal,
+): Sent<wire.LyricsVocal> {
   return {
     ...vocal,
     ...lyricsTiming({ start, end }),
@@ -22,7 +29,9 @@ function vocalPayload({ start, end, cues, ...vocal }: LyricsVocal) {
   };
 }
 
-function linePayload({ start, end, cues, vocals, ...line }: LyricsLine) {
+function linePayload(
+  { start, end, cues, vocals, ...line }: LyricsLine,
+): Sent<wire.LyricsLine> {
   return {
     ...line,
     ...lyricsTiming({ start, end }),
@@ -33,7 +42,7 @@ function linePayload({ start, end, cues, vocals, ...line }: LyricsLine) {
 
 export function lyricsPayload(
   { offset, lines, synced, language, artist, title, kind, agents }: LyricsEntry,
-) {
+): Sent<wire.LyricsVariant> {
   return {
     language,
     isSynced: synced,

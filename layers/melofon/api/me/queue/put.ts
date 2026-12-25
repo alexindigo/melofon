@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core, fail, invalidField } from '#melofon/errors.ts';
 import { fields } from '#melofon/input.ts';
@@ -45,5 +46,5 @@ export default async function (_request: HatRequest, context: HatContext) {
       expectedVersion: version,
     })
   );
-  return savedQueue(saved);
+  return savedQueue(saved) satisfies SentResponse<'PUT /me/queue'>;
 }

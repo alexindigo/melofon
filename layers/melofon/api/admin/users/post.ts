@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core } from '#melofon/errors.ts';
 import { userPayload } from '#melofon/payloads.ts';
@@ -19,5 +20,8 @@ export default async function (_request: HatRequest, context: HatContext) {
       email: nullableText(body, 'email'),
     })
   );
-  return Response.json({ user: userPayload(user) }, { status: 201 });
+  return Response.json(
+    { user: userPayload(user) } satisfies SentResponse<'POST /admin/users'>,
+    { status: 201 },
+  );
 }

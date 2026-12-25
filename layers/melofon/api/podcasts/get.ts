@@ -9,7 +9,7 @@ export default async function (request: HatRequest, context: HatContext) {
   const podcasts = await Promise.all(
     (await context.app.podcasts.channels()).map(browseArtwork(context).podcast),
   );
-  return catalogResponse(request, '', ['podcasts', 2], {
+  return catalogResponse<'GET /podcasts'>(request, '', ['podcasts', 2], {
     podcasts,
     ...onePage(podcasts),
   });

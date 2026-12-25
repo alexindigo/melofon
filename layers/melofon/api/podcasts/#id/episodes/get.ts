@@ -8,7 +8,7 @@ export default async function (request: HatRequest, context: HatContext) {
   const query = await listPageQuery(request, context);
   const page = await context.app.podcasts.episodePage(request.params.id, query);
   if (!page) fail(404, 'not_found', 'Podcast not found');
-  return catalogResponse(request, '', [
+  return catalogResponse<'GET /podcasts/{id}/episodes'>(request, '', [
     'podcast-episodes',
     2,
     request.params.id,

@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core } from '#melofon/errors.ts';
 import { fields } from '#melofon/input.ts';
@@ -9,5 +10,5 @@ export default async function (_request: HatRequest, context: HatContext) {
       (await core(() =>
         context.app.settings.change(context.state.user.id, body.changes)
       )).map(settingPayload),
-  };
+  } satisfies SentResponse<'PATCH /admin/settings'>;
 }

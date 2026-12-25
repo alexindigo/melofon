@@ -6,7 +6,11 @@ import { catalogResponse } from '#melofon/cache.ts';
 export default async function (request: HatRequest, context: HatContext) {
   const query = await listPageQuery(request, context);
   const page = await context.app.radio.page(query);
-  return catalogResponse(request, '', ['radio-stations', 2, query], {
+  return catalogResponse<'GET /radio-stations'>(request, '', [
+    'radio-stations',
+    2,
+    query,
+  ], {
     radioStations: await Promise.all(
       page.rows.map(browseArtwork(context).station),
     ),

@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core } from '#melofon/errors.ts';
 import { fields, text } from '#melofon/input.ts';
@@ -12,5 +13,10 @@ export default async function (request: HatRequest, context: HatContext) {
       source(request, context),
     )
   );
-  return Response.json({ library: libraryPayload(library) }, { status: 201 });
+  return Response.json(
+    { library: libraryPayload(library) } satisfies SentResponse<
+      'POST /admin/libraries'
+    >,
+    { status: 201 },
+  );
 }

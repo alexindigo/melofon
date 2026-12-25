@@ -1,4 +1,6 @@
 import type { ArtworkDescriptor, ArtworkRef, HatContext } from './types.ts';
+import type * as wire from '#protocol/types.ts';
+import type { Sent } from '#protocol/compatibility.ts';
 import { artworkUrl } from './artwork.ts';
 
 const sourceKinds = {
@@ -12,7 +14,7 @@ const sourceKinds = {
 
 export function artworkDescriptorPayload(
   { sourceKind, thumbHash, dominantColor, ...descriptor }: ArtworkDescriptor,
-) {
+): Omit<Sent<wire.UploadedArtwork>, 'url'> {
   return {
     ...descriptor,
     thumbHash: thumbHash ?? null,
@@ -26,7 +28,7 @@ export function artworkDescriptorPayload(
 /** Core owns discovery, background computation and persistence. A hat only
  * projects currently available facts after authorized source resolution. */
 export function artworkFacts(context: HatContext) {
-  return async (ref: ArtworkRef) => {
+  return async (ref: ArtworkRef): Promise<Sent<wire.Artwork> | null> => {
     const result = await context.app.artwork.describe(ref, {
       username: context.state.user.username,
     });

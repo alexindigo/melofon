@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { ArtistGroupRow, HatContext, HatRequest } from '#melofon/types.ts';
 import { artistReferenceQuery } from '#melofon/artist-reference.ts';
 import { browseArtwork } from '#melofon/browse-payloads.ts';
@@ -5,16 +6,13 @@ import { browseArtwork } from '#melofon/browse-payloads.ts';
 export default async function (request: HatRequest, context: HatContext) {
   const { artist, folderId, limit, includeNotPresent } =
     await artistReferenceQuery(request, context, true);
-  const info = {
-    biography: null,
-    musicBrainzId: null,
-    url: null,
-    similarArtists: [],
-  } as {
-    biography: { text: string; language: string | null } | null;
-    musicBrainzId: string | null;
-    url: string | null;
-    similarArtists: unknown[];
+  const { info }: SentResponse<'GET /artists/{id}/info'> = {
+    info: {
+      biography: null,
+      musicBrainzId: null,
+      url: null,
+      similarArtists: [],
+    },
   };
   if (artist.kind === 'artist') {
     const values = await context.app.reference.get('artist', artist.id!, [
@@ -57,12 +55,15 @@ export default async function (request: HatRequest, context: HatContext) {
     info.similarArtists = await Promise.all(
       matches.filter((match) => match !== null).map(async (match) =>
         match.present
-          ? { present: true, ...await payload.artist(match.local) }
+          ? { present: true as const, ...await payload.artist(match.local) }
           : match
       ),
     );
   }
-  return Response.json({ info }, {
-    headers: { 'Cache-Control': 'private, no-store' },
-  });
+  return Response.json(
+    { info } satisfies SentResponse<'GET /artists/{id}/info'>,
+    {
+      headers: { 'Cache-Control': 'private, no-store' },
+    },
+  );
 }

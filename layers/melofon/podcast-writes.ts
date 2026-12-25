@@ -1,9 +1,12 @@
 import type { HatContext, HatRequest } from './types.ts';
+import type { RoutesSending } from '#protocol/responses.ts';
 import { browseQuery } from './browse.ts';
 import { fail } from './errors.ts';
 import { fields } from './input.ts';
 
-export async function refreshPodcasts(
+type Accepted = { accepted: true };
+
+export async function refreshPodcasts<_Route extends RoutesSending<Accepted>>(
   request: HatRequest,
   context: HatContext,
 ) {
@@ -12,5 +15,5 @@ export async function refreshPodcasts(
   if (!await context.app.podcasts.requestRefresh(request.params.id)) {
     fail(404, 'not_found', 'Podcast not found');
   }
-  return Response.json({ accepted: true }, { status: 202 });
+  return Response.json({ accepted: true } satisfies Accepted, { status: 202 });
 }

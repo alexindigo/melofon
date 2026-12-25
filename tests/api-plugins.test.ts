@@ -261,7 +261,7 @@ Deno.test('API plugins: shipped, overridden and broken discovery, truthful state
         key(`settings.${s}`)
       ),
     ]);
-    assertEquals(p.settings.schema, {
+    assertEquals<unknown>(p.settings.schema, {
       type: 'object',
       properties: manifest.settings.properties,
     });

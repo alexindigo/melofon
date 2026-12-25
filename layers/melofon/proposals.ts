@@ -1,4 +1,6 @@
 import { invalidField } from './errors.ts';
+import type * as wire from '#protocol/admin.ts';
+import type { Sent } from '#protocol/compatibility.ts';
 import type { HatContext, Proposal, ProposalFilters } from './types.ts';
 
 function filterValue<T extends string>(
@@ -47,7 +49,7 @@ export async function proposalPayload(
   proposal: Proposal,
   context: HatContext,
   imageLinkPrefix: 'proposals/' | '' | '../',
-): Promise<Proposal & { imageUrl: string | null }> {
+): Promise<Sent<wire.Proposal>> {
   const imageUrl = await context.app.decisions.hasImage(proposal)
     ? `${imageLinkPrefix}${encodeURIComponent(proposal.id)}/image`
     : null;

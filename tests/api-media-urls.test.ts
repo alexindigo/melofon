@@ -3,7 +3,10 @@ import { artworkUrl } from '../layers/melofon/artwork.ts';
 import { songMediaUrls } from '../layers/melofon/media-urls.ts';
 import { addQueueDestination } from '../layers/melofon/queue-edit.ts';
 import { reference } from '../layers/melofon/api/players/%23id/queue/items/post.ts';
-import { queueMediaPayload } from '../layers/melofon/now-playing.ts';
+import {
+  nowPlayingPayload,
+  queueMediaPayload,
+} from '../layers/melofon/now-playing.ts';
 
 Deno.test('native media URLs encode opaque ids and keep the public prefix', () => {
   assertEquals(songMediaUrls('one/two?#', true, '/music'), {
@@ -68,4 +71,88 @@ Deno.test('web playback media kind follows the leaf reference, not the transport
       },
     });
   }
+});
+
+Deno.test('now playing keeps household and app facts apart over one shared clock', () => {
+  const shared = {
+    reference: { kind: 'station', id: 'radio' },
+    facts: {
+      kind: 'web',
+      title: 'Live',
+      artistName: null,
+      durationMs: null,
+      mode: 'live',
+      seekable: false,
+      streamTitle: null,
+    },
+    positionMs: 5,
+    positionAtMs: 10,
+    startedAtMs: 1,
+    reportedAtMs: 2,
+    state: 'paused',
+    playbackRate: 1,
+  } as const;
+  const facts = {
+    kind: 'station',
+    media: {
+      title: 'Live',
+      artistName: null,
+      durationMs: null,
+      mode: 'live',
+      isSeekable: false,
+      streamTitle: null,
+    },
+    positionMs: 5,
+    positionAtMs: 20,
+    startedAtMs: 1,
+    reportedAtMs: 2,
+    playbackRate: 1,
+  } as const;
+  const household = {
+    ...shared,
+    kind: 'server',
+    playerId: 3,
+    playerName: 'Home',
+    label: 'Kitchen',
+    commander: null,
+    speakers: [{ id: 'a', name: 'Kitchen' }],
+  } as const;
+  const expected = {
+    ...facts,
+    playbackSource: 'server' as const,
+    label: 'Kitchen',
+    playerId: '3',
+    playerName: 'Home',
+    commander: null,
+    speakers: [{ id: 'a', name: 'Kitchen' }],
+    state: 'paused' as const,
+  };
+  const row = { ...household, speakers: [...household.speakers] };
+  assertEquals(nowPlayingPayload(row, '', 20), expected);
+  assertEquals(
+    nowPlayingPayload({ ...row, stoppedAtBookmark: true }, '', 20),
+    { ...expected, state: 'stopped' },
+  );
+  assertEquals(
+    nowPlayingPayload(
+      {
+        ...shared,
+        kind: 'app',
+        userId: 'u',
+        username: 'reader',
+        client: 'Browser',
+        appPlayerId: 4,
+      },
+      '',
+      20,
+    ),
+    {
+      ...facts,
+      playbackSource: 'app',
+      user: { id: 'u', username: 'reader' },
+      client: 'Browser',
+      appPlayerId: '4',
+      state: 'paused',
+    },
+  );
 });

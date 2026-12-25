@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { playlistPageQuery } from '#melofon/browse.ts';
 import { browseArtwork } from '#melofon/browse-payloads.ts';
@@ -11,12 +12,15 @@ export default async function (request: HatRequest, context: HatContext) {
     query,
   );
   if (page === null) fail(404, 'not_found', 'Song not found');
-  return Response.json({
-    playlists: await Promise.all(
-      page.rows.map(browseArtwork(context).playlist),
-    ),
-    total: page.total,
-    offset: query.offset,
-    limit: query.limit,
-  }, { headers: { 'Cache-Control': 'private, no-store' } });
+  return Response.json(
+    {
+      playlists: await Promise.all(
+        page.rows.map(browseArtwork(context).playlist),
+      ),
+      total: page.total,
+      offset: query.offset,
+      limit: query.limit,
+    } satisfies SentResponse<'GET /songs/{id}/playlists'>,
+    { headers: { 'Cache-Control': 'private, no-store' } },
+  );
 }

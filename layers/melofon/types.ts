@@ -1,5 +1,7 @@
 // Structural ports only: hats never import core or its store.
 import type { PathfinderRequest } from '@pathfinder/pathfinder';
+import type { SettingSchema, SettingValue } from '#protocol/admin.ts';
+import type { JsonValue } from '#protocol/types.ts';
 import type { PlaybackState } from './playback-state.ts';
 
 export type HatRequest = PathfinderRequest<Record<string, string>>;
@@ -37,7 +39,7 @@ export interface Proposal {
   origin: string;
   imageHash: string;
   imageExt: string;
-  details: Record<string, unknown>;
+  details: Record<string, JsonValue>;
   foundAtMs: number;
   decidedAtMs: number | null;
   publication: {
@@ -166,21 +168,30 @@ export interface PlaybackCapabilities {
   directPlayProfiles?: {
     containers: string[];
     audioCodecs: string[];
-    protocols: string[];
+    protocols: ('http' | 'hls')[];
     maxAudioChannels?: number;
   }[];
   transcodingProfiles?: {
     container: string;
     audioCodec: string;
-    protocol: string;
+    protocol: 'http' | 'hls';
     maxAudioChannels?: number;
   }[];
   codecProfiles?: {
-    type: string;
+    type: 'AudioCodec';
     name: string;
     limitations?: {
-      name: string;
-      comparison: string;
+      name:
+        | 'audioChannels'
+        | 'audioBitrate'
+        | 'audioProfile'
+        | 'audioSamplerate'
+        | 'audioBitdepth';
+      comparison:
+        | 'Equals'
+        | 'NotEquals'
+        | 'LessThanEqual'
+        | 'GreaterThanEqual';
       values: string[];
       required: boolean;
     }[];
@@ -1022,9 +1033,9 @@ export interface Setting {
   key: string;
   owner: string;
   category: string;
-  schema: Record<string, unknown>;
-  default?: unknown;
-  value?: unknown;
+  schema: SettingSchema;
+  default?: SettingValue;
+  value?: SettingValue;
   source: 'stored' | 'default';
   revision: number;
   writeOnly: boolean;
@@ -1081,16 +1092,16 @@ export interface PluginDetail extends Plugin {
   settings: {
     schema: {
       type: 'object';
-      properties: Record<string, Record<string, unknown>>;
+      properties: Record<string, SettingSchema>;
     };
-    values: Record<string, unknown>;
+    values: Record<string, SettingValue | { isSet: boolean }>;
     revisions: Record<string, number>;
   };
 }
 export interface Preferences {
-  preferences: Record<string, unknown>;
+  preferences: Record<string, JsonValue>;
   revisions: Record<string, number>;
-  defaults: Record<string, unknown>;
+  defaults: Record<string, JsonValue>;
 }
 export interface LogQuery {
   after?: number;
@@ -1107,7 +1118,7 @@ export interface LogPage {
     component: string;
     event: string;
     message: string;
-    fields: Record<string, unknown>;
+    fields: Record<string, JsonValue>;
   }[];
   next: number | null;
 }

@@ -1,3 +1,4 @@
+import type { ApiErrorBody } from '#protocol/types.ts';
 import { type Context, HttpError } from '@pathfinder/pathfinder';
 
 const secretErrors: Record<string, string> = {
@@ -15,19 +16,25 @@ export default function internalError(_request: unknown, context: Context) {
     const { code } = body;
     if (typeof code === 'string' && Object.hasOwn(secretErrors, code)) {
       return Response.json(
-        { code, message: secretErrors[code] },
+        { code, message: secretErrors[code] } satisfies ApiErrorBody,
         { status: 500, headers: { 'Cache-Control': 'no-store' } },
       );
     }
     if (code === 'persistence_failed') {
-      return Response.json({
-        code,
-        message: 'Speaker configuration could not be saved',
-      }, { status: 500 });
+      return Response.json(
+        {
+          code,
+          message: 'Speaker configuration could not be saved',
+        } satisfies ApiErrorBody,
+        { status: 500 },
+      );
     }
   }
-  return Response.json({
-    code: 'internal_error',
-    message: 'Internal server error',
-  }, { status: 500 });
+  return Response.json(
+    {
+      code: 'internal_error',
+      message: 'Internal server error',
+    } satisfies ApiErrorBody,
+    { status: 500 },
+  );
 }
