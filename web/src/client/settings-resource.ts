@@ -1,6 +1,6 @@
 import { hasFeature, hasRight } from '../protocol/capabilities.ts';
 import { ApiError } from '../protocol/errors.ts';
-import type { Me, Server } from '../protocol/types.ts';
+import type { ApiFeature, Me, Server } from '../protocol/types.ts';
 import type { ApiClient, ApiOptions } from './api.ts';
 import type { EventBus, Invalidations } from './events.ts';
 import { createState, type StateFactory } from './state.ts';
@@ -16,7 +16,7 @@ export interface SettingsPorts {
 export function requireAdmin(
   ports: Pick<SettingsPorts, 'account' | 'server'>,
   right: string,
-  feature?: string,
+  feature?: ApiFeature,
 ): void {
   if (
     !hasRight(ports.account(), right) ||
@@ -34,7 +34,7 @@ export async function adminRequest<T>(
   right: string,
   path: string,
   options?: ApiOptions,
-  feature?: string,
+  feature?: ApiFeature,
 ): Promise<T> {
   requireAdmin(ports, right, feature);
   return (await ports.api.request<T>(path, options)).data;

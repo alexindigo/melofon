@@ -18,5 +18,5 @@ export default async function (request: HatRequest, context: HatContext) {
       'ownerOrAdmin',
     )
   );
-  return playlistResponse(context, result);
+  return playlistResponse<'PATCH /playlists/{id}'>(context, result);
 }

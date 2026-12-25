@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { artworkDescriptorPayload } from '#melofon/artwork-facts.ts';
 import { fail } from '#melofon/errors.ts';
@@ -47,5 +48,5 @@ export default async function (request: HatRequest, context: HatContext) {
         ),
       }
       : null,
-  };
+  } satisfies SentResponse<'PUT /radio-stations/{id}/artwork'>;
 }

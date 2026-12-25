@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core, invalidField } from '#melofon/errors.ts';
 import { browseInteger, browseQuery } from '#melofon/browse.ts';
@@ -31,14 +32,17 @@ export default async function (request: HatRequest, context: HatContext) {
     )
   );
   const prefix = await context.app.publicAddress.prefix();
-  return Response.json({
-    ...page,
-    currentEntryId: nullableWireId(page.currentEntryId),
-    view,
-    offset,
-    limit,
-    items: page.items.map((entry, index) =>
-      queueEntryPayload(entry, page.startIndex + offset + index, prefix)
-    ),
-  }, { headers: { 'Cache-Control': 'no-store' } });
+  return Response.json(
+    {
+      ...page,
+      currentEntryId: nullableWireId(page.currentEntryId),
+      view,
+      offset,
+      limit,
+      items: page.items.map((entry, index) =>
+        queueEntryPayload(entry, page.startIndex + offset + index, prefix)
+      ),
+    } satisfies SentResponse<'GET /players/{id}/queue'>,
+    { headers: { 'Cache-Control': 'no-store' } },
+  );
 }

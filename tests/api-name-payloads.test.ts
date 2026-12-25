@@ -17,7 +17,7 @@ Deno.test('native settings keep false values and redact write-only values', () =
     key: 'test.flag',
     owner: 'core',
     category: 'test',
-    schema: { type: 'boolean' },
+    schema: { type: 'boolean' as const },
     source: 'default' as const,
     revision: 0,
   };

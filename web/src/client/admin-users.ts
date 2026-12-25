@@ -1,26 +1,14 @@
-import type { Me, Page, SessionList, UserRef } from '../protocol/types.ts';
+import type { User } from '../protocol/admin.ts';
 import { ApiError } from '../protocol/errors.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
 import {
   adminRequest,
   createSettingsRead,
   type SettingsPorts,
 } from './settings-resource.ts';
 
-export interface AdminUser extends UserRef {
-  displayName: string;
-  email: string | null;
-  role: Me['role'];
-  rights: string[];
-  createdAtMs: number;
-  lastLoginAtMs: number | null;
-  lastAccessAtMs: number | null;
-}
-
-export type UserFields = {
-  username: string;
+export type UserFields = Pick<User, 'username' | 'email' | 'role'> & {
   displayName: string | null;
-  email: string | null;
-  role: Me['role'];
 };
 
 export function changedUserFields(
@@ -51,7 +39,7 @@ export function createAdminUsers(ports: SettingsPorts) {
 
   function list() {
     return createSettingsRead(ports, async function read(signal) {
-      const data = await adminRequest<Page & { users: AdminUser[] }>(
+      const data = await adminRequest<ApiResponse<'GET /admin/users'>>(
         ports,
         right,
         root,
@@ -63,7 +51,9 @@ export function createAdminUsers(ports: SettingsPorts) {
 
   function detail(id: string) {
     return createSettingsRead(ports, async function read(signal) {
-      const { user } = await adminRequest<{ user: AdminUser }>(
+      const { user } = await adminRequest<
+        ApiResponse<'GET /admin/users/{id}'>
+      >(
         ports,
         right,
         path(id),
@@ -78,7 +68,9 @@ export function createAdminUsers(ports: SettingsPorts) {
 
   function sessions(id: string) {
     return createSettingsRead(ports, async function read(signal) {
-      const data = await adminRequest<SessionList>(
+      const data = await adminRequest<
+        ApiResponse<'GET /admin/users/{id}/sessions'>
+      >(
         ports,
         right,
         `${path(id)}/sessions`,
@@ -93,7 +85,7 @@ export function createAdminUsers(ports: SettingsPorts) {
   }
 
   function add(fields: UserFields & { password: string }) {
-    return adminRequest<{ user: AdminUser }>(ports, right, root, {
+    return adminRequest<ApiResponse<'POST /admin/users'>>(ports, right, root, {
       method: 'POST',
       body: fields,
       priority: 'interactive',
@@ -101,15 +93,16 @@ export function createAdminUsers(ports: SettingsPorts) {
   }
 
   function update(id: string, fields: Partial<UserFields>) {
-    return adminRequest<{ user: AdminUser }>(ports, right, path(id), {
-      method: 'PATCH',
-      body: fields,
-      priority: 'interactive',
-    });
+    return adminRequest<ApiResponse<'PATCH /admin/users/{id}'>>(
+      ports,
+      right,
+      path(id),
+      { method: 'PATCH', body: fields, priority: 'interactive' },
+    );
   }
 
   function resetPassword(id: string, password: string) {
-    return adminRequest<{ user: AdminUser }>(
+    return adminRequest<ApiResponse<'PUT /admin/users/{id}/password'>>(
       ports,
       right,
       `${path(id)}/password`,

@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core, invalidField } from '#melofon/errors.ts';
 import { decodeNumericId } from '#melofon/ids.ts';
@@ -44,6 +45,8 @@ export default function (request: HatRequest, context: HatContext) {
       source(request, context),
     );
     const prefix = await context.app.publicAddress.prefix();
-    return { entry: queueEntryPayload(entry, finalPosition, prefix) };
+    return {
+      entry: queueEntryPayload(entry, finalPosition, prefix),
+    } satisfies SentResponse<'PATCH /players/{id}/queue/items/{entryId}'>;
   });
 }

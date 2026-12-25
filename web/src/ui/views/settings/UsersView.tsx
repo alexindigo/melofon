@@ -1,10 +1,10 @@
 import { createSignal, For, onCleanup, Show } from 'solid-js';
 import {
-  type AdminUser,
   changedUserFields,
   lastAdminError,
   type UserFields,
 } from '../../../client/admin-users.ts';
+import type { User } from '../../../protocol/admin.ts';
 import { RouteLink } from '../../components/LibraryParts.tsx';
 import { useApp } from '../../context.ts';
 import { Button } from '../../primitives/Button.tsx';
@@ -30,7 +30,7 @@ const emptyUser: UserFields = {
   role: 'user',
 };
 
-function UserForm(props: { user?: AdminUser; saved(id: string): void }) {
+function UserForm(props: { user?: User; saved(id: string): void }) {
   const app = useApp();
   const [draft, setDraft] = createSignal<Partial<UserFields>>({});
   const [password, setPassword] = createSignal('');
@@ -311,7 +311,7 @@ function PasswordReset(props: { id: string; revokeDone(): void }) {
   );
 }
 
-function DeleteUser(props: { user: AdminUser }) {
+function DeleteUser(props: { user: User }) {
   const app = useApp();
   const [confirmation, setConfirmation] = createSignal('');
   const action = useSettingsAction((error) =>

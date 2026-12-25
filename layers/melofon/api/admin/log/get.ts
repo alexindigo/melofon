@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest, LogQuery } from '#melofon/types.ts';
 import { core, invalidField } from '#melofon/errors.ts';
 import { queryFields } from '#melofon/input.ts';
@@ -43,6 +44,8 @@ export default async function (request: HatRequest, context: HatContext) {
     ...(component === null ? {} : { component }),
   };
   return core(async () =>
-    logPayload(await context.app.server.log(context.state.user.id, query))
+    logPayload(
+      await context.app.server.log(context.state.user.id, query),
+    ) satisfies SentResponse<'GET /admin/log'>
   );
 }

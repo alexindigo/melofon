@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import {
   browsePageQuery,
@@ -11,7 +12,7 @@ import { core } from '#melofon/errors.ts';
 export default async function (request: HatRequest, context: HatContext) {
   const query = await browsePageQuery(request, context, 'albums');
   const page = await core(() => context.app.library.albumsPage(query));
-  const body = {
+  const body: SentResponse<'GET /albums'> = {
     albums: await Promise.all(
       page.rows.map(browseArtwork(context, { albums: page.rows }).album),
     ),
@@ -25,7 +26,7 @@ export default async function (request: HatRequest, context: HatContext) {
       headers: { 'Cache-Control': 'private, no-store' },
     });
   }
-  return catalogResponse(
+  return catalogResponse<'GET /albums'>(
     request,
     page.revision,
     ['albums', 1, query],

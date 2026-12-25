@@ -18,5 +18,5 @@ export default async function (request: HatRequest, context: HatContext) {
     metadata.public,
     metadata.comment,
   );
-  return playlistResponse(context, result, 201);
+  return playlistResponse<'POST /playlists'>(context, result, 201);
 }

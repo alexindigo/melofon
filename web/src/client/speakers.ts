@@ -1,5 +1,7 @@
 import { ApiError } from '../protocol/errors.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
 import type {
+  ApiFeature,
   ConnectionStrategy,
   PlayerDetails,
   Speaker,
@@ -14,6 +16,15 @@ import { createState, type StateFactory } from './state.ts';
 
 export function isSpeaker(entry: SpeakerEntry): entry is Speaker {
   return 'protocol' in entry;
+}
+
+/** The detail route can answer with an ignored speaker's identity alone. */
+export function visibleSpeaker(entry: SpeakerEntry): Speaker {
+  if (isSpeaker(entry)) return entry;
+  throw new ApiError(404, {
+    code: 'not_found',
+    message: 'Speaker not found',
+  });
 }
 
 export function joinedRooms(
@@ -128,7 +139,7 @@ const empty: SpeakersState = {
 export function createSpeakers(ports: {
   api: ApiClient;
   events: Pick<EventBus, 'onChanged' | 'onReconnect'>;
-  featureAvailable(name: string): boolean;
+  featureAvailable(name: ApiFeature): boolean;
   refreshPlayers(ids: readonly string[]): Promise<unknown>;
   factory?: StateFactory;
 }) {
@@ -154,7 +165,7 @@ export function createSpeakers(ports: {
     const read = listRead = new AbortController();
     store.update({ loading: true });
     try {
-      const { data } = await api.request<{ speakers: SpeakerEntry[] }>(
+      const { data } = await api.request<ApiResponse<'GET /speakers'>>(
         '/speakers?includeIgnored=true',
         { signal: read.signal },
       );
@@ -172,10 +183,11 @@ export function createSpeakers(ports: {
   }
 
   async function detail(id: string, signal?: AbortSignal): Promise<Speaker> {
-    const { data } = await api.request<{ speaker: Speaker }>(speakerPath(id), {
-      signal,
-    });
-    return data.speaker;
+    const { data } = await api.request<ApiResponse<'GET /speakers/{id}'>>(
+      speakerPath(id),
+      { signal },
+    );
+    return visibleSpeaker(data.speaker);
   }
 
   async function refreshPairing(): Promise<void> {
@@ -445,7 +457,9 @@ export function createSpeakers(ports: {
     let cancelled = false;
     store.update({ pairingBusy: true, pairingError: null });
     try {
-      const result = await api.request<{ pairing: SpeakerPairing }>(
+      const result = await api.request<
+        ApiResponse<'POST /speakers/{id}/pair' | 'POST /speakers/{id}/pin'>
+      >(
         `${speakerPath(id)}/${action === 'cancel' ? 'pair' : action}`,
         {
           method: action === 'cancel' ? 'DELETE' : 'POST',

@@ -5,10 +5,10 @@ import {
 } from '../web/src/client/downloads.ts';
 import {
   createShares,
-  type Share,
   shareDateInput,
   shareFields,
 } from '../web/src/client/shares.ts';
+import type { Share } from '../web/src/protocol/types.ts';
 import { ApiError } from '../web/src/protocol/errors.ts';
 import type { createPreferences } from '../web/src/client/preferences.ts';
 import type { JsonValue, Me, Server } from '../web/src/protocol/types.ts';

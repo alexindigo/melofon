@@ -1,3 +1,7 @@
+import type { CollectionPage } from '#protocol/catalog.ts';
+import type { Sent } from '#protocol/compatibility.ts';
+import type { RoutesSending } from '#protocol/responses.ts';
+import type { Song } from '#protocol/types.ts';
 import type { HatContext, HatRequest, SongRow } from './types.ts';
 import {
   browseInteger,
@@ -8,8 +12,10 @@ import {
 import { artistReference, browseArtwork } from './browse-payloads.ts';
 import { core, fail } from './errors.ts';
 
+type Mix = Sent<CollectionPage<'songs', Song>>;
+
 /** Typed catalog mixes use the reference owner, separate from saved stations. */
-export async function mixResponse(
+export async function mixResponse<_Route extends RoutesSending<Mix>>(
   request: HatRequest,
   context: HatContext,
   type: 'song' | 'album' | 'artist',
@@ -63,12 +69,17 @@ export async function mixResponse(
       songs.push(song);
     }
   }
-  return Response.json({
-    songs: await Promise.all(songs.map(browseArtwork(context, { songs }).song)),
-    offset: 0,
-    limit,
-    total: songs.length,
-  }, {
-    headers: { 'Cache-Control': 'private, no-store' },
-  });
+  return Response.json(
+    {
+      songs: await Promise.all(
+        songs.map(browseArtwork(context, { songs }).song),
+      ),
+      offset: 0,
+      limit,
+      total: songs.length,
+    } satisfies Mix,
+    {
+      headers: { 'Cache-Control': 'private, no-store' },
+    },
+  );
 }

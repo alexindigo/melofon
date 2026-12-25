@@ -3,6 +3,7 @@ import type {
   AlbumRow,
   ArtistGroupRef,
   ArtistGroupRow,
+  FolderRow,
   HatContext,
   Library,
   MediaTrack,
@@ -14,6 +15,10 @@ import type {
   StationRow,
   VideoDetails,
 } from './types.ts';
+import type * as wire from '#protocol/types.ts';
+import type { Folder, Library as LibraryPayload } from '#protocol/catalog.ts';
+import type { Sent } from '#protocol/compatibility.ts';
+import type { Video } from '#protocol/video.ts';
 import { artworkFacts } from './artwork-facts.ts';
 import { songMediaUrls } from './media-urls.ts';
 import { instantMs } from './time.ts';
@@ -43,7 +48,7 @@ export function browseArtwork(
       ),
     });
   }
-  async function songPayload(song: SongRow) {
+  async function songPayload(song: SongRow): Promise<Sent<wire.Song>> {
     return {
       ...songDetail(song, await mediaPrefix()),
       personal: (await personalFacts())('song', song.id),
@@ -52,14 +57,14 @@ export function browseArtwork(
   }
   return {
     song: songPayload,
-    async album(album: AlbumRow) {
+    async album(album: AlbumRow): Promise<Sent<wire.Album>> {
       return {
         ...albumSummary(album),
         personal: (await personalFacts())('album', album.id),
         artwork: await artwork({ kind: 'album', id: album.id }),
       };
     },
-    async artist(artist: ArtistGroupRow) {
+    async artist(artist: ArtistGroupRow): Promise<Sent<wire.Artist>> {
       return {
         ...artistSummary(artist),
         personal: artist.id === null
@@ -70,19 +75,22 @@ export function browseArtwork(
           : null,
       };
     },
-    async video(song: SongRow, details: VideoDetails | null) {
+    async video(
+      song: SongRow,
+      details: VideoDetails | null,
+    ): Promise<Sent<Video>> {
       return {
         ...await songPayload(song),
         details: videoFacts(details),
       };
     },
-    async playlist(playlist: PlaylistRow) {
+    async playlist(playlist: PlaylistRow): Promise<Sent<wire.Playlist>> {
       return {
         ...playlistSummary(playlist),
         artwork: await artwork({ kind: 'playlist', id: playlist.id }),
       };
     },
-    async station(station: StationRow) {
+    async station(station: StationRow): Promise<Sent<wire.RadioStation>> {
       return {
         id: station.id,
         name: station.name,
@@ -93,13 +101,13 @@ export function browseArtwork(
         artwork: await artwork({ kind: 'radio', id: station.id }),
       };
     },
-    async podcast(channel: PodcastChannel) {
+    async podcast(channel: PodcastChannel): Promise<Sent<wire.Podcast>> {
       return {
         ...podcastSummary(channel),
         artwork: await artwork({ kind: 'podcast', id: channel.id }),
       };
     },
-    async episode(episode: PodcastEpisode) {
+    async episode(episode: PodcastEpisode): Promise<Sent<wire.Episode>> {
       return {
         ...episodeSummary(episode),
         artwork: await artwork({ kind: 'podcast', id: episode.channelId }),
@@ -108,7 +116,9 @@ export function browseArtwork(
   };
 }
 
-export function podcastSummary(channel: PodcastChannel) {
+export function podcastSummary(
+  channel: PodcastChannel,
+): Omit<Sent<wire.Podcast>, 'artwork'> {
   return {
     id: channel.id,
     feedUrl: channel.feedUrl,
@@ -119,7 +129,9 @@ export function podcastSummary(channel: PodcastChannel) {
   };
 }
 
-export function episodeSummary(episode: PodcastEpisode) {
+export function episodeSummary(
+  episode: PodcastEpisode,
+): Omit<Sent<wire.Episode>, 'artwork'> {
   return {
     id: episode.id,
     podcastId: episode.channelId,
@@ -140,7 +152,9 @@ export function artistReference(id: string): ArtistGroupRef {
     : { kind: 'artist', id };
 }
 
-export function artistSummary(artist: ArtistGroupRow) {
+export function artistSummary(
+  artist: ArtistGroupRow,
+): Omit<Sent<wire.Artist>, 'artwork' | 'personal'> {
   return {
     id: artist.kind === 'artist' ? artist.id! : artist.kind,
     kind: artist.kind,
@@ -153,11 +167,17 @@ export function artistSummary(artist: ArtistGroupRow) {
   };
 }
 
-export function librarySummary(library: Library) {
+export function folderSummary(folder: FolderRow): Sent<Folder> {
+  return { libraryId: folder.libraryId, path: folder.path, name: folder.name };
+}
+
+export function librarySummary(library: Library): Sent<LibraryPayload> {
   return { id: library.id, name: library.name, isAvailable: library.available };
 }
 
-export function playlistSummary(playlist: PlaylistRow) {
+export function playlistSummary(
+  playlist: PlaylistRow,
+): Omit<Sent<wire.Playlist>, 'artwork'> {
   return {
     id: playlist.id,
     name: playlist.name,
@@ -172,7 +192,9 @@ export function playlistSummary(playlist: PlaylistRow) {
   };
 }
 
-export function albumSummary(album: AlbumRow) {
+export function albumSummary(
+  album: AlbumRow,
+): Omit<Sent<wire.Album>, 'artwork' | 'personal'> {
   const metadata = album.metadata;
   return {
     id: album.id,
@@ -224,7 +246,7 @@ function relativeSongPath(song: SongRow): string | null {
 }
 
 // Explicit projection also keeps future internal metadata out of the wire DTO.
-function indexedMetadata(metadata: SongMetadata) {
+function indexedMetadata(metadata: SongMetadata): Sent<wire.SongMetadata> {
   return {
     bitRateKbps: metadata.bitRate,
     bitDepth: metadata.bitDepth,
@@ -259,7 +281,10 @@ function indexedMetadata(metadata: SongMetadata) {
   };
 }
 
-export function songDetail(song: SongRow, prefix: string) {
+export function songDetail(
+  song: SongRow,
+  prefix: string,
+): Omit<Sent<wire.Song>, 'artwork' | 'personal'> {
   return {
     id: song.id,
     libraryId: song.libraryId,
@@ -303,7 +328,9 @@ function mediaTrack(track: MediaTrack) {
 }
 
 /** One safe projection for browse details and playback discovery. */
-export function videoFacts(details: VideoDetails | null) {
+export function videoFacts(
+  details: VideoDetails | null,
+): Sent<Video['details']> {
   return details === null ? null : {
     audio: details.audio.map(mediaTrack),
     subtitles: details.subtitles.map(mediaTrack),

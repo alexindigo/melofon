@@ -1,46 +1,57 @@
 import type { NowPlayingViewRow, PlayerQueueEntry } from './types.ts';
+import type * as wire from '#protocol/types.ts';
+import type { Sent } from '#protocol/compatibility.ts';
 import { songDetail } from './browse-payloads.ts';
 import { playbackState } from './playback-state.ts';
+
+type ServerRow = Extract<NowPlayingViewRow, { kind: 'server' }>;
 
 /** Reuse catalog labels, explicitly selecting household-safe display facts. */
 export function nowPlayingPayload(
   row: NowPlayingViewRow,
   prefix: string,
   observedAtMs: number,
-) {
+): Sent<wire.ServerNowPlaying | wire.AppNowPlaying> {
+  if (row.kind === 'server') {
+    return {
+      ...currentPlaybackPayload(row, prefix, observedAtMs),
+      state: playbackState(row),
+    };
+  }
   return {
-    ...currentPlaybackPayload(row, prefix, observedAtMs),
-    state: playbackState({
-      state: row.state,
-      stoppedAtBookmark: row.kind === 'server'
-        ? row.stoppedAtBookmark
-        : undefined,
-    }),
+    playbackSource: row.kind,
+    user: { id: row.userId, username: row.username },
+    client: row.client,
+    appPlayerId: String(row.appPlayerId),
+    ...playbackFacts(row, prefix, observedAtMs),
+    state: playbackState({ state: row.state }),
   };
 }
 
 /** Player detail already has a state at the top level. */
 export function currentPlaybackPayload(
+  row: ServerRow,
+  prefix: string,
+  observedAtMs: number,
+): Sent<wire.ServerPlayback & wire.PlaybackClock> {
+  return {
+    playbackSource: row.kind,
+    label: row.label,
+    playerId: String(row.playerId),
+    playerName: row.playerName,
+    commander: row.commander,
+    speakers: row.speakers.map(({ id, name }) => ({ id, name })),
+    ...playbackFacts(row, prefix, observedAtMs),
+  };
+}
+
+/** The media and clock that household and app playback share. */
+function playbackFacts(
   row: NowPlayingViewRow,
   prefix: string,
   observedAtMs: number,
-) {
+): Sent<wire.PlaybackMedia & wire.PlaybackClock> {
   return {
-    ...(row.kind === 'app'
-      ? {
-        playbackSource: row.kind,
-        user: { id: row.userId, username: row.username },
-        client: row.client,
-        appPlayerId: String(row.appPlayerId),
-      }
-      : {
-        playbackSource: row.kind,
-        label: row.label,
-        playerId: String(row.playerId),
-        playerName: row.playerName,
-        commander: row.commander,
-        speakers: row.speakers.map(({ id, name }) => ({ id, name })),
-      }),
     ...queueMediaPayload(row, prefix),
     positionMs: row.positionMs,
     positionAtMs: row.state === 'paused'
@@ -56,11 +67,11 @@ export function currentPlaybackPayload(
 export function queueMediaPayload(
   row: PlayerQueueEntry | NowPlayingViewRow,
   prefix: string,
-) {
+): Sent<wire.PlaybackMedia> {
   if (row.facts.kind === 'song') {
     const song = songDetail(row.facts.song, prefix);
     return {
-      kind: 'song' as const,
+      kind: 'song',
       song: {
         id: song.id,
         title: song.title,
@@ -78,7 +89,9 @@ export function queueMediaPayload(
       },
     };
   }
-  if (!('reference' in row)) throw new Error('Missing web media reference');
+  if (!('reference' in row) || row.reference.kind === 'song') {
+    throw new Error('Missing web media reference');
+  }
   return {
     kind: row.reference.kind,
     media: {

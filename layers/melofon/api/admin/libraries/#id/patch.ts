@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core } from '#melofon/errors.ts';
 import { fields, optionalText } from '#melofon/input.ts';
@@ -11,5 +12,7 @@ export default async function (request: HatRequest, context: HatContext) {
       path: optionalText(body, 'path'),
     }, source(request, context))
   );
-  return { library: libraryPayload(library) };
+  return {
+    library: libraryPayload(library),
+  } satisfies SentResponse<'PATCH /admin/libraries/{id}'>;
 }

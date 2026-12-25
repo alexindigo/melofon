@@ -10,7 +10,7 @@ export default async function (request: HatRequest, context: HatContext) {
     context.app.library.getVideoSnapshot(request.params.id, folderId)
   );
   if (snapshot.detail === null) fail(404, 'not_found', 'Video not found');
-  return catalogResponse(
+  return catalogResponse<'GET /videos/{id}'>(
     request,
     snapshot.revision,
     ['video', 1, request.params.id, folderId],

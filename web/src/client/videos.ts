@@ -1,10 +1,6 @@
-import type { Song } from '../protocol/types.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
 import { resolveMediaUrl } from '../protocol/urls.ts';
-import type {
-  Video,
-  VideoAudioTrack,
-  VideoDiscovery,
-} from '../protocol/video.ts';
+import type { VideoAudioTrack, VideoDiscovery } from '../protocol/video.ts';
 import { catalogUrl, resolveArtwork } from './catalog-query.ts';
 import {
   type CollectionPorts,
@@ -29,13 +25,10 @@ export function createVideos(ports: CollectionPorts) {
 
   function list(libraryId: string) {
     return async (offset: number, signal: AbortSignal) => {
-      const { data, url } = await api.request<{
-        videos: Song[];
-        offset: number;
-        total: number;
-      }>(catalogUrl('/videos', { offset, ...(libraryId && { libraryId }) }), {
-        signal,
-      });
+      const { data, url } = await api.request<ApiResponse<'GET /videos'>>(
+        catalogUrl('/videos', { offset, ...(libraryId && { libraryId }) }),
+        { signal },
+      );
       return {
         items: data.videos.map((video) => resolveArtwork(video, url)),
         offset: data.offset,
@@ -46,10 +39,10 @@ export function createVideos(ports: CollectionPorts) {
 
   function detail(id: string) {
     return async (signal: AbortSignal) => {
-      const { data, url } = await api.request<{ video: Video }>(videoPath(id), {
-        signal,
-        priority: 'interactive',
-      });
+      const { data, url } = await api.request<ApiResponse<'GET /videos/{id}'>>(
+        videoPath(id),
+        { signal, priority: 'interactive' },
+      );
       return resolveArtwork(data.video, url);
     };
   }
@@ -58,7 +51,9 @@ export function createVideos(ports: CollectionPorts) {
     id: string,
     signal: AbortSignal,
   ): Promise<VideoDiscovery> {
-    const { data, url } = await api.request<VideoDiscovery>(
+    const { data, url } = await api.request<
+      ApiResponse<'GET /videos/{id}/playback'>
+    >(
       `${videoPath(id)}/playback`,
       {
         signal,

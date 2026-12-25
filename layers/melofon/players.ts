@@ -5,6 +5,8 @@ import type {
   PlayerQueueEntry,
   PlayerRow,
 } from './types.ts';
+import type * as wire from '#protocol/types.ts';
+import type { Sent } from '#protocol/compatibility.ts';
 import { core, fail } from './errors.ts';
 import { fields } from './input.ts';
 import { decodeNumericId } from './ids.ts';
@@ -23,13 +25,13 @@ export function playerId(raw: string): number {
 export function playerSummary(
   { id, name, isDefault }: PlayerRow,
   status: ReturnType<PlayerPlayback['playerView']>,
-) {
+): Sent<wire.PlayerSummary> {
   return { id: String(id), name, isDefault, state: playbackState(status) };
 }
 
 export function playerSpeakerPayload(
   { id, name, linked }: { id: string; name: string; linked?: boolean },
-) {
+): Sent<wire.PlayerSpeaker> {
   return { id, name, isLinked: linked ?? true };
 }
 
@@ -37,7 +39,7 @@ export function queueEntryPayload(
   entry: PlayerQueueEntry,
   position: number,
   prefix: string,
-) {
+): Sent<wire.QueueItem> {
   return {
     entryId: String(entry.id),
     position,
@@ -63,7 +65,10 @@ export async function playerCommand(
 }
 
 /** Encode only household-safe facts, never source paths or private provenance. */
-export async function playerPayload(context: HatContext, id: number) {
+export async function playerPayload(
+  context: HatContext,
+  id: number,
+): Promise<Sent<wire.PlayerDetails>> {
   const playback = context.app.players.get(id);
   const shuffleMethod = await playback.shuffleMethod();
   const row = context.app.players.list().find((row) => row.id === id);

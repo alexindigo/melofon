@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest, SongRow } from '#melofon/types.ts';
 import { artistReferenceQuery } from '#melofon/artist-reference.ts';
 import { matchesLibrary } from '#melofon/browse.ts';
@@ -23,12 +24,17 @@ export default async function (request: HatRequest, context: HatContext) {
       songs.push(song);
     }
   }
-  return Response.json({
-    songs: await Promise.all(songs.map(browseArtwork(context, { songs }).song)),
-    offset: 0,
-    limit,
-    total: songs.length,
-  }, {
-    headers: { 'Cache-Control': 'private, no-store' },
-  });
+  return Response.json(
+    {
+      songs: await Promise.all(
+        songs.map(browseArtwork(context, { songs }).song),
+      ),
+      offset: 0,
+      limit,
+      total: songs.length,
+    } satisfies SentResponse<'GET /artists/{id}/top-songs'>,
+    {
+      headers: { 'Cache-Control': 'private, no-store' },
+    },
+  );
 }

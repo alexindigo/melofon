@@ -1,12 +1,9 @@
 import { ApiError } from '../protocol/errors.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
+import type { SavedQueueSnapshot } from '../protocol/types.ts';
 import type { ApiClient } from './api.ts';
 import type { EventBus } from './events.ts';
 import { createState, type StateFactory } from './state.ts';
-
-interface SavedQueueReply {
-  queue: { songIds: string[]; currentIndex: number; positionMs: number } | null;
-  version: number;
-}
 
 export interface SavedOccurrence {
   id: string;
@@ -59,7 +56,7 @@ export function createSavedQueue(ports: {
     return !!at && at === lifetime && generation === api.generation;
   }
 
-  function apply(reply: SavedQueueReply, known: SavedOccurrence[]) {
+  function apply(reply: SavedQueueSnapshot, known: SavedOccurrence[]) {
     const ids = reply.queue?.songIds ?? [];
     // The API identifies occurrences by index only; preserve keys for our own
     // edits and position-only reads, never guess keys after a foreign reorder.
@@ -99,9 +96,10 @@ export function createSavedQueue(ports: {
       invalidated = false;
       store.update({ loading: store.state.version === null });
       try {
-        const { data } = await api.request<SavedQueueReply>('/me/queue', {
-          signal: at.signal,
-        });
+        const { data } = await api.request<ApiResponse<'GET /me/queue'>>(
+          '/me/queue',
+          { signal: at.signal },
+        );
         if (current(at) && data.version >= (store.state.version ?? 0)) {
           apply(data, store.state.entries);
         }
@@ -144,18 +142,21 @@ export function createSavedQueue(ports: {
     store.update({ writing: true, conflicted: false, error: null });
     let conflict = false;
     try {
-      const { data } = await api.request<SavedQueueReply>('/me/queue', {
-        method: 'PUT',
-        priority: 'interactive',
-        signal: at.signal,
-        keepalive,
-        body: {
-          songIds: next.entries.map((entry) => entry.songId),
-          currentIndex: next.currentIndex,
-          positionMs: Math.max(0, Math.round(next.positionMs)),
-          expectedVersion: version,
+      const { data } = await api.request<ApiResponse<'PUT /me/queue'>>(
+        '/me/queue',
+        {
+          method: 'PUT',
+          priority: 'interactive',
+          signal: at.signal,
+          keepalive,
+          body: {
+            songIds: next.entries.map((entry) => entry.songId),
+            currentIndex: next.currentIndex,
+            positionMs: Math.max(0, Math.round(next.positionMs)),
+            expectedVersion: version,
+          },
         },
-      });
+      );
       if (current(at)) {
         apply(data, next.entries);
         return 'applied' as const;

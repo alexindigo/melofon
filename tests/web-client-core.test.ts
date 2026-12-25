@@ -99,7 +99,8 @@ Deno.test('Web protocol: keep the prefix, resolve links against the response, an
     'ws://melofon.home/music/api/v1/events?name=%23',
   );
   assert(hasFeature(server, 'personal'));
-  assert(!hasFeature(server, 'Personal') && !hasFeature(null, 'personal'));
+  const other = { ...server, api: { ...server.api, features: ['Personal'] } };
+  assert(!hasFeature(other, 'personal') && !hasFeature(null, 'personal'));
   assert(!hasRight(me, 'admin.libraries'));
   assert(
     hasRight(

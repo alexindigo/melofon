@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core, invalidField } from '#melofon/errors.ts';
 import { fields, optionalText, text, username } from '#melofon/input.ts';
@@ -24,7 +25,7 @@ export default async function (request: HatRequest, context: HatContext) {
   const user = await core(() =>
     context.app.users.get(result.session.userId, result.session.userId)
   );
-  const payload = {
+  const payload: SentResponse<'POST /session'> = {
     me: me(user, result.session),
     key: use === 'bearer' ? result.key : null,
   };

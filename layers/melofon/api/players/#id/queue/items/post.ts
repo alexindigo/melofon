@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type {
   HatContext,
   HatRequest,
@@ -78,12 +79,15 @@ export default async function (request: HatRequest, context: HatContext) {
       queue.items.map((entry, index) => [entry.id, index]),
     );
     const prefix = await context.app.publicAddress.prefix();
-    return Response.json({
-      version: queue.version,
-      count: added.length,
-      items: added.map((entry) =>
-        queueEntryPayload(entry, positions.get(entry.id)!, prefix)
-      ),
-    }, { status: 201, headers: { 'Cache-Control': 'no-store' } });
+    return Response.json(
+      {
+        version: queue.version,
+        count: added.length,
+        items: added.map((entry) =>
+          queueEntryPayload(entry, positions.get(entry.id)!, prefix)
+        ),
+      } satisfies SentResponse<'POST /players/{id}/queue/items'>,
+      { status: 201, headers: { 'Cache-Control': 'no-store' } },
+    );
   });
 }

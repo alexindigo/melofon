@@ -1,5 +1,6 @@
 import type { ApiClient } from './api.ts';
 import type { CollectionPage, IndexEntry } from '../protocol/catalog.ts';
+import type { RoutesReadAs } from '../protocol/responses.ts';
 import { catalogUrl } from './catalog-query.ts';
 import type { EventBus, Invalidations } from './events.ts';
 import { createRefreshSettlement } from './refresh-settlement.ts';
@@ -220,7 +221,11 @@ export function createCollectionReads(
   };
 }
 
-export function collectionPage<K extends string, T>(
+export function collectionPage<
+  _Route extends RoutesReadAs<CollectionPage<K, T>>,
+  K extends string,
+  T,
+>(
   api: ApiClient,
   path: string,
   key: K,

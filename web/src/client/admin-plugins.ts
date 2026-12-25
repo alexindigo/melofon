@@ -1,47 +1,15 @@
-import type { Page } from '../protocol/types.ts';
 import type {
-  SchemaField,
-  SettingChange,
-  SettingSchema,
+  PluginDetail,
+  PluginHost,
   SettingValue,
-} from './schema-settings.ts';
+} from '../protocol/admin.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
+import type { SchemaField, SettingChange } from './schema-settings.ts';
 import {
   adminRequest,
   createSettingsRead,
   type SettingsPorts,
 } from './settings-resource.ts';
-
-interface PluginHost {
-  host: string;
-  reason: string | null;
-  ratePerMinute: number | null;
-}
-
-interface Plugin {
-  id: string;
-  name: string;
-  version: string | null;
-  origin: 'builtin' | 'override';
-  state:
-    | 'discovered'
-    | 'disabled'
-    | 'starting'
-    | 'ready'
-    | 'failed'
-    | 'stopping';
-  error: string | null;
-  network: { requestedHosts: PluginHost[]; approvedHosts: string[] };
-}
-
-interface PluginDetail extends Plugin {
-  isEnabled: boolean;
-  hosts: string[];
-  settings: {
-    schema: { properties: Record<string, SettingSchema> };
-    values: Record<string, SettingValue | { isSet: boolean }>;
-    revisions: Record<string, number>;
-  };
-}
 
 // Form IDs are independent of wire names, which can collide with control names.
 const enabled = 'configuration.enabled';
@@ -158,7 +126,9 @@ export function createAdminPlugins(ports: SettingsPorts) {
   const path = (id: string) => `${root}/${encodeURIComponent(id)}`;
   function list() {
     return createSettingsRead(ports, async function read(signal) {
-      const { plugins } = await adminRequest<Page & { plugins: Plugin[] }>(
+      const { plugins } = await adminRequest<
+        ApiResponse<'GET /admin/plugins'>
+      >(
         ports,
         right,
         root,
@@ -169,7 +139,9 @@ export function createAdminPlugins(ports: SettingsPorts) {
   }
   function detail(id: string) {
     return createSettingsRead(ports, async function read(signal) {
-      const { plugin } = await adminRequest<{ plugin: PluginDetail }>(
+      const { plugin } = await adminRequest<
+        ApiResponse<'GET /admin/plugins/{id}'>
+      >(
         ports,
         right,
         path(id),
@@ -182,7 +154,7 @@ export function createAdminPlugins(ports: SettingsPorts) {
     });
   }
   function save(plugin: PluginDetail, changes: readonly SettingChange[]) {
-    return adminRequest<{ plugin: PluginDetail }>(
+    return adminRequest<ApiResponse<'PATCH /admin/plugins/{id}'>>(
       ports,
       right,
       path(plugin.id),

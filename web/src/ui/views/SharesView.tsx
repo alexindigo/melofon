@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
-import type { Share } from '../../client/shares.ts';
+import type { Share } from '../../protocol/types.ts';
 import { PageFooter } from '../components/LibraryParts.tsx';
 import { ShareDialog, type ShareForm } from '../components/ShareDialog.tsx';
 import { useApp } from '../context.ts';

@@ -1,4 +1,7 @@
 import type { HatContext, HatRequest, PlaylistRow } from './types.ts';
+import type { Sent } from '#protocol/compatibility.ts';
+import type { RoutesSending } from '#protocol/responses.ts';
+import type { Playlist } from '#protocol/types.ts';
 import { browseArtwork } from './browse-payloads.ts';
 import { fail, invalidField } from './errors.ts';
 import {
@@ -76,7 +79,11 @@ export function requirePlaylist<T>(result: T | null | false | 'forbidden'): T {
   return result;
 }
 
-export async function playlistResponse(
+type PlaylistAnswer = { playlist: Sent<Playlist> };
+
+export async function playlistResponse<
+  _Route extends RoutesSending<PlaylistAnswer>,
+>(
   context: HatContext,
   result: PlaylistRow | null | 'forbidden',
   status = 200,
@@ -84,7 +91,7 @@ export async function playlistResponse(
   const playlist = await browseArtwork(context).playlist(
     requirePlaylist(result),
   );
-  return Response.json({ playlist }, { status });
+  return Response.json({ playlist } satisfies PlaylistAnswer, { status });
 }
 
 export function playlistM3u(trackIds: string[], base: string): string {

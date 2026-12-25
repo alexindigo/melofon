@@ -1,4 +1,6 @@
 import { fail, invalidField } from './errors.ts';
+import type * as wire from '#protocol/types.ts';
+import type { Sent } from '#protocol/compatibility.ts';
 import { nullableText } from './input.ts';
 import type {
   HatContext,
@@ -64,7 +66,7 @@ export async function shareLinkBase(request: HatRequest, context: HatContext) {
     : await context.app.publicAddress.full(request._raw, '/share/');
 }
 
-export function shareOf(row: ShareRow, linkBase: string) {
+export function shareOf(row: ShareRow, linkBase: string): Sent<wire.Share> {
   return {
     id: row.id,
     url: `${linkBase}${encodeURIComponent(row.id)}`,

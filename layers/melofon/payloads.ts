@@ -1,4 +1,7 @@
 import type { HatContext, HatRequest, Session, User } from './types.ts';
+import type { User as AccountPayload } from '#protocol/admin.ts';
+import type { Sent } from '#protocol/compatibility.ts';
+import type * as wire from '#protocol/types.ts';
 import { core, fail } from './errors.ts';
 import { onePage } from './list.ts';
 import { instantMs } from './time.ts';
@@ -22,7 +25,7 @@ export function rightsForRole(role: User['role']): string[] {
 
 export function userPayload(
   { createdAt, lastLoginAt, lastAccessAt, ...user }: User,
-) {
+): Sent<AccountPayload> {
   return {
     ...user,
     rights: rightsForRole(user.role),
@@ -32,7 +35,10 @@ export function userPayload(
   };
 }
 
-export function me(user: User, session: Pick<Session, 'id' | 'deviceName'>) {
+export function me(
+  user: User,
+  session: Pick<Session, 'id' | 'deviceName'>,
+): Sent<wire.Me> & { auth: { kind: 'session'; sessionId: string } } {
   return {
     id: user.id,
     username: user.username,
@@ -41,11 +47,13 @@ export function me(user: User, session: Pick<Session, 'id' | 'deviceName'>) {
     role: user.role,
     rights: rightsForRole(user.role),
     lastLoginAtMs: instantMs(user.lastLoginAt),
-    auth: { kind: 'session' as const, sessionId: session.id },
+    auth: { kind: 'session', sessionId: session.id },
     session: { id: session.id, deviceName: session.deviceName },
   };
 }
-export async function current(context: HatContext) {
+export async function current(
+  context: HatContext,
+): Promise<{ me: Sent<wire.Me> }> {
   const sessions = await core(() =>
     context.app.sessions.list(context.state.user.id)
   );
@@ -70,7 +78,10 @@ export async function cookie(
   const path = await context.app.publicAddress.prefix() || '/';
   return `melofon_session=${key}; HttpOnly; SameSite=Strict; Path=${path}; Max-Age=${maxAge}${secure}`;
 }
-export function sessionList(rows: Session[], currentId: string) {
+export function sessionList(
+  rows: Session[],
+  currentId: string,
+): Sent<wire.SessionList> {
   const sessions = rows.map((
     { id, deviceName, userAgent, createdAt, lastUsedAt },
   ) => ({

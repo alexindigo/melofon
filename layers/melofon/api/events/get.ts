@@ -1,4 +1,5 @@
 import type { HatContext, HatRequest } from '#melofon/types.ts';
+import type { EventFrame } from '#protocol/types.ts';
 import { sessionKey } from '#melofon/auth.ts';
 import { checkOrigin } from '#melofon/origin.ts';
 import { fail } from '#melofon/errors.ts';
@@ -94,7 +95,9 @@ export default async function (request: HatRequest, context: HatContext) {
       pending.clear();
       adminPending.clear();
       if (Object.keys(events).length) {
-        socket.send(JSON.stringify({ type: 'changed', events }));
+        socket.send(
+          JSON.stringify({ type: 'changed', events } satisfies EventFrame),
+        );
       }
     } catch {
       signedOut();
@@ -132,13 +135,15 @@ export default async function (request: HatRequest, context: HatContext) {
             return;
           }
           if (!await current()) return;
-          ws.send(JSON.stringify({
-            type: 'hello',
-            version: 1,
-            api: apiIdentity,
-            heartbeatMs,
-            bootId: notify.bootId,
-          }));
+          ws.send(JSON.stringify(
+            {
+              type: 'hello',
+              version: 1,
+              api: apiIdentity,
+              heartbeatMs,
+              bootId: notify.bootId,
+            } satisfies EventFrame,
+          ));
           ready = true;
           schedule();
           let checking = false;
@@ -150,7 +155,7 @@ export default async function (request: HatRequest, context: HatContext) {
                 auth && ws.readyState === WebSocket.OPEN &&
                 ws.bufferedAmount === 0
               ) {
-                ws.send(JSON.stringify({ type: 'ping' }));
+                ws.send(JSON.stringify({ type: 'ping' } satisfies EventFrame));
               }
             }).catch(signedOut).finally(() => {
               checking = false;

@@ -1,6 +1,6 @@
-import type { Me, Server } from './types.ts';
+import type { ApiFeature, Me, Server } from './types.ts';
 
-export function hasFeature(server: Server | null, name: string): boolean {
+export function hasFeature(server: Server | null, name: ApiFeature): boolean {
   return server?.api.features.includes(name) ?? false;
 }
 

@@ -1,31 +1,11 @@
+import type { Hat } from '../protocol/admin.ts';
 import { ApiError } from '../protocol/errors.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
 import {
   adminRequest,
   createSettingsRead,
   type SettingsPorts,
 } from './settings-resource.ts';
-
-interface Hat {
-  name: string;
-  state: 'found' | 'loaded' | 'active' | 'failed';
-  isActive: boolean;
-  isPendingRestart: boolean;
-  isSetup: boolean;
-  errors: {
-    phase: string;
-    code: string;
-    message: string;
-    file: string | null;
-  }[];
-  mounts: { folder: string; prefix: string }[];
-  ports: { claimed: number[]; actual: number[] };
-  settings: string[];
-}
-
-interface Hats {
-  hats: Hat[];
-  isRestartRequired: boolean;
-}
 
 export function hatToggleBlocked(
   hat: Pick<Hat, 'name' | 'state' | 'isSetup'>,
@@ -47,15 +27,20 @@ export function createAdminHats(ports: SettingsPorts) {
   function list() {
     return createSettingsRead(
       ports,
-      (signal) => adminRequest<Hats>(ports, right, root, { signal }),
+      (signal) =>
+        adminRequest<ApiResponse<'GET /admin/hats'>>(ports, right, root, {
+          signal,
+        }),
       (changes) => !!changes.hats,
     );
   }
   function rescan() {
-    return adminRequest<Hats>(ports, right, `${root}/rescan`, {
-      method: 'POST',
-      priority: 'interactive',
-    });
+    return adminRequest<ApiResponse<'POST /admin/hats/rescan'>>(
+      ports,
+      right,
+      `${root}/rescan`,
+      { method: 'POST', priority: 'interactive' },
+    );
   }
   function setActive(hat: Hat, isActive: boolean) {
     const blocked = hatToggleBlocked(hat, isActive);
@@ -64,7 +49,7 @@ export function createAdminHats(ports: SettingsPorts) {
         new ApiError(409, { code: 'hat_unavailable', message: blocked }),
       );
     }
-    return adminRequest<{ hat: Hat }>(
+    return adminRequest<ApiResponse<'PUT /admin/hats/{name}/active'>>(
       ports,
       right,
       `${root}/${encodeURIComponent(hat.name)}/active`,

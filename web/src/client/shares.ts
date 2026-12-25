@@ -1,6 +1,7 @@
 import { hasFeature } from '../protocol/capabilities.ts';
 import { ApiError } from '../protocol/errors.ts';
-import type { JsonValue, Me, Server, UserRef } from '../protocol/types.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
+import type { JsonValue, Me, Server, Share } from '../protocol/types.ts';
 import { absoluteHttpUrl, resolveMediaUrl } from '../protocol/urls.ts';
 import {
   collectionPage,
@@ -9,21 +10,8 @@ import {
 } from './collection-reads.ts';
 import { createState } from './state.ts';
 
-export type ShareKind = 'song' | 'album' | 'playlist';
-export interface Share {
-  id: string;
-  url: string;
-  owner: UserRef;
-  kind: ShareKind | 'artist';
-  ids: string[];
-  description: string | null;
-  expiresAtMs: number | null;
-  isDownloadable: boolean;
-  createdAtMs: number;
-  updatedAtMs: number;
-  lastVisitedAtMs: number | null;
-  visitCount: number;
-}
+/** What this client offers to share; the server also lists artist shares. */
+export type ShareKind = Exclude<Share['kind'], 'artist'>;
 export interface ShareFields {
   description: string;
   expiry: string;
@@ -125,7 +113,12 @@ export function createShares(
 
   function open() {
     const page = reads.page<Share>();
-    const read = collectionPage<'shares', Share>(api, path, 'shares', resolve);
+    const read = collectionPage<'GET /shares', 'shares', Share>(
+      api,
+      path,
+      'shares',
+      resolve,
+    );
     void page.start(async (offset, signal) => {
       const at = api.generation;
       try {
@@ -148,7 +141,9 @@ export function createShares(
     if (!available()) throw new Error('Sharing is unavailable.');
     const at = api.generation;
     try {
-      const { data, url } = await api.request<{ share: Share }>(path, {
+      const { data, url } = await api.request<
+        ApiResponse<'POST /shares' | 'PATCH /shares/{id}'> | undefined
+      >(path, {
         method,
         body,
         signal,

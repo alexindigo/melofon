@@ -1,3 +1,4 @@
+import type { ApiResponse } from '../protocol/responses.ts';
 import type { ApiClient } from './api.ts';
 
 const formats = [
@@ -51,7 +52,9 @@ export function createCapabilities(
     });
   }
   async function declare(at: number) {
-    const { data } = await api.request<{ capabilities: unknown }>(
+    const { data } = await api.request<
+      ApiResponse<'GET /me/playback-capabilities'>
+    >(
       '/me/playback-capabilities',
     );
     if (at === api.generation && data.capabilities === null) {

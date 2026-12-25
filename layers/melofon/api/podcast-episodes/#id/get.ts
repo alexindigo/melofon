@@ -8,7 +8,11 @@ export default async function (request: HatRequest, context: HatContext) {
   browseQuery(request, []);
   const row = await context.app.podcasts.episode(request.params.id);
   if (!row) fail(404, 'not_found', 'Episode not found');
-  return catalogResponse(request, '', ['podcast-episode', 1, row.id], {
+  return catalogResponse<'GET /podcast-episodes/{id}'>(request, '', [
+    'podcast-episode',
+    1,
+    row.id,
+  ], {
     episode: await browseArtwork(context).episode(row),
   });
 }

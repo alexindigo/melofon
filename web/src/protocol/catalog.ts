@@ -35,15 +35,24 @@ export interface AlbumDetail extends Album {
   songs: Song[];
 }
 
+export interface Biography {
+  text: string;
+  language: string | null;
+}
+
+export type LocalArtist = Artist & { present: true };
+
+export interface AbsentArtist {
+  present: false;
+  name: string;
+  musicBrainzId: string | null;
+}
+
 export interface ArtistInfo {
-  biography: { text: string; language: string | null } | null;
+  biography: Biography | null;
   musicBrainzId: string | null;
   url: string | null;
-  similarArtists: ((Artist & { present: true }) | {
-    present: false;
-    name: string;
-    musicBrainzId: string | null;
-  })[];
+  similarArtists: (LocalArtist | AbsentArtist)[];
 }
 
 export interface SearchResults {
@@ -56,4 +65,25 @@ export interface FolderResults {
   folder: Folder | null;
   folders: CollectionPage<'folders', Folder>;
   songs: CollectionPage<'songs', Song>;
+}
+
+/** One entry per requested occurrence that exists, in request order. */
+export interface SongBatch {
+  songs: Song[];
+  missingIds: string[];
+}
+
+/** `version` binds the page to one playlist snapshot. */
+export type PlaylistSongs = CollectionPage<'songs', Song> & {
+  /** Absent on servers without playlists-versioned. */
+  version?: number;
+};
+
+export interface CatalogStatistics {
+  songCount: number;
+  videoCount: number;
+  durationMs: number;
+  albumCount: number;
+  artistCount: number;
+  browseArtistCount: number;
 }

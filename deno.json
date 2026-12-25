@@ -21,6 +21,7 @@
     "#melofon/": "./layers/melofon/",
     "#opensubsonic/": "./layers/opensubsonic/",
     "#owntone/": "./layers/owntone/",
+    "#protocol/": "./web/src/protocol/",
     "@duckdb/node-api": "npm:@duckdb/node-api@1.5.5-r.5",
     "@pathfinder/pathfinder": "jsr:@pathfinder/pathfinder@0.2.4",
     "@std/assert": "jsr:@std/assert@1",

@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { browseQuery, offsetLimit } from '#melofon/browse.ts';
 import { proposalFilters, proposalPayload } from '#melofon/proposals.ts';
@@ -25,5 +26,5 @@ export default async function listProposals(
     ),
     ...page,
     total: result.total,
-  };
+  } satisfies SentResponse<'GET /admin/proposals'>;
 }
