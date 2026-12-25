@@ -112,7 +112,7 @@ function fixture() {
   return { account, server, ports, calls, changed, reconnected };
 }
 
-Deno.test('Web proposals require both feature and exact right, retain variant indexes, and return the decision ID', async () => {
+Deno.test('Web proposals require the feature and proposals right, with a legacy plugins fallback', async () => {
   const { account, server, ports, calls } = fixture();
   const admin = createAdminProposals(ports);
   const proposal: Proposal = {
@@ -138,7 +138,7 @@ Deno.test('Web proposals require both feature and exact right, retain variant in
     },
   };
   account.role = 'admin';
-  account.rights.push('admin.plugins');
+  account.rights.push('admin.proposals');
   await assertRejects(() => admin.decide(proposal, 'accept', [1]), ApiError);
   assertEquals(calls, []);
   account.rights.length = 0;
@@ -148,7 +148,7 @@ Deno.test('Web proposals require both feature and exact right, retain variant in
   assert(list.state.error instanceof ApiError);
   assertEquals(calls, []);
   list.dispose();
-  account.rights.push('admin.plugins');
+  account.rights.push('admin.proposals');
   const receipt = { ...proposal, id: 'selection' };
   ports.api.request = <T>(path: string, options?: ApiOptions) => {
     calls.push({ path, options });
@@ -169,6 +169,7 @@ Deno.test('Web proposals require both feature and exact right, retain variant in
   assertEquals((await admin.decide(proposal, 'accept', [1])).id, 'selection');
   assertEquals(calls[0].path, '/admin/proposals/original/accept');
   assertEquals(calls[0].options?.body, { lyricsEntries: [1] });
+  account.rights.splice(0, 1, 'admin.plugins');
   receipt.publication = {
     state: 'pending',
     attempts: 0,

@@ -1,5 +1,5 @@
-import type { JsonValue, Page } from '../protocol/types.ts';
-import { hasFeature } from '../protocol/capabilities.ts';
+import type { JsonValue, Me, Page } from '../protocol/types.ts';
+import { hasFeature, hasRight } from '../protocol/capabilities.ts';
 import { resolveMediaUrl } from '../protocol/urls.ts';
 import type { ApiOptions } from './api.ts';
 import {
@@ -69,7 +69,11 @@ export function proposalLyrics(proposal: Pick<Proposal, 'kind' | 'details'>) {
   });
 }
 
-export const proposalsRight = 'admin.plugins';
+export function proposalsRight(account: Me | null): string {
+  return hasRight(account, 'admin.proposals')
+    ? 'admin.proposals'
+    : 'admin.plugins';
+}
 export const proposalsFeature = 'proposals';
 const publicationFeature = 'proposal-publication-status';
 const root = '/admin/proposals';
@@ -111,7 +115,7 @@ export function createAdminProposals(ports: SettingsPorts) {
   }
 
   async function request<T>(path: string, options: ApiOptions) {
-    requireAdmin(ports, proposalsRight, proposalsFeature);
+    requireAdmin(ports, proposalsRight(ports.account()), proposalsFeature);
     return await ports.api.request<T>(path, options);
   }
 

@@ -4,6 +4,7 @@ import type {
   ServerNowPlaying,
 } from '../protocol/types.ts';
 import type { ApiClient } from './api.ts';
+import { resolvePlaybackArtwork } from './catalog-query.ts';
 import type { EventBus } from './events.ts';
 import { createState, type StateFactory } from './state.ts';
 
@@ -35,10 +36,16 @@ export function createNowPlaying(ports: {
     const current = () => read === request && generation === api.generation;
     store.update({ loading: true, error: null });
     try {
-      const { data } = await api.request<
+      const { data, url } = await api.request<
         Page & { nowPlaying: HouseholdPlayback[]; observedAtMs: number }
       >('/now-playing', { signal: request.signal });
-      if (current()) store.update({ entries: data.nowPlaying });
+      if (current()) {
+        store.update({
+          entries: data.nowPlaying.map((row) =>
+            resolvePlaybackArtwork(row, url)
+          ),
+        });
+      }
     } catch (error) {
       if (current()) store.update({ error });
     } finally {
@@ -60,7 +67,9 @@ export function createNowPlaying(ports: {
   }
 
   const unwatch = ports.events.onChanged((changes) => {
-    if (changes['now-playing']) void refresh();
+    if (
+      changes['now-playing'] || changes.libraries?.aspects.includes('catalog')
+    ) void refresh();
   });
   const unlisten = ports.events.onReconnect(refresh);
 

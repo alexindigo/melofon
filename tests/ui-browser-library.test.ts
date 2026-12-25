@@ -1091,6 +1091,58 @@ async function verifyLocalPlayback(
   }
 }
 
+async function observeSongLookups(
+  tab: Pick<BrowserPage, 'send'>,
+  prefix: string,
+) {
+  await tab.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `(() => {
+      const original = window.fetch;
+      const base = ${q(`${prefix}/api/v1/songs`)};
+      const probe = window.songLookup = { batches: [], details: [] };
+      window.fetch = (input, init) => {
+        const { pathname, searchParams } = new URL(input, location.href);
+        if (pathname === base && searchParams.has('ids')) {
+          probe.batches.push(searchParams.get('ids').split(','));
+        } else if (pathname.startsWith(base + '/') &&
+            !pathname.slice(base.length + 1).includes('/')) {
+          probe.details.push(pathname);
+        }
+        return original(input, init);
+      };
+    })()`,
+  });
+}
+
+async function verifyInlinePlaybackArtwork(page: Browser, prefix: string) {
+  // A cold tab shares the authenticated cookie but not the catalog artwork cache.
+  const tab = await page.openTab();
+  try {
+    await observeSongLookups(tab, prefix);
+    await resize(tab, 1920, 1200);
+    await tab.send('Page.navigate', { url: `${origin}${prefix}/` });
+    await text(tab, '.playback-title', firstSong);
+    await click(tab, openCompact);
+    const cover = '#now-playing .now-playing-track .artwork-cover';
+    const upcoming = '#now-playing .queue-row .artwork-cover';
+    await text(tab, '#now-playing .queue-row', secondSong);
+    await tab.poll(`[${q(cover)}, ${q(upcoming)}].every(selector => {
+      const image = document.querySelector(selector);
+      return image?.naturalWidth > 0 &&
+        new URL(image.src).pathname.startsWith(${
+      q(`${prefix}/api/v1/artwork/song%3A`)
+    });
+    })`);
+    assertEquals(await tab.evaluate('window.songLookup'), {
+      batches: [],
+      details: [],
+    });
+    assertEquals(tab.exceptions, []);
+  } finally {
+    await tab.send('Page.close');
+  }
+}
+
 async function verifyBatchedQueueRestore(
   page: Browser,
   prefix: string,
@@ -1122,24 +1174,7 @@ async function verifyBatchedQueueRestore(
 
   const tab = await page.openTab();
   try {
-    const songsPath = `${prefix}/api/v1/songs`;
-    await tab.send('Page.addScriptToEvaluateOnNewDocument', {
-      source: `(() => {
-        const original = window.fetch;
-        const base = ${q(songsPath)};
-        const probe = window.songLookup = { batches: [], details: [] };
-        window.fetch = (input, init) => {
-          const { pathname, searchParams } = new URL(input, location.href);
-          if (pathname === base && searchParams.has('ids')) {
-            probe.batches.push(searchParams.get('ids').split(','));
-          } else if (pathname.startsWith(base + '/') &&
-              !pathname.slice(base.length + 1).includes('/')) {
-            probe.details.push(pathname);
-          }
-          return original(input, init);
-        };
-      })()`,
-    });
+    await observeSongLookups(tab, prefix);
     await resize(tab, 1920, 1200);
     await tab.send('Page.navigate', { url: `${origin}${prefix}/` });
     await tab.poll(`!!document.querySelector(${q(picker)})`);
@@ -1832,6 +1867,7 @@ for (const prefix of ['', '/music']) {
               appended.items.slice(0, 2).map((item) => item.reference),
               appended.items.slice(2).map((item) => item.reference),
             );
+            await verifyInlinePlaybackArtwork(page, prefix);
             const audioDeadline = Date.now() + 5000;
             while (
               !receiver.sessions.some((session) => session.audioPayloads.length)

@@ -34,7 +34,6 @@ const sections = [
   {
     id: 'proposals',
     title: 'Proposals',
-    rights: [proposalsRight],
     feature: proposalsFeature,
   },
   { id: 'hats', title: 'Protocol Hats', rights: ['admin.hats'] },
@@ -56,8 +55,12 @@ export function SettingsLayout(props: { view?: string; id?: string }) {
       ? undefined
       : personalAllowed().find((item) => item.id === props.view);
   function allowed(section: typeof sections[number]): boolean {
-    return section.rights.some((right) => hasRight(app.account(), right)) &&
-      (!('feature' in section) || app.featureAvailable(section.feature));
+    const account = app.account();
+    if (section.id === 'proposals') {
+      return hasRight(account, proposalsRight(account)) &&
+        app.featureAvailable(section.feature);
+    }
+    return section.rights.some((right) => hasRight(account, right));
   }
   function selected() {
     return sections.find((section) =>

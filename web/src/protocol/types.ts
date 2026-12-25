@@ -154,6 +154,8 @@ export interface PlaybackSong {
   isVideo: boolean;
   streamUrl: string;
   hlsUrl: string | null;
+  /** Absent on older playback endpoints. */
+  artwork?: Artwork | null;
 }
 
 export interface Song extends PlaybackSong {

@@ -1401,7 +1401,7 @@ for (const prefix of ['', '/music']) {
             await see(web, '.settings-account', 'A fixture reader');
             assertEquals(
               await web.evaluate(
-                `!!document.querySelector('.settings-nav h2')`,
+                `!!document.querySelector('.settings-nav h2, .settings-nav a[href="#/settings/proposals"]')`,
               ),
               false,
             );

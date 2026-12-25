@@ -5,15 +5,21 @@ import { ArtworkImage } from '../primitives/ArtworkImage.tsx';
 
 export function PlaybackArtwork(props: {
   media?: QueueItem['reference'];
+  artwork?: Artwork | null;
   size: number;
 }) {
   const { playback, queue } = useApp();
   const [artwork, setArtwork] = createSignal<Artwork | null>(null);
   let slot!: HTMLSpanElement;
   createEffect(
-    () => [props.media, playback().queue, queue.artworkRevision()] as const,
-    ([reference, targetQueue]) => {
+    () =>
+      props.artwork
+        ? undefined
+        : [props.media, playback().queue, queue.artworkRevision()] as const,
+    (fallback) => {
       setArtwork(null);
+      if (!fallback) return;
+      const [reference, targetQueue] = fallback;
       if (!reference) return;
       const controller = new AbortController();
       const observer = new IntersectionObserver((entries) => {
@@ -37,7 +43,7 @@ export function PlaybackArtwork(props: {
   );
   return (
     <span class='playback-artwork' ref={slot}>
-      <ArtworkImage artwork={artwork()} size={props.size} />
+      <ArtworkImage artwork={props.artwork ?? artwork()} size={props.size} />
     </span>
   );
 }
