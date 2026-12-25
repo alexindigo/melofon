@@ -7,6 +7,107 @@ const MP3 =
   'tests/fixtures/library/Fixture Artist/Fixture Album/01 - First Song.mp3';
 let instance: Promise<TagLib> | undefined;
 
+/** Actual v2.3 encodings and sizes, not a v2.4 tag with its header relabeled. */
+export async function olderMp3(
+  path: string,
+  options: {
+    artist?: string;
+    genre?: string;
+    encoding?: 'latin1' | 'utf16';
+    legacy?: boolean;
+    extra?: [string, string][];
+  } = {},
+) {
+  const encode = (text: string) =>
+    options.encoding === 'latin1'
+      ? Buffer.from(text, 'latin1')
+      : Buffer.concat([Buffer.from([255, 254]), Buffer.from(text, 'utf16le')]);
+  const text = (value: string) =>
+    Buffer.concat([
+      Buffer.from([options.encoding === 'latin1' ? 0 : 1]),
+      encode(value),
+    ]);
+  const described = (lang: string, description: string, value: string) =>
+    Buffer.concat([
+      Buffer.from([options.encoding === 'latin1' ? 0 : 1]),
+      Buffer.from(lang),
+      encode(`${description}\0`),
+      encode(value),
+    ]);
+  const frames: [string, Uint8Array][] = [
+    ['TIT2', text('Artist - Song')],
+    ['TPE1', text(options.artist ?? 'AC/DC')],
+    ['TALB', text('Album')],
+    ['TPE2', text('Album Artist')],
+    ['TCON', text(options.genre ?? 'Rock/Pop')],
+    ['TRCK', text('3/12')],
+    ['TPOS', text('1/2')],
+    ['COMM', described('eng', 'Note', 'Keep comment')],
+    ['USLT', described('fra', 'Paroles', 'Keep words')],
+    ['TXXX', text('Keep:custom\0Keep/value')],
+    ...(options.extra ?? []).map(([id, value]): [string, Uint8Array] => [
+      id,
+      text(value),
+    ]),
+  ];
+  const picture = await Deno.readFile(
+    'tests/fixtures/library/Fixture Artist/Fixture Album/cover.jpg',
+  );
+  frames.push([
+    'APIC',
+    Buffer.concat([
+      Buffer.from([0]),
+      Buffer.from('image/jpeg\0\x03\0'),
+      picture,
+    ]),
+  ]);
+  const bodies = frames.map(([id, data]) => {
+    const header = Buffer.alloc(10);
+    header.write(id);
+    header.writeUInt32BE(data.length, 4);
+    return Buffer.concat([header, data]);
+  });
+  const size = bodies.reduce((n, frame) => n + frame.length, 0);
+  const original = Buffer.from(await Deno.readFile(MP3));
+  const start = 10 + original[6] * 2097152 + original[7] * 16384 +
+    original[8] * 128 + original[9];
+  const end = original.subarray(-128, -125).toString() === 'TAG'
+    ? original.length - 128
+    : original.length;
+  const legacy = Buffer.alloc(options.legacy ? 128 : 0);
+  if (options.legacy) {
+    legacy.write('TAG');
+    legacy.write('Legacy title', 3);
+    legacy.write('Legacy artist', 33);
+    legacy.write('Legacy album', 63);
+    legacy.write('1991', 93);
+    legacy.write('Legacy comment', 97);
+    legacy[126] = 3;
+    legacy[127] = 17;
+  }
+  await Deno.mkdir(path.slice(0, path.lastIndexOf('/')), { recursive: true });
+  await Deno.writeFile(
+    path,
+    Buffer.concat([
+      Buffer.from([
+        73,
+        68,
+        51,
+        3,
+        0,
+        0,
+        size >> 21 & 127,
+        size >> 14 & 127,
+        size >> 7 & 127,
+        size & 127,
+      ]),
+      ...bodies,
+      original.subarray(start, end),
+      legacy,
+    ]),
+  );
+}
+
 /** Repository/generated audio only. Nonempty native properties exercise the
  * real dependency, independently of the production text-edit implementation. */
 export async function textFixture(

@@ -22,6 +22,8 @@ import {
 import { pictured } from './helpers/pictured.ts';
 import { eventually } from './helpers/lookup.ts';
 import { vorbisVendor } from './helpers/vorbis-vendor.ts';
+import { olderMp3 } from './helpers/text-tags.ts';
+import { lyricsCollectionHash } from '../src/lyrics.ts';
 
 const MP3 =
   'tests/fixtures/library/Fixture Artist/Fixture Album/01 - First Song.mp3';
@@ -47,6 +49,52 @@ const tags = async (path: string) => {
   const { picture: _picture, ...other } = (await parseFile(path)).common;
   return other;
 };
+
+Deno.test('unify older MP3: slash artist and genre survive the outer cover preservation check', async () => {
+  await setup(async ({ store, root, candidateId }) => {
+    await createDecisions(store).accept(candidateId);
+    const job = (await store.lookups.claimNext('core.unify'))!;
+    await createUnify(store)(job, new AbortController().signal);
+    const path = `${root}/Album/song.mp3`;
+    assertEquals(await pictureBytes(path), [PNG]);
+    assertEquals((await parseFile(path)).common.artists, ['AC/DC']);
+    assertEquals((await parseFile(path)).common.genre, ['Rock/Pop']);
+  }, (root) => olderMp3(`${root}/Album/song.mp3`));
+});
+
+Deno.test('unify older MP3: slash artist and genre survive lyrics and sidecar publication', async () => {
+  await setup(async ({ store, root, albumId }) => {
+    const song = (await store.catalog.getAlbum(albumId))!.songs[0];
+    const entries = [{
+      language: 'eng',
+      synced: false as const,
+      lines: [{ text: 'Chosen words' }],
+    }];
+    const [proposal] = await store.candidates.addCandidates([{
+      entityType: 'song',
+      entityId: song.id,
+      kind: 'lyrics',
+      source: 'fixture',
+      confidence: 'strong',
+      imageHash: await lyricsCollectionHash(entries),
+      imageExt: 'lyrics',
+      libraryId: song.libraryId,
+      origin: 'fixture',
+      details: { lyrics: { entries } },
+    }]);
+    await createDecisions(store).accept(proposal.id);
+    const job = (await store.lookups.claimNext('core.unify'))!;
+    await createUnify(store)(job, new AbortController().signal);
+    const meta = await parseFile(`${root}/Album/song.mp3`);
+    assertEquals(meta.common.artists, ['AC/DC']);
+    assertEquals(meta.common.genre, ['Rock/Pop']);
+    assertEquals(meta.common.lyrics?.[0].text, '[lang:eng]\nChosen words');
+    assertEquals(
+      await Deno.readTextFile(`${root}/Album/song.txt`),
+      '[lang:eng]\nChosen words',
+    );
+  }, (root) => olderMp3(`${root}/Album/song.mp3`));
+});
 
 for (const format of ['flac', 'm4a']) {
   Deno.test(`unify ${format} preserves an original encoder tag from a different tool`, async () => {

@@ -5,7 +5,7 @@ import { Buffer } from 'node:buffer';
 import { access } from 'node:fs/promises';
 import { dirname, extname, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { type IAudioMetadata, parseFile } from 'music-metadata';
+import { parseFile } from 'music-metadata';
 import type { Store } from './store/index.ts';
 import type { Candidate, LocalVersion } from './store/candidates.ts';
 import type { LookupJob } from './store/lookups.ts';
@@ -25,7 +25,7 @@ import { createMedia } from './media.ts';
 import { scopedLog } from './logging.ts';
 import { createReleaseSet, releaseOrThrow } from './releases.ts';
 import { imageHeader } from './image-header.ts';
-import { unchangedTagFacts, writeTags } from './tags.ts';
+import { unchangedFileTags, writeTags } from './tags.ts';
 import {
   createLyrics,
   embeddedLyrics,
@@ -294,11 +294,6 @@ async function unifyArtistPhoto(
   }
 }
 
-/** Compare every parsed tag, including unknown/native tags, with pictures alone removed. */
-function tagFacts(meta: IAudioMetadata) {
-  return unchangedTagFacts(meta, { picture: true });
-}
-
 function signature(stat: Deno.FileInfo) {
   return [stat.dev, stat.ino, stat.size, stat.mtime?.getTime(), stat.mode];
 }
@@ -349,10 +344,6 @@ export async function materializeLyrics(
   };
 }
 
-function nonLyricsTags(meta: IAudioMetadata) {
-  return unchangedTagFacts(meta, { lyrics: true });
-}
-
 async function unifyLyrics(
   store: Store,
   candidate: Candidate,
@@ -362,6 +353,11 @@ async function unifyLyrics(
   const { song, library, entries } = await materializeLyrics(store, candidate);
   const beforeStat = signature(await Deno.stat(song.path));
   const beforeMeta = await parseFile(song.path);
+  const beforeTags = await unchangedFileTags(
+    song.path,
+    { lyrics: true },
+    beforeMeta,
+  );
   const lyrics = createLyrics(store);
   const limit = await lyrics.maxBytes();
   const texts = entries.map(serializeLyrics);
@@ -523,7 +519,10 @@ async function unifyLyrics(
     }
     const afterMeta = await parseFile(temporary);
     if (
-      !isDeepStrictEqual(nonLyricsTags(afterMeta), nonLyricsTags(beforeMeta))
+      !isDeepStrictEqual(
+        await unchangedFileTags(temporary, { lyrics: true }, afterMeta),
+        beforeTags,
+      )
     ) throw new Error('Tag write changed a non-lyrics tag');
     if (
       !sameLyricsVariants(
@@ -762,6 +761,11 @@ export function createUnify(
           pictures.length === 1 &&
           await imageHash(pictures[0].data) === candidate.imageHash
         ) continue;
+        const beforeTags = await unchangedFileTags(
+          song.path,
+          { picture: true },
+          beforeMeta,
+        );
         // A long job can encounter a new local picture since its initial
         // snapshot. Save the current version too before replacing this track.
         for (const picture of pictures) {
@@ -791,7 +795,12 @@ export function createUnify(
           throw new Error('Tag write changed afp/1 fingerprint');
         }
         const afterMeta = await parseFile(temporary);
-        if (!isDeepStrictEqual(tagFacts(afterMeta), tagFacts(beforeMeta))) {
+        if (
+          !isDeepStrictEqual(
+            await unchangedFileTags(temporary, { picture: true }, afterMeta),
+            beforeTags,
+          )
+        ) {
           throw new Error('Tag write changed a non-picture tag');
         }
         if (

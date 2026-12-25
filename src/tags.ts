@@ -14,6 +14,13 @@ import {
 } from 'music-metadata';
 import { createMedia } from './media.ts';
 import type { TextField, TextTags } from './cleanup-rules.ts';
+import {
+  canonicalId3Text,
+  id3CommonKeys,
+  id3TagSize,
+  type Id3TextFrame,
+  storedId3Text,
+} from './id3-text.ts';
 
 export interface TagLyrics {
   text: string;
@@ -146,7 +153,7 @@ const changed = (id: string, change: ChangedFields) =>
 /** Full property map, not the handful of commonly projected fields. */
 async function properties(
   path: string,
-  change: TagChange,
+  change: ChangedFields,
   meta: IAudioMetadata,
 ) {
   using file = await openTagFile(path);
@@ -196,8 +203,17 @@ function describedLyricsProperties(meta: Pick<IAudioMetadata, 'native'>) {
 
 /** Keep duplicate native entries too. Tag family versions may change (v2.3 to
  * v2.4), but no unrelated parsed tag may be added, removed or changed. */
-export function unchangedTagFacts(meta: IAudioMetadata, change: ChangedFields) {
+export function unchangedTagFacts(
+  meta: IAudioMetadata,
+  change: ChangedFields,
+  textFrames: Id3TextFrame[] = [],
+) {
   const common = { ...meta.common };
+  for (const frame of textFrames) {
+    for (const key of id3CommonKeys(frame)) {
+      delete (common as Record<string, unknown>)[key];
+    }
+  }
   if (change.picture) delete common.picture;
   if (change.lyrics) delete common.lyrics;
   for (const field of Object.keys(change.text ?? {}) as TextField[]) {
@@ -218,9 +234,70 @@ export function unchangedTagFacts(meta: IAudioMetadata, change: ChangedFields) {
   return {
     common,
     tool: meta.format.tool,
-    native: Object.values(meta.native).flat()
+    native: Object.entries(meta.native).flatMap(([family, tags]) =>
+      /^ID3v2\.[34]$/.test(family)
+        ? tags.filter((tag) =>
+          !textFrames.some((frame) =>
+            tag.id === frame.id || tag.id.startsWith(`${frame.id}:`)
+          )
+        )
+        : tags
+    )
       .filter((tag) => !changed(tag.id, change))
       .map((tag) => JSON.stringify(tag)).sort(),
+  };
+}
+
+/** One preservation contract for the writer and the outer publication checks.
+ * MP3 text is decoded from disk, before either reader can split or upgrade it. */
+export async function unchangedFileTags(
+  path: string,
+  change: ChangedFields,
+  meta: IAudioMetadata,
+  knownFormat?: string,
+) {
+  const format = knownFormat ?? await readTextTagFormat(path);
+  if (format !== 'MP3') return unchangedTagFacts(meta, change);
+  const textFrames: Id3TextFrame[] = [];
+  const text: ReturnType<typeof canonicalId3Text>[] = [];
+  {
+    using file = await Deno.open(path, { read: true });
+    const fileSize = (await file.stat()).size;
+    let offset = 0;
+    // Several ID3 tags may precede the audio. Cover all of them before
+    // replacing their parser projections; a hidden second tag cannot disappear.
+    while (offset < fileSize) {
+      const header = new Uint8Array(10);
+      let read = 0;
+      while (read < header.length) {
+        const count = await file.read(header.subarray(read));
+        if (count === null) break;
+        read += count;
+      }
+      const size = id3TagSize(header.subarray(0, read));
+      if (size === undefined) break;
+      if (size > fileSize - offset) throw new Error('Truncated ID3 tag');
+      const tag = new Uint8Array(size);
+      tag.set(header);
+      for (let at = 10; at < size;) {
+        const count = await file.read(tag.subarray(at));
+        if (count === null) throw new Error('Truncated ID3 tag');
+        at += count;
+      }
+      const frames = storedId3Text(tag);
+      textFrames.push(...frames);
+      const facts = canonicalId3Text(
+        frames.filter((frame) => !changed(frame.id, change)),
+        header[3],
+      );
+      if (Object.keys(facts).length) text.push(facts);
+      offset += size;
+    }
+  }
+  return {
+    facts: unchangedTagFacts(meta, change, textFrames),
+    text,
+    frames: await nativeFrames(path, change, meta, textFrames.length !== 0),
   };
 }
 
@@ -346,8 +423,9 @@ async function assertTextValues(path: string, expected?: Partial<TextTags>) {
 
 async function nativeFrames(
   path: string,
-  change: TagChange,
+  change: ChangedFields,
   meta: IAudioMetadata,
+  textCovered = false,
 ) {
   using file = await openTagFile(path);
   const parsed = new Set(
@@ -356,6 +434,9 @@ async function nativeFrames(
   return file.getFormat() === 'MP3'
     ? file.getId3v2Frames().filter((frame) =>
       !changed(frame.id, change) &&
+      !(textCovered &&
+        (/^T[A-Z0-9]{3}$/.test(frame.id) ||
+          ['COMM', 'USLT', 'IPLS'].includes(frame.id))) &&
       ![...parsed].some((id) =>
         id === frame.id || id.startsWith(`${frame.id}:`)
       )
@@ -578,6 +659,12 @@ export function createTagWriter(options: { editCopy?: typeof editCopy } = {}) {
     const beforeMeta = await parseFile(path);
     await assertTextValues(path, change.expectedText);
     const beforeProperties = await properties(path, change, beforeMeta);
+    const beforeFacts = await unchangedFileTags(
+      path,
+      change,
+      beforeMeta,
+      beforeProperties.format,
+    );
     if (change.text && !canRestoreEmptyTextTag(beforeProperties.format)) {
       const text = await readTextTags(path);
       if (
@@ -586,7 +673,6 @@ export function createTagWriter(options: { editCopy?: typeof editCopy } = {}) {
         )
       ) throw new Error('This format cannot restore an empty before value');
     }
-    const beforeFrames = await nativeFrames(path, change, beforeMeta);
     const beforeHash = await textTagFileHash(path);
     if (
       change.restoreText &&
@@ -629,14 +715,14 @@ export function createTagWriter(options: { editCopy?: typeof editCopy } = {}) {
         !isDeepStrictEqual(
           await properties(temporary, change, afterMeta),
           beforeProperties,
-        ) ||
-        !isDeepStrictEqual(
-          unchangedTagFacts(afterMeta, change),
-          unchangedTagFacts(beforeMeta, change),
-        ) ||
-        !isDeepStrictEqual(
-          await nativeFrames(temporary, change, afterMeta),
-          beforeFrames,
+        ) || !isDeepStrictEqual(
+          await unchangedFileTags(
+            temporary,
+            change,
+            afterMeta,
+            beforeProperties.format,
+          ),
+          beforeFacts,
         )
       ) throw new Error('Tag write changed an unrelated tag');
       verifyRequested(afterMeta, change, mp3);
