@@ -24,6 +24,7 @@ import { profileFromService } from '../src/boots/airplay-profile.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import { renderScheduledAudio } from './helpers/raop-scheduled-consumer.ts';
 import { traceTimelineAudio } from './helpers/raop-timeline-audio.ts';
+import { captureLogs } from './helpers/logging.ts';
 import type { State } from '../src/state.ts';
 
 const media: QueueMedia = {
@@ -56,6 +57,14 @@ function test(name: string, fn: () => Promise<void>) {
     fn,
   });
 }
+async function nextRead(
+  playback: ReturnType<typeof createPlayback>,
+  after: PlaybackSource,
+) {
+  const next = await playback.prepareNextSource(after);
+  assert(next.status === 'read');
+  return next.read;
+}
 async function core(
   options: {
     repeat?: RepeatMode;
@@ -68,6 +77,7 @@ async function core(
     state?: Pick<State, 'declare' | 'getTyped'>;
     shuffle?: ShuffleSettings['method'];
     startAt?: number;
+    log?: Parameters<typeof createPlayback>[0]['log'];
   } = {},
 ) {
   const player = createPlayer({
@@ -88,6 +98,7 @@ async function core(
     resolveQueueReference: options.resolve,
     persistence: options.persistence,
     state: options.state,
+    log: options.log,
   });
   const detach = playback.attachSink(options.sink);
   const entries = await playback.queueAddSources(
@@ -109,8 +120,7 @@ async function core(
     identity().epoch,
   )!;
   const next = async (after = primary) => {
-    const read = await playback.prepareNextSource(after);
-    assert(read);
+    const read = await nextRead(playback, after);
     assert(playback.admitSource(read));
     const mapped = playback.bindSource(
       read.source,
@@ -194,8 +204,7 @@ test('queue move returns the occurrence at its actual position even for a clampe
 test('Melofon repeat-all discards an edited preview and publishes the exact prepared round', async () => {
   const f = await core({ shuffle: 'melofon', repeat: 'all', startAt: 2 });
   try {
-    const first = await f.playback.prepareNextSource(f.primary);
-    assert(first);
+    const first = await nextRead(f.playback, f.primary);
     const order = f.playback.queueView().items.map(({ id }) => id);
     await f.playback.queueMove(order[0], 1);
     assert(first.source.signal.aborted);
@@ -216,10 +225,10 @@ test('Melofon repeat-all discards an edited preview and publishes the exact prep
 test('Random singleton growth revokes its repeated successor and then promotes the added entry', async () => {
   const f = await core({ shuffle: 'random', items: [media] });
   try {
-    const old = await f.playback.prepareNextSource(f.primary);
-    assertEquals(old?.source.entryId, f.entries[0].id);
+    const old = await nextRead(f.playback, f.primary);
+    assertEquals(old.source.entryId, f.entries[0].id);
     const [added] = await f.playback.queueAddSources([media]);
-    assert(old?.source.signal.aborted);
+    assert(old.source.signal.aborted);
     const next = await f.next();
     assertEquals(next.source.entryId, added.id);
     f.sealed(f.primary);
@@ -394,7 +403,9 @@ test('Random consume keeps the prepared B to C transition and exhausts the final
     f.sealed(f.primary);
     f.sealed(b.source);
     f.sealed(c.source);
-    assertEquals(await f.playback.prepareNextSource(c.source), null);
+    assertEquals(await f.playback.prepareNextSource(c.source), {
+      status: 'end',
+    });
     assert(f.playback.finishSources(c.source));
     await f.complete(f.primary, f.mapping);
     assertEquals(
@@ -491,6 +502,82 @@ test('final exhaustion waits for the final native completion, not read EOF', asy
     await f.complete(c.source, c.mapping);
     assertEquals(f.player.status().state, 'stop');
     assertEquals(f.player.status().current, null);
+  } finally {
+    await f.close();
+  }
+});
+for (const consume of [false, true]) {
+  test(`a refused successor stops playback before it (consume=${consume})`, async () => {
+    const capture = captureLogs();
+    const f = await core({ consume, log: capture.log });
+    const refusals = () =>
+      capture.records().filter((r) => r.event === 'successor_unavailable');
+    try {
+      const b = await f.next();
+      f.sealed(f.primary);
+      f.sealed(b.source);
+      assert(f.playback.stopAfterSource(b.source, 'unauthorized'));
+      await f.complete(f.primary, f.mapping);
+      assertEquals(f.player.status().current?.id, b.source.entryId);
+      assertEquals(f.player.status().state, 'play', 'B still has its tail');
+      assertEquals(refusals(), []);
+      await f.complete(b.source, b.mapping);
+      const stopped = f.player.status();
+      assertEquals(stopped.state, 'pause');
+      assert(stopped.stoppedAtBookmark);
+      assertEquals(stopped.current?.id, f.entries[2].id);
+      assertEquals(stopped.itemProgressMs, 0);
+      assertEquals(f.playback.queueView().items.length, consume ? 1 : 3);
+      assertEquals(f.playback.lastCommand()?.kind, 'stop');
+      await f.playback.advanceEnded();
+      assertEquals(
+        refusals().map(({ entry, reason }) => ({ entry, reason })),
+        [{ entry: String(f.entries[2].id), reason: 'unauthorized' }],
+      );
+      await f.playback.play();
+      assertEquals(f.player.status().state, 'play');
+      assertEquals(f.player.status().current?.id, f.entries[2].id);
+    } finally {
+      await f.close();
+    }
+  });
+}
+test('a newer command takes over from a refused successor', async () => {
+  const capture = captureLogs();
+  const f = await core({ log: capture.log });
+  try {
+    const b = await f.next();
+    f.sealed(f.primary);
+    f.sealed(b.source);
+    assert(f.playback.stopAfterSource(b.source, 'unauthorized'));
+    await f.complete(f.primary, f.mapping);
+    await f.playback.setRepeat('all');
+    const completed = f.complete(b.source, b.mapping);
+    await f.playback.advanceEnded();
+    await completed;
+    assertEquals(f.player.status().state, 'play');
+    assertEquals(f.player.status().current?.id, f.entries[2].id);
+    assertEquals(
+      capture.records().filter((r) => r.event === 'successor_unavailable'),
+      [],
+    );
+  } finally {
+    await f.close();
+  }
+});
+test('a refusal before any prepared input leaves the ordinary transition in charge', async () => {
+  const f = await core();
+  try {
+    f.sealed(f.primary);
+    assertEquals(
+      f.playback.stopAfterSource(f.primary, 'unauthorized'),
+      false,
+    );
+    const completed = f.complete(f.primary, f.mapping);
+    await f.playback.advanceEnded();
+    await completed;
+    assertEquals(f.player.status().state, 'play');
+    assertEquals(f.player.status().current?.id, f.entries[1].id);
   } finally {
     await f.close();
   }
@@ -736,8 +823,7 @@ test('refreshed future facts publish only with the matching scheduled incarnatio
 test('future bindings cannot escape the primary stream or epoch', async () => {
   const f = await core();
   try {
-    const read = await f.playback.prepareNextSource(f.primary);
-    assert(read);
+    const read = await nextRead(f.playback, f.primary);
     assert(f.playback.admitSource(read));
     assertEquals(f.playback.bindSource(read.source, 2n, 1n), null);
     assertEquals(f.playback.bindSource(read.source, 1n, 2n), null);

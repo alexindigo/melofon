@@ -34,6 +34,7 @@ import { createOperationScope } from './operations.ts';
 import { abortable } from './net-address.ts';
 import {
   createSourcePlanOwner,
+  type PreparationState,
   type SourcePreparation,
 } from './playback-source-plan.ts';
 import { type CommandHandle, createCommandLane } from './command-authority.ts';
@@ -112,6 +113,16 @@ export interface PlaybackRead {
   readonly source: PlaybackSource;
   readonly entry: QueueEntry;
 }
+
+/** Why a successor cannot be read: no command authorizes its preparation, or
+ * it was superseded and nothing has changed since. */
+export type SuccessorRefusal = 'unauthorized' | 'superseded';
+export type NextSource =
+  | { readonly status: 'read'; readonly read: PlaybackRead }
+  /** Nothing follows. */
+  | { readonly status: 'end' }
+  /** A successor exists, but may not be prepared in the current state. */
+  | { readonly status: 'unavailable'; readonly reason: SuccessorRefusal };
 
 type PlannedOccurrence =
   | { kind: 'existing'; entryId: number; media: QueueMedia }
@@ -332,9 +343,9 @@ export interface Playback {
   attachSink(sink?: PlaybackSink): () => void;
   openSource(entryId: number, generation: number): PlaybackSource | null;
   /** Resolve the next ordered read without changing public current. */
-  prepareNextSource(
-    after: PlaybackSource,
-  ): PlaybackRead | null | Promise<PlaybackRead | null>;
+  prepareNextSource(after: PlaybackSource): NextSource | Promise<NextSource>;
+  /** What preparing the source after this one depends on right now. */
+  preparationState(after: PlaybackSource): PreparationState;
   admitSource(read: PlaybackRead): boolean;
   sourceAccepted(source: PlaybackSource, frames: bigint): boolean;
   /** Bind an admitted incoming head before its overlap mix enters native input.
@@ -348,6 +359,9 @@ export interface Playback {
   ): readonly bigint[] | null;
   /** Reader has established final exhaustion, separately from decoder EOF. */
   finishSources(after: PlaybackSource): boolean;
+  /** Reader may not prepare the existing successor. Playback stops before it
+   * once this source has completed, unless a newer command takes over. */
+  stopAfterSource(after: PlaybackSource, reason: SuccessorRefusal): boolean;
   /** Core read/preparation and scheduled-playing incarnations, never hat state. */
   sourcePlanView(): {
     reading: PlaybackSource | null;
@@ -468,6 +482,11 @@ export function createPlayback(deps: {
   let continuous = false;
   let continuousGeneration = -1;
   let inputEnded: PlaybackSource | null = null;
+  let refused: {
+    after: PlaybackSource;
+    reason: SuccessorRefusal;
+    command: CommandHandle | undefined;
+  } | undefined;
   let reanchoring: {
     generation: number;
     position: Promise<number>;
@@ -736,9 +755,11 @@ export function createPlayback(deps: {
     pendingStart = undefined;
     return commands.submit();
   };
-  const cancelStart = (expected = commands.capture()) => {
-    expected?.cancel();
-    if (pendingStart === expected) pendingStart = undefined;
+  // A completed start stays the authority for its natural successors. Callers
+  // name what they revoke: `pendingStart`, or the lane's current command.
+  const cancelStart = (command: CommandHandle | undefined) => {
+    command?.cancel();
+    if (pendingStart === command) pendingStart = undefined;
   };
   const targetKey = () =>
     JSON.stringify(
@@ -998,16 +1019,16 @@ export function createPlayback(deps: {
       const key = targetKey();
       if (key !== targets) {
         targets = key;
-        cancelStart();
+        cancelStart(pendingStart);
       }
       if (pendingStart && deps.targets && !deps.targets.hasPlaybackTarget()) {
-        cancelStart();
+        cancelStart(pendingStart);
       }
       if (
         deps.targets && player.status().state === 'play' &&
         !deps.targets.hasPlaybackTarget()
       ) {
-        cancelStart();
+        cancelStart(commands.capture());
         pauseAtCutoff();
         record('pause', undefined, {
           kind: 'internal',
@@ -1252,6 +1273,32 @@ export function createPlayback(deps: {
   };
   const afterMutation = <T>(result: T): T | Promise<T> =>
     reanchoring ? reanchoring.ready.then(() => result) : result;
+  // The boundary was reached without a start being allowed. Keep the queue
+  // position: Play starts the successor that could not be prepared.
+  const stopBeforeSuccessor = (
+    plan: SuccessorPlan,
+    reason: SuccessorRefusal,
+  ) => {
+    const result = player.applySuccessor(plan);
+    if (result === 'none') return;
+    player.pause('stop');
+    continuous = false;
+    inputEnded = null;
+    refused = undefined;
+    log.event('successor_unavailable', {
+      entry: plan.entryId!,
+      reason,
+    });
+    record(
+      'stop',
+      undefined,
+      { kind: 'internal', via: 'successor-unavailable' },
+      'stop',
+    );
+    if (result === 'player+queue') flushQueue();
+    else flushState();
+    emit(result === 'player+queue' ? ['queue', 'player'] : ['player']);
+  };
   const advanceContinuous = () => {
     if (!continuous) return false;
     reconcileFuture();
@@ -1260,6 +1307,13 @@ export function createPlayback(deps: {
       if (!record) {
         if (inputEnded !== sourcePlans.playing) return true;
         const plan = successorPlan('natural');
+        if (
+          plan && plan.entryId !== null && refused?.after === inputEnded &&
+          refused.command === commands.capture()
+        ) {
+          stopBeforeSuccessor(plan, refused.reason);
+          return true;
+        }
         if (!plan || plan.entryId !== null) {
           // Input exhaustion was committed before this later addition. The
           // completed primary still owns its full native tail; hand the new
@@ -1692,7 +1746,7 @@ export function createPlayback(deps: {
       outcome !== 'eof' || view.current?.facts.kind === 'web' &&
         view.current.facts.mode !== 'finite'
     ) {
-      cancelStart();
+      cancelStart(commands.capture());
       if (view.current?.facts.kind === 'web') {
         failedSources.add(view.current.id);
         failedSource = source;
@@ -1858,25 +1912,36 @@ export function createPlayback(deps: {
         detach();
       };
     },
+    preparationState: (after) => ({
+      command: commands.capture(),
+      generation: player.status().generation,
+      plan: successorPlan('natural', after),
+    }),
     prepareNextSource: (after) =>
-      operations.runImmediate(() => {
+      operations.runImmediate((): NextSource | Promise<NextSource> => {
         requireOpen();
         const tail = sourcePlans.admitted.at(-1)?.source ?? sourcePlans.playing;
+        const plan = tail === after && ownsSource(after)
+          ? successorPlan('natural', after)
+          : null;
+        if (!plan) return { status: 'unavailable', reason: 'superseded' };
         const command = commands.capture();
-        if (
-          tail !== after || !ownsSource(after) || !command?.isCurrent()
-        ) return null;
-        const plan = successorPlan('natural', after);
-        if (!plan) return null;
+        if (!command?.isCurrent()) {
+          return plan.entryId === null
+            ? { status: 'end' }
+            : { status: 'unavailable', reason: 'unauthorized' };
+        }
         const record = sourcePlans.prepare(plan, command, after);
-        const resolved = (selected: Awaited<SourcePreparation['ready']>) => {
+        const resolved = (
+          selected: Awaited<SourcePreparation['ready']>,
+        ): NextSource => {
           if (!sourcePlans.validate(record)) {
             throw new PlaybackError(
               'playback_cancelled',
               'Read source superseded',
             );
           }
-          if (!selected) return null;
+          if (!selected) return { status: 'end' };
           const read = Object.freeze({
             source: selected.source,
             entry: Object.freeze({
@@ -1885,7 +1950,7 @@ export function createPlayback(deps: {
             }),
           });
           reads.set(read, record);
-          return read;
+          return { status: 'read', read };
         };
         return record.ready instanceof Promise
           ? record.ready.then(resolved)
@@ -1936,6 +2001,17 @@ export function createPlayback(deps: {
       ) return false;
       if (!continuous) continuousGeneration = player.status().generation;
       continuous = true;
+      inputEnded = after;
+      advanceContinuous();
+      return true;
+    },
+    stopAfterSource(after, reason) {
+      // Without input prepared ahead, the ordinary transition owns the boundary.
+      if (!continuous || !ownsSource(after)) return false;
+      sourcePlans.discardFuture(
+        sourcePlans.admitted.findIndex(({ source }) => source === after) + 1,
+      );
+      refused = { after, reason, command: commands.capture() };
       inputEnded = after;
       advanceContinuous();
       return true;
@@ -2874,7 +2950,7 @@ export function createPlayback(deps: {
       // Fence intake before cancellation can synchronously reenter the player.
       const settled = operations.close();
       const prepared = sourcePlans.close();
-      cancelStart();
+      cancelStart(commands.capture());
       cancelAdditions();
       activeReservation?.release();
       activeReservation = undefined;

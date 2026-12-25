@@ -1,7 +1,16 @@
 // One bounded, ordered reader per transport epoch. Core chooses every successor;
 // a completed decoder releases input, not the playing cursor or its sink gate.
 import { createOperationScope } from './operations.ts';
-import type { Playback, PlaybackRead } from './playback.ts';
+import type {
+  NextSource,
+  Playback,
+  PlaybackRead,
+  SuccessorRefusal,
+} from './playback.ts';
+import {
+  mayPrepareAgain,
+  type PreparationState,
+} from './playback-source-plan.ts';
 import type { PlaybackSource } from './player.ts';
 import type { PlaybackSources } from './playback-source.ts';
 import type { QueueEntry } from './queue-source.ts';
@@ -232,40 +241,72 @@ export function createPlaybackReader(deps: {
       await pcm.completion;
     }
   };
-  const future = (after: PlaybackSource) =>
+  type Successor =
+    | {
+      status: 'read';
+      read: PlaybackRead;
+      mapping: TimelineSource;
+      input: Acquired;
+    }
+    /** Preparation failed: the queue owns this failure at the due boundary. */
+    | { status: 'failed'; error: unknown }
+    | { status: 'end' }
+    | { status: 'unavailable'; reason: SuccessorRefusal }
+    /** This reader no longer owns the outgoing source. */
+    | { status: 'closed' };
+  // The state each source's successor was last prepared in. Every attempt goes
+  // through `future`, so none is repeated until that state has changed.
+  const attempts = new WeakMap<PlaybackSource, PreparationState>();
+  const mayPrepareAfter = (after: PlaybackSource) =>
+    mayPrepareAgain(attempts.get(after), playback.preparationState(after));
+  const future = (after: PlaybackSource): Promise<Successor> =>
     operations.run(async () => {
       while (owns(after)) {
-        let read: PlaybackRead | null;
+        const state = playback.preparationState(after);
+        if (!mayPrepareAgain(attempts.get(after), state)) {
+          return { status: 'unavailable', reason: 'superseded' };
+        }
+        attempts.set(after, state);
+        let next: NextSource;
         try {
-          read = await playback.prepareNextSource(after);
+          next = await playback.prepareNextSource(after);
         } catch (error) {
-          if (!owns(after)) return null;
+          if (!owns(after)) return { status: 'closed' };
           if (
             error instanceof Error && 'code' in error &&
             error.code === 'playback_cancelled'
           ) continue;
           // Preparation has its own retained failure. The due transition applies
           // existing source policy after A's native completion, never at read EOF.
-          return { preparationFailed: true as const, error };
+          return { status: 'failed', error };
         }
-        if (!live() || !read) return null;
+        if (!live()) return { status: 'closed' };
+        if (next.status !== 'read') return next;
+        const { read } = next;
         if (!playback.admitSource(read)) continue;
         continuous = true;
         const mapping = bind(read);
-        if (!mapping) return null;
+        if (!mapping) return { status: 'unavailable', reason: 'superseded' };
         try {
           const input = await acquire(read);
           if (input && finite(read.entry)) prefetch(input, requestedFrames());
-          return { read, mapping, input };
-        } catch (error) {
+          return { status: 'read', read, mapping, input };
+        } catch {
           if (owns(read.source)) {
             playback.reportSourceOutcome(read.source, 'decode-error');
           }
-          return { read, mapping, input: null, error };
+          return { status: 'read', read, mapping, input: null };
         }
       }
-      return null;
+      return { status: 'closed' };
     });
+  const discard = async (next: Extract<Successor, { status: 'read' }>) => {
+    try {
+      if (next.input) await releaseInput(next.input.pcm);
+    } catch (error) {
+      deps.sourceCleanupFailed(next.read.entry, error);
+    }
+  };
   const observeCompletion = (
     source: PlaybackSource,
     mapping: TimelineSource,
@@ -599,7 +640,7 @@ export function createPlaybackReader(deps: {
       | { body: Body; end: End }
       | undefined;
     try {
-      while (live()) {
+      boundaries: while (live()) {
         if (!owns(read.source)) {
           if (!handoff || !owns(handoff.body.read.source)) return;
           try {
@@ -617,7 +658,7 @@ export function createPlaybackReader(deps: {
         // Preparation and one incoming head run concurrently with the outgoing
         // decoder, while the core keeps public current at the playing cursor.
         let pendingReady = false;
-        let successor: Awaited<ReturnType<typeof future>> = null;
+        let successor: Successor | undefined;
         const pending = natural(read.entry)
           ? future(read.source).then((next) => {
             pendingReady = true;
@@ -646,7 +687,7 @@ export function createPlaybackReader(deps: {
                 ) return false;
                 if (!pendingReady && pending) return pending;
                 if (
-                  !successor || 'preparationFailed' in successor ||
+                  successor?.status !== 'read' ||
                   successor.read.source.signal.aborted ||
                   !finite(successor.read.entry)
                 ) return false;
@@ -730,14 +771,20 @@ export function createPlaybackReader(deps: {
             if (!await plain()) return;
           }
         }
-        let next = await pending;
-        // EOF may follow an earlier exhausted prefetch and a later ordinary
-        // append. Recheck that relationship before committing final input end.
-        if (!next && !continuous && natural(read.entry) && owns(read.source)) {
-          next = await future(read.source);
-        }
+        let next: Successor = pending ? await pending : { status: 'end' };
         for (;;) {
-          if (next && 'preparationFailed' in next) {
+          if (!live()) return;
+          if (!owns(read.source)) {
+            // An edit withdrew this source before it was committed. Its
+            // successor went with it; an owned handoff resumes from its seal.
+            if (next.status === 'read') await discard(next);
+            continue boundaries;
+          }
+          if (next.status === 'closed') {
+            next = await future(read.source);
+            continue;
+          }
+          if (next.status === 'failed') {
             // The failure is retained, but its queue relationship can have
             // changed while the outgoing reader was finishing cleanup.
             if (!playback.finishSources(read.source)) {
@@ -747,26 +794,34 @@ export function createPlaybackReader(deps: {
             await endInput();
             return;
           }
-          if (live() && next?.read.source.signal.aborted && owns(read.source)) {
-            try {
-              if (next.input) await releaseInput(next.input.pcm);
-            } catch (error) {
-              deps.sourceCleanupFailed(next.read.entry, error);
-            }
-            next = await future(read.source);
-            continue;
-          }
-          if (!live()) return;
-          if (!next) {
+          if (next.status === 'end') {
+            // EOF may follow an earlier exhausted prefetch and a later ordinary
+            // append. Recheck that relationship before committing input end.
             if (
-              continuous && natural(read.entry) &&
-              !playback.finishSources(read.source)
+              natural(read.entry) &&
+              (continuous
+                ? !playback.finishSources(read.source)
+                : mayPrepareAfter(read.source))
             ) {
               next = await future(read.source);
               continue;
             }
             await endInput();
             return;
+          }
+          if (next.status === 'unavailable') {
+            if (mayPrepareAfter(read.source)) {
+              next = await future(read.source);
+              continue;
+            }
+            playback.stopAfterSource(read.source, next.reason);
+            await endInput();
+            return;
+          }
+          if (next.read.source.signal.aborted) {
+            await discard(next);
+            next = await future(read.source);
+            continue;
           }
           if (!next.input) {
             // Its failure is due-only core policy. End the healthy prefix so its

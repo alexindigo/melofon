@@ -18,6 +18,28 @@ type PreparedSource = {
   refreshed: boolean;
 } | null;
 
+/** Everything the outcome of preparing one successor depends on. */
+export interface PreparationState {
+  readonly command: CommandHandle | undefined;
+  readonly generation: number;
+  readonly plan: SuccessorPlan | null;
+}
+
+/** Whether a source may be prepared again. Repeating an attempt in the state it
+ * was already made in has the same outcome, so a caller would never stop. */
+export function mayPrepareAgain(
+  attempted: PreparationState | undefined,
+  state: PreparationState,
+): boolean {
+  if (
+    !attempted || attempted.command !== state.command ||
+    attempted.generation !== state.generation
+  ) return true;
+  if (!attempted.plan || !state.plan) return attempted.plan !== state.plan;
+  return attempted.plan.revision !== state.plan.revision ||
+    !reconcilePlaybackSuccessor(attempted.plan, state.plan, null);
+}
+
 export interface SourcePreparation {
   readonly plan: SuccessorPlan;
   readonly generation: number;

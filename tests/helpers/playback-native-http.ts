@@ -131,6 +131,8 @@ export async function nativeHttpFixture(options: {
   storeDir?: string;
   restore?: boolean;
   targetChecks?: boolean;
+  /** Hold a start before it commits. Needs `targetChecks`. */
+  preparePlayback?: () => Promise<void>;
   completionPublication?: () => Promise<void>;
   /** Hold reader progress independently of direct reads from `native`. */
   beforeProgress?: (source: bigint) => Promise<void>;
@@ -549,7 +551,8 @@ export async function nativeHttpFixture(options: {
         },
         targets: options.targetChecks
           ? () => ({
-            preparePlayback: () => Promise.resolve(),
+            preparePlayback: () =>
+              options.preparePlayback?.() ?? Promise.resolve(),
             hasPlaybackTarget: () => outputs.list().some((o) => o.selected),
           })
           : undefined,

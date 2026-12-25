@@ -1715,8 +1715,10 @@ Deno.test('queue move HTTP returns its committed entry after a concurrent clear'
       home.playerView().generation,
     );
     assert(primary && home.bindSource(primary, 1n, 1n));
-    const next = await home.prepareNextSource(primary);
-    assert(next && home.admitSource(next));
+    const prepared = await home.prepareNextSource(primary);
+    assert(prepared.status === 'read');
+    const next = prepared.read;
+    assert(home.admitSource(next));
     assert(home.bindSource(next.source, 1n, 1n));
     assert(home.sourceAccepted(next.source, 353n));
     assert(home.reportSourceOutcome(next.source, 'eof'));
