@@ -49,6 +49,7 @@ async function setup(auto: number | null = 0) {
   let audioBytes = audio;
   let audioStatus = 200;
   let audioType = 'audio/mpeg';
+  let audioBody: (() => ReadableStream<Uint8Array>) | undefined;
   let release: Promise<void> = Promise.resolve();
   let started = Promise.withResolvers<void>();
   const hits: string[] = [];
@@ -94,7 +95,7 @@ async function setup(auto: number | null = 0) {
       }
       started.resolve();
       await release;
-      return new Response(audioBytes, {
+      return new Response(audioBody?.() ?? audioBytes, {
         status: audioStatus,
         headers: { 'content-type': audioType },
       });
@@ -207,6 +208,9 @@ async function setup(auto: number | null = 0) {
       audioBytes = new Uint8Array(bytes);
       audioStatus = status;
       audioType = type;
+    },
+    audioStream(body: () => ReadableStream<Uint8Array>) {
+      audioBody = body;
     },
     hold() {
       const barrier = Promise.withResolvers<void>();
@@ -1452,6 +1456,68 @@ Deno.test('podcast enclosure caps, HTTP failures, invalid audio and hostile file
       const entry of Deno.readDir(`${s.dataDir}/podcasts/${channel.id}`)
     ) names.push(entry.name);
     assertEquals(names, []);
+  } finally {
+    await s.close();
+  }
+});
+
+Deno.test('podcast episode completes when its body outlives the request timeout', async () => {
+  const s = await setup();
+  try {
+    s.feed(feed(item(1), false));
+    const channel = await s.add();
+    const [row] = await s.podcasts.episodes(channel.id);
+    await s.state.set('podcasts.requestTimeoutSeconds', '1');
+    const half = Math.floor(s.audio.length / 2);
+    s.audioStream(() =>
+      new ReadableStream({
+        async start(controller) {
+          controller.enqueue(s.audio.slice(0, half));
+          // Armed after the request's own limit of the same length, so that
+          // limit has always passed before the rest is sent.
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          controller.enqueue(s.audio.slice(half));
+          controller.close();
+        },
+      })
+    );
+    await s.podcasts.download(row.id);
+    await s.podcasts.idle();
+    const result = (await s.podcasts.episode(row.id))!;
+    assertEquals(result.errorMessage, null);
+    assertEquals(result.status, 'completed');
+    assertEquals(result.size, s.audio.length);
+    assertEquals(await Deno.readFile(result.filePath!), s.audio);
+    assertEquals(s.hits.filter((path) => path === '/1.mp3').length, 1);
+  } finally {
+    await s.close();
+  }
+});
+
+Deno.test('podcast episode that stalls mid-body ends in the error state without a file', async () => {
+  const s = await setup();
+  try {
+    s.feed(feed(item(1), false));
+    const channel = await s.add();
+    const [row] = await s.podcasts.episodes(channel.id);
+    await s.state.set('lookups.bodyIdleSeconds', '0.05');
+    s.audioStream(() =>
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(s.audio.slice(0, 1024));
+        },
+      })
+    );
+    await s.podcasts.download(row.id);
+    await s.podcasts.idle();
+    const result = (await s.podcasts.episode(row.id))!;
+    assertEquals(result.status, 'error');
+    assertEquals(result.errorMessage, 'Lookup body idle timed out');
+    assertEquals(result.filePath, null);
+    assertEquals(
+      [...Deno.readDirSync(`${s.dataDir}/podcasts/${channel.id}`)],
+      [],
+    );
   } finally {
     await s.close();
   }

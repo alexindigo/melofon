@@ -2,7 +2,10 @@
 // timeline -> shipping FFI -> scheduled UDP/ALAC receivers. Real-source regions
 // are exact; every extra transport frame has an explicit zero silence range.
 import { assert, assertEquals, assertRejects } from '@std/assert';
-import { nativeHttpFixture } from './helpers/playback-native-http.ts';
+import {
+  holdOccurrenceAppend,
+  nativeHttpFixture,
+} from './helpers/playback-native-http.ts';
 import { concurrentFixture, exact } from './helpers/concurrent-playback.ts';
 import { renderScheduledAudio } from './helpers/raop-scheduled-consumer.ts';
 import {
@@ -280,9 +283,13 @@ for (const action of ['release', 'cancel'] as const) {
 test('held Pause keeps its admission bookmark and resume renders the exact suffix', async () => {
   const flush = Promise.withResolvers<void>();
   const bytes = timelinePcm(44100 * 3 + 137);
+  // Withhold the last second, so the source cannot end before Pause arrives.
+  // The resumed source is a new occurrence and passes through.
+  const tail = holdOccurrenceAppend(1n, 44100n * 2n);
   const f = await nativeHttpFixture({
     pcm: bytes,
     persist: true,
+    append: tail.append,
     receiver: { beforeFlushReply: () => flush.promise },
   });
   try {
@@ -331,6 +338,7 @@ test('held Pause keeps its admission bookmark and resume renders the exact suffi
     await timelineLibraryProof();
   } finally {
     flush.resolve();
+    tail.release();
     await f.close();
   }
 });

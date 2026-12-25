@@ -50,7 +50,12 @@ Deno.test('reader rejection joins its outstanding completion ACK before settling
   const playback = {
     bindSource: () => mapping,
     sourcePlanView: () => ({ playing: source, reading: null }),
-    prepareNextSource: () => null,
+    preparationState: () => ({
+      command: undefined,
+      generation: 1,
+      plan: null,
+    }),
+    prepareNextSource: () => ({ status: 'end' }),
     beginSourceInput: () => () => {},
     sourceAccepted: () => true,
     sourceAudio() {},

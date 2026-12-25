@@ -9,7 +9,10 @@ import type { QueueMedia } from '../src/queue-source.ts';
 import { createPlayback } from '../src/playback.ts';
 import type { NowPlaying } from '../src/nowplaying.ts';
 import { createNotify } from '../src/notify.ts';
-import { createSourcePlanOwner } from '../src/playback-source-plan.ts';
+import {
+  createSourcePlanOwner,
+  mayPrepareAgain,
+} from '../src/playback-source-plan.ts';
 import { createCommandLane } from '../src/command-authority.ts';
 
 Deno.test('successor uses Random picks in order, excluding failed entries', () => {
@@ -264,6 +267,51 @@ Deno.test('replacement source preparation joins a revoked acquisition before ope
     await owner.close();
     player.pause();
   }
+});
+
+Deno.test('a source is prepared again only after the state it was prepared in changed', () => {
+  const { player, plan } = fixture('off', false, 0);
+  const lane = createCommandLane();
+  const state = () => ({
+    command: lane.capture(),
+    generation: player.status().generation,
+    plan: plan('natural'),
+  });
+  assert(mayPrepareAgain(undefined, state()), 'first attempt');
+
+  const command = lane.submit();
+  let attempted = state();
+  const settle = () => {
+    attempted = state();
+    assertEquals(mayPrepareAgain(attempted, state()), false);
+  };
+  settle();
+  command.cancel();
+  assert(mayPrepareAgain(attempted, state()), 'authority was revoked');
+  settle();
+  lane.submit();
+  assert(mayPrepareAgain(attempted, state()), 'a new command was given');
+  settle();
+  player.queueMove(3, 1);
+  assert(mayPrepareAgain(attempted, state()), 'the queue was edited');
+  settle();
+  player.play(1);
+  assert(mayPrepareAgain(attempted, state()), 'another run started');
+  settle();
+
+  const without = { ...attempted, plan: null };
+  assert(mayPrepareAgain(attempted, without), 'the plan was withdrawn');
+  assert(mayPrepareAgain(without, attempted), 'a plan became available');
+  assertEquals(mayPrepareAgain(without, { ...without }), false);
+  const rest = attempted.plan!;
+  assert(
+    mayPrepareAgain(attempted, {
+      ...attempted,
+      plan: { ...rest, repeat: 'all' },
+    }),
+    'the successor relationship changed without a queue revision',
+  );
+  player.pause();
 });
 
 Deno.test('source plan no-I/O readiness stays synchronous across completed acquisitions', async () => {

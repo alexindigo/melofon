@@ -3,6 +3,7 @@ import { pathfinder } from '@pathfinder/pathfinder';
 import {
   type AddressOutcomes,
   attemptAddresses,
+  createDeadline,
   createLookupNetwork,
   preConnectFailure,
   requestFirstReachable,
@@ -115,6 +116,7 @@ async function networkCase(
     state: ReturnType<typeof createState>;
     network: ReturnType<typeof createLookupNetwork>;
     server: Awaited<ReturnType<typeof fixture>>;
+    dir: string;
   }) => Promise<void>,
 ) {
   const dir = await Deno.makeTempDir();
@@ -129,7 +131,7 @@ async function networkCase(
     await state.set('lookups.requestTimeoutSeconds', '0.2');
     await state.set('lookups.bodyIdleSeconds', '0.05');
     await state.set('lookups.requestAttempts', '2');
-    await run({ state, network, server });
+    await run({ state, network, server, dir });
   } finally {
     await server.close();
     await store.close();
@@ -285,6 +287,165 @@ Deno.test('outer cancellation and whole-call budget stop retries, including rate
       'timed out',
     );
     assert(performance.now() - start < 500);
+    assertEquals(server.hits.length, 1);
+  });
+});
+
+/**
+ * A server holds its response on this. The request's own limit of the same
+ * length was armed before the request arrived, so it always expires first.
+ */
+const limitPassed = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+const downloadLimits = { timeoutMs: 500, maxBytes: 10000 };
+const bodyStart = 'HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nab';
+const downloads = (dir: string) =>
+  [...Deno.readDirSync(dir)].map((entry) => entry.name).filter((name) =>
+    name.startsWith('episode')
+  );
+Deno.test('createDeadline keeps its first expiry while running and waits afresh after a stop', async () => {
+  const events: string[] = [];
+  const deadline = createDeadline(50, () => events.push('expired'));
+  deadline.start();
+  const later = limitPassed(50).then(() => events.push('later'));
+  // Restarting the wait here would put the expiry after the later timer.
+  deadline.start();
+  await later;
+  assertEquals(events, ['expired', 'later']);
+
+  events.length = 0;
+  deadline.stop();
+  deadline.start();
+  deadline.stop();
+  await limitPassed(50);
+  assertEquals(events, []);
+
+  deadline.start();
+  await limitPassed(50);
+  assertEquals(events, ['expired']);
+  deadline.stop();
+});
+Deno.test('a file download that keeps progressing outlives its response limit', async () => {
+  await networkCase(async (conn) => {
+    await write(conn, bodyStart);
+    await limitPassed(downloadLimits.timeoutMs);
+    await write(conn, 'cde');
+  }, async ({ network, state, server, dir }) => {
+    await state.set('lookups.requestTimeoutSeconds', '10');
+    await state.set('lookups.bodyIdleSeconds', '10');
+    const result = await network.toFile(
+      authority(),
+      'https://fixture.test/',
+      `${dir}/episode`,
+      downloadLimits,
+    );
+    assertEquals(result.size, 5);
+    assertEquals(await Deno.readTextFile(`${dir}/episode`), 'abcde');
+    assertEquals(downloads(dir), ['episode']);
+    assertEquals(server.hits.length, 1);
+  });
+});
+Deno.test('a file download shares one response limit across redirects when headers never arrive', async () => {
+  await networkCase(async (conn, path) => {
+    if (path !== '/') return await stall(conn);
+    await write(
+      conn,
+      'HTTP/1.1 302 Found\r\nLocation: /silent\r\nContent-Length: 0\r\nConnection: close\r\n\r\n',
+    );
+  }, async ({ network, state, server, dir }) => {
+    await state.set('lookups.requestTimeoutSeconds', '10');
+    await assertRejects(
+      () =>
+        network.toFile(
+          authority(),
+          'https://fixture.test/',
+          `${dir}/episode`,
+          downloadLimits,
+        ),
+      Error,
+      'Lookup request timed out',
+    );
+    assertEquals(server.hits.map((h) => h.path), ['/', '/silent']);
+    assertEquals(downloads(dir), []);
+  });
+});
+Deno.test('a file download that stalls after its response limit fails by the idle limit and leaves no file', async () => {
+  await networkCase(async (conn) => {
+    await write(conn, bodyStart);
+    await limitPassed(downloadLimits.timeoutMs);
+    await write(conn, 'c');
+    await stall(conn);
+  }, async ({ network, state, server, dir }) => {
+    await state.set('lookups.requestTimeoutSeconds', '10');
+    await state.set('lookups.bodyIdleSeconds', '1');
+    await state.set('lookups.requestAttempts', '1');
+    await assertRejects(
+      () =>
+        network.toFile(
+          authority(),
+          'https://fixture.test/',
+          `${dir}/episode`,
+          downloadLimits,
+        ),
+      Error,
+      'body idle timed out',
+    );
+    assertEquals(server.hits.length, 1);
+    assertEquals(downloads(dir), []);
+  });
+});
+Deno.test('a file download retried after a late body failure gets its own response limit', async () => {
+  await networkCase(async (conn, path, hit) => {
+    if (hit % 2 === 0) {
+      return path === '/silent' ? await stall(conn) : await answer(conn);
+    }
+    await write(conn, bodyStart);
+    await limitPassed(downloadLimits.timeoutMs);
+    // Returning drops the connection before the declared length.
+  }, async ({ network, state, server, dir }) => {
+    await state.set('lookups.requestTimeoutSeconds', '10');
+    await state.set('lookups.bodyIdleSeconds', '10');
+    const download = (path: string) =>
+      network.toFile(
+        authority(),
+        `https://fixture.test${path}`,
+        `${dir}/episode`,
+        downloadLimits,
+      );
+    assertEquals((await download('/recovers')).size, 2);
+    assertEquals(await Deno.readTextFile(`${dir}/episode`), 'ok');
+    await assertRejects(
+      () => download('/silent'),
+      Error,
+      'Lookup request timed out',
+    );
+    assertEquals(server.hits.map((h) => h.path), [
+      '/recovers',
+      '/recovers',
+      '/silent',
+      '/silent',
+    ]);
+    assertEquals(downloads(dir), ['episode']);
+  });
+});
+Deno.test('a bounded in-memory fetch keeps its total limit while the body is arriving', async () => {
+  await networkCase(async (conn) => {
+    await write(conn, bodyStart);
+    await stall(conn);
+  }, async ({ network, state, server }) => {
+    await state.set('lookups.requestTimeoutSeconds', '10');
+    await state.set('lookups.bodyIdleSeconds', '10');
+    await assertRejects(
+      () =>
+        network.fetch(
+          authority(),
+          'https://fixture.test/',
+          {},
+          downloadLimits,
+        ),
+      Error,
+      'Lookup request timed out',
+    );
     assertEquals(server.hits.length, 1);
   });
 });

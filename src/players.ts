@@ -466,7 +466,9 @@ export async function createPlayers(deps: {
     beginSourceInput: (...args) => current().beginSourceInput(...args),
     reviseSourceCompletion: (...args) =>
       current().reviseSourceCompletion(...args),
+    preparationState: (...args) => current().preparationState(...args),
     finishSources: (...args) => current().finishSources(...args),
+    stopAfterSource: (...args) => current().stopAfterSource(...args),
     sourcePlanView: () => current().sourcePlanView(),
     cancelSource: (...args) => current().cancelSource(...args),
     sourceAudio: (...args) => current().sourceAudio(...args),
