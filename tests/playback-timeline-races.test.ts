@@ -1,5 +1,8 @@
 import { assert, assertEquals } from '@std/assert';
-import { nativeHttpFixture } from './helpers/playback-native-http.ts';
+import {
+  holdOccurrenceAppend,
+  nativeHttpFixture,
+} from './helpers/playback-native-http.ts';
 import { renderScheduledAudio } from './helpers/raop-scheduled-consumer.ts';
 import {
   concatenate,
@@ -309,6 +312,8 @@ for (
 ) {
   test(`accepted future reconciles ${edit} through HTTP`, async () => {
     const accepted = new Set<bigint>();
+    let firstEpoch: bigint | undefined;
+    let secondCopy: ReturnType<typeof holdOccurrenceAppend> | undefined;
     const parts = [
       timelinePcm(88200 + 137),
       timelinePcm(44100 + 19, 2),
@@ -318,7 +323,15 @@ for (
       pcm: parts[0],
       additionalPcm: parts.slice(1),
       async append(request, append) {
-        const result = await append(request);
+        firstEpoch ??= request.epoch;
+        if (edit === 'repeat' && request.epoch !== firstEpoch) {
+          // A restarts first in the edited epoch; its repeat is bound next.
+          // Withhold that copy's tail, so exactly one copy has completed.
+          secondCopy ??= holdOccurrenceAppend(request.source + 1n, 352n);
+        }
+        const result = secondCopy
+          ? await secondCopy.append(request, append)
+          : await append(request);
         if (result.acceptedFrames) accepted.add(request.source);
         return result;
       },
@@ -350,6 +363,10 @@ for (
               f.audio.epochs.some((e) =>
                 e.completedThrough >= BigInt(parts[0].length / 4)
               ),
+          );
+          await timelineUntil(
+            'held repeat head presented',
+            () => secondCopy!.presented(f.native),
           );
           assertEquals(
             (await c.current()).current.entryId,
@@ -390,6 +407,7 @@ for (
       }
       await timelineLibraryProof();
     } finally {
+      secondCopy?.release();
       await f.close();
     }
   });
