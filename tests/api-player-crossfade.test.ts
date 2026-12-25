@@ -2,7 +2,10 @@ import { assert, assertEquals, assertRejects } from '@std/assert';
 import { crossfadeHttp } from './helpers/crossfade-http.ts';
 import { crossfadeReference } from './helpers/crossfade-proof.ts';
 import type { CrossfadeRecord } from '../src/playback-mix.ts';
-import { nativeHttpFixture } from './helpers/playback-native-http.ts';
+import {
+  holdOccurrenceAppend,
+  nativeHttpFixture,
+} from './helpers/playback-native-http.ts';
 import {
   concatenate,
   timelineControl,
@@ -643,9 +646,15 @@ test('manual next with a saved setting has a solo new prefix then a natural fade
 
 test('OwnTone previous counts the already played overlap head', async () => {
   const bytes = [timelinePcm(44100 * 4), timelinePcm(44100 * 4, 2)];
+  // B, then its restart, stay current until each HTTP read: both tails are
+  // withheld. The restart is a new occurrence, in its own epoch.
+  const incoming = holdOccurrenceAppend(2n, 352n);
+  const restarted = holdOccurrenceAppend(3n, 352n);
   const f = await nativeHttpFixture({
     pcm: bytes[0],
     additionalPcm: [bytes[1]],
+    append: (request, append) =>
+      (request.source === 3n ? restarted : incoming).append(request, append),
   });
   try {
     const c = await timelineControl(f);
@@ -657,13 +666,22 @@ test('OwnTone previous counts the already played overlap head', async () => {
       'B is current after its 3.2-second overlap head',
       () => f.playback.playerView().current?.id === b,
     );
+    await timelineUntil(
+      'held B suffix presented',
+      () => incoming.presented(f.native),
+    );
     assert((await c.current()).positionMs >= 3200);
     await f.own('/player/previous', 'PUT');
+    await timelineUntil(
+      'held restart presented',
+      () => restarted.presented(f.native),
+    );
     assertEquals(
       (await c.current()).current.entryId,
       String(b),
       'OwnTone restarts B, not A',
     );
+    restarted.release();
     await timelineUntil(
       'restarted B drains',
       () => f.playback.playerView().state === 'stop',
@@ -682,6 +700,8 @@ test('OwnTone previous counts the already played overlap head', async () => {
       expected,
     );
   } finally {
+    incoming.release();
+    restarted.release();
     await f.close();
   }
 });
