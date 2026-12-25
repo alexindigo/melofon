@@ -103,17 +103,37 @@ Deno.test('API contract: a handler path converts to the route it serves', () => 
   }
 });
 
-Deno.test('API contract: links are type arguments and table keys are routes', () => {
+Deno.test('API contract: links are the checks a handler runs on its response', () => {
   assertEquals(
     linkedRoutes(`
-      // GET /comment and 'GET /quoted' are not links
-      a satisfies SentResponse<'GET /a'>;
-      b<'GET /a'>(request);
-      c<
-        'PUT /c/{id}',
-      >(request);`),
-    ['GET /a', 'PUT /c/{id}'],
+      const body: SentResponse<'GET /a'> = { a: 1 };
+      send({ a: 1 } satisfies SentResponse<'GET /b'>);
+      read() satisfies Promise<SentResponse<'GET /c'>>;
+      catalogResponse<
+        'PUT /d/{id}'
+      >(request);
+      mixResponse<'GET /a'>(request);`),
+    ['GET /a', 'GET /b', 'GET /c', 'PUT /d/{id}'],
   );
+});
+
+Deno.test('API contract: a key outside a response check is not a link', () => {
+  const cases = {
+    'line comment': `// body satisfies SentResponse<'GET /a'>`,
+    'block comment': `/* catalogResponse<'GET /a'>(request) */`,
+    'unrelated generic': `export type Unrelated = Array<'GET /a'>;`,
+    'unrelated call': `unrelated<'GET /a'>(request);`,
+    'unused alias': `type Unused = SentResponse<'GET /a'>;`,
+    string: `const text = "body satisfies SentResponse<'GET /a'>";`,
+    template: "const text = `catalogResponse<'GET /a'>(request)`;",
+  };
+  const linked = Object.entries(cases)
+    .filter(([, source]) => linkedRoutes(source).length > 0)
+    .map(([name]) => name);
+  assertEquals(linked, []);
+});
+
+Deno.test('API contract: table keys are routes', () => {
   assertEquals(
     contractRoutes(`
 type Other = {

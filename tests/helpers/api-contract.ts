@@ -10,10 +10,63 @@ export function routeKey(path: string): string | undefined {
   return `${match[2].toUpperCase()} /${route}`;
 }
 
-/** Routes a handler names as a type argument, which the type check verifies. */
+/** Shared handlers that check their response against the route they are given. */
+const checkingHelpers = new Set([
+  'catalogResponse',
+  'changePersonal',
+  'mixResponse',
+  'playlistResponse',
+  'radioStationResponse',
+  'refreshPodcasts',
+  'videoPlayback',
+]);
+
+/** Whether a type constrains a value: `value satisfies T` or `name: T`,
+ * directly or inside another type such as `Promise<T>`. */
+function constrainsValue(type: Deno.lint.TSTypeReference): boolean {
+  let node: Deno.lint.Node = type;
+  while (
+    node.type === 'TSTypeReference' ||
+    node.type === 'TSTypeParameterInstantiation'
+  ) node = node.parent;
+  return node.type === 'TSSatisfiesExpression' ||
+    node.type === 'TSTypeAnnotation';
+}
+
+/** Routes whose contract a handler's code is checked against. Reads the syntax
+ * tree, so comments, strings and unrelated types never count. */
 export function linkedRoutes(source: string): string[] {
-  const link = new RegExp(`<\\s*'((?:${methods}) /[^']*)',?\\s*>`, 'gi');
-  return [...new Set([...source.matchAll(link)].map((match) => match[1]))];
+  const routes = new Set<string>();
+  function link(args: Deno.lint.TSTypeParameterInstantiation | undefined) {
+    const route = args?.params[0];
+    if (
+      route?.type === 'TSLiteralType' && route.literal.type === 'Literal' &&
+      typeof route.literal.value === 'string'
+    ) routes.add(route.literal.value);
+  }
+  const plugin: Deno.lint.Plugin = {
+    name: 'api-contract',
+    rules: {
+      links: {
+        create: () => ({
+          TSTypeReference(node) {
+            if (
+              node.typeName.type === 'Identifier' &&
+              node.typeName.name === 'SentResponse' && constrainsValue(node)
+            ) link(node.typeArguments);
+          },
+          CallExpression(node) {
+            if (
+              node.callee.type === 'Identifier' &&
+              checkingHelpers.has(node.callee.name)
+            ) link(node.typeArguments ?? undefined);
+          },
+        }),
+      },
+    },
+  };
+  Deno.lint.runPlugin(plugin, 'handler.ts', source);
+  return [...routes];
 }
 
 /** The keys of the `ApiResponses` table, read from its source. */
