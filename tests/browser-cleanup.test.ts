@@ -1,5 +1,9 @@
-import { assertEquals, assertRejects } from '@std/assert';
-import { browserCommand, cleanupBrowserFixture } from './helpers/browser.ts';
+import { assert, assertEquals, assertRejects } from '@std/assert';
+import {
+  browserCommand,
+  cleanupBrowserFixture,
+  isProcessGone,
+} from './helpers/browser.ts';
 import { waitForBrowser } from './helpers/browser-wait.ts';
 
 Deno.test('a browser step waiting for a missing request fails by name', async () => {
@@ -44,6 +48,20 @@ Deno.test('browser fixture commands reap a timed-out child that ignores SIGTERM'
   } finally {
     await cleanupBrowserFixture(root, undefined);
   }
+});
+
+Deno.test('a process that exits between opening and reading its stat is gone', async () => {
+  const child = new Deno.Command('cat', { stdin: 'piped' }).spawn();
+  const path = `/proc/${child.pid}/stat`;
+  using stat = await Deno.open(path);
+  await child.stdin.close();
+  await child.status;
+  const duringRead = await assertRejects(() => stat.read(new Uint8Array(1)));
+  assert(!(duringRead instanceof Deno.errors.NotFound));
+  assert(isProcessGone(duringRead));
+  assert(isProcessGone(await assertRejects(() => Deno.readTextFile(path))));
+  assert(!isProcessGone(new Deno.errors.PermissionDenied('stat')));
+  assert(!isProcessGone(new Error('Too many open files (os error 24)')));
 });
 
 Deno.test('browser cleanup stops ingress even if Chromium close rejects', async () => {

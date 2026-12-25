@@ -186,6 +186,10 @@ async function verifySeekAndVolume(f: Fixture, path: string) {
       q(path)
     }).then(r => r.json()).then(r => Math.abs(r.player.positionMs - ${positionMs}) < 100)`,
   );
+  // Rewind before the track's last quarter can run out under later checks.
+  await f.request(`/players/${encodeURIComponent(f.active.id)}/seek`, 'POST', {
+    positionMs: 0,
+  });
 
   const putCalls = calls(`${path}/volume`, 'PUT');
   const first = (await f.readPlayer()).volume > 50 ? 0.18 : 0.82;

@@ -188,6 +188,15 @@ export async function browserTestsIgnored() {
   }
 }
 
+/**
+ * Whether a failed /proc read means the process is gone. The kernel reports
+ * ESRCH, which Deno does not map to NotFound, if it exits after the file opens.
+ */
+export function isProcessGone(error: unknown): boolean {
+  return error instanceof Deno.errors.NotFound ||
+    error instanceof Error && error.message.includes('(os error 3)');
+}
+
 async function processStart(pid: number): Promise<string | undefined> {
   try {
     const stat = await Deno.readTextFile(`/proc/${pid}/stat`);
@@ -197,7 +206,7 @@ async function processStart(pid: number): Promise<string | undefined> {
     assert(fields[19], `Cannot identify nginx PID ${pid}`);
     return fields[0] === 'Z' || fields[0] === 'X' ? undefined : fields[19];
   } catch (error) {
-    if (!(error instanceof Deno.errors.NotFound)) throw error;
+    if (!isProcessGone(error)) throw error;
   }
 }
 
