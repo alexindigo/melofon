@@ -1953,6 +1953,9 @@ for (const prefix of ['', '/music']) {
               capture: (name: string) => capture(page, fixture, name),
             };
             await verifyPlaybackBar(playback);
+            // The transport check leaves the long track near its end. Rewind it
+            // so that it cannot finish during the Compact and Expanded checks.
+            await request(`${player}/seek`, 'POST', { positionMs: 0 });
             const compact = {
               ...playback,
               artworkGrid: grid,
