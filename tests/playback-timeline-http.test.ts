@@ -459,13 +459,14 @@ for (const edit of ['remove', 'move', 'append', 'unrelated-move'] as const) {
       entered = Promise.withResolvers<void>();
     let armed = false, waits = 0;
     const opened: PlaybackSource[] = [];
-    // B must remain observable over HTTP after its scheduled publication. The
-    // separate short-track cases prove sub-packet boundaries without a poll.
     const bytes = pcm(44100 + 353);
+    // The successor stays current until its HTTP read: its tail is withheld.
+    const successor = holdOccurrenceAppend(2n, 352n);
     const f = await nativeHttpFixture({
       pcm: bytes,
       web: 'finite',
       sourceOpened: (source) => opened.push(source),
+      append: successor.append,
       async resolveSource(reference, resolve) {
         if (armed && reference.kind === 'station' && reference.id === 'B') {
           waits++;
@@ -538,11 +539,8 @@ for (const edit of ['remove', 'move', 'append', 'unrelated-move'] as const) {
           'promote the prepared incarnation, do not reopen it',
         );
       }
-      assertEquals(
-        waits,
-        edit === 'move' ? 2 : 1,
-        'unrelated edits never redo B; a moved B is read again only in its new relationship',
-      );
+      // Read once the held head has played, when only the gate keeps it current.
+      await until(() => successor.presented(f.native));
       assertEquals(
         (await c.current()).current.entryId,
         String(opened[1].entryId),
@@ -556,9 +554,18 @@ for (const edit of ['remove', 'move', 'append', 'unrelated-move'] as const) {
         ),
         bytes,
       );
+      // The moved B follows D, so it is read once the successor's input ends.
+      successor.release();
+      if (edit === 'move') await until(() => waits >= 2);
+      assertEquals(
+        waits,
+        edit === 'move' ? 2 : 1,
+        'unrelated edits never redo B; a moved B is read again only in its new relationship',
+      );
       await libraryProof();
     } finally {
       held.resolve();
+      successor.release();
       await f.close();
     }
   });
