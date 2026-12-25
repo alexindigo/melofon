@@ -27,6 +27,8 @@ import { createFolders } from '../src/folders.ts';
 import { createQueueExpansion } from '../src/queue-expansion.ts';
 import { createPlayback } from '../src/playback.ts';
 import { createPlayer } from '../src/player.ts';
+import { imageHash } from '../src/images.ts';
+import { tagged } from './helpers/tagged.ts';
 
 async function setup(beforePrepare?: () => Promise<void>) {
   const wall = Date.now();
@@ -3613,6 +3615,92 @@ Deno.test('a second user socket sees lifecycle, keyed player queue modes volume 
   } finally {
     if (ws && ws.readyState < WebSocket.CLOSING) ws.close();
     if (ws) await waitFor(() => ws!.readyState === WebSocket.CLOSED);
+    await t.close();
+  }
+});
+
+Deno.test('playback song artwork matches the catalog under the public prefix', async () => {
+  const t = await setup();
+  try {
+    const music = `${t.dir}/artwork-library`;
+    for (const name of ['Covered', 'Bare']) {
+      await Deno.mkdir(`${music}/${name}`, { recursive: true });
+      await tagged(`${music}/${name}/song.mp3`, { TALB: name, TIT2: name });
+    }
+    const cover = await Deno.readFile(
+      'tests/fixtures/library/Fixture Artist/Fixture Album/cover.jpg',
+    );
+    await Deno.writeFile(`${music}/Covered/cover.jpg`, cover);
+    await createLibraries(t.f.store).add('Artwork', music);
+    await scanLibrary(t.f.store);
+    const preview = {
+      thumbHash: '1QcSHQRnh493V4dIh4eXh1h4kJUI',
+      dominantColor: '#123456',
+    };
+    await t.f.store.artwork.savePreview(await imageHash(cover), preview);
+    await t.f.state.set('server.baseUrl', '/music');
+    const { credential, body } = await t.f.login(
+      'bearer',
+      'member',
+      'password-member',
+    );
+    assert(!body.me.rights.includes('admin.proposals'));
+    const base = '/music/api/v1';
+    const read = async (path: string) => {
+      const response = await t.f.get(`${base}${path}`, credential);
+      assertEquals(response.status, 200, await response.clone().text());
+      return await response.json();
+    };
+    const library = createLibrary(t.f.store);
+    const rows = await library.listSongs({ size: 20, offset: 0 });
+    const coveredRow = rows.find((song) => song.title === 'Covered')!;
+    const bareRow = rows.find((song) => song.title === 'Bare')!;
+    const { song: covered } = await read(`/songs/${coveredRow.id}`);
+    const { song: bare } = await read(`/songs/${bareRow.id}`);
+    assert(covered.artwork);
+    assertEquals(bare.artwork, null);
+    assertEquals(covered.artwork.thumbHash, preview.thumbHash);
+    assertEquals(covered.artwork.dominantColor, preview.dominantColor);
+    const url = new URL(covered.artwork.url, t.f.origin);
+    assertEquals(url.pathname, `/music/api/v1/artwork/song%3A${covered.id}`);
+    assert(covered.artwork.version);
+    assertEquals(url.searchParams.get('v'), covered.artwork.version);
+
+    await t.addSpeaker('room');
+    await t.players.join(1, 'room');
+    const home = t.players.get(1);
+    await home.queueAdd([coveredRow, bareRow], { play: true });
+    await t.players.playback.reportPlayback({
+      username: 'member',
+      client: 'Phone',
+      trackId: bare.id,
+      state: 'playing',
+      positionMs: 0,
+      playbackRate: 1,
+      source: 'melofon',
+      ignoreScrobble: true,
+    });
+    const { player } = await read('/players/1');
+    assertEquals(player.current.song.artwork, covered.artwork);
+    const { items } = await read('/players/1/queue?view=all');
+    assertEquals(
+      items.map(({ song }: { song: { artwork: unknown } }) => song.artwork),
+      [covered.artwork, null],
+    );
+    const { nowPlaying } = await read('/now-playing');
+    for (
+      const [source, expected] of [
+        ['server', covered.artwork],
+        ['app', null],
+      ]
+    ) {
+      const row = nowPlaying.find((row: { playbackSource: string }) =>
+        row.playbackSource === source
+      );
+      assert(row);
+      assertEquals(row.song.artwork, expected);
+    }
+  } finally {
     await t.close();
   }
 });

@@ -117,6 +117,44 @@ Deno.test('Web queue moves use whole-queue positions at visible boundaries', () 
   assertEquals(queueMovePosition([], 0, 'down'), undefined);
 });
 
+Deno.test('Web queue normalizes inline song artwork and leaves older rows to the artwork fallback', async () => {
+  const fixture = queueFixture();
+  const { queue } = fixture;
+  const snapshot = page(null);
+  const artwork = {
+    url: '/music/api/v1/artwork/song%3Asame?v=one',
+    version: 'one',
+    width: 64,
+    height: 64,
+    thumbHash: null,
+    dominantColor: '#123456',
+  };
+  const shown = queue.show('home');
+  fixture.take(first).reply({
+    ...snapshot,
+    items: [
+      { ...snapshot.items[0], song: { id: 'same', artwork } },
+      {
+        ...snapshot.items[1],
+        song: { id: 'legacy' },
+        reference: { kind: 'song', id: 'legacy' },
+      },
+    ],
+  });
+  await shown;
+  const [inline, legacy] = queue.state.page!.items;
+  assert(inline.kind === 'song' && legacy.kind === 'song');
+  assertEquals(inline.song.artwork, {
+    ...artwork,
+    url: `http://melofon.home${artwork.url}`,
+  });
+  assertEquals(fixture.calls.length, 0);
+  assertEquals(legacy.song.artwork, undefined);
+  const fallback = queue.artwork(legacy.reference);
+  fixture.take('/songs/legacy').reply({ song: { artwork } });
+  assertEquals(await fallback, inline.song.artwork);
+});
+
 Deno.test('Web queue preserves later duplicates and plays intent inserts without a version', () => {
   assertEquals(queueRows(page()).map((row) => [row.entryId, row.position]), [[
     'duplicate',

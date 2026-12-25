@@ -5,6 +5,7 @@ import type {
   Speaker,
 } from '../../web/src/protocol/types.ts';
 import type { chromium } from './browser.ts';
+import { browserHold } from './browser-wait.ts';
 
 type Browser = Awaited<ReturnType<typeof chromium>>;
 export interface ManagementFixture {
@@ -75,7 +76,7 @@ export async function verifyManagementPlaybackError(
           ${q(`${f.base}${player}/queue/items`)}) {
           outcome.code = (await response.clone().json()).code;
           outcome.status = response.status;
-          await gate.promise;
+          await (${browserHold})('release of household play response', gate.promise);
         }
         return response;
       };
@@ -398,6 +399,12 @@ export async function verifySpeakerManagement(
   await f.request(`/players/${other.id}${path}`, 'PUT', {});
   assertEquals((await details()).playerId, other.id);
   await f.click('.playback-bar .queue-toggle');
+  // The panel is anchored at its bottom, so losing a room moves the button.
+  await browser.poll(`(() => {
+    const controls = document.querySelector('.now-playing-compact .speaker-controls');
+    return !!controls && ![...controls.querySelectorAll('.speaker-room')]
+      .some(room => room.textContent.includes('Kitchen'));
+  })()`);
   await open();
   // Reopening can first render retained entries from when Kitchen was attached.
   // Wait for the WS/inventory update before marking its row in Available speakers.

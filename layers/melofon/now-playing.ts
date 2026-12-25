@@ -1,20 +1,37 @@
-import type { NowPlayingViewRow, PlayerQueueEntry } from './types.ts';
+import type {
+  HatContext,
+  NowPlayingViewRow,
+  PlayerQueueEntry,
+} from './types.ts';
 import type * as wire from '#protocol/types.ts';
 import type { Sent } from '#protocol/compatibility.ts';
+import { artworkFacts } from './artwork-facts.ts';
 import { songDetail } from './browse-payloads.ts';
 import { playbackState } from './playback-state.ts';
 
 type ServerRow = Extract<NowPlayingViewRow, { kind: 'server' }>;
 
+export interface PlaybackMediaOptions {
+  prefix: string;
+  artwork: ReturnType<typeof artworkFacts>;
+}
+
+export async function playbackMediaOptions(
+  context: HatContext,
+): Promise<PlaybackMediaOptions> {
+  const prefix = await context.app.publicAddress.prefix();
+  return { prefix, artwork: artworkFacts(context, prefix) };
+}
+
 /** Reuse catalog labels, explicitly selecting household-safe display facts. */
-export function nowPlayingPayload(
+export async function nowPlayingPayload(
   row: NowPlayingViewRow,
-  prefix: string,
+  media: PlaybackMediaOptions,
   observedAtMs: number,
-): Sent<wire.ServerNowPlaying | wire.AppNowPlaying> {
+): Promise<Sent<wire.ServerNowPlaying | wire.AppNowPlaying>> {
   if (row.kind === 'server') {
     return {
-      ...currentPlaybackPayload(row, prefix, observedAtMs),
+      ...await currentPlaybackPayload(row, media, observedAtMs),
       state: playbackState(row),
     };
   }
@@ -23,17 +40,17 @@ export function nowPlayingPayload(
     user: { id: row.userId, username: row.username },
     client: row.client,
     appPlayerId: String(row.appPlayerId),
-    ...playbackFacts(row, prefix, observedAtMs),
+    ...await playbackFacts(row, media, observedAtMs),
     state: playbackState({ state: row.state }),
   };
 }
 
 /** Player detail already has a state at the top level. */
-export function currentPlaybackPayload(
+export async function currentPlaybackPayload(
   row: ServerRow,
-  prefix: string,
+  media: PlaybackMediaOptions,
   observedAtMs: number,
-): Sent<wire.ServerPlayback & wire.PlaybackClock> {
+): Promise<Sent<wire.ServerPlayback & wire.PlaybackClock>> {
   return {
     playbackSource: row.kind,
     label: row.label,
@@ -41,18 +58,18 @@ export function currentPlaybackPayload(
     playerName: row.playerName,
     commander: row.commander,
     speakers: row.speakers.map(({ id, name }) => ({ id, name })),
-    ...playbackFacts(row, prefix, observedAtMs),
+    ...await playbackFacts(row, media, observedAtMs),
   };
 }
 
 /** The media and clock that household and app playback share. */
-function playbackFacts(
+async function playbackFacts(
   row: NowPlayingViewRow,
-  prefix: string,
+  media: PlaybackMediaOptions,
   observedAtMs: number,
-): Sent<wire.PlaybackMedia & wire.PlaybackClock> {
+): Promise<Sent<wire.PlaybackMedia & wire.PlaybackClock>> {
   return {
-    ...queueMediaPayload(row, prefix),
+    ...await queueMediaPayload(row, media),
     positionMs: row.positionMs,
     positionAtMs: row.state === 'paused'
       ? observedAtMs
@@ -64,10 +81,10 @@ function playbackFacts(
 }
 
 /** Queue and current rows share safe display facts, never resolved source URLs. */
-export function queueMediaPayload(
+export async function queueMediaPayload(
   row: PlayerQueueEntry | NowPlayingViewRow,
-  prefix: string,
-): Sent<wire.PlaybackMedia> {
+  { prefix, artwork }: PlaybackMediaOptions,
+): Promise<Sent<wire.PlaybackMedia>> {
   if (row.facts.kind === 'song') {
     const song = songDetail(row.facts.song, prefix);
     return {
@@ -86,6 +103,7 @@ export function queueMediaPayload(
         isVideo: song.isVideo,
         streamUrl: song.streamUrl,
         hlsUrl: song.hlsUrl,
+        artwork: await artwork({ kind: 'song', id: song.id }),
       },
     };
   }

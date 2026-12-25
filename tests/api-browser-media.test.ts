@@ -9,6 +9,7 @@ import {
   chromium,
   cleanupBrowserFixture,
 } from './helpers/browser.ts';
+import { waitForBrowser } from './helpers/browser-wait.ts';
 import { videoFixture } from './helpers/video-fixture.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { createLibrary } from '../src/library.ts';
@@ -62,34 +63,35 @@ function holdColdHls(root: string) {
       const dir = url.slice(0, url.lastIndexOf('/'));
       directories.add(dir);
       if (directories.size === 2) started.resolve();
-      await start.promise;
+      await waitForBrowser(
+        'release of first HLS packet',
+        start.promise,
+        60_000,
+      );
       if (!resumed && await segmentExists(`${dir}/seg1.ts`)) {
-        await resume.promise;
+        await waitForBrowser(
+          'release of second HLS segment',
+          resume.promise,
+          60_000,
+        );
       }
       if (!finishing && await segmentExists(`${dir}/seg3.ts`)) {
-        await finish.promise;
+        await waitForBrowser(
+          'release of final HLS segments',
+          finish.promise,
+          60_000,
+        );
       }
     }
     return write.apply(this, args);
   };
   return {
-    async waitForBoth() {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          started.promise,
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(() =>
-              reject(
-                new Error(
-                  'Both cold HLS producers must reach the first packet',
-                ),
-              ), 15_000);
-          }),
-        ]);
-      } finally {
-        clearTimeout(timer);
-      }
+    waitForBoth() {
+      return waitForBrowser(
+        'both cold HLS producers to reach the first packet',
+        started.promise,
+        15_000,
+      );
     },
     start: start.resolve,
     resume() {
@@ -456,12 +458,24 @@ for (const prefix of ['', '/music']) {
       await cleanupBrowserFixture(
         root,
         fixtureIngress,
-        () => hls.close(),
-        () => observer?.close(),
-        () => player?.close(),
-        () => playback.close(),
-        () => media.close(),
-        () => f.close(),
+        function releaseHls() {
+          hls.close();
+        },
+        function closeObserver() {
+          return observer?.close();
+        },
+        function closePlayer() {
+          return player?.close();
+        },
+        function closePlayback() {
+          return playback.close();
+        },
+        function closeMedia() {
+          return media.close();
+        },
+        function closeApiFixture() {
+          return f.close();
+        },
       );
     }
   });

@@ -4,6 +4,7 @@ import { core, invalidField } from '#melofon/errors.ts';
 import { browseInteger, browseQuery } from '#melofon/browse.ts';
 import { nullableWireId } from '#melofon/ids.ts';
 import { playerId, queueEntryPayload } from '#melofon/players.ts';
+import { playbackMediaOptions } from '#melofon/now-playing.ts';
 
 export default async function (request: HatRequest, context: HatContext) {
   const id = playerId(request.params.id);
@@ -31,7 +32,7 @@ export default async function (request: HatRequest, context: HatContext) {
       context.app.players.get(id).queuePageView({ view, offset, limit }),
     )
   );
-  const prefix = await context.app.publicAddress.prefix();
+  const media = await playbackMediaOptions(context);
   return Response.json(
     {
       ...page,
@@ -39,8 +40,10 @@ export default async function (request: HatRequest, context: HatContext) {
       view,
       offset,
       limit,
-      items: page.items.map((entry, index) =>
-        queueEntryPayload(entry, page.startIndex + offset + index, prefix)
+      items: await Promise.all(
+        page.items.map((entry, index) =>
+          queueEntryPayload(entry, page.startIndex + offset + index, media)
+        ),
       ),
     } satisfies SentResponse<'GET /players/{id}/queue'>,
     { headers: { 'Cache-Control': 'no-store' } },

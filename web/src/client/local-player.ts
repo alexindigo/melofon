@@ -1004,8 +1004,8 @@ export function createLocalPlayer(ports: {
     artwork: () =>
       live
         ? live.station.artwork
-        : active
-        ? view.state.songs.get(active.songId)?.artwork ?? null
+        : store.state.player?.current?.kind === 'song'
+        ? store.state.player.current.song.artwork ?? null
         : null,
   };
 }

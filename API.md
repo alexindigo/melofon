@@ -315,6 +315,7 @@ right, not on `role`. The server still checks authorization on each request.
 | `admin.libraries`         | Inspect and configure library sources.            |
 | `admin.log`               | Read and clear the server log.                    |
 | `admin.plugins`           | Inspect and configure plugins.                    |
+| `admin.proposals`         | Review and decide lookup proposals.               |
 | `admin.privatePlaylists`  | Read other accounts' private playlists.           |
 | `admin.scans`             | Start scans and inspect scan status and problems. |
 | `admin.serverDiagnostics` | Read the diagnostics fields of `/api/v1/server`.  |
@@ -1954,6 +1955,7 @@ Player queue reads use these item shapes. The reference is the leaf
 identity after expansion, not the collection used to add it. A `url`
 reference contains the original submitted URL; neither the resolved
 stream URL nor private source paths are returned.
+Song artwork follows the same URL and version rules as catalog `Song.artwork`.
 
 ```ts
 type PlaybackMedia =
@@ -1973,6 +1975,7 @@ type PlaybackMedia =
       isVideo: boolean;
       streamUrl: string;
       hlsUrl: string | null;
+      artwork: Artwork | null;
     };
   }
   | {
@@ -2985,7 +2988,7 @@ Example from `tests/api-plugins.test.ts` (fixture plugin setting names):
 }
 ```
 
-Lookup proposal review requires the `admin.plugins` right. Proposals include
+Lookup proposal review requires the `admin.proposals` right. Proposals include
 lookup results and conflicting local versions.
 
 ```ts

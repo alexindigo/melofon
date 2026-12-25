@@ -2,9 +2,9 @@ import type {
   Proposal as WireProposal,
   PublicationStatus,
 } from '../protocol/admin.ts';
-import { hasFeature } from '../protocol/capabilities.ts';
+import { hasFeature, hasRight } from '../protocol/capabilities.ts';
 import type { ApiResponse } from '../protocol/responses.ts';
-import type { JsonValue } from '../protocol/types.ts';
+import type { ApiRight, JsonValue, Me } from '../protocol/types.ts';
 import { resolveMediaUrl } from '../protocol/urls.ts';
 import type { ApiOptions } from './api.ts';
 import {
@@ -54,7 +54,12 @@ export function proposalLyrics(proposal: Pick<Proposal, 'kind' | 'details'>) {
   });
 }
 
-export const proposalsRight = 'admin.plugins';
+/** Servers that lack the proposals right gate proposals on plugins. */
+export function proposalsRight(account: Me | null): ApiRight {
+  return hasRight(account, 'admin.proposals')
+    ? 'admin.proposals'
+    : 'admin.plugins';
+}
 export const proposalsFeature = 'proposals' as const;
 const publicationFeature = 'proposal-publication-status';
 const root = '/admin/proposals';
@@ -91,7 +96,7 @@ export function createAdminProposals(ports: SettingsPorts) {
   }
 
   async function request<T>(path: string, options: ApiOptions) {
-    requireAdmin(ports, proposalsRight, proposalsFeature);
+    requireAdmin(ports, proposalsRight(ports.account()), proposalsFeature);
     return await ports.api.request<T>(path, options);
   }
 

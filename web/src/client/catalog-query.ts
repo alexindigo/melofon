@@ -1,4 +1,4 @@
-import type { Artwork } from '../protocol/types.ts';
+import type { Artwork, PlaybackMedia } from '../protocol/types.ts';
 import { resolveMediaUrl } from '../protocol/urls.ts';
 
 type Param = string | number | boolean;
@@ -37,7 +37,7 @@ export function artworkUrl(
   }
 }
 
-export function resolveArtwork<T extends { artwork: Artwork | null }>(
+export function resolveArtwork<T extends { artwork?: Artwork | null }>(
   item: T,
   url: string,
 ): T {
@@ -47,4 +47,13 @@ export function resolveArtwork<T extends { artwork: Artwork | null }>(
     ...item,
     artwork: resolved ? { ...item.artwork, url: resolved.href } : null,
   };
+}
+
+export function resolvePlaybackArtwork<T extends PlaybackMedia>(
+  item: T,
+  url: string,
+): T {
+  return item.kind === 'song' && item.song?.artwork
+    ? { ...item, song: resolveArtwork(item.song, url) }
+    : item;
 }

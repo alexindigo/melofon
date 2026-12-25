@@ -12,6 +12,7 @@ import type {
   TransportCommand,
 } from '../protocol/playback.ts';
 import type { ApiClient } from './api.ts';
+import { resolvePlaybackArtwork } from './catalog-query.ts';
 import type { EventBus } from './events.ts';
 import {
   enqueueBody,
@@ -240,14 +241,18 @@ export function createPlayers(ports: {
     id: string,
     signal?: AbortSignal,
   ): Promise<PlayerDetails> {
-    const { data } = await api.request<ApiResponse<'GET /players/{id}'>>(
+    const { data: { player }, url } = await api.request<
+      ApiResponse<'GET /players/{id}'>
+    >(
       playerPath(id),
       {
         priority: 'interactive',
         signal,
       },
     );
-    return data.player;
+    return player.current
+      ? { ...player, current: resolvePlaybackArtwork(player.current, url) }
+      : player;
   }
 
   function closeManaged(): void {
@@ -559,7 +564,7 @@ export function createPlayers(ports: {
     if (
       id &&
       (affected(changes.players, id) || affected(changes.queue, id) ||
-        changes.speakers)
+        changes.speakers || changes.libraries?.aspects.includes('catalog'))
     ) {
       void refreshDetail();
     }

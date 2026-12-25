@@ -134,6 +134,7 @@ export function NowPlayingExpanded(
                 <PlaybackArtwork
                   size={768}
                   media={song() ? { kind: 'song', id: song()!.id } : undefined}
+                  artwork={song()?.artwork}
                 />
               }
             >

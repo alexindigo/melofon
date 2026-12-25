@@ -63,6 +63,20 @@ export type ApiFeature =
   | 'speaker-transfer-precondition'
   | 'speaker-pair-cancel';
 
+/** Names this contract defines. Received lists stay open: ignore the rest. */
+export type ApiRight =
+  | 'admin.events'
+  | 'admin.hats'
+  | 'admin.libraries'
+  | 'admin.log'
+  | 'admin.plugins'
+  | 'admin.privatePlaylists'
+  | 'admin.proposals'
+  | 'admin.scans'
+  | 'admin.serverDiagnostics'
+  | 'admin.settings'
+  | 'admin.users';
+
 export interface ApiIdentity {
   version: 1;
   features: string[];
@@ -191,6 +205,8 @@ export interface PlaybackSong {
   isVideo: boolean;
   streamUrl: string;
   hlsUrl: string | null;
+  /** Absent on older playback endpoints. */
+  artwork?: Artwork | null;
 }
 
 export interface Song extends PlaybackSong {

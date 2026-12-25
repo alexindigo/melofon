@@ -12,7 +12,7 @@ import type {
 } from '../protocol/types.ts';
 import type { ApiClient, ApiOptions } from './api.ts';
 import type { ArtworkCache } from './artwork-cache.ts';
-import { resolveArtwork } from './catalog-query.ts';
+import { resolveArtwork, resolvePlaybackArtwork } from './catalog-query.ts';
 import { collectPages } from './collection-reads.ts';
 import type { EventBus } from './events.ts';
 import { createState, type StateFactory } from './state.ts';
@@ -123,6 +123,13 @@ export function createQueue(ports: {
     );
   }
 
+  function resolvePage({ data, url }: Awaited<ReturnType<typeof getPage>>) {
+    return {
+      ...data,
+      items: data.items.map((item) => resolvePlaybackArtwork(item, url)),
+    };
+  }
+
   async function load(append = false, retainedDepth = 0): Promise<void> {
     const id = playerId;
     if (!id || generation !== api.generation) return;
@@ -140,18 +147,18 @@ export function createQueue(ports: {
     async function readWindow(depth: number): Promise<QueuePage | undefined> {
       const initial = await getPage(id!, 0, controller.signal);
       if (!current()) return;
-      let page = initial.data;
+      let page = resolvePage(initial);
       if (before && !sameSnapshot(before, page)) {
         store.update({ dragging: null });
       }
       while (page.items.length < Math.min(depth, page.total)) {
-        const { data } = await getPage(
+        const next = await getPage(
           id!,
           page.items.length,
           controller.signal,
         );
         if (!current()) return;
-        const joined = appendPage(page, data);
+        const joined = appendPage(page, resolvePage(next));
         if (!joined) return;
         page = joined;
       }
@@ -160,9 +167,9 @@ export function createQueue(ports: {
     store.update({ loading: true, error: null });
     try {
       if (append && before) {
-        const { data } = await getPage(id, depth, controller.signal);
+        const next = await getPage(id, depth, controller.signal);
         if (!current()) return;
-        const page = appendPage(before, data);
+        const page = appendPage(before, resolvePage(next));
         if (page) {
           store.update({ page });
           return;
@@ -422,9 +429,10 @@ export function createQueue(ports: {
     const id = playerId;
     if (
       id &&
-      [changes.queue, changes.players].some((event) =>
-        event?.ids === '*' || event?.ids.includes(id)
-      )
+      (changes.libraries?.aspects.includes('catalog') ||
+        [changes.queue, changes.players].some((event) =>
+          event?.ids === '*' || event?.ids.includes(id)
+        ))
     ) void load();
   });
   const unlisten = ports.events.onReconnect(() => void load());

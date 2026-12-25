@@ -68,6 +68,7 @@ export function NowPlayingCompact(props: {
               <PlaybackArtwork
                 size={128}
                 media={{ kind: 'song', id }}
+                artwork={song()?.artwork}
               />
             )}
           </Show>

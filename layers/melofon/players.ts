@@ -11,7 +11,12 @@ import { core, fail } from './errors.ts';
 import { fields } from './input.ts';
 import { decodeNumericId } from './ids.ts';
 import { source } from './libraries.ts';
-import { currentPlaybackPayload, queueMediaPayload } from './now-playing.ts';
+import {
+  currentPlaybackPayload,
+  type PlaybackMediaOptions,
+  playbackMediaOptions,
+  queueMediaPayload,
+} from './now-playing.ts';
 import { playbackState } from './playback-state.ts';
 
 export function playerId(raw: string): number {
@@ -35,18 +40,18 @@ export function playerSpeakerPayload(
   return { id, name, isLinked: linked ?? true };
 }
 
-export function queueEntryPayload(
+export async function queueEntryPayload(
   entry: PlayerQueueEntry,
   position: number,
-  prefix: string,
-): Sent<wire.QueueItem> {
+  media: PlaybackMediaOptions,
+): Promise<Sent<wire.QueueItem>> {
   return {
     entryId: String(entry.id),
     position,
     reference: entry.reference.kind === 'url'
       ? { kind: 'url', url: entry.reference.url }
       : { kind: entry.reference.kind, id: entry.reference.id },
-    ...queueMediaPayload(entry, prefix),
+    ...await queueMediaPayload(entry, media),
   };
 }
 
@@ -79,7 +84,7 @@ export async function playerPayload(
   const current = playback.serverNowPlayingView();
   const queueVersion = playback.queueView().version;
   const speakers = context.app.players.members(id).map(playerSpeakerPayload);
-  const prefix = await context.app.publicAddress.prefix();
+  const media = await playbackMediaOptions(context);
   const observedAtMs = Date.now();
   return {
     ...playerSummary(row, status),
@@ -99,7 +104,7 @@ export async function playerPayload(
     },
     current: current === null ? null : {
       entryId: String(current.entryId),
-      ...currentPlaybackPayload(current, prefix, observedAtMs),
+      ...await currentPlaybackPayload(current, media, observedAtMs),
     },
     speakers,
   };

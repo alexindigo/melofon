@@ -10,6 +10,7 @@ Deno.test('rightsForRole reports only the native API role-gated capabilities', (
     'admin.log',
     'admin.plugins',
     'admin.privatePlaylists',
+    'admin.proposals',
     'admin.scans',
     'admin.serverDiagnostics',
     'admin.settings',

@@ -15,6 +15,7 @@ import {
   chromium,
   cleanupBrowserFixture,
 } from './helpers/browser.ts';
+import { waitForBrowser } from './helpers/browser-wait.ts';
 import { eventually, lookupManifest, lookupPlugin } from './helpers/lookup.ts';
 import { lookupLyrics } from './helpers/lyrics-lookup.ts';
 import { lyricMp3 } from './helpers/lyrics.ts';
@@ -466,7 +467,11 @@ for (const prefix of ['', '/music']) {
                     candidate,
                   );
                   if (failLyrics && candidate.details.selectedFrom) {
-                    await failLyrics.promise;
+                    await waitForBrowser(
+                      'release of terminal lyrics publication failure',
+                      failLyrics.promise,
+                      60_000,
+                    );
                     throw new Error(
                       'Forced terminal lyrics publication failure',
                     );
@@ -478,7 +483,13 @@ for (const prefix of ['', '/music']) {
                 // Hold the real scan at publication so running -> idle does not
                 // depend on the relative speed of the scanner and Chromium.
                 async replaceCatalog(...input) {
-                  await publication?.promise;
+                  if (publication) {
+                    await waitForBrowser(
+                      'release of catalog scan publication',
+                      publication.promise,
+                      60_000,
+                    );
+                  }
                   return await store.catalog.replaceCatalog(...input);
                 },
               },
@@ -1390,7 +1401,7 @@ for (const prefix of ['', '/music']) {
             await see(web, '.settings-account', 'A fixture reader');
             assertEquals(
               await web.evaluate(
-                `!!document.querySelector('.settings-nav h2')`,
+                `!!document.querySelector('.settings-nav h2, .settings-nav a[href="#/settings/proposals"]')`,
               ),
               false,
             );
@@ -1499,8 +1510,12 @@ for (const prefix of ['', '/music']) {
         await cleanupBrowserFixture(
           root,
           fixtureIngress,
-          () => browser?.close(),
-          () => server?.shutdown(),
+          function closeChromium() {
+            return browser?.close();
+          },
+          function shutDownMelofon() {
+            return server?.shutdown();
+          },
         );
       }
     },

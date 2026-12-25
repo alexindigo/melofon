@@ -127,7 +127,13 @@ function QueueRow(
       }]}
       data-entry={props.item.entryId}
     >
-      <PlaybackArtwork size={128} media={props.item.reference} />
+      <PlaybackArtwork
+        size={128}
+        media={props.item.reference}
+        artwork={props.item.kind === 'song'
+          ? props.item.song.artwork
+          : undefined}
+      />
       <div class='now-playing-track-labels'>
         <span class='line-label' title={title()}>{title()}</span>
         <Show when={artist()}>

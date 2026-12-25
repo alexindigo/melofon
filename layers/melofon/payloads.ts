@@ -7,7 +7,7 @@ import { onePage } from './list.ts';
 import { instantMs } from './time.ts';
 
 // Report the native API's existing role checks; this does not authorize requests.
-export function rightsForRole(role: User['role']): string[] {
+export function rightsForRole(role: User['role']): wire.ApiRight[] {
   if (role !== 'admin') return [];
   return [
     'admin.events',
@@ -16,6 +16,7 @@ export function rightsForRole(role: User['role']): string[] {
     'admin.log',
     'admin.plugins',
     'admin.privatePlaylists',
+    'admin.proposals',
     'admin.scans',
     'admin.serverDiagnostics',
     'admin.settings',
