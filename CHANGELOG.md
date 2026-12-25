@@ -1,5 +1,54 @@
 # Changelog
 
+## [0.5.5] - 2026-12-25
+
+### Server freeze after a speaker change (#104)
+
+- Selecting, removing or re-addressing a speaker while music played could freeze the whole server when the current track ended, until a restart. This affects v0.3.0 and later. The rest of the queue now keeps playing.
+- The next track is prepared again only after something changed. If it cannot be prepared, the current audio plays to its end, playback stops at the start of the next track, and one `successor_unavailable` event is logged.
+
+### Clean shutdown (#102)
+
+- The server finishes admitted database reads and closes the database before it exits after a signal, a restart or a fatal error. Exiting during a read could crash the process.
+- After a fatal error the server always exits with status 1 within about 10 seconds, so a service manager can restart it. If something is stuck, `fatal_shutdown_timeout` names it in the log.
+
+### Playback and speakers (#95, #96, #97)
+
+- Crossfade is no longer skipped when the outgoing track has already been read to its end.
+- "Move to next" follows the track that is playing when the move is applied. Reordering Up next no longer lands in the wrong place when the track changes meanwhile; the WebUI reloads the queue instead. Advertised as `queue-move-relative`.
+- Taking a speaker from another player can name the expected owner. If the owner changed, the server returns 409 `speaker_owner_conflict` and the WebUI asks again. Advertised as `speaker-transfer-precondition`.
+- Speaker pairing can be cancelled until its credential is being saved. Advertised as `speaker-pair-cancel`.
+
+### Podcasts (#106)
+
+- Long episodes no longer fail after 60 seconds. For episode downloads, `podcasts.requestTimeoutSeconds` now limits the wait for the download to start, not the whole transfer. A stalled download still ends through the idle limit.
+
+### Proposals (#98, #99)
+
+- Proposals report whether an accepted decision is still being published or failed to publish, and the WebUI lets admins decide again after a failure. Advertised as `proposal-publication-status`.
+- `Me.rights` has a separate `admin.proposals` right. Who can review proposals has not changed.
+
+### Songs and artwork (#94, #99)
+
+- `GET /api/v1/songs` accepts `ids` to look up several songs in one request. Advertised as `songs-batch`, with the limit in `server.songsBatchMaxIds`. The WebUI uses it to restore the queue in "This browser".
+- Songs in the player and queue include their artwork, so Now Playing and Up next show covers without extra requests.
+
+### API contract and test reliability (#100, #101, #103, #105, #107)
+
+- Every JSON response of `/api/v1` is defined once and type-checked in both the server and the WebUI. Responses did not change.
+- Playback tests hold the state they check instead of racing it on a busy machine.
+
+### Upgrade notes
+
+- A migration adds a timestamp to lookup jobs. It runs automatically on first start.
+
+### Known limits
+
+- If a speaker change or queue edit cancels a Next that is still loading, playback stops after the tracks already prepared. Play continues from the next track.
+- A podcast host that keeps sending very small amounts of data can hold up other episode downloads until the size limit is reached or the episode is deleted.
+
+[Full changes since 0.5.4](https://github.com/alexindigo/melofon/compare/v0.5.4...v0.5.5)
+
 ## [0.5.4] - 2026-12-23
 
 ### Radio in "This browser" (#92)
