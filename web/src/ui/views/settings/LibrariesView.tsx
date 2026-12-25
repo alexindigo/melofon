@@ -1,11 +1,10 @@
 import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import {
-  type AdminLibrary,
   libraryPathError,
-  type ScanMode,
   type ScanScopeKind,
   scanTarget,
 } from '../../../client/admin-libraries.ts';
+import type { AdminLibrary, ScanMode } from '../../../protocol/admin.ts';
 import { hasRight } from '../../../protocol/capabilities.ts';
 import { useApp } from '../../context.ts';
 import { Button } from '../../primitives/Button.tsx';

@@ -7,8 +7,8 @@ import {
   type SchemaField,
   type SettingChange,
   type SettingsDraft,
-  type SettingValue,
 } from '../../client/schema-settings.ts';
+import type { SettingValue } from '../../protocol/admin.ts';
 import { Button } from '../primitives/Button.tsx';
 import { Select } from '../primitives/Select.tsx';
 

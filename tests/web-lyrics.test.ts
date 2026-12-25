@@ -4,10 +4,10 @@ import {
   currentCue,
   currentLine,
   lyricFragments,
-  type LyricsVariant,
   preferredLyrics,
   showVocalLayers,
 } from '../web/src/client/lyrics.ts';
+import type { LyricsVariant } from '../web/src/protocol/lyrics.ts';
 import { createNowPlaying } from '../web/src/client/now-playing.ts';
 import { playbackFixture, settled } from './helpers/web-playback.ts';
 

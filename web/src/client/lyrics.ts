@@ -1,42 +1,12 @@
+import type {
+  LyricsCue,
+  LyricsLine,
+  LyricsTiming,
+  LyricsVariant,
+} from '../protocol/lyrics.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
 import type { ApiClient } from './api.ts';
 import { createState, type StateFactory } from './state.ts';
-
-interface Timing {
-  startMs: number | null;
-  endMs: number | null;
-  text: string;
-}
-
-export interface LyricsCue extends Timing {
-  startMs: number;
-  byteStart: number;
-  byteEnd: number;
-}
-
-interface LyricsVocal extends Timing {
-  agentId: string;
-  cues: LyricsCue[];
-}
-
-export interface LyricsLine extends Timing {
-  cues: LyricsCue[] | null;
-  vocals: LyricsVocal[] | null;
-}
-
-export interface LyricsVariant {
-  language: string;
-  isSynced: boolean;
-  offsetMs: number | null;
-  artist: string | null;
-  title: string | null;
-  kind: 'main' | 'translation' | 'pronunciation' | null;
-  agents: {
-    id: string;
-    role: 'main' | 'voice' | 'bg' | 'group';
-    name: string | null;
-  }[] | null;
-  lines: LyricsLine[];
-}
 
 function main(variant: LyricsVariant): boolean {
   return variant.kind === 'main' || variant.kind === null;
@@ -52,7 +22,7 @@ export function preferredLyrics(variants: readonly LyricsVariant[]): number {
 }
 
 export function currentCue(
-  rows: readonly Timing[],
+  rows: readonly LyricsTiming[],
   positionMs: number,
 ): number {
   // Timing is not assumed sorted (several lyric formats allow overlapping lines).
@@ -151,7 +121,7 @@ export function createLyrics(
     store.update({ loading: true, error: null });
     try {
       const { data: { lyrics } } = await api.request<
-        { lyrics: LyricsVariant[] }
+        ApiResponse<'GET /songs/{id}/lyrics'>
       >(`/songs/${encodeURIComponent(song)}/lyrics`, {
         signal: request.signal,
       });

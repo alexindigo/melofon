@@ -1,10 +1,11 @@
-import { assertEquals } from '@std/assert';
+import { assertEquals, assertThrows } from '@std/assert';
 import {
   createSpeakers,
   joinedRooms,
   pairingProgress,
   speakerRecovery,
   validPin,
+  visibleSpeaker,
 } from '../web/src/client/speakers.ts';
 import { ApiError } from '../web/src/protocol/errors.ts';
 import type { Speaker, SpeakerPairing } from '../web/src/protocol/types.ts';
@@ -56,6 +57,23 @@ async function setup(transferPrecondition = false) {
   await started;
   return { ...fixture, speakers, refreshed };
 }
+
+Deno.test('Web speaker detail reads an identity-only answer as a missing speaker', () => {
+  const visible = speaker();
+  assertEquals(visibleSpeaker(visible), visible);
+  const error = assertThrows(
+    () =>
+      visibleSpeaker({
+        id: 'room',
+        isIgnored: true,
+        isAdopted: false,
+        isDiscovered: false,
+      }),
+    ApiError,
+    'Speaker not found',
+  );
+  assertEquals([error.status, error.code], [404, 'not_found']);
+});
 
 Deno.test('Web speakers join membership, confirm exclusive transfer, refresh both owners', async () => {
   const { speakers, refreshed, take, calls } = await setup();

@@ -1,31 +1,13 @@
-import type { Page } from '../protocol/types.ts';
+import type { Setting } from '../protocol/admin.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
 import {
   adminRequest,
   createSettingsRead,
   type SettingsPorts,
 } from './settings-resource.ts';
-import type {
-  SchemaField,
-  SettingChange,
-  SettingSchema,
-  SettingValue,
-} from './schema-settings.ts';
+import type { SchemaField, SettingChange } from './schema-settings.ts';
 
-interface ServerSetting {
-  key: string;
-  owner: string;
-  category: string;
-  schema: SettingSchema;
-  value: SettingValue;
-  default: SettingValue;
-  revision: number;
-  source: 'stored' | 'default';
-  isWriteOnly: boolean;
-  isSet: boolean;
-  isInvalid: boolean;
-}
-
-export function serverField(setting: ServerSetting): SchemaField {
+export function serverField(setting: Setting): SchemaField {
   const secret = setting.isWriteOnly || setting.schema.writeOnly;
   return {
     key: setting.key,
@@ -47,7 +29,7 @@ export function createAdminSettings(ports: SettingsPorts) {
   function list() {
     return createSettingsRead(ports, async function read(signal) {
       const { settings } = await adminRequest<
-        Page & { settings: ServerSetting[] }
+        ApiResponse<'GET /admin/settings'>
       >(
         ports,
         right,
@@ -60,7 +42,9 @@ export function createAdminSettings(ports: SettingsPorts) {
   }
   function detail(key: string) {
     return createSettingsRead(ports, async function read(signal) {
-      const { setting } = await adminRequest<{ setting: ServerSetting }>(
+      const { setting } = await adminRequest<
+        ApiResponse<'GET /admin/settings/{key}'>
+      >(
         ports,
         right,
         `${root}/${encodeURIComponent(key)}`,
@@ -73,17 +57,22 @@ export function createAdminSettings(ports: SettingsPorts) {
     });
   }
   function save(changes: readonly SettingChange[]) {
-    return adminRequest<{ settings: ServerSetting[] }>(ports, right, root, {
-      method: 'PATCH',
-      body: {
-        changes: changes.map(({ key, value, revision }) => ({
-          key,
-          value,
-          revision,
-        })),
+    return adminRequest<ApiResponse<'PATCH /admin/settings'>>(
+      ports,
+      right,
+      root,
+      {
+        method: 'PATCH',
+        body: {
+          changes: changes.map(({ key, value, revision }) => ({
+            key,
+            value,
+            revision,
+          })),
+        },
+        priority: 'interactive',
       },
-      priority: 'interactive',
-    });
+    );
   }
   return { list, detail, save };
 }

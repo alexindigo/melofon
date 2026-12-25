@@ -15,17 +15,19 @@ export interface VideoCaption {
   stream: number | null;
 }
 
-export type Video = Song & {
-  details: {
-    audio: VideoAudioTrack[];
-    subtitles: VideoAudioTrack[];
-    captions: VideoCaption[];
-  } | null;
-};
+export interface VideoDetails {
+  audio: VideoAudioTrack[];
+  subtitles: VideoAudioTrack[];
+  captions: VideoCaption[];
+}
+
+export type Video = Song & { details: VideoDetails | null };
+
+export type LinkedCaption = VideoCaption & { href: string };
 
 export interface VideoDiscovery {
   audioTracks: VideoAudioTrack[];
-  captions: (VideoCaption & { href: string })[];
+  captions: LinkedCaption[];
   hls: string;
 }
 

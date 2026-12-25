@@ -30,8 +30,8 @@ import {
   editSchemaDraft,
   schemaChanges,
   type SchemaField,
-  type SettingValue,
 } from '../web/src/client/schema-settings.ts';
+import type { SettingValue } from '../web/src/protocol/admin.ts';
 import {
   addLibraryRoot,
   createAdminLibraries,
