@@ -1831,6 +1831,14 @@ for (const prefix of ['', '/music']) {
             await verifyActionSurvivesRemount(page, prefix, player);
             await click(page, opener);
             await menuAction(page, 'Play now (replaces queue)');
+            // The mix may start with this same song, so its title and indicator
+            // cannot show that the album has replaced the mix.
+            const queuePath = `${prefix}/api/v1${player}/queue?view=all`;
+            await page.poll(
+              `fetch(${
+                q(queuePath)
+              }).then(r => r.json()).then(q => q.items.length === 2)`,
+            );
             await text(page, '.playback-title', firstSong);
             await page.poll(
               `!!document.querySelector('.album-card:has(a[title=${
@@ -1850,7 +1858,6 @@ for (const prefix of ['', '/music']) {
               `!!document.querySelector(${q(`${transport}:enabled`)})`,
             );
             await click(page, opener);
-            const queuePath = `${prefix}/api/v1${player}/queue?view=all`;
             await menuAction(page, 'Add to queue');
             await page.poll(
               `fetch(${
