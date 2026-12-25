@@ -107,6 +107,11 @@ function extOf(name: string): string {
   return idx === -1 ? '' : name.slice(idx).toLowerCase();
 }
 
+/** The upload and scanner share one supported-extension boundary. */
+export function scannerSupportsMedia(path: string): boolean {
+  return AUDIO_EXTENSIONS.has(extOf(path)) || VIDEO_EXTENSIONS.has(extOf(path));
+}
+
 async function* walkMedia(
   root: string,
   unreadable: (path: string, error: unknown) => void,
@@ -132,8 +137,7 @@ async function* walkMedia(
       }
     } else if (
       entry.isFile &&
-      (AUDIO_EXTENSIONS.has(extOf(entry.name)) ||
-        VIDEO_EXTENSIONS.has(extOf(entry.name)) || isCoverFile(entry.name))
+      (scannerSupportsMedia(entry.name) || isCoverFile(entry.name))
     ) {
       // Anchor at the source root, not the recursion dir: same-named files
       // in different subdirectories must not share an identity path.

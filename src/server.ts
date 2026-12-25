@@ -10,6 +10,7 @@ import { seedFirstUser } from './users.ts';
 import { createScan } from './scan.ts';
 import { createAuthentication } from './authentication.ts';
 import { createLibraries } from './libraries.ts';
+import { createLibraryUpload } from './library-upload.ts';
 import { createLibrary } from './library.ts';
 import { createFolders } from './folders.ts';
 import { createLyrics } from './lyrics.ts';
@@ -201,6 +202,14 @@ async function startServerRuntime(
     scan,
     notify,
   });
+  const libraryUpload = await createLibraryUpload({
+    libraries,
+    state,
+    media,
+    scan,
+  });
+  // Upload publication/cleanup settles while scan and media are still available.
+  own('library uploads', () => libraryUpload.close(), 5);
   const network = createNetwork({ state });
   const radioSource = createRadioSource({ network, state });
   const radioRelay = createRadioRelay({
@@ -498,6 +507,7 @@ async function startServerRuntime(
     }),
     libraries,
     scan,
+    libraryUpload,
     media,
     ...authentication,
     library,

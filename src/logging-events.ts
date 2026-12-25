@@ -55,6 +55,14 @@ export interface EventFacts {
   };
   config_changed: { key: string; source: Provenance };
   libraries_changed: { operation: string; library: string; source: Provenance };
+  library_upload_complete: {
+    library: string;
+    path: string;
+    sizeBytes: number;
+    sha256: string;
+    created: boolean;
+  };
+  library_upload_failed: { library: string; code: string; published: boolean };
   scan_complete: {
     files: number;
     skipped: number;
@@ -299,6 +307,18 @@ export const events: Record<EventId, EventDefinition> = {
     'info',
     'Library scan completed',
     'files skipped artists albums',
+  ),
+  library_upload_complete: definition(
+    'library-upload',
+    'info',
+    'Library upload completed',
+    'library path sizeBytes sha256 created',
+  ),
+  library_upload_failed: definition(
+    'library-upload',
+    'warn',
+    'Library upload failed',
+    'library code published',
   ),
   scan_skipped: definition(
     'scan',

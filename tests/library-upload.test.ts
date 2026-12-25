@@ -1,0 +1,718 @@
+import { assert, assertEquals, assertRejects, assertThrows } from '@std/assert';
+import { createHash } from 'node:crypto';
+import { umask } from 'node:process';
+import { open } from 'node:fs/promises';
+import {
+  createLibraryUpload,
+  LibraryUploadError,
+  uploadDigest,
+  uploadFailure,
+  uploadLength,
+  validateUploadPath,
+} from '../src/library-upload.ts';
+import { scannerSupportsMedia } from '../src/scan.ts';
+import type { LibraryRow } from '../src/libraries.ts';
+import type { State } from '../src/state.ts';
+import { captureLogs, parseLogfmt } from './helpers/logging.ts';
+
+const bytes = new TextEncoder().encode('fixture media bytes');
+function body(value = bytes) {
+  return new Blob([value]).stream();
+}
+function sha(value: Uint8Array) {
+  return createHash('sha256').update(value).digest('hex');
+}
+async function failure(work: () => Promise<unknown>, code: string) {
+  const error = await assertRejects(work, LibraryUploadError);
+  assertEquals(error.code, code);
+  return error;
+}
+
+async function fixture(
+  options: { max?: number; concurrent?: number; audio?: boolean } = {},
+) {
+  const root = await Deno.realPath(
+    await Deno.makeTempDir({ prefix: 'upload-' }),
+  );
+  const rows: LibraryRow[] = [{
+    id: 'music',
+    name: 'Music',
+    path: root,
+    available: true,
+  }];
+  const declarations = new Map<string, unknown>();
+  const requests: unknown[] = [];
+  const logs = captureLogs();
+  const state = {
+    declare(key: string, value: { default: unknown }) {
+      declarations.set(key, value);
+    },
+    getTyped(key: string) {
+      return Promise.resolve(
+        key === 'uploads.maxMegabytes'
+          ? options.max ?? 1
+          : options.concurrent ?? 4,
+      );
+    },
+  } as unknown as Pick<State, 'declare' | 'getTyped'>;
+  const settings = {
+    libraries: { list: () => Promise.resolve(rows) },
+    state,
+    media: {
+      probe: () => Promise.resolve({ hasAudio: options.audio ?? true }),
+    } as Parameters<typeof createLibraryUpload>[0]['media'],
+    scan: {
+      request: (value: unknown) => {
+        requests.push(value);
+        return Promise.resolve();
+      },
+    },
+    link: (source: string, destination: string) =>
+      Deno.link(source, destination),
+    log: logs.log,
+  };
+  const service = await createLibraryUpload(settings);
+  async function parts() {
+    const found: string[] = [];
+    try {
+      for await (const entry of Deno.readDir(`${root}/.melofon/uploads`)) {
+        found.push(entry.name);
+      }
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) throw error;
+    }
+    return found.sort();
+  }
+  return {
+    root,
+    rows,
+    declarations,
+    requests,
+    logs: logs.lines,
+    service,
+    settings,
+    parts,
+    put: (path = 'album/song.mp3', data = bytes) =>
+      service.put({
+        libraryId: 'music',
+        path,
+        body: body(data),
+      }),
+    async close() {
+      await service.close();
+      await Deno.remove(root, { recursive: true });
+    },
+  };
+}
+
+Deno.test('upload path validation preserves Unicode and rejects every unsafe segment', () => {
+  for (
+    const path of [
+      'album/song.mp3',
+      '\u00e9/e\u0301.mp3',
+      'a'.repeat(251) + '.mp3',
+    ]
+  ) {
+    assertEquals(validateUploadPath(path), path);
+  }
+  for (
+    const path of [
+      '',
+      '/a.mp3',
+      'a//b.mp3',
+      'a/',
+      '.',
+      '..',
+      'a/../b.mp3',
+      './a.mp3',
+      '.hidden/a.mp3',
+      'a/.hidden.mp3',
+      'a\\b.mp3',
+      'a\0b.mp3',
+      'a\nb.mp3',
+      'a\x7fb.mp3',
+      'a\x85b.mp3',
+      '\ud800.mp3',
+      '\u00e9'.repeat(126) + '.mp3',
+    ]
+  ) {
+    const error = assertThrows(
+      () => validateUploadPath(path),
+      LibraryUploadError,
+    );
+    assertEquals(error.field, 'path');
+  }
+});
+
+Deno.test('upload header and scanner media boundary validation', () => {
+  assertEquals(uploadLength(), undefined);
+  assertEquals(uploadLength(null), undefined);
+  assertEquals(uploadLength('123'), 123);
+  for (const value of ['', '-1', '1.2', 'no', '9007199254740992']) {
+    assertThrows(() => uploadLength(value), LibraryUploadError);
+  }
+  assertEquals(uploadDigest(null), undefined);
+  const digest = createHash('sha256').update(bytes).digest('base64');
+  assertEquals(uploadDigest(`sha-256=:${digest}:`), sha(bytes));
+  for (
+    const value of [
+      '',
+      'sha256=abc',
+      'sha-256=:abc:',
+      'sha-256=:' + 'A'.repeat(42) + 'B=:',
+    ]
+  ) {
+    assertThrows(() => uploadDigest(value), LibraryUploadError);
+  }
+  for (
+    const extension of [
+      'mp3',
+      'FLAC',
+      'm4a',
+      'ogg',
+      'opus',
+      'wav',
+      'mp4',
+      'mkv',
+      'webm',
+      'm4v',
+    ]
+  ) {
+    assert(scannerSupportsMedia(`song.${extension}`));
+  }
+  assertEquals(scannerSupportsMedia('cover.jpg'), false);
+  assertEquals(scannerSupportsMedia('song.txt'), false);
+});
+
+Deno.test('upload I/O failures expose safe typed errors', () => {
+  for (const code of ['ENOSPC', 'EDQUOT']) {
+    assertEquals(uploadFailure({ code }).code, 'storage_full');
+  }
+  for (const code of ['EROFS', 'EPERM', 'EACCES']) {
+    assertEquals(uploadFailure({ code }).code, 'library_read_only');
+  }
+  assertEquals(
+    uploadFailure(new Deno.errors.PermissionDenied()).code,
+    'library_read_only',
+  );
+  assertEquals(
+    uploadFailure(new Error('/private/path')).message,
+    'Library cannot receive this file',
+  );
+  const typed = new LibraryUploadError('file_exists', 'Exists');
+  assertEquals(uploadFailure(typed), typed);
+});
+
+Deno.test('upload classifies a real filesystem ENOSPC without parsing an error message', async () => {
+  const full = await open('/dev/full', 'w');
+  try {
+    const error = await assertRejects(() => full.write(bytes));
+    assertEquals(uploadFailure(error).code, 'storage_full');
+  } finally {
+    await full.close();
+  }
+});
+
+Deno.test('upload publishes complete bytes with normal permissions; identical retries do not write', async () => {
+  const f = await fixture();
+  try {
+    const value = await f.put();
+    assertEquals(value, {
+      created: true,
+      file: {
+        libraryId: 'music',
+        path: 'album/song.mp3',
+        sizeBytes: bytes.length,
+        sha256: sha(bytes),
+      },
+    });
+    assertEquals(await Deno.readFile(`${f.root}/album/song.mp3`), bytes);
+    const before = await Deno.stat(`${f.root}/album/song.mp3`);
+    assertEquals(before.mode! & 0o777, 0o666 & ~umask());
+    assertEquals(f.requests, [{
+      mode: 'quick',
+      folder: { libraryId: 'music', path: 'album' },
+    }]);
+    assertEquals(await f.parts(), []);
+    assertEquals(await f.put(), { ...value, created: false });
+    assertEquals(
+      (await Deno.stat(`${f.root}/album/song.mp3`)).mtime,
+      before.mtime,
+    );
+    await failure(
+      () => f.put('album/song.mp3', new Uint8Array([1, 2])),
+      'file_exists',
+    );
+    assertEquals(await Deno.readFile(`${f.root}/album/song.mp3`), bytes);
+    assertEquals(f.logs.map((line) => parseLogfmt(line).event), [
+      'library_upload_complete',
+      'library_upload_complete',
+      'library_upload_failed',
+    ]);
+    assertEquals(f.declarations.get('uploads.maxMegabytes'), {
+      type: 'integer',
+      minimum: 1,
+      default: 4096,
+    });
+    assertEquals(f.declarations.get('uploads.maxConcurrent'), {
+      type: 'integer',
+      minimum: 1,
+      default: 4,
+    });
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('upload validates library, path, size and media before consuming a body', async () => {
+  const f = await fixture();
+  let reads = 0;
+  function untouched() {
+    return new ReadableStream<Uint8Array>({
+      pull() {
+        reads++;
+      },
+    }, { highWaterMark: 0 });
+  }
+  try {
+    for (
+      const [libraryId, path, contentLength, code] of [
+        ['missing', 'song.mp3', null, 'not_found'],
+        ['music', '../song.mp3', null, 'invalid_field'],
+        ['music', 'song.mp3', '1048577', 'too_large'],
+        ['music', 'song.txt', null, 'unsupported_media_type'],
+      ] as const
+    ) {
+      await failure(
+        () =>
+          f.service.put({ libraryId, path, contentLength, body: untouched() }),
+        code,
+      );
+    }
+    f.rows[0].available = false;
+    await failure(() => f.put(), 'library_unavailable');
+    f.rows[0].available = true;
+    await Deno.chmod(f.root, 0o555);
+    await failure(
+      () =>
+        f.service.put({
+          libraryId: 'music',
+          path: 'song.mp3',
+          body: untouched(),
+        }),
+      'library_read_only',
+    );
+    assertEquals(reads, 0);
+  } finally {
+    await Deno.chmod(f.root, 0o755);
+    await f.close();
+  }
+});
+
+Deno.test('upload never follows symlinks in destination or staging folders', async () => {
+  const f = await fixture();
+  const outside = await Deno.makeTempDir();
+  try {
+    await Deno.writeFile(`${outside}/song.mp3`, bytes);
+    await Deno.symlink(outside, `${f.root}/linked`);
+    await failure(() => f.put('linked/song.mp3'), 'invalid_field');
+    await Deno.symlink(`${outside}/song.mp3`, `${f.root}/song.mp3`);
+    await failure(() => f.put('song.mp3'), 'invalid_field');
+    await Deno.symlink(outside, `${f.root}/.melofon`);
+    await failure(() => f.put('new.mp3'), 'library_unavailable');
+    assertEquals(await Deno.readFile(`${outside}/song.mp3`), bytes);
+    assertEquals([...Deno.readDirSync(outside)].map((entry) => entry.name), [
+      'song.mp3',
+    ]);
+  } finally {
+    await f.close();
+    await Deno.remove(outside, { recursive: true });
+  }
+});
+
+Deno.test('upload removes incomplete, oversize, digest-failed and stream-failed parts', async () => {
+  const f = await fixture();
+  try {
+    for (
+      const [data, contentLength, contentDigest, code] of [
+        [bytes, String(bytes.length + 1), null, 'upload_incomplete'],
+        [bytes, '1', null, 'upload_incomplete'],
+        [new Uint8Array(), null, null, 'upload_incomplete'],
+        [
+          bytes,
+          null,
+          `sha-256=:${btoa('\0'.repeat(32))}:`,
+          'upload_incomplete',
+        ],
+        [new Uint8Array(1024 * 1024 + 1), null, null, 'too_large'],
+      ] as const
+    ) {
+      await failure(() =>
+        f.service.put({
+          libraryId: 'music',
+          path: 'song.mp3',
+          body: body(data),
+          contentLength,
+          contentDigest,
+        }), code);
+      assertEquals(await f.parts(), []);
+      await assertRejects(
+        () => Deno.stat(`${f.root}/song.mp3`),
+        Deno.errors.NotFound,
+      );
+    }
+    await failure(
+      () => f.service.put({ libraryId: 'music', path: 'song.mp3', body: null }),
+      'upload_incomplete',
+    );
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes);
+      },
+      pull(controller) {
+        controller.error(new Error('disconnect'));
+      },
+    });
+    await failure(
+      () =>
+        f.service.put({ libraryId: 'music', path: 'song.mp3', body: stream }),
+      'upload_incomplete',
+    );
+    assertEquals(await f.parts(), []);
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('upload probes before publication and refuses media without audio', async () => {
+  const f = await fixture({ audio: false });
+  try {
+    await failure(() => f.put(), 'unsupported_media_type');
+    assertEquals(await f.parts(), []);
+    await assertRejects(
+      () => Deno.stat(`${f.root}/album`),
+      Deno.errors.NotFound,
+    );
+    assertEquals(f.requests, []);
+  } finally {
+    await f.close();
+  }
+});
+
+function heldBody() {
+  const waiting = Promise.withResolvers<void>();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  let pulls = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    start(value) {
+      controller = value;
+    },
+    pull(value) {
+      if (pulls++ === 0) value.enqueue(new Uint8Array(128 * 1024));
+      else waiting.resolve();
+    },
+  }, { highWaterMark: 0 });
+  return {
+    stream,
+    waiting: waiting.promise,
+    finish() {
+      controller.close();
+    },
+  };
+}
+
+Deno.test('upload streams to disk before EOF, enforces admission, cancels on shutdown and disconnect', async () => {
+  for (const close of [false, true]) {
+    const f = await fixture({ concurrent: 1 });
+    try {
+      const held = heldBody();
+      const abort = new AbortController();
+      const pending = f.service.put({
+        libraryId: 'music',
+        path: 'song.mp3',
+        body: held.stream,
+        signal: abort.signal,
+      });
+      const rejected = failure(() => pending, 'upload_incomplete');
+      await held.waiting;
+      const parts = await f.parts();
+      assertEquals(parts.length, 1);
+      assertEquals(
+        (await Deno.stat(`${f.root}/.melofon/uploads/${parts[0]}`)).size,
+        128 * 1024,
+      );
+      assertEquals(
+        (await Deno.stat(`${f.root}/.melofon/uploads/${parts[0]}`)).mode! &
+          0o777,
+        0o600 & ~umask(),
+      );
+      await assertRejects(
+        () => Deno.stat(`${f.root}/song.mp3`),
+        Deno.errors.NotFound,
+      );
+      await failure(() => f.put('other.mp3'), 'too_many_uploads');
+      if (close) await f.service.close();
+      else abort.abort();
+      await rejected;
+      assertEquals(await f.parts(), []);
+      if (close) await failure(() => f.put(), 'closed');
+      else assertEquals((await f.put()).created, true);
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+Deno.test('two uploads racing on one path have exactly one exclusive winner', async () => {
+  const f = await fixture();
+  try {
+    const results = await Promise.all([f.put(), f.put()]);
+    assertEquals(results.map((r) => r.created).sort(), [false, true]);
+    const other = new Uint8Array([2, 3, 4]);
+    const different = await Promise.allSettled([
+      f.put('race.mp3'),
+      f.put('race.mp3', other),
+    ]);
+    assertEquals(different.filter((r) => r.status === 'fulfilled').length, 1);
+    const rejected = different.find((r) =>
+      r.status === 'rejected'
+    ) as PromiseRejectedResult;
+    assertEquals(rejected.reason.code, 'file_exists');
+    const won = await Deno.readFile(`${f.root}/race.mp3`);
+    assert(sha(won) === sha(bytes) || sha(won) === sha(other));
+    assertEquals(await f.parts(), []);
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('publication failures leave no partial destination and preserve existing bytes', async () => {
+  const f = await fixture();
+  const link = Deno.link;
+  try {
+    for (
+      const [error, code] of [
+        [
+          Object.assign(new Error('disk full'), { code: 'ENOSPC' }),
+          'storage_full',
+        ],
+        [new Deno.errors.NotSupported('no hard links'), 'library_unavailable'],
+        [new Deno.errors.PermissionDenied(), 'library_unavailable'],
+      ] as const
+    ) {
+      Deno.link = () => Promise.reject(error);
+      await failure(() => f.put(), code);
+      assertEquals(await f.parts(), []);
+      await assertRejects(
+        () => Deno.stat(`${f.root}/album/song.mp3`),
+        Deno.errors.NotFound,
+      );
+    }
+    Deno.link = link;
+    await f.put();
+    const before = await Deno.readFile(`${f.root}/album/song.mp3`);
+    Deno.link = () => {
+      throw new Error('Must not publish over an existing file');
+    };
+    await failure(
+      () => f.put('album/song.mp3', new Uint8Array([42])),
+      'file_exists',
+    );
+    assertEquals(await Deno.readFile(`${f.root}/album/song.mp3`), before);
+  } finally {
+    Deno.link = link;
+    await f.close();
+  }
+});
+
+Deno.test('upload verifies a correct digest and keeps exact Unicode filenames and root scan scope', async () => {
+  const f = await fixture();
+  try {
+    const path = '\u00e9-e\u0301.mp3';
+    const digest = createHash('sha256').update(bytes).digest('base64');
+    const value = await f.service.put({
+      libraryId: 'music',
+      path,
+      body: body(),
+      contentLength: String(bytes.length),
+      contentDigest: `sha-256=:${digest}:`,
+    });
+    assertEquals(value.file.path, path);
+    assertEquals(await Deno.readFile(`${f.root}/${path}`), bytes);
+    assertEquals(f.requests, [{
+      mode: 'quick',
+      folder: { libraryId: 'music', path: '' },
+    }]);
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('link permission failures distinguish unsupported publication from an unwritable destination', async () => {
+  const f = await fixture();
+  const link = Deno.link;
+  try {
+    for (const code of ['EPERM', 'EACCES']) {
+      Deno.link = () =>
+        Promise.reject(Object.assign(new Error('no hard links'), { code }));
+      const error = await failure(() => f.put(), 'library_unavailable');
+      assert(error.message.includes('exclusive upload publication'));
+      assertEquals(await f.parts(), []);
+    }
+    for (const mode of [0o555, 0o222]) {
+      Deno.link = async () => {
+        await Deno.chmod(`${f.root}/album`, mode);
+        throw new Deno.errors.PermissionDenied();
+      };
+      await failure(() => f.put(), 'library_read_only');
+      assertEquals(await f.parts(), []);
+      await Deno.chmod(`${f.root}/album`, 0o755);
+      await assertRejects(
+        () => Deno.stat(`${f.root}/album/song.mp3`),
+        Deno.errors.NotFound,
+      );
+    }
+  } finally {
+    Deno.link = link;
+    await Deno.chmod(`${f.root}/album`, 0o755);
+    await f.close();
+  }
+});
+
+Deno.test('upload syncs the published destination and newly created parent names before success', async () => {
+  const f = await fixture();
+  const open = Deno.open;
+  const entered = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  const synced: string[] = [];
+  try {
+    Deno.open = async (path, options) => {
+      const file = await open(path, options);
+      if ((await file.stat()).isDirectory && String(path).startsWith(f.root)) {
+        const sync = file.sync.bind(file);
+        file.sync = async () => {
+          synced.push(String(path));
+          entered.resolve();
+          await released.promise;
+          await sync();
+        };
+      }
+      return file;
+    };
+    let returned = false;
+    const pending = f.put('new/nested/song.mp3').then((result) => {
+      returned = true;
+      return result;
+    });
+    await entered.promise;
+    assertEquals(returned, false);
+    assertEquals(await Deno.readFile(`${f.root}/new/nested/song.mp3`), bytes);
+    released.resolve();
+    assertEquals((await pending).created, true);
+    assertEquals(synced, [`${f.root}/new/nested`, `${f.root}/new`, f.root]);
+  } finally {
+    released.resolve();
+    Deno.open = open;
+    await f.close();
+  }
+});
+
+Deno.test('filesystems refusing directory sync still return a published upload', async () => {
+  const f = await fixture();
+  const open = Deno.open;
+  const synced: string[] = [];
+  try {
+    Deno.open = async (path, options) => {
+      const file = await open(path, options);
+      if ((await file.stat()).isDirectory && String(path).startsWith(f.root)) {
+        file.sync = () => {
+          synced.push(String(path));
+          return Promise.reject(
+            new Deno.errors.InvalidData('directory fsync refused'),
+          );
+        };
+      }
+      return file;
+    };
+    assertEquals((await f.put('new/nested/song.mp3')).created, true);
+    assertEquals(synced, [`${f.root}/new/nested`, `${f.root}/new`, f.root]);
+    assertEquals(await Deno.readFile(`${f.root}/new/nested/song.mp3`), bytes);
+    assertEquals(await f.parts(), []);
+  } finally {
+    Deno.open = open;
+    await f.close();
+  }
+});
+
+Deno.test('close joins an admitted probe, cancels publication and removes the synced part', async () => {
+  const f = await fixture();
+  const entered = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  const probing = await createLibraryUpload({
+    ...f.settings,
+    media: {
+      async probe() {
+        entered.resolve();
+        await released.promise;
+        return { hasAudio: true };
+      },
+    } as Parameters<typeof createLibraryUpload>[0]['media'],
+  });
+  try {
+    const pending = probing.put({
+      libraryId: 'music',
+      path: 'song.mp3',
+      body: body(),
+    });
+    const rejected = failure(() => pending, 'upload_incomplete');
+    await entered.promise;
+    let closed = false;
+    const closing = probing.close().then(() => {
+      closed = true;
+    });
+    await Promise.resolve();
+    assertEquals(closed, false);
+    released.resolve();
+    await Promise.all([closing, rejected]);
+    assertEquals(await f.parts(), []);
+    await assertRejects(
+      () => Deno.stat(`${f.root}/song.mp3`),
+      Deno.errors.NotFound,
+    );
+  } finally {
+    released.resolve();
+    await probing.close();
+    await f.close();
+  }
+});
+
+Deno.test('startup and close collect only owned regular parts, never other files or symlinks', async () => {
+  const f = await fixture();
+  try {
+    await f.service.close();
+    const dir = `${f.root}/.melofon/uploads`;
+    await Deno.mkdir(dir, { recursive: true });
+    const owned = `${crypto.randomUUID()}.part`;
+    await Deno.writeFile(`${dir}/${owned}`, bytes);
+    await Deno.writeFile(`${dir}/other.part`, bytes);
+    await Deno.mkdir(`${dir}/${crypto.randomUUID()}.part`);
+    const target = `${f.root}/existing.mp3`;
+    await Deno.writeFile(target, bytes);
+    await Deno.symlink(target, `${dir}/${crypto.randomUUID()}.part`);
+    const restarted = await createLibraryUpload(f.settings);
+    try {
+      await assertRejects(
+        () => Deno.stat(`${dir}/${owned}`),
+        Deno.errors.NotFound,
+      );
+      assertEquals((await f.parts()).length, 3);
+      await Deno.writeFile(`${dir}/${owned}`, bytes);
+    } finally {
+      await restarted.close();
+    }
+    assertEquals((await f.parts()).length, 3);
+    assertEquals(await Deno.readFile(target), bytes);
+  } finally {
+    await f.close();
+  }
+});
