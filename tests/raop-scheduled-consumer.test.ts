@@ -8,6 +8,7 @@ import {
   frameAt,
   rangeFrom,
   renderScheduledAudio,
+  transportEndPresented,
 } from './helpers/raop-scheduled-consumer.ts';
 import { traceTimelineAudio } from './helpers/raop-timeline-audio.ts';
 
@@ -227,6 +228,32 @@ Deno.test('scheduled receiver: known ALAC and wire clocks render only when due',
     [65536, FIRST + BLOCK, SSRC],
   ]);
   assertEquals(full.ranges[0].atMs, START);
+});
+
+Deno.test('scheduled receiver: a native boundary is not presented while its tail is queued', () => {
+  const end = 500n; // Interior to the second packet and past the RTP wrap.
+  const early = START + 470 * 1000 / 44100;
+  const presented = START + Number(end) * 1000 / 44100;
+  const capture = fixture();
+  const reached = (atMs: number, epoch = 1) =>
+    transportEndPresented(
+      renderScheduledAudio(capture, atMs),
+      epoch,
+      FIRST,
+      end,
+    );
+  assertEquals(reached(early), false);
+  assertEquals(reached(presented), true);
+  assertEquals(reached(presented, 2), false);
+  // Publishing a transition at the early sample would erase that tail.
+  capture.wire.push({
+    kind: 'flush',
+    atMs: early,
+    rtpInfo: `seq=1;rtptime=${(FIRST + 704) >>> 0}`,
+  });
+  assertEquals(reached(presented), false);
+  capture.wire[6].atMs = presented;
+  assertEquals(reached(presented), true);
 });
 
 Deno.test('scheduled receiver: rangeFrom finds a wire RTP time across the 32-bit wrap', () => {

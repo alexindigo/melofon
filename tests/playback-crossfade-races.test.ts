@@ -10,6 +10,7 @@ import { decodeReceiverAudio } from './helpers/raop-audio-consumer.ts';
 import {
   parseRtpInfo,
   renderScheduledAudio,
+  transportEndPresented,
 } from './helpers/raop-scheduled-consumer.ts';
 import { crossfadeReference } from './helpers/crossfade-proof.ts';
 import { exact } from './helpers/concurrent-playback.ts';
@@ -794,6 +795,29 @@ for (const cleanupRejects of [false, true]) {
       await timelineUntil('incoming failure is retained', () => failed);
       assertEquals((await c.current()).current.entryId, String(entries[0].id));
       assertEquals(f.playback.queueView().items.length, 2);
+      // Native completion and the receiver replay use separately sampled
+      // clocks. Hold our existing publication gate through both events: B's
+      // due pause sends FLUSH and the replay cannot render old PCM after that.
+      await timelineUntil(
+        'the receiver presents completed A before FLUSH',
+        function outgoingPresented() {
+          const complete = f.completions.find((r) =>
+            r.source === 1n && r.status === 'complete'
+          );
+          if (!complete) return false;
+          assertEquals(complete.target, BigInt(parts[0].length / 4));
+          const session = f.receiver.sessions[0];
+          const record = session.wire.find((e) => e.kind === 'record');
+          const origin = record && parseRtpInfo(record.kind, record.rtpInfo);
+          assert(origin, 'A has a valid wire epoch');
+          return transportEndPresented(
+            renderScheduledAudio(session, f.receiver.nowMs()),
+            1,
+            origin.rtptime,
+            complete.transportEnd,
+          );
+        },
+      );
       publishCompletion.resolve();
       await timelineUntil(
         'failed B becomes due and pauses',
