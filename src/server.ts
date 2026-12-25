@@ -70,7 +70,7 @@ import { shutdownNativeLogging } from './boots/raop-ffi.ts';
 import { createSetup } from './setup.ts';
 import { acceptsHtml } from './facade.ts';
 import { createWebAssets } from './web-assets.ts';
-import { createTermination } from './restart.ts';
+import { createTermination, type ScheduleFatalTimeout } from './restart.ts';
 import type { Log } from './logging.ts';
 import { acquireHeartbeat } from './heartbeat.ts';
 import {
@@ -82,6 +82,7 @@ import {
 interface ServerOptions {
   env?: Record<string, string>;
   exit?: (code: number) => void;
+  scheduleFatalTimeout?: ScheduleFatalTimeout;
   setupLog?: Log;
   openStore?: typeof openStore;
   /** Test fault boundary, after ownership is registered, before the next await. */
@@ -96,6 +97,8 @@ export async function startServer(options: ServerOptions = {}) {
   // if it fails, its rollback already owns the release of everything acquired.
   const termination = createTermination({
     exit: options.exit,
+    pendingReleases: releases.pending,
+    scheduleFatalTimeout: options.scheduleFatalTimeout,
     async close() {
       if (!await starting.then(() => true, () => false)) return;
       await releaseOrThrow(releases, 'Server shutdown failed');

@@ -39,6 +39,12 @@ Deno.test({
         store = await openStore(...args);
         const close = store.close;
         store.close = async () => {
+          if (kind === 'stuck-release') {
+            console.log('probe: store close held');
+            // Keep the child alive after its other resources have closed.
+            setInterval(() => {}, 60_000);
+            await new Promise<void>(() => {});
+          }
           await close();
           console.log('probe: store closed');
         };

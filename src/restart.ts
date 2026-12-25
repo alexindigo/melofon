@@ -1,35 +1,81 @@
 import { appLogger, type Log, scopedLog } from './logging.ts';
 
+// A failed server may be stuck before its service manager knows to stop it.
+const FATAL_SHUTDOWN_GRACE_MS = 10_000;
+
+export type ScheduleFatalTimeout = (
+  expire: () => void,
+  delayMs: number,
+) => () => void;
+
+function scheduleTimeout(expire: () => void, delayMs: number) {
+  const timer = setTimeout(expire, delayMs);
+  return () => clearTimeout(timer);
+}
+
 /** One exit boundary for normal termination, restarts and fatal runtime errors. */
 export function createTermination(options: {
   close(): Promise<void>;
   exit?: (code: number) => void;
   log?: Log;
+  pendingReleases?: () => string[];
+  scheduleFatalTimeout?: ScheduleFatalTimeout;
 }) {
   let closing: Promise<void> | undefined;
   let terminating: Promise<void> | undefined;
   let stopWatching: (() => void) | undefined;
+  let cancelFatalTimeout: (() => void) | undefined;
   let failed = false;
+  let exited = false;
   const log = options.log ?? scopedLog('server');
   const exit = options.exit ?? Deno.exit;
+  const scheduleFatalTimeout = options.scheduleFatalTimeout ?? scheduleTimeout;
+
+  function finishExit(code: number) {
+    if (exited) return;
+    exited = true;
+    cancelFatalTimeout?.();
+    try {
+      stopWatching?.();
+    } finally {
+      exit(failed ? 1 : code);
+    }
+  }
+
+  function forceFatalExit() {
+    try {
+      log.event('fatal_shutdown_timeout', {
+        pendingReleases: options.pendingReleases?.() ?? [],
+      });
+    } finally {
+      // The deadline includes the log flush. Never wait for the sink here.
+      finishExit(1);
+    }
+  }
 
   function shutdown(code = 0): Promise<void> {
     return closing ??= Promise.resolve().then(async () => {
       try {
         await options.close();
         await appLogger().flush();
-      } finally {
-        stopWatching?.();
+      } catch (error) {
+        // A process-triggered shutdown still owns its error logging and exit.
+        if (!terminating) stopWatching?.();
+        throw error;
       }
-      exit(failed ? 1 : code);
+      finishExit(code);
     });
   }
 
   function terminate(code: number): Promise<void> {
     return terminating ??= shutdown(code).catch(async (error) => {
-      log.event('server_error', { error });
-      await appLogger().flush();
-      exit(1);
+      if (exited) return;
+      try {
+        log.event('server_error', { error });
+        await appLogger().flush();
+      } finally {
+        finishExit(1);
+      }
     });
   }
 
@@ -43,7 +89,13 @@ export function createTermination(options: {
       // Deno's default fatal path can tear down Node-API while an admitted
       // DuckDB read is still fetching chunks. Keep the runtime alive to drain.
       event.preventDefault();
-      failed = true;
+      if (!failed) {
+        failed = true;
+        cancelFatalTimeout = scheduleFatalTimeout(
+          forceFatalExit,
+          FATAL_SHUTDOWN_GRACE_MS,
+        );
+      }
       const error = event.type === 'error'
         ? (event as ErrorEvent).error ?? (event as ErrorEvent).message
         : (event as PromiseRejectionEvent).reason;

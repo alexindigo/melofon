@@ -22,13 +22,26 @@ async function readFatalExit(command: Deno.Command) {
 }
 
 for (
-  const [kind, scenario] of [
-    ['error', 'an uncaught exception'],
-    ['rejection', 'an unhandled rejection'],
-    ['startup', 'an uncaught exception during startup'],
+  const [kind, name] of [
+    [
+      'error',
+      'drains and closes DuckDB before exiting on an uncaught exception',
+    ],
+    [
+      'rejection',
+      'drains and closes DuckDB before exiting on an unhandled rejection',
+    ],
+    [
+      'startup',
+      'drains and closes DuckDB before exiting on an uncaught exception during startup',
+    ],
+    [
+      'stuck-release',
+      'exits and reports the pending release if store close stalls',
+    ],
   ]
 ) {
-  Deno.test(`server drains and closes DuckDB before exiting on ${scenario}`, async () => {
+  Deno.test(`server ${name}`, async () => {
     const dir = await Deno.makeTempDir({ prefix: 'store-fatal-exit-' });
     try {
       // Use the test subprocess: Deno tears down its failing test isolate
@@ -64,11 +77,21 @@ for (
       assertStringIncludes(output, 'probe: store open');
       assertEquals({ code, signal }, { code: 1, signal: null }, output);
       assertStringIncludes(output, 'store fatal exit probe');
-      assertEquals(
-        output.match(/probe: (read completed|store closed)/g),
-        ['probe: read completed', 'probe: store closed'],
-        output,
+      const deadline = output.split('\n').find((line) =>
+        line.includes('event=fatal_shutdown_timeout ')
       );
+      if (kind === 'stuck-release') {
+        assertStringIncludes(output, 'probe: store close held');
+        assert(deadline, output);
+        assertStringIncludes(deadline, '\\"store\\"');
+      } else {
+        assertEquals(deadline, undefined, output);
+        assertEquals(
+          output.match(/probe: (read completed|store closed)/g),
+          ['probe: read completed', 'probe: store closed'],
+          output,
+        );
+      }
     } finally {
       await Deno.remove(dir, { recursive: true });
     }
