@@ -7,9 +7,15 @@ import {
   type FieldFixes,
   type TextTags,
 } from './cleanup-rules.ts';
-import { readTextTags } from './tags.ts';
+import {
+  canRestoreEmptyTextTag,
+  readTextTagFormat,
+  readTextTags,
+  tagFileSignature,
+} from './tags.ts';
 import { imageHash } from './images.ts';
 import type { IAudioMetadata } from 'music-metadata';
+import { isDeepStrictEqual } from 'node:util';
 
 /** Scan observations are a cheap eligibility preview, never the exact payload.
  * In particular a reader can omit empty tags or project joined artist credits.
@@ -69,8 +75,20 @@ export function createCleanup(
         enabled &&
         (prospective === undefined || Object.keys(prospective).length)
       ) {
+        const before = tagFileSignature(await Deno.lstat(song.path));
         const tags = await (options.readTextTags ?? readTextTags)(song.path);
         fields = cleanupRules(tags, song.path);
+        if (!canRestoreEmptyTextTag(await readTextTagFormat(song.path))) {
+          for (const field of Object.keys(fields) as (keyof TextTags)[]) {
+            if (fields[field]!.before?.includes('')) delete fields[field];
+          }
+        }
+        if (
+          !isDeepStrictEqual(
+            before,
+            tagFileSignature(await Deno.lstat(song.path)),
+          )
+        ) return [];
       }
       return await store.candidates.reconcileFields(
         song.id,

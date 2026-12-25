@@ -12,6 +12,8 @@ import {
 import { createNotify } from '../src/notify.ts';
 import { readTextTags } from '../src/tags.ts';
 import { parseFile } from 'music-metadata';
+import { TagLib } from 'taglib-wasm';
+import { textFixture } from './helpers/text-tags.ts';
 
 Deno.test('cleanup: scans suggest once without changing files or listener facts; reject survives rescan', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'cleanup-' });
@@ -139,6 +141,55 @@ Deno.test('cleanup: raw property snapshots keep multiple values and empty tags d
   }
 });
 
+for (const format of ['mp3', 'flac', 'm4a', 'ogg', 'opus']) {
+  Deno.test(`cleanup ${format}: only exactly restorable empty fields get suggestions`, async () => {
+    const dir = await Deno.makeTempDir({ prefix: 'cleanup-empty-' });
+    const path = `${dir}/Artist - Song.${format}`;
+    const store = await openStore(`${dir}/db`);
+    try {
+      if (format === 'mp3') await tagged(path, { TIT2: '', TALB: ' Album ' });
+      else await textFixture(path, format);
+      if (format === 'm4a') {
+        const lib = await TagLib.initialize({ forceWasmType: 'wasi' });
+        using file = await lib.open(path);
+        file.setProperties({ ...file.properties(), title: [''] });
+        await file.saveToFile(path);
+      }
+      const library = await createLibraries(store).add('Fixture', dir);
+      const tags = await readTextTags(path);
+      // Direct exact acquisition is injected for formats whose public setter
+      // cannot create an empty tag. The writer's capability has a real
+      // dependency readback test per format, independently of this filter.
+      await createCleanup(store, createState(store), {
+        readTextTags() {
+          return Promise.resolve({
+            ...tags,
+            title: [''],
+            artists: [' A ', '', 'B'],
+          });
+        },
+      }).reconcile({
+        id: 'fixture',
+        libraryId: library.id,
+        path,
+        rel: 'fixture',
+      });
+      const [proposal] = await store.candidates.candidatesFor(
+        'song',
+        'fixture',
+      );
+      const fields = proposal.details.fields as Record<string, unknown>;
+      assertEquals('title' in fields, format === 'm4a');
+      assertEquals('artists' in fields, format === 'm4a');
+      assert('album' in fields);
+      assertEquals(proposal.details.fileHash, undefined);
+    } finally {
+      await store.close();
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+}
+
 Deno.test('cleanup: reuse scan observations, acquire exact values only for a prospective suggestion', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'cleanup-observed-' });
   const root = `${dir}/music`;
@@ -194,6 +245,35 @@ Deno.test('cleanup: reuse scan observations, acquire exact values only for a pro
     await createState(store).set('cleanup.suggestTagFixes', 'false');
     await cleanup.reconcile(song, { ...observed, title: ['Artist - Song'] });
     assertEquals(reads, 2);
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('cleanup: a signature change during exact acquisition cannot create a torn proposal', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'cleanup-acquisition-race-' });
+  const path = `${dir}/song.mp3`;
+  const store = await openStore(`${dir}/db`);
+  try {
+    await tagged(path, { TIT2: 'Artist - Song', TPE1: 'Artist' });
+    const library = await createLibraries(store).add('Fixture', dir);
+    await createCleanup(store, createState(store), {
+      async readTextTags(path) {
+        const before = await readTextTags(path);
+        await tagged(path, {
+          TIT2: 'A different external title',
+          TPE1: 'Artist',
+        });
+        return before;
+      },
+    }).reconcile({
+      id: 'fixture',
+      libraryId: library.id,
+      path,
+      rel: 'song.mp3',
+    });
+    assertEquals(await store.candidates.candidatesFor('song', 'fixture'), []);
   } finally {
     await store.close();
     await Deno.remove(dir, { recursive: true });

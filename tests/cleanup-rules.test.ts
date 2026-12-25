@@ -55,7 +55,7 @@ Deno.test('cleanup: retained iPut cases with explicit library-safety differences
     stripTransportChars(
       ' \uFF02Deai\uF022\u200B\uFF02\uFF1A\u00A0\u3000日本語\uFEFF ',
     ),
-    '\uFF02Deai\uFF02\uFF1A \u3000日本語',
+    '\uFF02Deai\uFF02\uFF1A\u00A0\u3000日本語',
   );
   assertEquals(stripTransportChars('\u{F0123}\u200D'), '\u200D');
 });
@@ -151,6 +151,7 @@ Deno.test('cleanup: exact encoding round trips, not transliteration or recasing'
     ['Ïðèâåò', 'Привет'],
     ['Óêðà¿íà', 'Україна'],
     ['Ñðáè¼à', 'Србија'],
+    ['Êèíî', 'Кино'],
   ];
   for (const [broken, expected] of examples) {
     assertEquals(repairEncoding(broken), expected, broken);
@@ -180,6 +181,9 @@ Deno.test('cleanup: exact encoding round trips, not transliteration or recasing'
       'Ã©Ã©',
       'ðŸŽµ',
       'Óêðà¿íà Guest',
+      'ÄÖÜ',
+      'ÅÄÖ',
+      'ÁÂÃÄ',
     ]
   ) assertEquals(repairEncoding(correct), null, correct);
 });
@@ -401,11 +405,11 @@ Deno.test('cleanup: download evidence is original and specific, not a word or a 
 
 Deno.test('cleanup: encoding runs on original bytes before transport cleanup, including artist comparisons', () => {
   const encoded = [
-    '\u00D0\u00AD\u00D1\u0082\u00D0\u00BE',
-    '\u00D0\u00AD\u00D1\u201A\u00D0\u00BE',
+    '\u00D0\u00AD\u00D1\u0082\u00D0\u00BE\u00D1\u0082',
+    '\u00D0\u00AD\u00D1\u201A\u00D0\u00BE\u00D1\u201A',
   ];
   for (const raw of encoded) {
-    assertEquals(repairEncoding(raw), 'Это');
+    assertEquals(repairEncoding(raw), 'Этот');
     assertEquals(
       cleanupRules({
         ...empty,
@@ -419,7 +423,7 @@ Deno.test('cleanup: encoding runs on original bytes before transport cleanup, in
       Object.fromEntries(
         ['title', 'artists', 'album', 'albumArtists', 'genre'].map((field) => [
           field,
-          { before: [raw], after: ['Это'], reason: 'encoding_roundtrip' },
+          { before: [raw], after: ['Этот'], reason: 'encoding_roundtrip' },
         ]),
       ),
     );
@@ -439,6 +443,19 @@ Deno.test('cleanup: encoding runs on original bytes before transport cleanup, in
     meaningful,
   );
   assertEquals(stripTransportChars(' \u00A0A  \u00A0 B\u00A0 '), 'A B');
+});
+
+Deno.test('cleanup: preserve French interior NBSP and unadmitted byte-like fragments', () => {
+  assertEquals(stripTransportChars('Qui\u00a0?'), 'Qui\u00a0?');
+  assertEquals(stripTransportChars('\u00a0Qui\u00a0?\u00a0'), 'Qui\u00a0?');
+  assertEquals(stripTransportChars('Qui\u00a0\u00a0?'), 'Qui ?');
+  assertEquals(cleanupRules({ ...empty, title: ['Qui\u00a0?'] }, '_.mp3'), {});
+  const short = '\u00D0\u00AD\u00D1\u0082\u00D0\u00BE';
+  assertEquals(repairEncoding(short), null);
+  assertEquals(
+    cleanupRules({ ...empty, title: [short], artists: [short] }, '_.mp3'),
+    {},
+  );
 });
 
 Deno.test('cleanup: distinguishing qualifiers remain intact', () => {

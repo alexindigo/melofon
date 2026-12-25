@@ -28,9 +28,17 @@ export type FieldFixes = Partial<Record<TextField, FieldFix>>;
 export const cleanupRuleVersion = 1;
 
 export function stripTransportChars(text: string): string {
+  // A rejected short encoding candidate is not permission to erase one of
+  // its original bytes as a soft hyphen in a later transport-only proposal.
+  const preserveBytes = encodingCandidates(text, false).size > 0 &&
+    repairEncoding(text) === null;
   return text
-    .replace(/[\p{Co}\uFEFF\u00AD\u200B]/gu, '')
-    .replace(/[ \u00A0]+/g, ' ').replace(/^ +| +$/g, '');
+    .replace(
+      /[\p{Co}\uFEFF\u00AD\u200B]/gu,
+      (char) => preserveBytes && char === '\u00AD' ? char : '',
+    )
+    .replace(/^[ \u00A0]+|[ \u00A0]+$/g, '')
+    .replace(/[ \u00A0]{2,}/g, ' ');
 }
 
 function videoId(text: string): boolean {
@@ -254,17 +262,30 @@ function encodeSingleByte(
     : null;
 }
 
-function ordinaryScript(text: string, cyrillicOnly: boolean): boolean {
+function ordinaryScript(
+  text: string,
+  cyrillicOnly: boolean,
+  admission: boolean,
+): boolean {
   const letters = text.match(/\p{L}/gu) ?? [];
-  if (letters.length < 3) return false;
+  if (!letters.length) return false;
   if (!/^[\p{L}\p{M}\p{N}\p{P}\p{Zs}]+$/u.test(text)) return false;
-  return letters.every((c) => /\p{Script=Cyrillic}/u.test(c)) ||
-    !cyrillicOnly && letters.every((c) => /\p{Script=Latin}/u.test(c));
+  if (letters.every((c) => /\p{Script=Cyrillic}/u.test(c))) {
+    return !admission ||
+      letters.length >= 4 && /[аеёиоуыэюяіїєѐѝѣѫ]/iu.test(text);
+  }
+  return !cyrillicOnly && (!admission || letters.length >= 3) &&
+    letters.every((c) => /\p{Script=Latin}/u.test(c));
 }
 
 /** Exact inverse encodings only. Ambiguous, mixed-script and short fragments
  * produce no suggestion. A round trip is a proposal, never proof of intent. */
 export function repairEncoding(text: string): string | null {
+  const results = encodingCandidates(text, true);
+  return results.size === 1 ? [...results][0] : null;
+}
+
+function encodingCandidates(text: string, admission: boolean): Set<string> {
   const results = new Set<string>();
   for (const source of ['iso-8859-1', 'windows-1252'] as const) {
     // WHATWG iso-8859-1 aliases 1252; literal Latin-1 needs its own inverse.
@@ -281,7 +302,10 @@ export function repairEncoding(text: string): string | null {
       } catch {
         continue;
       }
-      if (decoded === text || !ordinaryScript(decoded, target !== 'utf-8')) {
+      if (
+        decoded === text ||
+        !ordinaryScript(decoded, target !== 'utf-8', admission)
+      ) {
         continue;
       }
       const reverse = target === 'utf-8'
@@ -290,7 +314,7 @@ export function repairEncoding(text: string): string | null {
       if (isDeepStrictEqual(reverse, bytes)) results.add(decoded);
     }
   }
-  return results.size === 1 ? [...results][0] : null;
+  return results;
 }
 
 export function cleanupRules(tags: TextTags, fileName: string): FieldFixes {
