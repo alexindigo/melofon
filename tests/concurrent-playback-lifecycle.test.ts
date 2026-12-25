@@ -2,6 +2,7 @@ import { assert, assertEquals } from '@std/assert';
 import {
   concurrentFixture,
   exact,
+  holdDecodedTails,
   until,
 } from './helpers/concurrent-playback.ts';
 import { renderScheduledAudio } from './helpers/raop-scheduled-consumer.ts';
@@ -132,7 +133,12 @@ test('clear/delete/recreate and default changes never retarget B existing stream
 });
 
 test('last-speaker loss pauses A at its independently scheduled bookmark without interrupting B', async () => {
-  const f = await concurrentFixture([44100 * 7 + 353, 44100 * 8 + 351]);
+  // Neither source can end before its player is read, however late that is.
+  const tails = holdDecodedTails({ 1: 44100 * 6, 2: 44100 * 7 });
+  const f = await concurrentFixture(
+    [44100 * 7 + 353, 44100 * 8 + 351],
+    { decodePcm: tails.decodePcm },
+  );
   try {
     await f.initialize();
     await f.server.call('/players/1/speakers/2', 'DELETE');
@@ -169,6 +175,7 @@ test('last-speaker loss pauses A at its independently scheduled bookmark without
       `bookmark ${player.positionMs} agrees with wire schedule ${low}..${high}`,
     );
     assertEquals((await f.server.call('/players/2')).player.state, 'playing');
+    tails.release();
     await until(() => f.players.get(2).playerView().state === 'stop');
     const trace = f.traces.find((t) => t.ports.has(f.receivers[2].port))!;
     exact(
@@ -180,6 +187,7 @@ test('last-speaker loss pauses A at its independently scheduled bookmark without
     );
     await f.libraryProof();
   } finally {
+    tails.release();
     await f.close();
   }
 });

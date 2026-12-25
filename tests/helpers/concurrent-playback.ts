@@ -2,6 +2,7 @@
 import { assert, assertEquals } from '@std/assert';
 import { Buffer } from 'node:buffer';
 import { apiFixture } from './api.ts';
+import { fixturePcm } from './decoded-pcm.ts';
 import { startFakeRaop } from './fake-raop.ts';
 import { traceTimelineAudio } from './raop-timeline-audio.ts';
 import { receiver } from './speaker-consumer.ts';
@@ -21,7 +22,7 @@ import { createAirplayDevices } from '../../src/boots/airplay-device.ts';
 import { createAirplayBoot } from '../../src/boots/airplay.ts';
 import { createFfiStream } from '../../src/boots/raop-ffi.ts';
 import { createMedia } from '../../src/media.ts';
-import type { Media, PcmOptions } from '../../src/media.ts';
+import type { InputPcm, Media, PcmOptions } from '../../src/media.ts';
 import type { CrossfadeRecord } from '../../src/playback-mix.ts';
 import type {
   AirplayCompletionKey,
@@ -65,6 +66,53 @@ export function wave(frames: number, seed: number) {
     view.setInt16(46 + i * 4, -seed - i % 13000, true);
   }
   return wav;
+}
+
+async function* withholdTail(
+  decoded: InputPcm,
+  frames: number,
+  released: Promise<unknown>,
+) {
+  let left = frames * 4;
+  for await (const chunk of decoded) {
+    const head = Math.min(left, chunk.length);
+    left -= head;
+    if (head) yield chunk.subarray(0, head);
+    if (head === chunk.length) continue;
+    await released;
+    yield chunk.subarray(head);
+  }
+}
+
+/** Keep players on their source: decode only its first frames, by player, and
+ * withhold the rest until release. Canceling the source ends its hold. */
+export function holdDecodedTails(heads: Readonly<Record<number, number>>) {
+  const released = Promise.withResolvers<void>();
+  return {
+    release: () => released.resolve(),
+    async decodePcm(
+      playerId: number,
+      _path: string,
+      options: PcmOptions | undefined,
+      decode: () => ReturnType<Media['decodePcm']>,
+    ) {
+      const decoded = await decode();
+      const frames = heads[playerId];
+      if (!decoded || frames === undefined) return decoded;
+      const canceled = Promise.withResolvers<void>();
+      const cancel = () => canceled.resolve();
+      if (options?.signal?.aborted) cancel();
+      options?.signal?.addEventListener('abort', cancel, { once: true });
+      return fixturePcm(
+        withholdTail(
+          decoded,
+          frames,
+          Promise.race([released.promise, canceled.promise]),
+        ),
+        decoded,
+      );
+    },
+  };
 }
 
 export async function concurrentFixture(
