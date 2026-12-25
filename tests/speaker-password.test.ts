@@ -592,8 +592,16 @@ Deno.test({
           : undefined;
         const replacement = canary();
         const newer = action === 'newer' ? t.write(replacement) : undefined;
-        // Give request dispatch a turn before releasing encryption.
-        await sleep(40);
+        // Fetch submission is not server admission. Forget synchronously removes
+        // the output before awaiting its durable cleanup.
+        if (forgotten) {
+          await until(() =>
+            t.outputs.get('1', { includeIgnored: true }) === null
+          );
+        } else {
+          // Give the newer replacement request a turn before releasing encryption.
+          await sleep(40);
+        }
         assertEquals(starts, 1, 'Started before credential durability');
         release();
         if (action === 'forget') {
