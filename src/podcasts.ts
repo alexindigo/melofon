@@ -105,6 +105,8 @@ export async function createPodcasts(
   });
   state.declare('podcasts.requestTimeoutSeconds', {
     type: 'number',
+    description:
+      'Seconds allowed for a whole feed or image request, or for an episode download to start',
     default: 60,
     minimum: 0.001,
     maximum: 600,
