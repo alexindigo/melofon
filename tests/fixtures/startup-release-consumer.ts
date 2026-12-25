@@ -4,6 +4,7 @@ import { openStore } from '../../src/store/index.ts';
 import { reservePorts } from '../helpers/ports.ts';
 
 const acquisitions = [
+  'process watcher',
   'store',
   'persistence',
   'logging settings',
@@ -19,14 +20,13 @@ const acquisitions = [
   'players',
   'artwork background',
   'listeners',
-  'unload handler',
-  'SIGTERM',
-  'SIGINT',
   'serving',
 ];
 for (
   const fail of [
     ...acquisitions,
+    'SIGTERM',
+    'SIGINT',
     'podcast initialization',
     'lookup initialization',
     'shutdown',
@@ -42,6 +42,23 @@ for (
     let server: Awaited<ReturnType<typeof startServer>> | undefined;
     const finishedPorts: number[] = [];
     const listenerFailure = new Error('listener release failed');
+    const startupFailure = new Error(`fault after ${fail}`);
+    const signalFailure = new Error(`cannot watch ${fail}`);
+    const signalRegistrationFailed = fail === 'SIGTERM' || fail === 'SIGINT';
+    const signals = new Map<Deno.Signal, () => void>();
+    const registeredSignals: Deno.Signal[] = [];
+    const { addSignalListener, removeSignalListener } = Deno;
+    Deno.addSignalListener = (signal, listener) => {
+      if (signal === fail) throw signalFailure;
+      addSignalListener(signal, listener);
+      registeredSignals.push(signal);
+      signals.set(signal, listener);
+    };
+    Deno.removeSignalListener = (signal, listener) => {
+      removeSignalListener(signal, listener);
+      assertEquals(signals.get(signal), listener);
+      signals.delete(signal);
+    };
     const serve = Deno.serve;
     Deno.serve = ((...args: Parameters<typeof Deno.serve>) => {
       // Keep unused numbers reserved across startup awaits. A listener takes
@@ -87,7 +104,7 @@ for (
                 }, Deno.errors.AddrInUse);
               }
             }
-            throw new Error(`fault after ${name}`);
+            throw startupFailure;
           }
         },
         openStore: async (...args) => {
@@ -139,17 +156,43 @@ for (
         assert(transport instanceof AggregateError);
         assertEquals(transport.errors, [listenerFailure]);
       } else {
-        await assertRejects(() => observed, Error);
-        assert(acquired.length > 0);
-        if (acquisitions.includes(fail)) assertEquals(acquired.at(-1), fail);
+        const failure = await assertRejects(() => observed, Error);
+        if (signalRegistrationFailed) {
+          assertEquals(failure, signalFailure);
+          assertEquals(acquired, []);
+        } else {
+          assert(acquired.length > 0);
+          if (acquisitions.includes(fail)) {
+            assertEquals(failure, startupFailure);
+            assertEquals(acquired.at(-1), fail);
+          }
+        }
       }
-      assertEquals(storeReleased, 1);
+      assertEquals(
+        registeredSignals,
+        fail === 'SIGTERM'
+          ? []
+          : fail === 'SIGINT'
+          ? ['SIGTERM']
+          : ['SIGTERM', 'SIGINT'],
+      );
+      assertEquals([...signals.keys()], []);
+      assert(dispatchEvent(new Event('error', { cancelable: true })));
+      assert(
+        dispatchEvent(new Event('unhandledrejection', { cancelable: true })),
+      );
+      assertEquals(
+        storeReleased,
+        signalRegistrationFailed || fail === 'process watcher' ? 0 : 1,
+      );
       assertEquals(exits, []);
       const reopened = await openStore(dir);
       await reopened.close();
     } finally {
       await server?.shutdown().catch(() => {});
       Deno.serve = serve;
+      Deno.addSignalListener = addSignalListener;
+      Deno.removeSignalListener = removeSignalListener;
       await Deno.remove(dir, { recursive: true });
     }
     // Deno's per-test resource/op sanitizer proves Workers and timers settled.
