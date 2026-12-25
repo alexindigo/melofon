@@ -235,10 +235,15 @@ Deno.test('failed candidate decision rolls back the already-enqueued job in the 
     await store.candidates.setState(other.id, 'accepted');
     // Fault injection in this disposable database: enqueue succeeds, then the
     // accepted-state update must fail and roll back both parts of the operation.
+    // Other proposal kinds can coexist without consuming this cover-state fault.
     await rawSql(store).run(
-      'CREATE UNIQUE INDEX one_state_for_fault_injection ON candidates(state)',
+      'CREATE UNIQUE INDEX one_state_for_fault_injection ON candidates(entity_type, kind, state)',
     );
-    await assertRejects(() => createDecisions(store).accept(candidateId));
+    await assertRejects(
+      () => createDecisions(store).accept(candidateId),
+      Error,
+      'Constraint Error',
+    );
     assertEquals((await store.candidates.byId(candidateId))!.state, 'open');
     assertEquals(await stats(store), {
       waiting: 0,

@@ -12,6 +12,7 @@ import {
   parseFile,
 } from 'music-metadata';
 import { createMedia } from './media.ts';
+import type { TextTags } from './cleanup-rules.ts';
 
 export interface TagLyrics {
   text: string;
@@ -31,6 +32,70 @@ const taglib = () =>
       throw error;
     });
 
+/** TagLib's WASI path adapter treats backslashes as Windows separators even
+ * on Linux. Byte input keeps those legal filenames literal for every reader
+ * and copy editor at this one boundary. */
+async function openTagFile(input: string) {
+  const path = resolve(input);
+  return await (await taglib()).open(
+    path.includes('\\') ? await Deno.readFile(path) : path,
+  );
+}
+
+export const textTagProperties = {
+  title: 'title',
+  artists: 'artist',
+  album: 'album',
+  albumArtists: 'albumArtist',
+  genre: 'genre',
+  trackNumber: 'trackNumber',
+} as const;
+
+const textNativeKeys = {
+  title: /^(TIT2|TT2|TITLE|©nam)$/i,
+  artists: /^(TPE1|TP1|ARTIST|©ART)$/i,
+  album: /^(TALB|TAL|ALBUM|©alb)$/i,
+  albumArtists: /^(TPE2|TP2|ALBUMARTIST|ALBUM ARTIST|aART)$/i,
+  genre: /^(TCON|TCO|GENRE|©gen|gnre)$/i,
+  trackNumber: /^(TRCK|TRK|TRACKNUMBER|TRACK|trkn)$/i,
+} as const;
+
+/** Read the same complete, multi-valued properties that the writer edits.
+ * Missing tags stay null; no catalog label or filename fallback enters here. */
+export async function readTextTags(path: string): Promise<TextTags> {
+  using file = await openTagFile(path);
+  const properties = file.properties();
+  // Both projections can omit empty ID3 text. Raw frame presence distinguishes
+  // it from absence; other formats also retain empty native values.
+  const native = Object.values((await parseFile(path)).native).flat();
+  const frames = file.getFormat() === 'MP3' ? file.getId3v2Frames() : [];
+  return Object.fromEntries(
+    Object.entries(textTagProperties).map(([field, property]) => [
+      field,
+      properties[property] ??
+        (native.some((tag) =>
+            textNativeKeys[field as keyof TextTags].test(tag.id) &&
+            tag.value === ''
+          ) ||
+            frames.some((frame) =>
+              textNativeKeys[field as keyof TextTags].test(frame.id) &&
+              emptyTextFrame(frame.data)
+            )
+          ? ['']
+          : null),
+    ]),
+  ) as unknown as TextTags;
+}
+
+function emptyTextFrame(body: Uint8Array): boolean {
+  if (!body.length || body[0] > 3) return false;
+  const text = body[0] === 1 && body.length >= 3 &&
+      (body[1] === 255 && body[2] === 254 || body[1] === 254 && body[2] === 255)
+    ? body.subarray(3)
+    : body.subarray(1);
+  return text.every((byte) => byte === 0);
+}
+
 const pictureKey =
   /^(APIC|PIC|covr|METADATA_BLOCK_PICTURE|COVERART|COVERARTMIME)$/i;
 const lyricsKey = /^(USLT|ULT|SYLT|LYRICS|©lyr)$/i;
@@ -45,7 +110,7 @@ async function properties(
   change: TagChange,
   meta: IAudioMetadata,
 ) {
-  using file = await (await taglib()).open(resolve(path));
+  using file = await openTagFile(path);
   const format = file.getFormat();
   return {
     format,
@@ -174,7 +239,7 @@ async function editCopy(
   change: TagChange,
   before: IAudioMetadata,
 ) {
-  using file = await (await taglib()).open(path);
+  using file = await openTagFile(path);
   if (change.picture) {
     // Legacy Vorbis art is a text property; replace it alongside PICTURE.
     for (const key of ['COVERART', 'COVERARTMIME']) file.removeProperty(key);
@@ -213,7 +278,7 @@ async function editCopy(
       );
     } else file.setLyrics(lyrics.map((entry) => ({ text: entry.text })));
   }
-  await file.saveToFile();
+  await file.saveToFile(path);
 }
 
 function verifyRequested(

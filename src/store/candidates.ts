@@ -407,6 +407,44 @@ export function createCandidatesStore(engine: Engine) {
     addCandidates(list: CandidateInput[]): Promise<Candidate[]> {
       return atomic(engine, (q) => add(q, list));
     },
+    /** One current cleanup proposal per song, preserving decisions and in-flight
+     * immutable publications. Only observed songs enter this reconciliation. */
+    reconcileFields(
+      songId: string,
+      suggestion?: CandidateInput,
+    ): Promise<string[]> {
+      return atomic(engine, async (q) => {
+        const before = await read(
+          q,
+          `WHERE entity_type = 'song'
+          AND entity_id = ${
+            esc(songId)
+          } AND kind = 'fields' AND state = 'open'`,
+        );
+        await q.run(
+          `DELETE FROM candidates WHERE entity_type = 'song'
+          AND entity_id = ${esc(songId)} AND kind = 'fields'
+          AND source = 'cleanup' AND state = 'open'
+          ${suggestion ? `AND image_hash <> ${esc(suggestion.imageHash)}` : ''}
+          AND NOT EXISTS (SELECT 1 FROM lookup_jobs j WHERE j.plugin = 'core.unify'
+            AND j.facts_hash = candidates.id AND j.state IN ('waiting', 'active'))`,
+        );
+        const pending = await read(
+          q,
+          `WHERE entity_type = 'song'
+          AND entity_id = ${
+            esc(songId)
+          } AND kind = 'fields' AND state = 'open'`,
+        );
+        const added = suggestion && !pending.length
+          ? await add(q, [suggestion])
+          : [];
+        return [
+          ...before.filter((row) => !pending.some((p) => p.id === row.id)),
+          ...added,
+        ].map((row) => row.id);
+      });
+    },
     candidatesFor(
       entityType: EntityType,
       entityId: string,

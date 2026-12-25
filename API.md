@@ -3077,6 +3077,33 @@ the response that contains it. `details` contains source-specific evidence and p
 data. For lyrics, index `details.lyrics.entries` in its stored order, or use
 index 0 for a single local `details.lyrics.entry`.
 
+Local tag cleanup uses `kind: "fields"`, `source: "cleanup"`, and `confidence:
+"medium"`. These proposals never change listener labels or files on their own.
+`details.ruleVersion` identifies the rules; `details.fields` maps `title`,
+`artists`, `album`, `albumArtists`, `genre`, or `trackNumber` to
+`{before, after, reason}`. Values are exact ordered string arrays, or `null`
+for an absent tag, not catalog fallbacks. Track numbers retain their text form,
+including totals. `imageHash` identifies the field/before/after payload, not an
+image, and `imageExt` is `fields`.
+
+`cleanup.suggestTagFixes` defaults to `true`. Scans generate local suggestions
+without network access, including in read-only libraries. A quick scan checks
+new or changed audio files; a full scan also refreshes unchanged ones after
+settings or rules change. There is at most one open cleanup proposal per song;
+stale, unrequested proposals are withdrawn and rejected edits stay rejected.
+Aliases, music-video policies, inferred releases, spelling corrections, and
+transliteration are not cleanup rules.
+
+Ordinary library titles retain capitalization, quotes, dots, numeric hashes,
+full-width punctuation, meaningful joiners and variation selectors. Broader
+download cleanup needs an original download-ID, official-video, resolution,
+handle or download-service marker. Even then, numeric hashes, leading hashtags,
+dotted initialisms and Roman numerals are protected. Filename hints never
+replace a present title. An artist is inferred only from an unambiguous
+`Artist - Title` pair with both tags missing, or when its title agrees with the
+existing title. Plain space-separated numbers need a leading zero before they
+can become track numbers; a number already starting the title stays in the title.
+
 When `proposal-publication-status` is advertised, `publication` reports the
 durable lyrics, cover art, or artist photo job for this proposal. `pending`
 covers queued, active, and retry-scheduled work; `attempts` is the number of

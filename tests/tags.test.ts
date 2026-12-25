@@ -4,6 +4,7 @@ import { parseFile } from 'music-metadata';
 import { createMedia } from '../src/media.ts';
 import {
   createTagWriter,
+  readTextTags,
   unchangedTagFacts,
   unchangedTagProperties,
   writeTags,
@@ -48,6 +49,36 @@ Deno.test('TagLib initializes and writes from its installed package without HTTP
     assertEquals(attempted, []);
   } finally {
     globalThis.fetch = originalFetch;
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('TagLib boundary uses literal Linux paths for reads and private-copy writes', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'tags-literal-path-' });
+  const literal = `${dir}/a\\b/song.mp3`;
+  const alias = `${dir}/a/b/song.mp3`;
+  try {
+    await lyricMp3(literal, [{ text: 'Literal words' }], {
+      TIT2: 'Literal title',
+    });
+    await lyricMp3(alias, [{ text: 'Alias words' }], { TIT2: 'Alias title' });
+    const aliasBytes = await Deno.readFile(alias);
+    const original = await parseFile(literal);
+    const fingerprint = await createMedia().fingerprint(literal);
+    assertEquals((await readTextTags(literal)).title, ['Literal title']);
+    const picture = { bytes: await Deno.readFile(JPEG), mime: 'image/jpeg' };
+    await writeTags(literal, { picture });
+    assertEquals((await readTextTags(literal)).title, ['Literal title']);
+    assertEquals(
+      unchangedTagFacts(await parseFile(literal), { picture }),
+      unchangedTagFacts(original, { picture }),
+    );
+    assertEquals(await createMedia().fingerprint(literal), fingerprint);
+    assertEquals(await Deno.readFile(alias), aliasBytes);
+    assertEquals([...Deno.readDirSync(`${dir}/a\\b`)].map((e) => e.name), [
+      'song.mp3',
+    ]);
+  } finally {
     await Deno.remove(dir, { recursive: true });
   }
 });

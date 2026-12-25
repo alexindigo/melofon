@@ -47,6 +47,8 @@ import type { ScanMode, ScanProblem, ScanProblemKind } from './store/scan.ts';
 import type { LibraryFilter } from './store/catalog-sql.ts';
 import { LibraryError } from './library-errors.ts';
 import { createOperationScope } from './operations.ts';
+import { createCleanup, textTagsFromMetadata } from './cleanup.ts';
+import type { TextTags } from './cleanup-rules.ts';
 import {
   createTagReader,
   declareTagSettings,
@@ -179,6 +181,7 @@ export async function scanLibrary(
     }
     : await validateScanScope(selected, sources);
   const mode = options.mode ?? 'full';
+  const cleanup = createCleanup(store, options.state ?? createState(store));
   const startedAt = options.startedAt ?? new Date().toISOString();
   const targets = scanTargets(scope, sources);
   const coverage: ScanCoverage = {
@@ -274,6 +277,7 @@ export async function scanLibrary(
   const embeddedPictures = new Map<FileIn, Omit<LocalVersion, 'origin'>[]>();
   const coverPictures = new Map<string, LocalVersion>();
   const songLyrics = new Map<FileIn, LyricsSource[]>();
+  const cleanupPreviews = new Map<string, TextTags>();
   let skipped = 0;
 
   async function acquireFingerprint(
@@ -454,6 +458,7 @@ export async function scanLibrary(
             ) {
               throw new Error('unrecognized audio format');
             }
+            cleanupPreviews.set(abs, textTagsFromMetadata(meta));
             title = meta.common.title?.trim() || undefined;
             trackArtist = meta.common.artist?.trim() || undefined;
             albumName = meta.common.album?.trim() || undefined;
@@ -777,6 +782,27 @@ export async function scanLibrary(
       sources.find((source) => source.id === file.libraryId)!,
       songLyrics.get(file) ?? [],
     );
+    // Quick scans reuse unchanged file facts. Full scans also refresh cleanup
+    // after a setting/rule change; incomplete observations never withdraw it.
+    if (
+      !file.isVideo && (mode === 'full' ||
+        statKey(
+            oldByPath.get(pathKey(file.libraryId, file.rel))?.stat ?? {
+              size: null,
+              mtime_ms: null,
+              dev: null,
+              ino: null,
+            },
+          ) !== statKey(file.stat))
+    ) {
+      const changed = await cleanup.reconcile(
+        file,
+        cleanupPreviews.get(file.path),
+      );
+      if (changed.length) {
+        options.notify?.emit(['proposals'], { proposals: changed }, 'admins');
+      }
+    }
   }
   for (const artist of artists.values()) {
     check();
@@ -890,6 +916,7 @@ export function createScan(
   const operations = createOperationScope('Scan');
   const state = opts?.state ?? createState(store);
   declareTagSettings(state);
+  createCleanup(store, state);
   state.declare('scan.problemListLimit', {
     type: 'integer',
     default: 1000,
