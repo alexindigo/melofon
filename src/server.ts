@@ -70,7 +70,7 @@ import { shutdownNativeLogging } from './boots/raop-ffi.ts';
 import { createSetup } from './setup.ts';
 import { acceptsHtml } from './facade.ts';
 import { createWebAssets } from './web-assets.ts';
-import { createTermination } from './restart.ts';
+import { createTermination, type ScheduleFatalTimeout } from './restart.ts';
 import type { Log } from './logging.ts';
 import { acquireHeartbeat } from './heartbeat.ts';
 import {
@@ -82,6 +82,7 @@ import {
 interface ServerOptions {
   env?: Record<string, string>;
   exit?: (code: number) => void;
+  scheduleFatalTimeout?: ScheduleFatalTimeout;
   setupLog?: Log;
   openStore?: typeof openStore;
   /** Test fault boundary, after ownership is registered, before the next await. */
@@ -92,19 +93,42 @@ export async function startServer(options: ServerOptions = {}) {
   const heartbeat = acquireHeartbeat();
   const releases = createReleaseSet();
   releases.add('heartbeat', () => heartbeat[Symbol.dispose](), 100);
-  try {
-    return await startServerRuntime({
-      ...options,
-    }, releases);
-  } catch (error) {
-    await releaseOrThrow(releases, 'Server startup rollback failed', { error });
-    throw error;
+  // Startup can still acquire resources. Join it before releasing the set;
+  // if it fails, its rollback already owns the release of everything acquired.
+  const termination = createTermination({
+    exit: options.exit,
+    pendingReleases: releases.pending,
+    scheduleFatalTimeout: options.scheduleFatalTimeout,
+    async close() {
+      if (!await starting.then(() => true, () => false)) return;
+      await releaseOrThrow(releases, 'Server shutdown failed');
+    },
+  });
+  async function start() {
+    let unwatch: (() => void) | undefined;
+    try {
+      unwatch = termination.watchProcess();
+      options.acquired?.('process watcher');
+      return await startServerRuntime(options, releases, termination);
+    } catch (error) {
+      try {
+        await releaseOrThrow(releases, 'Server startup rollback failed', {
+          error,
+        });
+        throw error;
+      } finally {
+        unwatch?.();
+      }
+    }
   }
+  const starting = start();
+  return await starting;
 }
 
 async function startServerRuntime(
   options: ServerOptions,
   releases: ReleaseSet,
+  termination: ReturnType<typeof createTermination>,
 ) {
   const log = scopedLog('server');
   const own = (
@@ -115,14 +139,7 @@ async function startServerRuntime(
     releases.add(name, release, phase);
     options.acquired?.(name);
   };
-  // Registered children supply the same dependency-ordered rollback and close.
   // Intake ends before producers; all producers settle before persistence/store.
-  const termination = createTermination({
-    exit: options.exit,
-    close: () =>
-      releaseOrThrow(releases, 'Server shutdown failed').then(() => {}),
-  });
-
   const env = options.env ?? Deno.env.toObject();
   const cfg = loadConfig((name) => env[name]);
   const startedAt = new Date().toISOString();
@@ -541,13 +558,6 @@ async function startServerRuntime(
     setupMode,
   });
 
-  const onUnload = () => {
-    discovery.close();
-    airplay.close();
-  };
-  addEventListener('unload', onUnload);
-  own('unload handler', () => removeEventListener('unload', onUnload), 0);
-
   await reports.startReportExpiry(state);
 
   // MELOFON_AIRPLAY_HOST=<ip>[:port] — unicast-resolve TXT at that host, then
@@ -568,17 +578,6 @@ async function startServerRuntime(
     });
   }
 
-  const onSignal = () => {
-    void termination.shutdown().catch(async (error) => {
-      log.event('server_error', { error });
-      await appLogger().flush();
-      (options.exit ?? Deno.exit)(1);
-    });
-  };
-  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
-    Deno.addSignalListener(signal, onSignal);
-    own(signal, () => Deno.removeSignalListener(signal, onSignal), 0);
-  }
   await listens.ensure([cfg.listen?.port ?? 8000]);
   options.acquired?.('serving');
   return { shutdown: termination.shutdown, setupMode, hats, players };
