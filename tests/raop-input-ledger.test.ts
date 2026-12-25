@@ -1,6 +1,6 @@
 import { assert, assertEquals } from '@std/assert';
 import { startFakeRaop } from './helpers/fake-raop.ts';
-import { renderScheduledAudio } from './helpers/raop-scheduled-consumer.ts';
+import { replayScheduledBoundary } from './helpers/raop-scheduled-consumer.ts';
 
 for (const [frames, chunks] of [[1152, 3000], [4608, 400]]) {
   Deno.test({
@@ -54,10 +54,16 @@ for (const [frames, chunks] of [[1152, 3000], [4608, 400]]) {
           await ready.promise;
           assertEquals(receiver.sessions.length, 1);
           const session = receiver.sessions[0];
-          const replay = renderScheduledAudio(session, receiver.nowMs());
+          const real = frames * chunks;
+          // Native completion uses the sender's clock. Join the same frame on
+          // the receiver's, which can lag by its measured uncertainty.
+          const { replay } = replayScheduledBoundary(
+            session,
+            receiver.nowMs(),
+            new Map([[1, real + 353]]),
+          );
           assertEquals(replay.issues, []);
           assertEquals(replay.discarded, []);
-          const real = frames * chunks;
           assert(replay.pcm.length >= (real + 353) * 4);
           const samples = new Int16Array(
             replay.pcm.buffer,

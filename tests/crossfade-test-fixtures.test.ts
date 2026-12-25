@@ -1,6 +1,8 @@
 import { assertEquals, assertThrows } from '@std/assert';
 import { createNotify } from '../src/notify.ts';
+import { holdDecodedTails } from './helpers/concurrent-playback.ts';
 import { gateSuccessorHeads } from './helpers/crossfade-readiness.ts';
+import { fixturePcm } from './helpers/decoded-pcm.ts';
 import {
   assertExactPcm,
   captureStopSnapshot,
@@ -43,6 +45,29 @@ Deno.test('both outgoing appends require their own ready successor head', async 
   } finally {
     release();
     await Promise.all([a, b]);
+  }
+});
+
+Deno.test('a held player decodes only its head until release or cancellation', async () => {
+  const chunks = [new Uint8Array(8).fill(1), new Uint8Array(8).fill(2)];
+  const decode = () => Promise.resolve(fixturePcm(ReadableStream.from(chunks)));
+  for (const end of ['release', 'cancel'] as const) {
+    const tails = holdDecodedTails({ 1: 3 });
+    const abort = new AbortController();
+    const open = (id: number) =>
+      tails.decodePcm(id, '/a.wav', { signal: abort.signal }, decode);
+    assertEquals(await Array.fromAsync((await open(2))!), chunks);
+    const held = (await open(1))!;
+    assertEquals((await held.next()).value, chunks[0]);
+    assertEquals((await held.next()).value, chunks[1].subarray(0, 4));
+    let settled = false;
+    const tail = held.next().finally(() => settled = true);
+    await new Promise((resolve) => setTimeout(resolve));
+    assertEquals([settled, held.eof], [false, false]);
+    if (end === 'release') tails.release();
+    else abort.abort();
+    assertEquals((await tail).value, chunks[1].subarray(4));
+    await held.return();
   }
 });
 
