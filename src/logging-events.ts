@@ -93,6 +93,7 @@ export interface EventFacts {
   address_registered: { host: string; preparation: string };
   listening: { hostname: string; port: number; kind: 'default' | 'extra' };
   server_error: ErrorFacts;
+  fatal_shutdown_timeout: { pendingReleases: string[] };
   server_finished: { port: number };
   server_failed: { port: number } & ErrorFacts;
   startup_failed: ErrorFacts;
@@ -401,6 +402,12 @@ export const events: Record<EventId, EventDefinition> = {
     'error',
     'HTTP server observed an error',
     'error',
+  ),
+  fatal_shutdown_timeout: definition(
+    'server',
+    'fatal',
+    'Fatal shutdown deadline expired',
+    'pendingReleases',
   ),
   server_finished: definition(
     'server',
