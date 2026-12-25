@@ -277,7 +277,7 @@ Deno.test('API settings round-trip AirPlay, JSONP and plugin lists as typed JSON
         }]);
         assertEquals(response.status, 200, await response.clone().text());
         const updated = await item(f, credential, key);
-        assertEquals(updated.value, value);
+        assertEquals<unknown>(updated.value, value);
         assertEquals((await response.json()).settings[0], updated);
         revision = updated.revision;
       }

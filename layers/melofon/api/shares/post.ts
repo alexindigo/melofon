@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import { browseQuery } from '#melofon/browse.ts';
 import { fail, invalidField } from '#melofon/errors.ts';
 import { fields } from '#melofon/input.ts';
@@ -38,5 +39,8 @@ export default async function createShare(
   if (row === 'disabled') sharingDisabled();
   if (!row) fail(404, 'missing_reference', 'Share resource not found');
   if ('invalid' in row) invalidField('expiresAtMs', row.invalid);
-  return Response.json({ share: shareOf(row, linkBase) }, { status: 201 });
+  return Response.json(
+    { share: shareOf(row, linkBase) } satisfies SentResponse<'POST /shares'>,
+    { status: 201 },
+  );
 }

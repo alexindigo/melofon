@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core, fail, invalidField } from '#melofon/errors.ts';
 import { decodeNumericId } from '#melofon/ids.ts';
@@ -26,6 +27,8 @@ export default function (request: HatRequest, context: HatContext) {
       row.id === speakerId
     );
     if (!member) fail(404, 'not_found', 'Speaker not found on this player');
-    return { speaker: playerSpeakerPayload(member) };
+    return {
+      speaker: playerSpeakerPayload(member),
+    } satisfies SentResponse<'PUT /players/{id}/speakers/{speakerId}'>;
   });
 }

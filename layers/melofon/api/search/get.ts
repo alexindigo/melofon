@@ -14,7 +14,11 @@ export default async function (request: HatRequest, context: HatContext) {
     albums: pages.albums.rows,
     songs: pages.songs.rows,
   });
-  return catalogResponse(request, pages.revision, ['search', 1, query], {
+  return catalogResponse<'GET /search'>(request, pages.revision, [
+    'search',
+    1,
+    query,
+  ], {
     artists: {
       artists: await Promise.all(pages.artists.rows.map(payload.artist)),
       total: pages.artists.total,

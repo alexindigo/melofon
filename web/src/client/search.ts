@@ -1,4 +1,5 @@
 import type { SearchResults } from '../protocol/catalog.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
 import type { ApiClient } from './api.ts';
 import {
   catalogUrl,
@@ -154,7 +155,7 @@ export function createSearch(ports: {
     }
     const scope = { query, libraryId };
     async function fetchPage(params: QueryParams): Promise<SearchResults> {
-      const { data, url } = await api.request<SearchResults>(
+      const { data, url } = await api.request<ApiResponse<'GET /search'>>(
         catalogUrl('/search', { ...scope, ...params }),
         { signal: read.signal },
       );

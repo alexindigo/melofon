@@ -1,5 +1,6 @@
+import type { AdminLibrary, ScanMode } from '../protocol/admin.ts';
 import { ApiError } from '../protocol/errors.ts';
-import type { Page } from '../protocol/types.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
 import type { ApiClient } from './api.ts';
 import {
   adminRequest,
@@ -7,23 +8,8 @@ import {
   type SettingsPorts,
 } from './settings-resource.ts';
 
-interface LibraryFields {
-  name: string;
-  path: string;
-}
+type LibraryFields = Pick<AdminLibrary, 'name' | 'path'>;
 
-export interface AdminLibrary extends LibraryFields {
-  id: string;
-  isAvailable: boolean;
-}
-
-interface ScanScope {
-  libraries: string[] | null;
-  folder: { libraryId: string; path: string } | null;
-}
-
-type ScanSelection = ScanScope & { scopes: ScanScope[] | null };
-export type ScanMode = 'quick' | 'full';
 export type ScanTarget = { libraries: string[] } | {
   folder: { libraryId: string; path: string };
 };
@@ -39,32 +25,6 @@ export function scanTarget(
   return scope === 'library'
     ? { libraries: [libraryId] }
     : { folder: { libraryId, path } };
-}
-
-interface Scan {
-  isScanning: boolean;
-  lastScanEndedAtMs: number | null;
-  lastScanStartedAtMs: number | null;
-  lastError: string | null;
-  queued: { mode: ScanMode; scope: ScanSelection } | null;
-  phase: 'walking' | 'reading' | 'publishing' | null;
-  mode: ScanMode | null;
-  scope: ScanSelection | null;
-  librariesDone: number | null;
-  librariesTotal: number | null;
-  filesSeen: number | null;
-  filesRead: number | null;
-  problems: number | null;
-}
-
-interface ScanProblems extends Page {
-  problems: {
-    libraryId: string;
-    path: string;
-    message: string;
-    kind: string;
-  }[];
-  isTruncated: boolean;
 }
 
 const libraryRoot = '/admin/libraries';
@@ -88,11 +48,14 @@ export function libraryPathError(error: unknown): string | undefined {
 
 // Also used by the first-library onboarding flow after its right check.
 export async function addLibraryRoot(api: ApiClient, fields: LibraryFields) {
-  const { data } = await api.request<{ library: AdminLibrary }>(libraryRoot, {
-    method: 'POST',
-    body: { ...fields },
-    priority: 'interactive',
-  });
+  const { data } = await api.request<ApiResponse<'POST /admin/libraries'>>(
+    libraryRoot,
+    {
+      method: 'POST',
+      body: { ...fields },
+      priority: 'interactive',
+    },
+  );
   return data;
 }
 
@@ -105,7 +68,7 @@ export function createAdminLibraries(ports: SettingsPorts) {
       ports,
       async function read(signal) {
         const { libraries } = await adminRequest<
-          Page & { libraries: AdminLibrary[] }
+          ApiResponse<'GET /admin/libraries'>
         >(ports, right, libraryRoot, { signal });
         return libraries;
       },
@@ -115,7 +78,7 @@ export function createAdminLibraries(ports: SettingsPorts) {
   }
 
   function update(id: string, fields: Partial<LibraryFields>) {
-    return adminRequest<{ library: AdminLibrary }>(
+    return adminRequest<ApiResponse<'PATCH /admin/libraries/{id}'>>(
       ports,
       right,
       `${libraryRoot}/${encodeURIComponent(id)}`,
@@ -134,7 +97,9 @@ export function createAdminLibraries(ports: SettingsPorts) {
 
   function scan() {
     return createSettingsRead(ports, async function read(signal) {
-      const { scan } = await adminRequest<{ scan: Scan }>(
+      const { scan } = await adminRequest<
+        ApiResponse<'GET /admin/scans/current'>
+      >(
         ports,
         scansRight,
         `${scansRoot}/current`,
@@ -146,7 +111,7 @@ export function createAdminLibraries(ports: SettingsPorts) {
 
   function problems() {
     return createSettingsRead(ports, function read(signal) {
-      return adminRequest<ScanProblems>(
+      return adminRequest<ApiResponse<'GET /admin/scans/last/problems'>>(
         ports,
         scansRight,
         `${scansRoot}/last/problems`,
@@ -156,11 +121,16 @@ export function createAdminLibraries(ports: SettingsPorts) {
   }
 
   function startScan(mode: ScanMode, target?: ScanTarget) {
-    return adminRequest<{ scan: Scan }>(ports, scansRight, scansRoot, {
-      method: 'POST',
-      priority: 'interactive',
-      body: { mode, ...target },
-    });
+    return adminRequest<ApiResponse<'POST /admin/scans'>>(
+      ports,
+      scansRight,
+      scansRoot,
+      {
+        method: 'POST',
+        priority: 'interactive',
+        body: { mode, ...target },
+      },
+    );
   }
 
   return { list, update, remove, scan, problems, startScan };

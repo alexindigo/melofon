@@ -1,5 +1,10 @@
-import type { JsonValue, Me, Page } from '../protocol/types.ts';
+import type {
+  Proposal as WireProposal,
+  PublicationStatus,
+} from '../protocol/admin.ts';
 import { hasFeature, hasRight } from '../protocol/capabilities.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
+import type { ApiRight, JsonValue, Me } from '../protocol/types.ts';
 import { resolveMediaUrl } from '../protocol/urls.ts';
 import type { ApiOptions } from './api.ts';
 import {
@@ -8,30 +13,10 @@ import {
   type SettingsPorts,
 } from './settings-resource.ts';
 
-export interface Proposal {
-  id: string;
-  entityType: 'album' | 'song' | 'artist';
-  entityId: string;
-  kind: 'cover' | 'fields' | 'lyrics';
-  state: 'open' | 'accepted' | 'rejected' | 'edited';
-  source: string;
-  confidence: 'strong' | 'medium' | 'low' | null;
-  libraryId: string | null;
-  origin: string;
-  imageHash: string;
-  imageExt: string;
+/** A received proposal with its image link checked and resolved. */
+export interface Proposal extends Omit<WireProposal, 'publication'> {
   imageUrl: string | null;
-  details: Record<string, JsonValue>;
-  foundAtMs: number;
-  decidedAtMs: number | null;
   publication: PublicationStatus | null;
-}
-
-interface PublicationStatus {
-  state: 'none' | 'pending' | 'failed';
-  error: { code: string; message: string } | null;
-  attempts: number;
-  updatedAtMs: number | null;
 }
 
 function object(value: JsonValue | undefined) {
@@ -69,19 +54,15 @@ export function proposalLyrics(proposal: Pick<Proposal, 'kind' | 'details'>) {
   });
 }
 
-export function proposalsRight(account: Me | null): string {
+/** Servers that lack the proposals right gate proposals on plugins. */
+export function proposalsRight(account: Me | null): ApiRight {
   return hasRight(account, 'admin.proposals')
     ? 'admin.proposals'
     : 'admin.plugins';
 }
-export const proposalsFeature = 'proposals';
+export const proposalsFeature = 'proposals' as const;
 const publicationFeature = 'proposal-publication-status';
 const root = '/admin/proposals';
-
-type WireProposal = Omit<Proposal, 'imageUrl' | 'publication'> & {
-  imageUrl?: string | null;
-  publication?: PublicationStatus | null;
-};
 
 function proposalImageUrl(proposal: WireProposal, responseUrl: string) {
   const { kind, imageUrl } = proposal;
@@ -126,7 +107,7 @@ export function createAdminProposals(ports: SettingsPorts) {
       ports,
       async function read(signal) {
         const { data, url } = await request<
-          Page & { proposals: WireProposal[] }
+          ApiResponse<'GET /admin/proposals'>
         >(
           `${root}?${params}`,
           { signal },
@@ -143,7 +124,9 @@ export function createAdminProposals(ports: SettingsPorts) {
   const proposalPath = (id: string) => `${root}/${encodeURIComponent(id)}`;
   function detail(id: string) {
     return createSettingsRead(ports, async function read(signal) {
-      const { data, url } = await request<{ proposal: WireProposal }>(
+      const { data, url } = await request<
+        ApiResponse<'GET /admin/proposals/{id}'>
+      >(
         proposalPath(id),
         { signal },
       );
@@ -159,7 +142,12 @@ export function createAdminProposals(ports: SettingsPorts) {
     decision: 'accept' | 'reject',
     lyricsEntries?: number[],
   ) {
-    const { data, url } = await request<{ proposal: WireProposal }>(
+    const { data, url } = await request<
+      ApiResponse<
+        | 'POST /admin/proposals/{id}/accept'
+        | 'POST /admin/proposals/{id}/reject'
+      >
+    >(
       `${proposalPath(proposal.id)}/${decision}`,
       {
         method: 'POST',

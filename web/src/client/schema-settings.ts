@@ -1,24 +1,7 @@
+import type { SettingSchema, SettingValue } from '../protocol/admin.ts';
 import { ApiError } from '../protocol/errors.ts';
 
-type Scalar = string | number | boolean;
-export type SettingValue = Scalar | Scalar[] | null;
-
-export interface SettingSchema {
-  type: 'string' | 'integer' | 'number' | 'boolean' | 'array';
-  title?: string;
-  description?: string;
-  enum?: Exclude<SettingValue, null>[];
-  items?: SettingSchema;
-  minimum?: number;
-  maximum?: number;
-  minLength?: number;
-  maxLength?: number;
-  pattern?: string;
-  default?: SettingValue;
-  writeOnly?: boolean;
-  // The API omits top-level storage metadata, but passes through item schemas.
-  storage?: 'onOff' | 'clampedNumberList';
-}
+type Scalar = Exclude<SettingValue, readonly unknown[] | null>;
 
 export interface SchemaField {
   key: string;

@@ -303,7 +303,7 @@ Deno.test('API preferences: arbitrary UI JSON, exact aggregate UTF-8 cap, atomic
     };
     const first = await changed(f, a.credential, arbitrary);
     for (const [key, value] of Object.entries(arbitrary)) {
-      assertEquals(first.preferences[key], value);
+      assertEquals<unknown>(first.preferences[key], value);
     }
     await changed(
       f,

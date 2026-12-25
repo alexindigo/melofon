@@ -3,7 +3,7 @@ import { decodeBase64 } from '@std/encoding/base64';
 import dgram from 'node:dgram';
 import { dnsQuestions } from '../src/mdns.ts';
 import { startServer } from '../src/server.ts';
-import type { Share } from '../web/src/client/shares.ts';
+import type { Share } from '../web/src/protocol/types.ts';
 import type {
   Episode,
   Playlist,

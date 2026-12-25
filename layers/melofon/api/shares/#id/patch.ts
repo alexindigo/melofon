@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import { browseQuery } from '#melofon/browse.ts';
 import { invalidField } from '#melofon/errors.ts';
 import { fields } from '#melofon/input.ts';
@@ -27,5 +28,9 @@ export default async function updateShare(
   if (row === 'forbidden') shareForbidden();
   if (!row) shareNotFound();
   if ('invalid' in row) invalidField('expiresAtMs', row.invalid);
-  return Response.json({ share: shareOf(row, linkBase) });
+  return Response.json(
+    { share: shareOf(row, linkBase) } satisfies SentResponse<
+      'PATCH /shares/{id}'
+    >,
+  );
 }

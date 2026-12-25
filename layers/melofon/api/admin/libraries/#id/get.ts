@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { fail } from '#melofon/errors.ts';
 import {
@@ -14,5 +15,5 @@ export default async function (request: HatRequest, context: HatContext) {
       ...libraryPayload(library),
       stats: libraryStatsPayload(await context.app.libraries.stats(library.id)),
     },
-  };
+  } satisfies SentResponse<'GET /admin/libraries/{id}'>;
 }

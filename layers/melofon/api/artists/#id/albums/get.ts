@@ -13,7 +13,7 @@ export default async function (request: HatRequest, context: HatContext) {
     )
   );
   if (page.artist === null) fail(404, 'not_found', 'Artist not found');
-  return catalogResponse(request, page.revision, [
+  return catalogResponse<'GET /artists/{id}/albums'>(request, page.revision, [
     'artist-albums',
     1,
     request.params.id,

@@ -1,5 +1,6 @@
 import { hasFeature } from '../protocol/capabilities.ts';
 import { ApiError } from '../protocol/errors.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
 import type { JsonValue, Me, RadioStation, Server } from '../protocol/types.ts';
 import { absoluteHttpUrl } from '../protocol/urls.ts';
 import { resolveArtwork } from './catalog-query.ts';
@@ -54,7 +55,11 @@ export function createRadio(
 
   function open() {
     const page = reads.page<RadioStation>();
-    void page.start(collectionPage<'radioStations', RadioStation>(
+    void page.start(collectionPage<
+      'GET /radio-stations',
+      'radioStations',
+      RadioStation
+    >(
       api,
       path,
       'radioStations',
@@ -67,7 +72,9 @@ export function createRadio(
     id: string,
     signal: AbortSignal,
   ): Promise<RadioStation> {
-    const { data, url } = await api.request<{ radioStation: RadioStation }>(
+    const { data, url } = await api.request<
+      ApiResponse<'GET /radio-stations/{id}'>
+    >(
       detailPath(id),
       { signal },
     );

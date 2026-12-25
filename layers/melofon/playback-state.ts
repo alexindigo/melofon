@@ -1,4 +1,6 @@
-export type PlaybackState = 'starting' | 'playing' | 'paused' | 'stopped';
+import type { PlaybackState } from '#protocol/types.ts';
+
+export type { PlaybackState };
 
 /** Translate core transport and clock views at the native wire boundary. */
 export function playbackState({ state, stoppedAtBookmark }: {

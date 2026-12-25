@@ -17,7 +17,11 @@ async function batch(request: HatRequest, context: HatContext, ids: string[]) {
       rows.map(async (row) => [row.id, await payload(row)] as const),
     ),
   );
-  return catalogResponse(request, revision, ['songs-batch', 1, ids], {
+  return catalogResponse<'GET /songs'>(request, revision, [
+    'songs-batch',
+    1,
+    ids,
+  ], {
     songs: ids.flatMap((id) => {
       const song = byId.get(id);
       return song === undefined ? [] : [song];
@@ -31,7 +35,11 @@ export default async function (request: HatRequest, context: HatContext) {
   if (ids !== undefined) return batch(request, context, ids);
   const query = await browsePageQuery(request, context);
   const page = await core(() => context.app.library.songsPage(query));
-  return catalogResponse(request, page.revision, ['songs', 1, query], {
+  return catalogResponse<'GET /songs'>(request, page.revision, [
+    'songs',
+    1,
+    query,
+  ], {
     songs: await Promise.all(
       page.rows.map(browseArtwork(context, { songs: page.rows }).song),
     ),

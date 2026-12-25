@@ -3,10 +3,10 @@ import {
   currentCue,
   currentLine,
   lyricFragments,
-  type LyricsCue,
   lyricsPosition,
   showVocalLayers,
 } from '../../client/lyrics.ts';
+import type { LyricsCue } from '../../protocol/lyrics.ts';
 import { useApp } from '../context.ts';
 import { Select } from '../primitives/Select.tsx';
 

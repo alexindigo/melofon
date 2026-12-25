@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core, invalidField } from '#melofon/errors.ts';
 import { fields, optionalText } from '#melofon/input.ts';
@@ -47,7 +48,10 @@ export default async function (request: HatRequest, context: HatContext) {
     }, source(request, context));
     return playerPayload(context, id);
   });
-  return Response.json({ player }, {
-    headers: { 'Cache-Control': 'no-store' },
-  });
+  return Response.json(
+    { player } satisfies SentResponse<'PATCH /players/{id}'>,
+    {
+      headers: { 'Cache-Control': 'no-store' },
+    },
+  );
 }

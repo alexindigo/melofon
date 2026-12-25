@@ -1,8 +1,5 @@
-import type {
-  AppNowPlaying,
-  Page,
-  ServerNowPlaying,
-} from '../protocol/types.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
+import type { AppNowPlaying, ServerNowPlaying } from '../protocol/types.ts';
 import type { ApiClient } from './api.ts';
 import { resolvePlaybackArtwork } from './catalog-query.ts';
 import type { EventBus } from './events.ts';
@@ -37,7 +34,7 @@ export function createNowPlaying(ports: {
     store.update({ loading: true, error: null });
     try {
       const { data, url } = await api.request<
-        Page & { nowPlaying: HouseholdPlayback[]; observedAtMs: number }
+        ApiResponse<'GET /now-playing'>
       >('/now-playing', { signal: request.signal });
       if (current()) {
         store.update({

@@ -12,6 +12,10 @@ import type {
   ScanStatus,
   Setting,
 } from './types.ts';
+import type * as wire from '#protocol/admin.ts';
+import type { Sent } from '#protocol/compatibility.ts';
+import type { SentResponse } from '#protocol/responses.ts';
+import type { Server } from '#protocol/types.ts';
 import { withApiIdentity } from './discovery.ts';
 import { instantMs } from './time.ts';
 
@@ -25,7 +29,7 @@ const problemKinds = {
 
 export function scanProblemsPayload(
   { problems, truncated, ...page }: ScanProblems,
-) {
+): SentResponse<'GET /admin/scans/last/problems'> {
   return {
     ...page,
     problems: problems.map(({ kind, ...problem }) => ({
@@ -56,7 +60,9 @@ export function pluginPayload<T extends Plugin>(
   };
 }
 
-export function pluginDetailPayload({ enabled, ...plugin }: PluginDetail) {
+export function pluginDetailPayload(
+  { enabled, ...plugin }: PluginDetail,
+): Sent<wire.PluginDetail> {
   return { ...pluginPayload(plugin), isEnabled: enabled };
 }
 
@@ -80,7 +86,7 @@ export function serverPayload(
   { startedAt, listens, hats, warnings, ...server }: Awaited<
     ReturnType<HatContext['app']['server']['get']>
   >,
-) {
+): Omit<Sent<Server>, 'songsBatchMaxIds'> {
   return withApiIdentity({
     ...server,
     startedAtMs: instantMs(startedAt),
@@ -97,7 +103,9 @@ export function serverPayload(
   });
 }
 
-export function libraryStatsPayload(stats: LibraryStats | null) {
+export function libraryStatsPayload(
+  stats: LibraryStats | null,
+): Sent<wire.LibraryStats> | null {
   if (stats === null) return null;
   const {
     songs,
@@ -123,18 +131,22 @@ export function libraryStatsPayload(stats: LibraryStats | null) {
   };
 }
 
-function scanScopePayload({ libraries, folder }: ScanScope) {
+function scanScopePayload(
+  { libraries, folder }: ScanScope,
+): Sent<wire.ScanScope> {
   return { libraries: libraries ?? null, folder: folder ?? null };
 }
 
-function scanSelectionPayload(selection: ScanSelection) {
+function scanSelectionPayload(
+  selection: ScanSelection,
+): Sent<wire.ScanSelection> {
   return {
     ...scanScopePayload(selection),
     scopes: selection.scopes?.map(scanScopePayload) ?? null,
   };
 }
 
-export function scanPayload(scan: ScanStatus) {
+export function scanPayload(scan: ScanStatus): Sent<wire.Scan> {
   return {
     isScanning: scan.scanning,
     count: scan.count,
@@ -159,13 +171,15 @@ export function scanPayload(scan: ScanStatus) {
   };
 }
 
-export function libraryPayload({ available, ...library }: Library) {
+export function libraryPayload(
+  { available, ...library }: Library,
+): Sent<wire.AdminLibrary> {
   return { ...library, isAvailable: available };
 }
 
 export function hatPayload(
   { active, pendingRestart, setup, errors, ...hat }: Hat,
-) {
+): Sent<wire.Hat> {
   return {
     ...hat,
     isActive: active,
@@ -180,13 +194,13 @@ export function hatPayload(
 
 export function hatsPayload(
   { hats, restartRequired }: { hats: Hat[]; restartRequired: boolean },
-) {
+): Sent<wire.Hats> {
   return { hats: hats.map(hatPayload), isRestartRequired: restartRequired };
 }
 
 export function settingPayload(
   { writeOnly, invalid, isSet, default: fallback, value, ...setting }: Setting,
-) {
+): Sent<wire.Setting> {
   return {
     ...setting,
     default: writeOnly ? null : fallback ?? null,
@@ -197,10 +211,12 @@ export function settingPayload(
   };
 }
 
-export function logPayload({ records, next }: LogPage) {
+export function logPayload({ records, next }: LogPage): Sent<wire.LogPage> {
   return { records: records.map(logRecordPayload), next };
 }
 
-function logRecordPayload({ time, ...record }: LogPage['records'][number]) {
+function logRecordPayload(
+  { time, ...record }: LogPage['records'][number],
+): Sent<wire.LogRecord> {
   return { ...record, recordedAtMs: instantMs(time) };
 }

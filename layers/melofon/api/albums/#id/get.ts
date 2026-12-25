@@ -14,7 +14,7 @@ export default async function (request: HatRequest, context: HatContext) {
     albums: [detail.album],
     songs: detail.songs,
   });
-  return catalogResponse(request, revision, [
+  return catalogResponse<'GET /albums/{id}'>(request, revision, [
     'album',
     1,
     request.params.id,

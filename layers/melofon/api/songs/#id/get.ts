@@ -10,7 +10,11 @@ export default async function (request: HatRequest, context: HatContext) {
     request.params.id,
   );
   if (song === null) fail(404, 'not_found', 'Song not found');
-  return catalogResponse(request, revision, ['song', 1, song.id], {
+  return catalogResponse<'GET /songs/{id}'>(request, revision, [
+    'song',
+    1,
+    song.id,
+  ], {
     song: await browseArtwork(context, { songs: [song] }).song(song),
   }, context);
 }

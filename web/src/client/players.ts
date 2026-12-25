@@ -5,6 +5,7 @@ import type {
   PlayerSummary,
 } from '../protocol/types.ts';
 import { ApiError } from '../protocol/errors.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
 import type {
   PlaybackDetails,
   PlaybackTarget,
@@ -209,7 +210,7 @@ export function createPlayers(ports: {
     const read = listRead = new AbortController();
     try {
       const { data: { players } } = await api.request<
-        { players: PlayerSummary[] }
+        ApiResponse<'GET /players'>
       >('/players', {
         signal: read.signal,
       });
@@ -241,7 +242,7 @@ export function createPlayers(ports: {
     signal?: AbortSignal,
   ): Promise<PlayerDetails> {
     const { data: { player }, url } = await api.request<
-      { player: PlayerDetails }
+      ApiResponse<'GET /players/{id}'>
     >(
       playerPath(id),
       {
@@ -305,7 +306,9 @@ export function createPlayers(ports: {
       // distinguish that from an empty queue. Only read one record when idle.
       let hasQueueItems = true;
       if (player.current === null) {
-        const { data } = await api.request<{ total: number }>(
+        const { data } = await api.request<
+          ApiResponse<'GET /players/{id}/queue'>
+        >(
           `${playerPath(id)}/queue?view=all&limit=1`,
           {
             priority: 'interactive',
@@ -374,7 +377,7 @@ export function createPlayers(ports: {
   }
 
   function sendPatch(id: string, options: PlayerOptions) {
-    return api.request<{ player: PlayerDetails }>(playerPath(id), {
+    return api.request<ApiResponse<'PATCH /players/{id}'>>(playerPath(id), {
       method: 'PATCH',
       priority: 'interactive',
       body: { ...options },
@@ -460,7 +463,9 @@ export function createPlayers(ports: {
       const volume = lane.pending;
       lane.pending = null;
       try {
-        const { data } = await api.request<{ player: PlayerDetails }>(
+        const { data } = await api.request<
+          ApiResponse<'PUT /players/{id}/volume'>
+        >(
           `${playerPath(id)}/volume`,
           {
             method: 'PUT',

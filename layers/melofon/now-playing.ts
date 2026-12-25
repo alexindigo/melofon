@@ -3,9 +3,13 @@ import type {
   NowPlayingViewRow,
   PlayerQueueEntry,
 } from './types.ts';
+import type * as wire from '#protocol/types.ts';
+import type { Sent } from '#protocol/compatibility.ts';
 import { artworkFacts } from './artwork-facts.ts';
 import { songDetail } from './browse-payloads.ts';
 import { playbackState } from './playback-state.ts';
+
+type ServerRow = Extract<NowPlayingViewRow, { kind: 'server' }>;
 
 export interface PlaybackMediaOptions {
   prefix: string;
@@ -24,40 +28,47 @@ export async function nowPlayingPayload(
   row: NowPlayingViewRow,
   media: PlaybackMediaOptions,
   observedAtMs: number,
-) {
+): Promise<Sent<wire.ServerNowPlaying | wire.AppNowPlaying>> {
+  if (row.kind === 'server') {
+    return {
+      ...await currentPlaybackPayload(row, media, observedAtMs),
+      state: playbackState(row),
+    };
+  }
   return {
-    ...await currentPlaybackPayload(row, media, observedAtMs),
-    state: playbackState({
-      state: row.state,
-      stoppedAtBookmark: row.kind === 'server'
-        ? row.stoppedAtBookmark
-        : undefined,
-    }),
+    playbackSource: row.kind,
+    user: { id: row.userId, username: row.username },
+    client: row.client,
+    appPlayerId: String(row.appPlayerId),
+    ...await playbackFacts(row, media, observedAtMs),
+    state: playbackState({ state: row.state }),
   };
 }
 
 /** Player detail already has a state at the top level. */
 export async function currentPlaybackPayload(
+  row: ServerRow,
+  media: PlaybackMediaOptions,
+  observedAtMs: number,
+): Promise<Sent<wire.ServerPlayback & wire.PlaybackClock>> {
+  return {
+    playbackSource: row.kind,
+    label: row.label,
+    playerId: String(row.playerId),
+    playerName: row.playerName,
+    commander: row.commander,
+    speakers: row.speakers.map(({ id, name }) => ({ id, name })),
+    ...await playbackFacts(row, media, observedAtMs),
+  };
+}
+
+/** The media and clock that household and app playback share. */
+async function playbackFacts(
   row: NowPlayingViewRow,
   media: PlaybackMediaOptions,
   observedAtMs: number,
-) {
+): Promise<Sent<wire.PlaybackMedia & wire.PlaybackClock>> {
   return {
-    ...(row.kind === 'app'
-      ? {
-        playbackSource: row.kind,
-        user: { id: row.userId, username: row.username },
-        client: row.client,
-        appPlayerId: String(row.appPlayerId),
-      }
-      : {
-        playbackSource: row.kind,
-        label: row.label,
-        playerId: String(row.playerId),
-        playerName: row.playerName,
-        commander: row.commander,
-        speakers: row.speakers.map(({ id, name }) => ({ id, name })),
-      }),
     ...await queueMediaPayload(row, media),
     positionMs: row.positionMs,
     positionAtMs: row.state === 'paused'
@@ -73,11 +84,11 @@ export async function currentPlaybackPayload(
 export async function queueMediaPayload(
   row: PlayerQueueEntry | NowPlayingViewRow,
   { prefix, artwork }: PlaybackMediaOptions,
-) {
+): Promise<Sent<wire.PlaybackMedia>> {
   if (row.facts.kind === 'song') {
     const song = songDetail(row.facts.song, prefix);
     return {
-      kind: 'song' as const,
+      kind: 'song',
       song: {
         id: song.id,
         title: song.title,
@@ -96,7 +107,9 @@ export async function queueMediaPayload(
       },
     };
   }
-  if (!('reference' in row)) throw new Error('Missing web media reference');
+  if (!('reference' in row) || row.reference.kind === 'song') {
+    throw new Error('Missing web media reference');
+  }
   return {
     kind: row.reference.kind,
     media: {

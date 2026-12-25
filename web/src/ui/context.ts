@@ -27,7 +27,12 @@ import type { Speakers } from '../client/speakers.ts';
 import type { VideoPlayer } from '../client/video-player.ts';
 import type { Videos } from '../client/videos.ts';
 import type { PlaybackTarget } from '../protocol/playback.ts';
-import type { Me, PlaybackSong, RadioStation } from '../protocol/types.ts';
+import type {
+  ApiFeature,
+  Me,
+  PlaybackSong,
+  RadioStation,
+} from '../protocol/types.ts';
 
 export type Management =
   & { opener: HTMLElement | null }
@@ -57,7 +62,7 @@ export interface AppBindings {
   navigate(route: ShellRoute): boolean;
   favoritesAvailable(): boolean;
   account(): Me | null;
-  featureAvailable(feature: string): boolean;
+  featureAvailable(feature: ApiFeature): boolean;
   adminUsers: ReturnType<typeof createAdminUsers>;
   adminLibraries: ReturnType<typeof createAdminLibraries>;
   adminSettings: ReturnType<typeof createAdminSettings>;

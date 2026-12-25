@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import {
   nowPlayingPayload,
@@ -15,9 +16,12 @@ export default async function (_request: HatRequest, context: HatContext) {
   const nowPlaying = await Promise.all(
     rows.map((row) => nowPlayingPayload(row, media, observedAtMs)),
   );
-  return Response.json({
-    nowPlaying,
-    ...onePage(nowPlaying),
-    observedAtMs,
-  }, { headers: { 'Cache-Control': 'no-store' } });
+  return Response.json(
+    {
+      nowPlaying,
+      ...onePage(nowPlaying),
+      observedAtMs,
+    } satisfies SentResponse<'GET /now-playing'>,
+    { headers: { 'Cache-Control': 'no-store' } },
+  );
 }

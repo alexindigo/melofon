@@ -6,6 +6,9 @@ import type {
   PersonalTargets,
   PlayFacts,
 } from './types.ts';
+import type { Sent } from '#protocol/compatibility.ts';
+import type { RoutesSending } from '#protocol/responses.ts';
+import type { Personal } from '#protocol/types.ts';
 import { browseQuery } from './browse.ts';
 import { fail, invalidField } from './errors.ts';
 import { fields } from './input.ts';
@@ -13,7 +16,7 @@ import { fields } from './input.ts';
 export function personalPayload(
   annotation?: AnnotationFacts,
   play?: PlayFacts,
-) {
+): Sent<Personal> {
   const starredAtMs = annotation?.starredAtMs ?? null;
   return {
     isStarred: starredAtMs !== null,
@@ -44,7 +47,12 @@ export function ratingValue(value: unknown): number | null {
   return value;
 }
 
-export async function changePersonal(
+type PersonalAnswer = { personal: Sent<Personal> };
+
+/** Names its route unless it is a DELETE, which has no body. */
+export async function changePersonal<
+  _Route extends RoutesSending<PersonalAnswer> = never,
+>(
   request: HatRequest,
   context: HatContext,
   kind: PersonalKind,
@@ -66,7 +74,9 @@ export async function changePersonal(
       status: 204,
       headers: { 'Cache-Control': 'private, no-store' },
     })
-    : { personal: personalPayload(result.annotation, result.play) };
+    : {
+      personal: personalPayload(result.annotation, result.play),
+    } satisfies PersonalAnswer;
 }
 
 function starChange(context: HatContext, method: string) {

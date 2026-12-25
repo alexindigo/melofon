@@ -1,14 +1,11 @@
+import type { SongBatch } from '../protocol/catalog.ts';
 import { hasFeature } from '../protocol/capabilities.ts';
 import { ApiError } from '../protocol/errors.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
 import type { Server, Song } from '../protocol/types.ts';
 import type { ApiClient } from './api.ts';
 import type { ArtworkCache } from './artwork-cache.ts';
 import { catalogUrl } from './catalog-query.ts';
-
-interface SongBatch {
-  songs: Song[];
-  missingIds: string[];
-}
 
 type Admission = ReturnType<ArtworkCache['capture']>;
 const cacheSize = 256;
@@ -94,7 +91,7 @@ export function createSongResolver(ports: {
     const signal = at.controller.signal;
     const admission = ports.artwork.capture(signal);
     try {
-      const { data, url } = await api.request<{ song: Song }>(
+      const { data, url } = await api.request<ApiResponse<'GET /songs/{id}'>>(
         `/songs/${encodeURIComponent(id)}`,
         { signal },
       );
@@ -116,7 +113,9 @@ export function createSongResolver(ports: {
     const admission = ports.artwork.capture(signal);
     try {
       check(at);
-      const { data, url } = await api.request<SongBatch>(
+      const { data, url } = await api.request<
+        Extract<ApiResponse<'GET /songs'>, SongBatch>
+      >(
         catalogUrl('/songs', { ids: ids.join(',') }),
         { signal },
       );

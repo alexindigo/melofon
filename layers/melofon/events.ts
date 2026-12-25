@@ -1,3 +1,8 @@
+import type { NoneMissing } from '#protocol/compatibility.ts';
+import type { EventCollection, Invalidation } from '#protocol/types.ts';
+
+export type { Invalidation };
+
 const collections = {
   players: ['players', 'list'],
   player: ['players', 'state'],
@@ -23,23 +28,22 @@ const collections = {
   personal: ['personal'],
   bookmarks: ['bookmarks'],
   savedQueue: ['saved-queue'],
-} as const;
+} as const satisfies Record<string, readonly [EventCollection, string?]>;
 
 // Core already publishes entity keys with library changes. Project only the
 // allow-listed keys, using the same audience as the source library event.
 const libraryCollections = {
   playlists: 'playlists',
   radioStations: 'radio-stations',
-} as const;
+} as const satisfies Record<string, EventCollection>;
 
 type Collection =
   | typeof collections[keyof typeof collections][0]
   | typeof libraryCollections[keyof typeof libraryCollections];
 
-export interface Invalidation {
-  ids: string[] | '*';
-  aspects: string[];
-}
+export type UnsentCollections = NoneMissing<
+  Exclude<EventCollection, Collection>
+>;
 
 export type PendingEvents = Map<Collection, Invalidation>;
 

@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { fields, nullableText } from '#melofon/input.ts';
 import { core } from '#melofon/errors.ts';
@@ -10,5 +11,5 @@ export default async function (_request: HatRequest, context: HatContext) {
       email: nullableText(body, 'email'),
     })
   );
-  return current(context);
+  return current(context) satisfies Promise<SentResponse<'PATCH /me'>>;
 }

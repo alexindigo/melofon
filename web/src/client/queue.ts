@@ -1,6 +1,7 @@
 import { ApiError } from '../protocol/errors.ts';
 import { hasFeature } from '../protocol/capabilities.ts';
 import type { EnqueueOptions, MediaReference } from '../protocol/playback.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
 import type {
   Artwork,
   PlayerDetails,
@@ -116,9 +117,10 @@ export function createQueue(ports: {
   }
 
   function getPage(id: string, offset: number, signal: AbortSignal) {
-    return api.request<QueuePage>(`${path(id)}?view=${view}&offset=${offset}`, {
-      signal,
-    });
+    return api.request<ApiResponse<'GET /players/{id}/queue'>>(
+      `${path(id)}?view=${view}&offset=${offset}`,
+      { signal },
+    );
   }
 
   function resolvePage({ data, url }: Awaited<ReturnType<typeof getPage>>) {
@@ -296,7 +298,9 @@ export function createQueue(ports: {
     targetPlayerId: string,
     signal?: AbortSignal,
   ): Promise<number> {
-    const { data } = await api.request<QueuePage>(
+    const { data } = await api.request<
+      ApiResponse<'GET /players/{id}/queue'>
+    >(
       `${path(targetPlayerId)}?view=all&limit=1`,
       { signal, priority: 'interactive' },
     );
@@ -315,7 +319,9 @@ export function createQueue(ports: {
               'AbortError',
             );
           }
-          const { data } = await api.request<QueuePage>(
+          const { data } = await api.request<
+            ApiResponse<'GET /players/{id}/queue'>
+          >(
             `${path(id)}?view=all&offset=${offset}`,
             { signal },
           );
@@ -410,7 +416,7 @@ export function createQueue(ports: {
       }
     }
     const { data, url } = await api.request<
-      { radioStation: { artwork: Artwork | null } }
+      ApiResponse<'GET /radio-stations/{id}'>
     >(
       `/radio-stations/${encodeURIComponent(reference.id)}`,
       { signal, priority: 'normal' },

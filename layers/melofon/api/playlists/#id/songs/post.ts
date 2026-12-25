@@ -33,5 +33,5 @@ export default async function (request: HatRequest, context: HatContext) {
         expectedVersion: version,
       }, 'ownerOrAdmin')
   );
-  return playlistResponse(context, result);
+  return playlistResponse<'POST /playlists/{id}/songs'>(context, result);
 }

@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core } from '#melofon/errors.ts';
 import { fields } from '#melofon/input.ts';
@@ -15,5 +16,5 @@ export default function (request: HatRequest, context: HatContext) {
         pluginChangeInput(body),
       ),
     ),
-  }));
+  } satisfies SentResponse<'PATCH /admin/plugins/{id}'>));
 }

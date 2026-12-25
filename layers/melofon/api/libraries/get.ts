@@ -8,7 +8,10 @@ export default async function (request: HatRequest, context: HatContext) {
   browseQuery(request);
   const snapshot = await context.app.libraries.snapshot();
   const libraries = snapshot.libraries.map(librarySummary);
-  return catalogResponse(request, snapshot.revision, ['libraries', 2], {
+  return catalogResponse<'GET /libraries'>(request, snapshot.revision, [
+    'libraries',
+    2,
+  ], {
     libraries,
     ...onePage(libraries),
   });

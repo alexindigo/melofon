@@ -1,2 +1,8 @@
+import { refreshPodcasts } from '#melofon/podcast-writes.ts';
+import type { HatContext, HatRequest } from '#melofon/types.ts';
+
 export const allowEmptyJsonBody = true;
-export { refreshPodcasts as default } from '#melofon/podcast-writes.ts';
+
+export default function (request: HatRequest, context: HatContext) {
+  return refreshPodcasts<'POST /podcasts/{id}/refresh'>(request, context);
+}

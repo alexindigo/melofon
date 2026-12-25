@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core } from '#melofon/errors.ts';
 import { fields } from '#melofon/input.ts';
@@ -18,8 +19,13 @@ export default async function (request: HatRequest, context: HatContext) {
       source(request, context),
     )
   );
-  return Response.json({ speaker: speakerPayload(speaker) }, {
-    status: 201,
-    headers: { 'Cache-Control': 'no-store' },
-  });
+  return Response.json(
+    { speaker: speakerPayload(speaker) } satisfies SentResponse<
+      'POST /speakers'
+    >,
+    {
+      status: 201,
+      headers: { 'Cache-Control': 'no-store' },
+    },
+  );
 }

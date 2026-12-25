@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { browseQuery } from '#melofon/browse.ts';
 import { core } from '#melofon/errors.ts';
@@ -15,5 +16,7 @@ export default async function acceptProposal(
   const proposal = await core(() =>
     context.app.decisions.accept(request.params.id, selection)
   );
-  return { proposal: await proposalPayload(proposal, context, '../') };
+  return {
+    proposal: await proposalPayload(proposal, context, '../'),
+  } satisfies SentResponse<'POST /admin/proposals/{id}/accept'>;
 }

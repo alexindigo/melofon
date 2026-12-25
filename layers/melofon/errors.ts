@@ -1,4 +1,5 @@
 import { HttpError } from '@pathfinder/pathfinder';
+import type { ApiErrorBody } from '#protocol/types.ts';
 import { nullableWireId } from './ids.ts';
 
 const statuses = {
@@ -93,11 +94,15 @@ function apiError(
   details?: ErrorDetails,
   headers?: HeadersInit,
 ): HttpError {
-  return new HttpError(statuses[code], {
-    code,
-    message,
-    ...(details === undefined ? {} : { details }),
-  }, headers);
+  return new HttpError(
+    statuses[code],
+    {
+      code,
+      message,
+      ...(details === undefined ? {} : { details }),
+    } satisfies ApiErrorBody,
+    headers,
+  );
 }
 
 export function fail<C extends ErrorCode>(

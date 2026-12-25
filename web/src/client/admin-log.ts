@@ -1,5 +1,6 @@
+import type { LogRecord } from '../protocol/admin.ts';
 import { ApiError } from '../protocol/errors.ts';
-import type { JsonValue } from '../protocol/types.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
 import { apiUrl } from '../protocol/urls.ts';
 import type { Clock } from './events.ts';
 import {
@@ -18,21 +19,6 @@ export const logLevels = [
   'fatal',
 ] as const;
 export type LogLevel = typeof logLevels[number];
-
-interface LogRecord {
-  sequence: number;
-  recordedAtMs: number;
-  level: string;
-  component: string;
-  event: string;
-  message: string;
-  fields: Record<string, JsonValue>;
-}
-
-interface LogPage {
-  records: LogRecord[];
-  next: number | null;
-}
 
 interface LogFilter {
   level: LogLevel | '';
@@ -95,7 +81,7 @@ export function createAdminLog(
           const params = new URLSearchParams({ after: String(after) });
           if (filter.level) params.set('level', filter.level);
           if (filter.component) params.set('component', filter.component);
-          const page = await adminRequest<LogPage>(
+          const page = await adminRequest<ApiResponse<'GET /admin/log'>>(
             ports,
             right,
             `${root}?${params}`,

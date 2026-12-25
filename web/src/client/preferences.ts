@@ -1,4 +1,5 @@
 import { ApiError } from '../protocol/errors.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
 import type { JsonValue, PreferencesSnapshot } from '../protocol/types.ts';
 import type { ApiClient } from './api.ts';
 import type { EventBus } from './events.ts';
@@ -132,9 +133,10 @@ export function createPreferences(ports: {
   }
 
   async function read(at: number): Promise<void> {
-    const { data } = await api.request<PreferencesSnapshot>('/me/preferences', {
-      priority: 'background',
-    });
+    const { data } = await api.request<ApiResponse<'GET /me/preferences'>>(
+      '/me/preferences',
+      { priority: 'background' },
+    );
     if (!isCurrent(at)) return;
     confirmed = data;
     publish();
@@ -144,7 +146,9 @@ export function createPreferences(ports: {
     batch: ReadonlyMap<string, Intent>,
     snapshot: PreferencesSnapshot,
   ): Promise<PreferencesSnapshot> {
-    const { data } = await api.request<PreferencesSnapshot>('/me/preferences', {
+    const { data } = await api.request<
+      ApiResponse<'PATCH /me/preferences'>
+    >('/me/preferences', {
       method: 'PATCH',
       priority: 'background',
       body: {

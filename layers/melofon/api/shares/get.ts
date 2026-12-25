@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import { browseQuery, offsetLimit } from '#melofon/browse.ts';
 import { shareLinkBase, shareOf } from '#melofon/shares.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
@@ -13,9 +14,11 @@ export default async function listShares(
     page,
   );
   const linkBase = await shareLinkBase(request, context);
-  return Response.json({
-    shares: rows.map((row) => shareOf(row, linkBase)),
-    ...page,
-    total,
-  });
+  return Response.json(
+    {
+      shares: rows.map((row) => shareOf(row, linkBase)),
+      ...page,
+      total,
+    } satisfies SentResponse<'GET /shares'>,
+  );
 }

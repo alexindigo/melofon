@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core, invalidField } from '#melofon/errors.ts';
 import { decodeNumericId } from '#melofon/ids.ts';
@@ -45,6 +46,8 @@ export default function (request: HatRequest, context: HatContext) {
       source(request, context),
     );
     const media = await playbackMediaOptions(context);
-    return { entry: await queueEntryPayload(entry, finalPosition, media) };
+    return {
+      entry: await queueEntryPayload(entry, finalPosition, media),
+    } satisfies SentResponse<'PATCH /players/{id}/queue/items/{entryId}'>;
   });
 }

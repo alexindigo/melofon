@@ -1,10 +1,6 @@
 import { ApiError } from '../protocol/errors.ts';
-import type {
-  AccountSession,
-  Me,
-  Server,
-  SessionList,
-} from '../protocol/types.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
+import type { AccountSession, Me, Server } from '../protocol/types.ts';
 import type { ProfilePatch } from './account-fields.ts';
 import type { ApiClient, ApiOptions, ApiReply } from './api.ts';
 import type { Clock, EventBus } from './events.ts';
@@ -87,7 +83,7 @@ export function createSession(ports: {
   async function discover(generation: number): Promise<void> {
     const sequence = ++discoveryVersion;
     const sent = ports.clock.now();
-    const reply = await api.request<{ server: Server }>('/server');
+    const reply = await api.request<ApiResponse<'GET /server'>>('/server');
     if (api.generation !== generation || sequence !== discoveryVersion) return;
     const { server } = reply.data;
     const sample = server.startedAtMs + server.uptimeMs;
@@ -123,7 +119,7 @@ export function createSession(ports: {
       server: null,
       clockOffsetMs: 0,
     });
-    let reply: ApiReply<{ me: Me }>;
+    let reply: ApiReply<ApiResponse<'GET /me'>>;
     try {
       reply = await api.request('/me', { handleUnauthorized: false });
     } catch (error) {
@@ -158,12 +154,15 @@ export function createSession(ports: {
         server: null,
         clockOffsetMs: 0,
       });
-      const reply = await api.request<{ me: Me; key: null }>('/session', {
-        method: 'POST',
-        priority: 'interactive',
-        handleUnauthorized: false,
-        body: { username, password, deviceName },
-      });
+      const reply = await api.request<ApiResponse<'POST /session'>>(
+        '/session',
+        {
+          method: 'POST',
+          priority: 'interactive',
+          handleUnauthorized: false,
+          body: { username, password, deviceName },
+        },
+      );
       if (api.generation === generation) {
         await restore(generation, reply.data.me).catch(ignoreBackgroundError);
       }
@@ -224,7 +223,7 @@ export function createSession(ports: {
     const generation = api.generation;
     profileWrite = true;
     try {
-      const { data } = await api.request<{ me: Me }>('/me', {
+      const { data } = await api.request<ApiResponse<'PATCH /me'>>('/me', {
         method: 'PATCH',
         body,
         priority: 'interactive',
@@ -242,9 +241,10 @@ export function createSession(ports: {
 
   function sessions() {
     return createSettingsRead(ports, async function read(signal) {
-      const { data } = await api.request<SessionList>('/me/sessions', {
-        signal,
-      });
+      const { data } = await api.request<ApiResponse<'GET /me/sessions'>>(
+        '/me/sessions',
+        { signal },
+      );
       return data.sessions;
     }, (changes) => !!changes.sessions);
   }
@@ -261,7 +261,7 @@ export function createSession(ports: {
     if (store.state.status !== 'signed-in' || store.state.isSigningOut) return;
     const generation = api.generation;
     const sequence = ++refreshVersion;
-    const { data } = await api.request<{ me: Me }>('/me', {
+    const { data } = await api.request<ApiResponse<'GET /me'>>('/me', {
       priority: 'background',
     });
     if (api.generation !== generation || sequence !== refreshVersion) return;

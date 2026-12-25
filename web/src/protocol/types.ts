@@ -44,27 +44,72 @@ export interface Me extends UserRef {
   session: SessionLabel | null;
 }
 
+/** Names this contract defines. Received lists stay open: ignore the rest. */
+export type ApiFeature =
+  | 'podcasts-write'
+  | 'shares'
+  | 'playlists-write'
+  | 'playlists-versioned'
+  | 'radio-write'
+  | 'radio-stream'
+  | 'personal'
+  | 'bookmarks'
+  | 'downloads'
+  | 'admin-users-delete'
+  | 'proposals'
+  | 'proposal-publication-status'
+  | 'songs-batch'
+  | 'queue-move-relative'
+  | 'speaker-transfer-precondition'
+  | 'speaker-pair-cancel';
+
+/** Names this contract defines. Received lists stay open: ignore the rest. */
+export type ApiRight =
+  | 'admin.events'
+  | 'admin.hats'
+  | 'admin.libraries'
+  | 'admin.log'
+  | 'admin.plugins'
+  | 'admin.privatePlaylists'
+  | 'admin.proposals'
+  | 'admin.scans'
+  | 'admin.serverDiagnostics'
+  | 'admin.settings'
+  | 'admin.users';
+
 export interface ApiIdentity {
   version: 1;
   features: string[];
 }
 
+export interface ServerListen {
+  hostname: string;
+  port: number;
+  kind: 'default' | 'extra';
+  hats: string[];
+}
+
+export interface ServerHats {
+  active: string[];
+  failed: string[];
+  isRestartRequired: boolean;
+}
+
+export interface ServerWarning {
+  code: string;
+  message: string;
+}
+
 export interface Server {
   version: string;
   api: ApiIdentity;
+  /** Absent on servers without songs-batch. */
   songsBatchMaxIds?: number;
   startedAtMs: number;
   uptimeMs: number;
-  listens: {
-    hostname: string;
-    port: number;
-    kind: 'default' | 'extra';
-    hats: string[];
-  }[] | null;
-  hats:
-    | { active: string[]; failed: string[]; isRestartRequired: boolean }
-    | null;
-  warnings: { code: string; message: string }[] | null;
+  listens: ServerListen[] | null;
+  hats: ServerHats | null;
+  warnings: ServerWarning[] | null;
 }
 
 export interface PreferencesSnapshot {
@@ -140,6 +185,12 @@ export interface Artwork {
   dominantColor: string | null;
 }
 
+export interface UploadedArtwork extends Artwork {
+  sourceHash: string;
+  sourceKind: string;
+  mime: string;
+}
+
 export interface PlaybackSong {
   id: string;
   title: string | null;
@@ -185,6 +236,64 @@ export interface Bookmark {
   song: Song;
 }
 
+export interface SavedQueue {
+  songIds: string[];
+  currentIndex: number;
+  positionMs: number;
+  positionAtMs: number;
+  updatedAtMs: number;
+  changedBy: string | null;
+}
+
+export interface SavedQueueSnapshot {
+  queue: SavedQueue | null;
+  version: number;
+}
+
+type StreamProtocol = 'http' | 'hls';
+
+export interface DirectPlayProfile {
+  containers: string[];
+  audioCodecs: string[];
+  protocols: StreamProtocol[];
+  maxAudioChannels: number | null;
+}
+
+export interface TranscodingProfile {
+  container: string;
+  audioCodec: string;
+  protocol: StreamProtocol;
+  maxAudioChannels: number | null;
+}
+
+export interface CodecLimitation {
+  name:
+    | 'audioChannels'
+    | 'audioBitrateKbps'
+    | 'audioProfile'
+    | 'audioSamplerate'
+    | 'audioBitdepth';
+  comparison: 'equals' | 'notEquals' | 'lessThanEqual' | 'greaterThanEqual';
+  values: string[];
+  isRequired: boolean;
+}
+
+export interface CodecProfile {
+  type: 'audioCodec';
+  name: string;
+  limitations: CodecLimitation[];
+}
+
+export interface PlaybackCapabilities {
+  name: string;
+  platform: string;
+  maxAudioBitrateKbps: number | null;
+  maxTranscodingAudioBitrateKbps: number | null;
+  directPlayProfiles: DirectPlayProfile[];
+  transcodingProfiles: TranscodingProfile[];
+  codecProfiles: CodecProfile[];
+}
+
 export interface SongMetadata {
   bitRateKbps: number | null;
   bitDepth: number | null;
@@ -218,6 +327,26 @@ export interface SongMetadata {
   albumSortName: string | null;
 }
 
+export interface DiscTitle {
+  disc: number;
+  title: string;
+}
+
+export interface AlbumMetadata {
+  musicBrainzId: string | null;
+  recordLabels: string[];
+  releaseTypes: string[];
+  genres: string[];
+  moods: string[];
+  releaseDate: string | null;
+  originalReleaseDate: string | null;
+  isCompilation: boolean;
+  version: string | null;
+  sortName: string | null;
+  explicit: 'explicit' | 'clean' | null;
+  discTitles: DiscTitle[];
+}
+
 export interface Album {
   id: string;
   name: string | null;
@@ -232,20 +361,7 @@ export interface Album {
   year: number | null;
   createdAtMs: number | null;
   artwork: Artwork | null;
-  metadata: {
-    musicBrainzId: string | null;
-    recordLabels: string[];
-    releaseTypes: string[];
-    genres: string[];
-    moods: string[];
-    releaseDate: string | null;
-    originalReleaseDate: string | null;
-    isCompilation: boolean;
-    version: string | null;
-    sortName: string | null;
-    explicit: 'explicit' | 'clean' | null;
-    discTitles: { disc: number; title: string }[];
-  } | null;
+  metadata: AlbumMetadata | null;
   personal: Personal;
 }
 
@@ -274,6 +390,21 @@ export interface Playlist {
   artwork: Artwork | null;
   /** Absent on servers without playlists-versioned. */
   version?: number;
+}
+
+export interface Share {
+  id: string;
+  url: string;
+  owner: UserRef;
+  kind: 'song' | 'album' | 'playlist' | 'artist';
+  ids: string[];
+  description: string | null;
+  expiresAtMs: number | null;
+  isDownloadable: boolean;
+  createdAtMs: number;
+  updatedAtMs: number;
+  lastVisitedAtMs: number | null;
+  visitCount: number;
 }
 
 export interface RadioStation {
@@ -308,36 +439,58 @@ export interface Episode {
 }
 
 export type PlaybackState = 'starting' | 'playing' | 'paused' | 'stopped';
-export type PlaybackMedia = { kind: 'song'; song: PlaybackSong } | {
-  kind: 'station' | 'url';
-  media: {
-    title: string | null;
-    artistName: string | null;
-    durationMs: number | null;
-    mode: 'live' | 'finite' | 'unknown';
-    isSeekable: boolean;
-    streamTitle: string | null;
-  };
-};
 
-export interface NowPlayingClock {
+export interface SongMedia {
+  kind: 'song';
+  song: PlaybackSong;
+}
+
+export interface WebMediaFacts {
+  title: string | null;
+  artistName: string | null;
+  durationMs: number | null;
+  mode: 'live' | 'finite' | 'unknown';
+  isSeekable: boolean;
+  streamTitle: string | null;
+}
+
+export interface WebMedia {
+  kind: 'station' | 'url';
+  media: WebMediaFacts;
+}
+
+export type PlaybackMedia = SongMedia | WebMedia;
+
+export interface PlaybackClock {
   positionMs: number | null;
   positionAtMs: number;
   startedAtMs: number | null;
   reportedAtMs: number;
-  state: PlaybackState;
   playbackRate: number;
 }
 
-type ServerPlayback = PlaybackMedia & {
+export interface NowPlayingClock extends PlaybackClock {
+  state: PlaybackState;
+}
+
+export interface PlaybackRoom {
+  id: string;
+  name: string;
+}
+
+export type ServerPlayback = PlaybackMedia & {
   playbackSource: 'server';
   label: string;
   playerId: string;
   playerName: string;
   commander: UserRef | null;
-  speakers: { id: string; name: string }[];
+  speakers: PlaybackRoom[];
 };
 
+/** The state is the player's own, one level up. */
+export type CurrentPlayback = ServerPlayback & PlaybackClock & {
+  entryId: string;
+};
 export type ServerNowPlaying = ServerPlayback & NowPlayingClock;
 export type AppNowPlaying = PlaybackMedia & NowPlayingClock & {
   playbackSource: 'app';
@@ -359,6 +512,11 @@ export interface PlayerSpeaker {
   isLinked: boolean;
 }
 
+export interface PlayerCapabilities {
+  isLive: boolean;
+  isSeekable: boolean;
+}
+
 export interface PlayerDetails extends PlayerSummary {
   queueVersion: number;
   repeat: 'off' | 'all' | 'single';
@@ -370,21 +528,32 @@ export interface PlayerDetails extends PlayerSummary {
   positionMs: number;
   positionAtMs: number;
   durationMs: number;
-  capabilities: { isLive: boolean; isSeekable: boolean };
-  current:
-    | (ServerPlayback & Omit<NowPlayingClock, 'state'> & { entryId: string })
-    | null;
+  capabilities: PlayerCapabilities;
+  current: CurrentPlayback | null;
   speakers: PlayerSpeaker[];
+}
+
+export interface CatalogReference {
+  kind: 'song' | 'station';
+  id: string;
+}
+
+export interface UrlReference {
+  kind: 'url';
+  url: string;
 }
 
 export type QueueItem = PlaybackMedia & {
   entryId: string;
   position: number;
-  reference: { kind: 'song' | 'station'; id: string } | {
-    kind: 'url';
-    url: string;
-  };
+  reference: CatalogReference | UrlReference;
 };
+
+export interface QueueAddition {
+  version: number;
+  count: number;
+  items: QueueItem[];
+}
 
 export interface QueuePage extends Page {
   version: number;
@@ -408,6 +577,34 @@ export interface SpeakerPairing {
   error: SpeakerError | null;
 }
 
+export interface SpeakerAbilities {
+  isVolumeSupported: boolean;
+  isSeekSupported: boolean;
+  isPinSupported: boolean;
+  isPasswordSupported: boolean;
+  formats: string[];
+}
+
+export interface SpeakerPreparation {
+  state: 'unresolved' | 'preparing' | 'ready' | 'failed';
+  targetRevision: number;
+  source: string | null;
+  expiresAtMs: number | null;
+  error: SpeakerError | null;
+}
+
+export interface SpeakerState {
+  preparation: SpeakerPreparation;
+  connection: 'disconnected' | 'connecting' | 'connected' | 'failed';
+  error: SpeakerError | null;
+}
+
+export interface SpeakerAirplay {
+  connectionStrategy: ConnectionStrategy;
+  authentication: 'none' | 'passwordRequired' | 'pinRequired';
+  pairing: SpeakerPairing | null;
+}
+
 export interface Speaker {
   id: string;
   name: string;
@@ -422,34 +619,17 @@ export interface Speaker {
   isAdopted: boolean;
   isDiscovered: boolean;
   isIgnored: boolean;
-  abilities: {
-    isVolumeSupported: boolean;
-    isSeekSupported: boolean;
-    isPinSupported: boolean;
-    isPasswordSupported: boolean;
-    formats: string[];
-  } | null;
-  state: {
-    preparation: {
-      state: 'unresolved' | 'preparing' | 'ready' | 'failed';
-      targetRevision: number;
-      source: string | null;
-      expiresAtMs: number | null;
-      error: SpeakerError | null;
-    };
-    connection: 'disconnected' | 'connecting' | 'connected' | 'failed';
-    error: SpeakerError | null;
-  };
-  airplay: {
-    connectionStrategy: ConnectionStrategy;
-    authentication: 'none' | 'passwordRequired' | 'pinRequired';
-    pairing: SpeakerPairing | null;
-  } | null;
+  abilities: SpeakerAbilities | null;
+  state: SpeakerState;
+  airplay: SpeakerAirplay | null;
 }
 
-export type SpeakerEntry = Speaker | {
+/** An ignored speaker known by its identity alone. */
+export interface SpeakerIgnoreMarker {
   id: string;
   isIgnored: true;
   isAdopted: false;
   isDiscovered: false;
-};
+}
+
+export type SpeakerEntry = Speaker | SpeakerIgnoreMarker;

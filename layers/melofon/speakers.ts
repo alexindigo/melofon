@@ -2,22 +2,32 @@ import type {
   HatRequest,
   SpeakerListEntry,
   SpeakerPairingView,
+  SpeakerView,
 } from './types.ts';
+import type * as wire from '#protocol/types.ts';
+import type { Sent } from '#protocol/compatibility.ts';
 import { invalidField } from './errors.ts';
 import { nullableWireId } from './ids.ts';
 
-export function speakerPayload(speaker: SpeakerListEntry) {
-  const { ignored, adopted, discovered } = speaker;
-  const flags = {
-    isIgnored: ignored === true,
-    isAdopted: adopted,
-    isDiscovered: discovered,
-  };
-  if (!('playerId' in speaker)) return { id: speaker.id, ...flags };
+export function speakerPayload(speaker: SpeakerView): Sent<wire.Speaker>;
+export function speakerPayload(
+  speaker: SpeakerListEntry,
+): Sent<wire.SpeakerEntry>;
+export function speakerPayload(
+  speaker: SpeakerListEntry,
+): Sent<wire.SpeakerEntry> {
+  if (!('playerId' in speaker)) {
+    return {
+      id: speaker.id,
+      isIgnored: speaker.ignored,
+      isAdopted: speaker.adopted,
+      isDiscovered: speaker.discovered,
+    };
+  }
   const {
-    ignored: _ignored,
-    adopted: _adopted,
-    discovered: _discovered,
+    ignored,
+    adopted,
+    discovered,
     selected,
     linked,
     playerId,
@@ -34,7 +44,9 @@ export function speakerPayload(speaker: SpeakerListEntry) {
   const { expiresAt, source, error: preparationError, ...rest } = preparation;
   return {
     ...restSpeaker,
-    ...flags,
+    isIgnored: ignored === true,
+    isAdopted: adopted,
+    isDiscovered: discovered,
     protocol: protocol === 'AirPlay' ? 'airplay' : protocol,
     address: address ?? null,
     port: port ?? null,
@@ -73,7 +85,9 @@ export function speakerPayload(speaker: SpeakerListEntry) {
   };
 }
 
-export function pairingPayload({ state, saved, error }: SpeakerPairingView) {
+export function pairingPayload(
+  { state, saved, error }: SpeakerPairingView,
+): Sent<wire.SpeakerPairing> {
   return {
     state: state === 'awaiting_pin' ? 'awaitingPin' : state,
     isSaved: saved,

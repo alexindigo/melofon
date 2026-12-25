@@ -11,5 +11,5 @@ export default async function (request: HatRequest, context: HatContext) {
     streamUrl: text(body, 'streamUrl'),
     homePageUrl: nullableText(body, 'homePageUrl') ?? null,
   });
-  return radioStationResponse(context, result, 201);
+  return radioStationResponse<'POST /radio-stations'>(context, result, 201);
 }

@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core, fail } from '#melofon/errors.ts';
 import { settingPayload } from '#melofon/admin-payloads.ts';
@@ -11,5 +12,7 @@ export default async function (request: HatRequest, context: HatContext) {
       key: request.params.key,
     });
   }
-  return { setting: settingPayload(item) };
+  return { setting: settingPayload(item) } satisfies SentResponse<
+    'GET /admin/settings/{key}'
+  >;
 }

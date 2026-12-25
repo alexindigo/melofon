@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core } from '#melofon/errors.ts';
 import { fields } from '#melofon/input.ts';
@@ -10,5 +11,5 @@ export default function (_request: HatRequest, context: HatContext) {
       body.preferences,
       body.revisions,
     )
-  );
+  ) satisfies Promise<SentResponse<'PATCH /me/preferences'>>;
 }

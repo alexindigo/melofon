@@ -1,5 +1,6 @@
 import { ApiError } from '../protocol/errors.ts';
-import type { Bookmark, Page } from '../protocol/types.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
+import type { Bookmark } from '../protocol/types.ts';
 import type { ApiClient } from './api.ts';
 import type { EventBus } from './events.ts';
 import { createState, type StateFactory } from './state.ts';
@@ -33,7 +34,7 @@ export function createBookmarks(ports: {
   let selected: Selection | undefined;
 
   async function readPage(offset: number, signal: AbortSignal) {
-    const { data } = await api.request<Page & { bookmarks: Bookmark[] }>(
+    const { data } = await api.request<ApiResponse<'GET /me/bookmarks'>>(
       `/me/bookmarks?offset=${offset}&limit=50`,
       { signal },
     );
@@ -168,7 +169,7 @@ export function createBookmarks(ports: {
           id,
           options.signal,
           () =>
-            api.request<{ bookmark: Bookmark }>(path, {
+            api.request<ApiResponse<'PUT /me/bookmarks/{songId}'>>(path, {
               ...options,
               method: 'PUT',
               body: {

@@ -1,4 +1,5 @@
 import { hasFeature } from '../protocol/capabilities.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
 import type { Episode, Me, Podcast, Server } from '../protocol/types.ts';
 import { absoluteHttpUrl } from '../protocol/urls.ts';
 import { resolveArtwork } from './catalog-query.ts';
@@ -38,9 +39,10 @@ export function createPodcasts(
   function open() {
     const list = reads.resource<Podcast[]>();
     void list.start(async (signal) => {
-      const { data, url } = await api.request<{ podcasts: Podcast[] }>(path, {
-        signal,
-      });
+      const { data, url } = await api.request<ApiResponse<'GET /podcasts'>>(
+        path,
+        { signal },
+      );
       return data.podcasts.map((podcast) => resolveArtwork(podcast, url));
     });
     return list;
@@ -51,12 +53,16 @@ export function createPodcasts(
     const episodes = reads.page<Episode>();
     const endpoint = channel(id);
     void detail.start(async (signal) => {
-      const { data, url } = await api.request<{ podcast: Podcast }>(endpoint, {
-        signal,
-      });
+      const { data, url } = await api.request<
+        ApiResponse<'GET /podcasts/{id}'>
+      >(endpoint, { signal });
       return resolveArtwork(data.podcast, url);
     });
-    void episodes.start(collectionPage<'episodes', Episode>(
+    void episodes.start(collectionPage<
+      'GET /podcasts/{id}/episodes',
+      'episodes',
+      Episode
+    >(
       api,
       `${endpoint}/episodes`,
       'episodes',
@@ -103,7 +109,7 @@ export function createPodcasts(
     value: string,
     signal: AbortSignal,
   ): Promise<Podcast> {
-    const { podcast } = await write<{ podcast: Podcast }>(
+    const { podcast } = await write<ApiResponse<'POST /podcasts'>>(
       path,
       'POST',
       signal,

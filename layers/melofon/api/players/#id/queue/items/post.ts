@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type {
   HatContext,
   HatRequest,
@@ -79,14 +80,17 @@ export default async function (request: HatRequest, context: HatContext) {
       queue.items.map((entry, index) => [entry.id, index]),
     );
     const media = await playbackMediaOptions(context);
-    return Response.json({
-      version: queue.version,
-      count: added.length,
-      items: await Promise.all(
-        added.map((entry) =>
-          queueEntryPayload(entry, positions.get(entry.id)!, media)
+    return Response.json(
+      {
+        version: queue.version,
+        count: added.length,
+        items: await Promise.all(
+          added.map((entry) =>
+            queueEntryPayload(entry, positions.get(entry.id)!, media)
+          ),
         ),
-      ),
-    }, { status: 201, headers: { 'Cache-Control': 'no-store' } });
+      } satisfies SentResponse<'POST /players/{id}/queue/items'>,
+      { status: 201, headers: { 'Cache-Control': 'no-store' } },
+    );
   });
 }

@@ -1,5 +1,6 @@
 import { hasFeature, hasRight } from '../protocol/capabilities.ts';
 import { ApiError, StaleEditError } from '../protocol/errors.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
 import type {
   JsonValue,
   Me,
@@ -92,7 +93,7 @@ export function createPlaylists(
     if (generation === api.generation) return;
     generation = api.generation;
     return list.start(
-      collectionPage<'playlists', Playlist>(
+      collectionPage<'GET /playlists', 'playlists', Playlist>(
         api,
         '/playlists',
         'playlists',
@@ -107,7 +108,7 @@ export function createPlaylists(
   }
 
   async function detail(id: string, signal?: AbortSignal): Promise<Playlist> {
-    const { data, url } = await api.request<{ playlist: Playlist }>(
+    const { data, url } = await api.request<ApiResponse<'GET /playlists/{id}'>>(
       playlistPath(id),
       { signal },
     );
@@ -147,7 +148,15 @@ export function createPlaylists(
   ) {
     checkWrite(playlist);
     const at = api.generation;
-    const { data, url } = await api.request<{ playlist: Playlist } | undefined>(
+    const { data, url } = await api.request<
+      | ApiResponse<
+        | 'POST /playlists'
+        | 'PATCH /playlists/{id}'
+        | 'POST /playlists/{id}/songs'
+        | 'PATCH /playlists/{id}/songs'
+      >
+      | undefined
+    >(
       path,
       {
         method,

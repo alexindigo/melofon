@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core } from '#melofon/errors.ts';
 import { volume } from '#melofon/input.ts';
@@ -12,6 +13,8 @@ export default function (request: HatRequest, context: HatContext) {
       { volume: value },
       source(request, context),
     );
-    return { player: await playerPayload(context, id) };
+    return {
+      player: await playerPayload(context, id),
+    } satisfies SentResponse<'PUT /players/{id}/volume'>;
   });
 }

@@ -9,6 +9,8 @@ import type {
   PlaylistPageOptions,
   SongRow,
 } from './types.ts';
+import type { IndexedPage } from '#protocol/catalog.ts';
+import type { Sent } from '#protocol/compatibility.ts';
 import { fail, invalidField } from './errors.ts';
 import { queryFields } from './input.ts';
 
@@ -135,7 +137,7 @@ function pageOptions(params: URLSearchParams, sort: string) {
 export function indexPayload(
   index: CatalogIndexEntry[] | undefined,
   ignoredArticles: string[] = [],
-) {
+): Sent<Pick<IndexedPage<string, unknown>, 'index' | 'ignoredArticles'>> {
   if (index === undefined) return { ignoredArticles: null, index: null };
   return {
     ignoredArticles,

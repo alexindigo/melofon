@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { userPayload } from '#melofon/payloads.ts';
 import { core } from '#melofon/errors.ts';
@@ -11,7 +12,9 @@ export default function (request: HatRequest, context: HatContext) {
       await context.app.users.setPassword(caller, target, {
         new: text(body, 'new'),
       });
-      return { user: userPayload(await context.app.users.get(caller, target)) };
+      return {
+        user: userPayload(await context.app.users.get(caller, target)),
+      } satisfies SentResponse<'PUT /admin/users/{id}/password'>;
     },
     'forbidden',
   );

@@ -23,5 +23,5 @@ export default async function (request: HatRequest, context: HatContext) {
       expectedVersion(body.expectedVersion),
     )
   );
-  return playlistResponse(context, result);
+  return playlistResponse<'PATCH /playlists/{id}/songs'>(context, result);
 }

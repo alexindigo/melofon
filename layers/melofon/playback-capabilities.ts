@@ -1,4 +1,6 @@
 import { fail, invalidField, unknownField } from './errors.ts';
+import type * as wire from '#protocol/types.ts';
+import type { Sent } from '#protocol/compatibility.ts';
 import type { PlaybackCapabilities } from './types.ts';
 
 const bitsPerKbps = 1000;
@@ -116,14 +118,23 @@ export function capabilitiesInput(value: unknown, maxBytes: number): unknown {
   return result;
 }
 
+const nativeComparisons = {
+  Equals: 'equals',
+  NotEquals: 'notEquals',
+  LessThanEqual: 'lessThanEqual',
+  GreaterThanEqual: 'greaterThanEqual',
+} as const;
+
 type CodecProfile = NonNullable<PlaybackCapabilities['codecProfiles']>[number];
 type Limitation = NonNullable<CodecProfile['limitations']>[number];
 
-function nativeLimitation({ name, comparison, values, required }: Limitation) {
+function nativeLimitation(
+  { name, comparison, values, required }: Limitation,
+): Sent<wire.CodecLimitation> {
   const isBitrate = name === 'audioBitrate';
   return {
     name: isBitrate ? 'audioBitrateKbps' : name,
-    comparison: comparison[0].toLowerCase() + comparison.slice(1),
+    comparison: nativeComparisons[comparison],
     values: isBitrate ? values.map(bitrateLimitationInKbps) : values,
     isRequired: required,
   };
@@ -133,7 +144,9 @@ function bitrateLimitationInKbps(value: string): string {
   return String(Number(value) / bitsPerKbps);
 }
 
-function nativeCodecProfile({ limitations, ...profile }: CodecProfile) {
+function nativeCodecProfile(
+  { limitations, ...profile }: CodecProfile,
+): Sent<wire.CodecProfile> {
   return {
     ...profile,
     type: 'audioCodec',
@@ -141,7 +154,15 @@ function nativeCodecProfile({ limitations, ...profile }: CodecProfile) {
   };
 }
 
-export function capabilitiesPayload(value: PlaybackCapabilities | null) {
+export function capabilitiesPayload(
+  value: PlaybackCapabilities,
+): Sent<wire.PlaybackCapabilities>;
+export function capabilitiesPayload(
+  value: PlaybackCapabilities | null,
+): Sent<wire.PlaybackCapabilities> | null;
+export function capabilitiesPayload(
+  value: PlaybackCapabilities | null,
+): Sent<wire.PlaybackCapabilities> | null {
   if (value === null) return null;
   const {
     maxAudioBitrate,

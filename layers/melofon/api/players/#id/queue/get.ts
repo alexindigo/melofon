@@ -1,3 +1,4 @@
+import type { SentResponse } from '#protocol/responses.ts';
 import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { core, invalidField } from '#melofon/errors.ts';
 import { browseInteger, browseQuery } from '#melofon/browse.ts';
@@ -32,16 +33,19 @@ export default async function (request: HatRequest, context: HatContext) {
     )
   );
   const media = await playbackMediaOptions(context);
-  return Response.json({
-    ...page,
-    currentEntryId: nullableWireId(page.currentEntryId),
-    view,
-    offset,
-    limit,
-    items: await Promise.all(
-      page.items.map((entry, index) =>
-        queueEntryPayload(entry, page.startIndex + offset + index, media)
+  return Response.json(
+    {
+      ...page,
+      currentEntryId: nullableWireId(page.currentEntryId),
+      view,
+      offset,
+      limit,
+      items: await Promise.all(
+        page.items.map((entry, index) =>
+          queueEntryPayload(entry, page.startIndex + offset + index, media)
+        ),
       ),
-    ),
-  }, { headers: { 'Cache-Control': 'no-store' } });
+    } satisfies SentResponse<'GET /players/{id}/queue'>,
+    { headers: { 'Cache-Control': 'no-store' } },
+  );
 }

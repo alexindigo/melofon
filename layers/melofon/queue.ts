@@ -1,6 +1,10 @@
+import type * as wire from '#protocol/types.ts';
+import type { Sent } from '#protocol/compatibility.ts';
 import type { SavedQueueSnapshot } from './types.ts';
 
-export function savedQueue({ queue, version }: SavedQueueSnapshot) {
+export function savedQueue(
+  { queue, version }: SavedQueueSnapshot,
+): Sent<wire.SavedQueueSnapshot> {
   return {
     version,
     queue: queue === null ? null : {

@@ -1,9 +1,6 @@
 import { createSignal, Show } from 'solid-js';
-import {
-  type Share,
-  shareDateInput,
-  type ShareKind,
-} from '../../client/shares.ts';
+import { shareDateInput, type ShareKind } from '../../client/shares.ts';
+import type { Share } from '../../protocol/types.ts';
 import { useApp } from '../context.ts';
 import { Button } from '../primitives/Button.tsx';
 import { Dialog } from '../primitives/Dialog.tsx';

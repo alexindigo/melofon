@@ -4,10 +4,11 @@ import type {
   CollectionPage,
   FolderResults,
   Genre,
-  IndexedPage,
+  IndexEntry,
   Library,
 } from '../protocol/catalog.ts';
 import { hasFeature, hasRight } from '../protocol/capabilities.ts';
+import type { ApiResponse, RoutesReadAs } from '../protocol/responses.ts';
 import type {
   Album,
   Artist,
@@ -40,6 +41,13 @@ import { createState, type StateFactory } from './state.ts';
 export type { LibraryScope } from './catalog-query.ts';
 export type { CatalogPage } from './collection-reads.ts';
 export type MediaKind = 'album' | 'artist' | 'song';
+
+/** What a browse page may add to its rows; not every listing sends these. */
+type BrowsePage<K extends string, T> = CollectionPage<K, T> & {
+  index?: IndexEntry[] | null;
+  version?: number;
+};
+type SongsPage = CollectionPage<'songs', Song>;
 
 type SongSort = 'name' | 'artist' | 'year' | 'newest';
 export type AlbumsSort = 'recent' | 'frequent' | SongSort | 'random';
@@ -154,7 +162,7 @@ export function createCatalog(ports: {
   });
 
   async function listLibraries(signal: AbortSignal): Promise<Library[]> {
-    const { data } = await api.request<CollectionPage<'libraries', Library>>(
+    const { data } = await api.request<ApiResponse<'GET /libraries'>>(
       '/libraries',
       { signal },
     );
@@ -177,7 +185,11 @@ export function createCatalog(ports: {
     for (const clear of watchers.values()) clear();
   }
 
-  function browse<K extends string, T>(
+  function browse<
+    _Route extends RoutesReadAs<BrowsePage<K, T>>,
+    K extends string,
+    T,
+  >(
     path: string,
     key: K,
     params: QueryParams,
@@ -189,9 +201,7 @@ export function createCatalog(ports: {
   ): PageReader<T> {
     return async function readPage(offset, signal) {
       const admission = artwork.capture(signal);
-      const { data, url } = await api.request<
-        IndexedPage<K, T> & { version?: number }
-      >(
+      const { data, url } = await api.request<BrowsePage<K, T>>(
         catalogUrl(path, { ...params, offset }),
         { signal },
       );
@@ -216,7 +226,7 @@ export function createCatalog(ports: {
   function albums(
     { libraryIds, sort = 'recent', genre, ...filters }: AlbumFilters = {},
   ): PageReader<Album> {
-    return browse('/albums', 'albums', {
+    return browse<'GET /albums', 'albums', Album>('/albums', 'albums', {
       libraryId: libraryParam(libraryIds),
       sort,
       genre,
@@ -228,7 +238,7 @@ export function createCatalog(ports: {
   function artists(
     { libraryIds, index, ...filters }: ArtistFilters = {},
   ): PageReader<Artist> {
-    return browse('/artists', 'artists', {
+    return browse<'GET /artists', 'artists', Artist>('/artists', 'artists', {
       libraryId: libraryParam(libraryIds),
       index,
       ...personal(filters),
@@ -238,7 +248,7 @@ export function createCatalog(ports: {
   function songs(
     { libraryIds, sort, genre, fromYear, toYear, ...filters }: SongFilters = {},
   ): PageReader<Song> {
-    return browse('/songs', 'songs', {
+    return browse<'GET /songs', 'songs', Song>('/songs', 'songs', {
       libraryId: libraryParam(libraryIds),
       sort,
       genre,
@@ -250,16 +260,21 @@ export function createCatalog(ports: {
   }
 
   function genres(libraryIds?: LibraryScope): PageReader<Genre> {
-    return browse('/genres', 'genres', { libraryId: libraryParam(libraryIds) });
+    return browse<'GET /genres', 'genres', Genre>('/genres', 'genres', {
+      libraryId: libraryParam(libraryIds),
+    });
   }
 
   function artistAlbums(
     id: string,
     libraryIds?: LibraryScope,
   ): PageReader<Album> {
-    return browse(`${mediaPath('artist', id)}/albums`, 'albums', {
-      libraryId: libraryParam(libraryIds),
-    }, resolveArtwork);
+    return browse<'GET /artists/{id}/albums', 'albums', Album>(
+      `${mediaPath('artist', id)}/albums`,
+      'albums',
+      { libraryId: libraryParam(libraryIds) },
+      resolveArtwork,
+    );
   }
 
   async function album(
@@ -268,7 +283,7 @@ export function createCatalog(ports: {
     signal?: AbortSignal,
   ): Promise<AlbumDetail> {
     const admission = artwork.capture(signal);
-    const { data, url } = await api.request<{ album: AlbumDetail }>(
+    const { data, url } = await api.request<ApiResponse<'GET /albums/{id}'>>(
       catalogUrl(mediaPath('album', id), {
         libraryId: libraryParam(libraryIds),
       }),
@@ -285,7 +300,7 @@ export function createCatalog(ports: {
     libraryIds: LibraryScope,
     signal?: AbortSignal,
   ): Promise<Artist> {
-    const { data, url } = await api.request<{ artist: Artist }>(
+    const { data, url } = await api.request<ApiResponse<'GET /artists/{id}'>>(
       catalogUrl(mediaPath('artist', id), {
         libraryId: libraryParam(libraryIds),
       }),
@@ -299,7 +314,9 @@ export function createCatalog(ports: {
     libraryIds: LibraryScope,
     signal?: AbortSignal,
   ): Promise<ArtistInfo> {
-    const { data, url } = await api.request<{ info: ArtistInfo }>(
+    const { data, url } = await api.request<
+      ApiResponse<'GET /artists/{id}/info'>
+    >(
       catalogUrl(`${mediaPath('artist', id)}/info`, {
         libraryId: libraryParam(libraryIds),
       }),
@@ -313,13 +330,13 @@ export function createCatalog(ports: {
     };
   }
 
-  async function generatedSongs(
+  async function generatedSongs<_Route extends RoutesReadAs<SongsPage>>(
     path: string,
     libraryIds: LibraryScope,
     signal?: AbortSignal,
   ): Promise<Song[]> {
     const admission = artwork.capture(signal);
-    const { data, url } = await api.request<CollectionPage<'songs', Song>>(
+    const { data, url } = await api.request<SongsPage>(
       catalogUrl(path, { libraryId: libraryParam(libraryIds) }),
       { signal },
     );
@@ -331,7 +348,7 @@ export function createCatalog(ports: {
     libraryIds: LibraryScope,
     signal?: AbortSignal,
   ): Promise<Song[]> {
-    return generatedSongs(
+    return generatedSongs<'GET /artists/{id}/top-songs'>(
       `${mediaPath('artist', id)}/top-songs`,
       libraryIds,
       signal,
@@ -344,11 +361,15 @@ export function createCatalog(ports: {
     libraryIds: LibraryScope,
     signal?: AbortSignal,
   ): Promise<Song[]> {
-    return generatedSongs(`${mediaPath(kind, id)}/mix`, libraryIds, signal);
+    return generatedSongs<`GET /${MediaKind}s/{id}/mix`>(
+      `${mediaPath(kind, id)}/mix`,
+      libraryIds,
+      signal,
+    );
   }
 
   function songPlaylists(id: string): PageReader<Playlist> {
-    return browse(
+    return browse<'GET /songs/{id}/playlists', 'playlists', Playlist>(
       `${mediaPath('song', id)}/playlists`,
       'playlists',
       {},
@@ -357,7 +378,7 @@ export function createCatalog(ports: {
   }
 
   function playlistSongs(id: string): PageReader<Song> {
-    return browse(
+    return browse<'GET /playlists/{id}/songs', 'songs', Song>(
       `/playlists/${encodeURIComponent(id)}/songs`,
       'songs',
       {},
@@ -377,7 +398,7 @@ export function createCatalog(ports: {
       path: path || undefined,
       ...offsets,
     };
-    const { data, url } = await api.request<FolderResults>(
+    const { data, url } = await api.request<ApiResponse<'GET /folders'>>(
       catalogUrl('/folders', params),
       { signal },
     );
