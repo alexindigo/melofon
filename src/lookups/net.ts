@@ -60,6 +60,22 @@ export function delay(ms: number, signal: AbortSignal): Promise<void> {
     if (signal.aborted) abort();
   });
 }
+/**
+ * One wait of `ms`. Starting it while it runs keeps the original expiry, so
+ * everything done before stop() shares the same wait.
+ */
+export function createDeadline(ms: number, expire: () => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return {
+    start() {
+      timer ??= setTimeout(expire, ms);
+    },
+    stop() {
+      clearTimeout(timer);
+      timer = undefined;
+    },
+  };
+}
 /** Connect errors raised before any server was reached. */
 const PRE_CONNECT_CODES = new Set([
   'ENETUNREACH',
@@ -141,6 +157,14 @@ export interface CoreNetworkAuthority {
 }
 type Authority = NetworkAuthority | CoreNetworkAuthority;
 type Limits = { timeoutMs: number; maxBytes: number };
+type ExecuteLimits = Limits & {
+  /**
+   * What `timeoutMs` covers. `total`: everything, including the body.
+   * `response`: the wait for the final response, including rate waits, DNS and
+   * redirects; the body then has only its idle limit and size cap.
+   */
+  timeoutCovers: 'total' | 'response';
+};
 export interface BufferedResponse {
   response: Response;
   /** Final logical URL; it does not grant additional address authority. */
@@ -409,7 +433,7 @@ export function createLookupNetwork(options: {
     authority: Authority,
     input: string,
     init: RequestInit,
-    limits: Limits,
+    limits: ExecuteLimits,
     destination?: string,
     stream?: { idleMs: number; bufferBytes: number },
   ): Promise<BufferedResponse & { size: number; lease?: OwnedResponse }> {
@@ -420,15 +444,16 @@ export function createLookupNetwork(options: {
       ...(init.signal ? [init.signal] : []),
       controller.signal,
     ]);
-    const timer = setTimeout(
+    const deadline = createDeadline(
+      limits.timeoutMs,
       () =>
         controller.abort(
           new Error(
             stream ? 'Stream open timed out' : 'Lookup request timed out',
           ),
         ),
-      limits.timeoutMs,
     );
+    deadline.start();
     try {
       let url = new URL(input);
       let requestState: ReplayableRequest | undefined;
@@ -492,6 +517,8 @@ export function createLookupNetwork(options: {
             }
           };
           try {
+            // Waits afresh only when a response had already begun.
+            deadline.start();
             signal.throwIfAborted();
             if (
               !['http:', 'https:'].includes(url.protocol) || url.username ||
@@ -596,6 +623,7 @@ export function createLookupNetwork(options: {
               url = target;
               break;
             }
+            if (limits.timeoutCovers === 'response') deadline.stop();
             if (stream) {
               signal.throwIfAborted();
               const lease = await ownResponse(
@@ -709,7 +737,7 @@ export function createLookupNetwork(options: {
       }
       throw new Error('Too many lookup redirects');
     } finally {
-      clearTimeout(timer);
+      deadline.stop();
     }
   }
   async function fetchResult(
@@ -718,7 +746,10 @@ export function createLookupNetwork(options: {
     init: RequestInit = {},
     limits: Limits,
   ): Promise<BufferedResponse> {
-    const { response, url } = await execute(authority, input, init, limits);
+    const { response, url } = await execute(authority, input, init, {
+      ...limits,
+      timeoutCovers: 'total',
+    });
     return { response, url };
   }
   return {
@@ -752,6 +783,7 @@ export function createLookupNetwork(options: {
         {
           timeoutMs: openMs,
           maxBytes: Infinity,
+          timeoutCovers: 'response',
         },
         undefined,
         { idleMs, bufferBytes },
@@ -766,6 +798,10 @@ export function createLookupNetwork(options: {
     ): Promise<Response> {
       return (await fetchResult(authority, input, init, limits)).response;
     },
+    /**
+     * `timeoutMs` bounds the wait for the response, not the transfer: a body
+     * that keeps arriving may take as long as it needs.
+     */
     async toFile(
       authority: Authority,
       input: string,
@@ -776,7 +812,7 @@ export function createLookupNetwork(options: {
         authority,
         input,
         {},
-        limits,
+        { ...limits, timeoutCovers: 'response' },
         destination,
       );
       return { size, contentType: response.headers.get('content-type') };
