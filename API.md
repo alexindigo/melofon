@@ -201,6 +201,7 @@ those routes are available at runtime.
 `"admin-users-delete"` advertises account deletion.
 `"proposals"` advertises lookup proposal review.
 `"proposal-publication-status"` advertises durable proposal publication status.
+`"tag-fixes"` advertises selected-field tag publication, exact undo and batch acceptance.
 `songs-batch` advertises batch lookup by song ID; `server.songsBatchMaxIds`
 in `GET /api/v1/server` gives the current request cap.
 `queue-move-relative` advertises relative queue moves and the current-entry
@@ -3081,8 +3082,47 @@ the response that contains it. `details` contains source-specific evidence and p
 data. For lyrics, index `details.lyrics.entries` in its stored order, or use
 index 0 for a single local `details.lyrics.entry`.
 
+Local tag cleanup uses `kind: "fields"`, `source: "cleanup"`, and `confidence:
+"medium"`. These proposals never change listener labels or files on their own.
+`details.ruleVersion` identifies the rules; `details.fields` maps `title`,
+`artists`, `album`, `albumArtists`, `genre`, or `trackNumber` to
+`{before, after, reason}`. Values are exact ordered string arrays, or `null`
+for an absent tag, not catalog fallbacks. Track numbers retain their text form,
+including totals. `imageHash` identifies the field/before/after payload, not an
+image, and `imageExt` is `fields`.
+
+`cleanup.suggestTagFixes` defaults to `true`. Scans generate local suggestions
+without network access, including in read-only libraries. A quick scan checks
+new or changed audio files; a full scan also refreshes unchanged ones after
+settings or rules change. There is at most one open cleanup proposal per song;
+stale, unrequested proposals are withdrawn, also when the song left the library.
+Every edit that was rejected, undone, or left out of `fields` on accept stays
+rejected, even when the song's other tags change later.
+Aliases, music-video policies, inferred releases, spelling corrections, and
+transliteration are not cleanup rules.
+
+Only reversible fixes are offered. MP3, FLAC, Ogg and Opus fields with any
+present-empty value are excluded because the current writer cannot restore them;
+other fields still get suggestions. M4A retains empty values and is not excluded.
+If saving would drop any unrelated tag, publication fails without replacing the
+file. No change to a field outside the selection is authorized.
+
+Ordinary library titles retain capitalization, quotes, dots, numeric hashes,
+full-width punctuation, meaningful joiners and variation selectors. Broader
+download cleanup needs an original download-ID, official-video, resolution,
+handle or download-service marker. Even then, numeric hashes, leading hashtags,
+dotted initialisms and Roman numerals are protected. Filename hints never
+replace a present title. An artist is inferred only from an unambiguous
+`Artist - Title` pair with both tags missing, or when its title agrees with the
+existing title. Placeholders such as `Unknown Artist`, numbers and the album
+name are never taken for an artist, and a name with more than two parts is not
+split. Plain space-separated numbers need a leading zero before they can become
+track numbers, and so do numbers with three digits; a number already starting the
+title stays in the title. The artist stays in front of a title that names only a
+version (`Black Sabbath - Live`).
+
 When `proposal-publication-status` is advertised, `publication` reports the
-durable lyrics, cover art, or artist photo job for this proposal. `pending`
+durable fields, lyrics, cover art, or artist photo job for this proposal. `pending`
 covers queued, active, and retry-scheduled work; `attempts` is the number of
 attempts started for the current job and `updatedAtMs` is its last update time.
 `failed` is terminal, with error code `publication_failed`; the server logs
@@ -3112,7 +3152,13 @@ Deciding a proposal does not by itself remove its image.
 
 #### `POST /api/v1/admin/proposals/{id}/accept`
 
-**Admin.** Send no body, `{}`, or for lyrics `{lyricsEntries: number[]}`.
+**Admin.** Send no body, `{}`, for lyrics `{lyricsEntries: number[]}`, or for
+tag fixes `{fields: TagField[]}`. `TagField` is `title`, `artists`, `album`,
+`albumArtists`, `genre`, or `trackNumber`. Omit `fields` to choose all proposed
+fields. A selection is nonempty, distinct, and limited to that proposal's
+fields; invalid selections return 400 `invalid_field` with field `fields`.
+Field selections cannot be used on lyrics or cover proposals, or combined with
+`lyricsEntries`.
 Omit `lyricsEntries` to select the whole proposal. A selection must be a
 nonempty array of distinct zero-based indexes in range. Publication preserves
 proposal order, regardless of the order of the supplied indexes. Invalid
@@ -3130,11 +3176,60 @@ After terminal failure, a new accept can queue another job. Terminal failure
 emits an admin `proposals` invalidation for the accepted proposal ID (the
 returned ID when accepting a subset).
 
+Tag fixes keep their proposal ID and record `details.selectedFields`. They stay
+`open` until the verified file write succeeds, then become `accepted`. Each
+chosen field must still have its exact `before` values, otherwise 409
+`proposal_changed`; unselected edits, including accepted covers or lyrics, do
+not invalidate the fix. Read-only libraries return 409 `library_read_only`
+before queuing anything. The job resolves the kept song ID, not a saved path,
+and requests a quick folder scan after publication. Song/album identity and
+personal data survive that scan. A job fails at once, without the usual retries,
+when the chosen tags have changed or when saving would alter anything else in the
+file; the file then stays as it was. After a failure another `fields` selection
+is allowed unless the file may already have been replaced.
+
+#### `POST /api/v1/admin/proposals/{id}/revert`
+
+**Admin.** With `tag-fixes`, send no body or `{}` to undo a published fields
+proposal. Returns 200 `{proposal: Proposal}` with pending publication. There is
+no expiry. The chosen fields must still have the accepted values, otherwise
+409 `proposal_changed`. Pending publication returns 409 `publication_pending`.
+The durable job restores only the selected original values, including absence
+and supported empty tags, then marks the proposal `rejected` and requests a
+quick scan. A later unrelated edit survives. A failed undo keeps the accepted
+state and reports failed publication; retry this same route.
+
+MP3 edits clear only the selected legacy ID3v1 slots so stale fallback cannot
+resurrect removed values. Undo restores their exact original bytes and selected
+ID3v2 frames into the current file, not a whole-file backup. Unselected legacy
+slots, audio, cover, lyrics, totals, other properties and unknown frames are
+preserved.
+
+#### `POST /api/v1/admin/proposals/accept`
+
+**Admin.** With `tag-fixes`, send `{ids: string[]}` with 1 to 200 proposal IDs.
+Returns 200 `{results: {id, proposal: Proposal | null, error:
+{code, message} | null}[]}` in request order. Each ID is independently accepted
+with all its fields; one error does not prevent later results. A successful
+result is a queue receipt, not proof of completed publication.
+
 #### `POST /api/v1/admin/proposals/{id}/reject`
 
 **Admin.** Send no body or `{}`. Returns 200 `{proposal: Proposal}` with state
 `rejected`. Does not queue publication. Unknown ID: 404 `not_found`. Emits
 `proposals` and a catalog invalidation.
+
+A fields proposal with pending publication cannot be rejected (409
+`publication_pending`). Use `revert` to undo an accepted fields proposal;
+`reject` on one returns 409 `proposal_changed` rather than discarding its undo
+receipt.
+
+A publication can fail after the file was replaced. The next scan, a rejection
+or an undo then looks at the file. If it has the new values, the proposal becomes
+`accepted` and can be undone; the rejection is refused with 409
+`proposal_applied`. If it has the earlier values, the proposal is an ordinary
+failed one. If it can't be read, a rejection returns 409 `library_unavailable`.
+Scans never withdraw a proposal before this is known.
 
 ```ts
 type Hat = {

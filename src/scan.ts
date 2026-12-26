@@ -49,6 +49,16 @@ import type { LibraryFilter } from './store/catalog-sql.ts';
 import { LibraryError } from './library-errors.ts';
 import { createOperationScope } from './operations.ts';
 import {
+  CleanupAcquisitionError,
+  createCleanup,
+  textTagsFromMetadata,
+} from './cleanup.ts';
+import type { TextTags } from './cleanup-rules.ts';
+import {
+  FieldPublicationUnreadableError,
+  settleFieldPublication,
+} from './field-fixes.ts';
+import {
   createTagReader,
   declareTagSettings,
   type TagReader,
@@ -91,6 +101,18 @@ function pathKey(libraryId: string, rel: string): string {
 function statKey(stat: FileStat): string | null {
   const fields = [stat.dev, stat.ino, stat.size, stat.mtime_ms];
   return fields.some((n) => n === null) ? null : fields.join('/');
+}
+
+/** This is the scan's single tag/probe cache decision, also used to decide
+ * whether cleanup needs a new exact observation. Missing facts never hit. */
+export function scanFileFactsReusable(
+  mode: ScanMode,
+  stat: FileStat,
+  old: FileIn | undefined,
+): boolean {
+  const key = statKey(stat);
+  return mode === 'quick' && key !== null && !!old?.scanFacts &&
+    statKey(old.stat) === key;
 }
 
 /** Only successful acquisition for the complete current signature is reusable. */
@@ -176,6 +198,8 @@ export async function scanLibrary(
     ? { scopes: await currentScanScopes(selected.scopes, sources) }
     : await validateScanScope(selected, sources);
   const mode = options.mode ?? 'full';
+  const cleanup = createCleanup(store, options.state ?? createState(store));
+  const rereadFiles = new Set<FileIn>();
   const startedAt = options.startedAt ?? new Date().toISOString();
   const targets = scanTargets(scope, sources);
   const coverage: ScanCoverage = {
@@ -271,6 +295,7 @@ export async function scanLibrary(
   const embeddedPictures = new Map<FileIn, Omit<LocalVersion, 'origin'>[]>();
   const coverPictures = new Map<string, LocalVersion>();
   const songLyrics = new Map<FileIn, LyricsSource[]>();
+  const cleanupPreviews = new Map<string, TextTags>();
   let skipped = 0;
 
   async function acquireFingerprint(
@@ -362,7 +387,6 @@ export async function scanLibrary(
             dev: info?.dev ?? null,
             ino: info?.ino ?? null,
           };
-          const cacheKey = statKey(stat);
           const previous = byPath.get(pathKey(source.id, rel));
           if (!info) {
             problem(
@@ -375,10 +399,7 @@ export async function scanLibrary(
             continue;
           }
           const old = oldByPath.get(pathKey(source.id, rel));
-          if (
-            mode === 'quick' && cacheKey !== null && old?.scanFacts &&
-            statKey(old.stat) === cacheKey
-          ) {
+          if (scanFileFactsReusable(mode, stat, old)) {
             using _readable = await Deno.open(abs, { read: true });
             const audio = await acquireFingerprint(
               abs,
@@ -387,23 +408,23 @@ export async function scanLibrary(
               stat,
               previous,
             );
-            const file: FileIn = { ...old, ...audio, path: abs, stat };
-            if (old.video) {
+            const file: FileIn = { ...old!, ...audio, path: abs, stat };
+            if (old!.video) {
               file.video = await videoDetails(
                 abs,
-                old.video.audio,
-                old.video.subtitles,
+                old!.video.audio,
+                old!.video.subtitles,
               );
             }
             // File tags/probes are cached; sidecars and directory pictures are
             // independent filesystem inputs and must still be observed.
             const localLyrics = await lyrics.sources(
               abs,
-              old.scanFacts.embeddedLyrics,
+              old!.scanFacts!.embeddedLyrics,
             );
             file.hasLyrics = localLyrics.length > 0;
             songLyrics.set(file, localLyrics);
-            embeddedPictures.set(file, old.scanFacts.pictures);
+            embeddedPictures.set(file, old!.scanFacts!.pictures);
             albumInputs.set(file, file.albumInput!);
             files.push(file);
             continue;
@@ -451,6 +472,7 @@ export async function scanLibrary(
             ) {
               throw new Error('unrecognized audio format');
             }
+            cleanupPreviews.set(abs, textTagsFromMetadata(meta));
             title = meta.common.title?.trim() || undefined;
             trackArtist = meta.common.artist?.trim() || undefined;
             albumName = meta.common.album?.trim() || undefined;
@@ -558,6 +580,7 @@ export async function scanLibrary(
             disc: discNo,
           });
           file.albumInput = albumInputs.get(file)!;
+          rereadFiles.add(file);
           files.push(file);
         } catch (error) {
           // Permission/mount races can happen after tags, while acquiring audio,
@@ -767,6 +790,26 @@ export async function scanLibrary(
         : [],
     );
   }
+  // Before suggestions are compared with the files: a fix that failed late may
+  // be in its file, and is then not a stale suggestion but one to undo.
+  for (const fix of await store.candidates.unsettledFieldPublications()) {
+    check();
+    try {
+      const outcome = await settleFieldPublication(store, fix);
+      if (outcome === 'written' || outcome === 'unwritten') {
+        options.notify?.emit(['proposals'], { proposals: [fix.id] }, 'admins');
+      }
+    } catch (error) {
+      check();
+      if (!(error instanceof FieldPublicationUnreadableError)) throw error;
+      log.event('scan_cleanup_failed', {
+        path: error.path,
+        kind: 'read',
+        error: error.cause,
+      });
+    }
+  }
+  const openFixes = await store.candidates.openFieldSongs();
   for (const file of files) {
     check();
     await lyrics.reconcile(
@@ -774,6 +817,35 @@ export async function scanLibrary(
       sources.find((source) => source.id === file.libraryId)!,
       songLyrics.get(file) ?? [],
     );
+    // Quick scans reuse unchanged file facts. Full scans also refresh cleanup
+    // after a setting/rule change; incomplete observations never withdraw it.
+    if (!file.isVideo && rereadFiles.has(file)) {
+      let changed: string[];
+      try {
+        changed = await cleanup.reconcile(
+          file,
+          cleanupPreviews.get(file.path),
+          openFixes.has(file.id),
+        );
+      } catch (error) {
+        check();
+        if (!(error instanceof CleanupAcquisitionError)) throw error;
+        log.event('scan_cleanup_failed', {
+          path: file.path,
+          kind: error.kind,
+          error: error.cause,
+        });
+        continue;
+      }
+      if (changed.length) {
+        options.notify?.emit(['proposals'], { proposals: changed }, 'admins');
+      }
+    }
+  }
+  check();
+  const withdrawn = await store.candidates.withdrawMissingFields();
+  if (withdrawn.length) {
+    options.notify?.emit(['proposals'], { proposals: withdrawn }, 'admins');
   }
   for (const artist of artists.values()) {
     check();
@@ -887,6 +959,7 @@ export function createScan(
   const operations = createOperationScope('Scan');
   const state = opts?.state ?? createState(store);
   declareTagSettings(state);
+  createCleanup(store, state);
   state.declare('scan.problemListLimit', {
     type: 'integer',
     default: 1000,

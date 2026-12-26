@@ -5,6 +5,8 @@ import {
   type Candidate,
   CandidateNotFoundError,
   type CandidateWithPublication,
+  ProposalAppliedError,
+  PublicationPendingError,
 } from './store/candidates.ts';
 import { candidateImagePath, imageContentType } from './images.ts';
 import { scopedLog } from './logging.ts';
@@ -13,6 +15,12 @@ import {
   materializeCandidate,
   materializeLyrics,
 } from './unify.ts';
+import {
+  prepareFieldPublication,
+  settleFieldPublication,
+  TagFixSelectionError,
+} from './field-fixes.ts';
+import type { TextField } from './cleanup-rules.ts';
 
 function isImageUnavailable(error: unknown): boolean {
   return error instanceof Deno.errors.NotFound ||
@@ -112,12 +120,31 @@ export function createDecisions(
     },
     async accept(
       candidateId: string,
-      selection: { lyricsEntries?: number[] } = {},
+      selection: { lyricsEntries?: number[]; fields?: TextField[] } = {},
     ): Promise<CandidateWithPublication> {
       const candidate = await get(candidateId);
       if (candidate.kind !== 'lyrics' && 'lyricsEntries' in selection) {
         throw new LyricsSelectionError(
           'Lyrics selection requires a lyrics candidate',
+        );
+      }
+      if (candidate.kind !== 'fields' && 'fields' in selection) {
+        throw new TagFixSelectionError();
+      }
+      if (candidate.kind === 'fields') {
+        if ((await getProposal(candidateId)).publication.state === 'pending') {
+          throw new PublicationPendingError();
+        }
+        const payload = await prepareFieldPublication(
+          store,
+          candidate,
+          'accept',
+          selection.fields,
+        );
+        return notifyDecision(
+          await store.candidates.queueFieldPublication(candidate, {
+            ...payload,
+          }),
         );
       }
       // All filesystem checks precede the atomic decision + queue operation.
@@ -146,9 +173,35 @@ export function createDecisions(
       return notifyDecision(await store.candidates.accept(candidateId));
     },
     async reject(candidateId: string): Promise<CandidateWithPublication> {
+      const { kind, publication } = await getProposal(candidateId);
+      if (kind === 'fields' && publication.state === 'pending') {
+        throw new PublicationPendingError();
+      }
+      const candidate = await get(candidateId);
+      const outcome = await settleFieldPublication(store, candidate);
+      if (outcome === 'written') {
+        notifyDecision(await getProposal(candidateId));
+        throw new ProposalAppliedError();
+      }
+      // Undo has nothing to go back to: the tags were edited again, or the
+      // song left the library. The user may put the proposal away.
+      if (outcome === 'changed' || outcome === 'missing') {
+        await store.candidates.releaseFieldPublication(candidate);
+      }
       const rejected = await store.candidates.reject(candidateId);
       if (!rejected) throw new CandidateNotFoundError();
       return notifyDecision(rejected);
+    },
+    async revert(candidateId: string): Promise<CandidateWithPublication> {
+      if ((await getProposal(candidateId)).publication.state === 'pending') {
+        throw new PublicationPendingError();
+      }
+      await settleFieldPublication(store, await get(candidateId));
+      const candidate = await get(candidateId);
+      const payload = await prepareFieldPublication(store, candidate, 'revert');
+      return notifyDecision(
+        await store.candidates.queueFieldPublication(candidate, { ...payload }),
+      );
     },
   };
 }
