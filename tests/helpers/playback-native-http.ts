@@ -113,6 +113,10 @@ export async function nativeHttpFixture(options: {
   receiver?: Parameters<typeof startFakeRaop>[0];
   receiverCount?: number;
   receiverSelection?: boolean[];
+  /** Hold one speaker's connection before it can be scheduled. */
+  beforeRecordReply?: (receiver: number) => Promise<void>;
+  /** Reconnect lost speakers after these delays; omit for never. */
+  retryBackoffMs?: number[];
   beforeDecode?: (path: string, startMs: number) => Promise<void>;
   /** Stage tiny file fixtures through real decode before giving PCM to the reader. */
   bufferDecodedPcm?: boolean | ((path: string) => boolean);
@@ -209,12 +213,18 @@ export async function nativeHttpFixture(options: {
     );
   }
   const receivers = await Promise.all(
-    Array.from({ length: options.receiverCount ?? 1 }, () =>
-      startFakeRaop({
-        captureAudio: true,
-        captureWire: true,
-        ...options.receiver,
-      })),
+    Array.from(
+      { length: options.receiverCount ?? 1 },
+      (_, index) =>
+        startFakeRaop({
+          captureAudio: true,
+          captureWire: true,
+          ...(options.beforeRecordReply && {
+            beforeRecordReply: () => options.beforeRecordReply!(index),
+          }),
+          ...options.receiver,
+        }),
+    ),
   );
   const receiver = receivers[0];
   let playback!: Playback;
@@ -595,7 +605,7 @@ export async function nativeHttpFixture(options: {
             playback: engine,
             notify,
             devices,
-            retryBackoffMs: [],
+            retryBackoffMs: options.retryBackoffMs ?? [],
             crossfadeMs: options.crossfadeMs,
             crossfadeObserved: options.crossfadeObserved,
             crossfadeWaiting: options.crossfadeWaiting,
