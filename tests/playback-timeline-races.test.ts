@@ -354,7 +354,8 @@ for (
       } else {
         assertEquals(
           f.playback.playerView().generation === generation,
-          edit === 'unrelated-append',
+          edit === 'unrelated-append' || edit === 'consume',
+          'only a changed successor requires a discontinuity',
         );
         if (edit === 'repeat') {
           await timelineUntil(
@@ -387,7 +388,7 @@ for (
             ? [...parts, parts[2]]
             : parts;
           const expected = concatenate(ordered),
-            first = edit === 'unrelated-append' ? 0 : 1;
+            first = edit === 'move' ? 1 : 0;
           assertEquals(
             f.audio.realAudio(f.receiver.sessions[0], first),
             expected,
@@ -413,6 +414,47 @@ for (
   });
 }
 
+for (const strategy of ['melofon', 'owntone'] as const) {
+  test(`Play brings back the sound of a playing song without input (${strategy})`, async () => {
+    const song = timelinePcm(44100 * 2 + 137);
+    const f = await nativeHttpFixture({ pcm: song });
+    try {
+      f.outputs.update('1', { connectionStrategy: strategy });
+      const c = await timelineControl(f);
+      await c.add();
+      await c.command('play');
+      await timelineUntil(
+        'the song is heard',
+        () => f.playback.playerView().itemProgressMs >= 300,
+      );
+      f.playback.cancelSource(f.token!);
+      await c.command('play');
+      await timelineUntil(
+        'the song ends',
+        () => f.playback.playerView().state === 'stop',
+      );
+      const last = f.receiver.sessions.at(-1)!;
+      const heard = renderScheduledAudio(last, f.receiver.nowMs());
+      assertEquals(heard.issues, []);
+      const replay = heard.ranges.at(-1)!.epoch;
+      const pcm = concatenate(
+        heard.ranges.filter((r) => r.epoch === replay).map((r) => r.pcm),
+      );
+      const tail = song.subarray(song.length - 44100 * 4);
+      const end = pcm.findLastIndex((byte) => byte !== 0) + 1;
+      assertEquals(
+        pcm.subarray(Math.ceil(end / 4) * 4 - tail.length).subarray(
+          0,
+          tail.length,
+        ),
+        tail,
+        'the last second is heard after Play',
+      );
+    } finally {
+      await f.close();
+    }
+  });
+}
 test('append after a prefetched exhaustion resumes the same epoch without dropping A tail', async () => {
   const held = Promise.withResolvers<void>();
   const parts = [timelinePcm(44100 + 137), timelinePcm(44100 + 19, 2)];
