@@ -152,6 +152,29 @@ export function renderScheduledAudio(
   return replayAudio(session, throughMs).replay;
 }
 
+/** The replay once a receiver has presented all it was sent, `frames` at least.
+ * Packets sent before a native completion can still be on their way to this
+ * thread then, so an earlier snapshot cannot tell when the last one is due. */
+export async function presentedAudio(
+  session: Parameters<typeof renderScheduledAudio>[0],
+  nowMs: () => number,
+  frames: number,
+): Promise<ScheduledAudio> {
+  const deadline = performance.now() + 20000;
+  for (;;) {
+    const replay = renderScheduledAudio(session, nowMs());
+    const presented = replay.pcm.length / 4;
+    if (!replay.pendingFrames && presented >= frames) return replay;
+    if (performance.now() >= deadline) {
+      throw new Error(
+        `presented ${presented} of ${frames} frames, ` +
+          `${replay.pendingFrames} pending: ${replay.issues.join(', ')}`,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 /** Join the receiver's presentation event at an exclusive transport frame in
  * each requested wire epoch. Only replay time can advance: wire evidence is
  * frozen at the observation. Receiver clock uncertainty bounds the join, so a

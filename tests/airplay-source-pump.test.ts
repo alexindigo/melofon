@@ -2,11 +2,12 @@
 import { assert, assertEquals } from '@std/assert';
 import { fixturePcm } from './helpers/decoded-pcm.ts';
 import { apiFixture } from './helpers/api.ts';
+import { withinRunningTime } from './helpers/http.ts';
 import { speakerMedia, until } from './helpers/speaker-consumer.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import { decodeReceiverAudio } from './helpers/raop-audio-consumer.ts';
 import { traceTimelineAudio } from './helpers/raop-timeline-audio.ts';
-import { renderScheduledAudio } from './helpers/raop-scheduled-consumer.ts';
+import { presentedAudio } from './helpers/raop-scheduled-consumer.ts';
 import {
   createTestAirplayDevices,
   mapStream,
@@ -155,28 +156,30 @@ for (const removed of [-1, 0, 1]) {
             return { outputs, playback, library };
           },
         });
+        const request = (path: string, init: RequestInit) =>
+          withinRunningTime(5000, async (signal) => {
+            const response = await fetch(
+              `http://melofon.home:${f!.extraPorts[0]}/api${path}`,
+              { ...init, signal },
+            );
+            return { status: response.status, text: await response.text() };
+          });
         const own = async (path: string, method: string, body?: unknown) => {
-          const response = await fetch(
-            `http://melofon.home:${f!.extraPorts[0]}/api${path}`,
-            {
-              method,
-              signal: AbortSignal.timeout(5000),
-              headers: { 'Content-Type': 'application/json' },
-              ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-            },
-          );
-          assertEquals(response.status, 204, await response.text());
+          const { status, text } = await request(path, {
+            method,
+            headers: { 'Content-Type': 'application/json' },
+            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          });
+          assertEquals(status, 204, text);
         };
         // Queue add returns JSON, unlike the player/output controls.
-        const added = await fetch(
-          `http://melofon.home:${
-            f.extraPorts[0]
-          }/api/queue/items/add?uris=library:track:${
+        const added = await request(
+          `/queue/items/add?uris=library:track:${
             wireInt(songId)
           }&playback=start`,
-          { method: 'POST', signal: AbortSignal.timeout(5000) },
+          { method: 'POST' },
         );
-        assertEquals(added.status, 200, await added.text());
+        assertEquals(added.status, 200, added.text);
         await until(() =>
           receivers.every((r) => r.sessions[0]?.audioPackets >= 1)
         );
@@ -223,23 +226,12 @@ for (const removed of [-1, 0, 1]) {
         );
         assertEquals(timestamp(1), (firstTimestamp + 352) >>> 0);
         await until(() => session.wire.some((e) => e.kind === 'timing-reply'));
-        const pending = renderScheduledAudio(
+        const rendered = await presentedAudio(
           session,
-          receivers[survivor].nowMs(),
+          receivers[survivor].nowMs,
+          audio.realEnd(),
         );
-        assertEquals(pending.issues, []);
-        assert(
-          pending.lastPresentationAtMs !== null &&
-            pending.clockUncertaintyMs !== null,
-        );
-        await until(() =>
-          receivers[survivor].nowMs() >
-            pending.lastPresentationAtMs! + pending.clockUncertaintyMs!
-        );
-        const rendered = renderScheduledAudio(
-          session,
-          receivers[survivor].nowMs(),
-        );
+        assertEquals(rendered.issues, []);
         assertEquals(
           audio.scheduledRealAudio(session, receivers[survivor].nowMs()),
           pcm,
@@ -254,24 +246,12 @@ for (const removed of [-1, 0, 1]) {
             other.sessions[0].audioPackets >= packets &&
             other.sessions[0].wire.some((e) => e.kind === 'timing-reply')
           );
-          const pendingOther = renderScheduledAudio(
+          const otherRendered = await presentedAudio(
             other.sessions[0],
-            other.nowMs(),
+            other.nowMs,
+            audio.realEnd(),
           );
-          assertEquals(pendingOther.issues, []);
-          assert(
-            pendingOther.lastPresentationAtMs !== null &&
-              pendingOther.clockUncertaintyMs !== null,
-          );
-          await until(() =>
-            other.nowMs() >
-              pendingOther.lastPresentationAtMs! +
-                pendingOther.clockUncertaintyMs!
-          );
-          const otherRendered = renderScheduledAudio(
-            other.sessions[0],
-            other.nowMs(),
-          );
+          assertEquals(otherRendered.issues, []);
           assertEquals(
             audio.scheduledRealAudio(other.sessions[0], other.nowMs()),
             pcm,

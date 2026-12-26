@@ -62,15 +62,19 @@ export async function bindReceiverSocket(
   sockets.set(id, { bound, receive });
   reader.ref();
   request({ id, bind: bindAddress });
-  const { address, queueBytes } = await bound.promise;
+  const close = () => {
+    sockets.delete(id);
+    if (!sockets.size) reader.unref();
+    request({ id, close: true });
+  };
+  const { address, queueBytes } = await bound.promise.catch((error) => {
+    close(); // the caller gets nothing that it could close
+    throw error;
+  });
   return {
     queueBytes,
     address: () => address,
     send: (data, peer) => request({ id, send: data, peer }),
-    close() {
-      sockets.delete(id);
-      if (!sockets.size) reader.unref();
-      request({ id, close: true });
-    },
+    close,
   };
 }

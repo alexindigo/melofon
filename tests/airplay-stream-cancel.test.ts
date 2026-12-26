@@ -8,7 +8,7 @@ import { createTestAirplayDevices } from './helpers/airplay-devices.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import { decodeReceiverAudio } from './helpers/raop-audio-consumer.ts';
 import { traceTimelineAudio } from './helpers/raop-timeline-audio.ts';
-import { renderScheduledAudio } from './helpers/raop-scheduled-consumer.ts';
+import { presentedAudio } from './helpers/raop-scheduled-consumer.ts';
 import { createFfiStream } from '../src/boots/raop-ffi.ts';
 import type { AirplayAppendResult } from '../src/boots/airplay-profile.ts';
 import { createAirplayBoot } from '../src/boots/airplay.ts';
@@ -386,17 +386,11 @@ async function scenario(
     const session = receiver.sessions.at(-1)!;
     await until(() => completedAudio.epochs.length === 1);
     await until(() => session.wire.some((e) => e.kind === 'timing-reply'));
-    const pending = renderScheduledAudio(session, receiver.nowMs());
-    assertEquals(pending.issues, []);
-    assert(
-      pending.lastPresentationAtMs !== null &&
-        pending.clockUncertaintyMs !== null,
+    const rendered = await presentedAudio(
+      session,
+      receiver.nowMs,
+      completedAudio.realEnd(),
     );
-    await until(() =>
-      receiver.nowMs() >
-        pending.lastPresentationAtMs! + pending.clockUncertaintyMs!
-    );
-    const rendered = renderScheduledAudio(session, receiver.nowMs());
     assertEquals(rendered.issues, []);
     assertEquals(
       completedAudio.scheduledRealAudio(

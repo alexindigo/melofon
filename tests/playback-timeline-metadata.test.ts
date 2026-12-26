@@ -4,7 +4,10 @@ import {
   AssertionError,
   assertThrows,
 } from '@std/assert';
-import { nativeHttpFixture } from './helpers/playback-native-http.ts';
+import {
+  holdOccurrenceAppend,
+  nativeHttpFixture,
+} from './helpers/playback-native-http.ts';
 import {
   concatenate,
   timelineControl,
@@ -277,11 +280,21 @@ for (const delay of [0, 200]) {
 
 test('seek discards future metadata and binds commanded origin to a fresh RTP marker', async () => {
   const parts = [timelinePcm(88200 + 137), timelinePcm(44100, 2)];
+  // The sought source stays current until its position has been read.
+  let firstEpoch: bigint | undefined;
+  let sought: ReturnType<typeof holdOccurrenceAppend> | undefined;
   const f = await nativeHttpFixture({
     pcm: parts[0],
     additionalPcm: [parts[1]],
     titles: ['Seek A', 'Future B'],
     metadata: true,
+    append(request, append) {
+      firstEpoch ??= request.epoch;
+      if (request.epoch !== firstEpoch) {
+        sought ??= holdOccurrenceAppend(request.source, 352n);
+      }
+      return sought ? sought.append(request, append) : append(request);
+    },
   });
   try {
     const c = await timelineControl(f);
@@ -289,27 +302,38 @@ test('seek discards future metadata and binds commanded origin to a fresh RTP ma
     await c.command('play');
     await timelineUntil('future seal', () => !!f.key && f.key.source > 1n);
     await c.command('seek', { positionMs: 700 });
+    const session = f.receiver.sessions[0];
+    const flushed = () => session.wire.find((e) => e.kind === 'flush');
+    const isFresh = (p: { atMs: number }) => p.atMs > flushed()!.atMs;
     await timelineUntil(
       'new epoch metadata',
       () =>
-        text(f.receiver.sessions[0]).some((m) => m.value.includes('Seek A')),
+        !!flushed() &&
+        text(session).some((m) => isFresh(m) && m.value.includes('Seek A')),
     );
-    const session = f.receiver.sessions[0];
-    assertEquals(
-      text(session).some((m) => m.value.includes('Future B')),
-      false,
-    );
-    const flush = session.wire.find((e) => e.kind === 'flush');
+    const messages = text(session);
+    assertEquals(messages.some((m) => m.value.includes('Future B')), false);
+    const flush = flushed();
     assert(flush?.kind === 'flush');
     assertEquals(
-      target(text(session)[0]),
+      target(messages.find(isFresh)!),
       Number(/rtptime=(\d+)/.exec(flush.rtpInfo)![1]),
     );
-    assertEquals(progressFrames(progresses(session)[0]), 30870);
+    // A late seek finds A's own marker already due. Nothing else, and nothing
+    // early, may have left the discarded epoch.
+    const replay = renderScheduledAudio(session, f.receiver.nowMs());
+    for (const old of messages.filter((m) => !isFresh(m))) {
+      assertEquals(target(old), anchor(session));
+      assertMarkerNotEarly(session, replay, 1, old);
+    }
+    const progress = progressParameters(session)
+      .find((p) => !p.rtpInfo && isFresh(p))!;
+    assertEquals(progressFrames(progress.value), 30870);
     assert((await c.current()).positionMs >= 700);
     await assertStartup(session, 'Seek A');
     await timelineLibraryProof();
   } finally {
+    sought?.release();
     await f.close();
   }
 });

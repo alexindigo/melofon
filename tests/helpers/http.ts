@@ -1,6 +1,28 @@
 import { assert, assertEquals } from '@std/assert';
 import { setTimeout as delay } from 'node:timers/promises';
 
+/** Do `work` with a hang guard like AbortSignal.timeout, but in time that this
+ * process has run. While the host stands still, a wall clock runs out before the
+ * answer can come. */
+export async function withinRunningTime<T>(
+  ms: number,
+  work: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  const tickMs = 50;
+  let ticks = Math.ceil(ms / tickMs);
+  // A stalled interval fires once, not once for every period it missed.
+  const timer = setInterval(() => {
+    if (--ticks > 0) return;
+    controller.abort(new DOMException(`No answer in ${ms} ms`, 'TimeoutError'));
+  }, tickMs);
+  try {
+    return await work(controller.signal);
+  } finally {
+    clearInterval(timer);
+  }
+}
+
 /** Functional HTTP tests wait for responses/state, not a latency SLA. Never
  * replay a request: a timed-out mutation may already have committed. The outer
  * bound is only a hang guard and must also cancel readiness checks in flight.
