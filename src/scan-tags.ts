@@ -41,6 +41,16 @@ export function createTagReader(
   declareTagSettings(state);
   const intake = createWorkerIntake('Tag worker');
   let session: WorkerSession | undefined;
+  let limits: ReturnType<typeof readLimits> | undefined;
+  async function readLimits() {
+    const setting = async (name: string) =>
+      await state.getTyped(`scan.${name}`) as number;
+    return {
+      seconds: await setting('tagParseTimeoutSeconds'),
+      maxBytes: await setting('tagParseMaxBytes'),
+      startupSeconds: await setting('tagWorkerStartupSeconds'),
+    };
+  }
   const start = (startupSeconds: number) => {
     const current = createWorkerSession(
       new Worker(workerUrl, { type: 'module' }),
@@ -78,15 +88,12 @@ export function createTagReader(
         signal.addEventListener('abort', abort, { once: true });
         try {
           if (signal.aborted) throw new Error('Tag worker closed');
-          const seconds = await state.getTyped(
-            'scan.tagParseTimeoutSeconds',
-          ) as number;
-          const maxBytes = await state.getTyped(
-            'scan.tagParseMaxBytes',
-          ) as number;
-          const startupSeconds = await state.getTyped(
-            'scan.tagWorkerStartupSeconds',
-          ) as number;
+          // Once per scan, not once per song. A failed read is tried again.
+          limits ??= readLimits().catch((error) => {
+            limits = undefined;
+            throw error;
+          });
+          const { seconds, maxBytes, startupSeconds } = await limits;
           if (signal.aborted) throw new Error('Tag worker closed');
           current = session && !session.retired
             ? session
