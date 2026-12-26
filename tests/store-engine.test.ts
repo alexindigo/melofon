@@ -1,4 +1,5 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
+import { DuckDBInstance } from '@duckdb/node-api';
 import { atomic, openEngine, type Queries } from '../src/store/engine.ts';
 import { openStore } from '../src/store/index.ts';
 import { createStateStore } from '../src/store/state.ts';
@@ -269,6 +270,32 @@ Deno.test('store engine converts plain rows and keeps prepared driver results in
     });
   } finally {
     await engine.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('store engine keeps the limits and spill directory of a directly opened file', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'store-engine-' });
+  const limits = `SELECT current_setting('memory_limit') AS memory,
+    current_setting('threads')::INTEGER AS threads,
+    current_setting('max_temp_directory_size') AS spill,
+    current_setting('checkpoint_threshold') AS checkpoint,
+    current_setting('temp_directory') AS temp, current_database() AS name`;
+  const engine = await openEngine(dir);
+  let attached;
+  try {
+    attached = await engine.exclusive((q) => q.all(limits));
+  } finally {
+    await engine.close();
+  }
+  const instance = await DuckDBInstance.create(`${dir}/melofon.duckdb`);
+  const conn = await instance.connect();
+  try {
+    const direct = await conn.runAndReadAll(limits);
+    assertEquals(attached, direct.getRowObjectsJS());
+  } finally {
+    conn.closeSync();
+    instance.closeSync();
     await Deno.remove(dir, { recursive: true });
   }
 });
