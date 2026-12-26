@@ -127,6 +127,7 @@ struct raop_player
   pthread_mutex_t pcm_lock;
   struct timeline *timeline;     /* pcm_lock; allocated before first admission */
   struct raop_progress_snapshot failure; /* pcm_lock; first failure is retained */
+  uint64_t presented_frames; /* pcm_lock; furthest media position this epoch */
   struct metadata_marker *metadata_head, *metadata_tail;
   size_t metadata_count;
   uint64_t metadata_source, metadata_origin, metadata_position;
@@ -280,6 +281,17 @@ pts_now(const struct raop_player *p)
   return ts;
 }
 
+/* Move a base taken now back to frame zero, so pts_now() continues from here. */
+static void
+pts_base_rewind(struct raop_player *p)
+{
+  uint64_t base = (uint64_t)p->pts_base.tv_sec * 1000000000ULL + p->pts_base.tv_nsec;
+  base -= p->pts_samples / 44100 * 1000000000ULL +
+          p->pts_samples % 44100 * 1000000000ULL / 44100;
+  p->pts_base.tv_sec = (time_t)(base / 1000000000ULL);
+  p->pts_base.tv_nsec = (long)(base % 1000000000ULL);
+}
+
 /* OwnTone event_play_start: after output_buffer_samples written, send
  * metadata with the live stream pts. That object is what keep-alive
  * progress then uses. */
@@ -426,7 +438,10 @@ playback_cb(evutil_socket_t fd, short what, void *arg)
       /* Establish the epoch coordinate before recording any transport range. */
       if (!p->clock_started) {
         clock_gettime(CLOCK_MONOTONIC, &p->pts_base);
-        p->pts_samples = 0;
+        /* A timeline keeps its frame coordinate when its last receiver was
+         * replaced: ranges, markers and receipts already refer to it. */
+        if (timeline) pts_base_rewind(p);
+        else p->pts_samples = 0;
         p->clock_started = true;
         raop_metadata_anchor_stream(p->stream_id, p->pts_base);
       }
@@ -518,6 +533,7 @@ playback_cb(evutil_socket_t fd, short what, void *arg)
       obuf.data[0].quality.channels = 2;
       /* obuf.data[1].buffer = NULL terminates the quality array. */
       obuf.pts = pts_now(p);
+      obuf.stream_frame = p->pts_samples;
 
       output_raop.write(&obuf);
       p->fed_in_epoch = true;
@@ -584,6 +600,10 @@ raop_player_timeline_metadata(struct raop_player *p, uint64_t source, uint64_t f
   return 1;
 }
 
+static void
+stream_position_locked(struct raop_player *p, uint64_t now_ns,
+                       struct raop_progress_snapshot *out);
+
 /* Loop-only: both pacing and retained poll observations cross this boundary
  * before completion can be returned/ACKed. Nothing publishes at decode time. */
 void
@@ -604,7 +624,7 @@ raop_player_metadata_update(struct raop_player *p)
           mapped = true; break;
         }
       }
-      raop_transport_progress(p->stream_id, 0, monotonic_ns(), &progress);
+      stream_position_locked(p, monotonic_ns(), &progress);
       mapped = mapped && progress.status == 1 && progress.scheduled_frames > transport;
     }
     if (!mapped) { pthread_mutex_unlock(&p->pcm_lock); break; }
@@ -972,12 +992,26 @@ monotonic_ns(void)
   return (uint64_t)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
 }
 
+/* The stream's media position. Sessions come and go; what was presented stays
+ * presented until the next epoch. */
+static void
+stream_position_locked(struct raop_player *p, uint64_t now_ns,
+                       struct raop_progress_snapshot *out)
+{
+  raop_transport_position(p->stream_id, now_ns, out);
+  if (out->scheduled_frames > p->presented_frames)
+    p->presented_frames = out->scheduled_frames;
+  out->scheduled_frames = p->presented_frames;
+  if (out->submitted_frames < out->scheduled_frames)
+    out->submitted_frames = out->scheduled_frames;
+}
+
 void
 raop_player_failed(struct raop_player *p, uint64_t error)
 {
   pthread_mutex_lock(&p->pcm_lock);
   if (!p->failure.error) {
-    raop_transport_progress(p->stream_id, 0, monotonic_ns(), &p->failure);
+    stream_position_locked(p, monotonic_ns(), &p->failure);
     p->failure.status = 2;
     p->failure.error = error;
   }
@@ -1010,15 +1044,18 @@ raop_player_progress_at(struct raop_player *p, uint64_t source, uint64_t attachm
       if (frames < result->scheduled_frames) result->scheduled_frames = frames;
     }
   }
-  else raop_transport_progress(p->stream_id, attachment, captured_ns, result);
+  else if (attachment) raop_transport_progress(p->stream_id, attachment, captured_ns, result);
+  else stream_position_locked(p, captured_ns, result);
+  /* Coverage limits what one receiver can be credited with, not the stream. */
+  uint64_t counted_from = attachment ? result->coverage_start : 0;
   result->source = source;
   result->attachment = attachment;
   result->fed_frames = p->pts_samples;
   struct timeline *t = p->timeline;
   if (t) for (size_t i = 0; i < t->ranges; i++) {
     const struct raop_range_snapshot *r = &t->range[i].value;
-    uint64_t start = r->transport_start > result->coverage_start
-      ? r->transport_start : result->coverage_start;
+    uint64_t start = r->transport_start > counted_from
+      ? r->transport_start : counted_from;
     uint64_t end = r->transport_start + r->frames;
     if (end > result->scheduled_frames) end = result->scheduled_frames;
     if (end <= start) continue;
@@ -1143,6 +1180,7 @@ raop_player_flush(struct raop_player *p)
     memset(p->timeline, 0, sizeof(*p->timeline));
   }
   p->pts_samples = 0;
+  p->presented_frames = 0;
   p->clock_started = false;
   pthread_mutex_unlock(&p->pcm_lock);
 }

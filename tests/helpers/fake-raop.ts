@@ -131,6 +131,8 @@ export interface FakeRaop {
   port: number;
   sessions: FakeRaopSession[];
   close(): void;
+  /** Lose every RTSP connection, as in a dropout. New ones are accepted. */
+  drop(): void;
   requestRetransmit(id: string, sequence?: number, target?: RaopEndpoint): void;
   requestTiming(id: string): void;
   /** Same clock as wire.atMs, for scheduled snapshots. */
@@ -577,6 +579,13 @@ export function startFakeRaop(
       timingRequests.get(id)?.();
     },
     nowMs: now,
+    drop() {
+      for (const conn of conns.splice(0)) {
+        try {
+          conn.close();
+        } catch { /* already closed */ }
+      }
+    },
     close() {
       retransmits.clear();
       timingRequests.clear();

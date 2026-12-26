@@ -36,8 +36,11 @@ struct raop_range_snapshot {
 enum raop_progress_error { RAOP_PROGRESS_OK = 0, RAOP_PROGRESS_ALLOCATION = 1,
   RAOP_PROGRESS_ENCODER = 2, RAOP_PROGRESS_CIPHER = 3, RAOP_PROGRESS_SEND = 4,
   RAOP_PROGRESS_SYNC = 5, RAOP_PROGRESS_OVERDUE = 6, RAOP_PROGRESS_TRANSPORT = 7 };
-/* Exclusive frame boundaries. attachment=0 selects the intersection of live
- * required sessions, never vacuous coverage. A late join covers a suffix only.
+/* Exclusive frame boundaries. An attachment reports its own coverage; a late
+ * join covers a suffix only. attachment=0 reports the media position, which
+ * belongs to the stream: real_frames, silence_frames and source_frames count
+ * from its start whoever joined when, and scheduled_frames never falls within
+ * an epoch, also not while no session is left to play it.
  * status: 0 waiting, 1 scheduled, 2 failed. This is not a completion receipt. */
 struct raop_progress_snapshot {
   uint64_t epoch, source, attachment, captured_ns, status, error, participants;
