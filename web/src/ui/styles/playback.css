@@ -38,7 +38,7 @@
   .transport-play .icon {
     fill: currentColor;
   }
-  .transport .icon-button:disabled {
+  :is(.transport, .expanded-transport) .icon-button:disabled {
     opacity: 0.55;
   }
   .transport [aria-pressed='true'],
@@ -104,7 +104,6 @@
     --range-thumb: 14px;
     --range-track: var(--border-control);
     --range-fill: var(--accent);
-    --range-knob: var(--bg-canvas);
     display: grid;
     align-items: center;
     min-inline-size: 0;
