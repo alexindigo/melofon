@@ -22,6 +22,7 @@ export const apiIdentity = {
     'speaker-transfer-precondition',
     'speaker-pair-cancel',
     'library-upload',
+    'cleanup-files',
   ],
 } satisfies { version: 1; features: ApiFeature[] };
 

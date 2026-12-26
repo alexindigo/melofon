@@ -27,6 +27,7 @@ const withoutJson = {
   'HEAD /artists/{id}/download': 'archive',
   'DELETE /artists/{id}/star': 'no content',
   'GET /artwork/{id}': 'image',
+  'POST /cleanup/files': 'media',
   'GET /events': 'WebSocket',
   'DELETE /me/bookmarks/{songId}': 'no content',
   'DELETE /me/sessions': 'no content',
