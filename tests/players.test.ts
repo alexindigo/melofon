@@ -17,6 +17,8 @@ import { rawSql } from '../src/store/testing.ts';
 import { SpeakerError } from '../src/speaker-errors.ts';
 import { outputAuthority } from '../src/player-outputs.ts';
 import { until } from './helpers/speaker-consumer.ts';
+import { withinRunningTime } from './helpers/http.ts';
+import { abortable } from '../src/net-address.ts';
 
 async function dataDir() {
   return await restored('players', async (dir) => {
@@ -2153,5 +2155,57 @@ Deno.test('OwnTone HTTP output set, toggle and update operate only on the live d
   } finally {
     await h.close();
     await f.close();
+  }
+});
+
+Deno.test('registry close cancels a queue copy that waits for a speaker, and the change behind it', async () => {
+  const dir = await dataDir();
+  const store = await openStore(dir);
+  await store.players.create('Kitchen');
+  const waiting = Promise.withResolvers<void>();
+  const cleanup = new AbortController();
+  const f = await household(store, {
+    targets: () => ({
+      hasPlaybackTarget: () => true,
+      // Within the test, only cancellation ends this wait.
+      preparePlayback: (signal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason));
+          cleanup.signal.addEventListener('abort', () => reject());
+          waiting.resolve();
+        }),
+    }),
+  });
+  try {
+    const [home, kitchen] = f.players.list().map((row) => row.id);
+    const songs = await f.library.listSongs({ offset: 0, size: 2 });
+    await f.players.get(home).queueAdd(songs);
+    const copy = assertRejects(() =>
+      f.players.copyQueue(home, kitchen, {
+        mode: 'replace',
+        startPlaying: true,
+      })
+    );
+    const rename = assertRejects(
+      () => f.players.patch(kitchen, { name: 'Den' }),
+      PlayerError,
+    );
+    await waiting.promise;
+    const target = f.players.get(kitchen);
+    await withinRunningTime(
+      20_000,
+      (signal) => abortable(f.players.close(), signal),
+    );
+    await Promise.all([copy, rename]);
+    assertEquals(target.queueView().items, []);
+    assertEquals(
+      (await store.players.list()).map((row) => row.name),
+      ['Home', 'Kitchen'],
+    );
+  } finally {
+    cleanup.abort();
+    await f.close();
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
   }
 });

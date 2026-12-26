@@ -1118,3 +1118,62 @@ Deno.test('a path too long for the filesystem is a path error', async () => {
     await f.close();
   }
 });
+
+Deno.test('cancel keeps an upload that is already linked and refuses the next one', async () => {
+  const f = await fixture();
+  const linked = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  f.settings.link = async (source, destination) => {
+    await Deno.link(source, destination);
+    // Not the trial link that is made before the body is received.
+    if (destination !== `${f.root}/album/song.mp3`) return;
+    linked.resolve();
+    await release.promise;
+  };
+  const service = await createLibraryUpload(f.settings);
+  const put = (path: string) =>
+    service.put({ libraryId: 'music', path, body: body() });
+  try {
+    const upload = put('album/song.mp3');
+    await linked.promise;
+    service.cancel();
+    await failure(() => put('album/other.mp3'), 'closed');
+    release.resolve();
+    assertEquals((await upload).created, true);
+    await service.close();
+    assertEquals(await Deno.readFile(`${f.root}/album/song.mp3`), bytes);
+    assertEquals(await f.parts(), []);
+    assertEquals(f.requests.length, 1, 'the linked song still asks for a scan');
+  } finally {
+    release.resolve();
+    await service.close();
+    await f.close();
+  }
+});
+
+Deno.test('cancel aborts an upload that is still being received', async () => {
+  const f = await fixture();
+  const receiving = Promise.withResolvers<void>();
+  try {
+    const upload = failure(() =>
+      f.service.put({
+        libraryId: 'music',
+        path: 'album/song.mp3',
+        // Never ends by itself.
+        body: new ReadableStream({
+          start: (controller) => controller.enqueue(bytes),
+          pull: () => {
+            receiving.resolve();
+            return new Promise(() => {});
+          },
+        }),
+      }), 'upload_incomplete');
+    await receiving.promise;
+    f.service.cancel();
+    await upload;
+    assertEquals(await f.parts(), []);
+    assertEquals(f.requests, []);
+  } finally {
+    await f.close();
+  }
+});

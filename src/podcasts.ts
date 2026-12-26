@@ -472,18 +472,21 @@ export async function createPodcasts(
       }).catch(scheduledError);
     }
   });
-  async function close() {
-    closed = true;
-    clock.clearTimeout(timer);
-    unsubscribe();
-    shutdown.abort(new Error('Podcasts closed'));
-    try {
-      await tail;
-      await worker;
-    } finally {
-      // In-flight work can finish scheduling after the first timer clear.
+  let closing: Promise<void> | undefined;
+  function close() {
+    return closing ??= (async () => {
+      closed = true;
       clock.clearTimeout(timer);
-    }
+      unsubscribe();
+      shutdown.abort(new Error('Podcasts closed'));
+      try {
+        await tail;
+        await worker;
+      } finally {
+        // In-flight work can finish scheduling after the first timer clear.
+        clock.clearTimeout(timer);
+      }
+    })();
   }
   try {
     await serial(async () => {

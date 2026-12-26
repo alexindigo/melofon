@@ -56,6 +56,8 @@ export interface PlayerBoot {
   hasPairing?(id: string): boolean;
   cancelPairing?(id: string): Promise<void>;
   submitPin(id: string, pin: string): Promise<SpeakerPairingView>;
+  /** Cancel what a request can wait for, without closing speaker sessions. */
+  cancel?(): void;
   close(): Promise<void>;
 }
 
@@ -121,6 +123,15 @@ export async function createPlayers(deps: {
   const requireOpen = () => {
     if (closed) throw new PlayerError('closed', 'Player registry is closed');
   };
+  /** Disposal waits for the closes started here, and reports their failures. */
+  function cancel() {
+    closed = true;
+    for (const engine of engines.values()) {
+      clearInterval(engine.clock);
+      void engine.playback.close().catch(() => {});
+      engine.boot?.cancel?.();
+    }
+  }
   const requireEngine = (id: number) => {
     requireOpen();
     const engine = engines.get(id);
@@ -671,11 +682,11 @@ export async function createPlayers(deps: {
           log.event('persistence_failed', { error })
         );
       }),
+    cancel,
     close(): Promise<void> {
       if (closeWork) return closeWork;
-      closed = true;
-      // End scheduled intake before joining accepted registry operations.
-      for (const engine of engines.values()) clearInterval(engine.clock);
+      // Accepted registry operations can wait for an engine's work.
+      cancel();
       closeWork = (async () => {
         await tail;
         await releaseOrThrow(releases, 'Player registry close failed');

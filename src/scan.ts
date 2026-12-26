@@ -940,6 +940,9 @@ export interface ScanService {
   start(
     options?: { afterCurrent?: boolean; ifRunning?: boolean },
   ): Promise<void>;
+  /** Stop scanning without waiting. Requests are still accepted, but the next
+   * start's full scan serves them. */
+  cancel(): void;
   /** Fence intake, cancel the scan and join admitted work and cleanup. */
   close(): Promise<void>;
 }
@@ -980,6 +983,11 @@ export function createScan(
   let queued: QueuedScan | null = null;
   let progress: ScanProgress | null = null;
   let active = false;
+  const stop = new AbortController();
+  function cancel() {
+    queued = null;
+    stop.abort();
+  }
   const enqueue = (request: QueuedScan) => {
     queued = queued
       ? {
@@ -992,7 +1000,8 @@ export function createScan(
   };
   const launch = (initial: QueuedScan): Promise<ScanCounts> => {
     if (pending !== null) return pending;
-    const launched = operations.run(async ({ signal }) => {
+    const launched = operations.run(async (operation) => {
+      const signal = AbortSignal.any([operation.signal, stop.signal]);
       try {
         // Preserve scan's deferred launch, not a scheduling policy in the scope.
         // The single-flight receipt is installed before traversal can begin.
@@ -1080,7 +1089,7 @@ export function createScan(
     return launched;
   };
   const run = (input: ScanRequest = {}): Promise<ScanCounts> => {
-    if (operations.closed) {
+    if (operations.closed || stop.signal.aborted) {
       return Promise.reject(new Error('Scan is closed'));
     }
     if (pending !== null) return pending;
@@ -1101,6 +1110,7 @@ export function createScan(
           await store.catalog.listLibraries(),
         );
         signal.throwIfAborted();
+        if (stop.signal.aborted) return;
         const request = { scope: validated, mode };
         if (pending !== null) enqueue(request);
         else {void launch(request).catch((error) =>
@@ -1140,6 +1150,7 @@ export function createScan(
     start(options = {}) {
       return operations.run(async ({ signal }) => {
         signal.throwIfAborted();
+        if (stop.signal.aborted) return;
         if (options.ifRunning && pending === null) return;
         if (options.afterCurrent && pending !== null) {
           enqueue({ mode: 'full', scope: {} });
@@ -1151,10 +1162,10 @@ export function createScan(
         }
       });
     },
+    cancel,
     close() {
-      const closing = operations.close();
-      queued = null;
-      return closing;
+      cancel();
+      return operations.close();
     },
   };
 }
