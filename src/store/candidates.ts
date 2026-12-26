@@ -1,5 +1,5 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
-import { enqueueLookups } from './lookups.ts';
+import { completeFailedLookup, type createLookupsStore } from './lookups.ts';
 import { type PageWindow, pageWindowSql } from './paging.ts';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -67,6 +67,36 @@ export class ProposalChangedError extends Error {
   }
 }
 
+/** Its file already has the fix: only Undo takes that back. */
+export class ProposalAppliedError extends Error {
+  override name = 'ProposalAppliedError';
+  readonly code = 'proposal_applied';
+  constructor() {
+    super('This fix is already in the file. Use Undo to take it back.');
+  }
+}
+
+/** The file may have been replaced, and nobody has looked yet. */
+export function hasUnsettledPublication(
+  candidate: Pick<Candidate, 'kind' | 'details'>,
+): boolean {
+  const receipt = candidate.details.fieldPublication as
+    | { stagedFileHash?: string; completed?: boolean }
+    | undefined;
+  return candidate.kind === 'fields' && !!receipt?.stagedFileHash &&
+    !receipt.completed;
+}
+
+const unsettledPublication = `(
+  json_extract_string(details, '$.fieldPublication.stagedFileHash') IS NOT NULL
+  AND json_extract_string(details, '$.fieldPublication.completed')
+    IS DISTINCT FROM 'true')`;
+const runningPublication = `EXISTS (
+  SELECT 1 FROM lookup_jobs j WHERE j.plugin = 'core.unify'
+    AND j.facts_hash = candidates.id AND j.state IN ('waiting', 'active'))`;
+/** Its outcome is open: no scan may delete or replace such a proposal. */
+const undecidedPublication = `${runningPublication} OR ${unsettledPublication}`;
+
 export type LocalVersion = Pick<
   CandidateInput,
   'imageHash' | 'imageExt' | 'libraryId' | 'origin' | 'details'
@@ -108,6 +138,19 @@ async function byId(q: Queries, id: string): Promise<Candidate | null> {
   return (await read(q, 'WHERE id = ?', [id]))[0] ?? null;
 }
 
+/** Job diagnostics can contain internal paths; only these texts are public. */
+function publicationFailure(candidate: Candidate, error?: string | null) {
+  if (candidate.kind === 'fields') {
+    if (error?.includes('Tag write changed an unrelated tag')) {
+      return 'The file was not changed because saving would alter an unrelated tag.';
+    }
+    if (error?.includes('The chosen tag values or proposal changed')) {
+      return 'The file was not changed because its tags are different now.';
+    }
+  }
+  return 'Could not publish this proposal. See the server logs for details.';
+}
+
 async function withPublication(
   q: Queries,
   candidates: Candidate[],
@@ -136,14 +179,10 @@ async function withPublication(
       ...candidate,
       publication: {
         state: failed ? 'failed' : job ? 'pending' : 'none',
-        // Job diagnostics can contain internal paths; the public error is safe.
         error: failed
           ? {
             code: 'publication_failed',
-            message: candidate.kind === 'fields' &&
-                job?.lastError?.includes('Tag write changed an unrelated tag')
-              ? 'The file was not changed because saving would alter an unrelated tag.'
-              : 'Could not publish this proposal. See the server logs for details.',
+            message: publicationFailure(candidate, job?.lastError),
           }
           : null,
         attempts: job?.attempts ?? 0,
@@ -258,8 +297,11 @@ async function writeState(q: Queries, id: string, state: CandidateState) {
   return await byId(q, id);
 }
 
+type Lookups = Pick<ReturnType<typeof createLookupsStore>, 'enqueueIn'>;
+
 async function acceptInSlot(
   q: Queries,
+  lookups: Lookups,
   id: string,
 ): Promise<CandidateWithPublication> {
   const candidate = await byId(q, id);
@@ -271,7 +313,7 @@ async function acceptInSlot(
       candidate.entityType === 'song' && candidate.kind === 'lyrics'
     )
   ) throw new Error('Unifiable candidate not found');
-  const [jobId] = await enqueueLookups(q, [{
+  const [jobId] = await lookups.enqueueIn(q, [{
     plugin: 'core.unify',
     entityType: candidate.entityType,
     entityId: candidate.entityId,
@@ -331,9 +373,34 @@ async function requireFieldPublication(
   return current;
 }
 
-export function createCandidatesStore(engine: Engine) {
+async function completeFieldPublication(q: Queries, current: Candidate) {
+  const payload = current.details.fieldPublication as { direction: string };
+  const details = {
+    ...current.details,
+    fieldPublication: { ...payload, completed: true },
+  };
+  await q.run(
+    `UPDATE candidates SET state = ${
+      esc(payload.direction === 'accept' ? 'accepted' : 'rejected')
+    },
+    decided_at = now(), details = ${esc(JSON.stringify(details))}
+    WHERE id = ${esc(current.id)}`,
+  );
+}
+
+/** The unsettled proposal, unless it changed or a job is working on it. */
+async function unsettled(q: Queries, expected: Candidate) {
+  const current = await byId(q, expected.id);
+  return current && hasUnsettledPublication(current) &&
+      isDeepStrictEqual(current, expected) &&
+      (await withPublication(q, [current]))[0].publication.state !== 'pending'
+    ? current
+    : undefined;
+}
+
+export function createCandidatesStore(engine: Engine, lookups: Lookups) {
   const accept = (id: string): Promise<CandidateWithPublication> =>
-    atomic(engine, (q) => acceptInSlot(q, id));
+    atomic(engine, (q) => acceptInSlot(q, lookups, id));
   return {
     byId(id: string): Promise<Candidate | null> {
       return engine.exclusive((q) => byId(q, id));
@@ -370,6 +437,9 @@ export function createCandidatesStore(engine: Engine) {
             throw new PublicationPendingError();
           }
           if (current.state === 'accepted') throw new ProposalChangedError();
+          if (hasUnsettledPublication(current)) {
+            throw new ProposalAppliedError();
+          }
         }
         const candidate = await writeState(q, id, 'rejected');
         return candidate ? (await withPublication(q, [candidate]))[0] : null;
@@ -395,7 +465,7 @@ export function createCandidatesStore(engine: Engine) {
           current.kind !== 'fields' || current.entityType !== 'song' ||
           !isDeepStrictEqual(current, expected)
         ) throw new ProposalChangedError();
-        const [jobId] = await enqueueLookups(q, [{
+        const [jobId] = await lookups.enqueueIn(q, [{
           plugin: 'core.unify',
           entityType: 'song',
           entityId: current.entityId,
@@ -438,21 +508,45 @@ export function createCandidatesStore(engine: Engine) {
     },
     finishFieldPublication(expected: Candidate, jobId: string): Promise<void> {
       return atomic(engine, async (q) => {
-        const current = await requireFieldPublication(q, expected, jobId);
-        const payload = current.details.fieldPublication as {
-          direction: string;
-        };
-        const details = {
-          ...current.details,
-          fieldPublication: { ...payload, completed: true },
-        };
+        await completeFieldPublication(
+          q,
+          await requireFieldPublication(q, expected, jobId),
+        );
+      });
+    },
+    unsettledFieldPublications(): Promise<Candidate[]> {
+      return engine.exclusive((q) =>
+        read(
+          q,
+          `WHERE entity_type = 'song' AND kind = 'fields'
+          AND ${unsettledPublication} AND NOT ${runningPublication}`,
+        )
+      );
+    },
+    /** The file has the values after all: finish what the failed job began. */
+    recoverFieldPublication(expected: Candidate): Promise<void> {
+      return atomic(engine, async (q) => {
+        const current = await unsettled(q, expected);
+        if (!current) return;
+        await completeFieldPublication(q, current);
+        const [{ jobId }] = await q.all<{ jobId: string }>(
+          'SELECT publication_job_id AS jobId FROM candidates WHERE id = ?',
+          [current.id],
+        );
+        await completeFailedLookup(q, jobId);
+      });
+    },
+    /** The receipt protects nothing any more; the values in it stay readable. */
+    releaseFieldPublication(expected: Candidate): Promise<void> {
+      return atomic(engine, async (q) => {
+        const current = await unsettled(q, expected);
+        if (!current) return;
+        const { stagedFileHash: _, ...receipt } = current.details
+          .fieldPublication as Record<string, unknown>;
+        const details = { ...current.details, fieldPublication: receipt };
         await q.run(
-          `UPDATE candidates SET state = ${
-            esc(payload.direction === 'accept' ? 'accepted' : 'rejected')
-          },
-          decided_at = now(), details = ${
-            esc(JSON.stringify(details))
-          } WHERE id = ${esc(current.id)}`,
+          `UPDATE candidates SET details = ${esc(JSON.stringify(details))}
+          WHERE id = ${esc(current.id)}`,
         );
       });
     },
@@ -496,7 +590,7 @@ export function createCandidatesStore(engine: Engine) {
             throw new Error('Stored lyrics selection differs');
           }
         }
-        return await acceptInSlot(q, selected.id);
+        return await acceptInSlot(q, lookups, selected.id);
       });
     },
     assertLyricsSelectionCurrent(expected: Candidate): Promise<void> {
@@ -545,8 +639,7 @@ export function createCandidatesStore(engine: Engine) {
           AND entity_id = ${esc(songId)} AND kind = 'fields'
           AND source = 'cleanup' AND state = 'open'
           ${suggestion ? `AND image_hash <> ${esc(suggestion.imageHash)}` : ''}
-          AND NOT EXISTS (SELECT 1 FROM lookup_jobs j WHERE j.plugin = 'core.unify'
-            AND j.facts_hash = candidates.id AND j.state IN ('waiting', 'active'))`,
+          AND NOT (${undecidedPublication})`,
         );
         const pending = await read(
           q,
@@ -562,6 +655,33 @@ export function createCandidatesStore(engine: Engine) {
           ...before.filter((row) => !pending.some((p) => p.id === row.id)),
           ...added,
         ].map((row) => row.id);
+      });
+    },
+    /** Songs with an open cleanup proposal, read once for a whole scan. */
+    openFieldSongs(): Promise<Set<string>> {
+      return engine.exclusive(async (q) =>
+        new Set(
+          (await q.all<{ id: string }>(
+            `SELECT DISTINCT entity_id AS id FROM candidates
+            WHERE entity_type = 'song' AND kind = 'fields'
+              AND source = 'cleanup' AND state = 'open'`,
+          )).map((row) => row.id),
+        )
+      );
+    },
+    /** A song that left the catalog has no file to fix. Decided proposals keep
+     * their history, and a returning file is read and suggested again. */
+    withdrawMissingFields(): Promise<string[]> {
+      return atomic(engine, async (q) => {
+        const missing = `entity_type = 'song' AND kind = 'fields'
+          AND source = 'cleanup' AND state = 'open'
+          AND NOT EXISTS (SELECT 1 FROM files WHERE files.id = candidates.entity_id)
+          AND NOT (${undecidedPublication})`;
+        const rows = await q.all<{ id: string }>(
+          `SELECT id FROM candidates WHERE ${missing}`,
+        );
+        if (rows.length) await q.run(`DELETE FROM candidates WHERE ${missing}`);
+        return rows.map((row) => row.id);
       });
     },
     candidatesFor(
@@ -601,6 +721,23 @@ export function createCandidatesStore(engine: Engine) {
         ) return null;
         return winner;
       });
+    },
+    /** The strongest open cover proposal of each album which has one. */
+    strongestOpenCovers(
+      albumIds: readonly string[],
+    ): Promise<Map<string, Candidate>> {
+      if (albumIds.length === 0) return Promise.resolve(new Map());
+      return engine.exclusive(async (q) =>
+        new Map(
+          (await read(
+            q,
+            `WHERE entity_type = 'album' AND kind = 'cover' AND ${strongOpen}
+            AND entity_id IN (${albumIds.map(esc).join(', ')})
+            QUALIFY row_number() OVER (PARTITION BY entity_id
+              ORDER BY ${strongestOrder}) = 1`,
+          )).map((candidate) => [candidate.entityId, candidate]),
+        )
+      );
     },
     setState(id: string, state: CandidateState): Promise<Candidate | null> {
       return engine.exclusive((q) => writeState(q, id, state));

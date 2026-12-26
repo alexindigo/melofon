@@ -1,6 +1,8 @@
 import { assertEquals, assertRejects, assertThrows } from '@std/assert';
 import {
   fieldPublication,
+  fieldPublicationOutcome,
+  prepareFieldPublication,
   proposalFieldFixes,
   publicationExpected,
   publicationValues,
@@ -9,8 +11,10 @@ import {
 } from '../src/field-fixes.ts';
 import {
   type Candidate,
+  hasUnsettledPublication,
   ProposalChangedError,
 } from '../src/store/candidates.ts';
+import { textTagFileHash } from '../src/tags.ts';
 import type { FieldFixes, TextField } from '../src/cleanup-rules.ts';
 import { openStore } from '../src/store/index.ts';
 import { createLibraries } from '../src/libraries.ts';
@@ -154,4 +158,132 @@ Deno.test('field fixes: an injected writer returning without publication cannot 
     await store.close();
     await Deno.remove(dir, { recursive: true });
   }
+});
+
+Deno.test('field fixes: new selection is allowed only without a staged publication receipt', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'fields-reselection-' });
+  const root = `${dir}/music`;
+  const store = await openStore(`${dir}/db`);
+  try {
+    await Deno.mkdir(root);
+    const path = `${root}/song.mp3`;
+    await tagged(path, {
+      TIT2: 'Artist - Song',
+      TPE1: 'Artist',
+      TALB: ' Album ',
+    });
+    await createLibraries(store).add('Fixture', root);
+    await scanLibrary(store);
+    const [song] = await store.catalog.scanFilesSnapshot();
+    const [choice] = await store.candidates.candidatesFor('song', song.id);
+    const before = await Deno.readFile(path);
+    const previous = await prepareFieldPublication(store, choice, 'accept');
+    const failed = {
+      ...choice,
+      details: { ...choice.details, fieldPublication: previous },
+    };
+    const subset = await prepareFieldPublication(store, failed, 'accept', [
+      'title',
+    ]);
+    assertEquals(subset.after, { title: ['Song'] });
+    assertEquals(subset.original.values, { title: ['Artist - Song'] });
+    assertEquals(subset.token === previous.token, false);
+    await assertRejects(() =>
+      prepareFieldPublication(
+        store,
+        {
+          ...failed,
+          details: {
+            ...failed.details,
+            fieldPublication: {
+              ...previous,
+              stagedFileHash: 'may-have-swapped',
+            },
+          },
+        },
+        'accept',
+        ['title'],
+      ), TagFixSelectionError);
+    assertEquals(await Deno.readFile(path), before);
+    const decisions = createDecisions(store);
+    await decisions.accept(choice.id);
+    const job = (await store.lookups.claimNext('core.unify'))!;
+    await assertRejects(
+      () =>
+        createUnify(store, {
+          writeTags: () => Promise.reject(new Error('failed before staging')),
+        })(job, new AbortController().signal),
+      Error,
+      'failed before staging',
+    );
+    await store.lookups.finish(job.id, {
+      state: 'failed',
+      error: 'failed before staging',
+    });
+    await decisions.accept(choice.id, { fields: ['title'] });
+    const retry = (await store.lookups.claimNext('core.unify'))!;
+    await createUnify(store)(retry, new AbortController().signal);
+    assertEquals((await store.candidates.byId(choice.id))!.state, 'accepted');
+    assertEquals(
+      fieldPublication((await store.candidates.byId(choice.id))!)!.after,
+      { title: ['Song'] },
+    );
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('field fixes: the file decides what became of an unfinished publication', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'fields-outcome-' });
+  const path = `${dir}/song.mp3`;
+  try {
+    const accept = {
+      token: 'fixture',
+      direction: 'accept' as const,
+      original: { values: { title: ['Old'], album: null } },
+      after: { title: ['New'], album: ['Album'] },
+    };
+    const revert = { ...accept, direction: 'revert' as const };
+    const receipt = { stagedFileHash: 'another file' };
+    const outcomes = async (tags: Record<string, string>) => {
+      await tagged(path, tags);
+      return [
+        await fieldPublicationOutcome(path, { ...accept, ...receipt }),
+        await fieldPublicationOutcome(path, { ...revert, ...receipt }),
+      ];
+    };
+    assertEquals(await outcomes({ TIT2: 'Old' }), ['unwritten', 'written']);
+    assertEquals(await outcomes({ TIT2: 'New', TALB: 'Album' }), [
+      'written',
+      'unwritten',
+    ]);
+    // Equal values without a receipt are somebody else's work.
+    assertEquals(await fieldPublicationOutcome(path, accept), 'changed');
+    assertEquals(await outcomes({ TIT2: 'New' }), ['changed', 'changed']);
+    assertEquals(
+      await fieldPublicationOutcome(path, {
+        ...accept,
+        stagedFileHash: await textTagFileHash(path),
+      }),
+      'written',
+    );
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+  const unsettled = (receipt?: Record<string, unknown>) =>
+    hasUnsettledPublication({
+      kind: 'fields',
+      details: { fieldPublication: receipt },
+    });
+  assertEquals(
+    [
+      unsettled(),
+      unsettled({}),
+      unsettled({ stagedFileHash: 'x', completed: true }),
+      unsettled({ stagedFileHash: 'x' }),
+      unsettled({ stagedFileHash: 'x', completed: false }),
+    ],
+    [false, false, false, true, true],
+  );
 });

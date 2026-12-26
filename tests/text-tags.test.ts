@@ -767,3 +767,74 @@ Deno.test('text writer: restore M4A empty, absent and ordered mixed values exact
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+function chapter(...frames: [string, string][]) {
+  return Buffer.concat([
+    Buffer.from('one\0'),
+    Buffer.from([0, 0, 0, 0, 0, 0, 3, 232]),
+    Buffer.alloc(8, 255),
+    ...frames.map(([id, text]) => {
+      const header = Buffer.alloc(10);
+      header.write(id);
+      header.writeUInt32BE(text.length, 4);
+      return Buffer.concat([header, Buffer.from(text, 'latin1')]);
+    }),
+  ]);
+}
+
+for (
+  const [label, frame] of [
+    [
+      'the link of a chapter',
+      [
+        'CHAP',
+        chapter(['TIT2', `\0${'x'.repeat(300)}`], [
+          'WXXX',
+          '\0\0https://example.test/',
+        ]),
+      ],
+    ],
+    ['the encryption mark of a private frame', [
+      'PRIV',
+      Buffer.from('\x01owner\0data'),
+      0x40,
+    ]],
+  ] as [string, [string, Uint8Array, number?]][]
+) {
+  Deno.test(`older MP3: a save that would lose ${label} is refused`, async () => {
+    const dir = await Deno.makeTempDir({ prefix: 'older-structure-' });
+    const path = `${dir}/song.mp3`;
+    try {
+      await olderMp3(path, { raw: [frame] });
+      const before = await Deno.readFile(path);
+      await assertRejects(
+        () => writeTags(path, { text: { title: ['Song'] } }),
+        Error,
+        'unrelated tag',
+      );
+      assertEquals(await Deno.readFile(path), before);
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+}
+
+Deno.test('older MP3: ordinary chapters and private frames still save', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'older-chapters-' });
+  const path = `${dir}/song.mp3`;
+  try {
+    await olderMp3(path, {
+      raw: [
+        ['CTOC', Buffer.from('toc\0\x03\x01one\0', 'latin1')],
+        ['CHAP', chapter(['TIT2', '\0Chapter one'])],
+        ['PRIV', Buffer.from('owner\0data')],
+      ],
+    });
+    const before = (await parseFile(path)).format.chapters;
+    assertEquals(before?.length, 1);
+    await writeTags(path, { text: { title: ['Song'] } });
+    assertEquals((await parseFile(path)).format.chapters, before);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});

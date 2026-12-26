@@ -6,6 +6,10 @@ import {
 } from '../../../client/admin-proposals.ts';
 import { tagFix } from '../../../client/proposal-fields.ts';
 import {
+  allProposalsSelected,
+  applyFixesLabel,
+} from '../../../client/proposal-review.ts';
+import {
   parseProposalQuery,
   proposalDetailRoute,
   proposalFilters,
@@ -59,9 +63,10 @@ function ProposalPage(
             <input
               type='checkbox'
               aria-label='Select all on this page'
-              checked={review.state.selected.length > 0 &&
-                review.state.selected.length ===
-                  review.selectable().length}
+              checked={allProposalsSelected(
+                review.state.selected,
+                review.selectable(),
+              )}
               disabled={review.state.busy || !review.selectable().length}
               onChange={(event) =>
                 review.selectPage(event.currentTarget.checked)}
@@ -77,7 +82,7 @@ function ProposalPage(
                 onClick={() =>
                   void review.run('accept', [...review.state.selected])}
               >
-                Apply {review.state.selected.length} fixes
+                {applyFixesLabel(review.state.selected.length)}
               </Button>
               <Button
                 disabled={!review.state.selected.length || review.state.busy ||
@@ -148,6 +153,15 @@ function ProposalPage(
                 }}
               </For>
             </ul>
+            <Show when={review.nextSuggestionsAvailable()}>
+              <Button
+                class='proposal-next-suggestions'
+                disabled={review.state.busy || review.read.busy}
+                onClick={() => void review.loadNext(props.go)}
+              >
+                Show the next suggestions
+              </Button>
+            </Show>
             <Show when={page().offset > 0 || page().total > page().limit}>
               <div class='settings-action-row'>
                 <Button
@@ -204,6 +218,7 @@ function ProposalList() {
       <label class='settings-action-row'>
         <input
           type='checkbox'
+          aria-label='Include decided proposals'
           checked={!page().openOnly}
           onChange={(event) =>
             setPage({

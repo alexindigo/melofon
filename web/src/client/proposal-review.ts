@@ -10,6 +10,7 @@ import {
   proposalFields,
   tagFix,
   tagFixCanDecide,
+  tagFixChoiceLocked,
 } from './proposal-fields.ts';
 import type { ProposalFilter, ProposalQuery } from './proposal-query.ts';
 import { createSettingsRead, type SettingsPorts } from './settings-resource.ts';
@@ -22,6 +23,43 @@ export interface ReviewResult {
   id: string;
   proposal: Proposal | null;
   error: { code: string; message: string } | null;
+}
+
+export function allProposalsSelected(
+  selected: string[],
+  selectable: string[],
+): boolean {
+  const ids = new Set(selected);
+  return selectable.length > 0 && selectable.every((id) => ids.has(id));
+}
+
+export function applyFixesLabel(count: number): string {
+  return `Apply ${count} ${count === 1 ? 'fix' : 'fixes'}`;
+}
+
+/** No response is not a failure receipt: the server may have committed it. */
+export function unansweredProposalResults(
+  requested: string[],
+  confirmed: ReviewResult[],
+): ReviewResult[] {
+  const answered = new Set(confirmed.map((result) => result.id));
+  return requested.filter((id) => !answered.has(id)).map((id) => ({
+    id,
+    proposal: null,
+    error: {
+      code: 'outcome_unknown',
+      message:
+        'Outcome unknown. The server may have received this request. Refresh to check its state.',
+    },
+  }));
+}
+
+export function proposalPageChanged(
+  pinned: string[],
+  received: string[],
+): boolean {
+  return pinned.length !== received.length ||
+    pinned.some((id, index) => id !== received[index]);
 }
 
 export function toggleProposalSelection(
@@ -38,13 +76,14 @@ export function proposalBatchResults(
   selected: string[],
   results: ReviewResult[],
 ) {
-  const successful = new Set(
-    results.filter((item) => item.proposal && !item.error).map((item) =>
-      item.id
-    ),
+  // An already applied fix has nothing left to retry here, only Undo.
+  const settled = new Set(
+    results.filter((item) =>
+      item.proposal && !item.error || item.error?.code === 'proposal_applied'
+    ).map((item) => item.id),
   );
   return {
-    selected: selected.filter((id) => !successful.has(id)),
+    selected: selected.filter((id) => !settled.has(id)),
     errors: Object.fromEntries(
       results.filter((item) => item.error).map((item) => [
         item.id,
@@ -183,6 +222,7 @@ export function createProposalReview(
     return {
       ...page,
       ids: ids.slice(),
+      freshIds: page.proposals.map((proposal) => proposal.id),
       rows: Object.fromEntries(proposals.map((proposal, index) => [
         proposal.proposal.id,
         { ...proposal, song: songs[index] },
@@ -213,8 +253,13 @@ export function createProposalReview(
     }
   }
   function selectField(id: string, field: TagField, checked: boolean) {
-    if (!state.state.busy) {
-      const previous = state.state.excluded[id] ?? [];
+    const proposal = resource.state.data?.rows[id]?.proposal;
+    if (!state.state.busy && proposal && !tagFixChoiceLocked(proposal)) {
+      const chosen = selectedFields(proposal);
+      const previous = excludedFields(id) ??
+        proposalFields(proposal).map((item) => item.field).filter((item) =>
+          !chosen.includes(item)
+        );
       state.update({
         excluded: {
           ...state.state.excluded,
@@ -225,8 +270,8 @@ export function createProposalReview(
       });
     }
   }
-  function excludedFields(id: string) {
-    return state.state.excluded[id] ?? [];
+  function excludedFields(id: string): TagField[] | undefined {
+    return state.state.excluded[id];
   }
   function fieldsExpanded(id: string) {
     return !!detailId || state.state.expanded.includes(id);
@@ -267,6 +312,31 @@ export function createProposalReview(
       return true;
     }
     return false;
+  }
+  function nextSuggestionsAvailable(): boolean {
+    const page = resource.state.data;
+    return !detailId && !!page && (
+      proposalPageChanged(page.ids, page.freshIds) ||
+      query.openOnly && page.ids.length > 0 &&
+        page.ids.every((id) =>
+          page.rows[id].unavailable || page.rows[id].proposal.state !== 'open'
+        )
+    );
+  }
+  async function loadNext(go: (offset: number) => void): Promise<void> {
+    if (!current() || state.state.busy || resource.state.busy || detailId) {
+      return;
+    }
+    // Open results may have shifted before a nonzero offset too. Start from
+    // their fresh first page, keeping that offset change in the address.
+    if (query.offset) {
+      go(0);
+      return;
+    }
+    ids = undefined;
+    known.clear();
+    state.update({ selected: [], excluded: {}, expanded: [], errors: {} });
+    await resource.refresh();
   }
   async function run(
     action: 'accept' | 'reject' | 'revert',
@@ -324,6 +394,10 @@ export function createProposalReview(
           results.push({ id, proposal, error: null });
         } catch (error) {
           if (!current()) return;
+          if (!(error instanceof ApiError)) {
+            results.push(...unansweredProposalResults([id], []));
+            continue;
+          }
           readOnlyError(error, [id]);
           results.push({
             id,
@@ -335,6 +409,11 @@ export function createProposalReview(
           });
         }
       }
+    } catch {
+      if (!current()) return;
+      results.push(...unansweredProposalResults(requested, results));
+    }
+    try {
       if (!current()) return;
       const result = proposalBatchResults(state.state.selected, results);
       for (const item of results) {
@@ -353,15 +432,6 @@ export function createProposalReview(
           ? nextProposalRow(ids ?? [], successful)
           : undefined;
         if (next) ports.focus?.(next);
-      }
-    } catch (error) {
-      if (current()) {
-        const readOnly = readOnlyError(error, requested);
-        state.update({
-          errors: readOnly ? {} : Object.fromEntries(
-            requested.map((id) => [id, proposalError(error)]),
-          ),
-        });
       }
     } finally {
       if (current()) state.update({ busy: false });
@@ -388,6 +458,8 @@ export function createProposalReview(
     toggleFields,
     selectedFields,
     readOnlyFor,
+    nextSuggestionsAvailable,
+    loadNext,
     run,
     refresh: resource.refresh,
     dispose,

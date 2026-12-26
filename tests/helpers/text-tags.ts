@@ -16,6 +16,8 @@ export async function olderMp3(
     encoding?: 'latin1' | 'utf16';
     legacy?: boolean;
     extra?: [string, string][];
+    /** Frames as stored: ID, body and the second flag byte. */
+    raw?: [string, Uint8Array, number?][];
   } = {},
 ) {
   const encode = (text: string) =>
@@ -34,7 +36,7 @@ export async function olderMp3(
       encode(`${description}\0`),
       encode(value),
     ]);
-  const frames: [string, Uint8Array][] = [
+  const frames: [string, Uint8Array, number?][] = [
     ['TIT2', text('Artist - Song')],
     ['TPE1', text(options.artist ?? 'AC/DC')],
     ['TALB', text('Album')],
@@ -50,6 +52,7 @@ export async function olderMp3(
       text(value),
     ]),
   ];
+  frames.push(...options.raw ?? []);
   const picture = await Deno.readFile(
     'tests/fixtures/library/Fixture Artist/Fixture Album/cover.jpg',
   );
@@ -61,10 +64,11 @@ export async function olderMp3(
       picture,
     ]),
   ]);
-  const bodies = frames.map(([id, data]) => {
+  const bodies = frames.map(([id, data, flags = 0]) => {
     const header = Buffer.alloc(10);
     header.write(id);
     header.writeUInt32BE(data.length, 4);
+    header[9] = flags;
     return Buffer.concat([header, data]);
   });
   const size = bodies.reduce((n, frame) => n + frame.length, 0);

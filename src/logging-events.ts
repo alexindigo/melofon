@@ -82,6 +82,7 @@ export interface EventFacts {
   scan_skipped: { path: string } & ErrorFacts;
   scan_fingerprint_failed: { path: string } & ErrorFacts;
   scan_tags_failed: { path: string } & ErrorFacts;
+  scan_cleanup_failed: { path: string; kind: 'read' | 'parse' } & ErrorFacts;
   scan_failed: ErrorFacts;
   lookup_request: { plugin: string; host: string; status: string | number };
   lookup_lifecycle: {
@@ -423,6 +424,12 @@ export const events: Record<EventId, EventDefinition> = {
     'path error',
   ),
   scan_tags_failed: definition('scan', 'warn', 'Tags skipped', 'path error'),
+  scan_cleanup_failed: definition(
+    'scan',
+    'warn',
+    'Tag suggestions skipped',
+    'path kind error',
+  ),
   restore_complete: definition(
     'player',
     'info',

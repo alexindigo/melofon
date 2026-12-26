@@ -80,18 +80,32 @@ function frameTextValues(bytes: Uint8Array, encoding: number, minimum: number) {
   return values;
 }
 
-export function storedId3Text(tag: Uint8Array): Id3TextFrame[] {
+interface StoredFrame {
+  id: string;
+  flags: number;
+  data: Uint8Array;
+}
+
+/** Every frame as it is on disk, before any reader interprets or drops it. */
+function storedId3Frames(tag: Uint8Array): StoredFrame[] {
   const size = id3TagSize(tag);
   if (size === undefined) return [];
   if (tag.length !== size) throw new Error('Truncated ID3 tag');
   const version = tag[3];
   let body = tag.subarray(10);
   if (version === 3 && tag[5] & 128) body = unsynchronize(body);
-  let at = tag[5] & 64 ? version === 3 ? 4 + bigSize(body) : syncSize(body) : 0;
+  const at = tag[5] & 64
+    ? version === 3 ? 4 + bigSize(body) : syncSize(body)
+    : 0;
   if (!Number.isSafeInteger(at) || at < 0 || at > body.length) {
     throw new Error('Invalid ID3 extended header');
   }
-  const frames: Id3TextFrame[] = [];
+  return splitFrames(body.subarray(at), version, !!(tag[5] & 128));
+}
+
+function splitFrames(body: Uint8Array, version: number, unsync: boolean) {
+  const frames: StoredFrame[] = [];
+  let at = 0;
   while (at < body.length && body[at] !== 0) {
     if (at + 10 > body.length) throw new Error('Truncated ID3 frame header');
     const id = Buffer.from(body.subarray(at, at + 4)).toString('latin1');
@@ -106,17 +120,63 @@ export function storedId3Text(tag: Uint8Array): Id3TextFrame[] {
     const flags = body[at + 9];
     let data = body.subarray(at + 10, at + 10 + length);
     at += 10 + length;
-    if (!/^T[A-Z0-9]{3}$/.test(id) && !['IPLS', 'COMM', 'USLT'].includes(id)) {
-      continue;
-    }
-    // Unknown compression/encryption/grouping is not permission to ignore text.
-    if (version === 3 ? flags !== 0 : flags & ~3) {
-      throw new Error('Unsupported ID3 text frame flags');
-    }
-    if (version === 4 && (tag[5] & 128 || flags & 2)) {
-      data = unsynchronize(data);
-    }
+    if (version === 4 && (unsync || flags & 2)) data = unsynchronize(data);
     if (version === 4 && flags & 1) data = data.subarray(4);
+    // What is left says compressed, encrypted or grouped.
+    frames.push({ id, flags: version === 3 ? flags : flags & ~3, data });
+  }
+  return frames;
+}
+
+function isTextFrame(id: string) {
+  return /^T[A-Z0-9]{3}$/.test(id) || ['IPLS', 'COMM', 'USLT'].includes(id);
+}
+
+/** Facts neither reader reports: how a frame is encoded, and what is inside a
+ * chapter. TagLib clears the first and can lose the links and pictures of the
+ * second while it upgrades an older tag. */
+export function storedId3Structure(tag: Uint8Array): string[] {
+  const text = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
+  return storedId3Frames(tag).flatMap(({ id, flags, data }) => {
+    if (isTextFrame(id)) return [];
+    if (flags) return [JSON.stringify([id, flags, text(data)])];
+    if (id !== 'CHAP' && id !== 'CTOC') return [];
+    let head = data.indexOf(0) + 1;
+    if (!head) throw new Error('Invalid ID3 chapter');
+    if (id === 'CHAP') head += 16;
+    else {
+      const children = data[head + 1];
+      head += 2;
+      for (let n = 0; n < children; n++) {
+        const end = data.indexOf(0, head);
+        if (end < 0) throw new Error('Invalid ID3 chapter');
+        head = end + 1;
+      }
+    }
+    if (!(head <= data.length)) throw new Error('Invalid ID3 chapter');
+    return [JSON.stringify([
+      id,
+      text(data.subarray(0, head)),
+      // Order inside a chapter has no meaning.
+      splitFrames(data.subarray(head), tag[3], false).map((frame) =>
+        JSON.stringify([
+          frame.id,
+          frame.flags,
+          /^T[A-Z0-9]{3}$/.test(frame.id) && frame.data.length
+            ? frameTextValues(frame.data.subarray(1), frame.data[0], 1)
+            : text(frame.data),
+        ])
+      ).sort(),
+    ])];
+  });
+}
+
+export function storedId3Text(tag: Uint8Array): Id3TextFrame[] {
+  const frames: Id3TextFrame[] = [];
+  for (const { id, flags, data } of storedId3Frames(tag)) {
+    if (!isTextFrame(id)) continue;
+    // Unknown compression/encryption/grouping is not permission to ignore text.
+    if (flags) throw new Error('Unsupported ID3 text frame flags');
     const described = id === 'COMM' || id === 'USLT';
     if (data.length < (described ? 4 : 1)) {
       throw new Error('Truncated ID3 text');

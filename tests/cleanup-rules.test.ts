@@ -4,9 +4,12 @@ import {
   cleanupRules,
   downloadEvidence,
   filenameTags,
+  namesOnlyVersion,
+  nonemptyTextValues,
   repairEncoding,
   stripTransportChars,
   type TextTags,
+  undecodedBytes,
 } from '../src/cleanup-rules.ts';
 import cases from './fixtures/cleanup-iput.json' with { type: 'json' };
 
@@ -469,4 +472,172 @@ Deno.test('cleanup: distinguishing qualifiers remain intact', () => {
       '(extended mix 4K)',
     ]
   ) assertEquals(cleanTitle(`Song ${qualifier}`, ''), `Song ${qualifier}`);
+});
+Deno.test('cleanup evidence: absolute basenames count, folder names never do', () => {
+  assertEquals(downloadEvidence('/music/@channel Song.mp3'), true);
+  assertEquals(
+    cleanupRules({ ...empty, artists: ['Artist'] }, '/music/@channel Song.mp3')
+      .title?.after,
+    ['Song'],
+  );
+  for (const folder of ['@channel', 'Collection (Official Video)', 'HD1080p']) {
+    assertEquals(downloadEvidence(`/music/${folder}/Song.mp3`), false);
+    assertEquals(
+      cleanupRules(
+        { ...empty, title: ['SHOUTING TITLE'] },
+        `/music/${folder}/Song.mp3`,
+      ),
+      {},
+    );
+  }
+  assertEquals(downloadEvidence('/music/Song.mp3', '@channel Song'), true);
+});
+
+Deno.test('cleanup values: empty replacements are removed without reordering surviving values', () => {
+  assertEquals(nonemptyTextValues(null), null);
+  assertEquals(nonemptyTextValues(['']), null);
+  assertEquals(nonemptyTextValues(['Rock', '', 'Pop', 'Rock']), [
+    'Rock',
+    'Pop',
+    'Rock',
+  ]);
+});
+
+Deno.test('cleanup values: already-empty values are not cleanup evidence', () => {
+  for (const field of ['album', 'genre', 'artists'] as const) {
+    for (const values of [[''], ['A', '']]) {
+      assertEquals(cleanupRules({ ...empty, [field]: values }, '_.m4a'), {});
+    }
+    assertEquals(
+      cleanupRules({ ...empty, [field]: ['\u200B'] }, '_.m4a')[field]?.after,
+      null,
+    );
+    assertEquals(
+      cleanupRules({ ...empty, [field]: ['A\u200B', ''] }, '_.m4a')[field]
+        ?.after,
+      ['A'],
+    );
+  }
+});
+
+Deno.test('cleanup: a song named after its artist keeps its name in front of a version', () => {
+  for (
+    const [artist, version] of [
+      ['Black Sabbath', 'Live'],
+      ['Iron Maiden', '2015 Remaster'],
+      ['Black Sabbath', '2009 Remastered Version'],
+      ['Motörhead', 'Live at Hammersmith'],
+      ['Living in a Box', '12" Mix'],
+      ['Talk Talk', '(Extended Version)'],
+      ['Wet Wet Wet', 'Radio Edit'],
+      ['Legião Urbana', 'Ao Vivo'],
+      ['Los Lobos', 'En Vivo'],
+      ['Кино', 'Концертная запись'],
+    ]
+  ) {
+    const title = `${artist} - ${version}`;
+    const tags = { ...empty, artists: [artist], trackNumber: ['1'] };
+    assertEquals(cleanupRules({ ...tags, title: [title] }, '_.mp3'), {}, title);
+    // The file name is no better evidence for a song called "Live".
+    assertEquals(
+      cleanupRules(tags, `${title}.mp3`).title?.after,
+      [title],
+      title,
+    );
+  }
+  assertEquals(
+    cleanTitle('Black Sabbath - Live [Official Video]', 'Black Sabbath'),
+    'Black Sabbath - Live',
+  );
+  for (
+    const song of [
+      'Paranoid',
+      'Live Forever',
+      'Paranoid (Live)',
+      '1999',
+      'Paranoid (2009 Remaster)',
+    ]
+  ) assertEquals(cleanTitle(`Artist - ${song}`, 'Artist'), song);
+});
+
+Deno.test('cleanup: ambiguous file names give no track, artist or title', () => {
+  const none = { title: null, artists: null, trackNumber: null };
+  for (
+    const file of [
+      '311 - Down',
+      '1999 - Prince',
+      'Queen - News of the World - 01 - We Will Rock You',
+      'Beethoven - Symphony No. 5 - I. Allegro',
+      'Track 01',
+    ]
+  ) assertEquals(filenameTags(`${file}.mp3`), none, file);
+  // A placeholder, a disc or the album is not the performer.
+  for (
+    const left of ['Unknown Artist', 'Various Artists', 'CD1', 'Greatest Hits']
+  ) {
+    const album = { ...empty, album: ['Greatest hits'] };
+    const bare = cleanupRules(album, `${left} - Song.mp3`);
+    assertEquals([bare.artists, bare.title?.after], [undefined, ['Song']]);
+    assertEquals(
+      cleanupRules({ ...album, title: ['Song'] }, `${left} - Song.mp3`),
+      {},
+    );
+  }
+  const tagged = { ...empty, artists: ['X'] };
+  assertEquals(
+    cleanupRules({ ...tagged, title: ['Song'] }, '101 - Song.mp3'),
+    {},
+  );
+  assertEquals(
+    cleanupRules(
+      { ...tagged, title: ["'03 Bonnie & Clyde"] },
+      '03 Bonnie & Clyde.mp3',
+    ),
+    {},
+  );
+  assertEquals(
+    cleanupRules({ ...empty, artists: ['311'] }, '311 - Down.mp3').title?.after,
+    ['Down'],
+  );
+  assertEquals(filenameTags('007 - Theme.mp3').trackNumber, ['7']);
+});
+
+Deno.test('cleanup: broken text without a safe repair keeps every byte', () => {
+  const latin1 = (text: string) =>
+    [...new TextEncoder().encode(text)].map((byte) => String.fromCharCode(byte))
+      .join('');
+  const cp1252 = (text: string) =>
+    new TextDecoder('windows-1252').decode(new TextEncoder().encode(text));
+  // Their bytes include NBSP and soft hyphen, alone, doubled or at the end.
+  for (
+    const text of ['歌舞伎町の女王', '봄날', 'Voilà 日本', 'à la carte 歌']
+  ) {
+    for (const broken of [latin1(text), cp1252(text)]) {
+      assertEquals(
+        cleanupRules({ ...empty, album: [broken] }, '_.mp3'),
+        {},
+        text,
+      );
+    }
+  }
+  assertEquals(stripTransportChars(' Do\u00ADnau\u00A0'), 'Donau');
+  assertEquals(
+    stripTransportChars(' Café  Übergrö\u00ADße '),
+    'Café Übergröße',
+  );
+});
+
+Deno.test('cleanup: version words and undecoded bytes are recognized on their own', () => {
+  for (const text of ['Live', 'Pt. 2', '2011 Remaster', '(Live)', 'Dub Mix']) {
+    assertEquals(namesOnlyVersion(text), true, text);
+  }
+  for (const text of ['Liverpool', '1999', 'Partners', 'Song (Live)', '']) {
+    assertEquals(namesOnlyVersion(text), false, text);
+  }
+  for (const text of ['Ã\u00A0 la', 'æ­Œ', '\u00C5\u0092', '°¡³ª´Ù']) {
+    assertEquals(undecodedBytes(text), true, text);
+  }
+  for (const text of ['', 'Song', 'Café', 'Do\u00ADnau', 'Où ?', 'Привет']) {
+    assertEquals(undecodedBytes(text), false, text);
+  }
 });

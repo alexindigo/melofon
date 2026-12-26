@@ -7,7 +7,11 @@ import { dirname, extname, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { parseFile } from 'music-metadata';
 import type { Store } from './store/index.ts';
-import type { Candidate, LocalVersion } from './store/candidates.ts';
+import {
+  type Candidate,
+  type LocalVersion,
+  ProposalChangedError,
+} from './store/candidates.ts';
 import type { LookupJob } from './store/lookups.ts';
 import { inLibrary } from './libraries.ts';
 import {
@@ -25,7 +29,7 @@ import { createMedia } from './media.ts';
 import { scopedLog } from './logging.ts';
 import { createReleaseSet, releaseOrThrow } from './releases.ts';
 import { imageHeader } from './image-header.ts';
-import { unchangedFileTags, writeTags } from './tags.ts';
+import { TagWriteRefusedError, unchangedFileTags, writeTags } from './tags.ts';
 import {
   createLyrics,
   embeddedLyrics,
@@ -44,7 +48,7 @@ import type { ScanService } from './scan.ts';
 import {
   assertFieldValues,
   fieldPublication,
-  fieldPublicationAlreadyWritten,
+  fieldPublicationOutcome,
   fieldTarget,
   publicationExpected,
   publicationValues,
@@ -619,6 +623,19 @@ async function unifyLyrics(
   }
 }
 
+/** The file and the proposal decide this outcome; another attempt cannot. */
+export class PublicationRefusedError extends Error {
+  override name = 'PublicationRefusedError';
+}
+
+function refusedPublication(error: unknown): never {
+  if (
+    error instanceof TagWriteRefusedError ||
+    error instanceof ProposalChangedError
+  ) throw new PublicationRefusedError(error.message, { cause: error });
+  throw error;
+}
+
 export function createUnify(
   store: Store,
   options: {
@@ -642,8 +659,11 @@ export function createUnify(
       if (!payload) throw new Error('Missing durable field publication');
       let current = candidate;
       if (!payload.completed) {
-        if (!await fieldPublicationAlreadyWritten(song.path, payload)) {
-          await assertFieldValues(song.path, publicationExpected(payload));
+        const outcome = await fieldPublicationOutcome(song.path, payload);
+        if (outcome === 'changed') {
+          refusedPublication(new ProposalChangedError());
+        }
+        if (outcome === 'unwritten') {
           await write(song.path, {
             text: publicationValues(payload),
             expectedText: publicationExpected(payload),
@@ -663,7 +683,7 @@ export function createUnify(
                 stagedFileHash,
               );
             },
-          }, signal);
+          }, signal).catch(refusedPublication);
         }
         signal.throwIfAborted();
         await assertFieldValues(song.path, publicationValues(payload));

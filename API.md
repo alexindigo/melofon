@@ -3099,7 +3099,9 @@ image, and `imageExt` is `fields`.
 without network access, including in read-only libraries. A quick scan checks
 new or changed audio files; a full scan also refreshes unchanged ones after
 settings or rules change. There is at most one open cleanup proposal per song;
-stale, unrequested proposals are withdrawn and rejected edits stay rejected.
+stale, unrequested proposals are withdrawn, also when the song left the library.
+Every edit that was rejected, undone, or left out of `fields` on accept stays
+rejected, even when the song's other tags change later.
 Aliases, music-video policies, inferred releases, spelling corrections, and
 transliteration are not cleanup rules.
 
@@ -3116,8 +3118,12 @@ handle or download-service marker. Even then, numeric hashes, leading hashtags,
 dotted initialisms and Roman numerals are protected. Filename hints never
 replace a present title. An artist is inferred only from an unambiguous
 `Artist - Title` pair with both tags missing, or when its title agrees with the
-existing title. Plain space-separated numbers need a leading zero before they
-can become track numbers; a number already starting the title stays in the title.
+existing title. Placeholders such as `Unknown Artist`, numbers and the album
+name are never taken for an artist, and a name with more than two parts is not
+split. Plain space-separated numbers need a leading zero before they can become
+track numbers, and so do numbers with three digits; a number already starting the
+title stays in the title. The artist stays in front of a title that names only a
+version (`Black Sabbath - Live`).
 
 When `proposal-publication-status` is advertised, `publication` reports the
 durable fields, lyrics, cover art, or artist photo job for this proposal. `pending`
@@ -3181,7 +3187,10 @@ chosen field must still have its exact `before` values, otherwise 409
 not invalidate the fix. Read-only libraries return 409 `library_read_only`
 before queuing anything. The job resolves the kept song ID, not a saved path,
 and requests a quick folder scan after publication. Song/album identity and
-personal data survive that scan.
+personal data survive that scan. A job fails at once, without the usual retries,
+when the chosen tags have changed or when saving would alter anything else in the
+file; the file then stays as it was. After a failure another `fields` selection
+is allowed unless the file may already have been replaced.
 
 #### `POST /api/v1/admin/proposals/{id}/revert`
 
@@ -3218,6 +3227,13 @@ A fields proposal with pending publication cannot be rejected (409
 `publication_pending`). Use `revert` to undo an accepted fields proposal;
 `reject` on one returns 409 `proposal_changed` rather than discarding its undo
 receipt.
+
+A publication can fail after the file was replaced. The next scan, a rejection
+or an undo then looks at the file. If it has the new values, the proposal becomes
+`accepted` and can be undone; the rejection is refused with 409
+`proposal_applied`. If it has the earlier values, the proposal is an ordinary
+failed one. If it can't be read, a rejection returns 409 `library_unavailable`.
+Scans never withdraw a proposal before this is known.
 
 ```ts
 type Hat = {

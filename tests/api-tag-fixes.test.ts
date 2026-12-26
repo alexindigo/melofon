@@ -1,4 +1,4 @@
-import { assert, assertEquals } from '@std/assert';
+import { assert, assertEquals, assertRejects } from '@std/assert';
 import { TagLib } from 'taglib-wasm';
 import { parseFile } from 'music-metadata';
 import { Buffer } from 'node:buffer';
@@ -17,6 +17,7 @@ import { writeCandidateImage } from '../src/images.ts';
 import { createPlaylists } from '../src/playlists.ts';
 import { createLibrary } from '../src/library.ts';
 import { createUnify } from '../src/unify.ts';
+import { queueClock } from './helpers/queue-clock.ts';
 
 const base = '/api/v1/admin/proposals';
 type Fixture = Awaited<ReturnType<typeof apiFixture>>;
@@ -563,7 +564,6 @@ Deno.test('API tag fixes: lost unrelated empty tag reports a clear failed public
     const [candidate] = await f.store.candidates.candidatesFor('song', song.id);
     const before = await Deno.readFile(path);
     const { credential } = await f.login('bearer');
-    await f.state.set('lookups.maxAttempts', '1');
     await json(
       await f.json(`${base}/${candidate.id}/accept`, 'POST', {}, credential),
     );
@@ -578,6 +578,8 @@ Deno.test('API tag fixes: lost unrelated empty tag reports a clear failed public
     assertEquals(failed.state, 'open');
     assertEquals(failed.publication.error.code, 'publication_failed');
     assert(failed.publication.error.message.includes('unrelated tag'));
+    // Another attempt gives the same answer, so nobody waits for the retries.
+    assertEquals(failed.publication.attempts, 1);
     assertEquals(await Deno.readFile(path), before);
   } finally {
     await runner?.close();
@@ -746,6 +748,258 @@ Deno.test('API tag fixes: publication stays pending through its scan-request rec
     await settled(f, candidate.id);
   } finally {
     gate.resolve();
+    await runner?.close();
+    await scan.close();
+    await f.close();
+  }
+});
+
+/** A real suggestion whose one publication attempt fails right before or right
+ * after the file is replaced. */
+async function lateFailure(when: 'before_swap' | 'after_swap') {
+  const { f, scan } = await fixture();
+  const root = `${f.dir}/music`;
+  const path = `${root}/song.mp3`;
+  await Deno.mkdir(root);
+  await tagged(path, { TIT2: 'Artist - Song', TPE1: 'Artist', TALB: 'Album' });
+  await createLibraries(f.store).add('Fixture', root);
+  await scan.run();
+  const [song] = await f.store.catalog.scanFilesSnapshot();
+  const [fix] = await f.store.candidates.candidatesFor('song', song.id);
+  const { credential } = await f.login('bearer');
+  await f.state.set('lookups.maxAttempts', '1');
+  const finish = f.store.candidates.finishFieldPublication;
+  if (when === 'after_swap') {
+    f.store.candidates.finishFieldPublication = () =>
+      Promise.reject(new Error('injected failure after the swap'));
+  }
+  let runner = await createLookupRunner({
+    store: f.store,
+    state: f.state,
+    dataDir: f.cfg.dataDir,
+    builtin: `${f.dir}/no-plugins`,
+    unify: createUnify(f.store, {
+      scan,
+      writeTags: (path, change, signal) =>
+        writeTags(path, {
+          ...change,
+          async beforePublish(hash) {
+            await change.beforePublish?.(hash);
+            if (when === 'before_swap') throw new Error('injected before swap');
+          },
+        }, signal),
+    }),
+  });
+  const post = (route: string) =>
+    f.json(`${base}/${fix.id}/${route}`, 'POST', {}, credential);
+  const read = async () => (await f.store.candidates.proposal(fix.id))!;
+  await json(await post('accept'));
+  await eventually(async () => (await read()).publication.state === 'failed');
+  await runner.close();
+  f.store.candidates.finishFieldPublication = finish;
+  runner = await start(f, scan);
+  assertEquals((await read()).state, 'open');
+  assertEquals((await readTextTags(path)).title, [
+    when === 'after_swap' ? 'Song' : 'Artist - Song',
+  ]);
+  return {
+    f,
+    scan,
+    root,
+    path,
+    fix,
+    post,
+    read,
+    async title() {
+      return (await readTextTags(path)).title;
+    },
+    async undo() {
+      await json(await post('revert'));
+      assertEquals((await settled(f, fix.id)).state, 'rejected');
+      assertEquals((await readTextTags(path)).title, ['Artist - Song']);
+    },
+    async close() {
+      await runner.close();
+      await scan.close();
+      await f.close();
+    },
+  };
+}
+
+for (const mode of ['full', 'quick'] as const) {
+  Deno.test(`API tag fixes: a ${mode} scan after a late failure keeps the way back`, async () => {
+    const late = await lateFailure('after_swap');
+    try {
+      await late.scan.run({ mode });
+      const settledFix = await late.read();
+      assertEquals(settledFix.state, 'accepted');
+      assertEquals(settledFix.publication.state, 'none');
+      await late.undo();
+    } finally {
+      await late.close();
+    }
+  });
+}
+
+Deno.test('API tag fixes: another edit of the replaced file does not cost the way back', async () => {
+  const late = await lateFailure('after_swap');
+  try {
+    await writeTags(late.path, { lyrics: { text: 'Later words' } });
+    await late.scan.run();
+    assertEquals((await late.read()).state, 'accepted');
+    await late.undo();
+  } finally {
+    await late.close();
+  }
+});
+
+Deno.test('API tag fixes: a replaced file refuses the dismissal and offers Undo', async () => {
+  const late = await lateFailure('after_swap');
+  try {
+    await error(await late.post('reject'), 409, 'proposal_applied');
+    const fix = await late.read();
+    assertEquals([fix.state, fix.publication.state], ['accepted', 'none']);
+    assertEquals(await late.title(), ['Song']);
+    await late.undo();
+  } finally {
+    await late.close();
+  }
+});
+
+Deno.test('API tag fixes: Undo works directly after a late failure', async () => {
+  const late = await lateFailure('after_swap');
+  try {
+    await late.undo();
+  } finally {
+    await late.close();
+  }
+});
+
+Deno.test('API tag fixes: after a failure before the swap a fix is an ordinary one again', async () => {
+  const late = await lateFailure('before_swap');
+  try {
+    await late.scan.run();
+    const open = await late.read();
+    assertEquals([open.state, open.publication.state], ['open', 'failed']);
+    await json(await late.post('reject'));
+    assertEquals((await late.read()).state, 'rejected');
+    assertEquals(await late.title(), ['Artist - Song']);
+    await late.scan.run();
+    assertEquals(
+      (await late.f.store.candidates.candidatesFor('song', late.fix.entityId))
+        .length,
+      1,
+    );
+  } finally {
+    await late.close();
+  }
+});
+
+Deno.test('API tag fixes: an unreadable or missing file keeps an unsettled fix', async () => {
+  const late = await lateFailure('after_swap');
+  const away = `${late.f.dir}/away.mp3`;
+  try {
+    await Deno.rename(late.path, away);
+    await error(await late.post('reject'), 409, 'library_unavailable');
+    assertEquals((await late.read()).state, 'open');
+    await late.scan.run(); // The song leaves the catalog, its fix does not.
+    assertEquals((await late.read()).state, 'open');
+    await Deno.rename(away, late.path);
+    await late.scan.run();
+    assertEquals((await late.read()).state, 'accepted');
+    await late.undo();
+  } finally {
+    await late.close();
+  }
+});
+
+Deno.test('API tag fixes: a fix whose tags were edited again is kept by scans, and can be dismissed', async () => {
+  const late = await lateFailure('after_swap');
+  try {
+    await writeTags(late.path, { text: { title: ['My own title'] } });
+    await late.scan.run();
+    assertEquals((await late.read()).state, 'open');
+    await error(await late.post('accept'), 409, 'proposal_changed');
+    await json(await late.post('reject'));
+    assertEquals((await late.read()).state, 'rejected');
+    assertEquals(await late.title(), ['My own title']);
+  } finally {
+    await late.close();
+  }
+});
+
+Deno.test('API tag fixes: the store itself never dismisses an unsettled fix', async () => {
+  const late = await lateFailure('after_swap');
+  try {
+    const before = await late.read();
+    await assertRejects(
+      () => late.f.store.candidates.reject(late.fix.id),
+      Error,
+      'already in the file',
+    );
+    assertEquals(await late.read(), before);
+  } finally {
+    await late.close();
+  }
+});
+
+Deno.test('API tag fixes: accepting, undoing and trying again each wake an idle runner', async () => {
+  const { f, scan } = await fixture();
+  let runner: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    const root = `${f.dir}/music`;
+    await Deno.mkdir(root);
+    const paths = [`${root}/one.mp3`, `${root}/two.mp3`];
+    for (const path of paths) {
+      await tagged(path, { TIT2: 'Artist - Song', TPE1: 'Artist' });
+    }
+    await createLibraries(f.store).add('Fixture', root);
+    await scan.run();
+    const fixes = await Promise.all(paths.map(async (path) => {
+      const song = (await f.store.catalog.scanFilesSnapshot())
+        .find((row) => row.path === path)!;
+      return (await f.store.candidates.candidatesFor('song', song.id))[0].id;
+    }));
+    const { credential } = await f.login('bearer');
+    const post = async (id: string, route: string) =>
+      await json(
+        await f.json(`${base}/${id}/${route}`, 'POST', {}, credential),
+      );
+    await f.state.set('lookups.maxAttempts', '1');
+    // Its time stands still: no timer can hide a missing wake-up.
+    const time = queueClock();
+    let fail = true;
+    const unify = createUnify(f.store, {
+      writeTags: (path, change, signal) =>
+        fail && path === paths[1]
+          ? Promise.reject(new Error('injected write failure'))
+          : writeTags(path, change, signal),
+    });
+    runner = await createLookupRunner({
+      store: f.store,
+      state: f.state,
+      dataDir: f.cfg.dataDir,
+      builtin: `${f.dir}/no-plugins`,
+      unify,
+      clock: time.clock,
+    });
+    // One after another: the runner has gone back to sleep before each.
+    await post(fixes[0], 'accept');
+    assertEquals((await settled(f, fixes[0])).state, 'accepted');
+    await post(fixes[0], 'revert');
+    assertEquals((await settled(f, fixes[0])).state, 'rejected');
+    await post(fixes[1], 'accept');
+    await eventually(async () =>
+      (await f.store.candidates.proposal(fixes[1]))!.publication.state ===
+        'failed'
+    );
+    fail = false;
+    await post(fixes[1], 'accept');
+    assertEquals((await settled(f, fixes[1])).state, 'accepted');
+    assertEquals((await readTextTags(paths[0])).title, ['Artist - Song']);
+    assertEquals((await readTextTags(paths[1])).title, ['Song']);
+    assertEquals(time.delays(), []);
+  } finally {
     await runner?.close();
     await scan.close();
     await f.close();

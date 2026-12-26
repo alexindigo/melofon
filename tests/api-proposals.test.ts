@@ -443,6 +443,21 @@ Deno.test('API proposals: serves a library candidate before and after accept or 
       }
     }
     assertEquals((await f.store.lookups.stats('core.unify')).done, 2);
+    const batch = await f.json(
+      `${path}/accept`,
+      'POST',
+      { ids: [cover.id] },
+      credential,
+    );
+    assertEquals(batch.status, 200);
+    const [{ proposal: accepted }] = (await batch.json()).results;
+    const linkedImage = new URL(accepted.imageUrl, batch.url);
+    const linked = await f.get(linkedImage.pathname, credential);
+    assertEquals(linked.status, 200, linkedImage.href);
+    assertEquals(await linked.bytes(), bytes);
+    const batchJob = (await f.store.lookups.claimNext('core.unify'))!;
+    await f.store.lookups.finish(batchJob.id, { state: 'done' });
+    await f.store.candidates.reject(cover.id);
     const candidatePath = candidateImagePath(library, image.hash, image.ext);
     const lstat = Deno.lstat;
     try {

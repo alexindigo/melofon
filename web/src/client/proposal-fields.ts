@@ -232,19 +232,30 @@ export function tagFixCanDecide(proposal: Proposal): boolean {
   return proposal.state === 'open' && proposal.publication?.state !== 'pending';
 }
 
+/** The server takes another choice until it may have replaced the file. */
+export function tagFixChoiceLocked(proposal: Proposal): boolean {
+  if (!tagFixCanDecide(proposal)) return true;
+  const receipt = proposal.details.fieldPublication;
+  return !!receipt && typeof receipt === 'object' && !Array.isArray(receipt) &&
+    !!receipt.stagedFileHash;
+}
+
+/** `excluded` is this page's own choice; without one, a failed attempt shows
+ * the fields it was asked to write. */
 export function proposalFieldChecked(
   proposal: Proposal,
   field: TagField,
-  excluded: TagField[],
+  excluded?: TagField[],
 ): boolean {
   const selected = proposal.details.selectedFields;
   if (
     Array.isArray(selected) &&
-    (!tagFixCanDecide(proposal) || proposal.publication?.state === 'failed')
+    (tagFixChoiceLocked(proposal) ||
+      !excluded && proposal.publication?.state === 'failed')
   ) {
     return selected.includes(field);
   }
-  return !excluded.includes(field);
+  return !excluded?.includes(field);
 }
 
 export function proposalError(error: unknown): string {

@@ -24,6 +24,8 @@ import { eventually, lookupPlugin } from './helpers/lookup.ts';
 import { pictured } from './helpers/pictured.ts';
 import { LookupHost } from '../src/lookups/host.ts';
 import { waitForWorkerSignal } from './helpers/artwork-worker.ts';
+import { queueClock } from './helpers/queue-clock.ts';
+import type { QueueClock } from '../src/lookups/queue.ts';
 
 for (const phase of ['resetActive', 'purgeDone', 'purgeOrphans'] as const) {
   Deno.test(`runner ${phase} failure joins configured hosts even when a sibling release fails`, async () => {
@@ -139,7 +141,8 @@ async function setup(
       image: Uint8Array;
       scan: ReturnType<typeof createScan>;
       notify: ReturnType<typeof createNotify>;
-      start: () => Promise<Runner>;
+      start: (clock?: QueueClock) => Promise<Runner>;
+      queries: () => number;
       hits: string[];
       onImage: (fn: () => Promise<void>) => void;
     },
@@ -148,7 +151,15 @@ async function setup(
   const dir = await Deno.makeTempDir();
   const root = `${dir}/music`;
   await Deno.mkdir(root);
-  const store = await openStore(`${dir}/data`);
+  let queries = 0;
+  const store = await openStore(`${dir}/data`, {
+    debugLogQueries: true,
+    log: {
+      event(event) {
+        if (event === 'db_begin') queries++;
+      },
+    },
+  });
   const state = createState(store);
   const notify = createNotify();
   const scan = createScan(store, undefined, { notify });
@@ -188,7 +199,8 @@ async function setup(
       onImage(fn) {
         beforeImage = fn;
       },
-      start: async () => {
+      queries: () => queries,
+      start: async (clock) => {
         await runner?.close();
         runner = await createLookupRunner({
           store,
@@ -197,6 +209,7 @@ async function setup(
           builtin: `${dir}/lookups`,
           notify,
           network,
+          clock,
         });
         return runner;
       },
@@ -517,5 +530,138 @@ Deno.test('empty grants fail closed; approval and enable changes take effect wit
     );
     await eventually(async () => (await stats(store)).done === 1);
     assert(hits.includes('/image'));
+  });
+});
+
+/** What a waiting or finished fixture job looks like in the database. */
+const jobs = (store: Store) =>
+  rawSql(store).all<{ state: string; attempts: number }>(
+    'SELECT state, attempts FROM lookup_jobs ORDER BY seq',
+  );
+
+Deno.test('an idle runner asks the database for nothing, before and after work', async () => {
+  await setup(async ({ store, root, scan, start, queries }) => {
+    const idle = async () => {
+      // Long enough for any recurring query to show itself.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const before = queries();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assertEquals(queries() - before, 0);
+    };
+    await start();
+    await idle();
+    await pictured(`${root}/Album/song.mp3`);
+    await scan.run();
+    await eventually(async () => (await stats(store)).done === 1);
+    await idle();
+  });
+});
+
+Deno.test('work kept from before the start runs without any new event', async () => {
+  await setup(async ({ store, start }) => {
+    await store.lookups.enqueue(['a', 'b'].map((entityId) => ({
+      plugin: 'fixture',
+      entityType: 'album' as const,
+      entityId,
+      factsHash: 'facts',
+      mode: 'missing' as const,
+    })));
+    await start();
+    await eventually(async () => (await stats(store)).done === 2);
+    assertEquals((await jobs(store)).map((job) => job.attempts), [1, 1]);
+  });
+});
+
+for (
+  const { behavior, delayMs, attempts } of [
+    { behavior: 'error', delayMs: 60000, attempts: 1 },
+    { behavior: 'retry', delayMs: 200, attempts: 0 },
+  ]
+) {
+  Deno.test(`a job waiting after '${behavior}' runs once at its time, also when the server restarts or the source is switched off meanwhile`, async () => {
+    await setup(async ({ store, state, root, scan, start }) => {
+      const time = queueClock();
+      const setting = 'lookups.plugin.fixture';
+      const armed = () => eventually(() => time.delays().length === 1);
+      const waiting = [{ state: 'waiting', attempts }];
+      await state.set(`${setting}.settings.behavior`, behavior);
+      await pictured(`${root}/Album/song.mp3`);
+      await start(time.clock);
+      await scan.run();
+      await armed();
+      assertEquals(await jobs(store), waiting);
+      const [delay] = time.delays();
+      assertEquals(delay, delayMs);
+
+      // The wait belongs to the job, not to the process which arranged it.
+      const runner = await start(time.clock);
+      await armed();
+      assertEquals(time.delays(), [delay]);
+
+      await state.set(`${setting}.enabled`, 'false');
+      await eventually(() => runner.hosts[0].state === 'disabled');
+      await eventually(() => time.delays().length === 0);
+      await state.set(`${setting}.settings.behavior`, 'found');
+      await state.set(`${setting}.enabled`, 'true');
+      await armed();
+      assertEquals(time.delays(), [delay]);
+      time.advance(delay - 1);
+      await runner.list();
+      assertEquals(await jobs(store), waiting);
+
+      time.advance(1);
+      await eventually(async () => (await stats(store)).done === 1);
+      assertEquals(await jobs(store), [{
+        state: 'done',
+        attempts: attempts + 1,
+      }]);
+      await eventually(() => time.delays().length === 0);
+    });
+  });
+}
+
+Deno.test('a source switched on finds the work which became due while it was off', async () => {
+  await setup(async ({ store, state, root, scan, start }) => {
+    const time = queueClock();
+    await state.set('lookups.plugin.fixture.settings.behavior', 'error');
+    await pictured(`${root}/Album/song.mp3`);
+    const runner = await start(time.clock);
+    await scan.run();
+    await eventually(() => time.delays().length === 1);
+    await state.set('lookups.plugin.fixture.enabled', 'false');
+    await eventually(() => runner.hosts[0].state === 'disabled');
+    await state.set('lookups.plugin.fixture.settings.behavior', 'found');
+    time.advance(3600000);
+    await runner.list();
+    assertEquals(await jobs(store), [{ state: 'waiting', attempts: 1 }]);
+    await state.set('lookups.plugin.fixture.enabled', 'true');
+    await eventually(async () => (await stats(store)).done === 1);
+    assertEquals(await jobs(store), [{ state: 'done', attempts: 2 }]);
+  });
+});
+
+Deno.test('closing the runner leaves waiting work in the database and no timer', async () => {
+  await setup(async ({ store, state, root, scan, start }) => {
+    const time = queueClock();
+    await state.set('lookups.plugin.fixture.settings.behavior', 'error');
+    await pictured(`${root}/Album/song.mp3`);
+    const runner = await start(time.clock);
+    await scan.run();
+    await eventually(() => time.delays().length === 1);
+    await runner.close();
+    assertEquals(time.delays(), []);
+    time.advance(3600000);
+    await store.lookups.enqueue([{
+      plugin: 'fixture',
+      entityType: 'album',
+      entityId: 'later',
+      factsHash: 'facts',
+      mode: 'all',
+    }]);
+    assertEquals(await jobs(store), [
+      { state: 'waiting', attempts: 1 },
+      { state: 'waiting', attempts: 0 },
+    ]);
+    assertEquals(time.delays(), []);
   });
 });
