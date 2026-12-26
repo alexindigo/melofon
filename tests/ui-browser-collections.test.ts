@@ -60,6 +60,56 @@ async function capture(browser: Browser, screen: string) {
   await Deno.writeFile(`${output}/${screen}.png`, decodeBase64(png.data));
 }
 
+async function resize(browser: Browser, width: number, height: number) {
+  await browser.send('Emulation.setDeviceMetricsOverride', {
+    width,
+    height,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await browser.poll(`innerWidth === ${width} && innerHeight === ${height}`);
+}
+
+/** Every row button must lie inside its cell and the screen, and take a click. */
+async function verifySongActions(browser: Browser, table: string) {
+  const results: Record<number, unknown> = {};
+  const widths = [1920, 1024, 390, 320, 1440];
+  for (const width of widths) {
+    await resize(browser, width, 900);
+    results[width] = await browser.evaluate(`(() => {
+      const table = document.querySelector(${q(table)});
+      const port = table.closest('.catalog-scroll').getBoundingClientRect();
+      const buttons = [...table.querySelectorAll('.song-actions > button')];
+      const unreachable = buttons.filter(button => {
+        // Scrolling to the button itself would also scroll a cell that clips it.
+        button.closest('tr').scrollIntoView({ block: 'center' });
+        const box = button.getBoundingClientRect();
+        const cell = button.closest('td').getBoundingClientRect();
+        const inside = [cell, port].every(area =>
+          box.left >= area.left - 0.5 && box.right <= area.right + 0.5);
+        const hit = document.elementFromPoint(
+          box.left + box.width / 2, box.top + box.height / 2);
+        return !box.width || !inside || !button.contains(hit);
+      }).map(button => button.getAttribute('aria-label'));
+      const titles = [...table.querySelectorAll('tbody tr:first-child .line-label')]
+        .filter(label => label.getClientRects().length)
+        .map(label => label.closest('th, td').getBoundingClientRect().width);
+      return {
+        hasButtons: buttons.length > 0,
+        unreachable,
+        evenTitles: titles.length > 1 && titles[0] > 0 &&
+          titles.every(width => Math.abs(width - titles[0]) <= 1),
+      };
+    })()`);
+  }
+  const expected = { hasButtons: true, unreachable: [], evenTitles: true };
+  assertEquals(
+    results,
+    Object.fromEntries(widths.map((width) => [width, expected])),
+    table,
+  );
+}
+
 async function detailBack(browser: Browser, section: string) {
   const selector = `${main} a[href="#/${section}"]`;
   assertEquals(
@@ -828,6 +878,8 @@ Deno.test({
     await click(page, 'a[href="#/library/songs"]');
     await addToPlaylist(page, first.label);
     await click(page, `${main} a[href^="#/library/albums/"]`);
+    await heading(page, 'Daybreak');
+    await verifySongActions(page, '.song-table[aria-label="Disc 1"]');
     await addToPlaylist(page, 'Daybreak');
 
     await click(
@@ -866,6 +918,7 @@ Deno.test({
     ]);
     await click(page, 'button[aria-label="Remove First Light at position 3"]');
     await expectOrder(page, [second.id, first.id], [second.label, first.label]);
+    await verifySongActions(page, '.song-table[aria-label="Playlist tracks"]');
 
     const exported = await page.evaluate<{ links: string[]; type: string }>(
       `(async () => {
@@ -1677,6 +1730,23 @@ for (const mount of ['', prefix]) {
       ];
       assertEquals(barControls, liveControls, 'Live playback bar controls');
       assertEquals(expandedControls, liveControls, 'Live expanded controls');
+      const looks: Record<number, unknown> = {};
+      for (const width of [390, 1440]) {
+        await resize(page, width, 900);
+        looks[width] = await page.evaluate(
+          `Object.fromEntries(['Lyrics', 'Next', 'Pause'].map(label => {
+            const button = document.querySelector(
+              '.now-playing-expanded button[aria-label="' + label + '"]');
+            return [label, [button.disabled, getComputedStyle(button).opacity]];
+          }))`,
+        );
+      }
+      const look = {
+        Lyrics: [true, '0.55'],
+        Next: [true, '0.55'],
+        Pause: [false, '1'],
+      };
+      assertEquals(looks, { 390: look, 1440: look }, 'Disabled Lyrics look');
       await click(page, '.expanded-library');
       const droppedConnections = connections;
       const drop = clients.get(droppedConnections);
