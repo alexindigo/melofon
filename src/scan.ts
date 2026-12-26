@@ -55,6 +55,10 @@ import {
 } from './cleanup.ts';
 import type { TextTags } from './cleanup-rules.ts';
 import {
+  FieldPublicationUnreadableError,
+  settleFieldPublication,
+} from './field-fixes.ts';
+import {
   createTagReader,
   declareTagSettings,
   type TagReader,
@@ -785,6 +789,25 @@ export async function scanLibrary(
         ? [...versions.values()]
         : [],
     );
+  }
+  // Before suggestions are compared with the files: a fix that failed late may
+  // be in its file, and is then not a stale suggestion but one to undo.
+  for (const fix of await store.candidates.unsettledFieldPublications()) {
+    check();
+    try {
+      const outcome = await settleFieldPublication(store, fix);
+      if (outcome === 'written' || outcome === 'unwritten') {
+        options.notify?.emit(['proposals'], { proposals: [fix.id] }, 'admins');
+      }
+    } catch (error) {
+      check();
+      if (!(error instanceof FieldPublicationUnreadableError)) throw error;
+      log.event('scan_cleanup_failed', {
+        path: error.path,
+        kind: 'read',
+        error: error.cause,
+      });
+    }
   }
   const openFixes = await store.candidates.openFieldSongs();
   for (const file of files) {

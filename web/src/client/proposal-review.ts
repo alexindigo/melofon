@@ -76,13 +76,14 @@ export function proposalBatchResults(
   selected: string[],
   results: ReviewResult[],
 ) {
-  const successful = new Set(
-    results.filter((item) => item.proposal && !item.error).map((item) =>
-      item.id
-    ),
+  // An already applied fix has nothing left to retry here, only Undo.
+  const settled = new Set(
+    results.filter((item) =>
+      item.proposal && !item.error || item.error?.code === 'proposal_applied'
+    ).map((item) => item.id),
   );
   return {
-    selected: selected.filter((id) => !successful.has(id)),
+    selected: selected.filter((id) => !settled.has(id)),
     errors: Object.fromEntries(
       results.filter((item) => item.error).map((item) => [
         item.id,

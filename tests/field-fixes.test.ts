@@ -1,6 +1,7 @@
 import { assertEquals, assertRejects, assertThrows } from '@std/assert';
 import {
   fieldPublication,
+  fieldPublicationOutcome,
   prepareFieldPublication,
   proposalFieldFixes,
   publicationExpected,
@@ -10,8 +11,10 @@ import {
 } from '../src/field-fixes.ts';
 import {
   type Candidate,
+  hasUnsettledPublication,
   ProposalChangedError,
 } from '../src/store/candidates.ts';
+import { textTagFileHash } from '../src/tags.ts';
 import type { FieldFixes, TextField } from '../src/cleanup-rules.ts';
 import { openStore } from '../src/store/index.ts';
 import { createLibraries } from '../src/libraries.ts';
@@ -229,4 +232,58 @@ Deno.test('field fixes: new selection is allowed only without a staged publicati
     await store.close();
     await Deno.remove(dir, { recursive: true });
   }
+});
+
+Deno.test('field fixes: the file decides what became of an unfinished publication', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'fields-outcome-' });
+  const path = `${dir}/song.mp3`;
+  try {
+    const accept = {
+      token: 'fixture',
+      direction: 'accept' as const,
+      original: { values: { title: ['Old'], album: null } },
+      after: { title: ['New'], album: ['Album'] },
+    };
+    const revert = { ...accept, direction: 'revert' as const };
+    const receipt = { stagedFileHash: 'another file' };
+    const outcomes = async (tags: Record<string, string>) => {
+      await tagged(path, tags);
+      return [
+        await fieldPublicationOutcome(path, { ...accept, ...receipt }),
+        await fieldPublicationOutcome(path, { ...revert, ...receipt }),
+      ];
+    };
+    assertEquals(await outcomes({ TIT2: 'Old' }), ['unwritten', 'written']);
+    assertEquals(await outcomes({ TIT2: 'New', TALB: 'Album' }), [
+      'written',
+      'unwritten',
+    ]);
+    // Equal values without a receipt are somebody else's work.
+    assertEquals(await fieldPublicationOutcome(path, accept), 'changed');
+    assertEquals(await outcomes({ TIT2: 'New' }), ['changed', 'changed']);
+    assertEquals(
+      await fieldPublicationOutcome(path, {
+        ...accept,
+        stagedFileHash: await textTagFileHash(path),
+      }),
+      'written',
+    );
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+  const unsettled = (receipt?: Record<string, unknown>) =>
+    hasUnsettledPublication({
+      kind: 'fields',
+      details: { fieldPublication: receipt },
+    });
+  assertEquals(
+    [
+      unsettled(),
+      unsettled({}),
+      unsettled({ stagedFileHash: 'x', completed: true }),
+      unsettled({ stagedFileHash: 'x' }),
+      unsettled({ stagedFileHash: 'x', completed: false }),
+    ],
+    [false, false, false, true, true],
+  );
 });

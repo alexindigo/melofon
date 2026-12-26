@@ -4,7 +4,11 @@ import { access } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Store } from './store/index.ts';
-import { type Candidate, ProposalChangedError } from './store/candidates.ts';
+import {
+  type Candidate,
+  hasUnsettledPublication,
+  ProposalChangedError,
+} from './store/candidates.ts';
 import type { FieldFixes, TextField, TextTags } from './cleanup-rules.ts';
 import { inLibrary } from './libraries.ts';
 import {
@@ -30,6 +34,14 @@ export class TagFixLibraryError extends Error {
   readonly code = 'library_read_only';
   constructor() {
     super('The proposal library is read-only');
+  }
+}
+/** Nobody can tell whether the file has the fix, so nothing is decided. */
+export class FieldPublicationUnreadableError extends Error {
+  override name = 'FieldPublicationUnreadableError';
+  readonly code = 'library_unavailable';
+  constructor(readonly path: string, cause: unknown) {
+    super('The song cannot be read, and may already have this fix', { cause });
   }
 }
 export interface FieldPublication {
@@ -213,17 +225,57 @@ export function publicationValues(
     : payload.original.values;
 }
 
-/** Recovery recognizes only this job's staged bytes, not an external writer
- * coincidentally making the same chosen values. */
-export async function fieldPublicationAlreadyWritten(
+/** The one decision about an unfinished publication, taken from the file itself:
+ * did it get the new values, does it still have the earlier ones, or neither?
+ * Without a receipt nothing was put in place, whatever the file says. With one,
+ * a later cover or lyrics edit changes the bytes but not this answer. */
+export async function fieldPublicationOutcome(
   path: string,
   payload: FieldPublication,
-) {
-  return !!payload.stagedFileHash &&
-    await textTagFileHash(path) === payload.stagedFileHash;
+): Promise<'written' | 'unwritten' | 'changed'> {
+  if (
+    payload.stagedFileHash &&
+    await textTagFileHash(path) === payload.stagedFileHash
+  ) return 'written';
+  const current = await readTextTags(path);
+  const has = (values: Partial<TextTags>) =>
+    Object.entries(values).every(([key, value]) =>
+      isDeepStrictEqual(current[key as TextField], value)
+    );
+  if (has(publicationExpected(payload))) return 'unwritten';
+  return payload.stagedFileHash && has(publicationValues(payload))
+    ? 'written'
+    : 'changed';
+}
+
+/** A late failure leaves a receipt: the file may have been replaced, and the
+ * proposal has the only copy of the earlier values. Scans, dismissal and undo
+ * settle it here first. Written: finish it, so that Undo is there. Unwritten:
+ * drop the receipt, it is an ordinary failure. Otherwise it stays as it is. */
+export async function settleFieldPublication(
+  store: Store,
+  candidate: Candidate,
+): Promise<'settled' | 'written' | 'unwritten' | 'changed' | 'missing'> {
+  if (!hasUnsettledPublication(candidate)) return 'settled';
+  const payload = fieldPublication(candidate)!;
+  const song = await store.catalog.getSong(candidate.entityId);
+  if (!song) return 'missing';
+  let outcome: Awaited<ReturnType<typeof fieldPublicationOutcome>>;
+  try {
+    outcome = await fieldPublicationOutcome(song.path, payload);
+  } catch (error) {
+    throw new FieldPublicationUnreadableError(song.path, error);
+  }
+  if (outcome === 'written') {
+    await store.candidates.recoverFieldPublication(candidate);
+  } else if (outcome === 'unwritten') {
+    await store.candidates.releaseFieldPublication(candidate);
+  }
+  return outcome;
 }
 
 async function assertPublicationInput(path: string, payload: FieldPublication) {
-  if (await fieldPublicationAlreadyWritten(path, payload)) return;
-  await assertFieldValues(path, publicationExpected(payload));
+  if (await fieldPublicationOutcome(path, payload) === 'changed') {
+    throw new ProposalChangedError();
+  }
 }

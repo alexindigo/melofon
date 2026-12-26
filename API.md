@@ -3223,6 +3223,13 @@ A fields proposal with pending publication cannot be rejected (409
 `reject` on one returns 409 `proposal_changed` rather than discarding its undo
 receipt.
 
+A publication can fail after the file was replaced. The next scan, a rejection
+or an undo then looks at the file. If it has the new values, the proposal becomes
+`accepted` and can be undone; the rejection is refused with 409
+`proposal_applied`. If it has the earlier values, the proposal is an ordinary
+failed one. If it can't be read, a rejection returns 409 `library_unavailable`.
+Scans never withdraw a proposal before this is known.
+
 ```ts
 type Hat = {
   name: string;

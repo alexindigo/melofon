@@ -48,7 +48,7 @@ import type { ScanService } from './scan.ts';
 import {
   assertFieldValues,
   fieldPublication,
-  fieldPublicationAlreadyWritten,
+  fieldPublicationOutcome,
   fieldTarget,
   publicationExpected,
   publicationValues,
@@ -659,9 +659,11 @@ export function createUnify(
       if (!payload) throw new Error('Missing durable field publication');
       let current = candidate;
       if (!payload.completed) {
-        if (!await fieldPublicationAlreadyWritten(song.path, payload)) {
-          await assertFieldValues(song.path, publicationExpected(payload))
-            .catch(refusedPublication);
+        const outcome = await fieldPublicationOutcome(song.path, payload);
+        if (outcome === 'changed') {
+          refusedPublication(new ProposalChangedError());
+        }
+        if (outcome === 'unwritten') {
           await write(song.path, {
             text: publicationValues(payload),
             expectedText: publicationExpected(payload),

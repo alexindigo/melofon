@@ -1,5 +1,5 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
-import { enqueueLookups } from './lookups.ts';
+import { completeFailedLookup, enqueueLookups } from './lookups.ts';
 import { type PageWindow, pageWindowSql } from './paging.ts';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -66,6 +66,36 @@ export class ProposalChangedError extends Error {
     super('The chosen tag values or proposal changed');
   }
 }
+
+/** Its file already has the fix: only Undo takes that back. */
+export class ProposalAppliedError extends Error {
+  override name = 'ProposalAppliedError';
+  readonly code = 'proposal_applied';
+  constructor() {
+    super('This fix is already in the file. Use Undo to take it back.');
+  }
+}
+
+/** The file may have been replaced, and nobody has looked yet. */
+export function hasUnsettledPublication(
+  candidate: Pick<Candidate, 'kind' | 'details'>,
+): boolean {
+  const receipt = candidate.details.fieldPublication as
+    | { stagedFileHash?: string; completed?: boolean }
+    | undefined;
+  return candidate.kind === 'fields' && !!receipt?.stagedFileHash &&
+    !receipt.completed;
+}
+
+const unsettledPublication = `(
+  json_extract_string(details, '$.fieldPublication.stagedFileHash') IS NOT NULL
+  AND json_extract_string(details, '$.fieldPublication.completed')
+    IS DISTINCT FROM 'true')`;
+const runningPublication = `EXISTS (
+  SELECT 1 FROM lookup_jobs j WHERE j.plugin = 'core.unify'
+    AND j.facts_hash = candidates.id AND j.state IN ('waiting', 'active'))`;
+/** Its outcome is open: no scan may delete or replace such a proposal. */
+const undecidedPublication = `${runningPublication} OR ${unsettledPublication}`;
 
 export type LocalVersion = Pick<
   CandidateInput,
@@ -340,6 +370,31 @@ async function requireFieldPublication(
   return current;
 }
 
+async function completeFieldPublication(q: Queries, current: Candidate) {
+  const payload = current.details.fieldPublication as { direction: string };
+  const details = {
+    ...current.details,
+    fieldPublication: { ...payload, completed: true },
+  };
+  await q.run(
+    `UPDATE candidates SET state = ${
+      esc(payload.direction === 'accept' ? 'accepted' : 'rejected')
+    },
+    decided_at = now(), details = ${esc(JSON.stringify(details))}
+    WHERE id = ${esc(current.id)}`,
+  );
+}
+
+/** The unsettled proposal, unless it changed or a job is working on it. */
+async function unsettled(q: Queries, expected: Candidate) {
+  const current = await byId(q, expected.id);
+  return current && hasUnsettledPublication(current) &&
+      isDeepStrictEqual(current, expected) &&
+      (await withPublication(q, [current]))[0].publication.state !== 'pending'
+    ? current
+    : undefined;
+}
+
 export function createCandidatesStore(engine: Engine) {
   const accept = (id: string): Promise<CandidateWithPublication> =>
     atomic(engine, (q) => acceptInSlot(q, id));
@@ -379,6 +434,9 @@ export function createCandidatesStore(engine: Engine) {
             throw new PublicationPendingError();
           }
           if (current.state === 'accepted') throw new ProposalChangedError();
+          if (hasUnsettledPublication(current)) {
+            throw new ProposalAppliedError();
+          }
         }
         const candidate = await writeState(q, id, 'rejected');
         return candidate ? (await withPublication(q, [candidate]))[0] : null;
@@ -447,21 +505,45 @@ export function createCandidatesStore(engine: Engine) {
     },
     finishFieldPublication(expected: Candidate, jobId: string): Promise<void> {
       return atomic(engine, async (q) => {
-        const current = await requireFieldPublication(q, expected, jobId);
-        const payload = current.details.fieldPublication as {
-          direction: string;
-        };
-        const details = {
-          ...current.details,
-          fieldPublication: { ...payload, completed: true },
-        };
+        await completeFieldPublication(
+          q,
+          await requireFieldPublication(q, expected, jobId),
+        );
+      });
+    },
+    unsettledFieldPublications(): Promise<Candidate[]> {
+      return engine.exclusive((q) =>
+        read(
+          q,
+          `WHERE entity_type = 'song' AND kind = 'fields'
+          AND ${unsettledPublication} AND NOT ${runningPublication}`,
+        )
+      );
+    },
+    /** The file has the values after all: finish what the failed job began. */
+    recoverFieldPublication(expected: Candidate): Promise<void> {
+      return atomic(engine, async (q) => {
+        const current = await unsettled(q, expected);
+        if (!current) return;
+        await completeFieldPublication(q, current);
+        const [{ jobId }] = await q.all<{ jobId: string }>(
+          'SELECT publication_job_id AS jobId FROM candidates WHERE id = ?',
+          [current.id],
+        );
+        await completeFailedLookup(q, jobId);
+      });
+    },
+    /** The receipt protects nothing any more; the values in it stay readable. */
+    releaseFieldPublication(expected: Candidate): Promise<void> {
+      return atomic(engine, async (q) => {
+        const current = await unsettled(q, expected);
+        if (!current) return;
+        const { stagedFileHash: _, ...receipt } = current.details
+          .fieldPublication as Record<string, unknown>;
+        const details = { ...current.details, fieldPublication: receipt };
         await q.run(
-          `UPDATE candidates SET state = ${
-            esc(payload.direction === 'accept' ? 'accepted' : 'rejected')
-          },
-          decided_at = now(), details = ${
-            esc(JSON.stringify(details))
-          } WHERE id = ${esc(current.id)}`,
+          `UPDATE candidates SET details = ${esc(JSON.stringify(details))}
+          WHERE id = ${esc(current.id)}`,
         );
       });
     },
@@ -554,8 +636,7 @@ export function createCandidatesStore(engine: Engine) {
           AND entity_id = ${esc(songId)} AND kind = 'fields'
           AND source = 'cleanup' AND state = 'open'
           ${suggestion ? `AND image_hash <> ${esc(suggestion.imageHash)}` : ''}
-          AND NOT EXISTS (SELECT 1 FROM lookup_jobs j WHERE j.plugin = 'core.unify'
-            AND j.facts_hash = candidates.id AND j.state IN ('waiting', 'active'))`,
+          AND NOT (${undecidedPublication})`,
         );
         const pending = await read(
           q,
@@ -592,8 +673,7 @@ export function createCandidatesStore(engine: Engine) {
         const missing = `entity_type = 'song' AND kind = 'fields'
           AND source = 'cleanup' AND state = 'open'
           AND NOT EXISTS (SELECT 1 FROM files WHERE files.id = candidates.entity_id)
-          AND NOT EXISTS (SELECT 1 FROM lookup_jobs j WHERE j.plugin = 'core.unify'
-            AND j.facts_hash = candidates.id AND j.state IN ('waiting', 'active'))`;
+          AND NOT (${undecidedPublication})`;
         const rows = await q.all<{ id: string }>(
           `SELECT id FROM candidates WHERE ${missing}`,
         );

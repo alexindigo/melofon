@@ -425,6 +425,15 @@ Deno.test('Tag selection and batch results preserve failures without implying ap
       },
     },
   );
+  const applied = 'This fix is already in the file. Use Undo to take it back.';
+  assertEquals(
+    proposalBatchResults(['a', 'b'], [{
+      id: 'a',
+      proposal: null,
+      error: { code: 'proposal_applied', message: applied },
+    }]),
+    { selected: ['b'], errors: { a: applied } },
+  );
   assertEquals(nextProposalRow(['a', 'b', 'c'], ['a']), 'b');
   assertEquals(nextProposalRow(['a', 'b', 'c'], ['c']), 'a');
   assertEquals(nextProposalRow(['a'], ['a']), 'a');
