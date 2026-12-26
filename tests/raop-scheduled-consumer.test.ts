@@ -1,6 +1,11 @@
 import { assert, assertEquals, assertThrows } from '@std/assert';
 import { createFfiSpawn } from '../src/boots/raop-ffi.ts';
 import { profileFromService } from '../src/boots/airplay-profile.ts';
+import {
+  bindReceiverSocket,
+  type ReceivedDatagram,
+} from './helpers/receiver-sockets.ts';
+import { REQUIRED_QUEUE_BYTES } from './helpers/datagram-queue.ts';
 import { type FakeRaopSession, startFakeRaop } from './helpers/fake-raop.ts';
 import { decodeReceiverAudio, pcmAt } from './helpers/raop-audio-consumer.ts';
 import {
@@ -26,6 +31,48 @@ const endpoints = {
   senderTiming: { address: '127.0.0.1', port: 5002 },
 };
 type Capture = Pick<FakeRaopSession, 'sdp' | 'wire' | 'endpoints'>;
+
+Deno.test('a stalled test still gets every datagram, stamped on arrival', async () => {
+  const received: ReceivedDatagram[] = [];
+  const complete = Promise.withResolvers<void>();
+  const socket = await bindReceiverSocket('127.0.0.1', (datagram) => {
+    if (received.push(datagram) === 1000) complete.resolve();
+  });
+  try {
+    // The effective size, read back from the kernel.
+    assert(socket.queueBytes >= REQUIRED_QUEUE_BYTES);
+    const start = performance.now();
+    // Waiting here stalls this thread while another process sends for 3 s. The
+    // default queue holds 92 of these.
+    const { success, stderr } = new Deno.Command(Deno.execPath(), {
+      args: [
+        'eval',
+        '--no-config',
+        `import dgram from 'node:dgram';
+        const socket = dgram.createSocket('udp4');
+        for (let i = 0; i < 1000; i++) {
+          const data = new Uint8Array(1400);
+          new DataView(data.buffer).setUint16(2, i);
+          await new Promise((done, fail) =>
+            socket.send(data, ${socket.address().port}, '127.0.0.1', (error) =>
+              error ? fail(error) : done()));
+          if (i % 10 === 9) await new Promise((done) => setTimeout(done, 30));
+        }
+        socket.close();`,
+      ],
+    }).outputSync();
+    const resumed = performance.now();
+    assert(success, new TextDecoder().decode(stderr));
+    await complete.promise;
+    assertEquals(
+      received.map(({ data }) => new DataView(data.buffer).getUint16(2)),
+      Array.from({ length: 1000 }, (_, i) => i),
+    );
+    assert(received[0].at > start && received[0].at < resumed);
+  } finally {
+    socket.close();
+  }
+});
 
 function pcm(first = 0, frames = BLOCK): Uint8Array {
   const bytes = new Uint8Array(frames * 4);
