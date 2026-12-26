@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.5.6] - 2026-12-26
+
+**Upgrade now if you run v0.3.0 to v0.5.5.** If Melofon already fails to start with "Failure while replaying WAL file", upgrading is enough: leave `melofon.duckdb` and `melofon.duckdb.wal` where they are, and the server opens with everything that was saved.
+
+### Database lockout after a kill or power cut (#113)
+
+- If Melofon was killed or lost power after a new install or an upgrade, and before its first clean stop, it could not open its database and never started again. A kill at any point, including during the first start or an upgrade, no longer stops the next start.
+- Database setup and upgrades are written to the main file at once instead of waiting next to later changes.
+- If the write-ahead log is damaged and cannot be read, the server logs `database_unreadable` with both file names, changes neither file and exits with status 1.
+
+### Adding songs over the API (#108, #115)
+
+- Admins can upload audio files into a library with `PUT /api/v1/admin/libraries/{id}/files?path=...`. Existing files are never replaced, and repeating an identical upload is safe. The WebUI does not offer this yet.
+
+### Test reliability (#111, #112)
+
+- Playback tests hold the state they read instead of racing it on a busy machine, and the test speakers no longer lose packets when the test process stalls.
+
+[Full changes since 0.5.5](https://github.com/alexindigo/melofon/compare/v0.5.5...v0.5.6)
+
 ## [0.5.5] - 2026-12-25
 
 ### Server freeze after a speaker change (#104)

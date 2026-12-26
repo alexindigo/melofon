@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
-import { createTestHttp } from './helpers/http.ts';
+import { createTestHttp, withinRunningTime } from './helpers/http.ts';
 import { reservePorts } from './helpers/ports.ts';
 
 function serve(handler: (request: Request) => Response | Promise<Response>) {
@@ -12,6 +12,29 @@ function serve(handler: (request: Request) => Response | Promise<Response>) {
   );
   return { server, origin: `http://melofon.home:${port}` };
 }
+
+Deno.test('HTTP hang guard: standing still does not use up its time, running does', async () => {
+  const wall = AbortSignal.timeout(200);
+  await withinRunningTime(200, async (signal) => {
+    const start = performance.now();
+    while (performance.now() - start < 400);
+    // One turn of the timers, the first chance for either to run out.
+    await new Promise((resolve) => setTimeout(resolve));
+    assertEquals([signal.aborted, wall.aborted], [false, true]);
+  });
+  const error = await assertRejects(
+    () =>
+      withinRunningTime(
+        200,
+        (signal) =>
+          new Promise((_, reject) =>
+            signal.addEventListener('abort', () => reject(signal.reason))
+          ),
+      ),
+    DOMException,
+  );
+  assertEquals(error.name, 'TimeoutError');
+});
 
 Deno.test('HTTP readiness: wait for health and a slow response without replaying a mutation', async () => {
   const gate = Promise.withResolvers<void>();
