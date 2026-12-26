@@ -29,6 +29,13 @@ export function createDeadline(ms: number, expire: () => void) {
   };
 }
 
+/**
+ * A client reading an answer gets this many times the limit. The system takes an
+ * answer in large steps: with a steady reader at 20 KB/s, nothing was seen to
+ * move for 42 s, at 100 KB/s for 10 s again and again.
+ */
+const answerTimes = 30;
+
 /** A deadline whose length is already known. */
 export type IdleLimit = (
   expire: () => void,
@@ -42,12 +49,16 @@ export function createBodyIdle(
   async function ms(): Promise<number> {
     return Number(await state?.getTyped(setting) ?? schema.default) * 1000;
   }
+  /** The limit for one transfer; a later change applies to the next one. */
+  async function limit(times = 1): Promise<IdleLimit> {
+    const idle = await ms() * times;
+    return (expire) => deadline(idle, expire);
+  }
   return {
     ms,
-    /** The limit for one transfer; a later change applies to the next one. */
-    async limit(): Promise<IdleLimit> {
-      const idle = await ms();
-      return (expire) => deadline(idle, expire);
-    },
+    /** For a body which a client sends. */
+    limit: () => limit(),
+    /** For an answer which a client reads. */
+    answerLimit: () => limit(answerTimes),
   };
 }

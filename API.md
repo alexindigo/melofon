@@ -3415,6 +3415,11 @@ size, the number of songs being cleaned and free space for twice the file, or fo
 twice `cleanup.maxMegabytes` without a `Content-Length`. A song counts towards
 `cleanup.maxConcurrent` until its response has ended.
 
+Read the response without long pauses. If the server cannot send any more of it
+for 30 times `lookups.bodyIdleSeconds` (5 minutes by default), it gives up the
+song and its place. The client then gets fewer bytes than `Content-Length`, and
+has to send the song again.
+
 | Status and code              | Cause                                                                                                                                                                  |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 400 `invalid_field`          | Invalid `name`, header or change; `details.field` is `name`, `Melofon-Cleanup`, `before`, `after`, a field such as `after.title`, `Content-Length` or `Content-Digest` |

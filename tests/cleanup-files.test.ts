@@ -479,6 +479,43 @@ Deno.test('cleanup files: two unread responses hold both default places', async 
   }
 });
 
+Deno.test('cleanup files: a client that stops reading gives its place back, a slow one does not lose it', async () => {
+  const clock = idleClock();
+  const f = await cleanupFixture({ concurrent: 1, deadline: clock.deadline });
+  try {
+    const unread = await f.send();
+    await refused(f.send(), 'too_many_cleanup_files');
+    // Thirty times the 600 seconds of the setting in this fixture.
+    assertEquals(clock.lengths, [600000, 18000000]);
+    clock.expire();
+    await assertRejects(
+      () => bytesOf(unread.body),
+      DOMException,
+      'stopped being read',
+    );
+    assertEquals(await f.left(), []);
+    const failures = () =>
+      f.logs.lines.map(parseLogfmt).filter((line) =>
+        line.event === 'cleanup_file_failed' && line.code !==
+          'too_many_cleanup_files'
+      ).map((line) => line.code);
+    assertEquals(failures(), ['upload_incomplete']);
+
+    const slow = await f.send();
+    let size = 0;
+    for await (const piece of slow.body) {
+      size += piece.length;
+      await refused(f.send(), 'too_many_cleanup_files');
+    }
+    assertEquals(size, slow.sizeBytes);
+    assertEquals(clock.running(), 0);
+    await (await f.send()).body.cancel();
+    assertEquals(failures(), ['upload_incomplete']);
+  } finally {
+    await f.close();
+  }
+});
+
 Deno.test('cleanup files: private folder and file modes, and exactly the accepted change for the writer', async () => {
   const seen: unknown[] = [];
   const f = await cleanupFixture({

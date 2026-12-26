@@ -1,3 +1,5 @@
+import type { IdleLimit } from './body-idle.ts';
+
 /** Resource cleanup failed, independently of whether delivery also failed. */
 export class ResponseBodyCleanupError extends AggregateError {
   constructor(
@@ -12,11 +14,13 @@ export class ResponseBodyCleanupError extends AggregateError {
   }
 }
 
-/** Own a body through the producer's cleanup, including an unread body. */
+/** Own a body through the producer's cleanup, including an unread body. With
+ * `idle`, it also ends when its next piece is not asked for in time. */
 export function ownResponseBody<T>(
   source: ReadableStream<T>,
   cleanup: () => void | Promise<void> = () => {},
   signal?: AbortSignal,
+  idle?: IdleLimit,
 ) {
   const reader = source.getReader();
   const receipt = Promise.withResolvers<void>();
@@ -35,6 +39,7 @@ export function ownResponseBody<T>(
     if (finishing) return finishing;
     // Install ownership before invoking cancel/cleanup, which can reenter.
     finishing = receipt.promise;
+    unread?.stop();
     signal?.removeEventListener('abort', abort);
     void (async function settle() {
       let originalFailure: { error: unknown } | undefined;
@@ -104,6 +109,10 @@ export function ownResponseBody<T>(
   function abort() {
     void close(signal?.reason).catch(() => {});
   }
+  const unread = idle?.(() => {
+    void close(new DOMException('Answer stopped being read', 'TimeoutError'))
+      .catch(() => {});
+  });
   async function cancel(reason: unknown) {
     try {
       await finish(true, reason);
@@ -128,11 +137,13 @@ export function ownResponseBody<T>(
   const stream = new ReadableStream<T>({
     start(value) {
       controller = value;
+      unread?.start();
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) abort();
     },
     async pull(value) {
       if (finishing) return;
+      unread?.stop();
       let chunk: ReadableStreamReadResult<T>;
       try {
         reading = reader.read();
@@ -151,6 +162,7 @@ export function ownResponseBody<T>(
       if (finishing) return;
       if (!chunk.done) {
         value.enqueue(chunk.value);
+        unread?.start();
         return;
       }
       try {

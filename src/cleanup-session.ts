@@ -469,10 +469,11 @@ export async function createCleanupFiles(options: {
     const changes = validateCleanupChanges(input.changes);
     const length = receiver.length(input.contentLength);
     const digest = receiver.digest(input.contentDigest);
-    const [megabytes, concurrent, idle] = await Promise.all([
+    const [megabytes, concurrent, idle, unread] = await Promise.all([
       state.getTyped('cleanup.maxMegabytes'),
       state.getTyped('cleanup.maxConcurrent'),
       bodyIdle.limit(),
+      bodyIdle.answerLimit(),
     ]);
     const max = Number(megabytes) * 1024 * 1024;
     if (length !== undefined && length > max) {
@@ -501,9 +502,23 @@ export async function createCleanupFiles(options: {
       );
       // The open file still uses disk space, so its place is kept until the
       // response has ended, however it ends.
-      const body = ownResponseBody(file.readable, undefined, signal);
+      let silent = false;
+      const body = ownResponseBody(
+        file.readable,
+        undefined,
+        signal,
+        (expire) =>
+          unread(() => {
+            silent = true;
+            expire();
+          }),
+      );
       deliver({ body: body.stream, sizeBytes, sha256, audioUnchanged: true });
       await body.settled.catch(() => {});
+      // The connection itself ends only when the client reads again or leaves.
+      if (silent) {
+        log.event('cleanup_file_failed', { code: 'upload_incomplete' });
+      }
     } finally {
       active--;
     }
