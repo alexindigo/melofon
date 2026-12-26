@@ -20,6 +20,7 @@ import {
 import type { Notify } from '../notify.ts';
 import { type Log, scopedLog } from '../logging.ts';
 import { createUnify, type UnifyHandler } from '../unify.ts';
+import type { ScanService } from '../scan.ts';
 import {
   type Capability,
   discoverLookups,
@@ -113,6 +114,7 @@ export async function createLookupRunner(options: {
   network?: LookupNetwork;
   log?: Log;
   unify?: UnifyHandler;
+  scan?: Pick<ScanService, 'request'>;
   now?: () => number;
 }) {
   const { store, state } = options;
@@ -123,7 +125,7 @@ export async function createLookupRunner(options: {
     createLibrary(store, undefined, { dataDir: options.dataDir });
   const network = options.network ?? createLookupNetwork({ log, state });
   const unify = options.unify ??
-    createUnify(store, { dataDir: options.dataDir });
+    createUnify(store, { dataDir: options.dataDir, scan: options.scan });
   const declarations = {
     jobTimeoutSeconds: {
       type: 'integer',

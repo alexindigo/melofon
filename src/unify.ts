@@ -3,9 +3,9 @@
 import { constants } from 'node:fs';
 import { Buffer } from 'node:buffer';
 import { access } from 'node:fs/promises';
-import { dirname, extname } from 'node:path';
+import { dirname, extname, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { type IAudioMetadata, parseFile } from 'music-metadata';
+import { parseFile } from 'music-metadata';
 import type { Store } from './store/index.ts';
 import type { Candidate, LocalVersion } from './store/candidates.ts';
 import type { LookupJob } from './store/lookups.ts';
@@ -25,7 +25,7 @@ import { createMedia } from './media.ts';
 import { scopedLog } from './logging.ts';
 import { createReleaseSet, releaseOrThrow } from './releases.ts';
 import { imageHeader } from './image-header.ts';
-import { unchangedTagFacts, writeTags } from './tags.ts';
+import { unchangedFileTags, writeTags } from './tags.ts';
 import {
   createLyrics,
   embeddedLyrics,
@@ -40,6 +40,15 @@ import {
   selectLyricsEntries,
   serializeLyrics,
 } from './lyrics.ts';
+import type { ScanService } from './scan.ts';
+import {
+  assertFieldValues,
+  fieldPublication,
+  fieldPublicationAlreadyWritten,
+  fieldTarget,
+  publicationExpected,
+  publicationValues,
+} from './field-fixes.ts';
 
 export type UnifyHandler = (
   job: LookupJob,
@@ -285,11 +294,6 @@ async function unifyArtistPhoto(
   }
 }
 
-/** Compare every parsed tag, including unknown/native tags, with pictures alone removed. */
-function tagFacts(meta: IAudioMetadata) {
-  return unchangedTagFacts(meta, { picture: true });
-}
-
 function signature(stat: Deno.FileInfo) {
   return [stat.dev, stat.ino, stat.size, stat.mtime?.getTime(), stat.mode];
 }
@@ -340,10 +344,6 @@ export async function materializeLyrics(
   };
 }
 
-function nonLyricsTags(meta: IAudioMetadata) {
-  return unchangedTagFacts(meta, { lyrics: true });
-}
-
 async function unifyLyrics(
   store: Store,
   candidate: Candidate,
@@ -353,6 +353,11 @@ async function unifyLyrics(
   const { song, library, entries } = await materializeLyrics(store, candidate);
   const beforeStat = signature(await Deno.stat(song.path));
   const beforeMeta = await parseFile(song.path);
+  const beforeTags = await unchangedFileTags(
+    song.path,
+    { lyrics: true },
+    beforeMeta,
+  );
   const lyrics = createLyrics(store);
   const limit = await lyrics.maxBytes();
   const texts = entries.map(serializeLyrics);
@@ -514,7 +519,10 @@ async function unifyLyrics(
     }
     const afterMeta = await parseFile(temporary);
     if (
-      !isDeepStrictEqual(nonLyricsTags(afterMeta), nonLyricsTags(beforeMeta))
+      !isDeepStrictEqual(
+        await unchangedFileTags(temporary, { lyrics: true }, afterMeta),
+        beforeTags,
+      )
     ) throw new Error('Tag write changed a non-lyrics tag');
     if (
       !sameLyricsVariants(
@@ -613,17 +621,71 @@ async function unifyLyrics(
 
 export function createUnify(
   store: Store,
-  options: { writeTags?: typeof writeTags; dataDir?: string } = {},
+  options: {
+    writeTags?: typeof writeTags;
+    dataDir?: string;
+    scan?: Pick<ScanService, 'request'>;
+  } = {},
 ): UnifyHandler {
   const media = createMedia();
   const write = options.writeTags ?? writeTags;
   return async (job, signal) => {
     signal.throwIfAborted();
     const candidate = await store.candidates.byId(job.factsHash);
-    if (!candidate || candidate.state === 'rejected') return;
+    if (!candidate) return;
     if (candidate.entityId !== job.entityId) {
       throw new Error('Unify job target differs');
     }
+    if (candidate.kind === 'fields') {
+      const { song, library } = await fieldTarget(store, candidate);
+      const payload = fieldPublication(candidate);
+      if (!payload) throw new Error('Missing durable field publication');
+      let current = candidate;
+      if (!payload.completed) {
+        if (!await fieldPublicationAlreadyWritten(song.path, payload)) {
+          await assertFieldValues(song.path, publicationExpected(payload));
+          await write(song.path, {
+            text: publicationValues(payload),
+            expectedText: publicationExpected(payload),
+            ...(payload.direction === 'revert'
+              ? { restoreText: payload.original }
+              : {}),
+            async beforePublish(stagedFileHash) {
+              signal.throwIfAborted();
+              await inLibrary(song.path, library.path);
+              const live = await store.catalog.getSong(song.id);
+              if (live?.path !== song.path || live.libraryId !== library.id) {
+                throw new Error('Song moved during field publication');
+              }
+              current = await store.candidates.stageFieldPublication(
+                current,
+                job.id,
+                stagedFileHash,
+              );
+            },
+          }, signal);
+        }
+        signal.throwIfAborted();
+        await assertFieldValues(song.path, publicationValues(payload));
+        if (!fieldPublication(current)?.stagedFileHash) {
+          throw new Error(
+            'Field write returned without a staged publication receipt',
+          );
+        }
+        await store.candidates.finishFieldPublication(current, job.id);
+      }
+      // Publication is durable first. A failed request is retried without
+      // rewriting tags; startup scans also see already-published bytes.
+      await options.scan?.request({
+        mode: 'quick',
+        folder: {
+          libraryId: library.id,
+          path: relative(library.path, dirname(song.path)),
+        },
+      });
+      return;
+    }
+    if (candidate.state === 'rejected') return;
     if (candidate.kind === 'lyrics') {
       await unifyLyrics(
         store,
@@ -699,6 +761,11 @@ export function createUnify(
           pictures.length === 1 &&
           await imageHash(pictures[0].data) === candidate.imageHash
         ) continue;
+        const beforeTags = await unchangedFileTags(
+          song.path,
+          { picture: true },
+          beforeMeta,
+        );
         // A long job can encounter a new local picture since its initial
         // snapshot. Save the current version too before replacing this track.
         for (const picture of pictures) {
@@ -728,7 +795,12 @@ export function createUnify(
           throw new Error('Tag write changed afp/1 fingerprint');
         }
         const afterMeta = await parseFile(temporary);
-        if (!isDeepStrictEqual(tagFacts(afterMeta), tagFacts(beforeMeta))) {
+        if (
+          !isDeepStrictEqual(
+            await unchangedFileTags(temporary, { picture: true }, afterMeta),
+            beforeTags,
+          )
+        ) {
           throw new Error('Tag write changed a non-picture tag');
         }
         if (

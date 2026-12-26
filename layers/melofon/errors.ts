@@ -50,6 +50,7 @@ const statuses = {
   not_adopted: 409,
   already_adopted: 409,
   publication_pending: 409,
+  proposal_changed: 409,
   file_exists: 409,
   library_unavailable: 409,
   library_read_only: 409,
@@ -201,6 +202,11 @@ const mappings: Record<string, Record<string, Mapping>> = {
   },
   PublicationPendingError: {
     publication_pending: 'publication_pending',
+  },
+  ProposalChangedError: { proposal_changed: 'proposal_changed' },
+  TagFixLibraryError: { library_read_only: 'library_read_only' },
+  TagFixSelectionError: {
+    invalid_selection: { code: 'invalid_field', field: 'fields' },
   },
   LyricsSelectionError: {
     invalid_selection: {

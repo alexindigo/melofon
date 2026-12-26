@@ -1,0 +1,48 @@
+{
+  "source": "iput 7fb2b3161fad70680b27dbc4a4c8764fe8e25c27 tests/media/tst_cleanup.cpp (GPL-3.0-or-later)",
+  "titles": [
+    [
+      "Deai - Голубой Вагон (на японском языке)",
+      "Deai",
+      "Голубой Вагон (на японском языке)"
+    ],
+    ["@trioSILENZIUM Мы ждём ПЕРЕМЕН!!!.", "", "Мы ждём ПЕРЕМЕН"],
+    [
+      "\"Performer -- THIS IS THE TITLE (Live)!!!\" [Official Video] (Official Music Video) (4K) [4K] 4K-50FPS HD720p 1080p 720p - on Deezer/iTunes #hashtag",
+      "Performer",
+      "This is the title (Live)"
+    ],
+    [
+      "Deai. TITLE NAME (cover) (Live) (French version) (на японском) (feat. Hannah Miyamoto) (contest edit) (extended mix)",
+      "DEAI",
+      "Title name (cover) (Live) (French version) (на японском) (feat. Hannah Miyamoto) (contest edit) (extended mix)"
+    ],
+    ["ДДТ", "", "ДДТ"],
+    ["ZAZ AND ДДТ (Live)", "", "ZAZ and ДДТ (Live)"],
+    ["Три танкиста.", "#МУЗЫКАВМЕСТЕ", "Три танкиста"],
+    ["3n45pdZUlfg", "", ""],
+    ["Song [d9cdLIPERbs]", "", "Song"],
+    ["Song [French version]", "", "Song [French version]"],
+    ["Song [d9cdLIPERbs] live", "", "Song [d9cdLIPERbs] live"]
+  ],
+  "filenames": [
+    ["04 - Artist - Title.mp3", ["Artist"], "Title", "4"],
+    ["12. Artist - Title.mp3", ["Artist"], "Title", "12"],
+    [
+      "Песни нашего века/Татьяна и Сергей Никитины - Александра.mp3",
+      ["Татьяна и Сергей Никитины"],
+      "Александра",
+      null
+    ],
+    ["Сима Чернышёва. Перевал.mp4", ["Сима Чернышёва"], "Перевал", null],
+    ["07 Title.mp3", null, "Title", "7"],
+    ["UC8Ukl6LM3iUMilJhefhdbrg/3n45pdZUlfg.mp4", null, null, null]
+  ],
+  "categories": [
+    "Autos & Vehicles",
+    "People & Blogs",
+    "News & Politics",
+    "Nonprofits & Activism",
+    " ENTERTAINMENT "
+  ]
+}

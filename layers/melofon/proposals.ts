@@ -45,6 +45,42 @@ export function lyricsSelection(body: Record<string, unknown>) {
   return { lyricsEntries };
 }
 
+export function fieldSelection(
+  body: Record<string, unknown>,
+): { fields?: wire.TagField[] } {
+  const { fields } = body;
+  if (fields === undefined) return {};
+  const allowed = [
+    'title',
+    'artists',
+    'album',
+    'albumArtists',
+    'genre',
+    'trackNumber',
+  ];
+  if (
+    !Array.isArray(fields) || !fields.length ||
+    fields.some((field) =>
+      typeof field !== 'string' || !allowed.includes(field)
+    ) ||
+    new Set(fields).size !== fields.length
+  ) {
+    invalidField('fields', 'Expected distinct field names');
+  }
+  return { fields: fields as wire.TagField[] };
+}
+
+export function proposalIds(body: Record<string, unknown>): string[] {
+  const { ids } = body;
+  if (
+    !Array.isArray(ids) || !ids.length || ids.length > 200 ||
+    ids.some((id) => typeof id !== 'string' || !id.length)
+  ) {
+    invalidField('ids', 'Expected 1 to 200 proposal IDs');
+  }
+  return ids;
+}
+
 export async function proposalPayload(
   proposal: Proposal,
   context: HatContext,

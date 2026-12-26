@@ -1,0 +1,395 @@
+import type { TagField } from '../protocol/admin.ts';
+import { hasFeature } from '../protocol/capabilities.ts';
+import { ApiError } from '../protocol/errors.ts';
+import type { ApiResponse } from '../protocol/responses.ts';
+import type { Song } from '../protocol/types.ts';
+import type { Proposal } from './admin-proposals.ts';
+import {
+  proposalError,
+  proposalFieldChecked,
+  proposalFields,
+  tagFix,
+  tagFixCanDecide,
+} from './proposal-fields.ts';
+import type { ProposalFilter, ProposalQuery } from './proposal-query.ts';
+import { createSettingsRead, type SettingsPorts } from './settings-resource.ts';
+import { createState } from './state.ts';
+
+type Page = Omit<ApiResponse<'GET /admin/proposals'>, 'proposals'> & {
+  proposals: Proposal[];
+};
+export interface ReviewResult {
+  id: string;
+  proposal: Proposal | null;
+  error: { code: string; message: string } | null;
+}
+
+export function toggleProposalSelection(
+  selected: string[],
+  id: string,
+  checked: boolean,
+): string[] {
+  return checked
+    ? [...new Set([...selected, id])]
+    : selected.filter((value) => value !== id);
+}
+
+export function proposalBatchResults(
+  selected: string[],
+  results: ReviewResult[],
+) {
+  const successful = new Set(
+    results.filter((item) => item.proposal && !item.error).map((item) =>
+      item.id
+    ),
+  );
+  return {
+    selected: selected.filter((id) => !successful.has(id)),
+    errors: Object.fromEntries(
+      results.filter((item) => item.error).map((item) => [
+        item.id,
+        proposalError(new ApiError(409, item.error!)),
+      ]),
+    ),
+  };
+}
+
+export function nextProposalRow(
+  ids: string[],
+  decided: string[],
+): string | undefined {
+  const last = Math.max(...decided.map((id) => ids.indexOf(id)));
+  return ids.slice(last + 1).find((id) => !decided.includes(id)) ??
+    ids.find((id) => !decided.includes(id)) ?? ids.at(-1);
+}
+
+/** The catalog cancels readers when it invalidates a song batch. That is not
+ * evidence of a missing song. Rejoin its fresh scope; only an actual 404 is
+ * absence, and session/page cancellation must still leave immediately. */
+export async function readProposalSong(
+  song: (id: string, signal?: AbortSignal) => Promise<Song>,
+  id: string,
+  signal: AbortSignal,
+  current: () => boolean,
+): Promise<Song | null> {
+  while (current()) {
+    signal.throwIfAborted();
+    try {
+      return await song(id, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!current()) throw error;
+      if (error instanceof ApiError && error.status === 404) return null;
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw new DOMException('Session changed', 'AbortError');
+}
+
+/** A view-scoped workflow. Page membership stays fixed while decisions refresh
+ * from the server, so a decision cannot shift the following rows under a user. */
+export function createProposalReview(
+  ports: SettingsPorts & {
+    readPage(
+      offset: number,
+      openOnly: boolean,
+      filter: ProposalFilter,
+      signal: AbortSignal,
+    ): Promise<Page>;
+    readOne(id: string, signal?: AbortSignal): Promise<Proposal>;
+    song?(id: string, signal?: AbortSignal): Promise<Song>;
+    decide(
+      proposal: Proposal,
+      decision: 'accept' | 'reject',
+      lyrics?: number[],
+      fields?: TagField[],
+    ): Promise<Proposal>;
+    revert(id: string): Promise<Proposal>;
+    acceptBatch(ids: string[]): Promise<ReviewResult[]>;
+    focus?(id: string): void;
+  },
+  query: ProposalQuery,
+  detailId?: string,
+) {
+  const state = (ports.factory ?? createState)({
+    selected: [] as string[],
+    excluded: {} as Record<string, TagField[]>,
+    expanded: [] as string[],
+    busy: false,
+    errors: {} as Record<string, string>,
+    readOnly: false,
+    readOnlyLibraries: [] as string[],
+  });
+  let ids: string[] | undefined;
+  const known = new Map<string, Proposal>();
+  const generation = ports.api.generation;
+  let active = true;
+  function current() {
+    return active && ports.api.generation === generation;
+  }
+  const resource = createSettingsRead(ports, async function read(signal) {
+    const page = detailId
+      ? {
+        proposals: [await ports.readOne(detailId, signal)],
+        total: 1,
+        offset: 0,
+        limit: 1,
+      }
+      : await ports.readPage(
+        query.offset,
+        query.openOnly,
+        query.filter,
+        signal,
+      );
+    ids ??= page.proposals.map((proposal) => proposal.id);
+    const received = new Map(
+      page.proposals.map((proposal) => [proposal.id, proposal]),
+    );
+    const proposals = await Promise.all(ids.map(async (id) => {
+      try {
+        const proposal = received.get(id) ?? await ports.readOne(id, signal);
+        known.set(id, proposal);
+        return { proposal, unavailable: false };
+      } catch (error) {
+        if (
+          error instanceof ApiError && error.status === 404 && known.has(id)
+        ) {
+          return { proposal: known.get(id)!, unavailable: true };
+        }
+        throw error;
+      }
+    }));
+    const songs = await Promise.all(proposals.map(async ({ proposal }) => {
+      return !tagFix(proposal) || !ports.song ? null : await readProposalSong(
+        ports.song,
+        proposal.entityId,
+        signal,
+        current,
+      );
+    }));
+    if (current()) {
+      const unavailable = proposals.filter((row) => row.unavailable).map((
+        row,
+      ) => row.proposal.id);
+      state.update({
+        selected: state.state.selected.filter((id) =>
+          !unavailable.includes(id) || !!state.state.errors[id]
+        ),
+      });
+    }
+    return {
+      ...page,
+      ids: ids.slice(),
+      rows: Object.fromEntries(proposals.map((proposal, index) => [
+        proposal.proposal.id,
+        { ...proposal, song: songs[index] },
+      ])),
+    };
+  }, (changes) => !!changes.proposals || !!changes.libraries);
+
+  function enabled(): boolean {
+    return hasFeature(ports.server(), 'tag-fixes');
+  }
+  function selectable(): string[] {
+    return (resource.state.data?.ids ?? []).filter((id) => {
+      const proposal = resource.state.data!.rows[id].proposal;
+      return !resource.state.data!.rows[id].unavailable && enabled() &&
+        tagFix(proposal) && tagFixCanDecide(proposal) &&
+        proposalFields(proposal).length > 0;
+    });
+  }
+  function select(id: string, checked: boolean) {
+    if (state.state.busy || checked && !selectable().includes(id)) return;
+    state.update({
+      selected: toggleProposalSelection(state.state.selected, id, checked),
+    });
+  }
+  function selectPage(checked: boolean) {
+    if (!state.state.busy) {
+      state.update({ selected: checked ? selectable() : [] });
+    }
+  }
+  function selectField(id: string, field: TagField, checked: boolean) {
+    if (!state.state.busy) {
+      const previous = state.state.excluded[id] ?? [];
+      state.update({
+        excluded: {
+          ...state.state.excluded,
+          [id]: checked
+            ? previous.filter((value) => value !== field)
+            : [...new Set([...previous, field])],
+        },
+      });
+    }
+  }
+  function excludedFields(id: string) {
+    return state.state.excluded[id] ?? [];
+  }
+  function fieldsExpanded(id: string) {
+    return !!detailId || state.state.expanded.includes(id);
+  }
+  function toggleFields(id: string) {
+    if (!state.state.busy) {
+      state.update({
+        expanded: toggleProposalSelection(
+          state.state.expanded,
+          id,
+          !fieldsExpanded(id),
+        ),
+      });
+    }
+  }
+  function selectedFields(proposal: Proposal) {
+    return proposalFields(proposal).map((item) => item.field).filter((field) =>
+      proposalFieldChecked(proposal, field, excludedFields(proposal.id))
+    );
+  }
+  function libraryKey(id: string) {
+    return resource.state.data?.rows[id]?.proposal.libraryId ?? id;
+  }
+  function readOnlyFor(id: string) {
+    return state.state.readOnlyLibraries.includes(libraryKey(id));
+  }
+  function readOnlyError(error: unknown, ids: string[]) {
+    if (error instanceof ApiError && error.code === 'library_read_only') {
+      state.update({
+        readOnly: true,
+        readOnlyLibraries: [
+          ...new Set([
+            ...state.state.readOnlyLibraries,
+            ...ids.map(libraryKey),
+          ]),
+        ],
+      });
+      return true;
+    }
+    return false;
+  }
+  async function run(
+    action: 'accept' | 'reject' | 'revert',
+    requested: string[],
+    partial = false,
+  ) {
+    if (
+      !current() || state.state.busy || resource.state.error ||
+      !requested.length
+    ) return;
+    if (!enabled() && action !== 'reject') return;
+    const rows = resource.state.data?.rows;
+    if (!rows) return;
+    state.update({ busy: true, errors: {} });
+    const results: ReviewResult[] = [];
+    try {
+      const batched = action === 'accept' && !partial && requested.length > 1
+        ? requested.filter((id) =>
+          !rows[id].unavailable &&
+          selectedFields(rows[id].proposal).length ===
+            proposalFields(rows[id].proposal).length
+        )
+        : [];
+      for (let index = 0; index < batched.length; index += 200) {
+        results.push(
+          ...await ports.acceptBatch(batched.slice(index, index + 200)),
+        );
+      }
+      for (const id of requested.filter((id) => !batched.includes(id))) {
+        try {
+          if (rows[id].unavailable) {
+            throw new ApiError(404, {
+              code: 'not_found',
+              message: 'This suggestion is no longer available.',
+            });
+          }
+          if (
+            action === 'accept' && !selectedFields(rows[id].proposal).length
+          ) {
+            throw new ApiError(400, {
+              code: 'invalid_field',
+              message: 'Choose at least one field.',
+            });
+          }
+          const proposal = action === 'revert'
+            ? await ports.revert(id)
+            : await ports.decide(
+              rows[id].proposal,
+              action,
+              undefined,
+              action === 'accept'
+                ? selectedFields(rows[id].proposal)
+                : undefined,
+            );
+          results.push({ id, proposal, error: null });
+        } catch (error) {
+          if (!current()) return;
+          readOnlyError(error, [id]);
+          results.push({
+            id,
+            proposal: null,
+            error: {
+              code: error instanceof ApiError ? error.code : 'request_failed',
+              message: proposalError(error),
+            },
+          });
+        }
+      }
+      if (!current()) return;
+      const result = proposalBatchResults(state.state.selected, results);
+      for (const item of results) {
+        if (item.error?.code === 'library_read_only') {
+          readOnlyError(new ApiError(409, item.error), [item.id]);
+          delete result.errors[item.id];
+        }
+      }
+      state.update(result);
+      await resource.refresh();
+      if (current()) {
+        const successful = results.filter((item) =>
+          item.proposal && !item.error
+        ).map((item) => item.id);
+        const next = successful.length
+          ? nextProposalRow(ids ?? [], successful)
+          : undefined;
+        if (next) ports.focus?.(next);
+      }
+    } catch (error) {
+      if (current()) {
+        const readOnly = readOnlyError(error, requested);
+        state.update({
+          errors: readOnly ? {} : Object.fromEntries(
+            requested.map((id) => [id, proposalError(error)]),
+          ),
+        });
+      }
+    } finally {
+      if (current()) state.update({ busy: false });
+    }
+  }
+  function dispose() {
+    active = false;
+    resource.dispose();
+  }
+  return {
+    get state() {
+      return state.state;
+    },
+    get read() {
+      return resource.state;
+    },
+    enabled,
+    selectable,
+    select,
+    selectPage,
+    selectField,
+    excludedFields,
+    fieldsExpanded,
+    toggleFields,
+    selectedFields,
+    readOnlyFor,
+    run,
+    refresh: resource.refresh,
+    dispose,
+  };
+}
