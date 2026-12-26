@@ -1,6 +1,8 @@
 // The single DuckDB owner. Public operations own an entire exclusive slot.
 import * as duckdb from '@duckdb/node-api';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { closeSync, fsyncSync, openSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { type Log, scopedLog } from '../logging.ts';
 import { upgradeCandidates } from './candidates.ts';
 import { upgradeUsers } from './users.ts';
@@ -124,22 +126,95 @@ export async function openEngine(
   }
 }
 
+/** A kill while DuckDB writes a new file's headers leaves a file it can never
+ * open. Finish the empty file under another name, then publish it durably. */
+async function createDatabase(
+  conn: duckdb.DuckDBConnection,
+  path: string,
+): Promise<void> {
+  try {
+    await Deno.stat(path);
+    return;
+  } catch (error) {
+    if (!(error instanceof Deno.errors.NotFound)) throw error;
+  }
+  const unfinished = `${path}.new`;
+  try {
+    await Deno.remove(unfinished);
+  } catch (error) {
+    if (!(error instanceof Deno.errors.NotFound)) throw error;
+  }
+  await conn.run(`ATTACH ${esc(unfinished)} AS melofon`);
+  await conn.run('DETACH melofon');
+  await Deno.rename(unfinished, path);
+  const directory = openSync(dirname(path), 'r');
+  try {
+    fsyncSync(directory);
+  } finally {
+    closeSync(directory);
+  }
+}
+
+/** Attach the file to an in-memory instance instead of opening it directly.
+ * DuckDB replays the WAL while it opens a file, and replaying an ALTER on a
+ * table with a computed default (nextval, current_timestamp) needs a default
+ * database, which a directly opened file does not have yet. */
+async function attachDatabase(
+  conn: duckdb.DuckDBConnection,
+  path: string,
+  log: Log,
+): Promise<void> {
+  await createDatabase(conn, path);
+  try {
+    await conn.run(`ATTACH ${esc(path)} AS melofon`);
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('replaying WAL')) {
+      log.event('database_unreadable', {
+        database: path,
+        wal: `${path}.wal`,
+        error,
+      });
+    }
+    throw error;
+  }
+  await conn.run('USE melofon');
+}
+
+/** Open the household's database, replaying whatever a kill left in its WAL. */
+export async function openDatabase(
+  dataDir: string,
+  log: Log,
+): Promise<
+  { instance: duckdb.DuckDBInstance; conn: duckdb.DuckDBConnection }
+> {
+  await Deno.mkdir(dataDir, { recursive: true });
+  const path = `${dataDir}/melofon.duckdb`;
+  const instance = await duckdb.DuckDBInstance.create(':memory:', {
+    // Large queries spill beside the database, not into the working directory.
+    temp_directory: `${path}.tmp`,
+  });
+  let conn: duckdb.DuckDBConnection | undefined;
+  try {
+    conn = await instance.connect();
+    await attachDatabase(conn, path, log);
+    return { instance, conn };
+  } catch (error) {
+    try {
+      conn?.closeSync();
+    } finally {
+      instance.closeSync();
+    }
+    throw error;
+  }
+}
+
 async function openNativeEngine(
   dataDir: string,
   opts: { debugLogQueries?: boolean; log?: Log },
   heartbeat: Disposable,
 ): Promise<Engine> {
-  await Deno.mkdir(dataDir, { recursive: true });
-  const instance = await duckdb.DuckDBInstance.create(
-    `${dataDir}/melofon.duckdb`,
-  );
-  let conn: duckdb.DuckDBConnection;
-  try {
-    conn = await instance.connect();
-  } catch (error) {
-    instance.closeSync();
-    throw error;
-  }
+  const log = opts.log ?? scopedLog('db');
+  const { instance, conn } = await openDatabase(dataDir, log);
   // Bind to the unmodified connection: runAndReadAll internally calls this.run.
   // Instrument external entries only, not that driver-internal recursion.
   const queries = {
@@ -256,10 +331,13 @@ async function openNativeEngine(
       await upgradeNowPlaying(q);
       await upgradeHatData(q, schema);
       await initializeCatalogRevision(q);
-      return await migrate(q);
+      const conflicts = await migrate(q);
+      // Schema changes never wait in the WAL next to the household's writes.
+      await q.run('CHECKPOINT');
+      return conflicts;
     });
     for (const userId of conflicts) {
-      (opts.log ?? scopedLog('db')).event('user_name_collision', { userId });
+      log.event('user_name_collision', { userId });
     }
   } catch (error) {
     await close();
