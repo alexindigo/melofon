@@ -43,8 +43,14 @@ void raop_player_end(struct raop_player *, uint64_t target, struct raop_marker_r
 int raop_player_compatibility_silence(struct raop_player *, uint64_t source);
 int raop_player_source(struct raop_player *, uint64_t source, struct raop_source_snapshot *);
 int raop_player_range(struct raop_player *, uint64_t index, struct raop_range_snapshot *);
+/* What the required sessions (attachment=0) or one session have covered. Serves
+ * receipts and drain, so a session without a schedule withholds the answer. */
 void raop_transport_progress(uint64_t stream_id, uint64_t attachment, uint64_t now_ns,
                                struct raop_progress_snapshot *);
+/* Where the stream is being presented: the slowest session which has a schedule.
+ * One which is still joining neither plays nor holds the others back. */
+void raop_transport_position(uint64_t stream_id, uint64_t now_ns,
+                             struct raop_progress_snapshot *);
 /* Earliest input deadline of an incomplete/next packet, including receiver lead.
  * Zero means no established healthy schedule yet. Loop thread only. */
 uint64_t raop_transport_input_deadline(uint64_t stream_id);
