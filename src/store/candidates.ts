@@ -448,6 +448,23 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
         return winner;
       });
     },
+    /** The strongest open cover proposal of each album which has one. */
+    strongestOpenCovers(
+      albumIds: readonly string[],
+    ): Promise<Map<string, Candidate>> {
+      if (albumIds.length === 0) return Promise.resolve(new Map());
+      return engine.exclusive(async (q) =>
+        new Map(
+          (await read(
+            q,
+            `WHERE entity_type = 'album' AND kind = 'cover' AND ${strongOpen}
+            AND entity_id IN (${albumIds.map(esc).join(', ')})
+            QUALIFY row_number() OVER (PARTITION BY entity_id
+              ORDER BY ${strongestOrder}) = 1`,
+          )).map((candidate) => [candidate.entityId, candidate]),
+        )
+      );
+    },
     setState(id: string, state: CandidateState): Promise<Candidate | null> {
       return engine.exclusive((q) => writeState(q, id, state));
     },

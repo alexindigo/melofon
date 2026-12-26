@@ -45,7 +45,7 @@ export default function (request: HatRequest, context: HatContext) {
       { expectedVersion: version, expectedCurrentEntryId: current },
       source(request, context),
     );
-    const media = await playbackMediaOptions(context);
+    const media = await playbackMediaOptions(context, [entry]);
     return {
       entry: await queueEntryPayload(entry, finalPosition, media),
     } satisfies SentResponse<'PATCH /players/{id}/queue/items/{entryId}'>;

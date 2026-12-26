@@ -86,7 +86,8 @@ export function createSessionsStore(engine: Engine) {
       intervalMs: number,
       touch = true,
     ) {
-      return atomic(engine, async (q) => {
+      // One slot, and at most one write: nothing for a transaction to join.
+      return engine.exclusive(async (q) => {
         const row = (await q.all<StoredSession>(
           `SELECT ${fields} FROM sessions WHERE key_hash = ${esc(keyHash)}`,
         ))[0];
