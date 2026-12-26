@@ -274,7 +274,8 @@ export async function fieldPublicationOutcome(
  * proposal has the only copy of the earlier values. Scans, dismissal and undo
  * settle it here first. Written: finish it, so that Undo is there. Unwritten:
  * drop the receipt, it is an ordinary failure. Otherwise nothing can be undone
- * now and it stays as it is, unless the user puts the open proposal away.
+ * now and it stays as it is, unless the user puts the proposal away. That works
+ * for a dismissed one that was tried again too, but never for an applied one.
  *
  * An answer counts only for the attempt that was looked at. When a retry came
  * in between, the file is looked at again. */
@@ -301,7 +302,8 @@ export async function settleFieldPublication(
     if (outcome === 'written') {
       if (await store.candidates.recoverFieldPublication(seen)) return outcome;
     } else if (
-      outcome === 'unwritten' || putAway && seen.candidate.state === 'open'
+      outcome === 'unwritten' ||
+      putAway && seen.candidate.state !== 'accepted'
     ) {
       if (await store.candidates.releaseFieldPublication(seen)) return outcome;
     } else return outcome;

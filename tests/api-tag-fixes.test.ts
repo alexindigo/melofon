@@ -1251,3 +1251,114 @@ Deno.test('API tag fixes: a missing song file and a missing folder are tried aga
     assertEquals([publication.state, publication.attempts], ['pending', 1]);
   }
 });
+
+/** A dismissed fix is applied again, and that save fails too, right before or
+ * right after the file is replaced. */
+async function lateReaccept(when: 'before_swap' | 'after_swap') {
+  const late = await lateFailure('before_swap');
+  const candidates = late.f.store.candidates;
+  const { stageFieldPublication, finishFieldPublication } = candidates;
+  try {
+    await json(await late.post('reject'));
+    if (when === 'before_swap') {
+      candidates.stageFieldPublication = async (...args) => {
+        await stageFieldPublication(...args);
+        throw new Error('injected failure before the swap');
+      };
+    } else {
+      candidates.finishFieldPublication = () =>
+        Promise.reject(new Error('injected failure after the swap'));
+    }
+    await json(await late.post('accept'));
+    await eventually(async () =>
+      (await late.read()).publication.state === 'failed'
+    );
+    assertEquals((await late.read()).state, 'rejected');
+    assertEquals(await late.title(), [
+      when === 'after_swap' ? 'Song' : 'Artist - Song',
+    ]);
+    return late;
+  } catch (error) {
+    await late.close();
+    throw error;
+  } finally {
+    Object.assign(candidates, {
+      stageFieldPublication,
+      finishFieldPublication,
+    });
+  }
+}
+
+for (const when of ['before_swap', 'after_swap'] as const) {
+  Deno.test(`API tag fixes: a dismissed fix that failed again (${when}) can be put away after another edit`, async () => {
+    const late = await lateReaccept(when);
+    try {
+      const receipt = async () =>
+        (await late.read()).details.fieldPublication as {
+          original: { values: unknown };
+          after: unknown;
+        };
+      const { original, after } = await receipt();
+      await writeTags(late.path, { text: { title: ['My own title'] } });
+      await late.scan.run();
+      const { proposal } = await json(await late.post('reject'));
+      assertEquals(proposal.state, 'rejected');
+      await json(await late.post('reject'));
+      assertEquals(await late.title(), ['My own title']);
+      // What the file had, and was to get, stays on record.
+      assertEquals((await receipt()).original, original);
+      assertEquals((await receipt()).after, after);
+    } finally {
+      await late.close();
+    }
+  });
+}
+
+Deno.test('API tag fixes: a dismissed fix that is in the file after all offers Undo instead', async () => {
+  const late = await lateReaccept('after_swap');
+  try {
+    await error(await late.post('reject'), 409, 'proposal_applied');
+    const fix = await late.read();
+    assertEquals([fix.state, fix.publication.state], ['accepted', 'none']);
+    await late.undo();
+  } finally {
+    await late.close();
+  }
+});
+
+Deno.test('API tag fixes: a dismissed fix that failed again can be put away when its song is gone', async () => {
+  const late = await lateReaccept('before_swap');
+  try {
+    await Deno.remove(late.path);
+    await error(await late.post('reject'), 409, 'library_unavailable');
+    await late.scan.run();
+    await json(await late.post('reject'));
+    assertEquals((await late.read()).state, 'rejected');
+  } finally {
+    await late.close();
+  }
+});
+
+Deno.test('API tag fixes: an applied fix keeps its record when Undo failed and the tags were edited', async () => {
+  const late = await lateFailure('after_swap');
+  const candidates = late.f.store.candidates;
+  const { finishFieldPublication } = candidates;
+  try {
+    await late.scan.run();
+    candidates.finishFieldPublication = () =>
+      Promise.reject(new Error('injected failure after the undo'));
+    await json(await late.post('revert'));
+    await eventually(async () =>
+      (await late.read()).publication.state === 'failed'
+    );
+    candidates.finishFieldPublication = finishFieldPublication;
+    await writeTags(late.path, { text: { title: ['My own title'] } });
+    const before = await late.read();
+    assertEquals(before.state, 'accepted');
+    await error(await late.post('reject'), 409, 'proposal_changed');
+    assertEquals(await late.read(), before);
+  } finally {
+    candidates.finishFieldPublication = finishFieldPublication;
+    await late.close();
+  }
+});
