@@ -152,12 +152,15 @@
   .speaker-room > .icon {
     color: var(--accent);
   }
+  :is(.now-playing-compact, .now-playing-expanded) .range-control {
+    --range-track: var(--track-glass);
+  }
   .speaker-level {
     text-align: end;
   }
   .speaker-issue {
     grid-column: 2 / -1;
-    color: var(--danger);
+    color: var(--danger-glass);
   }
   .room-link[aria-pressed='true'] {
     color: var(--accent);
@@ -199,7 +202,7 @@
     pointer-events: none;
   }
   .stage-glint {
-    stop-color: var(--bg-canvas);
+    stop-color: var(--glass-glint);
   }
   .stage-blue {
     stop-color: var(--glass-card-highlight);

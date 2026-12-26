@@ -349,6 +349,7 @@
     min-block-size: var(--control-size);
     border: 1px solid var(--border-control);
     border-radius: var(--radius-control);
+    background: var(--bg-canvas);
     padding-inline: var(--space-2);
   }
   .song-table {
@@ -412,6 +413,7 @@
     padding-inline: 12px;
     border: 1px solid var(--border-control);
     border-radius: var(--radius-control);
+    background: var(--bg-canvas);
   }
   @container library (width >= 1120px) {
     .album-card,

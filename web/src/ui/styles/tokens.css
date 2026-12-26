@@ -9,9 +9,12 @@
     --bg-row-alt: #f6f8fc;
     --bg-row-active: #e3eefc;
     --bg-surface-hover: #eaf2fd;
+    --bg-surface: #ffffff;
+    --bg-video: #0f223d;
     --fg-primary: #0f223d;
     --fg-secondary: #475a73;
     --fg-applied: #596b82;
+    --fg-placeholder: #757575;
     --accent: #166ee0;
     --accent-strong: #0f223d;
     --border-subtle: #dce6f2;
@@ -20,12 +23,17 @@
     --glass-expanded-bg: #cbe6f9;
     --glass-card-highlight: rgba(130, 198, 248, 0.42);
     --glass-edge: rgba(255, 255, 255, 0.72);
+    --glass-glint: #ffffff;
+    --danger-glass: #b82323;
+    --track-glass: #73859b;
     /* Glass metadata only. Provisional pending user review. */
     --fg-glass-secondary: #344c68;
     --space-2: 0.5rem;
     --space-6: 1.5rem;
     --border-control: #73859b;
+    --range-knob: #ffffff;
     --drawer-backdrop: rgba(15, 34, 61, 0.35);
+    --shadow-surface: rgba(15, 34, 61, 0.16);
     --sidebar-width: 224px;
     --shell-gutter: 24px;
     --nav-pad: 12px;
