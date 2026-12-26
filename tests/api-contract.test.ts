@@ -152,6 +152,13 @@ Deno.test('API contract: every JSON answer of a handler needs its own check', ()
       const rows = list.map((id) => { return { id }; });
       return { rows } satisfies ${type};
     }`,
+    'return type': `export default function (): ${type} { return { a: 1 }; }`,
+    'arrow return type':
+      `export default async (): Promise<${type}> => ({ a: 1 });`,
+    'returned name': `export default function () {
+      const body: ${type} = { a: 1 };
+      return body;
+    }`,
     'no content': `export default () => new Response(null, { status: 204 });`,
   };
   for (const [name, source] of Object.entries(checked)) {
@@ -164,6 +171,10 @@ Deno.test('API contract: every JSON answer of a handler needs its own check', ()
     'untyped name':
       `const b = { b: 1 }; if (x) return Response.json(b); ${good}`,
     'other type': `if (x) return Response.json({ b: 1 } satisfies B); ${good}`,
+    'reused name': `const c: ${type} = { a: 1 };
+      if (x) { const c = { b: 1 }; return Response.json(c); } ${good}`,
+    'returned name': `const b = { b: 1 }; if (x) return b; ${good}`,
+    'returned other type': `if (x) return { b: 1 } satisfies B; ${good}`,
     'core object': `if (x) return core(async () => ({ b: 1 })); ${good}`,
     'core body':
       `if (x) return core(async () => { return { b: 1 }; }); ${good}`,

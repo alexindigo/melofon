@@ -15,6 +15,10 @@ Deno.test('queued scopes drop what no longer exists and never widen to everythin
     assertEquals(await currentScanScopes([gone, kept, removed], sources), [
       kept,
     ]);
+    assertEquals(
+      await currentScanScopes([{ libraries: ['b', 'a'] }], sources),
+      [{ libraries: ['a'] }],
+    );
     const none = await currentScanScopes([gone, removed], sources);
     assertEquals(none, []);
     const targets = scanTargets({ scopes: none }, sources);

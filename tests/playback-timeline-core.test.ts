@@ -833,7 +833,7 @@ test('future bindings cannot escape the primary stream or epoch', async () => {
   }
 });
 
-for (const edit of ['remove', 'move', 'repeat', 'consume', 'insert'] as const) {
+for (const edit of ['remove', 'move', 'repeat', 'insert'] as const) {
   test(`accepted future ${edit} shares atomic cutoff and joined reanchor`, async () => {
     const captured = Promise.withResolvers<void>(),
       ready = Promise.withResolvers<void>();
@@ -872,8 +872,6 @@ for (const edit of ['remove', 'move', 'repeat', 'consume', 'insert'] as const) {
         ? f.playback.queueMove(b.source.entryId, 2)
         : edit === 'repeat'
         ? f.playback.setRepeat('single')
-        : edit === 'consume'
-        ? f.playback.setConsume(true)
         : f.playback.queueAddSources([media], { where: 'next' });
       let settled = false;
       const mutation = Promise.resolve(result).then(() => {
@@ -906,6 +904,171 @@ for (const edit of ['remove', 'move', 'repeat', 'consume', 'insert'] as const) {
     } finally {
       captured.resolve();
       ready.resolve();
+      await f.close();
+    }
+  });
+}
+/** Fences like the native sink: a position 300 ms into the fenced source. */
+function fencingSink(outcome: 'captures' | 'rejects' | 'has no cutoff') {
+  const fenced: TimelineSource[] = [];
+  const sink: PlaybackSink = {
+    cutoff: () => null,
+    reanchor(mapping, commit) {
+      fenced.push(mapping);
+      return Promise.resolve().then(() => {
+        if (outcome === 'rejects') throw new Error('native fence fault');
+        if (outcome === 'has no cutoff') return;
+        commit({
+          ...mapping,
+          nextEpoch: mapping.epoch + 1n,
+          admittedNs: 99n,
+          progress: {
+            ...mapping,
+            capturedNs: 99n,
+            sourceFrames: 13230n,
+            status: 'scheduled',
+            error: 'none',
+          },
+        });
+      });
+    },
+  };
+  return { sink, fenced };
+}
+/** While playing, the current song has a live reader or one can be opened. */
+function assertAudioOwner(f: Awaited<ReturnType<typeof core>>) {
+  const { state, current, generation } = f.playback.playerView();
+  if (state !== 'play') return;
+  if (f.playback.sourcePlanView().playing) return;
+  assert(
+    f.playback.openSource(current!.id, generation),
+    'playing always has an owner for its audio',
+  );
+}
+
+for (const song of ['first', 'following'] as const) {
+  for (const outcome of ['captures', 'rejects', 'has no cutoff'] as const) {
+    test(`an edit of accepted input never leaves the ${song} song playing without audio when the sink ${outcome}`, async () => {
+      const { sink, fenced } = fencingSink(outcome);
+      const f = await core({ sink });
+      try {
+        let playing = { source: f.primary, mapping: f.mapping };
+        if (song === 'following') {
+          // Bound ahead while the first song played, then started by itself.
+          playing = await f.next();
+          f.sealed(f.primary);
+          await f.complete(f.primary, f.mapping);
+        }
+        const future = await f.next(playing.source);
+        f.sealed(future.source);
+        await f.playback.queueRemove(future.source.entryId);
+        assertEquals(fenced, [playing.mapping]);
+        const view = f.playback.playerView();
+        assertEquals(view.current?.id, playing.source.entryId);
+        assertEquals(view.state, outcome === 'captures' ? 'play' : 'pause');
+        if (outcome === 'captures') assertEquals(view.itemProgressMs, 300);
+        assertAudioOwner(f);
+      } finally {
+        await f.close();
+      }
+    });
+  }
+}
+test('an edit behind an accepted successor waits until that successor plays', async () => {
+  const { sink, fenced } = fencingSink('captures');
+  const f = await core({ sink });
+  try {
+    const b = await f.next();
+    assert(f.playback.overlapSource(b.source, 221n));
+    f.sealed(f.primary);
+    const c = await f.next(b.source);
+    f.sealed(b.source);
+    f.sealed(c.source);
+    const { generation } = f.playback.playerView();
+    await f.playback.queueRemove(c.source.entryId);
+    // Putting an equal song back does not make the old input valid again.
+    await f.playback.queueAddSources([media]);
+    assertEquals(fenced, []);
+    assertEquals(f.playback.playerView().generation, generation);
+    assertEquals(f.primary.signal.aborted, false);
+    assertEquals(b.source.signal.aborted, false);
+    assert(c.source.signal.aborted);
+    await f.complete(f.primary, f.mapping);
+    await until(() => f.playback.playerView().itemProgressMs === 305);
+    assertEquals(fenced, [b.mapping]);
+    assertEquals(f.playback.playerView().current?.id, b.source.entryId);
+    assertEquals(f.playback.playerView().state, 'play');
+    assertAudioOwner(f);
+  } finally {
+    await f.close();
+  }
+});
+test('Play restarts a playing song which lost its input, and only then', async () => {
+  const f = await core();
+  try {
+    f.playback.sourceProgress(f.primary, {
+      ...f.mapping,
+      capturedNs: 1n,
+      sourceFrames: 13230n,
+      status: 'scheduled',
+      error: 'none',
+    });
+    const { generation } = f.playback.playerView();
+    await f.playback.play();
+    assertEquals(f.playback.playerView().generation, generation);
+    assertEquals(f.primary.signal.aborted, false);
+    f.playback.cancelSource(f.primary);
+    await f.playback.play();
+    const view = f.playback.playerView();
+    assertEquals(
+      [view.state, view.generation, view.itemProgressMs],
+      ['play', generation + 1, 300],
+    );
+    assertEquals(
+      f.playback.openSource(f.primary.entryId, view.generation)?.startMs,
+      300,
+    );
+  } finally {
+    await f.close();
+  }
+});
+test('removing the accepted successor replaces it at once despite a stale tail', async () => {
+  const { sink, fenced } = fencingSink('captures');
+  const f = await core({ sink });
+  try {
+    const b = await f.next();
+    f.sealed(f.primary);
+    const c = await f.next(b.source);
+    f.sealed(b.source);
+    f.sealed(c.source);
+    await f.playback.queueRemove(c.source.entryId);
+    assertEquals(fenced, []);
+    await f.playback.queueRemove(b.source.entryId);
+    assertEquals(fenced, [f.mapping]);
+    assertEquals(f.playback.playerView().current?.id, f.primary.entryId);
+    assertAudioOwner(f);
+  } finally {
+    await f.close();
+  }
+});
+for (const mode of ['consume', 'repeat'] as const) {
+  test(`${mode} which keeps the next song leaves its accepted input alone`, async () => {
+    const { sink, fenced } = fencingSink('captures');
+    const f = await core({ sink });
+    try {
+      const b = await f.next();
+      f.sealed(f.primary);
+      f.sealed(b.source);
+      if (mode === 'consume') await f.playback.setConsume(true);
+      else await f.playback.setRepeat('all');
+      assertEquals(fenced, []);
+      await f.complete(f.primary, f.mapping);
+      assertEquals(f.playback.sourcePlanView().playing, b.source);
+      assertEquals(
+        f.playback.queueView().items.map(({ id }) => id),
+        mode === 'consume' ? [2, 3] : [1, 2, 3],
+      );
+    } finally {
       await f.close();
     }
   });
