@@ -331,6 +331,21 @@ Deno.test('library upload API: permissions, validation and result codes preserve
       'invalid_field',
       'path',
     );
+    for (const path of ['%FF.mp3', '%ED%A0%80.mp3', 'a/%C3.mp3']) {
+      await error(
+        await f.request(f.url('') + path, {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${f.credential}`,
+            Origin: f.origin,
+          },
+          body: bytes,
+        }),
+        400,
+        'invalid_field',
+        'path',
+      );
+    }
     await error(await f.put('song.txt', bytes), 415, 'unsupported_media_type');
     await error(
       await f.put('song.mp3', new TextEncoder().encode('not audio')),

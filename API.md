@@ -2748,9 +2748,10 @@ existing file. Different bytes at that path return 409 `file_exists`; this
 operation never replaces an existing file.
 
 `path` is relative to the selected library root and uses `/` separators.
+Percent-encode it as UTF-8; an unencoded `+` means a space, as in any query.
 Unicode spelling is preserved. Empty segments, dot-prefixed segments
-(including `.` and `..`), controls, NUL, backslashes, symlinks and segments
-over 255 UTF-8 bytes are rejected with 400 `invalid_field`,
+(including `.` and `..`), controls, NUL, backslashes, symlinks, invalid UTF-8,
+segments over 255 UTF-8 bytes and paths too long for the filesystem are rejected with 400 `invalid_field`,
 `details.field: "path"`. The scanner's supported extensions are MP3, FLAC,
 M4A, OGG, OPUS, WAV, MP4, MKV, WEBM and M4V (case-insensitive); the received
 file must contain audio. Unsupported files return 415 `unsupported_media_type`.
@@ -2760,14 +2761,15 @@ with an exclusive hard link. It syncs the file and the destination directory
 chain before acknowledging publication where the filesystem supports syncing
 directories. It never falls back to an overwrite-capable rename. Interrupted
 or cancelled requests remove their temporary parts; startup collects leftover
-parts after a crash.
+parts after a crash. A refused upload also removes the folders it created.
 
 If library storage becomes inaccessible or read-only, cleanup failures are
 logged and deferred until a later cleanup after access recovers. They do
 not stop other libraries or replace an upload's original error.
 
 Missing library: 404 `not_found`. Offline or inaccessible library, or a
-filesystem that cannot publish exclusively: 409 `library_unavailable`.
+filesystem that cannot publish exclusively: 409 `library_unavailable`. So is
+a library whose folder is a symlink or was changed during the upload.
 Unwritable library/destination folder: 409 `library_read_only`. Interrupted,
 empty or length/digest-mismatched body: 400 `upload_incomplete`. A malformed
 digest header gives 400 `invalid_field` with `details.field: "Content-Digest"`.
@@ -2777,9 +2779,10 @@ gives 429 `too_many_uploads`. Full storage gives 507 `storage_full`.
 
 A successful upload requests a quick scan of its destination folder.
 Uploads finishing during another scan merge into the queued scan. The
-upload response has no song ID: IDs are assigned by the scanner. Wait for
-the `libraries` event, then look up the song by its returned library ID and
-relative path in the songs API.
+upload response has no song ID: IDs are assigned by the scanner. Find the song
+by its `path` in the `songs` of `GET /api/v1/folders` with the returned library
+ID and the parent folder as `path`. The scan can finish before this response
+arrives, so look first, then again after each `libraries` event.
 
 ```ts
 type ScanScope = {

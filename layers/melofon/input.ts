@@ -15,6 +15,18 @@ export function queryFields(
   return params;
 }
 
+/** Whether a query's percent-encoding is valid UTF-8. URLSearchParams would
+ * silently replace invalid bytes, giving another value than the one sent. */
+export function wellFormedQuery(search: string): boolean {
+  try {
+    // A % that starts no byte is literal text to URLSearchParams too.
+    decodeURIComponent(search.replace(/%(?![0-9a-f]{2})/gi, '%25'));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function fields(context: HatContext, allowed: string[]) {
   const body = context.state.json;
   const unknown = Object.keys(body).find((key) => !allowed.includes(key));
