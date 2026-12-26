@@ -20,6 +20,34 @@ function barrier() {
   return { entered, released };
 }
 
+/** Capture the next intervals of exactly `ms`, to fire them by hand. */
+function captureIntervals(ms: number) {
+  const { setInterval, clearInterval } = globalThis;
+  const captured = new Map<unknown, { tick(): void; cleared: boolean }>();
+  globalThis.setInterval = ((
+    callback: (...args: unknown[]) => void,
+    delay: number,
+    ...args: unknown[]
+  ) => {
+    if (delay !== ms) return setInterval(callback, delay, ...args);
+    // A real but silent timer keeps the caller's handle valid.
+    const id = setInterval(() => {}, 2 ** 31 - 1);
+    captured.set(id, { tick: () => callback(...args), cleared: false });
+    return id;
+  }) as typeof globalThis.setInterval;
+  globalThis.clearInterval = (id) => {
+    const interval = captured.get(id);
+    if (interval) interval.cleared = true;
+    clearInterval(id);
+  };
+  return {
+    all: () => [...captured.values()],
+    [Symbol.dispose]() {
+      Object.assign(globalThis, { setInterval, clearInterval });
+    },
+  };
+}
+
 for (const entry of ['run', 'request'] as const) {
   Deno.test(`scan finish: late ${entry} runs its own scope and old cleanup preserves the new launch`, async () => {
     const f = await authFixture();
@@ -114,10 +142,11 @@ Deno.test('scan progress: live HTTP fields, throttled socket events, OwnTone upd
   });
   let socket: WebSocket | undefined;
   const gate = barrier();
-  const events: { names: string[]; at: number }[] = [];
-  const stop = f.notify!.subscribe((names) =>
-    events.push({ names, at: performance.now() })
-  );
+  const events: string[][] = [];
+  const stop = f.notify!.subscribe((names) => events.push(names));
+  const emitted = (name: string) =>
+    events.filter((names) => names.includes(name)).length;
+  const now = Date.now;
   try {
     await f.write('A', 'one.mp3', 'One');
     await f.write('A', 'two.mp3', 'Two');
@@ -133,7 +162,9 @@ Deno.test('scan progress: live HTTP fields, throttled socket events, OwnTone upd
     await until(() => frames.some((v) => v.type === 'hello'));
     events.length = 0;
     frames.length = 0;
+    const socketScans = () => frames.filter((v) => v.events?.scans).length;
     hold = gate;
+    using intervals = captureIntervals(1000);
     const requestedAtMs = Date.now();
     const response = await f.json('/api/v1/admin/scans', 'POST', {
       mode: 'full',
@@ -170,16 +201,19 @@ Deno.test('scan progress: live HTTP fields, throttled socket events, OwnTone upd
       return r.json();
     };
     assertEquals((await ownStatus()).updating, true);
-    await sleep(2200);
+    // The files read so far announced nothing: only the start and each tick do.
+    assertEquals(intervals.all().length, 1);
+    const [progress] = intervals.all();
+    for (let sent = 1; sent <= 3; sent++) {
+      if (sent > 1) progress.tick();
+      assertEquals(emitted('scan'), sent);
+      await until(() => socketScans() === sent);
+    }
+    Date.now = () => now() + 2000;
     const later = (await f.getApi('admin/scans/current')).scan;
     assert(later.elapsedMs >= during.elapsedMs + 2000);
-    const inFlightEvents = events.filter((e) => e.names.includes('scan'));
-    assert(inFlightEvents.length >= 3);
-    for (let i = 1; i < inFlightEvents.length; i++) {
-      assert(inFlightEvents[i].at - inFlightEvents[i - 1].at >= 900);
-    }
-    assert(frames.some((v) => v.events?.scans));
-    assertEquals(events.filter((e) => e.names.includes('update')).length, 1);
+    Date.now = now;
+    assertEquals(emitted('update'), 1);
     gate.released.resolve();
     const ended = await f.idle();
     assertEquals([
@@ -191,11 +225,12 @@ Deno.test('scan progress: live HTTP fields, throttled socket events, OwnTone upd
     assertEquals(ended.phase, 'publishing');
     assertEquals(ended.queued, null);
     assertEquals((await ownStatus()).updating, false);
-    assertEquals(events.filter((e) => e.names.includes('update')).length, 2);
-    await until(() =>
-      frames.filter((v) => v.events?.scans).length >= inFlightEvents.length + 1
-    );
+    assertEquals(emitted('update'), 2);
+    assertEquals(emitted('scan'), 4, 'the end adds exactly one event');
+    assert(progress.cleared);
+    await until(() => socketScans() === 4);
   } finally {
+    Date.now = now;
     gate.released.resolve();
     stop();
     if (socket) {
@@ -290,6 +325,50 @@ Deno.test('merged scan requests: exactly one full follow-up and exact disjoint f
     const titles = (await f.songs()).map((s: { title: string }) => s.title)
       .sort();
     assertEquals(titles, ['B', 'Changed One', 'Changed Two', 'Outside']);
+  } finally {
+    gate.released.resolve();
+    await f.close();
+  }
+});
+
+Deno.test('merged scan requests: a folder removed before its turn does not stop the others', async () => {
+  let hold: ReturnType<typeof barrier> | undefined;
+  const f = await scanFixture({
+    beforeTags: async () => {
+      if (hold) {
+        const h = hold;
+        hold = undefined;
+        h.entered.resolve();
+        await h.released.promise;
+      }
+    },
+  });
+  const gate = barrier();
+  try {
+    await f.write('A', 'first/song.mp3', 'First');
+    const a = await f.add('A');
+    await f.write('A', 'gone/song.mp3', 'Gone');
+    await f.write('A', 'kept/song.mp3', 'Kept');
+    hold = gate;
+    const request = async (path: string) => {
+      const response = await f.json('/api/v1/admin/scans', 'POST', {
+        mode: 'quick',
+        folder: { libraryId: a.id, path },
+      }, f.bearer);
+      assertEquals(response.status, 202);
+      await response.json();
+    };
+    await request('first');
+    await gate.entered.promise;
+    await request('gone');
+    await request('kept');
+    await Deno.remove(`${f.root}/A/gone`, { recursive: true });
+    gate.released.resolve();
+    await f.idle();
+    assertEquals(
+      (await f.songs()).map((s: { title: string }) => s.title).sort(),
+      ['First', 'Kept'],
+    );
   } finally {
     gate.released.resolve();
     await f.close();

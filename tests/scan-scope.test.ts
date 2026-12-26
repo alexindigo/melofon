@@ -2,6 +2,28 @@ import { assert, assertEquals } from '@std/assert';
 import { scanFixture } from './helpers/scans.ts';
 import { error } from './helpers/api.ts';
 import { rawSql } from '../src/store/testing.ts';
+import { covered, currentScanScopes, scanTargets } from '../src/scan-scope.ts';
+
+Deno.test('queued scopes drop what no longer exists and never widen to everything', async () => {
+  const path = await Deno.realPath(await Deno.makeTempDir());
+  try {
+    await Deno.mkdir(`${path}/kept`);
+    const sources = [{ id: 'a', path }];
+    const kept = { folder: { libraryId: 'a', path: 'kept' } };
+    const gone = { folder: { libraryId: 'a', path: 'gone' } };
+    const removed = { libraries: ['b'] };
+    assertEquals(await currentScanScopes([gone, kept, removed], sources), [
+      kept,
+    ]);
+    const none = await currentScanScopes([gone, removed], sources);
+    assertEquals(none, []);
+    const targets = scanTargets({ scopes: none }, sources);
+    assertEquals(targets, []);
+    assert(!covered({ libraries: [], targets, excluded: [] }, 'a', 'x.mp3'));
+  } finally {
+    await Deno.remove(path, { recursive: true });
+  }
+});
 
 Deno.test('scoped scans: one library preserves other songs, stars, identities and moves', async () => {
   const f = await scanFixture();

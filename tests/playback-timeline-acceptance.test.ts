@@ -6,7 +6,11 @@ import {
   holdOccurrenceAppend,
   nativeHttpFixture,
 } from './helpers/playback-native-http.ts';
-import { concurrentFixture, exact } from './helpers/concurrent-playback.ts';
+import {
+  concurrentFixture,
+  exact,
+  holdDecodedTails,
+} from './helpers/concurrent-playback.ts';
 import { renderScheduledAudio } from './helpers/raop-scheduled-consumer.ts';
 import {
   concatenate,
@@ -422,7 +426,10 @@ test('per-player stream retention through Pause and natural retirement leaves a 
 
 test('failed native release quarantines its owner without blocking a disjoint player', async () => {
   let raw: (() => Promise<void>) | undefined;
+  // A cannot end before Stop, nor B before its last read, however late those are.
+  const tails = holdDecodedTails({ 1: 22050, 2: 44100 * 7 });
   const f = await concurrentFixture([44100 + 353, 44100 * 8 + 351], {
+    decodePcm: tails.decodePcm,
     closeStream(release) {
       if (raw) return release();
       raw = release;
@@ -461,6 +468,7 @@ test('failed native release quarantines its owner without blocking a disjoint pl
       [],
       'canceled partial source is never a completion',
     );
+    tails.release();
     await timelineUntil(
       'B completes despite A quarantine',
       () => f.players.get(2).playerView().state === 'stop',
@@ -473,6 +481,7 @@ test('failed native release quarantines its owner without blocking a disjoint pl
     failed = true;
     await assertRejects(() => f.close(), AggregateError);
   } finally {
+    tails.release();
     // The seam refused native free; free the raw object without resetting the
     // quarantined public owner.
     await raw?.();

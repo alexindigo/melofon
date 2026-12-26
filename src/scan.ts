@@ -36,6 +36,7 @@ import { LibrarySourcesChanged } from './library-errors.ts';
 import { join, relative } from 'node:path';
 import {
   covered,
+  currentScanScopes,
   mergeScanScopes,
   type ScanCoverage,
   type ScanScope,
@@ -174,11 +175,7 @@ export async function scanLibrary(
   const sources = await store.catalog.listLibraries();
   const selected: ScanSelection = options.selection ?? options.scope ?? {};
   const scope: ScanSelection = selected.scopes
-    ? {
-      scopes: await Promise.all(
-        selected.scopes.map((s) => validateScanScope(s, sources)),
-      ),
-    }
+    ? { scopes: await currentScanScopes(selected.scopes, sources) }
     : await validateScanScope(selected, sources);
   const mode = options.mode ?? 'full';
   const cleanup = createCleanup(store, options.state ?? createState(store));

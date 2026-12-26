@@ -10,7 +10,11 @@
 // are tracked and closed by close(). Nothing here treats the wrapper's
 // 'stopped' event as wire proof of a remote teardown — observations are
 // packet/request counts on this receiver only.
-import dgram from 'node:dgram';
+import {
+  bindReceiverSocket,
+  type ReceivedDatagram,
+  type ReceiverSocket,
+} from './receiver-sockets.ts';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 // RAOP no-qop MD5, including OwnTone's iTunes uppercase intermediate hashes.
@@ -214,85 +218,73 @@ export function startFakeRaop(
     sessions.push(session);
 
     // All advertised endpoints are actually owned, independently bound sockets.
-    const bindUdp = async () => {
-      const socket = dgram.createSocket('udp4');
+    const bindUdp = async (receive: (datagram: ReceivedDatagram) => void) => {
+      const socket = await bindReceiverSocket(bindAddress, receive);
       sockets.push(socket);
-      await new Promise<void>((resolve, reject) => {
-        socket.once('error', reject);
-        socket.bind(0, bindAddress, resolve);
-      });
       return socket;
     };
-    const udp = await bindUdp();
-    const control = await bindUdp();
-    const timing = await bindUdp();
-    const endpoint = (socket: dgram.Socket): RaopEndpoint => ({
-      address: socket.address().address,
-      port: socket.address().port,
+    const udp = await bindUdp(receiveAudio);
+    const control = await bindUdp(({ data, peer, at }) => {
+      const atMs = at - started;
+      recordPeer(session.controlSenders, peer, atMs);
+      capture('control', data, peer, control, atMs);
     });
+    const timing = await bindUdp(({ data, peer, at }) => {
+      const atMs = at - started;
+      recordPeer(session.timingSenders, peer, atMs);
+      if (opts.timingReplyDelayMs) {
+        const timer = setTimeout(
+          () => capture('timing-reply', data, peer, timing, now()),
+          opts.timingReplyDelayMs,
+        );
+        sockets.push({ close: () => clearTimeout(timer) });
+      } else capture('timing-reply', data, peer, timing, atMs);
+    });
+    const endpoint = (socket: ReceiverSocket) => socket.address();
     session.endpoints = {
       audio: endpoint(udp),
       control: endpoint(control),
       timing: endpoint(timing),
     };
-    const capture = (
+    function capture(
       kind: 'audio' | 'control' | 'timing-reply',
-      msg: Uint8Array,
-      peer: dgram.RemoteInfo,
-      socket: dgram.Socket,
-    ) => {
-      if (opts.captureWire) {
-        session.wire.push({
-          kind,
-          atMs: now(),
-          data: Uint8Array.from(msg),
-          peer: { address: peer.address, port: peer.port },
-          local: endpoint(socket),
-        });
-      }
-    };
-    const recordPeer = (
+      data: Uint8Array,
+      peer: RaopEndpoint,
+      socket: ReceiverSocket,
+      atMs: number,
+    ) {
+      if (!opts.captureWire) return;
+      // A datagram can be handed over after a later event of this thread.
+      let index = session.wire.length;
+      while (index && session.wire[index - 1].atMs > atMs) index--;
+      session.wire.splice(index, 0, {
+        kind,
+        atMs,
+        data: Uint8Array.from(data),
+        peer,
+        local: endpoint(socket),
+      });
+    }
+    function recordPeer(
       observations: FakeRaopSession['rtpSenders'],
-      peer: dgram.RemoteInfo,
-    ) => {
+      peer: RaopEndpoint,
+      atMs: number,
+    ) {
       const last = observations.at(-1);
       if (!last || last.address !== peer.address || last.port !== peer.port) {
-        observations.push({
-          address: peer.address,
-          port: peer.port,
-          atMs: now(),
-        });
+        observations.push({ address: peer.address, port: peer.port, atMs });
       }
-    };
-    control.on(
-      'message',
-      (msg, peer) => {
-        recordPeer(session.controlSenders, peer);
-        capture('control', msg, peer, control);
-      },
-    );
-    timing.on(
-      'message',
-      (msg, peer) => {
-        recordPeer(session.timingSenders, peer);
-        if (opts.timingReplyDelayMs) {
-          const timer = setTimeout(
-            () => capture('timing-reply', msg, peer, timing),
-            opts.timingReplyDelayMs,
-          );
-          sockets.push({ close: () => clearTimeout(timer) });
-        } else capture('timing-reply', msg, peer, timing);
-      },
-    );
+    }
     const audioPort = udp.address().port;
-    udp.on('message', (msg, peer) => {
+    function receiveAudio({ data: msg, peer, at }: ReceivedDatagram) {
+      const atMs = at - started;
       if (opts.digest && !recording) return;
-      capture('audio', msg, peer, udp);
+      capture('audio', msg, peer, udp, atMs);
       if (msg.length < 12 || (msg[1] & 0x7f) !== 96) return;
-      recordPeer(session.rtpSenders, peer);
+      recordPeer(session.rtpSenders, peer, atMs);
       session.audioPackets++;
       if (opts.recoverAudioGaps && recording) {
-        const sequence = msg.readUInt16BE(2);
+        const sequence = msg[2] << 8 | msg[3];
         const gap = nextAudioSequence === undefined
           ? 0
           : (sequence - nextAudioSequence + 65536) % 65536;
@@ -305,13 +297,13 @@ export function startFakeRaop(
           nextAudioSequence = (sequence + 1) % 65536;
         }
       }
-      if (session.firstRtpAtMs === null) session.firstRtpAtMs = now();
-      session.lastRtpAtMs = now();
+      session.firstRtpAtMs ??= atMs;
+      session.lastRtpAtMs = atMs;
       if (opts.captureAudio && session.audioPayloads.length < 8192) {
         session.audioPayloads.push(Uint8Array.from(msg.subarray(12)));
-        session.rtpSequences.push(msg.readUInt16BE(2));
+        session.rtpSequences.push(msg[2] << 8 | msg[3]);
       }
-    });
+    }
 
     const decoder = new TextDecoder();
     const encoder = new TextEncoder();
@@ -512,7 +504,7 @@ export function startFakeRaop(
                 local: endpoint(timing),
               });
             }
-            timing.send(request, timingPort, session.rtspPeer.address);
+            timing.send(request, session.endpoints!.senderTiming!);
           });
           retransmits.set(session.id, (requested, target) => {
             const sequence = requested ?? session.rtpSequences.at(-1);
@@ -521,8 +513,8 @@ export function startFakeRaop(
             new DataView(request.buffer).setUint16(4, sequence);
             control.send(
               request,
-              target?.port ?? controlPort,
-              target?.address ?? session.rtspPeer.address,
+              target ??
+                { address: session.rtspPeer.address, port: controlPort },
             );
           });
           extra =

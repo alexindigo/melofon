@@ -533,6 +533,7 @@ async function copyDuringHeldNativeCutoff(
   const admit = Promise.withResolvers<void>();
   const capture = Promise.withResolvers<void>();
   const flush = Promise.withResolvers<void>();
+  const reopen = Promise.withResolvers<void>();
   const entered = Promise.withResolvers<{ epoch: bigint; source: bigint }>();
   const events: string[] = [];
   let firstCutoff = true, copied = false, seekAdmitted = false;
@@ -647,9 +648,16 @@ async function copyDuringHeldNativeCutoff(
     const destinationQueue = f.players.get(destination.id).queueView();
     await f.close();
     f = undefined;
-    f = await nativeHttpFixture({ ...options, restore: true });
+    // The seek left the source playing, so it plays on once restored. Withhold
+    // its speaker until the restored position has been read.
+    f = await nativeHttpFixture({
+      ...options,
+      restore: true,
+      receiver: { beforeRecordReply: () => reopen.promise },
+    });
     const reopened = f;
     const sourceReopened = f.playback.playerView().itemProgressMs;
+    reopen.resolve();
     const destinationReopened =
       f.players.get(destination.id).playerView().itemProgressMs;
     await f.players.join(destination.id, '1');
@@ -695,6 +703,7 @@ async function copyDuringHeldNativeCutoff(
     admit.resolve();
     capture.resolve();
     flush.resolve();
+    reopen.resolve();
     const settled = await Promise.allSettled([copyRequest, seekRequest]);
     const copiedResponse = settled[0];
     if (
