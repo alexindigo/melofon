@@ -6,6 +6,7 @@ import {
   contractRoutes,
   linkedRoutes,
   routeKey,
+  uncheckedAnswers,
 } from './helpers/api-contract.ts';
 
 const api = 'layers/melofon/api';
@@ -131,6 +132,54 @@ Deno.test('API contract: a key outside a response check is not a link', () => {
     .filter(([, source]) => linkedRoutes(source).length > 0)
     .map(([name]) => name);
   assertEquals(linked, []);
+});
+
+Deno.test('API contract: every JSON answer of a handler needs its own check', () => {
+  const type = `SentResponse<'GET /a'>`;
+  const checked = {
+    plain: `export default () => { return { a: 1 } satisfies ${type}; }`,
+    response:
+      `export default () => { return Response.json({ a: 1 } satisfies ${type}); }`,
+    annotated: `export default function () {
+      const body: ${type} = { a: 1 };
+      return Response.json(body, { status: 201 });
+    }`,
+    core: `export default function () {
+      return core(async () => ({ a: 1 } satisfies ${type}));
+    }`,
+    'inner value': `export default function () {
+      const rows = list.map((id) => { return { id }; });
+      return { rows } satisfies ${type};
+    }`,
+    'no content': `export default () => new Response(null, { status: 204 });`,
+  };
+  for (const [name, source] of Object.entries(checked)) {
+    assertEquals(uncheckedAnswers(source), [], name);
+  }
+  const good = `return { a: 1 } satisfies ${type};`;
+  const unchecked = {
+    'second object': `if (x) return { b: 1 }; ${good}`,
+    'second response': `if (x) return Response.json({ b: 1 }); ${good}`,
+    'untyped name':
+      `const b = { b: 1 }; if (x) return Response.json(b); ${good}`,
+    'other type': `if (x) return Response.json({ b: 1 } satisfies B); ${good}`,
+    'core object': `if (x) return core(async () => ({ b: 1 })); ${good}`,
+    'core body':
+      `if (x) return core(async () => { return { b: 1 }; }); ${good}`,
+  };
+  for (const [name, body] of Object.entries(unchecked)) {
+    const source = `export default function () { ${body} }`;
+    assertEquals(uncheckedAnswers(source).length, 1, name);
+    assertEquals(
+      contractProblems({
+        handlers: new Map([['GET /a', source]]),
+        contract: ['GET /a'],
+        withoutJson: {},
+      }),
+      ['GET /a has a JSON answer without a contract check'],
+      name,
+    );
+  }
 });
 
 Deno.test('API contract: table keys are routes', () => {

@@ -110,6 +110,7 @@ export interface EventFacts {
   server_finished: { port: number };
   server_failed: { port: number } & ErrorFacts;
   startup_failed: ErrorFacts;
+  database_unreadable: { database: string; wal: string } & ErrorFacts;
   persistence_failed: ErrorFacts;
   persistence_shutdown_failed: ErrorFacts & {
     attempts: number;
@@ -458,6 +459,12 @@ export const events: Record<EventId, EventDefinition> = {
     'fatal',
     'Application startup failed',
     'error',
+  ),
+  database_unreadable: definition(
+    'db',
+    'fatal',
+    'Recent changes in the write-ahead log cannot be read; both files were left unchanged, keep a copy of them',
+    'database wal error',
   ),
   persistence_failed: definition(
     'persistence',

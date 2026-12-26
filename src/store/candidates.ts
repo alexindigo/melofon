@@ -738,8 +738,7 @@ export async function migrateProposalPublication(q: Queries): Promise<void> {
       OR c.decided_at IS NULL OR latest.finished_at >= c.decided_at)`);
 }
 
-/** DuckDB cannot alter a CHECK constraint, and DROP NOT NULL on this sequence-
- * backed table is not WAL-replay safe. Upgrade the kept table atomically
+/** DuckDB cannot alter a CHECK constraint. Upgrade the kept table atomically
  * using its canonical DDL, preserving every row, decision and sequence value. */
 export async function upgradeCandidates(q: Queries, schema: string) {
   const constraints = await q.all<

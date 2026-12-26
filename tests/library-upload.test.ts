@@ -4,6 +4,7 @@ import { umask } from 'node:process';
 import { open } from 'node:fs/promises';
 import {
   createLibraryUpload,
+  createTurns,
   LibraryUploadError,
   uploadDigest,
   uploadFailure,
@@ -558,6 +559,7 @@ Deno.test('link permission failures distinguish unsupported publication from an 
   const f = await fixture();
   const link = Deno.link;
   try {
+    await Deno.mkdir(`${f.root}/album`);
     for (const code of ['EPERM', 'EACCES']) {
       Deno.link = () =>
         Promise.reject(Object.assign(new Error('no hard links'), { code }));
@@ -862,6 +864,191 @@ Deno.test('cleanup-only errors remain typed and never remove a published song', 
     assertEquals(await f.parts(), []);
   } finally {
     await Deno.chmod(directory, 0o755);
+    await f.close();
+  }
+});
+
+Deno.test('turns run one at a time for a key, also after a failure', async () => {
+  const take = createTurns();
+  const first = Promise.withResolvers<void>();
+  const order: string[] = [];
+  const failed = assertRejects(() =>
+    take('a', async () => {
+      order.push('a1');
+      await first.promise;
+      order.push('a1 failed');
+      throw new Error('first');
+    })
+  );
+  const second = take('a', () => {
+    order.push('a2');
+    return Promise.resolve(2);
+  });
+  await take('b', () => Promise.resolve(order.push('b')));
+  assertEquals(order, ['a1', 'b']);
+  first.resolve();
+  await failed;
+  assertEquals(await second, 2);
+  assertEquals(order, ['a1', 'b', 'a1 failed', 'a2']);
+});
+
+Deno.test('startup and close survive a library root which became a symlink', async () => {
+  const f = await fixture();
+  const real = `${f.root}-moved`;
+  let restarted: Awaited<ReturnType<typeof createLibraryUpload>> | undefined;
+  try {
+    await f.service.close();
+    await Deno.rename(f.root, real);
+    await Deno.symlink(real, f.root);
+    restarted = await createLibraryUpload(f.settings);
+    await failure(
+      () =>
+        restarted!.put({ libraryId: 'music', path: 'song.mp3', body: body() }),
+      'library_unavailable',
+    );
+    await restarted.close();
+    assertEquals([...Deno.readDirSync(real)], []);
+  } finally {
+    await restarted?.close().catch(() => {});
+    await Deno.remove(f.root);
+    await Deno.remove(real, { recursive: true });
+  }
+});
+
+Deno.test('startup survives every storage error of one library', async () => {
+  const f = await fixture();
+  const readDir = Deno.readDir;
+  const directory = `${f.root}/.melofon/uploads`;
+  try {
+    await Deno.mkdir(directory, { recursive: true });
+    for (const code of ['ENOTCONN', 'EHOSTDOWN', 'ETIMEDOUT', 'ELOOP']) {
+      Deno.readDir = (path) => {
+        if (String(path) === directory) {
+          throw Object.assign(new Error('storage failed'), { code });
+        }
+        return readDir(path);
+      };
+      await (await createLibraryUpload(f.settings)).close();
+    }
+  } finally {
+    Deno.readDir = readDir;
+    await f.close();
+  }
+});
+
+Deno.test('a refused publication leaves no new folders and keeps the existing ones', async () => {
+  const f = await fixture();
+  const link = Deno.link;
+  try {
+    await Deno.mkdir(`${f.root}/Artist`);
+    Deno.link = () => Promise.reject(new Deno.errors.NotSupported('no links'));
+    await failure(
+      () => f.put('Artist/Album/Disc 1/song.mp3'),
+      'library_unavailable',
+    );
+    assertEquals([...Deno.readDirSync(`${f.root}/Artist`)], []);
+    await failure(() => f.put('New/Album/song.mp3'), 'library_unavailable');
+    assertEquals(
+      [...Deno.readDirSync(f.root)].map((entry) => entry.name).sort(),
+      ['.melofon', 'Artist'],
+    );
+  } finally {
+    Deno.link = link;
+    await f.close();
+  }
+});
+
+Deno.test('a refused publication never removes a folder which another upload needs', async () => {
+  const f = await fixture();
+  const link = Deno.link;
+  const linking = Promise.withResolvers<void>();
+  const refuse = Promise.withResolvers<void>();
+  try {
+    Deno.link = async (source, target) => {
+      if (String(target).endsWith('/refused.mp3')) {
+        linking.resolve();
+        await refuse.promise;
+        throw new Deno.errors.NotSupported('no links');
+      }
+      await link(source, target);
+    };
+    const refused = failure(
+      () => f.put('Album/refused.mp3'),
+      'library_unavailable',
+    );
+    await linking.promise;
+    const kept = f.put('Album/kept.mp3');
+    refuse.resolve();
+    const [, result] = await Promise.all([refused, kept]);
+    assertEquals(result.created, true);
+    assertEquals(await Deno.readFile(`${f.root}/Album/kept.mp3`), bytes);
+  } finally {
+    refuse.resolve();
+    Deno.link = link;
+    await f.close();
+  }
+});
+
+Deno.test('a published song is scanned even when a later step fails', async () => {
+  const f = await fixture();
+  const directory = `${f.root}/.melofon/uploads`;
+  try {
+    await failure(() =>
+      f.service.put({
+        libraryId: 'music',
+        path: 'album/published.mp3',
+        body: readOnlyUploadBody(directory),
+      }), 'library_read_only');
+    assertEquals(await Deno.readFile(`${f.root}/album/published.mp3`), bytes);
+    assertEquals(f.requests, [{
+      mode: 'quick',
+      folder: { libraryId: 'music', path: 'album' },
+    }]);
+  } finally {
+    await Deno.chmod(directory, 0o755);
+    await f.close();
+  }
+});
+
+Deno.test('a library moved or removed during an upload receives no file in its old folder', async () => {
+  for (const change of ['moved', 'removed']) {
+    const f = await fixture();
+    const other = await Deno.realPath(await Deno.makeTempDir());
+    try {
+      const held = heldBody();
+      const pending = failure(() =>
+        f.service.put({
+          libraryId: 'music',
+          path: 'album/song.mp3',
+          body: held.stream,
+        }), change === 'moved' ? 'library_unavailable' : 'not_found');
+      await held.waiting;
+      const [row] = f.rows.splice(0);
+      if (change === 'moved') f.rows.push({ ...row, path: other });
+      held.finish();
+      await pending;
+      assertEquals(
+        [...Deno.readDirSync(f.root)].map((entry) => entry.name),
+        ['.melofon'],
+      );
+      assertEquals([...Deno.readDirSync(other)], []);
+      assertEquals(await f.parts(), []);
+    } finally {
+      await f.close();
+      await Deno.remove(other, { recursive: true });
+    }
+  }
+});
+
+Deno.test('a path too long for the filesystem is a path error', async () => {
+  const f = await fixture();
+  try {
+    const error = await failure(
+      () => f.put(`${`${'a'.repeat(200)}/`.repeat(25)}song.mp3`),
+      'invalid_field',
+    );
+    assertEquals(error.field, 'path');
+  } finally {
     await f.close();
   }
 });

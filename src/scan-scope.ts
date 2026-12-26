@@ -73,6 +73,25 @@ export function covered(coverage: ScanCoverage, library: string, path: string) {
     );
 }
 
+/** Scopes of a queued union whose library or folder still exists. One that went
+ * away before its turn must not stop the others. */
+export async function currentScanScopes(
+  scopes: ScanScope[],
+  sources: { id: string; path: string }[],
+): Promise<ScanScope[]> {
+  const current = await Promise.all(scopes.map(async (scope) => {
+    try {
+      return [await validateScanScope(scope, sources)];
+    } catch (error) {
+      if (error instanceof LibraryError && error.code === 'not_found') {
+        return [];
+      }
+      throw error;
+    }
+  }));
+  return current.flat();
+}
+
 export async function validateScanScope(
   input: ScanScope,
   sources: { id: string; path: string }[],

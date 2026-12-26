@@ -33,6 +33,84 @@ function constrainsValue(type: Deno.lint.TSTypeReference): boolean {
     node.type === 'TSTypeAnnotation';
 }
 
+/** `SentResponse<R>`, directly or as the result of a promise. */
+function isSentResponse(type: Deno.lint.TypeNode | undefined): boolean {
+  if (
+    type?.type !== 'TSTypeReference' || type.typeName.type !== 'Identifier'
+  ) return false;
+  return type.typeName.name === 'SentResponse' ||
+    (type.typeName.name === 'Promise' &&
+      isSentResponse(type.typeArguments?.params[0]));
+}
+
+/** Whether a function's result is the handler's answer: the default export, or
+ * the callback which it hands to `core`. */
+function answers(node: Deno.lint.Node): boolean {
+  const { parent } = node as Deno.lint.Node & { parent: Deno.lint.Node };
+  return parent.type === 'ExportDefaultDeclaration' ||
+    (parent.type === 'CallExpression' &&
+      parent.callee.type === 'Identifier' && parent.callee.name === 'core' &&
+      parent.parent.type === 'ReturnStatement');
+}
+
+/** JSON answers in a handler's code which no contract type constrains, such as
+ * a second branch beside a checked one. */
+export function uncheckedAnswers(source: string): string[] {
+  const unchecked: string[] = [];
+  const checkedNames = new Set<string>();
+  function check(answer: Deno.lint.Node | null | undefined, code: string) {
+    if (
+      !answer ||
+      (answer.type === 'TSSatisfiesExpression' &&
+        isSentResponse(answer.typeAnnotation)) ||
+      (answer.type === 'Identifier' && checkedNames.has(answer.name))
+    ) return;
+    unchecked.push(code);
+  }
+  const plugin: Deno.lint.Plugin = {
+    name: 'api-contract',
+    rules: {
+      answers: {
+        create: (context) => ({
+          VariableDeclarator(node) {
+            if (
+              node.id.type === 'Identifier' &&
+              isSentResponse(node.id.typeAnnotation?.typeAnnotation)
+            ) checkedNames.add(node.id.name);
+          },
+          CallExpression(node) {
+            if (
+              node.callee.type === 'MemberExpression' &&
+              node.callee.object.type === 'Identifier' &&
+              node.callee.object.name === 'Response' &&
+              node.callee.property.type === 'Identifier' &&
+              node.callee.property.name === 'json'
+            ) check(node.arguments[0], context.sourceCode.getText(node));
+          },
+          ArrowFunctionExpression(node) {
+            if (node.body.type === 'ObjectExpression' && answers(node)) {
+              check(node.body, context.sourceCode.getText(node.body));
+            }
+          },
+          ReturnStatement(node) {
+            if (node.argument?.type !== 'ObjectExpression') return;
+            let owner: Deno.lint.Node = node.parent;
+            while (
+              !/Function(Declaration|Expression)$/.test(owner.type) &&
+              owner.type !== 'Program'
+            ) owner = (owner as { parent: Deno.lint.Node }).parent;
+            if (owner.type !== 'Program' && answers(owner)) {
+              check(node.argument, context.sourceCode.getText(node));
+            }
+          },
+        }),
+      },
+    },
+  };
+  Deno.lint.runPlugin(plugin, 'handler.ts', source);
+  return unchecked;
+}
+
 /** Routes whose contract a handler's code is checked against. Reads the syntax
  * tree, so comments, strings and unrelated types never count. */
 export function linkedRoutes(source: string): string[] {
@@ -87,6 +165,9 @@ export function contractProblems({ handlers, contract, withoutJson }: {
   const problems: string[] = [];
   for (const [route, source] of handlers) {
     const links = linkedRoutes(source);
+    if (uncheckedAnswers(source).length) {
+      problems.push(`${route} has a JSON answer without a contract check`);
+    }
     for (const link of links) {
       if (link !== route) problems.push(`${route} is checked as ${link}`);
     }
