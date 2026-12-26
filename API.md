@@ -122,6 +122,7 @@ embedded status diagnostics are not always API error envelopes.
 | `no_target`, `target_unavailable`, `playback_cancelled`, `playback_conflict`                                                                                  | 409         | No usable speaker target, cancelled playback, or stale client playback report.                                              |
 | `not_adopted`, `already_adopted`, `speaker_in_use`, `speaker_busy`, `pairing_required`                                                                        | 409         | Speaker state prevents the requested operation.                                                                             |
 | `speaker_owner_conflict`                                                                                                                                      | 409         | The speaker's owner differs from `expectedOwner`; `details.owner` is its current player ID or null.                         |
+| `episode_not_downloaded`                                                                                                                                      | 409         | The podcast episode has no downloaded copy to stream.                                                                       |
 | `pairing_completed`                                                                                                                                           | 409         | The credential committed before pairing could be cancelled; `details.state` is `"complete"`.                                |
 | `hat_failed`, `hat_reserved`, `hat_self`, `activation_failed`                                                                                                 | 409         | Hat in failed state, reserved setup hat, self-deactivation, or listener activation failure.                                 |
 | `too_large`                                                                                                                                                   | 413         | Per-user preference quota or request, capability, artwork or upload size limit exceeded.                                    |
@@ -197,6 +198,8 @@ those routes are available at runtime.
 `radio-write` advertises creation, updates and deletion of radio stations.
 `radio-stream` advertises the signed-in station audio relay.
 `library-upload` advertises admin-only raw media uploads to library paths.
+`podcast-episode-stream` advertises `Episode.streamUrl` and the episode stream
+route.
 
 `"admin-users-delete"` advertises account deletion.
 `"proposals"` advertises lookup proposal review.
@@ -1326,12 +1329,17 @@ type Episode = {
   durationMs: number | null;
   status: 'new' | 'downloading' | 'completed' | 'error' | 'deleted' | 'skipped';
   artwork: Artwork | null;
+  streamUrl: string | null;
 };
 ```
 
 Episodes use channel artwork. Episode status describes the latest download
 attempt. A previously downloaded copy remains playable while its replacement
 is downloading or has failed; explicit deletion removes that copy.
+`streamUrl` is set while such a copy exists and null otherwise. Use it, not
+`status`, to decide whether an episode can be played. Like song media URLs, it
+is on the same origin and includes the configured path prefix. Every change to
+it issues `podcast-episodes`.
 
 #### `POST /api/v1/podcasts`
 
@@ -1388,7 +1396,24 @@ invalidations for download status.
 **Signed in.** Cancel a pending download and remove the local copy, if any,
 keeping the episode in the feed with `status: "deleted"`. 204; unknown
 episode gives `not_found`. Issues `podcast-episodes`, `podcasts` and
-`libraries` invalidations when the status changes.
+`libraries` invalidations when the status changes. Active streams of the copy
+finish before its file is removed.
+
+#### `GET /api/v1/podcast-episodes/{id}/stream`
+
+**Signed in.** Stream the downloaded copy of an episode. Requires the
+`podcast-episode-stream` feature. Takes an episode ID; song IDs give
+`not_found`. Query parameters, format negotiation, byte ranges on originals,
+`startMs` on transcodes, response headers and errors are the same as for
+[songs](#get-apiv1songsidstream). An unknown episode gives `not_found`; one
+without a downloaded copy gives 409 `episode_not_downloaded`. A stream keeps
+the copy it started with when the download is replaced or deleted. Reading the
+stream does not report playback or record a listen.
+
+#### `HEAD /api/v1/podcast-episodes/{id}/stream`
+
+**Signed in.** The same validation, negotiation and headers as GET, without a
+response body.
 
 #### `GET /api/v1/radio-stations`
 

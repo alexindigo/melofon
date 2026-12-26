@@ -86,6 +86,8 @@ export interface PodcastEpisode {
   publishDate: string | null;
   duration: number | null;
   status: 'new' | 'downloading' | 'completed' | 'error' | 'deleted' | 'skipped';
+  /** Present while a playable copy exists, whatever the status. */
+  streamId?: string;
 }
 export type ShareKind = 'song' | 'album' | 'playlist' | 'artist';
 export interface ShareRow {
@@ -317,6 +319,10 @@ export interface HatContext {
         pageWindow: PageWindow,
       ): Promise<PageRows<PodcastEpisode> | null>;
       episode(id: string): Promise<PodcastEpisode | null>;
+      /** Leases the copy; the caller or the stream service releases it. */
+      fileSource(streamId: string): Promise<
+        { path: string; isVideo: boolean; release(): Promise<void> } | null
+      >;
     };
     shares: {
       enabled(): Promise<boolean>;

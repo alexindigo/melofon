@@ -51,6 +51,8 @@ const withoutJson = {
   'GET /playlists/{id}/m3u': 'playlist',
   'DELETE /playlists/{id}/songs': 'no content',
   'DELETE /podcast-episodes/{id}/download': 'no content',
+  'GET /podcast-episodes/{id}/stream': 'media',
+  'HEAD /podcast-episodes/{id}/stream': 'media',
   'DELETE /podcasts/{id}': 'no content',
   'DELETE /radio-stations/{id}': 'no content',
   'DELETE /radio-stations/{id}/artwork': 'no content',

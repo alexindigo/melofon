@@ -62,7 +62,8 @@ export type ApiFeature =
   | 'queue-move-relative'
   | 'speaker-transfer-precondition'
   | 'speaker-pair-cancel'
-  | 'library-upload';
+  | 'library-upload'
+  | 'podcast-episode-stream';
 
 /** Names this contract defines. Received lists stay open: ignore the rest. */
 export type ApiRight =
@@ -437,6 +438,8 @@ export interface Episode {
   durationMs: number | null;
   status: 'new' | 'downloading' | 'completed' | 'error' | 'deleted' | 'skipped';
   artwork: Artwork | null;
+  /** Null without a playable copy; absent without podcast-episode-stream. */
+  streamUrl?: string | null;
 }
 
 export type PlaybackState = 'starting' | 'playing' | 'paused' | 'stopped';

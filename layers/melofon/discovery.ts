@@ -21,6 +21,7 @@ export const apiIdentity = {
     'speaker-transfer-precondition',
     'speaker-pair-cancel',
     'library-upload',
+    'podcast-episode-stream',
   ],
 } satisfies { version: 1; features: ApiFeature[] };
 

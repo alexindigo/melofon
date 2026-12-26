@@ -50,6 +50,7 @@ const statuses = {
   not_adopted: 409,
   already_adopted: 409,
   publication_pending: 409,
+  episode_not_downloaded: 409,
   file_exists: 409,
   library_unavailable: 409,
   library_read_only: 409,
