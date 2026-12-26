@@ -1829,6 +1829,79 @@ test('completion close cancels and joins admitted polls/waits before attachment 
   }
 });
 
+for (const heldMs of [100, 1000]) {
+  const mode = `cutoff with the loop held ${heldMs} ms`;
+  test(`progress ${mode}`, async () => {
+    if (Deno.env.get('RAOP_PROGRESS_CASE') !== mode) {
+      return await progressChild(mode);
+    }
+    const faults = Deno.dlopen(
+      `${Deno.env.get('RAOP_PROGRESS_DIRECTORY')}/progress.so`,
+      {
+        raop_fi_hold_write: { parameters: ['u64'], result: 'void' },
+        raop_fi_write_held: { parameters: [], result: 'i32' },
+        raop_fi_release_write: { parameters: [], result: 'void' },
+      },
+    ).symbols;
+    const stream = createFfiStream();
+    const receiver = await startFakeRaop();
+    const attachment = stream.attach(() => {});
+    const feeding = append(stream, highSource, pcm(44100 * 8));
+    void feeding.catch(() => {}); // The cancel ends it early.
+    try {
+      await attachment.start(profile(receiver), item);
+      const epoch = stream.epoch;
+      const marker = {
+        epoch,
+        source: highSource,
+        sourceFrame: 0n,
+        originFrame: 0n,
+        durationFrames: 44100n * 8n,
+        title: 'Song',
+        artist: '',
+      };
+      // With a title showing, every tick reads the position for itself.
+      await until(
+        'the title is accepted',
+        async () => await stream.metadata(marker) === 'accepted',
+      );
+      await until(
+        'the song plays',
+        async () =>
+          (await stream.progress(epoch, highSource))!.sourceFrames > 22050n,
+      );
+      const shown = (await stream.progress(epoch, highSource))!;
+      faults.raop_fi_hold_write(stream.id);
+      await until('a tick is held', () => faults.raop_fi_write_held() === 1);
+      const canceling = stream.cancelSource(epoch, highSource);
+      await sleep(heldMs);
+      // The held tick finishes, and reads the position, before the cancel runs.
+      faults.raop_fi_release_write();
+      const { admittedNs, progress } = await canceling;
+      const presented = (admittedNs - shown.scheduleOriginNs) * 44100n /
+        1000000000n;
+      console.log(
+        `playout native library: cutoff ${
+          Number(progress!.sourceFrames - presented) * 1000 / 44100
+        } ms after the cancel, held ${heldMs} ms`,
+      );
+      assert(
+        progress!.sourceFrames <= presented + 1n,
+        `cutoff ${progress!.sourceFrames}, presented ${presented}`,
+      );
+      assert(progress!.sourceFrames >= shown.sourceFrames);
+      assert(
+        progress!.sourceFrames >= presented - 1n,
+        'nor does it lose what was presented before the cancel',
+      );
+    } finally {
+      faults.raop_fi_release_write();
+      await stream.close();
+      receiver.close();
+    }
+  });
+}
+
 for (
   const joining of ['another', 'an encrypted', 'its only remaining'] as const
 ) {
