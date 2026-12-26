@@ -183,3 +183,47 @@ Deno.test('cancelled scan announces committed catalog changes before joining clo
     await f.close();
   }
 });
+
+Deno.test('a cancelled scan still accepts requests, and the next start serves them', async () => {
+  const f = await authFixture();
+  const scan = createScan(f.store, undefined, { state: f.state });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  try {
+    const root = `${f.dir}/music`;
+    await Deno.mkdir(root);
+    await createLibraries(f.store).add('Music', root);
+    const replace = f.store.catalog.replaceCatalog;
+    let writes = 0;
+    f.store.catalog.replaceCatalog = async (...args) => {
+      writes++;
+      entered.resolve();
+      await release.promise;
+      return replace(...args);
+    };
+    const running = assertRejects(() => scan.run(), DOMException);
+    await entered.promise;
+    scan.cancel();
+    // An upload that was linked during the stop asks for its scan.
+    await tagged(`${root}/song.mp3`, { TIT2: 'Late song', TALB: 'Album' });
+    await scan.request({ mode: 'quick' });
+    release.resolve();
+    await running;
+    await scan.request({ mode: 'quick' });
+    await assertRejects(() => scan.run(), Error, 'Scan is closed');
+    await scan.close();
+    assertEquals(writes, 1, 'no scan starts after the cancel');
+    f.store.catalog.replaceCatalog = replace;
+    const next = createScan(f.store, undefined, { state: f.state });
+    await next.run();
+    await next.close();
+    assertEquals(
+      (await f.store.catalog.scanFilesSnapshot()).map((song) => song.title),
+      ['Late song'],
+    );
+  } finally {
+    release.resolve();
+    await scan.close();
+    await f.close();
+  }
+});

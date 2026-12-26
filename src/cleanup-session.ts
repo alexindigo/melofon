@@ -505,6 +505,10 @@ export async function createCleanupFiles(options: {
         .catch(result.reject);
       return result.promise;
     },
+    /** End every song in progress. Close still waits for its files to go. */
+    cancel() {
+      void operations.close();
+    },
     async close() {
       await operations.close();
       await collect('close');

@@ -483,6 +483,22 @@ Deno.test('cleanup files: private folder and file modes, and exactly the accepte
   }
 });
 
+Deno.test('cleanup files: cancel ends a song that never arrives completely', async () => {
+  const f = await cleanupFixture();
+  const held = heldBody(f.song.subarray(0, 1000));
+  try {
+    const result = refused(f.send({ body: held.stream }), 'closed');
+    await held.reached;
+    f.service.cancel();
+    await result;
+    await refused(f.send(), 'closed');
+    await f.service.close();
+    assertEquals(await f.left(), []);
+  } finally {
+    await f.close();
+  }
+});
+
 for (const ending of ['disconnect', 'shutdown'] as const) {
   const code = ending === 'shutdown' ? 'closed' : 'upload_incomplete';
   Deno.test(`cleanup files: ${ending} while receiving removes the file`, async () => {

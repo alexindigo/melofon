@@ -59,6 +59,7 @@ export interface LibraryUpload {
   put(
     input: LibraryUploadInput,
   ): Promise<{ created: boolean; file: UploadedFile }>;
+  cancel(): void;
   close(): Promise<void>;
 }
 
@@ -658,6 +659,10 @@ export async function createLibraryUpload(options: {
         );
       }
       return operations.run(({ signal }) => put(input, signal));
+    },
+    /** Abort receiving. A file that is already linked still finishes. */
+    cancel() {
+      void operations.close();
     },
     async close() {
       await operations.close();
