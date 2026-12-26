@@ -100,13 +100,16 @@ function child(dir: string, ...moment: string[]): Deno.Command {
       dir,
       ...moment,
     ],
+    stdin: 'piped',
     stdout: 'piped',
     stderr: 'piped',
   });
 }
 
 async function killed(dir: string, ...moment: string[]): Promise<void> {
-  const { signal, stderr } = await child(dir, ...moment).output();
+  const process = child(dir, ...moment).spawn();
+  await process.stdin.close();
+  const { signal, stderr } = await process.output();
   assertEquals(signal, 'SIGKILL', new TextDecoder().decode(stderr));
 }
 
@@ -117,6 +120,15 @@ async function playerNames(dir: string): Promise<string[]> {
   } finally {
     await store.close();
   }
+}
+
+/** It starts with these players, and leaves no other file behind. */
+async function assertOnlyDatabase(dir: string, players: string[]) {
+  assertEquals(await playerNames(dir), players);
+  assertEquals(
+    [...Deno.readDirSync(dir)].map((entry) => entry.name),
+    ['melofon.duckdb'],
+  );
 }
 
 // A new schema or migration statement which DuckDB cannot replay fails here.
@@ -198,15 +210,85 @@ Deno.test('a data directory may have quotes, spaces and other letters in its nam
 });
 
 Deno.test('an interrupted first start leaves nothing which stops the next one', async () => {
+  // Sizes which a kill can leave, also in v0.5.5: none is a whole database.
+  for (const size of [0, 4096, 12287]) {
+    await withDir(async (dir) => {
+      await Deno.writeFile(`${dir}/melofon.duckdb`, new Uint8Array(size));
+      await Deno.writeFile(`${dir}/melofon.duckdb.new`, new Uint8Array(4096));
+      await assertOnlyDatabase(dir, ['Home']);
+    });
+  }
+});
+
+Deno.test('a first start needs neither hard links nor a rename', async () => {
   await withDir(async (dir) => {
-    await Deno.writeFile(`${dir}/melofon.duckdb.new`, new Uint8Array(4096));
-    assertEquals(await playerNames(dir), ['Home']);
-    assertEquals(
-      [...Deno.readDirSync(dir)].map((entry) => entry.name),
-      ['melofon.duckdb'],
-    );
+    const { link, rename } = Deno;
+    Deno.link = Deno.rename = () =>
+      Promise.reject(new Deno.errors.PermissionDenied());
+    try {
+      await assertOnlyDatabase(dir, ['Home']);
+    } finally {
+      Object.assign(Deno, { link, rename });
+    }
   });
 });
+
+/** A first start in its own process, held at one point until `go`. */
+async function pausedStart(dir: string, at: string, name: string) {
+  const process = child(dir, 'pause', at, name).spawn();
+  const reader = process.stdout.getReader();
+  assertEquals(new TextDecoder().decode((await reader.read()).value), 'paused');
+  reader.releaseLock();
+  return {
+    async go(): Promise<{ saved: boolean; error: string }> {
+      await process.stdin.close();
+      const { success, stderr } = await process.output();
+      return { saved: success, error: new TextDecoder().decode(stderr) };
+    },
+  };
+}
+
+for (const at of ['create', 'USE']) {
+  Deno.test(`a first start held at ${at} keeps what another start saved meanwhile`, async () => {
+    await withDir(async (dir) => {
+      const held = await pausedStart(dir, at, 'Held');
+      const other = await pausedStart(dir, 'create', 'Other');
+      // At USE the held start already owns the database.
+      const refused = at === 'USE';
+      const { saved, error } = await other.go();
+      assertEquals(saved, !refused, error);
+      if (refused) assertStringIncludes(error, 'Could not set lock');
+      const result = await held.go();
+      assert(result.saved, result.error);
+      await assertOnlyDatabase(
+        dir,
+        refused ? ['Home', 'Held'] : ['Home', 'Other', 'Held'],
+      );
+    });
+  });
+}
+
+for (const first of ['Held', 'Other']) {
+  Deno.test(`two first starts while one creates the database lose nothing: ${first} goes first`, async () => {
+    await withDir(async (dir) => {
+      const held = await pausedStart(dir, 'DETACH', 'Held');
+      const other = await pausedStart(dir, 'create', 'Other');
+      const starts = first === 'Held'
+        ? [held.go(), other.go()]
+        : [other.go(), held.go()].reverse();
+      const results = await Promise.all(starts);
+      const saved = ['Held', 'Other'].filter((_, i) => results[i].saved);
+      assert(saved.length > 0, results.map((r) => r.error).join('\n'));
+      for (const result of results) {
+        if (!result.saved) {
+          assertStringIncludes(result.error, 'Could not set lock');
+        }
+      }
+      const names = await playerNames(dir);
+      assertEquals(names.sort(), ['Home', ...saved].sort());
+    });
+  });
+}
 
 Deno.test('a database in use by another process is refused and left unchanged', async () => {
   await withDir(async (dir) => {

@@ -126,27 +126,41 @@ export async function openEngine(
   }
 }
 
-/** A kill while DuckDB writes a new file's headers leaves a file it can never
- * open. Finish the empty file under another name, then publish it durably. */
+/** What DuckDB writes for a database without any tables: three headers. */
+const EMPTY_SIZE = 3 * 4096;
+
+/** A kill while DuckDB creates a file leaves one which it can never open. Let
+ * it create the empty database elsewhere and copy that into place, so that a
+ * file below full size is known to be unfinished and holds nothing yet.
+ * The lock ends with its process. Only its owner writes either file, and no
+ * file is ever replaced, so starts at the same moment cannot harm each other. */
 async function createDatabase(
   conn: duckdb.DuckDBConnection,
   path: string,
 ): Promise<void> {
   try {
-    await Deno.stat(path);
-    return;
+    if ((await Deno.stat(path)).size >= EMPTY_SIZE) return;
   } catch (error) {
     if (!(error instanceof Deno.errors.NotFound)) throw error;
   }
-  const unfinished = `${path}.new`;
+  using file = await Deno.open(path, { read: true, write: true, create: true });
+  await file.lock(true);
+  if ((await file.stat()).size >= EMPTY_SIZE) return;
+  const staging = `${path}.new`;
   try {
-    await Deno.remove(unfinished);
+    await Deno.remove(staging);
   } catch (error) {
     if (!(error instanceof Deno.errors.NotFound)) throw error;
   }
-  await conn.run(`ATTACH ${esc(unfinished)} AS melofon`);
+  await conn.run(`ATTACH ${esc(staging)} AS melofon`);
   await conn.run('DETACH melofon');
-  await Deno.rename(unfinished, path);
+  const empty = await Deno.readFile(staging);
+  await Deno.remove(staging);
+  // The last byte completes the file, once all others are safely on disk.
+  await file.write(empty.subarray(0, -1));
+  await file.sync();
+  await file.write(empty.subarray(-1));
+  await file.sync();
   const directory = openSync(dirname(path), 'r');
   try {
     fsyncSync(directory);
