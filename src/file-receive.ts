@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto';
 import { open, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import type { IdleLimit } from './body-idle.ts';
 
 export type FileReceiveCode =
   | 'invalid_field'
@@ -42,10 +43,12 @@ export function createFileReceiver(failure: ReceiveFailure) {
     throw failure('invalid_field', 'Invalid Content-Digest', 'Content-Digest');
   }
 
-  /** Reader cancellation unblocks a pending body on close/disconnect. */
+  /** Reader cancellation unblocks a pending body on close, disconnect or when
+   * the client goes silent. A slow client that keeps sending is never cut off. */
   async function receive(
     body: ReadableStream<Uint8Array> | null,
     signal: AbortSignal,
+    idle: IdleLimit,
     max: number,
     length: number | undefined,
     digest: string | undefined,
@@ -56,10 +59,18 @@ export function createFileReceiver(failure: ReceiveFailure) {
     }
     const reader = body.getReader();
     let cancellation: Promise<void> | undefined;
-    function cancel() {
-      cancellation ??= reader.cancel(signal.reason).catch(() => {});
+    let silent = false;
+    function cancel(reason: unknown) {
+      cancellation ??= reader.cancel(reason).catch(() => {});
     }
-    signal.addEventListener('abort', cancel, { once: true });
+    function abort() {
+      cancel(signal.reason);
+    }
+    const silence = idle(() => {
+      silent = true;
+      cancel(new DOMException('Upload stopped arriving', 'TimeoutError'));
+    });
+    signal.addEventListener('abort', abort, { once: true });
     const hash = createHash('sha256');
     let sizeBytes = 0;
     try {
@@ -67,12 +78,19 @@ export function createFileReceiver(failure: ReceiveFailure) {
       for (;;) {
         let chunk: ReadableStreamReadResult<Uint8Array>;
         try {
+          // Time spent on our own disk is not the client's silence.
+          silence.start();
           chunk = await reader.read();
         } catch {
           throw failure('upload_incomplete', 'Upload body interrupted');
         }
         signal.throwIfAborted();
+        if (silent) {
+          throw failure('upload_incomplete', 'Upload stopped arriving');
+        }
         if (chunk.done) break;
+        if (!chunk.value.length) continue;
+        silence.stop();
         sizeBytes += chunk.value.length;
         if (sizeBytes > max) {
           throw failure('too_large', 'Upload is too large');
@@ -98,7 +116,8 @@ export function createFileReceiver(failure: ReceiveFailure) {
       }
       return { sizeBytes, sha256 };
     } finally {
-      signal.removeEventListener('abort', cancel);
+      silence.stop();
+      signal.removeEventListener('abort', abort);
       await (cancellation ?? reader.cancel().catch(() => {}));
       reader.releaseLock();
     }

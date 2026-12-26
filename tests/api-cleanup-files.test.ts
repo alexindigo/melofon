@@ -26,6 +26,7 @@ import {
   songChanges,
   wavBytes,
 } from './helpers/cleanup-files.ts';
+import { idleClock } from './helpers/idle-clock.ts';
 import { captureLogs } from './helpers/logging.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { textFixture } from './helpers/text-tags.ts';
@@ -80,6 +81,7 @@ async function fixture(
 ) {
   let service!: Service;
   let observe = (_input: FileInput) => {};
+  const clock = idleClock();
   const settled: Promise<unknown>[] = [];
   const f = await apiFixture({
     traceRequests: options.traceRequests,
@@ -90,6 +92,7 @@ async function fixture(
         media: createMedia(),
         writeTags: options.writeTags,
         availableBytes: options.availableBytes,
+        deadline: clock.deadline,
       });
       return {
         cleanupFiles: {
@@ -142,6 +145,7 @@ async function fixture(
   return {
     ...f,
     service,
+    clock,
     settled,
     admin,
     reader,
@@ -610,6 +614,36 @@ Deno.test('cleanup files API: a client that disconnects leaves nothing and frees
     await next.arrayBuffer();
   } finally {
     release.resolve();
+    await f.close();
+  }
+});
+
+Deno.test('cleanup files API: a silent client gets an answer and gives its place back', async () => {
+  const f = await fixture();
+  const song = await songBytes();
+  let connection: Deno.TcpConn | undefined;
+  try {
+    await f.state.set('cleanup.maxConcurrent', '1');
+    connection = await rawSend(f.origin, `${route}?name=a.mp3`, {
+      Authorization: `Bearer ${f.reader}`,
+      'Melofon-Cleanup': encoded(songChanges),
+      'Content-Length': String(song.length),
+    }, song.subarray(0, 1000));
+    await f.clock.waits(2);
+    await error(await f.send(song), 429, 'too_many_cleanup_files');
+    f.clock.expire();
+    const buffer = new Uint8Array(4096);
+    const answer = new TextDecoder().decode(
+      buffer.subarray(0, await connection.read(buffer) ?? 0),
+    );
+    assert(answer.startsWith('HTTP/1.1 400'), answer);
+    assert(answer.includes('"code":"upload_incomplete"'), answer);
+    assertEquals(await f.left(), []);
+    const next = await f.send(song);
+    assertEquals(next.status, 200);
+    await next.arrayBuffer();
+  } finally {
+    connection?.close();
     await f.close();
   }
 });

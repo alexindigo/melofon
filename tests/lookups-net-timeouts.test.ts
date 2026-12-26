@@ -3,11 +3,11 @@ import { pathfinder } from '@pathfinder/pathfinder';
 import {
   type AddressOutcomes,
   attemptAddresses,
-  createDeadline,
   createLookupNetwork,
   preConnectFailure,
   requestFirstReachable,
 } from '../src/lookups/net.ts';
+import { createDeadline } from '../src/body-idle.ts';
 import { pinnedRequest } from '../src/net-transport.ts';
 import { createLookupRunner } from '../src/lookups/runner.ts';
 import { openStore } from '../src/store/index.ts';

@@ -14,6 +14,7 @@ import {
 import { scannerSupportsMedia } from '../src/scan.ts';
 import type { LibraryRow } from '../src/libraries.ts';
 import type { State } from '../src/state.ts';
+import { idleClock } from './helpers/idle-clock.ts';
 import { captureLogs, parseLogfmt } from './helpers/logging.ts';
 
 const bytes = new TextEncoder().encode('fixture media bytes');
@@ -59,14 +60,17 @@ async function fixture(
       declarations.set(key, value);
     },
     getTyped(key: string) {
-      return Promise.resolve(
-        key === 'uploads.maxMegabytes'
-          ? options.max ?? 1
-          : options.concurrent ?? 4,
-      );
+      const values: Record<string, number> = {
+        'uploads.maxMegabytes': options.max ?? 1,
+        'uploads.maxConcurrent': options.concurrent ?? 4,
+        'lookups.bodyIdleSeconds': 600,
+      };
+      return Promise.resolve(values[key]);
     },
   } as unknown as Pick<State, 'declare' | 'getTyped'>;
+  const clock = idleClock();
   const settings = {
+    deadline: clock.deadline,
     libraries: { list: () => Promise.resolve(rows) },
     state,
     media: {
@@ -97,6 +101,7 @@ async function fixture(
   return {
     root,
     rows,
+    clock,
     declarations,
     requests,
     logs: logs.lines,
@@ -474,6 +479,47 @@ Deno.test('upload streams to disk before EOF, enforces admission, cancels on shu
       assertEquals(await f.parts(), []);
       if (close) await failure(() => f.put(), 'closed');
       else assertEquals((await f.put()).created, true);
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+Deno.test('a client that falls silent gives its place back and leaves nothing', async () => {
+  for (const exists of [false, true]) {
+    const f = await fixture({ concurrent: 1 });
+    try {
+      if (exists) await f.put('album/song.mp3');
+      const before = f.requests.length;
+      const held = heldBody();
+      const rejected = failure(() =>
+        f.service.put({
+          libraryId: 'music',
+          path: 'album/song.mp3',
+          body: held.stream,
+        }), 'upload_incomplete');
+      await held.waiting;
+      await failure(() => f.put('other.mp3'), 'too_many_uploads');
+      f.clock.expire();
+      await rejected;
+      assertEquals(await f.parts(), []);
+      assertEquals(f.requests.length, before);
+      assertEquals(
+        [...Deno.readDirSync(f.root)].map((entry) => entry.name).sort(),
+        exists ? ['.melofon', 'album'] : ['.melofon'],
+      );
+      if (exists) {
+        assertEquals(await Deno.readFile(`${f.root}/album/song.mp3`), bytes);
+      }
+      const failed = f.logs.map(parseLogfmt).filter((line) =>
+        line.event === 'library_upload_failed'
+      ).at(-1);
+      assertEquals([failed?.code, failed?.published], [
+        'upload_incomplete',
+        'false',
+      ]);
+      assertEquals((await f.put('other.mp3')).created, true);
+      assertEquals(f.clock.lengths.every((ms) => ms === 600000), true);
     } finally {
       await f.close();
     }

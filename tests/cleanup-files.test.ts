@@ -27,7 +27,8 @@ import { appLogger, installLogger } from '../src/logging.ts';
 import { openStore } from '../src/store/index.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { scanLibrary } from '../src/scan.ts';
-import { captureLogs } from './helpers/logging.ts';
+import { idleClock } from './helpers/idle-clock.ts';
+import { captureLogs, parseLogfmt } from './helpers/logging.ts';
 import { olderMp3 } from './helpers/text-tags.ts';
 import {
   cleanupFixture,
@@ -388,6 +389,29 @@ Deno.test('cleanup files: a refused song leaves nothing behind and frees its pla
     const lines = f.logs.lines.join('\n');
     assertStringIncludes(lines, 'code=cleanup_refused reason=before_mismatch');
     assert(!/Private|\.part|\.tags-/.test(lines), lines);
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('cleanup files: a client that falls silent gives its place back and leaves nothing', async () => {
+  const clock = idleClock();
+  const f = await cleanupFixture({ concurrent: 1, deadline: clock.deadline });
+  try {
+    const held = heldBody(f.song.subarray(0, 1000));
+    const silent = refused(f.send({ body: held.stream }), 'upload_incomplete');
+    await held.reached;
+    assertEquals((await f.left()).length, 2);
+    await refused(f.send(), 'too_many_cleanup_files');
+    clock.expire();
+    await silent;
+    assertEquals(await f.left(), []);
+    assertEquals(clock.lengths, [600000]);
+    await (await f.send()).body.cancel();
+    const failed = f.logs.lines.map(parseLogfmt).filter((line) =>
+      line.event === 'cleanup_file_failed'
+    );
+    assertEquals(failed.map((line) => line.code), ['upload_incomplete']);
   } finally {
     await f.close();
   }

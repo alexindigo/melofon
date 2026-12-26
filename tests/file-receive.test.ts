@@ -7,6 +7,7 @@ import {
   type FileReceiveCode,
   removeReceivePart,
 } from '../src/file-receive.ts';
+import { idleClock } from './helpers/idle-clock.ts';
 
 class ReceiveError extends Error {
   constructor(
@@ -22,6 +23,9 @@ const receiver = createFileReceiver((code, message, field) =>
 );
 const bytes = new TextEncoder().encode('generated receiver fixture');
 const sha256 = createHash('sha256').update(bytes).digest('hex');
+
+/** A limit which is never reached. */
+const idle = idleClock().deadline.bind(undefined, 1);
 
 function body(value = bytes) {
   return new Blob([value]).stream();
@@ -78,6 +82,7 @@ Deno.test('file receiver hashes complete chunks with and without a disk target',
         await receiver.receive(
           stream,
           new AbortController().signal,
+          idle,
           bytes.length,
           bytes.length,
           sha256,
@@ -110,6 +115,7 @@ Deno.test('file receiver completes short disk writes without losing bytes', asyn
       await receiver.receive(
         body(),
         new AbortController().signal,
+        idle,
         bytes.length,
         undefined,
         undefined,
@@ -189,6 +195,7 @@ Deno.test('file receiver retains exact missing, interrupted, length, digest and 
         receiver.receive(
           stream,
           new AbortController().signal,
+          idle,
           max,
           length,
           digest,
@@ -218,6 +225,7 @@ Deno.test('file receiver cancels rejected streams and ignores cancellation failu
       receiver.receive(
         stream,
         new AbortController().signal,
+        idle,
         1,
         undefined,
         undefined,
@@ -245,6 +253,7 @@ Deno.test('file receiver releases a pending read on disconnect and preserves the
   const pending = receiver.receive(
     stream,
     abort.signal,
+    idle,
     100,
     undefined,
     undefined,
@@ -255,6 +264,86 @@ Deno.test('file receiver releases a pending read on disconnect and preserves the
   assertEquals(await rejected, reason);
   assertEquals(cancellation, reason);
   assertEquals(stream.locked, false);
+});
+
+/** Asks for one chunk at a time, so a test decides when each one arrives. */
+function askedBody() {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  let asked = Promise.withResolvers<void>();
+  let cancellation: unknown;
+  const stream = new ReadableStream<Uint8Array>({
+    start(value) {
+      controller = value;
+    },
+    pull: () => asked.resolve(),
+    cancel(value) {
+      cancellation = value;
+    },
+  }, { highWaterMark: 0 });
+  return {
+    stream,
+    cancellation: () => cancellation,
+    asked: () => asked.promise,
+    async send(value: Uint8Array) {
+      asked = Promise.withResolvers<void>();
+      controller.enqueue(value);
+      await asked.promise;
+    },
+    end: () => controller.close(),
+  };
+}
+
+Deno.test('file receiver ends a body that falls silent as incomplete', async () => {
+  const clock = idleClock();
+  const sent = askedBody();
+  const pending = receiver.receive(
+    sent.stream,
+    new AbortController().signal,
+    clock.deadline.bind(undefined, 1),
+    100,
+    undefined,
+    undefined,
+  );
+  const rejected = assertRejects(() => pending, ReceiveError, 'arriving');
+  await sent.asked();
+  await sent.send(bytes);
+  clock.expire();
+  assertEquals((await rejected).code, 'upload_incomplete');
+  assert(sent.cancellation() instanceof DOMException);
+  assertEquals(sent.stream.locked, false);
+  assertEquals(clock.running(), 0);
+});
+
+Deno.test('file receiver waits afresh after every byte, not after empty chunks or its own writes', async () => {
+  const clock = idleClock();
+  const sent = askedBody();
+  const whileWriting: number[] = [];
+  const pending = receiver.receive(
+    sent.stream,
+    new AbortController().signal,
+    clock.deadline.bind(undefined, 1),
+    100,
+    undefined,
+    undefined,
+    {
+      write(buffer) {
+        whileWriting.push(clock.running());
+        return Promise.resolve({ bytesWritten: buffer.length });
+      },
+    },
+  );
+  await sent.asked();
+  assertEquals(clock.started(), 1);
+  for (let n = 1; n <= 50; n++) {
+    await sent.send(new Uint8Array([n]));
+    assertEquals(clock.started(), n + 1);
+  }
+  await sent.send(new Uint8Array());
+  assertEquals(clock.started(), 51);
+  sent.end();
+  assertEquals((await pending).sizeBytes, 50);
+  assertEquals(whileWriting, Array(50).fill(0));
+  assertEquals(clock.running(), 0);
 });
 
 Deno.test('file receiver checks an already-aborted signal before reading', async () => {
@@ -273,7 +362,8 @@ Deno.test('file receiver checks an already-aborted signal before reading', async
   }, { highWaterMark: 0 });
   assertEquals(
     await assertRejects(
-      () => receiver.receive(stream, abort.signal, 100, undefined, undefined),
+      () =>
+        receiver.receive(stream, abort.signal, idle, 100, undefined, undefined),
       Error,
       reason.message,
     ),
@@ -297,6 +387,7 @@ Deno.test('file receiver preserves disk errno errors for the caller policy', asy
           receiver.receive(
             stream,
             new AbortController().signal,
+            idle,
             100,
             undefined,
             undefined,
