@@ -251,3 +251,72 @@ Deno.test('enqueue is atomic when one item violates the persistent queue contrac
     });
   });
 });
+
+Deno.test('added work is announced once per plugin after its commit, never for a rolled-back write', async () => {
+  await setup(async (store) => {
+    const announced: string[] = [];
+    let waiting: Promise<number> | undefined;
+    const stop = store.lookups.onEnqueued((plugin) => {
+      announced.push(plugin);
+      waiting = store.lookups.stats(plugin).then((stats) => stats.waiting);
+    });
+    await store.lookups.enqueue([
+      input(),
+      input({ entityId: 'second' }),
+      input({ plugin: 'other' }),
+    ]);
+    assertEquals(announced.splice(0), ['fixture', 'other']);
+    assertEquals(await waiting, 1, 'the listener sees committed work');
+    await store.lookups.enqueue([input()]);
+    assertEquals(announced, [], 'nothing was added');
+    await assertRejects(() =>
+      store.lookups.enqueue([
+        input({ entityId: 'third' }),
+        input({ entityId: 'bad', mode: 'invalid' as 'all' }),
+      ])
+    );
+    assertEquals(announced, []);
+    const [candidate] = await store.candidates.addCandidates([{
+      entityType: 'album',
+      entityId: 'album',
+      kind: 'cover',
+      source: 'fixture',
+      confidence: 'strong',
+      imageHash: 'hash',
+      imageExt: 'jpg',
+      libraryId: null,
+      origin: 'https://fixture.test/image',
+      details: {},
+    }]);
+    await store.candidates.accept(candidate.id);
+    assertEquals(announced.splice(0), ['core.unify']);
+    stop();
+    await store.lookups.enqueue([input({ entityId: 'fourth' })]);
+    assertEquals(announced, []);
+  });
+});
+
+Deno.test('nextDue is the earliest waiting time of that plugin only', async () => {
+  await setup(async (store) => {
+    assertEquals(await store.lookups.nextDue('fixture'), null);
+    await store.lookups.enqueue([
+      input(),
+      input({ entityId: 'second' }),
+      input({ plugin: 'other' }),
+    ]);
+    const base = Date.now();
+    for (const delay of [9000, 5000]) {
+      await store.lookups.finish(
+        (await store.lookups.claimNext('fixture'))!.id,
+        { state: 'waiting', notBeforeMs: base + delay },
+      );
+    }
+    assertEquals(await store.lookups.nextDue('fixture'), base + 5000);
+    assertEquals(await store.lookups.claimNext('fixture', base + 4999), null);
+    const due = (await store.lookups.claimNext('fixture', base + 5000))!;
+    assertEquals(due.entityId, 'second');
+    assertEquals(await store.lookups.nextDue('fixture'), base + 9000);
+    await store.lookups.finish(due.id, { state: 'done' });
+    assertEquals(await store.lookups.nextDue('fixture'), base + 9000);
+  });
+});

@@ -64,6 +64,7 @@ export async function openStore(
 ): Promise<Store> {
   const engine = await openEngine(dataDir, opts);
   const speakers = createSpeakersStore(engine);
+  const lookups = createLookupsStore(engine);
   const store: Store = {
     hatData: createHatDataStore(engine),
     artwork: createArtworkStore(engine),
@@ -87,8 +88,8 @@ export async function openStore(
     players: createPlayersStore(engine),
     speakers,
     catalog: createCatalogStore(engine),
-    candidates: createCandidatesStore(engine),
-    lookups: createLookupsStore(engine),
+    candidates: createCandidatesStore(engine, lookups),
+    lookups,
     reference: createReferenceStore(engine),
     referenceMatcher: createReferenceMatcherStore(engine),
     ping: engine.ping,
