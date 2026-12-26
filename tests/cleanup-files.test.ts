@@ -604,7 +604,7 @@ for (const stage of ['receiving', 'writing', 'sending']) {
         } catch { /* Leaving the loop already closed it. */ }
       }
       child.kill('SIGKILL');
-      await child.status;
+      assertEquals((await child.status).signal, 'SIGKILL');
       const orphans = await namesBelow(`${dir}/cleanup`);
       assertEquals(
         orphans.length,
@@ -620,61 +620,116 @@ for (const stage of ['receiving', 'writing', 'sending']) {
   });
 }
 
-Deno.test('cleanup files: startup removes only its own files and refuses unsafe storage', async () => {
+/** What a NAS or a desktop puts into any folder, and a link out of it. */
+async function addForeign(folder: string, outside: string) {
+  await Deno.mkdir(`${folder}/@eaDir`);
+  await Deno.writeTextFile(`${folder}/@eaDir/song@SynoEAStream`, 'keep');
+  await Deno.writeTextFile(`${folder}/.DS_Store`, 'keep');
+  await Deno.symlink(outside, `${folder}/${crypto.randomUUID()}`);
+  await Deno.symlink(
+    `${outside}/keep.part`,
+    `${folder}/${crypto.randomUUID()}.part`,
+  );
+}
+async function foreignFixture() {
   const outside = await Deno.makeTempDir({ prefix: 'cleanup-outside-' });
   await Deno.writeTextFile(`${outside}/keep.part`, 'keep');
-  const id = () => crypto.randomUUID();
-  const arrangements: [string, (dir: string) => Promise<string[]>][] = [
-    ['a foreign file', async (dir) => {
-      await Deno.writeTextFile(`${dir}/notes.txt`, 'keep');
-      return ['notes.txt'];
-    }],
-    ['a foreign folder', async (dir) => {
-      await Deno.mkdir(`${dir}/album`);
-      return ['album'];
-    }],
-    ['a linked request', async (dir) => {
-      const name = id();
-      await Deno.symlink(outside, `${dir}/${name}`);
-      return [name];
-    }],
-    ['a linked part and a foreign file in a request', async (dir) => {
-      const [request, linked] = [id(), `${id()}.part`];
-      await Deno.mkdir(`${dir}/${request}`);
-      await Deno.symlink(`${outside}/keep.part`, `${dir}/${request}/${linked}`);
-      await Deno.writeTextFile(`${dir}/${request}/song.mp3`, 'keep');
-      return [request, `${request}/${linked}`, `${request}/song.mp3`].sort();
-    }],
-  ];
+  return {
+    outside,
+    async untouched() {
+      assertEquals(await namesBelow(outside), ['keep.part']);
+      assertEquals(await Deno.readTextFile(`${outside}/keep.part`), 'keep');
+    },
+  };
+}
+function foreignEvents(f: Awaited<ReturnType<typeof cleanupFixture>>) {
+  return f.logs.records().filter((record) =>
+    record.event === 'cleanup_foreign_objects'
+  ).map((record) => record.count);
+}
+
+Deno.test('cleanup files: startup removes its own files and leaves everything foreign alone', async () => {
+  const { outside, untouched } = await foreignFixture();
+  const dir = await Deno.makeTempDir({ prefix: 'cleanup-start-' });
   try {
-    for (const [name, arrange] of arrangements) {
-      const dir = await Deno.makeTempDir({ prefix: 'cleanup-start-' });
-      const cleanup = await openCleanupDirectory(dir);
-      const orphan = await createCleanupRequest(cleanup);
-      await (await createReceivePart(orphan)).file.close();
-      await Deno.makeTempFile({ dir: orphan, prefix: '.tags-' });
-      const kept = await arrange(cleanup);
-      const f = await cleanupFixture({ dataDir: dir });
-      assertEquals(
-        (await f.left()).filter((name) => !name.endsWith('/keep.part')),
-        kept,
-        name,
-      );
-      await refused(f.send(), 'cleanup_unavailable');
-      assertStringIncludes(
-        f.logs.lines.join('\n'),
-        'event=cleanup_file_storage_failed',
-      );
-      await f.close();
+    const cleanup = await openCleanupDirectory(dir);
+    const orphan = await createCleanupRequest(cleanup);
+    const visited = await createCleanupRequest(cleanup);
+    for (const request of [orphan, visited]) {
+      await (await createReceivePart(request)).file.close();
+      await Deno.makeTempFile({ dir: request, prefix: '.tags-' });
     }
-    const linked = await Deno.makeTempDir({ prefix: 'cleanup-linked-' });
-    await Deno.symlink(outside, `${linked}/cleanup`);
-    const f = await cleanupFixture({ dataDir: linked });
-    await refused(f.send(), 'cleanup_unavailable');
-    await f.close();
-    assertEquals(await namesBelow(outside), ['keep.part']);
-    assertEquals(await Deno.readTextFile(`${outside}/keep.part`), 'keep');
+    const before = await namesBelow(cleanup);
+    await addForeign(cleanup, outside);
+    await addForeign(visited, outside);
+    const foreign = (await namesBelow(cleanup)).filter((name) =>
+      !before.includes(name)
+    );
+    const request = visited.split('/').at(-1)!;
+
+    const f = await cleanupFixture({ dataDir: dir });
+    assertEquals(await f.left(), [...foreign, request].sort());
+    // Four beside the requests, and the one request they keep in place.
+    assertEquals(foreignEvents(f), ['5']);
+    await (await f.send()).body.cancel();
+    await (await f.send()).body.cancel();
+    await f.service.close();
+    assertEquals(foreignEvents(f), ['5'], 'logged once, at startup');
+    assertEquals(await f.left(), [...foreign, request].sort());
+    assert(!f.logs.lines.join('\n').includes('cleanup_file_storage_failed'));
+    await untouched();
   } finally {
+    await Deno.remove(dir, { recursive: true });
+    await Deno.remove(outside, { recursive: true });
+  }
+});
+
+Deno.test('cleanup files: foreign objects that appear during a request change nothing for it or later ones', async () => {
+  const { outside, untouched } = await foreignFixture();
+  const f = await cleanupFixture({
+    async writeTags(path, change, signal) {
+      const request = path.slice(0, path.lastIndexOf('/'));
+      if (!(await namesBelow(`${f.dir}/cleanup`)).includes('.DS_Store')) {
+        await addForeign(`${f.dir}/cleanup`, outside);
+      }
+      await addForeign(request, outside);
+      await writeTags(path, change, signal);
+    },
+  });
+  try {
+    for (let round = 0; round < 2; round++) {
+      const cleaned = await f.send();
+      const bytes = await bytesOf(cleaned.body);
+      assertEquals(cleaned.sha256, sha(bytes));
+    }
+    const names = await f.left();
+    assertEquals(
+      names.filter((name) => name.endsWith('@SynoEAStream')).length,
+      3,
+    );
+    for (const name of names) {
+      const { isFile } = await Deno.lstat(`${f.dir}/cleanup/${name}`);
+      assert(!isFile || /(?:\.DS_Store|@SynoEAStream)$/.test(name), name);
+    }
+    assertEquals(foreignEvents(f), []);
+    await untouched();
+  } finally {
+    await f.close();
+    await Deno.remove(outside, { recursive: true });
+  }
+});
+
+Deno.test('cleanup files: a cleanup folder that is itself a link is refused', async () => {
+  const { outside, untouched } = await foreignFixture();
+  const dir = await Deno.makeTempDir({ prefix: 'cleanup-linked-' });
+  try {
+    await Deno.symlink(outside, `${dir}/cleanup`);
+    const f = await cleanupFixture({ dataDir: dir });
+    await refused(f.send(), 'cleanup_unavailable');
+    await f.service.close();
+    await untouched();
+  } finally {
+    await Deno.remove(dir, { recursive: true });
     await Deno.remove(outside, { recursive: true });
   }
 });
@@ -710,7 +765,7 @@ Deno.test('cleanup files: a linked data folder works, and failing storage never 
 Deno.test('cleanup staging: a private folder, exclusive requests and owned removal', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'cleanup-staging-' });
   try {
-    await collectCleanupRequests(dir);
+    assertEquals(await collectCleanupRequests(dir), 0);
     assertEquals(await namesBelow(dir), [], 'nothing to collect yet');
     await Deno.mkdir(`${dir}/cleanup`);
     await Deno.chmod(`${dir}/cleanup`, 0o755);
@@ -720,12 +775,13 @@ Deno.test('cleanup staging: a private folder, exclusive requests and owned remov
     const second = await createCleanupRequest(cleanup);
     assert(first !== second);
     await (await createReceivePart(first)).file.close();
-    await removeCleanupRequest(first);
+    assertEquals(await removeCleanupRequest(first), true);
     await assertRejects(() => Deno.stat(first), Deno.errors.NotFound);
     await Deno.mkdir(`${second}/kept`);
     await (await createReceivePart(second)).file.close();
-    await assertRejects(() => removeCleanupRequest(second));
+    assertEquals(await removeCleanupRequest(second), false);
     assertEquals(await namesBelow(second), ['kept']);
+    assertEquals(await collectCleanupRequests(dir), 1);
   } finally {
     await Deno.remove(dir, { recursive: true });
   }

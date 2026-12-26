@@ -43,36 +43,47 @@ export async function createCleanupRequest(directory: string) {
   return path;
 }
 
-/** Anything not generated here stays, and then so does its folder: rmdir fails. */
-export async function removeCleanupRequest(path: string) {
+/** Remove everything generated here. When something else was put into the
+ * folder, both stay, without any of our files: returns false. */
+export async function removeCleanupRequest(path: string): Promise<boolean> {
   await cleanReceiveParts(path);
   for await (const entry of Deno.readDir(path)) {
     if (entry.isFile && writerCopyName.test(entry.name)) {
       await Deno.remove(join(path, entry.name));
     }
   }
-  await rmdir(path);
+  try {
+    await rmdir(path);
+    return true;
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code;
+    if (code === 'ENOTEMPTY' || code === 'EEXIST') return false;
+    throw error;
+  }
 }
 
-/** Remove what a killed server left. Fails when anything remains. */
-export async function collectCleanupRequests(dataDir: string) {
+/** Remove what a killed server left. Fails when any of it remains. Returns how
+ * many foreign objects were left alone: a NAS puts its own into any folder. */
+export async function collectCleanupRequests(dataDir: string): Promise<number> {
   let directory: string;
   try {
     directory = await checkCleanupDirectory(cleanupPath(dataDir));
   } catch (error) {
-    if (error instanceof Deno.errors.NotFound) return;
+    if (error instanceof Deno.errors.NotFound) return 0;
     throw error;
   }
+  let foreign = 0;
   const errors: unknown[] = [];
   for await (const entry of Deno.readDir(directory)) {
     try {
-      if (!entry.isDirectory || !requestName.test(entry.name)) {
-        throw new Error('Unknown object in the cleanup folder');
-      }
-      await removeCleanupRequest(join(directory, entry.name));
+      if (
+        !entry.isDirectory || !requestName.test(entry.name) ||
+        !await removeCleanupRequest(join(directory, entry.name))
+      ) foreign++;
     } catch (error) {
       errors.push(error);
     }
   }
   if (errors.length) throw new AggregateError(errors, 'Cleanup files remain');
+  return foreign;
 }

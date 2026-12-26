@@ -69,6 +69,7 @@ export interface EventFacts {
     code: string;
   } & ErrorFacts;
   cleanup_file_failed: { code: string; reason?: string };
+  cleanup_foreign_objects: { count: number };
   cleanup_file_storage_failed: {
     phase: 'startup' | 'request' | 'close';
     code: string;
@@ -343,6 +344,12 @@ export const events: Record<EventId, EventDefinition> = {
     'info',
     'File cleanup refused',
     'code reason',
+  ),
+  cleanup_foreign_objects: definition(
+    'cleanup-files',
+    'info',
+    'Objects that Melofon did not create in its cleanup folder were left alone',
+    'count',
   ),
   cleanup_file_storage_failed: definition(
     'cleanup-files',

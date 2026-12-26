@@ -20,7 +20,12 @@ import {
 import type { TextTags } from '../src/cleanup-rules.ts';
 import type { CleanupSuggestionsResponse } from '../web/src/protocol/cleanup.ts';
 import { apiFixture, error } from './helpers/api.ts';
-import { namesBelow, songBytes, songChanges } from './helpers/cleanup-files.ts';
+import {
+  namesBelow,
+  songBytes,
+  songChanges,
+  wavBytes,
+} from './helpers/cleanup-files.ts';
 import { captureLogs } from './helpers/logging.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { textFixture } from './helpers/text-tags.ts';
@@ -150,27 +155,6 @@ async function fixture(
       await f.close();
     },
   };
-}
-
-function wavBytes() {
-  const samples = Buffer.alloc(44100);
-  for (let at = 0; at < samples.length; at += 2) {
-    samples.writeInt16LE(Math.round(Math.sin(at / 40) * 8000), at);
-  }
-  const header = Buffer.alloc(44);
-  header.write('RIFF');
-  header.writeUInt32LE(36 + samples.length, 4);
-  header.write('WAVEfmt ', 8);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(44100, 24);
-  header.writeUInt32LE(88200, 28);
-  header.writeUInt16LE(2, 32);
-  header.writeUInt16LE(16, 34);
-  header.write('data', 36);
-  header.writeUInt32LE(samples.length, 40);
-  return new Uint8Array(Buffer.concat([header, samples]));
 }
 
 Deno.test('cleanup header: canonical unpadded base64url JSON objects up to 16 KiB', () => {

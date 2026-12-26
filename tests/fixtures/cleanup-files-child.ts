@@ -13,7 +13,9 @@ const [dataDir, stage] = Deno.args;
 function ready() {
   Deno.writeTextFileSync(`${dataDir}/ready`, stage);
 }
-const forever = () => new Promise<never>(() => setInterval(() => {}, 1000));
+// Only the test ends this process, also while it waits for bytes.
+setInterval(() => {}, 1000);
+const forever = () => new Promise<never>(() => {});
 const service = await createCleanupFiles({
   dataDir,
   state: cleanupState({}).state,

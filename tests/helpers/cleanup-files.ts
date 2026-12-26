@@ -1,4 +1,5 @@
 // Generated songs and a cleanup service whose stages a test can hold.
+import { Buffer } from 'node:buffer';
 import { createCleanupFiles } from '../../src/cleanup-session.ts';
 import { createMedia } from '../../src/media.ts';
 import type { State } from '../../src/state.ts';
@@ -22,6 +23,27 @@ export async function songBytes(title = songChanges.before.title[0]) {
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
+}
+
+export function wavBytes() {
+  const samples = Buffer.alloc(44100);
+  for (let at = 0; at < samples.length; at += 2) {
+    samples.writeInt16LE(Math.round(Math.sin(at / 40) * 8000), at);
+  }
+  const header = Buffer.alloc(44);
+  header.write('RIFF');
+  header.writeUInt32LE(36 + samples.length, 4);
+  header.write('WAVEfmt ', 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(44100, 24);
+  header.writeUInt32LE(88200, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(samples.length, 40);
+  return new Uint8Array(Buffer.concat([header, samples]));
 }
 
 /** Every name below a folder, so a leftover at any depth is seen. */

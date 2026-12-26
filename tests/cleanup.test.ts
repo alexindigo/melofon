@@ -19,6 +19,7 @@ import { parseFile } from 'music-metadata';
 import { TagLib } from 'taglib-wasm';
 import { textFixture } from './helpers/text-tags.ts';
 import { suggestCleanup } from '../src/cleanup-session.ts';
+import { wavBytes } from './helpers/cleanup-files.ts';
 import { createLogger } from '../src/logging.ts';
 import { createLyrics } from '../src/lyrics.ts';
 import { scanFileFactsReusable } from '../src/scan.ts';
@@ -311,6 +312,43 @@ Deno.test('cleanup suggestions: exact library parity for encoding, transport and
           }],
           ruleVersion: proposal.details.ruleVersion,
         },
+      );
+    }
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('cleanup: a library WAV gets no proposal, the same tags in an MP3 do', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'cleanup-wav-' });
+  const store = await openStore(`${dir}/db`);
+  try {
+    const library = await createLibraries(store).add('Fixture', dir);
+    const cleanup = createCleanup(store, createState(store));
+    await tagged(`${dir}/song.mp3`, { TIT2: ' Song ', TPE1: 'Artist' });
+    await Deno.writeFile(`${dir}/song.wav`, wavBytes());
+    {
+      const lib = await TagLib.initialize({ forceWasmType: 'wasi' });
+      using file = await lib.open(`${dir}/song.wav`);
+      file.setProperties({ title: [' Song '], artist: ['Artist'] });
+      await file.saveToFile(`${dir}/song.wav`);
+    }
+    for (
+      const [name, proposals] of [['song.mp3', 1], ['song.wav', 0]] as const
+    ) {
+      const path = `${dir}/${name}`;
+      assertEquals((await readTextTags(path)).title, [' Song ']);
+      await cleanup.reconcile({
+        id: name,
+        libraryId: library.id,
+        path,
+        rel: name,
+      });
+      assertEquals(
+        (await store.candidates.candidatesFor('song', name)).length,
+        proposals,
+        name,
       );
     }
   } finally {

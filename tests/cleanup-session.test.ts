@@ -131,3 +131,17 @@ Deno.test('cleanup suggestions: order, duplicate refs, empty fixes and shared fo
   assertEquals(eligibleCleanupFields(fields, 'm4a'), fields);
   assert(fields.title, 'filter never mutates the pure rules result');
 });
+
+Deno.test('cleanup suggestions: WAV gets none, because the tag writer refuses it', () => {
+  const tags = { ...emptyTags, title: [' Artist - Song '], album: [' Album '] };
+  const result = suggestCleanup({
+    songs: ['mp3', 'wav', 'WAV'].map((extension) => ({
+      ref: extension,
+      fileName: `Song.${extension}`,
+      tags,
+    })),
+  });
+  const [mp3, ...wavs] = result.suggestions;
+  assertEquals(Object.keys(mp3.fields).sort(), ['album', 'title']);
+  assertEquals(wavs, [{ ref: 'wav', fields: {} }, { ref: 'WAV', fields: {} }]);
+});

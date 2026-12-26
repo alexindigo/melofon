@@ -3354,7 +3354,8 @@ including `fields: {}` when nothing changes. Each field fix is
 `{before, after, reason}`. Reasons are `transport_characters`, `title_cleanup`,
 `filename`, `youtube_category` or `encoding_roundtrip`. Rules are the same as
 library cleanup. Empty-before eligibility uses the advertised filename format;
-only M4A/MP4 can restore empty values. The file writer is still authoritative.
+only M4A/MP4 can restore empty values, and WAV gets no suggestions because its
+tags cannot be written safely yet. The file writer is still authoritative.
 `cleanup.suggestTagFixes` does not suppress an explicit request.
 
 The JSON byte cap is `melofon.jsonMaxBytes`, including chunked bodies.

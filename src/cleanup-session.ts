@@ -305,7 +305,10 @@ export async function createCleanupFiles(options: {
   }
   async function collect(phase: 'startup' | 'close') {
     try {
-      await collectCleanupRequests(dataDir);
+      const count = await collectCleanupRequests(dataDir);
+      if (count && phase === 'startup') {
+        log.event('cleanup_foreign_objects', { count });
+      }
     } catch {
       removalFailed(phase);
     }
