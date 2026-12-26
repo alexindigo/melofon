@@ -1,10 +1,11 @@
 import type { SettingSchema } from './admin.ts';
 import type { JsonValue, MeAuth } from './types.ts';
+import type { CleanupFields } from './cleanup.ts';
 
 // In a response type, `?` marks a field that older servers omit. Clients read
 // it as optional; this server must always send it. A value that can be missing
 // is `null` instead, except in these types, where absence has its own meaning.
-type OptionalByDesign = MeAuth | SettingSchema;
+type OptionalByDesign = MeAuth | SettingSchema | CleanupFields;
 
 type IsOneOf<T, Types> = Types extends unknown
   ? [T, Types] extends [Types, T] ? true : never

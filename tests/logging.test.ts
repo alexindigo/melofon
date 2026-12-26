@@ -91,6 +91,36 @@ Deno.test('central HTTP projection redacts mixed-case, encoded queries, userinfo
   assert(!capture.lines.join().includes('body-secret'));
 });
 
+Deno.test('a traced request for a private song hides its name, changes and digest only there', () => {
+  const capture = captureLogs();
+  for (
+    const path of [
+      '/base/api/v1/cleanup/files',
+      '/_melofon/cleanup/files/',
+      '/api/v1/playlists',
+    ]
+  ) {
+    capture.log.event('http_accept', {
+      request: new Request(`http://localhost${path}?name=Private`, {
+        method: 'POST',
+        headers: {
+          'Melofon-Cleanup': 'Private',
+          'Content-Digest': 'Private',
+          'User-Agent': 'fixture-client',
+        },
+      }),
+      req: 1,
+      inflight: 1,
+      peer: 'peer',
+      traceHeaders: true,
+    });
+  }
+  const [song, direct, other] = capture.records();
+  assert(!JSON.stringify([song, direct]).includes('Private'));
+  assertEquals(JSON.parse(song.headers)['user-agent'], 'fixture-client');
+  assertEquals(new URL(other.url).searchParams.get('name'), 'Private');
+});
+
 Deno.test('known credentials and nested sensitive facts cannot escape through errors or external payloads', () => {
   const capture = captureLogs();
   const secret = 'credential/CANARY';

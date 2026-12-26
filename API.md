@@ -92,7 +92,7 @@ Native JSON errors use `{code, message, details?}`. Branch on `code`, not
 the human-readable `message`. Each code has one HTTP status. Validation
 errors identify the input in `details.field`; for `unknown_field`, this
 is the unrecognized key. Other structured error data, including `limit`,
-`version`, `key` and `revisions`, also belongs under `details`. Malformed
+`version`, `key`, `reason` and `revisions`, also belongs under `details`. Malformed
 resource IDs in paths return 404 `not_found`, like IDs that do not exist.
 A method miss can include an `Allow` header. Media HTTP responses and
 embedded status diagnostics are not always API error envelopes.
@@ -114,7 +114,7 @@ embedded status diagnostics are not always API error envelopes.
 | `method_not_allowed`                                                                                                                                          | 405         | Method not available at this path.                                                                                          |
 | `name_conflict`                                                                                                                                               | 409         | Username or player name already in use.                                                                                     |
 | `file_exists`, `library_unavailable`, `library_read_only`                                                                                                     | 409         | Different bytes at the upload path, unavailable library/exclusive publication, or an unwritable library/destination folder. |
-| `upload_incomplete`                                                                                                                                           | 400         | Interrupted, empty or length/digest-mismatched library upload.                                                              |
+| `upload_incomplete`                                                                                                                                           | 400         | Interrupted, empty or length/digest-mismatched library upload or song to clean.                                             |
 | `last_admin`, `last_player`, `default_player`                                                                                                                 | 409         | Attempt to remove the last admin or delete the last or default player.                                                      |
 | `queue_limit`, `queue_conflict`                                                                                                                               | 409         | Queue capacity exceeded (`details.limit`) or stale edit (`details.version` is the current version).                         |
 | `playlist_conflict`                                                                                                                                           | 409         | Stale playlist edit (`details.version` is the current version); no change was applied.                                      |
@@ -127,16 +127,19 @@ embedded status diagnostics are not always API error envelopes.
 | `too_large`                                                                                                                                                   | 413         | Per-user preference quota or request, capability, artwork or upload size limit exceeded.                                    |
 | `unsupported_media_type`                                                                                                                                      | 415         | Expected `application/json`, or unsupported uploaded media.                                                                 |
 | `incompatible_media`                                                                                                                                          | 422         | No compatible stream, including an unavailable requested encoder.                                                           |
+| `cleanup_refused`                                                                                                                                             | 422         | The song cannot be cleaned safely; `details.reason` says why.                                                               |
 | `upgrade_required`                                                                                                                                            | 426         | The events route requires a WebSocket upgrade.                                                                              |
 | `too_many_attempts`                                                                                                                                           | 429         | Sign-in temporarily locked out; observe `Retry-After` when present.                                                         |
 | `too_many_streams`                                                                                                                                            | 429         | The session or server has reached its radio relay limit.                                                                    |
 | `too_many_uploads`                                                                                                                                            | 429         | The concurrent library upload limit has been reached.                                                                       |
-| `storage_full`                                                                                                                                                | 507         | The library has no space left for the upload.                                                                               |
+| `too_many_cleanup_files`                                                                                                                                      | 429         | The limit of songs being cleaned at the same time has been reached.                                                         |
+| `storage_full`                                                                                                                                                | 507         | The library, or the storage for songs being cleaned, has no space left for the file.                                        |
 | `internal_error`                                                                                                                                              | 500         | Unexpected error or media preparation failed.                                                                               |
 | `persistence_failed`                                                                                                                                          | 500         | Could not save speaker configuration.                                                                                       |
 | `secret_missing`, `secret_unavailable`, `invalid_ciphertext`, `unsupported_ciphertext`, `authentication_failed`                                               | 500         | Saved speaker credential configuration, encryption or recovery error.                                                       |
 | `source_unavailable`                                                                                                                                          | 502         | Station audio could not be opened for relay.                                                                                |
-| `closed`                                                                                                                                                      | 503         | Player registry closed.                                                                                                     |
+| `closed`                                                                                                                                                      | 503         | Player registry or file cleanup closed.                                                                                     |
+| `cleanup_unavailable`                                                                                                                                         | 503         | Storage for songs being cleaned is unsafe or cannot be used.                                                                |
 
 ### IDs, units and conditional requests
 
@@ -197,6 +200,7 @@ those routes are available at runtime.
 `radio-write` advertises creation, updates and deletion of radio stations.
 `radio-stream` advertises the signed-in station audio relay.
 `library-upload` advertises admin-only raw media uploads to library paths.
+`cleanup-files` advertises tag cleanup for songs outside a library.
 
 `"admin-users-delete"` advertises account deletion.
 `"proposals"` advertises lookup proposal review.
@@ -3329,6 +3333,103 @@ filters or paging. 200 `text/plain; charset=utf-8`, with
 **Admin.** Clear the in-memory log, leaving already emitted output and
 the sequence counter intact. No JSON body. 204 with no body; no event.
 
+### Songs outside a library
+
+Available with `cleanup-files`. Ask for suggestions first, then send only the
+songs with accepted changes.
+
+#### `POST /api/v1/cleanup/suggestions`
+
+Any signed-in user can request suggestions without sending audio. JSON body:
+`{songs: [{ref, fileName, tags}]}`, with 1 to 500 songs. `tags` supplies all six
+keys: `title`, `artists`, `album`, `albumArtists`, `genre`, `trackNumber`.
+Each value is `null` (absent) or a nonempty array of strings. Values remain
+exact, including empty strings, ordering, duplicates, whitespace and slashes.
+Unknown keys are refused. Each string/ref is at most 4096 UTF-8 bytes,
+well-formed Unicode without control characters. Refs may be empty or duplicated.
+The filename is nonempty, at most 255 UTF-8 bytes, not `.` or `..`, and has
+no slash, backslash or controls.
+
+Returns 200 `{suggestions: [{ref, fields}], ruleVersion}`, in request order,
+including `fields: {}` when nothing changes. Each field fix is
+`{before, after, reason}`. Reasons are `transport_characters`, `title_cleanup`,
+`filename`, `youtube_category` or `encoding_roundtrip`. Rules are the same as
+library cleanup. Empty-before eligibility uses the advertised filename format;
+only M4A/MP4 can restore empty values, and WAV gets no suggestions because its
+tags cannot be written safely yet. The file writer is still authoritative.
+`cleanup.suggestTagFixes` does not suppress an explicit request.
+
+The JSON byte cap is `melofon.jsonMaxBytes`, including chunked bodies.
+Responses use `Cache-Control: private, no-store`. No files, proposals, events,
+catalog entries or saved suggestions are created. Validation uses structural
+field paths, never private values. Errors: 400 `invalid_field`/`unknown_field`/
+`not_json`, 401 `unauthenticated`, 403 `origin`, 413 `too_large`, 415
+`unsupported_media_type`.
+
+#### `POST /api/v1/cleanup/files?name={fileName}`
+
+Any signed-in user can send one song with the changes to make and get the
+cleaned file back in the same response. The body is the raw media file, not
+JSON or multipart data; `Content-Type: application/octet-stream` is suitable.
+`name` follows the filename rules above and needs one of the extensions listed
+for library uploads. It only selects the format. Percent-encode it as UTF-8;
+invalid UTF-8 is refused.
+
+The required `Melofon-Cleanup` header is unpadded base64url of UTF-8 JSON, at
+most 16384 bytes before encoding:
+
+```ts
+{ before: {title: [" Artist - Song "]}, after: {title: ["Song"]} }
+```
+
+`before` and `after` name the same fields, one or more of the six above, and at
+least one value changes. Values follow the same rules as in suggestions. `before`
+holds the exact values in the file. `after` can differ from a suggestion.
+Optional `Content-Digest: sha-256=:<base64>:` verifies the complete body.
+`Content-Length`, when sent, must match the received byte count.
+
+Returns 200 with the complete file and these headers:
+
+| Header                            | Value                                             |
+| --------------------------------- | ------------------------------------------------- |
+| `Content-Type`                    | `application/octet-stream`                        |
+| `Content-Length`                  | Size of the returned file                         |
+| `Content-Digest`                  | `sha-256=:<base64>:` of the returned file         |
+| `Melofon-Cleanup-Audio-Unchanged` | `true`: the audio is the same as in the sent file |
+| `Cache-Control`                   | `private, no-store`                               |
+
+Check the size and digest before replacing the original: a transfer that fails
+after the headers can only end early. Changes are written with the same checks
+as for library songs: a file whose audio or other tags would change is refused,
+never returned. WAV files are currently always refused by those checks.
+
+The song does not enter a library and creates no proposal or event. While it is
+being cleaned it is in a private folder below the data directory, under a random
+name. It is removed before the first byte is returned, or when the request fails
+or the server stops. Startup removes what a killed server left.
+
+Nothing is read from the body before these checks: `name`, the header, a known
+size, the number of songs being cleaned and free space for twice the file, or for
+twice `cleanup.maxMegabytes` without a `Content-Length`. A song counts towards
+`cleanup.maxConcurrent` until its response has ended.
+
+| Status and code              | Cause                                                                                                                                                                  |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400 `invalid_field`          | Invalid `name`, header or change; `details.field` is `name`, `Melofon-Cleanup`, `before`, `after`, a field such as `after.title`, `Content-Length` or `Content-Digest` |
+| 400 `unknown_field`          | Unknown query parameter, or unknown key in the header                                                                                                                  |
+| 400 `upload_incomplete`      | Missing, empty, interrupted or length/digest-mismatched body                                                                                                           |
+| 413 `too_large`              | File, header or value over its limit                                                                                                                                   |
+| 415 `unsupported_media_type` | Unsupported extension, or a file without audio                                                                                                                         |
+| 422 `cleanup_refused`        | See the reasons below                                                                                                                                                  |
+| 429 `too_many_cleanup_files` | `cleanup.maxConcurrent` songs are being cleaned                                                                                                                        |
+| 503 `cleanup_unavailable`    | Unsafe or unusable storage, or a temporary file that could not be removed                                                                                              |
+| 503 `closed`                 | The server is shutting down                                                                                                                                            |
+| 507 `storage_full`           | Not enough free space                                                                                                                                                  |
+
+`details.reason` of `cleanup_refused` is `before_mismatch` (the file has other
+values than `before`), `no_audio_fingerprint` (its audio cannot be verified) or
+`writer_refused` (the changes cannot be written without losing something).
+
 ## Settings
 
 Only admins can change these settings through `PATCH /api/v1/admin/settings`.
@@ -3385,6 +3486,8 @@ empty array. Reset an override with `value: null`.
 | `scan.problemListLimit`        | integer 1-1000                                              | 1000                                                                   | Maximum scan problems retained in the recent problem list.                                            |
 | `uploads.maxMegabytes`         | integer >= 1                                                | 4096                                                                   | Maximum library upload size in MiB, including streaming bodies.                                       |
 | `uploads.maxConcurrent`        | integer >= 1                                                | 4                                                                      | Concurrent admitted library uploads.                                                                  |
+| `cleanup.maxMegabytes`         | integer >= 1                                                | 1024                                                                   | Maximum size in MiB of a song sent for cleanup, including streaming bodies.                           |
+| `cleanup.maxConcurrent`        | integer >= 1                                                | 2                                                                      | Songs being cleaned at the same time, including responses still being sent.                           |
 | `scan.progressIntervalMs`      | integer 1000-2147483647                                     | 1000                                                                   | Interval in ms for scan progress reporting.                                                           |
 | `artwork.jpegQuality`          | integer 1-100                                               | 75                                                                     | Quality used when encoding artwork renditions.                                                        |
 | `artwork.maxSourceMegabytes`   | number >= 0                                                 | 20                                                                     | Source artwork size cap in MiB.                                                                       |

@@ -7,16 +7,12 @@ import {
   type FieldFixes,
   type TextTags,
 } from './cleanup-rules.ts';
-import {
-  canRestoreEmptyTextTag,
-  readTextTagFormat,
-  readTextTags,
-  tagFileSignature,
-} from './tags.ts';
+import { readTextTagFormat, readTextTags, tagFileSignature } from './tags.ts';
 import { imageHash } from './images.ts';
 import type { Candidate } from './store/candidates.ts';
 import type { IAudioMetadata } from 'music-metadata';
 import { isDeepStrictEqual } from 'node:util';
+import { eligibleCleanupFields } from './cleanup-eligibility.ts';
 
 /** Only filesystem/parser acquisition is optional. State and store failures must
  * remain fatal, and an incomplete observation must never withdraw a proposal. */
@@ -150,12 +146,10 @@ export function createCleanup(
           options.readTextTags,
         );
         if (!source.stable) return [];
-        fields = cleanupRules(source.tags, song.path);
-        if (!canRestoreEmptyTextTag(source.format)) {
-          for (const field of Object.keys(fields) as (keyof TextTags)[]) {
-            if (fields[field]!.before?.includes('')) delete fields[field];
-          }
-        }
+        fields = eligibleCleanupFields(
+          cleanupRules(source.tags, song.path),
+          source.format,
+        );
         if (Object.keys(fields).length) {
           const declined = declinedFieldEdits(
             await store.candidates.candidatesFor('song', song.id),

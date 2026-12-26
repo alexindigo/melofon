@@ -11,6 +11,7 @@ import { createScan } from './scan.ts';
 import { createAuthentication } from './authentication.ts';
 import { createLibraries } from './libraries.ts';
 import { createLibraryUpload } from './library-upload.ts';
+import { createCleanupFiles } from './cleanup-session.ts';
 import { createLibrary } from './library.ts';
 import { createFolders } from './folders.ts';
 import { createLyrics } from './lyrics.ts';
@@ -210,6 +211,12 @@ async function startServerRuntime(
   });
   // Upload publication/cleanup settles while scan and media are still available.
   own('library uploads', () => libraryUpload.close(), 5);
+  const cleanupFiles = await createCleanupFiles({
+    dataDir: cfg.dataDir,
+    state,
+    media,
+  });
+  own('cleanup files', () => cleanupFiles.close(), 5);
   const network = createNetwork({ state });
   const radioSource = createRadioSource({ network, state });
   const radioRelay = createRadioRelay({
@@ -509,6 +516,7 @@ async function startServerRuntime(
     libraries,
     scan,
     libraryUpload,
+    cleanupFiles,
     media,
     ...authentication,
     library,

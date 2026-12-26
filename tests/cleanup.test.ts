@@ -18,6 +18,8 @@ import type { FieldFixes, TextField } from '../src/cleanup-rules.ts';
 import { parseFile } from 'music-metadata';
 import { TagLib } from 'taglib-wasm';
 import { textFixture } from './helpers/text-tags.ts';
+import { suggestCleanup } from '../src/cleanup-session.ts';
+import { wavBytes } from './helpers/cleanup-files.ts';
 import { createLogger } from '../src/logging.ts';
 import { createLyrics } from '../src/lyrics.ts';
 import { scanFileFactsReusable } from '../src/scan.ts';
@@ -188,6 +190,19 @@ for (const format of ['mp3', 'flac', 'm4a', 'ogg', 'opus']) {
         'fixture',
       );
       const fields = proposal.details.fields as Record<string, unknown>;
+      assertEquals(
+        suggestCleanup({
+          songs: [{
+            ref: 'fixture',
+            fileName: `Artist - Song.${format}`,
+            tags: { ...tags, title: [''], artists: [' A ', '', 'B'] },
+          }],
+        }),
+        {
+          suggestions: [{ ref: 'fixture', fields }],
+          ruleVersion: proposal.details.ruleVersion,
+        },
+      );
       assertEquals('title' in fields, format === 'm4a');
       assertEquals('artists' in fields, format === 'm4a');
       assert('album' in fields);
@@ -254,6 +269,88 @@ Deno.test('cleanup: reuse scan observations, acquire exact values only for a pro
     await createState(store).set('cleanup.suggestTagFixes', 'false');
     await cleanup.reconcile(song, { ...observed, title: ['Artist - Song'] });
     assertEquals(reads, 2);
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('cleanup suggestions: exact library parity for encoding, transport and title evidence', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'cleanup-parity-' });
+  const store = await openStore(`${dir}/db`);
+  try {
+    const library = await createLibraries(store).add('Fixture', dir);
+    const cleanup = createCleanup(store, createState(store));
+    for (
+      const [index, title] of [
+        'Fran\u00c3\u00a7ais',
+        '\u200B A song \uE000 ',
+        'Artist - A SHOUTING TITLE (Official Video)',
+        '',
+      ].entries()
+    ) {
+      const fileName = `0${index + 1} - Artist - Song.mp3`;
+      const path = `${dir}/${fileName}`;
+      await tagged(path, { TIT2: title, TPE1: 'Artist', TALB: ' Album ' });
+      const tags = await readTextTags(path);
+      await cleanup.reconcile({
+        id: String(index),
+        libraryId: library.id,
+        path,
+        rel: fileName,
+      });
+      const [proposal] = await store.candidates.candidatesFor(
+        'song',
+        String(index),
+      );
+      assertEquals(
+        suggestCleanup({ songs: [{ ref: String(index), fileName, tags }] }),
+        {
+          suggestions: [{
+            ref: String(index),
+            fields: proposal.details.fields,
+          }],
+          ruleVersion: proposal.details.ruleVersion,
+        },
+      );
+    }
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('cleanup: a library WAV gets no proposal, the same tags in an MP3 do', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'cleanup-wav-' });
+  const store = await openStore(`${dir}/db`);
+  try {
+    const library = await createLibraries(store).add('Fixture', dir);
+    const cleanup = createCleanup(store, createState(store));
+    await tagged(`${dir}/song.mp3`, { TIT2: ' Song ', TPE1: 'Artist' });
+    await Deno.writeFile(`${dir}/song.wav`, wavBytes());
+    {
+      const lib = await TagLib.initialize({ forceWasmType: 'wasi' });
+      using file = await lib.open(`${dir}/song.wav`);
+      file.setProperties({ title: [' Song '], artist: ['Artist'] });
+      await file.saveToFile(`${dir}/song.wav`);
+    }
+    for (
+      const [name, proposals] of [['song.mp3', 1], ['song.wav', 0]] as const
+    ) {
+      const path = `${dir}/${name}`;
+      assertEquals((await readTextTags(path)).title, [' Song ']);
+      await cleanup.reconcile({
+        id: name,
+        libraryId: library.id,
+        path,
+        rel: name,
+      });
+      assertEquals(
+        (await store.candidates.candidatesFor('song', name)).length,
+        proposals,
+        name,
+      );
+    }
   } finally {
     await store.close();
     await Deno.remove(dir, { recursive: true });

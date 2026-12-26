@@ -1,15 +1,7 @@
 // Core owns receiving and exclusive publication. No catalog identity is assigned here.
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import {
-  access,
-  type FileHandle,
-  link,
-  mkdir,
-  open,
-  rmdir,
-  unlink,
-} from 'node:fs/promises';
+import { access, link, mkdir, rmdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { inLibrary } from './libraries.ts';
 import type { LibraryRow } from './store/catalog.ts';
@@ -18,6 +10,12 @@ import type { ScanService } from './scan.ts';
 import { scannerSupportsMedia } from './scan.ts';
 import { createOperationScope } from './operations.ts';
 import { type Log, scopedLog } from './logging.ts';
+import {
+  cleanReceiveParts,
+  createFileReceiver,
+  createReceivePart,
+  removeReceivePart,
+} from './file-receive.ts';
 
 type UploadCode =
   | 'not_found'
@@ -79,33 +77,11 @@ export function validateUploadPath(path: string): string {
   return path;
 }
 
-export function uploadLength(value?: string | null): number | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) {
-    throw new LibraryUploadError(
-      'invalid_field',
-      'Invalid Content-Length',
-      'Content-Length',
-    );
-  }
-  return Number(value);
-}
-
-export function uploadDigest(value?: string | null): string | undefined {
-  if (value === undefined || value === null) return undefined;
-  const match = /^sha-256=:([A-Za-z0-9+/]{43}=):$/.exec(value);
-  if (match) {
-    const bytes = Uint8Array.from(atob(match[1]), (c) => c.charCodeAt(0));
-    if (btoa(String.fromCharCode(...bytes)) === match[1]) {
-      return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-    }
-  }
-  throw new LibraryUploadError(
-    'invalid_field',
-    'Invalid Content-Digest',
-    'Content-Digest',
-  );
-}
+const receiver = createFileReceiver((code, message, field) =>
+  new LibraryUploadError(code, message, field)
+);
+export const uploadLength = receiver.length;
+export const uploadDigest = receiver.digest;
 
 function ioCode(error: unknown): string | undefined {
   return (error as { code?: string } | null)?.code;
@@ -241,104 +217,17 @@ async function cleanUploadParts(root: string) {
     if (error instanceof Deno.errors.NotFound) return;
     throw error;
   }
-  for await (const entry of Deno.readDir(directory)) {
-    if (
-      entry.isFile &&
-      /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.part$/.test(entry.name)
-    ) {
-      try {
-        await unlink(join(directory, entry.name));
-      } catch (error) {
-        if (ioCode(error) !== 'ENOENT') throw error;
-      }
-    }
-  }
+  await cleanReceiveParts(directory);
 }
 
 async function removeUploadPart(root: string, part: string) {
   // Revalidate ownership, not just a persisted string, before removing anything.
   const directory = await uploadDirectory(root, false);
-  if (dirname(part) !== directory) throw new Error('Unowned upload part');
-  try {
-    await unlink(part);
-  } catch (error) {
-    if (ioCode(error) !== 'ENOENT') throw error;
-  }
+  await removeReceivePart(directory, part);
 }
 
 function deferredCleanupError(error: unknown): boolean {
   return error instanceof LibraryUploadError || storageError(error);
-}
-
-/** Reader cancellation unblocks an indefinitely pending body on close/disconnect. */
-async function receiveUpload(
-  body: ReadableStream<Uint8Array> | null,
-  signal: AbortSignal,
-  max: number,
-  length: number | undefined,
-  digest: string | undefined,
-  file?: FileHandle,
-) {
-  if (!body) {
-    throw new LibraryUploadError('upload_incomplete', 'Upload body is missing');
-  }
-  const reader = body.getReader();
-  let cancellation: Promise<void> | undefined;
-  function cancel() {
-    cancellation ??= reader.cancel(signal.reason).catch(() => {});
-  }
-  signal.addEventListener('abort', cancel, { once: true });
-  const hash = createHash('sha256');
-  let sizeBytes = 0;
-  try {
-    signal.throwIfAborted();
-    for (;;) {
-      let chunk: ReadableStreamReadResult<Uint8Array>;
-      try {
-        chunk = await reader.read();
-      } catch {
-        throw new LibraryUploadError(
-          'upload_incomplete',
-          'Upload body interrupted',
-        );
-      }
-      signal.throwIfAborted();
-      if (chunk.done) break;
-      sizeBytes += chunk.value.length;
-      if (sizeBytes > max) {
-        throw new LibraryUploadError('too_large', 'Upload is too large');
-      }
-      if (length !== undefined && sizeBytes > length) {
-        throw new LibraryUploadError(
-          'upload_incomplete',
-          'Upload length mismatch',
-        );
-      }
-      hash.update(chunk.value);
-      if (file) {
-        let at = 0;
-        while (at < chunk.value.length) {
-          signal.throwIfAborted();
-          at += (await file.write(chunk.value.subarray(at))).bytesWritten;
-        }
-      }
-    }
-    const sha256 = hash.digest('hex');
-    if (
-      sizeBytes === 0 || (length !== undefined && sizeBytes !== length) ||
-      (digest !== undefined && digest !== sha256)
-    ) {
-      throw new LibraryUploadError(
-        'upload_incomplete',
-        'Upload verification failed',
-      );
-    }
-    return { sizeBytes, sha256 };
-  } finally {
-    signal.removeEventListener('abort', cancel);
-    await (cancellation ?? reader.cancel().catch(() => {}));
-    reader.releaseLock();
-  }
 }
 
 async function sameUpload(
@@ -646,7 +535,7 @@ export async function createLibraryUpload(options: {
         const previous = await existing(destination);
         let received: { sizeBytes: number; sha256: string };
         if (previous) {
-          received = await receiveUpload(
+          received = await receiver.receive(
             input.body,
             signal,
             max,
@@ -667,13 +556,11 @@ export async function createLibraryUpload(options: {
           }
         } else {
           const directory = await uploadDirectory(root, true);
-          const temporary = join(directory, `${crypto.randomUUID()}.part`);
-          // Node's filesystem errors retain errno codes (notably ENOSPC/EDQUOT).
-          const file = await open(temporary, 'wx', 0o600);
+          const { path: temporary, file } = await createReceivePart(directory);
           part = temporary;
           try {
             await requireHardLinks(root, part);
-            received = await receiveUpload(
+            received = await receiver.receive(
               input.body,
               signal,
               max,
