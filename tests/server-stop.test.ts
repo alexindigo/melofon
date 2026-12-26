@@ -8,6 +8,7 @@ import { createHlsCache } from '../src/hls-cache.ts';
 import { createListenManager } from '../src/listen-manager.ts';
 import { abortable } from '../src/net-address.ts';
 import { createReleaseSet } from '../src/releases.ts';
+import { openStore } from '../src/store/index.ts';
 import { withinRunningTime } from './helpers/http.ts';
 import { httpRadio } from './helpers/http-radio.ts';
 import { reservePorts } from './helpers/ports.ts';
@@ -153,6 +154,27 @@ Deno.test('stopping cancels an HLS request that waits for the video timing', asy
   }
 });
 
+Deno.test('stopping interrupts a startup that waits for a podcast feed', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'server-stop-startup-' });
+  const host = silentHost();
+  const store = await openStore(dir);
+  await store.podcasts.add(`${host.origin}/feed`);
+  await store.state.set('podcasts.requestTimeoutSeconds', '600');
+  await store.state.set('lookups.requestTimeoutSeconds', '600');
+  await store.close();
+  const server = serverProcess(dir);
+  try {
+    await until(() => host.requests.length > 0);
+    assert(!await server.healthy(), 'the server has not started yet');
+    const output = await server.stops();
+    assert(!output.includes('startup_failed'), output);
+  } finally {
+    await server.kill();
+    await host.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 /** In a process of its own: the fixture owns the server's signals. */
 async function consumer(file: string) {
   const child = await new Deno.Command(Deno.execPath(), {
@@ -175,6 +197,9 @@ async function consumer(file: string) {
       new TextDecoder().decode(child.stderr),
   );
 }
+
+Deno.test('stopping interrupts a startup that scans or restores playback', () =>
+  consumer('startup-stop-consumer.ts'));
 
 Deno.test('stopping keeps a rename and a queue change whose save is in progress', () =>
   consumer('shutdown-saves-consumer.ts'));

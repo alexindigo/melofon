@@ -10,7 +10,7 @@ export function createReleaseSet() {
   };
   const entries = new Map<string, Entry>();
   const cancelFailures = new Map<string, unknown>();
-  let cancelled = false;
+  const stop = new AbortController();
   function cancelEntry(entry: Entry) {
     try {
       entry.cancel?.();
@@ -39,15 +39,17 @@ export function createReleaseSet() {
       if (entries.has(name)) throw new Error(`Release already owned: ${name}`);
       const entry = { name, run, phase, cancel };
       entries.set(name, entry);
-      if (cancelled) cancelEntry(entry);
+      if (stop.signal.aborted) cancelEntry(entry);
     },
     pending: () => [...entries.keys()],
+    /** Aborted by `cancel`, for an owner that waits before it can be added. */
+    stopping: stop.signal,
     /** Cancel every owner's work in one step, so that no release waits for work
      * that only a later release would cancel. Call before `release`, which
      * reports an owner that failed to cancel. */
     cancel() {
-      if (cancelled) return;
-      cancelled = true;
+      if (stop.signal.aborted) return;
+      stop.abort();
       const owned = [...entries.values()].sort((a, b) => a.phase - b.phase);
       for (const entry of owned) cancelEntry(entry);
     },

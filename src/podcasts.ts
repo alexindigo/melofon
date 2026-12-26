@@ -79,6 +79,8 @@ export async function createPodcasts(
     network?: LookupNetwork;
     clock?: PodcastClock;
     notify?: Notify;
+    /** Cancels the refreshes that creation waits for. */
+    stopping?: AbortSignal;
   },
 ) {
   const { store, state } = options;
@@ -488,7 +490,10 @@ export async function createPodcasts(
       }
     })();
   }
+  const cancelStart = () => void close().catch(() => {});
+  options.stopping?.addEventListener('abort', cancelStart, { once: true });
   try {
+    options.stopping?.throwIfAborted();
     await serial(async () => {
       await reconcileAll();
       await refreshDue();
@@ -503,6 +508,8 @@ export async function createPodcasts(
       );
     }
     throw error;
+  } finally {
+    options.stopping?.removeEventListener('abort', cancelStart);
   }
   kick();
   return {

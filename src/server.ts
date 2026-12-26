@@ -92,17 +92,20 @@ interface ServerOptions {
 
 export async function startServer(options: ServerOptions = {}) {
   const heartbeat = acquireHeartbeat();
+  let stopped = false;
   const releases = createReleaseSet();
   releases.add('heartbeat', () => heartbeat[Symbol.dispose](), 100);
-  // Startup can still acquire resources. Join it before releasing the set;
-  // if it fails, its rollback already owns the release of everything acquired.
+  // Startup can still acquire resources. Cancel it, and join it before
+  // releasing the set.
   const termination = createTermination({
     exit: options.exit,
     pendingReleases: releases.pending,
     scheduleFatalTimeout: options.scheduleFatalTimeout,
     async close() {
-      if (!await starting.then(() => true, () => false)) return;
+      stopped = true;
       releases.cancel();
+      // After a failed startup, only what its rollback could not release is left.
+      await starting.catch(() => {});
       await releaseOrThrow(releases, 'Server shutdown failed');
     },
   });
@@ -125,7 +128,13 @@ export async function startServer(options: ServerOptions = {}) {
     }
   }
   const starting = start();
-  return await starting;
+  try {
+    return await starting;
+  } catch (error) {
+    // Interrupted, not failed: the stop reports the outcome and exits.
+    if (stopped) await termination.shutdown();
+    throw error;
+  }
 }
 
 async function startServerRuntime(
@@ -150,6 +159,7 @@ async function startServerRuntime(
       cancel === 'finishes' ? undefined : cancel,
     );
     options.acquired?.(name);
+    releases.stopping.throwIfAborted();
   };
   // Start a close that nothing accepted still depends on. Its release waits for
   // the same close, and reports a failure.
@@ -254,6 +264,7 @@ async function startServerRuntime(
     media,
     dataDir: cfg.dataDir,
     notify,
+    stopping: releases.stopping,
   });
   own('podcasts', () => podcasts.close(), 10, begin(podcasts.close));
   const lookups = await createLookupRunner({
@@ -427,6 +438,7 @@ async function startServerRuntime(
     reports,
     notify,
     maxResumeAgeMs: (cfg.resumeMaxAgeSec ?? 300) * 1000,
+    stopping: releases.stopping,
     capacity: airplay.capacity,
     playback: {
       nowPlaying,

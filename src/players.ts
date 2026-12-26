@@ -102,6 +102,8 @@ export async function createPlayers(deps: {
   clock?: Parameters<typeof createPlayer>[0];
   now?: () => number;
   maxResumeAgeMs: number;
+  /** Cancels the restored playback that creation waits for. */
+  stopping?: AbortSignal;
 }) {
   type Engine = {
     row: StoredPlayer;
@@ -311,11 +313,14 @@ export async function createPlayers(deps: {
     engine.disposing = true;
     await releaseOrThrow(engine.releases, 'Player disposal failed');
   };
+  deps.stopping?.addEventListener('abort', cancel, { once: true });
   try {
+    deps.stopping?.throwIfAborted();
     for (const row of await deps.store.players.list()) await add(row);
     // Each fixed player restores independently. Eligibility still depends on
     // its own freshness, media and selected/reachable speakers, not a winner.
     for (const engine of engines.values()) {
+      deps.stopping?.throwIfAborted();
       const snapshot = await planRestore({
         queue: await engine.persistence.loadQueue(),
         saved: await engine.persistence.loadPlayerState(),
@@ -339,6 +344,8 @@ export async function createPlayers(deps: {
     for (const engine of engines.values()) start(engine);
   } catch (error) {
     await releaseOrThrow(releases, 'Player startup rollback failed', { error });
+  } finally {
+    deps.stopping?.removeEventListener('abort', cancel);
   }
   // These functions are captured by hats at load time. Resolve the engine at
   // invocation, not when constructing the service bag. Reports never retarget.
