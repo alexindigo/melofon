@@ -480,8 +480,10 @@ export function createPlayback(deps: {
   const reads = new WeakMap<PlaybackRead, SourcePreparation>();
   const futureOutcomes = new WeakMap<PlaybackSource, SourceOutcome>();
   let continuous = false;
-  let continuousGeneration = -1;
   let inputEnded: PlaybackSource | null = null;
+  // Set by an edit behind an accepted transition: native input after this
+  // source is stale and is replaced once this source plays.
+  let intactThrough: PlaybackSource | null = null;
   let refused: {
     after: PlaybackSource;
     reason: SuccessorRefusal;
@@ -1163,15 +1165,25 @@ export function createPlayback(deps: {
       })
     );
   };
+  // The transition into a still-valid successor is already mixed. Let it play
+  // and replace the stale input behind it when that successor is current.
+  const keepAcceptedThrough = (index: number) => {
+    const kept = sourcePlans.admitted.slice(0, index + 1);
+    if (!kept.some(({ source }) => source === intactThrough)) {
+      intactThrough = kept[index].source;
+    }
+  };
   const reconcileFuture = () => {
     const lostReader = sourcePlans.playing?.signal.aborted === true;
     if (
       lostReader &&
-      (!continuous || player.status().generation !== continuousGeneration)
+      (!continuous ||
+        player.status().generation !== sourcePlans.playingGeneration)
     ) {
       sourcePlans.discardFuture();
       continuous = false;
       inputEnded = null;
+      intactThrough = null;
       return;
     }
     const invalid = lostReader ? 0 : sourcePlans.reconcile();
@@ -1181,11 +1193,17 @@ export function createPlayback(deps: {
       const mapping = record.source && timelineSources.get(record.source);
       return mapping && timeline.hasInput(mapping);
     });
-    if (!accepted) {
+    if (!accepted || invalid > 0) {
+      if (accepted) keepAcceptedThrough(invalid - 1);
       sourcePlans.discardFuture(invalid);
       inputEnded = null;
       return;
     }
+    reanchorPlaying();
+  };
+  // Replace everything native after the playing source's position: fence it,
+  // then reopen the same occurrence there with the current successor.
+  const reanchorPlaying = () => {
     const primary = sourcePlans.playing;
     const mapping = primary && timelineSources.get(primary);
     const view = player.status();
@@ -1207,21 +1225,31 @@ export function createPlayback(deps: {
       if (captured) throw new Error('Duplicate future-input cutoff');
       captured = true;
       // A newer explicit command may already have retired this old mapping.
-      // Its native fence is still joined, but cannot replace the newer intent.
-      if (timeline.position(mapping)) {
-        if (!timeline.cancel(mapping, cutoff)) {
-          throw new Error('Invalid future-input cutoff');
+      // Its native fence is still joined, but cannot replace the newer intent:
+      // the player refuses a reanchor of any other generation.
+      const mapped = timeline.position(mapping) !== null;
+      if (mapped && !timeline.cancel(mapping, cutoff)) {
+        throw new Error('Invalid future-input cutoff');
+      }
+      if (!mapped && player.status().generation === view.generation) {
+        log.event('media_failed', {
+          operation: 'future-input-cutoff',
+          path: String(primary.entryId),
+          error: new Error(
+            'Cutoff has no source record; restarting at the last position',
+          ),
+        });
+      }
+      const value = timeline.position(mapping)?.positionMs ??
+        view.itemProgressMs;
+      if (player.reanchorSource(view.generation, primary.entryId, value)) {
+        replacementGeneration = player.status().generation;
+        if (bookmark?.position === work.position) {
+          bookmark = undefined;
         }
-        const value = timeline.position(mapping)!.positionMs;
-        if (player.reanchorSource(view.generation, primary.entryId, value)) {
-          replacementGeneration = player.status().generation;
-          if (bookmark?.position === work.position) {
-            bookmark = undefined;
-          }
-        }
-        position.resolve(value);
-        timeline.retire(mapping);
-      } else position.resolve(view.itemProgressMs);
+      }
+      position.resolve(value);
+      timeline.retire(mapping);
     };
     try {
       for (const sink of sinks) {
@@ -1238,12 +1266,19 @@ export function createPlayback(deps: {
     player.cancelSource(primary);
     continuous = false;
     inputEnded = null;
+    intactThrough = null;
     void operations.run(async () => {
       try {
         await pending;
         if (!captured) {
           throw new Error('Future-input reset had no atomic cutoff');
         }
+        // The old reader is gone. Either this run was reopened, a newer command
+        // owns playback, or it must stop visibly: never play without a reader.
+        if (
+          replacementGeneration === undefined &&
+          player.status().generation === view.generation
+        ) throw new Error('Future-input reset left playback without a source');
         if (replacementGeneration === player.status().generation) {
           flushState();
           emit(['player']);
@@ -1270,6 +1305,16 @@ export function createPlayback(deps: {
       }
     });
     void position.promise.catch(() => {});
+  };
+  // The source opened for this run was cancelled and nothing replaces it.
+  // A sink can still hold its dead reader, so only a new run starts input.
+  const restartLostInput = () => {
+    const { state, current, generation, itemProgressMs } = player.status();
+    if (
+      state === 'play' && current && !reanchoring &&
+      sourcePlans.playing?.signal.aborted &&
+      sourcePlans.playingGeneration === generation
+    ) player.reanchorSource(generation, current.id, Math.trunc(itemProgressMs));
   };
   const afterMutation = <T>(result: T): T | Promise<T> =>
     reanchoring ? reanchoring.ready.then(() => result) : result;
@@ -1346,12 +1391,14 @@ export function createPlayback(deps: {
         return result !== 'none';
       });
       if (result === 'none') return true;
-      continuousGeneration = player.status().generation;
       failedSources.clear();
       if (result === 'player+queue') flushQueue();
       else flushState();
       emit(result === 'player+queue' ? ['queue', 'player'] : ['player']);
       const promoted = sourcePlans.playing;
+      // The sink has followed this natural transition; now drop the stale
+      // input an earlier edit left behind it.
+      if (promoted && promoted === intactThrough) reanchorPlaying();
       const outcome = promoted && futureOutcomes.get(promoted);
       if (promoted && outcome) {
         futureOutcomes.delete(promoted);
@@ -1960,7 +2007,6 @@ export function createPlayback(deps: {
       const record = reads.get(read);
       if (!record || !sourcePlans.admit(record)) return false;
       reads.delete(read);
-      if (!continuous) continuousGeneration = player.status().generation;
       continuous = true;
       inputEnded = null;
       return true;
@@ -1999,7 +2045,6 @@ export function createPlayback(deps: {
         successorPlan('natural', after)?.entryId !== null &&
           !sourcePlans.terminal(after)
       ) return false;
-      if (!continuous) continuousGeneration = player.status().generation;
       continuous = true;
       inputEnded = after;
       advanceContinuous();
@@ -2033,13 +2078,14 @@ export function createPlayback(deps: {
         originMs: source.startMs,
       });
       timelineSources.set(source, mapping);
-      const generation = player.status().generation;
       source.signal.addEventListener('abort', () => {
         // Reader cleanup does not retire the sink's run-wide bookmark authority.
+        // A successor is bound before it plays, so compare with the run it
+        // plays in, not with the one it was bound in.
         if (
           cutting !== mapping &&
           (source !== sourcePlans.playing || operations.closed ||
-            player.status().generation !== generation)
+            player.status().generation !== sourcePlans.playingGeneration)
         ) {
           timeline.retire(mapping);
         }
@@ -2245,6 +2291,7 @@ export function createPlayback(deps: {
       return transition(
         player.queue().items.length > 0,
         (activate) => {
+          restartLostInput();
           player.play();
           activate();
           record('play', undefined, source, 'play');
