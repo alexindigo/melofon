@@ -792,12 +792,12 @@ export async function scanLibrary(
   }
   // Before suggestions are compared with the files: a fix that failed late may
   // be in its file, and is then not a stale suggestion but one to undo.
-  for (const fix of await store.candidates.unsettledFieldPublications()) {
+  for (const id of await store.candidates.unsettledFieldPublications()) {
     check();
     try {
-      const outcome = await settleFieldPublication(store, fix);
+      const outcome = await settleFieldPublication(store, id);
       if (outcome === 'written' || outcome === 'unwritten') {
-        options.notify?.emit(['proposals'], { proposals: [fix.id] }, 'admins');
+        options.notify?.emit(['proposals'], { proposals: [id] }, 'admins');
       }
     } catch (error) {
       check();

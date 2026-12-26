@@ -1005,3 +1005,162 @@ Deno.test('API tag fixes: accepting, undoing and trying again each wake an idle 
     await f.close();
   }
 });
+
+for (const caller of ['scan', 'dismissal'] as const) {
+  Deno.test(`API tag fixes: a ${caller} that read the file before a retry replaced it keeps the way back`, async () => {
+    const late = await lateFailure('before_swap');
+    const candidates = late.f.store.candidates;
+    const { releaseFieldPublication, finishFieldPublication } = candidates;
+    try {
+      const receipt = async () =>
+        ((await late.read()).details.fieldPublication as {
+          stagedFileHash: string;
+        }).stagedFileHash;
+      const before = await receipt();
+      // Between the look at the old file and its consequence, a retry replaces
+      // the file with the very same bytes and fails right after.
+      candidates.releaseFieldPublication = async (...args) => {
+        candidates.releaseFieldPublication = releaseFieldPublication;
+        candidates.finishFieldPublication = () =>
+          Promise.reject(new Error('injected failure after the swap'));
+        await json(await late.post('accept'));
+        await eventually(async () =>
+          (await late.read()).publication.state === 'failed'
+        );
+        candidates.finishFieldPublication = finishFieldPublication;
+        assertEquals(await late.title(), ['Song']);
+        assertEquals(await receipt(), before);
+        return await releaseFieldPublication(...args);
+      };
+      if (caller === 'scan') await late.scan.run();
+      else await error(await late.post('reject'), 409, 'proposal_applied');
+      assertEquals((await late.read()).state, 'accepted');
+      await late.undo();
+    } finally {
+      candidates.releaseFieldPublication = releaseFieldPublication;
+      candidates.finishFieldPublication = finishFieldPublication;
+      await late.close();
+    }
+  });
+}
+
+for (const route of ['revert', 'reject'] as const) {
+  Deno.test(`API tag fixes: ${route} after an Undo that failed late reports it as undone`, async () => {
+    const late = await lateFailure('after_swap');
+    const candidates = late.f.store.candidates;
+    const { finishFieldPublication } = candidates;
+    try {
+      await late.scan.run();
+      candidates.finishFieldPublication = () =>
+        Promise.reject(new Error('injected failure after the undo'));
+      await json(await late.post('revert'));
+      await eventually(async () =>
+        (await late.read()).publication.state === 'failed'
+      );
+      candidates.finishFieldPublication = finishFieldPublication;
+      assertEquals((await late.read()).state, 'accepted');
+      assertEquals(await late.title(), ['Artist - Song']);
+      const { proposal } = await json(await late.post(route));
+      assertEquals([proposal.state, proposal.publication.state], [
+        'rejected',
+        'none',
+      ]);
+      assertEquals(await late.title(), ['Artist - Song']);
+    } finally {
+      candidates.finishFieldPublication = finishFieldPublication;
+      await late.close();
+    }
+  });
+}
+
+Deno.test('API tag fixes: a queued fix waits for a moved file, but not for a song that is gone', async () => {
+  const { f, scan } = await fixture();
+  let runner: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    const root = `${f.dir}/music`;
+    await Deno.mkdir(root);
+    const path = `${root}/one.mp3`;
+    await tagged(path, { TIT2: 'Artist - Song', TPE1: 'Artist' });
+    await createLibraries(f.store).add('Fixture', root);
+    await scan.run();
+    const [song] = await f.store.catalog.scanFilesSnapshot();
+    const [fix] = await f.store.candidates.candidatesFor('song', song.id);
+    const { credential } = await f.login('bearer');
+    const accept = async () =>
+      await json(
+        await f.json(`${base}/${fix.id}/accept`, 'POST', {}, credential),
+      );
+    const publication = async () =>
+      (await f.store.candidates.proposal(fix.id))!.publication;
+    await accept();
+    // Moved while the server was off: the runner starts before the first scan.
+    const moved = `${root}/moved.mp3`;
+    await Deno.rename(path, moved);
+    const time = queueClock();
+    const run = () =>
+      createLookupRunner({
+        store: f.store,
+        state: f.state,
+        dataDir: f.cfg.dataDir,
+        builtin: `${f.dir}/no-plugins`,
+        clock: time.clock,
+      });
+    runner = await run();
+    await eventually(() => time.delays().length === 1);
+    assertEquals((await publication()).attempts, 1);
+    assertEquals((await publication()).state, 'pending');
+    await scan.run();
+    time.advance(time.delays()[0]);
+    assertEquals((await settled(f, fix.id)).state, 'accepted');
+    assertEquals((await readTextTags(moved)).title, ['Song']);
+    await runner.close();
+    runner = undefined;
+    await json(
+      await f.json(`${base}/${fix.id}/revert`, 'POST', {}, credential),
+    );
+    await Deno.remove(moved);
+    await scan.run();
+    runner = await run();
+    await eventually(async () => (await publication()).attempts === 1);
+    await eventually(async () =>
+      (await publication()).state === 'failed' || time.delays().length > 0
+    );
+    assertEquals((await publication()).state, 'failed');
+  } finally {
+    await runner?.close();
+    await scan.close();
+    await f.close();
+  }
+});
+
+Deno.test('API tag fixes: a file that stays away is reported as not found', async () => {
+  const { f, scan } = await fixture();
+  let runner: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    const root = `${f.dir}/music`;
+    await Deno.mkdir(root);
+    const path = `${root}/one.mp3`;
+    await tagged(path, { TIT2: 'Artist - Song', TPE1: 'Artist' });
+    await createLibraries(f.store).add('Fixture', root);
+    await scan.run();
+    const [song] = await f.store.catalog.scanFilesSnapshot();
+    const [fix] = await f.store.candidates.candidatesFor('song', song.id);
+    const { credential } = await f.login('bearer');
+    await f.state.set('lookups.maxAttempts', '1');
+    await json(
+      await f.json(`${base}/${fix.id}/accept`, 'POST', {}, credential),
+    );
+    await Deno.remove(path);
+    runner = await start(f, scan);
+    const read = async () => (await f.store.candidates.proposal(fix.id))!;
+    await eventually(async () => (await read()).publication.state === 'failed');
+    assertEquals(
+      (await read()).publication.error?.message,
+      'The file was not found. Scan the library, then try again.',
+    );
+  } finally {
+    await runner?.close();
+    await scan.close();
+    await f.close();
+  }
+});

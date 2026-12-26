@@ -11,6 +11,7 @@ import {
   type Candidate,
   type LocalVersion,
   ProposalChangedError,
+  SongFileMissingError,
 } from './store/candidates.ts';
 import type { LookupJob } from './store/lookups.ts';
 import { inLibrary } from './libraries.ts';
@@ -631,7 +632,8 @@ export class PublicationRefusedError extends Error {
 function refusedPublication(error: unknown): never {
   if (
     error instanceof TagWriteRefusedError ||
-    error instanceof ProposalChangedError
+    error instanceof ProposalChangedError &&
+      !(error instanceof SongFileMissingError)
   ) throw new PublicationRefusedError(error.message, { cause: error });
   throw error;
 }
@@ -654,7 +656,8 @@ export function createUnify(
       throw new Error('Unify job target differs');
     }
     if (candidate.kind === 'fields') {
-      const { song, library } = await fieldTarget(store, candidate);
+      const { song, library } = await fieldTarget(store, candidate)
+        .catch(refusedPublication);
       const payload = fieldPublication(candidate);
       if (!payload) throw new Error('Missing durable field publication');
       let current = candidate;
