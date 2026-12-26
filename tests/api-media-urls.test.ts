@@ -1,6 +1,9 @@
 import { assertEquals, assertThrows } from '@std/assert';
 import { artworkUrl } from '../layers/melofon/artwork.ts';
-import { songMediaUrls } from '../layers/melofon/media-urls.ts';
+import {
+  episodeStreamUrl,
+  songMediaUrls,
+} from '../layers/melofon/media-urls.ts';
 import { addQueueDestination } from '../layers/melofon/queue-edit.ts';
 import { reference } from '../layers/melofon/api/players/%23id/queue/items/post.ts';
 import {
@@ -24,6 +27,10 @@ Deno.test('native media URLs encode opaque ids and keep the public prefix', () =
     streamUrl: '/api/v1/songs/plain/stream',
     hlsUrl: null,
   });
+  assertEquals(
+    episodeStreamUrl('one/two?#', '/music'),
+    '/music/api/v1/podcast-episodes/one%2Ftwo%3F%23/stream',
+  );
   assertEquals(
     artworkUrl({ kind: 'song', id: 'one/two?#' }, 'v+1', '/music'),
     '/music/api/v1/artwork/song%3Aone%2Ftwo%3F%23?v=v%2B1',

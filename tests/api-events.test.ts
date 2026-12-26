@@ -709,10 +709,10 @@ Deno.test('events: image-free podcast lifecycle and OpenSubsonic radio deletion 
     }
     const episodes = await podcasts!.episodes(channel.id);
     for (
-      const [id, fails] of [
-        [episodes[0].id, false],
-        [episodes[0].id, true],
-        [episodes[1].id, false],
+      const [id, fails, hadCopy] of [
+        [episodes[0].id, false, false],
+        [episodes[0].id, true, true],
+        [episodes[1].id, false, false],
       ] as const
     ) {
       const held = Promise.withResolvers<void>();
@@ -729,7 +729,14 @@ Deno.test('events: image-free podcast lifecycle and OpenSubsonic radio deletion 
         id: channel.id,
         episodes: [id],
       });
-      await assertPodcastReaders(f, credentials, channel.id, id, 'downloading');
+      await assertPodcastReaders(
+        f,
+        credentials,
+        channel.id,
+        id,
+        'downloading',
+        hadCopy,
+      );
       assertEquals(
         (await catalogMutation(f, 'downloadPodcastEpisode', { id })).status,
         'ok',
@@ -747,6 +754,7 @@ Deno.test('events: image-free podcast lifecycle and OpenSubsonic radio deletion 
         channel.id,
         id,
         fails ? 'error' : 'completed',
+        true,
       );
       assert((await podcasts!.episode(id))?.streamId);
     }
@@ -762,6 +770,7 @@ Deno.test('events: image-free podcast lifecycle and OpenSubsonic radio deletion 
       channel.id,
       episodes[1].id,
       'deleted',
+      false,
     );
     assertEquals(
       (await catalogMutation(f, 'deletePodcastEpisode', {
@@ -779,6 +788,7 @@ Deno.test('events: image-free podcast lifecycle and OpenSubsonic radio deletion 
       channel.id,
       episodes[0].id,
       'deleted',
+      false,
     );
     assertEquals(
       (await catalogMutation(f, 'deletePodcastChannel', {
@@ -854,6 +864,7 @@ async function assertPodcastReaders(
   channelId: string,
   episodeId: string,
   status: string,
+  playable: boolean,
 ) {
   for (const credential of credentials) {
     const response = await f.get(
@@ -862,10 +873,13 @@ async function assertPodcastReaders(
     );
     assertEquals(response.status, 200);
     const { episodes } = await response.json();
-    assertEquals(
-      episodes.find((row: { id: string }) => row.id === episodeId)?.status,
-      status,
+    const episode = episodes.find((row: { id: string }) =>
+      row.id === episodeId
     );
+    assertEquals([episode?.status, episode?.streamUrl], [
+      status,
+      playable ? `/api/v1/podcast-episodes/${episodeId}/stream` : null,
+    ]);
   }
 }
 
