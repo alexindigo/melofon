@@ -177,16 +177,13 @@ export function createDecisions(
       if (kind === 'fields' && publication.state === 'pending') {
         throw new PublicationPendingError();
       }
-      const candidate = await get(candidateId);
-      const outcome = await settleFieldPublication(store, candidate);
+      const outcome = await settleFieldPublication(store, candidateId, true);
+      if (outcome === 'pending') throw new PublicationPendingError();
       if (outcome === 'written') {
-        notifyDecision(await getProposal(candidateId));
+        const proposal = notifyDecision(await getProposal(candidateId));
+        // A failed Undo that had worked after all leaves nothing to dismiss.
+        if (proposal.state === 'rejected') return proposal;
         throw new ProposalAppliedError();
-      }
-      // Undo has nothing to go back to: the tags were edited again, or the
-      // song left the library. The user may put the proposal away.
-      if (outcome === 'changed' || outcome === 'missing') {
-        await store.candidates.releaseFieldPublication(candidate);
       }
       const rejected = await store.candidates.reject(candidateId);
       if (!rejected) throw new CandidateNotFoundError();
@@ -196,8 +193,12 @@ export function createDecisions(
       if ((await getProposal(candidateId)).publication.state === 'pending') {
         throw new PublicationPendingError();
       }
-      await settleFieldPublication(store, await get(candidateId));
+      const outcome = await settleFieldPublication(store, candidateId);
+      if (outcome === 'pending') throw new PublicationPendingError();
       const candidate = await get(candidateId);
+      if (outcome === 'written' && candidate.state === 'rejected') {
+        return notifyDecision(await getProposal(candidateId));
+      }
       const payload = await prepareFieldPublication(store, candidate, 'revert');
       return notifyDecision(
         await store.candidates.queueFieldPublication(candidate, { ...payload }),

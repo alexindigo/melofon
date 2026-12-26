@@ -67,6 +67,12 @@ export class ProposalChangedError extends Error {
   }
 }
 
+/** The file is not where the catalog says. It may have moved, and jobs follow
+ * the song: after the next scan another attempt can succeed. */
+export class SongFileMissingError extends ProposalChangedError {
+  override message = 'The song file cannot be found';
+}
+
 /** Its file already has the fix: only Undo takes that back. */
 export class ProposalAppliedError extends Error {
   override name = 'ProposalAppliedError';
@@ -146,6 +152,9 @@ function publicationFailure(candidate: Candidate, error?: string | null) {
     }
     if (error?.includes('The chosen tag values or proposal changed')) {
       return 'The file was not changed because its tags are different now.';
+    }
+    if (error?.includes('The song file cannot be found')) {
+      return 'The file was not found. Scan the library, then try again.';
     }
   }
   return 'Could not publish this proposal. See the server logs for details.';
@@ -388,14 +397,27 @@ async function completeFieldPublication(q: Queries, current: Candidate) {
   );
 }
 
-/** The unsettled proposal, unless it changed or a job is working on it. */
-async function unsettled(q: Queries, expected: Candidate) {
-  const current = await byId(q, expected.id);
-  return current && hasUnsettledPublication(current) &&
-      isDeepStrictEqual(current, expected) &&
-      (await withPublication(q, [current]))[0].publication.state !== 'pending'
-    ? current
-    : undefined;
+/** One attempt whose outcome is open. A retry has the same content and can even
+ * write the same bytes, so only its job tells it from the attempt before. */
+export interface UnsettledPublication {
+  candidate: Candidate;
+  jobId: string | null;
+}
+
+async function unsettledPublicationOf(
+  q: Queries,
+  id: string,
+): Promise<UnsettledPublication | 'pending' | 'settled'> {
+  const candidate = await byId(q, id);
+  if (!candidate || !hasUnsettledPublication(candidate)) return 'settled';
+  if (
+    (await withPublication(q, [candidate]))[0].publication.state === 'pending'
+  ) return 'pending';
+  const [{ jobId }] = await q.all<{ jobId: string | null }>(
+    'SELECT publication_job_id AS jobId FROM candidates WHERE id = ?',
+    [id],
+  );
+  return { candidate, jobId };
 }
 
 export function createCandidatesStore(engine: Engine, lookups: Lookups) {
@@ -514,40 +536,54 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
         );
       });
     },
-    unsettledFieldPublications(): Promise<Candidate[]> {
-      return engine.exclusive((q) =>
-        read(
-          q,
-          `WHERE entity_type = 'song' AND kind = 'fields'
+    unsettledFieldPublications(): Promise<string[]> {
+      return engine.exclusive(async (q) =>
+        (await q.all<{ id: string }>(
+          `SELECT id FROM candidates WHERE entity_type = 'song'
+          AND kind = 'fields'
           AND ${unsettledPublication} AND NOT ${runningPublication}`,
-        )
+        )).map((row) => row.id)
       );
     },
-    /** The file has the values after all: finish what the failed job began. */
-    recoverFieldPublication(expected: Candidate): Promise<void> {
+    unsettledFieldPublication(id: string) {
+      return engine.exclusive((q) => unsettledPublicationOf(q, id));
+    },
+    /** The file has the values after all: finish what the failed job began.
+     * False when this is no longer the attempt that was looked at. */
+    recoverFieldPublication(seen: UnsettledPublication): Promise<boolean> {
       return atomic(engine, async (q) => {
-        const current = await unsettled(q, expected);
-        if (!current) return;
-        await completeFieldPublication(q, current);
-        const [{ jobId }] = await q.all<{ jobId: string }>(
-          'SELECT publication_job_id AS jobId FROM candidates WHERE id = ?',
-          [current.id],
-        );
-        await completeFailedLookup(q, jobId);
+        if (
+          !isDeepStrictEqual(
+            await unsettledPublicationOf(q, seen.candidate.id),
+            seen,
+          )
+        ) return false;
+        await completeFieldPublication(q, seen.candidate);
+        if (seen.jobId) await completeFailedLookup(q, seen.jobId);
+        return true;
       });
     },
-    /** The receipt protects nothing any more; the values in it stay readable. */
-    releaseFieldPublication(expected: Candidate): Promise<void> {
+    /** The receipt protects nothing any more; the values in it stay readable.
+     * False when this is no longer the attempt that was looked at. */
+    releaseFieldPublication(seen: UnsettledPublication): Promise<boolean> {
       return atomic(engine, async (q) => {
-        const current = await unsettled(q, expected);
-        if (!current) return;
-        const { stagedFileHash: _, ...receipt } = current.details
+        if (
+          !isDeepStrictEqual(
+            await unsettledPublicationOf(q, seen.candidate.id),
+            seen,
+          )
+        ) return false;
+        const { stagedFileHash: _, ...receipt } = seen.candidate.details
           .fieldPublication as Record<string, unknown>;
-        const details = { ...current.details, fieldPublication: receipt };
+        const details = {
+          ...seen.candidate.details,
+          fieldPublication: receipt,
+        };
         await q.run(
           `UPDATE candidates SET details = ${esc(JSON.stringify(details))}
-          WHERE id = ${esc(current.id)}`,
+          WHERE id = ${esc(seen.candidate.id)}`,
         );
+        return true;
       });
     },
     /** Recheck filesystem-validated authority, publish immutable selection and job

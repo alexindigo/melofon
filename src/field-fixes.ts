@@ -6,8 +6,8 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Store } from './store/index.ts';
 import {
   type Candidate,
-  hasUnsettledPublication,
   ProposalChangedError,
+  SongFileMissingError,
 } from './store/candidates.ts';
 import type { FieldFixes, TextField, TextTags } from './cleanup-rules.ts';
 import { inLibrary } from './libraries.ts';
@@ -124,7 +124,7 @@ export async function fieldTarget(store: Store, candidate: Candidate) {
     if (['EACCES', 'EROFS'].includes((error as { code?: string }).code ?? '')) {
       throw new TagFixLibraryError();
     }
-    throw new ProposalChangedError();
+    throw new SongFileMissingError();
   }
   return { song, library };
 }
@@ -251,27 +251,39 @@ export async function fieldPublicationOutcome(
 /** A late failure leaves a receipt: the file may have been replaced, and the
  * proposal has the only copy of the earlier values. Scans, dismissal and undo
  * settle it here first. Written: finish it, so that Undo is there. Unwritten:
- * drop the receipt, it is an ordinary failure. Otherwise it stays as it is. */
+ * drop the receipt, it is an ordinary failure. Otherwise nothing can be undone
+ * now and it stays as it is, unless the user puts the open proposal away.
+ *
+ * An answer counts only for the attempt that was looked at. When a retry came
+ * in between, the file is looked at again. */
 export async function settleFieldPublication(
   store: Store,
-  candidate: Candidate,
-): Promise<'settled' | 'written' | 'unwritten' | 'changed' | 'missing'> {
-  if (!hasUnsettledPublication(candidate)) return 'settled';
-  const payload = fieldPublication(candidate)!;
-  const song = await store.catalog.getSong(candidate.entityId);
-  if (!song) return 'missing';
-  let outcome: Awaited<ReturnType<typeof fieldPublicationOutcome>>;
-  try {
-    outcome = await fieldPublicationOutcome(song.path, payload);
-  } catch (error) {
-    throw new FieldPublicationUnreadableError(song.path, error);
+  id: string,
+  putAway = false,
+): Promise<
+  'settled' | 'pending' | 'written' | 'unwritten' | 'changed' | 'missing'
+> {
+  for (;;) {
+    const seen = await store.candidates.unsettledFieldPublication(id);
+    if (typeof seen === 'string') return seen;
+    const payload = fieldPublication(seen.candidate)!;
+    const song = await store.catalog.getSong(seen.candidate.entityId);
+    let outcome: 'written' | 'unwritten' | 'changed' | 'missing' = 'missing';
+    if (song) {
+      try {
+        outcome = await fieldPublicationOutcome(song.path, payload);
+      } catch (error) {
+        throw new FieldPublicationUnreadableError(song.path, error);
+      }
+    }
+    if (outcome === 'written') {
+      if (await store.candidates.recoverFieldPublication(seen)) return outcome;
+    } else if (
+      outcome === 'unwritten' || putAway && seen.candidate.state === 'open'
+    ) {
+      if (await store.candidates.releaseFieldPublication(seen)) return outcome;
+    } else return outcome;
   }
-  if (outcome === 'written') {
-    await store.candidates.recoverFieldPublication(candidate);
-  } else if (outcome === 'unwritten') {
-    await store.candidates.releaseFieldPublication(candidate);
-  }
-  return outcome;
 }
 
 async function assertPublicationInput(path: string, payload: FieldPublication) {

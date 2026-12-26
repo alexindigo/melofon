@@ -3184,8 +3184,9 @@ not invalidate the fix. Read-only libraries return 409 `library_read_only`
 before queuing anything. The job resolves the kept song ID, not a saved path,
 and requests a quick folder scan after publication. Song/album identity and
 personal data survive that scan. A job fails at once, without the usual retries,
-when the chosen tags have changed or when saving would alter anything else in the
-file; the file then stays as it was. After a failure another `fields` selection
+when the chosen tags have changed, the song has left the library, or saving would
+alter anything else in the file; the file then stays as it was. A missing file is
+tried again, because the job follows the song after the next scan. After a failure another `fields` selection
 is allowed unless the file may already have been replaced.
 
 #### `POST /api/v1/admin/proposals/{id}/revert`
@@ -3227,7 +3228,7 @@ receipt.
 A publication can fail after the file was replaced. The next scan, a rejection
 or an undo then looks at the file. If it has the new values, the proposal becomes
 `accepted` and can be undone; the rejection is refused with 409
-`proposal_applied`. If it has the earlier values, the proposal is an ordinary
+`proposal_applied`. An undo that had worked after all is reported as `rejected`. If it has the earlier values, the proposal is an ordinary
 failed one. If it can't be read, a rejection returns 409 `library_unavailable`.
 Scans never withdraw a proposal before this is known.
 
