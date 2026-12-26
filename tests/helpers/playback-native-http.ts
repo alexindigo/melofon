@@ -134,7 +134,7 @@ export async function nativeHttpFixture(options: {
   targetChecks?: boolean;
   /** Hold a start before it commits. Needs `targetChecks`. */
   preparePlayback?: () => Promise<void>;
-  completionPublication?: () => Promise<void>;
+  completionPublication?: (source: bigint) => Promise<void>;
   /** Hold reader progress independently of direct reads from `native`. */
   beforeProgress?: (source: bigint) => Promise<void>;
   cutoffCapture?: Promise<void>;
@@ -526,7 +526,7 @@ export async function nativeHttpFixture(options: {
               // Trace the terminal receipt, then hold its publication to the
               // reader. A periodic progress poll cannot consume this barrier.
               if (result.status === 'complete') {
-                await options.completionPublication!();
+                await options.completionPublication!(key.source);
               }
               return result;
             },
