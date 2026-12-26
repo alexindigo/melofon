@@ -73,6 +73,12 @@ export class SongFileMissingError extends ProposalChangedError {
   override message = 'The song file cannot be found';
 }
 
+/** Something else is at the song's path now. Writing there could change a file
+ * that isn't in the library, so another attempt is refused too. */
+export class SongFileRefusedError extends ProposalChangedError {
+  override message = 'The song path is not a regular file in its library';
+}
+
 /** Its file already has the fix: only Undo takes that back. */
 export class ProposalAppliedError extends Error {
   override name = 'ProposalAppliedError';
@@ -152,6 +158,9 @@ function publicationFailure(candidate: Candidate, error?: string | null) {
     }
     if (error?.includes('The chosen tag values or proposal changed')) {
       return 'The file was not changed because its tags are different now.';
+    }
+    if (error?.includes('The song path is not a regular file')) {
+      return 'The file was not changed because it is now a link, a folder or outside its library.';
     }
     if (error?.includes('The song file cannot be found')) {
       return 'The file was not found. Scan the library, then try again.';

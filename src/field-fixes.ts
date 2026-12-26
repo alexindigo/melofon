@@ -8,9 +8,10 @@ import {
   type Candidate,
   ProposalChangedError,
   SongFileMissingError,
+  SongFileRefusedError,
 } from './store/candidates.ts';
 import type { FieldFixes, TextField, TextTags } from './cleanup-rules.ts';
-import { inLibrary } from './libraries.ts';
+import { inLibrary, PathOutsideLibraryError } from './libraries.ts';
 import {
   canRestoreEmptyTextTag,
   readTextTagFormat,
@@ -36,12 +37,17 @@ export class TagFixLibraryError extends Error {
     super('The proposal library is read-only');
   }
 }
-/** Nobody can tell whether the file has the fix, so nothing is decided. */
+/** The file can't be read now. After a failed save nobody can tell whether it
+ * has the fix, so nothing is decided. */
 export class FieldPublicationUnreadableError extends Error {
   override name = 'FieldPublicationUnreadableError';
   readonly code = 'library_unavailable';
-  constructor(readonly path: string, cause: unknown) {
-    super('The song cannot be read, and may already have this fix', { cause });
+  constructor(
+    readonly path: string,
+    cause: unknown,
+    message = 'The song cannot be read, and may already have this fix',
+  ) {
+    super(message, { cause });
   }
 }
 export interface FieldPublication {
@@ -107,6 +113,24 @@ export function fieldPublication(
   return payload;
 }
 
+/** Why a song's path can't be written. Only an absent file is a missing one:
+ * a job waits for that, since the song may turn up elsewhere. */
+export function fieldTargetError(path: string, error: unknown): Error {
+  const code = (error as { code?: string }).code ?? '';
+  if (['EACCES', 'EROFS'].includes(code)) return new TagFixLibraryError();
+  if (
+    error instanceof SongFileRefusedError ||
+    error instanceof PathOutsideLibraryError
+  ) return new SongFileRefusedError();
+  return ['ENOENT', 'ENOTDIR'].includes(code)
+    ? new SongFileMissingError()
+    : new FieldPublicationUnreadableError(
+      path,
+      error,
+      'The song file cannot be read now. It was left alone.',
+    );
+}
+
 export async function fieldTarget(store: Store, candidate: Candidate) {
   proposalFieldFixes(candidate);
   const song = await store.catalog.getSong(candidate.entityId);
@@ -116,15 +140,13 @@ export async function fieldTarget(store: Store, candidate: Candidate) {
   );
   if (!song || !library) throw new ProposalChangedError();
   try {
+    if (!(await Deno.lstat(song.path)).isFile) throw new SongFileRefusedError();
     await inLibrary(song.path, library.path);
     for (const path of [library.path, dirname(song.path), song.path]) {
       await access(path, constants.W_OK);
     }
   } catch (error) {
-    if (['EACCES', 'EROFS'].includes((error as { code?: string }).code ?? '')) {
-      throw new TagFixLibraryError();
-    }
-    throw new SongFileMissingError();
+    throw fieldTargetError(song.path, error);
   }
   return { song, library };
 }

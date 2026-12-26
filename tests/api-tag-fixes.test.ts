@@ -1164,3 +1164,90 @@ Deno.test('API tag fixes: a file that stays away is reported as not found', asyn
     await f.close();
   }
 });
+
+/** A queued fix whose song file is something else by the time it is written. */
+async function changedTarget(
+  change: (path: string, root: string, dir: string) => Promise<void>,
+) {
+  const { f, scan } = await fixture();
+  let runner: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    const root = `${f.dir}/music`;
+    await Deno.mkdir(`${root}/Album`, { recursive: true });
+    const path = `${root}/Album/one.mp3`;
+    await tagged(path, { TIT2: 'Artist - Song', TPE1: 'Artist' });
+    await createLibraries(f.store).add('Fixture', root);
+    await scan.run();
+    const [song] = await f.store.catalog.scanFilesSnapshot();
+    const [fix] = await f.store.candidates.candidatesFor('song', song.id);
+    const { credential } = await f.login('bearer');
+    const accept = () =>
+      f.json(`${base}/${fix.id}/accept`, 'POST', {}, credential);
+    await json(await accept());
+    await change(path, root, f.dir);
+    const time = queueClock();
+    runner = await createLookupRunner({
+      store: f.store,
+      state: f.state,
+      dataDir: f.cfg.dataDir,
+      builtin: `${f.dir}/no-plugins`,
+      clock: time.clock,
+    });
+    const read = async () => (await f.store.candidates.proposal(fix.id))!;
+    await eventually(async () => (await read()).publication.attempts === 1);
+    await eventually(async () =>
+      (await read()).publication.state === 'failed' || time.delays().length > 0
+    );
+    const { publication } = await read();
+    const again = publication.state === 'failed' ? await accept() : undefined;
+    return { publication, again };
+  } finally {
+    await runner?.close();
+    await scan.close();
+    await f.close();
+  }
+}
+
+for (
+  const [name, change] of [
+    ['a link', async (path, _root, dir) => {
+      await Deno.rename(path, `${dir}/elsewhere.mp3`);
+      await Deno.symlink(`${dir}/elsewhere.mp3`, path);
+    }],
+    ['a link to nothing', async (path, _root, dir) => {
+      await Deno.remove(path);
+      await Deno.symlink(`${dir}/nothing.mp3`, path);
+    }],
+    ['a folder', async (path) => {
+      await Deno.remove(path);
+      await Deno.mkdir(path);
+    }],
+    ['outside its library', async (_path, root, dir) => {
+      await Deno.rename(`${root}/Album`, `${dir}/Album`);
+      await Deno.symlink(`${dir}/Album`, `${root}/Album`);
+    }],
+  ] as [string, Parameters<typeof changedTarget>[0]][]
+) {
+  Deno.test(`API tag fixes: a song that is now ${name} is refused at once, not reported as missing`, async () => {
+    const { publication, again } = await changedTarget(change);
+    assertEquals([publication.state, publication.attempts], ['failed', 1]);
+    assertEquals(
+      publication.error?.message,
+      'The file was not changed because it is now a link, a folder or outside its library.',
+    );
+    await error(again!, 409, 'proposal_changed');
+  });
+}
+
+Deno.test('API tag fixes: a missing song file and a missing folder are tried again', async () => {
+  for (
+    const gone of [
+      (path: string) => Deno.remove(path),
+      (_path: string, root: string) =>
+        Deno.remove(`${root}/Album`, { recursive: true }),
+    ]
+  ) {
+    const { publication } = await changedTarget(gone);
+    assertEquals([publication.state, publication.attempts], ['pending', 1]);
+  }
+});

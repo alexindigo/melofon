@@ -3184,9 +3184,11 @@ not invalidate the fix. Read-only libraries return 409 `library_read_only`
 before queuing anything. The job resolves the kept song ID, not a saved path,
 and requests a quick folder scan after publication. Song/album identity and
 personal data survive that scan. A job fails at once, without the usual retries,
-when the chosen tags have changed, the song has left the library, or saving would
-alter anything else in the file; the file then stays as it was. A missing file is
-tried again, because the job follows the song after the next scan. After a failure another `fields` selection
+when the chosen tags have changed, the song has left the library, its path is now
+a link, a folder or outside the library, or saving would alter anything else in
+the file; the file then stays as it was. A missing file is
+tried again, because the job follows the song after the next scan. If the file
+can't be read, accepting returns 409 `library_unavailable`. After a failure another `fields` selection
 is allowed unless the file may already have been replaced.
 
 #### `POST /api/v1/admin/proposals/{id}/revert`

@@ -15,6 +15,11 @@ import { type Log, scopedLog } from './logging.ts';
 import type { Provenance } from './logging-events.ts';
 export type { LibraryRow } from './store/catalog.ts';
 
+/** The path exists, but following it leads somewhere else. */
+export class PathOutsideLibraryError extends Error {
+  override name = 'PathOutsideLibraryError';
+}
+
 export async function inLibrary(path: string, root: string) {
   const realRoot = await Deno.realPath(root);
   const real = await Deno.realPath(path);
@@ -23,7 +28,9 @@ export async function inLibrary(path: string, root: string) {
     real !== resolve(path) ||
     (real !== realRoot && !real.startsWith(prefix))
   ) {
-    throw new Error(`Path escapes library or is a symlink: ${path}`);
+    throw new PathOutsideLibraryError(
+      `Path escapes library or is a symlink: ${path}`,
+    );
   }
 }
 
