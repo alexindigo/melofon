@@ -215,7 +215,12 @@ Deno.test('setState records decisions and clearing to open removes decision time
   });
 });
 
-Deno.test('replaceLocal reconciles versions, refreshes origins and keeps decided and nonlocal proposals', async () => {
+const replaceAlbum = (store: Store, versions: LocalVersion[]) =>
+  store.candidates.reconcileLocal('cover', 'album', [
+    { id: 'album', versions },
+  ]);
+
+Deno.test('reconcileLocal reconciles versions, refreshes origins and keeps decided and nonlocal proposals', async () => {
   await setup(async (store) => {
     const version = (imageHash: string): LocalVersion => ({
       imageHash,
@@ -223,7 +228,7 @@ Deno.test('replaceLocal reconciles versions, refreshes origins and keeps decided
       libraryId: 'lib',
       origin: 'song-id',
     });
-    await store.candidates.replaceLocal('album', [
+    await replaceAlbum(store, [
       version('one'),
       version('two'),
       version('one'),
@@ -236,7 +241,7 @@ Deno.test('replaceLocal reconciles versions, refreshes origins and keeps decided
     ]]);
     await store.candidates.setState(rows[0].id, 'rejected');
     await store.candidates.addCandidates([input()]);
-    await store.candidates.replaceLocal('album', [version('one'), {
+    await replaceAlbum(store, [version('one'), {
       ...version('two'),
       origin: 'Moved/cover.jpg',
     }, version('three')]);
@@ -246,7 +251,7 @@ Deno.test('replaceLocal reconciles versions, refreshes origins and keeps decided
       rows.find((r) => r.imageHash === 'two')?.origin,
       'Moved/cover.jpg',
     );
-    await store.candidates.replaceLocal('album', []);
+    await replaceAlbum(store, []);
     assertEquals(
       (await store.candidates.candidatesFor('album', 'album')).map((
         r,
@@ -265,9 +270,9 @@ Deno.test('candidate batch and local replacement roll back completely on invalid
       ])
     );
     assertEquals(await store.candidates.candidatesFor('album', 'album'), []);
-    await store.candidates.replaceLocal('album', [input()]);
+    await replaceAlbum(store, [input()]);
     await assertRejects(() =>
-      store.candidates.replaceLocal('album', [{
+      replaceAlbum(store, [{
         ...input(),
         imageHash: 'bad',
         imageExt: null as unknown as string,

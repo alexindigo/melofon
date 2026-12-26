@@ -1,4 +1,5 @@
 import { type Engine, esc, type Queries } from './engine.ts';
+import { rowSets } from './row-sets.ts';
 import {
   type LibraryFilter,
   libraryPredicate,
@@ -94,20 +95,17 @@ export async function writeScanResult(q: Queries, result: ScanResult) {
       VALUES (${esc(library.id)}, ${esc(result.runId)}, ${library.available})
       ON CONFLICT (library_id) DO UPDATE SET run_id = excluded.run_id, available = excluded.available`);
   }
-  for (const problem of result.problems) {
-    await q.run(
-      `INSERT INTO scan_problems (run_id, library_id, path, kind, message)
-      VALUES (${
-        [
-          problem.runId,
-          problem.libraryId,
-          problem.path,
-          problem.kind,
-          problem.message,
-        ].map(esc).join(', ')
-      })`,
-    );
-  }
+  const sets = await rowSets(q, ['scan_problems']);
+  await sets.append(
+    'scan_problems',
+    result.problems.map((problem) => ({
+      run_id: problem.runId,
+      library_id: problem.libraryId,
+      path: problem.path,
+      kind: problem.kind,
+      message: problem.message,
+    })),
+  );
   return changed;
 }
 

@@ -122,19 +122,25 @@ export function createCleanup(
   options: { readTextTags?: typeof readTextTags } = {},
 ) {
   state.declare('cleanup.suggestTagFixes', { type: 'boolean', default: true });
+  /** Most songs: nothing to suggest and nothing to withdraw. */
+  const concerns = (
+    song: { path: string },
+    observed: TextTags | undefined,
+    mayHaveOpen: boolean,
+  ) =>
+    mayHaveOpen || !observed ||
+    Object.keys(cleanupRules(observed, song.path)).length > 0;
   return {
+    concerns,
     async reconcile(
       song: { id: string; path: string; libraryId: string; rel: string },
       observed?: TextTags,
       mayHaveOpen = true,
     ) {
+      if (!concerns(song, observed, mayHaveOpen)) return [];
       const prospective = observed
         ? cleanupRules(observed, song.path)
         : undefined;
-      // Most songs: nothing to suggest and nothing to withdraw.
-      if (
-        !mayHaveOpen && prospective && !Object.keys(prospective).length
-      ) return [];
       const enabled = await state.getTyped('cleanup.suggestTagFixes');
       let fields: FieldFixes = {};
       if (

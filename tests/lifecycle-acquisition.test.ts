@@ -142,8 +142,8 @@ Deno.test('cancelled scan announces committed catalog changes before joining clo
       await release.promise;
       return replace(...args);
     };
-    const reconcile = f.store.candidates.replaceLocal;
-    f.store.candidates.replaceLocal = (...args) => {
+    const reconcile = f.store.candidates.reconcileLocal;
+    f.store.candidates.reconcileLocal = (...args) => {
       reconciliations++;
       return reconcile(...args);
     };

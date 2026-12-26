@@ -1,4 +1,5 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
+import { idSet, rowSets } from './row-sets.ts';
 import { completeFailedLookup, type createLookupsStore } from './lookups.ts';
 import { type PageWindow, pageWindowSql } from './paging.ts';
 import { isDeepStrictEqual } from 'node:util';
@@ -838,63 +839,112 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
         }
       });
     },
-    replaceLocal(
-      albumId: string,
-      versions: LocalVersion[],
-      kind: 'cover' | 'lyrics' = 'cover',
-      targetType?: EntityType,
+    /** Which entities of this type have an open local proposal. */
+    openLocal(
+      kind: 'cover' | 'lyrics',
+      entityType: EntityType,
+    ): Promise<Set<string>> {
+      return engine.exclusive(async (q) =>
+        new Set(
+          (await q.all<{ id: string }>(
+            `SELECT DISTINCT entity_id AS id FROM candidates
+            WHERE ${openLocal(kind, entityType)}`,
+          )).map((row) => row.id),
+        )
+      );
+    },
+    /** The current local versions of each entity become its open proposals.
+     * Other entities and earlier decisions stay as they are. */
+    async reconcileLocal(
+      kind: 'cover' | 'lyrics',
+      entityType: EntityType,
+      entities: readonly { id: string; versions: LocalVersion[] }[],
     ): Promise<void> {
-      const entityType = targetType ?? (kind === 'lyrics' ? 'song' : 'album');
-      return atomic(engine, async (q) => {
-        const scope = `entity_type = ${esc(entityType)} AND kind = ${
-          esc(kind)
-        } AND entity_id = ${
-          esc(albumId)
-        } AND source = 'local' AND state = 'open'`;
-        // Open-until-published lyrics choices are protected by their durable job.
-        const unrequested = kind === 'lyrics'
-          ? `AND NOT EXISTS (SELECT 1 FROM lookup_jobs j WHERE j.plugin = 'core.unify'
-            AND j.facts_hash = candidates.id AND j.state IN ('waiting', 'active'))`
-          : '';
-        const hashes = versions.map((v) => esc(v.imageHash));
-        await q.run(`DELETE FROM candidates WHERE ${scope}
-          ${unrequested}
-          AND json_extract_string(details, '$.preserved') IS DISTINCT FROM 'true'
-          ${
-          hashes.length ? `AND image_hash NOT IN (${hashes.join(',')})` : ''
-        }`);
-        // Refresh live references after a move without changing a decision or its history.
-        for (const version of versions) {
-          await q.run(`UPDATE candidates SET origin = ${esc(version.origin)},
-            library_id = ${
-            version.libraryId === null ? 'NULL' : esc(version.libraryId)
-          }, image_ext = ${esc(version.imageExt)}
-            WHERE ${scope} AND image_hash = ${esc(version.imageHash)}`);
-          if (kind === 'lyrics' && version.details) {
-            await q.run(
-              `UPDATE candidates SET details = ${
-                esc(JSON.stringify(version.details))
-              }
-            WHERE ${scope} AND image_hash = ${esc(version.imageHash)}
-            ${unrequested}
-            AND json_extract_string(details, '$.preserved') IS DISTINCT FROM 'true'`,
-            );
-          }
-        }
-        await add(
-          q,
-          versions.map((v) => ({
-            ...v,
-            entityType,
-            entityId: albumId,
-            kind,
-            source: 'local',
-            confidence: null,
-          })),
-        );
-      });
+      for (let at = 0; at < entities.length; at += LOCAL_ENTITIES) {
+        const part = entities.slice(at, at + LOCAL_ENTITIES);
+        await atomic(engine, (q) => reconcileLocal(q, kind, entityType, part));
+      }
     },
   };
+}
+
+/** Entities whose local proposals are reconciled in one slot. */
+const LOCAL_ENTITIES = 500;
+
+const openLocal = (kind: 'cover' | 'lyrics', entityType: EntityType) =>
+  `entity_type = ${esc(entityType)} AND kind = ${esc(kind)}
+    AND source = 'local' AND state = 'open'`;
+
+async function reconcileLocal(
+  q: Queries,
+  kind: 'cover' | 'lyrics',
+  entityType: EntityType,
+  entities: readonly { id: string; versions: LocalVersion[] }[],
+): Promise<void> {
+  const rows = entities.flatMap(({ id, versions }) =>
+    versions.filter((version, at) =>
+      versions.findIndex((v) => v.imageHash === version.imageHash) === at
+    ).map((version) => ({
+      id: crypto.randomUUID(),
+      entity_id: id,
+      image_hash: version.imageHash,
+      image_ext: version.imageExt,
+      library_id: version.libraryId,
+      origin: version.origin,
+      details: JSON.stringify(version.details ?? {}),
+    }))
+  );
+  const sets = await rowSets(q, ['candidates']);
+  await sets.stage('local_versions', 'candidates', [
+    'id',
+    'entity_id',
+    'image_hash',
+    'image_ext',
+    'library_id',
+    'origin',
+    'details',
+  ]);
+  await sets.fill('local_versions', 'candidates', rows);
+  const same = `versions.entity_id = candidates.entity_id
+    AND versions.image_hash = candidates.image_hash`;
+  const preserved = `json_extract_string(details, '$.preserved')
+    IS NOT DISTINCT FROM 'true'`;
+  // Open-until-published lyrics choices are protected by their durable job.
+  const requested = kind === 'lyrics'
+    ? `EXISTS (SELECT 1 FROM lookup_jobs j WHERE j.plugin = 'core.unify'
+        AND j.facts_hash = candidates.id AND j.state IN ('waiting', 'active'))`
+    : 'false';
+  await q.run(
+    `DELETE FROM candidates WHERE ${openLocal(kind, entityType)}
+      AND entity_id IN (${idSet(entities.map(({ id }) => id))})
+      AND NOT ${requested} AND NOT (${preserved})
+      AND NOT EXISTS (SELECT 1 FROM local_versions versions WHERE ${same})`,
+  );
+  // Refresh live references after a move without changing a decision or its history.
+  await q.run(`UPDATE candidates SET origin = versions.origin,
+      library_id = versions.library_id, image_ext = versions.image_ext
+    FROM local_versions versions
+    WHERE ${openLocal(kind, entityType)} AND ${same}`);
+  if (kind === 'lyrics') {
+    await q.run(`UPDATE candidates SET details = versions.details
+      FROM local_versions versions
+      WHERE ${openLocal(kind, entityType)} AND ${same}
+        AND NOT ${requested}
+        AND json_extract_string(candidates.details, '$.preserved')
+          IS DISTINCT FROM 'true'`);
+  }
+  // The same version is one proposal, including remembered rejections.
+  await q.run(`INSERT INTO candidates (id, entity_type, entity_id, kind, source,
+      state, image_hash, image_ext, library_id, origin, found_at, details)
+    SELECT id, ${esc(entityType)}, entity_id, ${esc(kind)}, 'local', 'open',
+      image_hash, image_ext, library_id, origin,
+      to_timestamp(${Date.now()} / 1000.0), details
+    FROM local_versions versions
+    WHERE NOT EXISTS (SELECT 1 FROM candidates
+      WHERE entity_type = ${esc(entityType)} AND kind = ${esc(kind)}
+        AND source = 'local' AND ${same})
+    ORDER BY versions.rowid`);
+  await q.run('DROP TABLE local_versions');
 }
 
 /** Link existing durable work on upgrade, then track the exact accepted job.
