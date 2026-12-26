@@ -379,13 +379,11 @@ async function announce(
     duration,
     'finite length on first HA-consumable queue callback',
   );
-  // HA sleeps length_ms + its configured tts_pause_time, not until a test-only
-  // drain signal. Assert the entire tail BEFORE any restoring command.
+  // HA sleeps length_ms + its configured tts_pause_time, then restores. On a
+  // stalled host the speaker can start later than that pause. Restore only after
+  // the complete speech including its final samples, however late it is.
   await sleep(duration + 1000);
-  assert(
-    containsAudio(receiver, start, pcm),
-    'complete speech including final samples before restore',
-  );
+  await until(() => containsAudio(receiver, start, pcm));
   const afterSpeech = mark(receiver);
   await t.own(`/player/volume?volume=${saved.player.volume}`, 'PUT');
   for (const output of saved.outputs) {

@@ -443,13 +443,15 @@ test('accepted overlap keeps its setting, scheduled current, position and metada
   ];
   const held = Promise.withResolvers<void>();
   let blocked = false;
+  // B stays current until it has been read: its tail is withheld.
+  const incoming = holdOccurrenceAppend(2n, 352n);
   const f = await nativeHttpFixture({
     pcm: bytes[0],
     additionalPcm: bytes.slice(1),
     metadata: true,
     titles: ['Fade A', 'Fade B', 'Fade C'],
     async append(request, append) {
-      const result = await append(request);
+      const result = await incoming.append(request, append);
       if (request.source === 2n && result.acceptedFrames && !blocked) {
         blocked = true;
         await held.promise;
@@ -487,6 +489,7 @@ test('accepted overlap keeps its setting, scheduled current, position and metada
     );
     assert((await c.current()).positionMs >= 100);
     assertEquals((await f.own('/player')).item_id, entries[1].id);
+    incoming.release();
     const session = f.receiver.sessions[0];
     await timelineUntil(
       'B timed metadata sent',
@@ -536,6 +539,7 @@ test('accepted overlap keeps its setting, scheduled current, position and metada
     await timelineLibraryProof();
   } finally {
     held.resolve();
+    incoming.release();
     off();
     await f.close();
   }

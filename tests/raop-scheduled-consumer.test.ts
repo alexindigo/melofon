@@ -1,4 +1,4 @@
-import { assert, assertEquals, assertThrows } from '@std/assert';
+import { assert, assertEquals, assertRejects, assertThrows } from '@std/assert';
 import { createFfiSpawn } from '../src/boots/raop-ffi.ts';
 import { profileFromService } from '../src/boots/airplay-profile.ts';
 import {
@@ -7,6 +7,7 @@ import {
 } from './helpers/receiver-sockets.ts';
 import { REQUIRED_QUEUE_BYTES } from './helpers/datagram-queue.ts';
 import { type FakeRaopSession, startFakeRaop } from './helpers/fake-raop.ts';
+import { withinRunningTime } from './helpers/http.ts';
 import { decodeReceiverAudio, pcmAt } from './helpers/raop-audio-consumer.ts';
 import {
   clockSettledAt,
@@ -72,6 +73,34 @@ Deno.test('a stalled test still gets every datagram, stamped on arrival', async 
   } finally {
     socket.close();
   }
+});
+
+Deno.test('a failed bind leaves nothing that keeps a process alive', async () => {
+  // A documentation address: no host has it.
+  await assertRejects(() => bindReceiverSocket('192.0.2.1', () => {}), Error);
+  const { code, stdout, stderr } = await withinRunningTime(
+    20_000,
+    (signal) =>
+      new Deno.Command(Deno.execPath(), {
+        args: [
+          'eval',
+          '--frozen',
+          '--cached-only',
+          '--node-modules-dir=manual',
+          `import { bindReceiverSocket } from './tests/helpers/receiver-sockets.ts';
+          await bindReceiverSocket('192.0.2.1', () => {}).catch(() => {});
+          console.log('clean exit');`,
+        ],
+        cwd: new URL('../', import.meta.url),
+        signal,
+      }).output(),
+  );
+  const decoder = new TextDecoder();
+  assertEquals(
+    [code, decoder.decode(stdout).trim()],
+    [0, 'clean exit'],
+    decoder.decode(stderr),
+  );
 });
 
 function pcm(first = 0, frames = BLOCK): Uint8Array {

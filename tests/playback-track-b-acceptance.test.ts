@@ -4,6 +4,7 @@ import { assert, assertEquals, assertRejects } from '@std/assert';
 import {
   concurrentFixture,
   exact,
+  holdDecodedTails,
   until,
 } from './helpers/concurrent-playback.ts';
 import { crossfadeReference } from './helpers/crossfade-proof.ts';
@@ -78,7 +79,10 @@ function complete(
 
 test('A fans out a persisted natural fade while B stays gapless, through both final tails', async () => {
   const records: { playerId: number; frames: bigint }[] = [];
+  // The tracks last half a second. Neither player moves on until it is read.
+  const read = Promise.withResolvers<void>();
   const f = await concurrentFixture([22050 + 137, 22050 + 351], {
+    completionPublication: () => read.promise,
     crossfadeObserved(playerId, record) {
       records.push({ playerId, frames: record.appliedFrames });
     },
@@ -127,6 +131,7 @@ test('A fans out a persisted natural fade while B stays gapless, through both fi
         'read-ahead is not the playing cursor',
       );
     }
+    read.resolve();
     await stopped(f);
     const a = crossfadeReference(f.waves.map((w) => w.subarray(44)), 4410).pcm;
     const b = concatenate([f.waves[1].subarray(44), f.waves[0].subarray(44)]);
@@ -163,6 +168,7 @@ test('A fans out a persisted natural fade while B stays gapless, through both fi
     );
     await f.libraryProof();
   } finally {
+    read.resolve();
     await f.close();
   }
 });
@@ -304,7 +310,12 @@ test('manual Next discards an accepted overlap without fading or losing the repl
 });
 
 test('Stop saves actual native cutoffs and a cold graph restores independent exact origins with crossfade retained', async () => {
-  const f = await concurrentFixture([44100 * 3 + 353, 44100 * 4 + 351]);
+  // Neither player can reach its next track or its end before Stop.
+  const tails = holdDecodedTails({ 1: 44100 * 2, 2: 44100 * 3 });
+  const f = await concurrentFixture(
+    [44100 * 3 + 353, 44100 * 4 + 351],
+    { decodePcm: tails.decodePcm },
+  );
   try {
     await f.initialize();
     await appendOther(f, 1);
@@ -327,6 +338,7 @@ test('Stop saves actual native cutoffs and a cold graph restores independent exa
       assertEquals([player.state, player.positionMs], ['stopped', expected]);
       bookmarks.push(expected);
     }
+    tails.release();
     await f.persistence.drain();
     for (const id of [1, 2]) {
       assertEquals(
@@ -365,6 +377,7 @@ test('Stop saves actual native cutoffs and a cold graph restores independent exa
     }
     await f.libraryProof();
   } finally {
+    tails.release();
     await f.close();
   }
 });
