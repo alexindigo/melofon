@@ -37,6 +37,8 @@ export function mayPrepareAgain(
   ) return true;
   if (!attempted.plan || !state.plan) return attempted.plan !== state.plan;
   return attempted.plan.revision !== state.plan.revision ||
+    attempted.plan.repeat !== state.plan.repeat ||
+    attempted.plan.consume !== state.plan.consume ||
     !reconcilePlaybackSuccessor(attempted.plan, state.plan, null);
 }
 
@@ -71,6 +73,7 @@ export function createSourcePlanOwner(deps: {
   let reading: SourcePreparation | null = null;
   let latest: SourcePreparation | null = null;
   let playing: PlaybackSource | null = null;
+  let playingGeneration = -1;
   const admitted: SourcePreparation[] = [];
   const controllers = new WeakMap<SourcePreparation, AbortController>();
   const unbind = new WeakMap<SourcePreparation, () => void>();
@@ -110,11 +113,17 @@ export function createSourcePlanOwner(deps: {
       // even after its reader is revoked. Reader cancellation is not retirement.
       return playing;
     },
+    /** The run which owns the playing source. Its own reader can end within
+     * that run; a later generation means a command or successor replaced it. */
+    get playingGeneration() {
+      return playingGeneration;
+    },
     get admitted(): readonly SourcePreparation[] {
       return admitted;
     },
     playingSource(source: PlaybackSource) {
       playing = source;
+      playingGeneration = deps.player.status().generation;
     },
     reconcile() {
       if (reading && !reconcile(reading)) cancel(reading);
@@ -292,6 +301,7 @@ export function createSourcePlanOwner(deps: {
         if (index !== 0) throw new Error('Cannot publish an unordered source');
         admitted.shift();
         playing = record.source;
+        playingGeneration = deps.player.status().generation;
       }
       // The command can be superseded after promotion without aborting the
       // playing source (e.g. an option edit). Player discontinuities own that.

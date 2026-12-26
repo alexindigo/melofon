@@ -61,6 +61,8 @@ export interface Queries {
   ): Promise<T[]>;
   rawAll<T = Record<string, unknown>>(sql: string): Promise<T[]>;
   prepare(sql: string): ReturnType<duckdb.DuckDBConnection['prepare']>;
+  /** Runs once the whole slot has succeeded, never for a rolled-back one. */
+  afterCommit(announce: () => void): void;
 }
 
 export interface Engine {
@@ -254,6 +256,7 @@ async function openNativeEngine(
     pending++;
     const result = tail.then(() => {
       const slot = { active: true };
+      const announcements: (() => void)[] = [];
       const check = () => {
         if (!slot.active) {
           throw new Error('Store query used outside its exclusive slot');
@@ -278,6 +281,10 @@ async function openNativeEngine(
           check();
           return conn.prepare(sql);
         },
+        afterCommit(announce) {
+          check();
+          announcements.push(announce);
+        },
       };
       return slots.run(slot, async () => {
         try {
@@ -285,6 +292,9 @@ async function openNativeEngine(
         } finally {
           slot.active = false;
         }
+      }).then((result) => {
+        for (const announce of announcements) announce();
+        return result;
       });
     }).finally(() => pending--);
     tail = result.catch(() => {});

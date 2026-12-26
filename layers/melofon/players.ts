@@ -84,7 +84,10 @@ export async function playerPayload(
   const current = playback.serverNowPlayingView();
   const queueVersion = playback.queueView().version;
   const speakers = context.app.players.members(id).map(playerSpeakerPayload);
-  const media = await playbackMediaOptions(context);
+  const media = await playbackMediaOptions(
+    context,
+    current === null ? [] : [current],
+  );
   const observedAtMs = Date.now();
   return {
     ...playerSummary(row, status),

@@ -1,5 +1,5 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
-import { completeFailedLookup, enqueueLookups } from './lookups.ts';
+import { completeFailedLookup, type createLookupsStore } from './lookups.ts';
 import { type PageWindow, pageWindowSql } from './paging.ts';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -297,8 +297,11 @@ async function writeState(q: Queries, id: string, state: CandidateState) {
   return await byId(q, id);
 }
 
+type Lookups = Pick<ReturnType<typeof createLookupsStore>, 'enqueueIn'>;
+
 async function acceptInSlot(
   q: Queries,
+  lookups: Lookups,
   id: string,
 ): Promise<CandidateWithPublication> {
   const candidate = await byId(q, id);
@@ -310,7 +313,7 @@ async function acceptInSlot(
       candidate.entityType === 'song' && candidate.kind === 'lyrics'
     )
   ) throw new Error('Unifiable candidate not found');
-  const [jobId] = await enqueueLookups(q, [{
+  const [jobId] = await lookups.enqueueIn(q, [{
     plugin: 'core.unify',
     entityType: candidate.entityType,
     entityId: candidate.entityId,
@@ -395,9 +398,9 @@ async function unsettled(q: Queries, expected: Candidate) {
     : undefined;
 }
 
-export function createCandidatesStore(engine: Engine) {
+export function createCandidatesStore(engine: Engine, lookups: Lookups) {
   const accept = (id: string): Promise<CandidateWithPublication> =>
-    atomic(engine, (q) => acceptInSlot(q, id));
+    atomic(engine, (q) => acceptInSlot(q, lookups, id));
   return {
     byId(id: string): Promise<Candidate | null> {
       return engine.exclusive((q) => byId(q, id));
@@ -462,7 +465,7 @@ export function createCandidatesStore(engine: Engine) {
           current.kind !== 'fields' || current.entityType !== 'song' ||
           !isDeepStrictEqual(current, expected)
         ) throw new ProposalChangedError();
-        const [jobId] = await enqueueLookups(q, [{
+        const [jobId] = await lookups.enqueueIn(q, [{
           plugin: 'core.unify',
           entityType: 'song',
           entityId: current.entityId,
@@ -587,7 +590,7 @@ export function createCandidatesStore(engine: Engine) {
             throw new Error('Stored lyrics selection differs');
           }
         }
-        return await acceptInSlot(q, selected.id);
+        return await acceptInSlot(q, lookups, selected.id);
       });
     },
     assertLyricsSelectionCurrent(expected: Candidate): Promise<void> {
@@ -718,6 +721,23 @@ export function createCandidatesStore(engine: Engine) {
         ) return null;
         return winner;
       });
+    },
+    /** The strongest open cover proposal of each album which has one. */
+    strongestOpenCovers(
+      albumIds: readonly string[],
+    ): Promise<Map<string, Candidate>> {
+      if (albumIds.length === 0) return Promise.resolve(new Map());
+      return engine.exclusive(async (q) =>
+        new Map(
+          (await read(
+            q,
+            `WHERE entity_type = 'album' AND kind = 'cover' AND ${strongOpen}
+            AND entity_id IN (${albumIds.map(esc).join(', ')})
+            QUALIFY row_number() OVER (PARTITION BY entity_id
+              ORDER BY ${strongestOrder}) = 1`,
+          )).map((candidate) => [candidate.entityId, candidate]),
+        )
+      );
     },
     setState(id: string, state: CandidateState): Promise<Candidate | null> {
       return engine.exclusive((q) => writeState(q, id, state));

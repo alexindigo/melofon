@@ -17,6 +17,7 @@ import { writeCandidateImage } from '../src/images.ts';
 import { createPlaylists } from '../src/playlists.ts';
 import { createLibrary } from '../src/library.ts';
 import { createUnify } from '../src/unify.ts';
+import { queueClock } from './helpers/queue-clock.ts';
 
 const base = '/api/v1/admin/proposals';
 type Fixture = Awaited<ReturnType<typeof apiFixture>>;
@@ -939,5 +940,68 @@ Deno.test('API tag fixes: the store itself never dismisses an unsettled fix', as
     assertEquals(await late.read(), before);
   } finally {
     await late.close();
+  }
+});
+
+Deno.test('API tag fixes: accepting, undoing and trying again each wake an idle runner', async () => {
+  const { f, scan } = await fixture();
+  let runner: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    const root = `${f.dir}/music`;
+    await Deno.mkdir(root);
+    const paths = [`${root}/one.mp3`, `${root}/two.mp3`];
+    for (const path of paths) {
+      await tagged(path, { TIT2: 'Artist - Song', TPE1: 'Artist' });
+    }
+    await createLibraries(f.store).add('Fixture', root);
+    await scan.run();
+    const fixes = await Promise.all(paths.map(async (path) => {
+      const song = (await f.store.catalog.scanFilesSnapshot())
+        .find((row) => row.path === path)!;
+      return (await f.store.candidates.candidatesFor('song', song.id))[0].id;
+    }));
+    const { credential } = await f.login('bearer');
+    const post = async (id: string, route: string) =>
+      await json(
+        await f.json(`${base}/${id}/${route}`, 'POST', {}, credential),
+      );
+    await f.state.set('lookups.maxAttempts', '1');
+    // Its time stands still: no timer can hide a missing wake-up.
+    const time = queueClock();
+    let fail = true;
+    const unify = createUnify(f.store, {
+      writeTags: (path, change, signal) =>
+        fail && path === paths[1]
+          ? Promise.reject(new Error('injected write failure'))
+          : writeTags(path, change, signal),
+    });
+    runner = await createLookupRunner({
+      store: f.store,
+      state: f.state,
+      dataDir: f.cfg.dataDir,
+      builtin: `${f.dir}/no-plugins`,
+      unify,
+      clock: time.clock,
+    });
+    // One after another: the runner has gone back to sleep before each.
+    await post(fixes[0], 'accept');
+    assertEquals((await settled(f, fixes[0])).state, 'accepted');
+    await post(fixes[0], 'revert');
+    assertEquals((await settled(f, fixes[0])).state, 'rejected');
+    await post(fixes[1], 'accept');
+    await eventually(async () =>
+      (await f.store.candidates.proposal(fixes[1]))!.publication.state ===
+        'failed'
+    );
+    fail = false;
+    await post(fixes[1], 'accept');
+    assertEquals((await settled(f, fixes[1])).state, 'accepted');
+    assertEquals((await readTextTags(paths[0])).title, ['Artist - Song']);
+    assertEquals((await readTextTags(paths[1])).title, ['Song']);
+    assertEquals(time.delays(), []);
+  } finally {
+    await runner?.close();
+    await scan.close();
+    await f.close();
   }
 });

@@ -33,7 +33,10 @@ export function browseArtwork(
     artists?: ArtistGroupRow[];
   } = {},
 ) {
-  const artwork = artworkFacts(context);
+  const artwork = artworkFacts(context, undefined, [
+    ...(rows.songs ?? []).map(({ id }) => ({ kind: 'song' as const, id })),
+    ...(rows.albums ?? []).map(({ id }) => ({ kind: 'album' as const, id })),
+  ]);
   let prefix: Promise<string> | undefined;
   let personal: ReturnType<typeof loadPersonal> | undefined;
   function mediaPrefix() {

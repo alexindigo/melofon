@@ -408,6 +408,10 @@ export interface CatalogReads {
     query: { artist?: string; title?: string },
   ): Promise<SongRow | null>;
   coverSongPath(id: string): Promise<string | null>;
+  /** What the covers of these songs, their albums and these albums need. */
+  coverSources(
+    ids: { songs: readonly string[]; albums: readonly string[] },
+  ): Promise<CoverSources>;
   albumSongPath(id: string): Promise<string | null>;
   /** Track directories first, then an eligible album-only root directory. */
   albumCoverDirectories(id: string): Promise<string[]>;
@@ -415,6 +419,13 @@ export interface CatalogReads {
   artistFolder(id: string): Promise<ArtistFolder | null>;
   /** Dedicated artist directory first, then shared album directories. */
   artistFolders(id: string): Promise<ArtistPhotoFolder[]>;
+}
+
+/** Unknown songs and albums have no entry. */
+export interface CoverSources {
+  songs: Map<string, { path: string; albumId: string | null }>;
+  /** Directories in the order of `albumCoverDirectories`. */
+  albums: Map<string, { songPath: string | null; directories: string[] }>;
 }
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -1791,18 +1802,42 @@ function catalogReads(
     },
 
     async coverSongPath(id) {
-      let res = await q.all(
-        `SELECT path FROM files WHERE album_id = ${esc(id)}
-         ORDER BY disc, track, path, id LIMIT 1`,
+      const path = (await firstSongPaths(q, [id])).get(id);
+      if (path !== undefined) return path;
+      const [row] = await q.all<{ path: string }>(
+        `SELECT path FROM files WHERE id = ${esc(id)}`,
       );
-      let row = (res as { path: string }[])[0];
-      if (!row) {
-        res = await q.all(
-          `SELECT path FROM files WHERE id = ${esc(id)}`,
-        );
-        row = (res as { path: string }[])[0];
-      }
       return row?.path ?? null;
+    },
+
+    async coverSources(ids) {
+      const songs: CoverSources['songs'] = new Map(
+        ids.songs.length === 0 ? [] : (await q.all<
+          { id: string; path: string; albumId: string | null }
+        >(
+          `SELECT id, path, album_id AS albumId FROM files
+           WHERE id IN (${ids.songs.map(esc).join(', ')})`,
+        )).map(({ id, ...song }) => [id, song]),
+      );
+      const wanted = new Set(ids.albums);
+      for (const { albumId } of songs.values()) {
+        if (albumId !== null) wanted.add(albumId);
+      }
+      if (wanted.size === 0) return { songs, albums: new Map() };
+      const known = (await q.all<{ id: string }>(
+        `SELECT id FROM albums WHERE id IN (${
+          [...wanted].map(esc).join(', ')
+        })`,
+      )).map((row) => row.id);
+      const paths = await firstSongPaths(q, known);
+      const directories = await coverDirectories(q, known);
+      return {
+        songs,
+        albums: new Map(known.map((id) => [id, {
+          songPath: paths.get(id) ?? null,
+          directories: directories.get(id) ?? [],
+        }])),
+      };
     },
 
     async albumSongPath(id) {
@@ -1816,44 +1851,81 @@ function catalogReads(
     },
 
     async albumCoverDirectories(id) {
-      const rows = await q.all<{
-        dir: string;
-        library_path: string;
-        root_dir: string;
-      }>(`SELECT DISTINCT regexp_replace(f.path, '/[^/]+$', '') AS dir,
-                 l.path AS library_path, al.root_dir
-          FROM albums al JOIN files f ON f.album_id = al.id
-          JOIN libraries l ON l.id = al.library_id
-          WHERE al.id = ${esc(id)} ORDER BY dir`);
-      if (rows.length === 0) return [];
-      const dirs = rows.map((r) => r.dir);
-      const libraryPath = rows[0].library_path.replace(/\/+$/, '');
-      const root = rows[0].root_dir;
-      const albumDir = root === '' ? libraryPath : `${libraryPath}/${root}`;
-      const merged = dirs.length > 1;
-      if (
-        !merged &&
-        !isAlbumFolderHint(albumDir.slice(albumDir.lastIndexOf('/') + 1))
-      ) {
-        return dirs;
-      }
-      const candidate = merged
-        ? albumDir
-        : albumDir.slice(0, albumDir.lastIndexOf('/'));
-      // A root fallback must belong solely to this album, never the library
-      // root or an artist folder containing any other album's media.
-      if (
-        candidate === libraryPath || !candidate.startsWith(`${libraryPath}/`) ||
-        dirs.includes(candidate)
-      ) {
-        return dirs;
-      }
-      const other = await q.all(`SELECT 1 FROM files
-        WHERE starts_with(path, ${esc(candidate + '/')})
-          AND album_id IS DISTINCT FROM ${esc(id)} LIMIT 1`);
-      return other.length === 0 ? [...dirs, candidate] : dirs;
+      return (await coverDirectories(q, [id])).get(id) ?? [];
     },
   };
+}
+
+/** The first song in playing order of each album which has one. */
+async function firstSongPaths(
+  q: Queries,
+  albumIds: readonly string[],
+): Promise<Map<string, string>> {
+  if (albumIds.length === 0) return new Map();
+  const rows = await q.all<{ id: string; path: string }>(
+    `SELECT album_id AS id, path FROM files
+     WHERE album_id IN (${albumIds.map(esc).join(', ')})
+     QUALIFY row_number() OVER (PARTITION BY album_id
+       ORDER BY disc, track, path, id) = 1`,
+  );
+  return new Map(rows.map((row) => [row.id, row.path]));
+}
+
+/** Track directories first, then an eligible album-only root directory. */
+async function coverDirectories(
+  q: Queries,
+  albumIds: readonly string[],
+): Promise<Map<string, string[]>> {
+  const result = new Map<string, string[]>();
+  if (albumIds.length === 0) return result;
+  const rows = await q.all<{
+    id: string;
+    dir: string;
+    library_path: string;
+    root_dir: string;
+  }>(`SELECT DISTINCT al.id, regexp_replace(f.path, '/[^/]+$', '') AS dir,
+             l.path AS library_path, al.root_dir
+      FROM albums al JOIN files f ON f.album_id = al.id
+      JOIN libraries l ON l.id = al.library_id
+      WHERE al.id IN (${albumIds.map(esc).join(', ')}) ORDER BY al.id, dir`);
+  const roots = new Map<string, string>();
+  for (const [id, album] of Map.groupBy(rows, (row) => row.id)) {
+    const dirs = album.map((row) => row.dir);
+    result.set(id, dirs);
+    const libraryPath = album[0].library_path.replace(/\/+$/, '');
+    const root = album[0].root_dir;
+    const albumDir = root === '' ? libraryPath : `${libraryPath}/${root}`;
+    const merged = dirs.length > 1;
+    if (
+      !merged &&
+      !isAlbumFolderHint(albumDir.slice(albumDir.lastIndexOf('/') + 1))
+    ) continue;
+    const candidate = merged
+      ? albumDir
+      : albumDir.slice(0, albumDir.lastIndexOf('/'));
+    // A root fallback must belong solely to this album, never the library
+    // root or an artist folder containing any other album's media.
+    if (
+      candidate === libraryPath || !candidate.startsWith(`${libraryPath}/`) ||
+      dirs.includes(candidate)
+    ) continue;
+    roots.set(id, candidate);
+  }
+  if (roots.size === 0) return result;
+  const shared = new Set(
+    (await q.all<{ id: string }>(
+      `SELECT DISTINCT root.id FROM (VALUES ${
+        [...roots].map(([id, dir]) => `(${esc(id)}, ${esc(`${dir}/`)})`)
+          .join(', ')
+      }) root(id, prefix)
+       JOIN files f ON starts_with(f.path, root.prefix)
+         AND f.album_id IS DISTINCT FROM root.id`,
+    )).map((row) => row.id),
+  );
+  for (const [id, dir] of roots) {
+    if (!shared.has(id)) result.get(id)!.push(dir);
+  }
+  return result;
 }
 
 function createCatalogReadStore(engine: Engine): CatalogReads {
@@ -1941,6 +2013,8 @@ function createCatalogReadStore(engine: Engine): CatalogReads {
       engine.exclusive((q) => catalogReads(q).songForLyrics(query)),
     coverSongPath: (id) =>
       engine.exclusive((q) => catalogReads(q).coverSongPath(id)),
+    coverSources: (ids) =>
+      engine.exclusive((q) => catalogReads(q).coverSources(ids)),
     albumSongPath: (id) =>
       engine.exclusive((q) => catalogReads(q).albumSongPath(id)),
     albumCoverDirectories: (id) =>

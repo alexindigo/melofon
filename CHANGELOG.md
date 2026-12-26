@@ -2,13 +2,13 @@
 
 ## [0.5.6] - 2026-12-26
 
-**Upgrade now if you run v0.3.0 to v0.5.5.** If Melofon already fails to start with "Failure while replaying WAL file", upgrading is enough: leave `melofon.duckdb` and `melofon.duckdb.wal` where they are, and the server opens with everything that was saved.
+**Upgrade now if you run v0.3.0 to v0.5.5.** If Melofon already fails to start with "Failure while replaying WAL file" after a kill or power cut, stop it, copy the whole data directory somewhere safe, then upgrade. Leave `melofon.duckdb` and `melofon.duckdb.wal` where they are: the new version opens them with everything that was saved. A write-ahead log that is really damaged can show the same message; upgrading does not repair that, so keep the copy.
 
 ### Database lockout after a kill or power cut (#113)
 
 - If Melofon was killed or lost power after a new install or an upgrade, and before its first clean stop, it could not open its database and never started again. A kill at any point, including during the first start or an upgrade, no longer stops the next start.
 - Database setup and upgrades are written to the main file at once instead of waiting next to later changes.
-- If the write-ahead log is damaged and cannot be read, the server logs `database_unreadable` with both file names, changes neither file and exits with status 1.
+- If the write-ahead log is damaged and cannot be read, the server logs `database_unreadable` with both file names and exits with status 1. Melofon never deletes, renames or replaces either file.
 
 ### Adding songs over the API (#108, #115)
 

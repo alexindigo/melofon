@@ -80,8 +80,17 @@ export async function currentScanScopes(
   sources: { id: string; path: string }[],
 ): Promise<ScanScope[]> {
   const current = await Promise.all(scopes.map(async (scope) => {
+    const libraries = scope.libraries?.filter((id) =>
+      sources.some((source) => source.id === id)
+    );
+    if (libraries?.length === 0) return [];
     try {
-      return [await validateScanScope(scope, sources)];
+      return [
+        await validateScanScope(
+          libraries ? { ...scope, libraries } : scope,
+          sources,
+        ),
+      ];
     } catch (error) {
       if (error instanceof LibraryError && error.code === 'not_found') {
         return [];

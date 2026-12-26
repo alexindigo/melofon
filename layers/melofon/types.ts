@@ -348,6 +348,10 @@ export interface HatContext {
         ref: ArtworkRef,
         options?: { username?: string },
       ): Promise<ArtworkDescription>;
+      describePage(
+        refs: readonly ArtworkRef[],
+        options?: { username?: string },
+      ): Promise<ArtworkDescription[]>;
       snapshot(
         ref: ArtworkRef,
         options?: { username?: string },

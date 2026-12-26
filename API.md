@@ -2768,9 +2768,10 @@ If library storage becomes inaccessible or read-only, cleanup failures are
 logged and deferred until a later cleanup after access recovers. They do
 not stop other libraries or replace an upload's original error.
 
-Missing library: 404 `not_found`. Offline or inaccessible library, or a
-filesystem that cannot publish exclusively: 409 `library_unavailable`. So is
-a library whose folder is a symlink or was changed during the upload.
+Missing library: 404 `not_found`. Offline or inaccessible library, or storage
+without hard links (checked before the body is read): 409
+`library_unavailable`. So is a library whose folder is a symlink or was changed
+during the upload, and a target folder on another filesystem than the library root.
 Unwritable library/destination folder: 409 `library_read_only`. Interrupted,
 empty or length/digest-mismatched body: 400 `upload_incomplete`. A malformed
 digest header gives 400 `invalid_field` with `details.field: "Content-Digest"`.

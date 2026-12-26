@@ -114,8 +114,9 @@ export function planPlaybackSuccessor(input: {
   });
 }
 
-/** Rebase unscheduled preparation only when the relationship it has actually
- * read is unchanged. Later queue entries and unrelated revisions are not locks.
+/** Rebase a source read ahead while the occurrences read so far are still the
+ * ones to play. Later queue entries, unrelated revisions and modes which keep
+ * that order are not locks: the caller publishes the current plan's effects.
  * A null selection means exhaustion, so the whole candidate list was read. */
 export function reconcilePlaybackSuccessor(
   captured: SuccessorPlan,
@@ -125,9 +126,6 @@ export function reconcilePlaybackSuccessor(
   if (
     captured.reason !== current.reason ||
     captured.currentEntryId !== current.currentEntryId ||
-    captured.repeat !== current.repeat ||
-    captured.consume !== current.consume ||
-    captured.removedEntryId !== current.removedEntryId ||
     captured.roundPreview?.order !== current.roundPreview?.order ||
     (captured.randomUpcoming === undefined) !==
       (current.randomUpcoming === undefined) ||
