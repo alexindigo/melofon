@@ -79,7 +79,7 @@ export default async function (request: HatRequest, context: HatContext) {
     const positions = new Map(
       queue.items.map((entry, index) => [entry.id, index]),
     );
-    const media = await playbackMediaOptions(context);
+    const media = await playbackMediaOptions(context, added);
     return Response.json(
       {
         version: queue.version,

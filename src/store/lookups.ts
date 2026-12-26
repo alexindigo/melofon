@@ -34,8 +34,7 @@ const projection =
   epoch_ms(queued_at) AS queuedAtMs, epoch_ms(started_at) AS startedAtMs,
   epoch_ms(finished_at) AS finishedAtMs, epoch_ms(not_before) AS notBeforeMs`;
 
-/** Store-internal composition: the queue remains the sole lookup_jobs writer. */
-export async function enqueueLookups(
+async function insertJobs(
   q: Queries,
   jobs: LookupInput[],
 ): Promise<string[]> {
@@ -70,16 +69,52 @@ export async function enqueueLookups(
 }
 
 export function createLookupsStore(engine: Engine) {
+  const listeners = new Set<(plugin: string) => void>();
+  /** Store-internal composition: the queue remains the sole lookup_jobs writer,
+   * so no caller can add work without announcing it. */
+  async function enqueueIn(
+    q: Queries,
+    jobs: LookupInput[],
+  ): Promise<string[]> {
+    const ids = await insertJobs(q, jobs);
+    if (ids.length) {
+      const plugins = new Set(jobs.map((job) => job.plugin));
+      q.afterCommit(() => {
+        for (const plugin of plugins) {
+          for (const listener of [...listeners]) listener(plugin);
+        }
+      });
+    }
+    return ids;
+  }
   return {
+    enqueueIn,
     enqueue(jobs: LookupInput[]): Promise<string[]> {
-      return atomic(engine, (q) => enqueueLookups(q, jobs));
+      return atomic(engine, (q) => enqueueIn(q, jobs));
     },
-    claimNext(plugin: string): Promise<LookupJob | null> {
+    /** Called with the plugin whenever committed jobs were added for it. */
+    onEnqueued(listener: (plugin: string) => void): () => void {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    /** When the plugin's earliest waiting job may run, in epoch milliseconds. */
+    nextDue(plugin: string): Promise<number | null> {
+      return engine.exclusive(async (q) => {
+        const [{ due }] = await q.all<{ due: number | null }>(
+          `SELECT epoch_ms(min(not_before)) AS due FROM lookup_jobs
+          WHERE plugin = ${esc(plugin)} AND state = 'waiting'`,
+        );
+        return due;
+      });
+    },
+    claimNext(plugin: string, nowMs = Date.now()): Promise<LookupJob | null> {
       return atomic(engine, async (q) => {
         const rows = await q.all<{ id: string }>(`SELECT id FROM lookup_jobs
           WHERE plugin = ${
           esc(plugin)
-        } AND state = 'waiting' AND not_before <= now()
+        } AND state = 'waiting' AND epoch_ms(not_before) <= ${nowMs}
           ORDER BY queued_at, seq LIMIT 1`);
         if (!rows.length) return null;
         const id = esc(rows[0].id);

@@ -13,16 +13,51 @@ export interface ArtworkSourceFacts {
   format: string;
   byteLength: number;
 }
+export interface ArtworkSource {
+  signature: string;
+  facts: ArtworkSourceFacts | null;
+}
+
 export function createArtworkStore(engine: Engine) {
+  /** Hashes without a computed preview have no entry. */
+  function previews(
+    sourceHashes: readonly string[],
+  ): Promise<Map<string, ArtworkPreview>> {
+    if (sourceHashes.length === 0) return Promise.resolve(new Map());
+    return engine.exclusive(async (q) =>
+      new Map(
+        (await q.all<ArtworkPreview & { sourceHash: string }>(
+          `SELECT source_hash AS sourceHash, thumb_hash AS thumbHash,
+             dominant_color AS dominantColor
+           FROM artwork_previews WHERE algorithm_version = 2
+           AND source_hash IN (${sourceHashes.map(esc).join(', ')})`,
+        )).map(({ sourceHash, ...preview }) => [sourceHash, preview]),
+      )
+    );
+  }
+  /** Keys which were never read have no entry. */
+  function sources(
+    keys: readonly string[],
+  ): Promise<Map<string, ArtworkSource>> {
+    if (keys.length === 0) return Promise.resolve(new Map());
+    return engine.exclusive(async (q) =>
+      new Map(
+        (await q.all<{ key: string; signature: string; facts: string | null }>(
+          `SELECT source_key AS key, signature, facts::VARCHAR AS facts
+           FROM artwork_sources
+           WHERE source_key IN (${keys.map(esc).join(', ')})`,
+        )).map((row) => [row.key, {
+          signature: row.signature,
+          facts: row.facts === null ? null : JSON.parse(row.facts),
+        }]),
+      )
+    );
+  }
   return {
-    preview(sourceHash: string): Promise<ArtworkPreview | null> {
-      return engine.exclusive(async (q) =>
-        (await q.all<ArtworkPreview>(
-          `SELECT thumb_hash AS thumbHash, dominant_color AS dominantColor
-           FROM artwork_previews WHERE source_hash = ${esc(sourceHash)}
-           AND algorithm_version = 2`,
-        ))[0] ?? null
-      );
+    previews,
+    sources,
+    async preview(sourceHash: string): Promise<ArtworkPreview | null> {
+      return (await previews([sourceHash])).get(sourceHash) ?? null;
     },
     savePreview(sourceHash: string, value: ArtworkPreview): Promise<void> {
       return engine.exclusive((q) =>
@@ -54,25 +89,8 @@ export function createArtworkStore(engine: Engine) {
         )
       );
     },
-    get(key: string): Promise<
-      {
-        signature: string;
-        facts: ArtworkSourceFacts | null;
-      } | null
-    > {
-      return engine.exclusive(async (q) => {
-        const [row] = await q.all<{ signature: string; facts: string | null }>(
-          `SELECT signature, facts::VARCHAR AS facts FROM artwork_sources WHERE source_key = ${
-            esc(key)
-          }`,
-        );
-        return row
-          ? {
-            signature: row.signature,
-            facts: row.facts === null ? null : JSON.parse(row.facts),
-          }
-          : null;
-      });
+    async get(key: string): Promise<ArtworkSource | null> {
+      return (await sources([key])).get(key) ?? null;
     },
     put(
       key: string,
