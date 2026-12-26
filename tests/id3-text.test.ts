@@ -5,6 +5,7 @@ import {
   id3CommonKeys,
   id3TagSize,
   id3TextValues,
+  storedId3Structure,
   storedId3Text,
 } from '../src/id3-text.ts';
 
@@ -179,4 +180,53 @@ Deno.test('ID3 ambiguous legacy data, duplicate frames and reordered values neve
     }], 3),
     canonicalId3Text([{ id: 'TDRC', values: ['1991'] }], 4),
   );
+});
+
+Deno.test('ID3 structure facts cover frame encodings and chapter contents, and refuse broken chapters', () => {
+  const frame = (id: string, body: string, flags = 0) => {
+    const header = Buffer.alloc(10);
+    header.write(id);
+    header[7] = body.length;
+    header[9] = flags;
+    return Buffer.concat([header, Buffer.from(body, 'latin1')]);
+  };
+  const facts = (...frames: Buffer[]) => {
+    const body = Buffer.concat(frames);
+    return storedId3Structure(Buffer.concat([
+      Buffer.from([
+        73,
+        68,
+        51,
+        3,
+        0,
+        0,
+        0,
+        0,
+        body.length >> 7,
+        body.length & 127,
+      ]),
+      body,
+    ]));
+  };
+  const times = '\0\0\0\0\0\0\0\x09\0\0\0\0\0\0\0\0';
+  const chapter = (...frames: Buffer[]) =>
+    facts(
+      frame('CHAP', `a\0${times}${Buffer.concat(frames).toString('latin1')}`),
+    );
+  const title = frame('TIT2', '\0One');
+  const link = frame('WXXX', '\0\0https://example.test');
+  assertEquals(facts(title, frame('PRIV', 'owner\0data')), []);
+  assertNotEquals(facts(frame('PRIV', 'owner\0data', 0x40)), []);
+  assertEquals(chapter(title, link), chapter(link, title));
+  assertEquals(chapter(title), chapter(frame('TIT2', '\0One\0')));
+  assertNotEquals(chapter(title, link), chapter(title));
+  assertNotEquals(chapter(title), chapter(frame('TIT2', '\0Two')));
+  assertNotEquals(facts(frame('CTOC', 'toc\0\x03\x01a\0')), []);
+  for (
+    const broken of [
+      frame('CHAP', 'no end'),
+      frame('CHAP', 'a\0short'),
+      frame('CTOC', 'toc\0\x03\x02a\0'),
+    ]
+  ) assertThrows(() => facts(broken), Error, 'Invalid ID3 chapter');
 });

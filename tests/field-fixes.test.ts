@@ -1,6 +1,7 @@
 import { assertEquals, assertRejects, assertThrows } from '@std/assert';
 import {
   fieldPublication,
+  prepareFieldPublication,
   proposalFieldFixes,
   publicationExpected,
   publicationValues,
@@ -150,6 +151,80 @@ Deno.test('field fixes: an injected writer returning without publication cannot 
       })(job, new AbortController().signal), Error);
     assertEquals((await store.candidates.byId(choice.id))!.state, 'open');
     assertEquals(await Deno.readFile(path), bytes);
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('field fixes: new selection is allowed only without a staged publication receipt', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'fields-reselection-' });
+  const root = `${dir}/music`;
+  const store = await openStore(`${dir}/db`);
+  try {
+    await Deno.mkdir(root);
+    const path = `${root}/song.mp3`;
+    await tagged(path, {
+      TIT2: 'Artist - Song',
+      TPE1: 'Artist',
+      TALB: ' Album ',
+    });
+    await createLibraries(store).add('Fixture', root);
+    await scanLibrary(store);
+    const [song] = await store.catalog.scanFilesSnapshot();
+    const [choice] = await store.candidates.candidatesFor('song', song.id);
+    const before = await Deno.readFile(path);
+    const previous = await prepareFieldPublication(store, choice, 'accept');
+    const failed = {
+      ...choice,
+      details: { ...choice.details, fieldPublication: previous },
+    };
+    const subset = await prepareFieldPublication(store, failed, 'accept', [
+      'title',
+    ]);
+    assertEquals(subset.after, { title: ['Song'] });
+    assertEquals(subset.original.values, { title: ['Artist - Song'] });
+    assertEquals(subset.token === previous.token, false);
+    await assertRejects(() =>
+      prepareFieldPublication(
+        store,
+        {
+          ...failed,
+          details: {
+            ...failed.details,
+            fieldPublication: {
+              ...previous,
+              stagedFileHash: 'may-have-swapped',
+            },
+          },
+        },
+        'accept',
+        ['title'],
+      ), TagFixSelectionError);
+    assertEquals(await Deno.readFile(path), before);
+    const decisions = createDecisions(store);
+    await decisions.accept(choice.id);
+    const job = (await store.lookups.claimNext('core.unify'))!;
+    await assertRejects(
+      () =>
+        createUnify(store, {
+          writeTags: () => Promise.reject(new Error('failed before staging')),
+        })(job, new AbortController().signal),
+      Error,
+      'failed before staging',
+    );
+    await store.lookups.finish(job.id, {
+      state: 'failed',
+      error: 'failed before staging',
+    });
+    await decisions.accept(choice.id, { fields: ['title'] });
+    const retry = (await store.lookups.claimNext('core.unify'))!;
+    await createUnify(store)(retry, new AbortController().signal);
+    assertEquals((await store.candidates.byId(choice.id))!.state, 'accepted');
+    assertEquals(
+      fieldPublication((await store.candidates.byId(choice.id))!)!.after,
+      { title: ['Song'] },
+    );
   } finally {
     await store.close();
     await Deno.remove(dir, { recursive: true });

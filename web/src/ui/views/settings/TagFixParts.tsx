@@ -5,6 +5,7 @@ import {
   proposalFields,
   proposalSongHeading,
   tagFixCanDecide,
+  tagFixChoiceLocked,
   tagFixState,
   type TagTextPart,
 } from '../../../client/proposal-fields.ts';
@@ -59,8 +60,7 @@ export function TagFixFields(props: { proposal: Proposal; review?: Review }) {
                       review().excludedFields(props.proposal.id),
                     )}
                     disabled={review().state.busy ||
-                      !tagFixCanDecide(props.proposal) ||
-                      props.proposal.publication?.state === 'failed'}
+                      tagFixChoiceLocked(props.proposal)}
                     onChange={(event) =>
                       review().selectField(
                         props.proposal.id,

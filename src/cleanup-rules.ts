@@ -28,15 +28,10 @@ export type FieldFixes = Partial<Record<TextField, FieldFix>>;
 export const cleanupRuleVersion = 1;
 
 export function stripTransportChars(text: string): string {
-  // A rejected short encoding candidate is not permission to erase one of
-  // its original bytes as a soft hyphen in a later transport-only proposal.
-  const preserveBytes = encodingCandidates(text, false).size > 0 &&
-    repairEncoding(text) === null;
+  // Broken text we can't repair stays whole, so that a better tool still can.
+  if (undecodedBytes(text) && repairEncoding(text) === null) return text;
   return text
-    .replace(
-      /[\p{Co}\uFEFF\u00AD\u200B]/gu,
-      (char) => preserveBytes && char === '\u00AD' ? char : '',
-    )
+    .replace(/[\p{Co}\uFEFF\u00AD\u200B]/gu, '')
     .replace(/^[ \u00A0]+|[ \u00A0]+$/g, '')
     .replace(/[ \u00A0]{2,}/g, ' ');
 }
@@ -49,7 +44,7 @@ function videoId(text: string): boolean {
 export function downloadEvidence(file: string, ...titles: string[]): boolean {
   const fileStem = stripTransportChars(basename(file, extname(file)));
   if (videoId(fileStem)) return true;
-  return [file, ...titles].some((raw) => {
+  return [basename(file), ...titles].some((raw) => {
     const text = stripTransportChars(raw);
     const stem = basename(text, extname(text));
     const suffix = / \[([A-Za-z0-9_-]{11})\]$/.exec(text);
@@ -79,9 +74,20 @@ function hasValue(values: string[] | null): boolean {
   return values?.some((value) => stripTransportChars(value) !== '') ?? false;
 }
 
+/** Placeholders and disc folders in file names are not performers. */
+function namesArtist(text: string, album: string[] | null): boolean {
+  return !/^(?:\p{N}+|(?:cd|dis[ck]|side|track) *\p{N}*|va|v\.a\.|various(?: artists)?|unknown(?: artist)?|unbekannter (?:k\u00FCnstler|interpret)|artiste inconnu|artista (?:desconocido|desconhecido|sconosciuto)|неизвестный исполнитель|невідомий виконавець|разные исполнители)$/iu
+    .test(text) &&
+    !album?.some((value) =>
+      stripTransportChars(value).toLowerCase() === text.toLowerCase()
+    );
+}
+
 export function filenameTags(
   file: string,
-  tags?: Pick<TextTags, 'title' | 'artists'>,
+  tags?:
+    & Pick<TextTags, 'title' | 'artists'>
+    & Partial<Pick<TextTags, 'album'>>,
   download = downloadEvidence(file, ...(tags?.title ?? [])),
 ) {
   let stem = cleanText(basename(file, extname(file)), download);
@@ -89,11 +95,13 @@ export function filenameTags(
   let artists: string[] | null = null;
   let trackNumber: string[] | null = null;
   if (videoId(stem)) return { title, artists, trackNumber };
-  const numbered = /^([0-9]{1,3})( +- +|\. +| +)(.+)$/.exec(stem);
+  // Three digits are a disc and track, a year or a band (311), not a track.
+  const numbered = /^(0[0-9]{2}|[0-9]{1,2})( +- +|\. +| +)(.+)$/.exec(stem);
   if (numbered && (numbered[2].trim() !== '' || numbered[1].startsWith('0'))) {
     const number = String(Number(numbered[1]));
     const ownsNumber = tags?.title?.some((value) =>
-      new RegExp(`^0*${number}(?:[^0-9]|$)`).test(cleanText(value, download))
+      new RegExp(`^[^\\p{L}\\p{N}]*0*${number}(?:[^0-9]|$)`, 'u')
+        .test(cleanText(value, download))
     );
     if (!ownsNumber && Number(number)) trackNumber = [number];
     stem = numbered[3];
@@ -104,22 +112,35 @@ export function filenameTags(
     );
   const hasTitle = hasValue(tags?.title ?? null);
   const hasArtist = hasValue(tags?.artists ?? null);
-  if (credited) {
-    const left = stripTransportChars(credited[1]);
-    const right = stripTransportChars(credited[2]);
-    if (
-      !hasArtist && (!hasTitle ||
-        tags!.title!.length === 1 &&
-          cleanText(tags!.title![0], download) === right)
-    ) {
-      artists = [left];
-      if (!hasTitle) stem = right;
+  const left = credited && stripTransportChars(credited[1]);
+  const right = credited && stripTransportChars(credited[2]);
+  if (left && right && !namesOnlyVersion(right)) {
+    const parts = right.split(/ +- +/);
+    const album = tags?.album ?? null;
+    if (hasTitle) {
+      if (
+        !hasArtist && tags!.title!.length === 1 &&
+        cleanText(tags!.title![0], download) === right &&
+        namesArtist(left, album)
+      ) artists = [left];
     } else if (
-      !hasTitle && hasArtist &&
-      cleanText(tags!.artists!.join(', '), download) === left
-    ) stem = right;
+      !download && parts.length > 1 &&
+      (!hasArtist || parts.some((part) => /^\p{N}+$/u.test(part)))
+    ) {
+      // "Artist - Album - 01 - Title" and the like: any split is a guess.
+      stem = '';
+    } else if (hasArtist) {
+      if (cleanText(tags!.artists!.join(', '), download) === left) stem = right;
+    } else if (/^\p{N}+$/u.test(left)) stem = '';
+    else {
+      stem = right;
+      if (namesArtist(left, album)) artists = [left];
+    }
   }
-  if (!hasTitle && stem !== '_' && !videoId(stem) && stem) title = [stem];
+  if (
+    !hasTitle && stem && stem !== '_' && !videoId(stem) &&
+    !/^track *\p{N}+$/iu.test(stem)
+  ) title = [stem];
   return { title, artists, trackNumber };
 }
 
@@ -166,6 +187,21 @@ function normalizeShouting(title: string): string {
   return normalized + title.slice(main.length);
 }
 
+/** What follows the artist can be a version of a song named after its artist:
+ * "Black Sabbath - Live" must not become "Live". When unsure, say version. */
+export function namesOnlyVersion(text: string): boolean {
+  const bare = text.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .replace(/[\p{N}\p{P}\p{S}]+/gu, ' ').trim().replace(/ +/g, ' ');
+  if (!bare) return /[(\[]/.test(text);
+  return /(?:^| )(?:re ?master(?:ed|izado|is\u00E9e?)?|remix|mix|edit|versi(?:on|\u00F3n|one)|vers\u00E3o|fassung|mono|stereo|live|vivo|directo|acoustic|unplugged|instrumental|demo|medley|reprise|session|take|bonus track|версия|версія|запись|запис|ремикс|концерте?)$/iu
+    .test(bare) ||
+    /^(?:live|ao vivo|en vivo|en directo|dal vivo) (?:at|in|from|on|aus|im|au|en|em|no|na)(?: |$)/iu
+      .test(bare) ||
+    /^(?:part|pt|parte|partie|teil|часть|частина)(?: \p{L}{1,4})?$/iu.test(
+      bare,
+    );
+}
+
 function removeArtistPrefix(
   title: string,
   artist: string,
@@ -176,7 +212,8 @@ function removeArtistPrefix(
     const prefix = artist + separator;
     if (
       title.toLowerCase().startsWith(prefix.toLowerCase()) &&
-      stripTransportChars(title.slice(prefix.length))
+      stripTransportChars(title.slice(prefix.length)) &&
+      !namesOnlyVersion(title.slice(prefix.length))
     ) return title.slice(prefix.length);
   }
   return title;
@@ -246,6 +283,24 @@ const byteEncodings = {
   'windows-1251': encodingTable('windows-1251'),
 };
 
+/** Text that still looks like the bytes of another encoding. NBSP and soft
+ * hyphen are then halves of letters: neither spacing nor invisible. */
+export function undecodedBytes(text: string): boolean {
+  const latin1 = [...text].every((char) => char.codePointAt(0)! <= 255);
+  const bytes = latin1
+    ? new Uint8Array([...text].map((char) => char.codePointAt(0)!))
+    : encodeSingleByte(text, 'windows-1252');
+  if (!bytes?.some((byte) => byte >= 128)) return false;
+  if (/[\u0080-\u009F]/.test(text)) return true;
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return true;
+  } catch { /* Not UTF-8, perhaps another double-byte encoding. */ }
+  const visible = bytes.filter((byte) => ![0x20, 0xA0, 0xAD].includes(byte));
+  const high = visible.filter((byte) => byte >= 128).length;
+  return high > 0 && high * 2 >= visible.length;
+}
+
 function encodeSingleByte(
   text: string,
   encoding: keyof typeof byteEncodings,
@@ -262,30 +317,25 @@ function encodeSingleByte(
     : null;
 }
 
-function ordinaryScript(
-  text: string,
-  cyrillicOnly: boolean,
-  admission: boolean,
-): boolean {
+function ordinaryScript(text: string, cyrillicOnly: boolean): boolean {
   const letters = text.match(/\p{L}/gu) ?? [];
   if (!letters.length) return false;
   if (!/^[\p{L}\p{M}\p{N}\p{P}\p{Zs}]+$/u.test(text)) return false;
   if (letters.every((c) => /\p{Script=Cyrillic}/u.test(c))) {
-    return !admission ||
-      letters.length >= 4 && /[аеёиоуыэюяіїєѐѝѣѫ]/iu.test(text);
+    return letters.length >= 4 && /[аеёиоуыэюяіїєѐѝѣѫ]/iu.test(text);
   }
-  return !cyrillicOnly && (!admission || letters.length >= 3) &&
+  return !cyrillicOnly && letters.length >= 3 &&
     letters.every((c) => /\p{Script=Latin}/u.test(c));
 }
 
 /** Exact inverse encodings only. Ambiguous, mixed-script and short fragments
  * produce no suggestion. A round trip is a proposal, never proof of intent. */
 export function repairEncoding(text: string): string | null {
-  const results = encodingCandidates(text, true);
+  const results = encodingCandidates(text);
   return results.size === 1 ? [...results][0] : null;
 }
 
-function encodingCandidates(text: string, admission: boolean): Set<string> {
+function encodingCandidates(text: string): Set<string> {
   const results = new Set<string>();
   for (const source of ['iso-8859-1', 'windows-1252'] as const) {
     // WHATWG iso-8859-1 aliases 1252; literal Latin-1 needs its own inverse.
@@ -304,7 +354,7 @@ function encodingCandidates(text: string, admission: boolean): Set<string> {
       }
       if (
         decoded === text ||
-        !ordinaryScript(decoded, target !== 'utf-8', admission)
+        !ordinaryScript(decoded, target !== 'utf-8')
       ) {
         continue;
       }
@@ -340,7 +390,7 @@ export function cleanupRules(tags: TextTags, fileName: string): FieldFixes {
       }
       after = repaired?.map((v) => cleanText(v, download)) ?? null;
       if (field === 'artists' && (!after || after.every((v) => !v))) {
-        after = fallback.artists ?? before;
+        after = fallback.artists ?? after;
         reason = 'filename';
       }
       if (field === 'title' && hasValue(before)) {
@@ -359,7 +409,7 @@ export function cleanupRules(tags: TextTags, fileName: string): FieldFixes {
         const title = fallback.title?.map((v) =>
           cleanTitle(v, artists?.join(', ') ?? '', download)
         );
-        after = title?.some(Boolean) ? title : before;
+        after = title?.some(Boolean) ? title : after;
         reason = 'filename';
       }
       if (
@@ -377,9 +427,17 @@ export function cleanupRules(tags: TextTags, fileName: string): FieldFixes {
         reason = 'youtube_category';
       }
     }
+    // Existing empty values alone are not evidence of a defect. Only a field
+    // actually changed by cleaning may turn cleaned-away values into absence.
+    if (!isDeepStrictEqual(before, after)) after = nonemptyTextValues(after);
     if (!isDeepStrictEqual(before, after)) {
       result[field] = { before, after, reason };
     }
   }
   return result;
+}
+
+export function nonemptyTextValues(values: string[] | null): string[] | null {
+  const present = values?.filter((value) => value !== '');
+  return present?.length ? present : null;
 }

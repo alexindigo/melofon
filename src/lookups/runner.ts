@@ -19,7 +19,11 @@ import {
 } from '../images.ts';
 import type { Notify } from '../notify.ts';
 import { type Log, scopedLog } from '../logging.ts';
-import { createUnify, type UnifyHandler } from '../unify.ts';
+import {
+  createUnify,
+  PublicationRefusedError,
+  type UnifyHandler,
+} from '../unify.ts';
 import type { ScanService } from '../scan.ts';
 import {
   type Capability,
@@ -623,7 +627,7 @@ export async function createLookupRunner(options: {
       const wait = delays[Math.min(job.attempts - 1, delays.length - 1)] ?? 60;
       const outcome: LookupOutcome = disabled
         ? { state: 'waiting', notBeforeMs: Date.now(), countAttempt: false }
-        : job.attempts >= max
+        : job.attempts >= max || error instanceof PublicationRefusedError
         ? { state: 'failed', error: String(error) }
         : {
           state: 'waiting',

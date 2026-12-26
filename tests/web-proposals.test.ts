@@ -13,6 +13,7 @@ import {
   reasonText,
   tagFix,
   tagFixCanDecide,
+  tagFixChoiceLocked,
   tagFixSongLabel,
   tagFixState,
   tagTextDiff,
@@ -25,10 +26,14 @@ import {
   proposalFilters,
 } from '../web/src/client/proposal-query.ts';
 import {
+  allProposalsSelected,
+  applyFixesLabel,
   nextProposalRow,
   proposalBatchResults,
+  proposalPageChanged,
   readProposalSong,
   toggleProposalSelection,
+  unansweredProposalResults,
 } from '../web/src/client/proposal-review.ts';
 import type { SettingsPorts } from '../web/src/client/settings-resource.ts';
 import { formatShellRoute, parseShellRoute } from '../web/src/client/shell.ts';
@@ -287,9 +292,16 @@ Deno.test('Tag fixes parse exact ordered values, visible characters, text diffs 
     proposalFields(proposal)[0].selection,
     null,
   );
-  assert(proposalFieldChecked(proposal, 'genre', []));
+  assert(proposalFieldChecked(proposal, 'genre', undefined));
   assert(!proposalFieldChecked(proposal, 'genre', ['genre']));
   proposal.publication!.state = 'failed';
+  // Nothing was put in place: the earlier choice shows, and can change.
+  assert(!proposalFieldChecked(proposal, 'genre', undefined));
+  assert(proposalFieldChecked(proposal, 'genre', []));
+  assert(!tagFixChoiceLocked(proposal));
+  // The file may have been replaced: only the same choice can be tried again.
+  proposal.details.fieldPublication = { stagedFileHash: 'may-have-swapped' };
+  assert(tagFixChoiceLocked(proposal));
   assert(!proposalFieldChecked(proposal, 'genre', []));
   assert(proposalFieldChecked(proposal, 'title', ['title']));
 });
@@ -489,6 +501,11 @@ Deno.test('Review sends chosen fields, retries failed writes, reports read-only 
       assertEquals(
         reloaded.selectedFields(reloaded.read.data!.rows.first.proposal),
         ['title'],
+      );
+      reloaded.selectField('first', 'genre', true);
+      assertEquals(
+        reloaded.selectedFields(reloaded.read.data!.rows.first.proposal),
+        ['title', 'genre'],
       );
     } finally {
       reloaded.dispose();
@@ -707,7 +724,7 @@ Deno.test('Inline field selection is per row, and batch applies never include un
     assert(!review.fieldsExpanded('second'));
     review.selectField('first', 'genre', false);
     assertEquals(review.excludedFields('first'), ['genre']);
-    assertEquals(review.excludedFields('second'), []);
+    assertEquals(review.excludedFields('second'), undefined);
     review.selectPage(true);
     await review.run('accept', [...review.state.selected]);
     assertEquals(
@@ -720,6 +737,122 @@ Deno.test('Inline field selection is per row, and batch applies never include un
         ?.body,
       { ids: ['second', 'third'] },
     );
+  } finally {
+    review.dispose();
+  }
+});
+
+Deno.test('Select all compares current selectable IDs, not stale selection counts', () => {
+  assertEquals(allProposalsSelected(['old'], ['new']), false);
+  assertEquals(allProposalsSelected([], []), false);
+  assertEquals(allProposalsSelected(['a', 'old'], ['a']), true);
+  assertEquals(allProposalsSelected(['b', 'a'], ['a', 'b']), true);
+});
+
+Deno.test('Apply label uses singular only for one fix', () => {
+  assertEquals(applyFixesLabel(1), 'Apply 1 fix');
+  assertEquals(applyFixesLabel(2), 'Apply 2 fixes');
+  assertEquals(applyFixesLabel(24), 'Apply 24 fixes');
+});
+
+Deno.test('Interrupted later batch retains every confirmed result, marks only unanswered outcomes unknown, and rereads', async () => {
+  const f = fixture();
+  f.stored.clear();
+  for (let index = 0; index < 201; index++) {
+    f.stored.set(String(index), fix(String(index)));
+  }
+  const request = f.ports.api.request;
+  let batches = 0;
+  let reread = false;
+  f.ports.api.request = (path, options) => {
+    if (path === '/admin/proposals/accept' && ++batches === 2) {
+      return Promise.reject(new Error('connection lost after sending'));
+    }
+    if (batches === 2 && path.startsWith('/admin/proposals?')) reread = true;
+    return request(path, options);
+  };
+  f.fail((id) => {
+    if (id === '0') throw new ApiError(409, { code: 'proposal_changed' });
+  });
+  const review = f.admin.review(f.query);
+  try {
+    await review.refresh();
+    review.selectPage(true);
+    await review.run('accept', [...review.state.selected]);
+    assertEquals(review.state.selected, ['0', '200']);
+    assertEquals(Object.keys(review.state.errors), ['0', '200']);
+    assert(review.state.errors['0'].includes('left alone'));
+    assert(review.state.errors['200'].toLowerCase().includes('unknown'));
+    assert(reread);
+    assertEquals(tagFixState(review.read.data!.rows['1'].proposal), 'Applying');
+  } finally {
+    review.dispose();
+  }
+});
+
+Deno.test('Pinned rows expose explicit fresh suggestions even after the total shrinks to one page', async () => {
+  const f = fixture();
+  const request = f.ports.api.request;
+  f.ports.api.request = async <T>(path: string, options?: ApiOptions) => {
+    const response = await request<T>(path, options);
+    if (!path.startsWith('/admin/proposals?')) return response;
+    const data = response.data as {
+      proposals: Proposal[];
+      total: number;
+      limit: number;
+    };
+    data.proposals = data.proposals.slice(0, 2);
+    data.limit = 2;
+    return response;
+  };
+  const review = f.admin.review(f.query);
+  try {
+    await review.refresh();
+    assertEquals(review.read.data!.ids, ['first', 'second']);
+    await review.run('reject', ['first']);
+    assertEquals(review.read.data!.ids, ['first', 'second']);
+    assertEquals(review.read.data!.total, 2);
+    assertEquals(review.nextSuggestionsAvailable(), true);
+    await review.loadNext(() => {
+      throw new Error('offset zero must reload in place');
+    });
+    assertEquals(review.read.data!.ids, ['second', 'third']);
+    await review.run('reject', ['second', 'third']);
+    assertEquals(review.read.data!.ids, ['second', 'third']);
+    assertEquals(review.nextSuggestionsAvailable(), true);
+    await review.loadNext(() => {});
+    assertEquals(review.read.data!.ids, []);
+  } finally {
+    review.dispose();
+  }
+});
+
+Deno.test('Page identity and unanswered results preserve exact IDs and known server errors', () => {
+  assertEquals(proposalPageChanged(['a', 'b'], ['b', 'a']), true);
+  assertEquals(proposalPageChanged(['a'], ['b']), true);
+  assertEquals(proposalPageChanged(['a'], ['a']), false);
+  assertEquals(proposalPageChanged([], []), false);
+  const [unknown] = unansweredProposalResults(['ok', 'error', 'lost'], [
+    { id: 'ok', proposal: fix('ok'), error: null },
+    {
+      id: 'error',
+      proposal: null,
+      error: { code: 'proposal_changed', message: 'changed' },
+    },
+  ]);
+  assertEquals(unknown.id, 'lost');
+  assertEquals(unknown.error?.code, 'outcome_unknown');
+});
+
+Deno.test('Fresh suggestions at a nonzero offset navigate to the first page, never silently change the address', async () => {
+  const f = fixture();
+  const review = f.admin.review({ ...f.query, offset: 50 });
+  try {
+    await review.refresh();
+    const offsets: number[] = [];
+    await review.loadNext((offset) => offsets.push(offset));
+    assertEquals(offsets, [0]);
+    assertEquals(review.read.data!.ids, ['first', 'second', 'third']);
   } finally {
     review.dispose();
   }

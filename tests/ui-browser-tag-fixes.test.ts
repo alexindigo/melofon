@@ -4,6 +4,7 @@ import { createLibraries } from '../src/libraries.ts';
 import { scanLibrary } from '../src/scan.ts';
 import { startServer } from '../src/server.ts';
 import { openStore } from '../src/store/index.ts';
+import { rawSql } from '../src/store/testing.ts';
 import { readTextTags, writeTags } from '../src/tags.ts';
 import {
   type BrowserIngress,
@@ -155,10 +156,21 @@ Deno.test({
   }
 });
 
-for (const variant of ['ordinary', 'varied']) {
+for (
+  const scenario of [
+    { variant: 'ordinary', order: [0, 1, 2, 3, 4, 5], name: 'ordinary' },
+    { variant: 'varied', order: [0, 1, 2, 3, 4, 5], name: 'varied' },
+    {
+      variant: 'varied',
+      order: [4, 2, 0, 5, 1, 3],
+      name: 'varied encoding-first',
+    },
+  ]
+) {
+  const { variant } = scenario;
   Deno.test({
     name:
-      `WebUI browser: tag fixes ${variant} review writes generated files, partial fields, batch failures, keyboard, reload and undo`,
+      `WebUI browser: tag fixes ${scenario.name} review writes generated files, partial fields, batch failures, keyboard, reload and undo`,
     ignore: await browserTestsIgnored(),
   }, async (t) => {
     const root = await Deno.makeTempDir({ prefix: 'melofon-tag-review-' });
@@ -355,6 +367,13 @@ for (const variant of ['ordinary', 'varied']) {
           .id
       );
       const row = (index: number) => `[data-proposal="${ids[index]}"]`;
+      for (const [index, song] of scenario.order.entries()) {
+        await rawSql(store).run(
+          `UPDATE candidates SET found_at = to_timestamp(${
+            100000 - index
+          } / 1000.0) WHERE id = '${ids[song].replaceAll("'", "''")}'`,
+        );
+      }
       const web = browser = await chromium();
       await web.send('Emulation.setTimezoneOverride', {
         timezoneId: 'America/Los_Angeles',
@@ -368,6 +387,12 @@ for (const variant of ['ordinary', 'varied']) {
       await web.click('.sign-in button[type=submit]');
       await see(web, '#screen-heading', 'Suggestions');
       await see(web, row(0), titles[0]);
+      assertEquals(
+        await web.evaluate<string[]>(
+          `[...document.querySelectorAll('[data-proposal]')].map(el => el.dataset.proposal)`,
+        ),
+        scenario.order.map((index) => ids[index]),
+      );
       await step(
         'scan suggestions, exact before/after, batched song resolution, responsive long Russian/German values',
         async () => {
@@ -412,7 +437,7 @@ for (const variant of ['ordinary', 'varied']) {
             console.log(`Tag review density: six rows in ${density.height}px`);
           }
           const top = await web.evaluate<number>(
-            `document.querySelector('[data-proposal]').getBoundingClientRect().top`,
+            `document.querySelector('${row(0)}').getBoundingClientRect().top`,
           );
           assertEquals(
             await web.evaluate(
@@ -423,7 +448,9 @@ for (const variant of ['ordinary', 'varied']) {
           await web.click('input[aria-label="Select all on this page"]');
           assert(
             await web.evaluate(`(() => {
-            const fields = [...document.querySelector('[data-proposal]').querySelectorAll('.tag-fix-before')];
+            const fields = [...document.querySelector('${
+              row(0)
+            }').querySelectorAll('.tag-fix-before')];
             return fields.length === 2 && Math.abs(fields[0].getBoundingClientRect().left - fields[1].getBoundingClientRect().left) < 0.5;
           })()`),
             'Field values share a structural column',
@@ -446,7 +473,9 @@ for (const variant of ['ordinary', 'varied']) {
           );
           assert(
             await web.evaluate(
-              `Math.abs(document.querySelector('[data-proposal]').getBoundingClientRect().top - ${top}) < 0.5`,
+              `Math.abs(document.querySelector('${
+                row(0)
+              }').getBoundingClientRect().top - ${top}) < 0.5`,
             ),
             'Selection toolbar does not shift rows',
           );
@@ -570,8 +599,15 @@ for (const variant of ['ordinary', 'varied']) {
             text: { title: ['Changed outside Melofon'] },
           });
           await web.click(`${row(1)} input[aria-label="Select tag fix"]`);
+          await see(web, '.proposal-batch-actions', 'Apply 1 fix');
+          assertEquals(
+            await web.evaluate(
+              `document.querySelector('.proposal-batch-actions button').textContent.trim()`,
+            ),
+            'Apply 1 fix',
+          );
           await web.click(`${row(2)} input[aria-label="Select tag fix"]`);
-          await web.click('.settings-page button', 'Apply 2 fixes');
+          await web.click('.proposal-batch-actions button', 'Apply 2 fixes');
           await see(web, `${row(1)} [role=status]`, 'Applied');
           await see(web, `${row(2)} [role=alert]`, 'left alone');
           assertEquals(
@@ -598,7 +634,7 @@ for (const variant of ['ordinary', 'varied']) {
         'partial field checkboxes write only selected fields; reload exposes persisted undo',
         async () => {
           await web.click(`${row(3)} button`, 'Choose fields');
-          await see(web, '.tag-fix-fields', 'People & Blogs');
+          await see(web, `${row(3)} .tag-fix-fields`, 'People & Blogs');
           await web.click(`${row(3)} input[aria-label="Apply Genre"]`);
           await web.click(`${row(3)} button`, 'Apply');
           await see(web, `${row(3)} [role=status]`, 'Applied');
@@ -616,9 +652,9 @@ for (const variant of ['ordinary', 'varied']) {
             }?filter=tags&decided=1'`,
           );
           await web.send('Page.reload');
-          await see(web, '[data-proposal] [role=status]', 'Applied');
-          await web.click('.settings-page button', 'Undo');
-          await see(web, '[data-proposal] [role=status]', 'Undone');
+          await see(web, `${row(3)} [role=status]`, 'Applied');
+          await web.click(`${row(3)} button`, 'Undo');
+          await see(web, `${row(3)} [role=status]`, 'Undone');
           assertEquals(await readTextTags(`${source}/3.mp3`), originals[3]);
           await web.click('a.settings-back');
         },
@@ -645,7 +681,7 @@ for (const variant of ['ordinary', 'varied']) {
         'decided filter and reload retain applied Undo and dismissed history',
         async () => {
           if (!await web.evaluate(`location.hash.includes('decided=1')`)) {
-            await web.click('.settings-page label:has(input[type=checkbox])');
+            await web.click('input[aria-label="Include decided proposals"]');
           }
           await web.poll(`location.hash.includes('decided=1')`);
           await see(web, `${row(1)} [role=status]`, 'Applied');
@@ -668,6 +704,70 @@ for (const variant of ['ordinary', 'varied']) {
       await eventually(async () =>
         (await store.candidates.proposal(ids[1]))?.state === 'rejected'
       );
+      if (scenario.name === 'ordinary') {
+        await step(
+          'a decision pins fifty rows but explicit next suggestions reaches the unshown file',
+          async () => {
+            for (let index = 0; index < 51; index++) {
+              await tagged(`${source}/next-${index}.mp3`, {
+                TIT2: `Fixture Artist - Next ${index}`,
+                TPE1: 'Fixture Artist',
+              });
+            }
+            await scanLibrary(store);
+            const remaining = await request(
+              'admin/proposals?kind=fields&state=open&limit=200',
+            );
+            assertEquals(remaining.proposals.length, 51);
+            await web.evaluate(
+              `location.hash = '#/settings/proposals?filter=tags'`,
+            );
+            await web.poll(
+              `document.querySelectorAll('[data-proposal]').length === 50`,
+            );
+            const pinned = await web.evaluate<string[]>(
+              `[...document.querySelectorAll('[data-proposal]')].map(el => el.dataset.proposal)`,
+            );
+            const hidden =
+              remaining.proposals.find((proposal: { id: string }) =>
+                !pinned.includes(proposal.id)
+              ).id;
+            await web.click(`[data-proposal="${pinned[0]}"] button`, 'Dismiss');
+            await see(
+              web,
+              `[data-proposal="${pinned[0]}"] [role=status]`,
+              'Dismissed',
+            );
+            assertEquals(
+              await web.evaluate<string[]>(
+                `[...document.querySelectorAll('[data-proposal]')].map(el => el.dataset.proposal)`,
+              ),
+              pinned,
+            );
+            await see(
+              web,
+              '.proposal-next-suggestions',
+              'Show the next suggestions',
+            );
+            await web.click('.proposal-next-suggestions');
+            await web.poll(
+              `!!document.querySelector('[data-proposal="${hidden}"]')`,
+            );
+            assertEquals(
+              await web.evaluate(
+                `document.querySelectorAll('[data-proposal]').length`,
+              ),
+              50,
+            );
+            assertEquals(
+              await web.evaluate(
+                `!!document.querySelector('[data-proposal="${pinned[0]}"]')`,
+              ),
+              false,
+            );
+          },
+        );
+      }
     } finally {
       for (const gate of held.values()) gate.resolve();
       await cleanupBrowserFixture(

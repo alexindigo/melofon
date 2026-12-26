@@ -563,7 +563,6 @@ Deno.test('API tag fixes: lost unrelated empty tag reports a clear failed public
     const [candidate] = await f.store.candidates.candidatesFor('song', song.id);
     const before = await Deno.readFile(path);
     const { credential } = await f.login('bearer');
-    await f.state.set('lookups.maxAttempts', '1');
     await json(
       await f.json(`${base}/${candidate.id}/accept`, 'POST', {}, credential),
     );
@@ -578,6 +577,8 @@ Deno.test('API tag fixes: lost unrelated empty tag reports a clear failed public
     assertEquals(failed.state, 'open');
     assertEquals(failed.publication.error.code, 'publication_failed');
     assert(failed.publication.error.message.includes('unrelated tag'));
+    // Another attempt gives the same answer, so nobody waits for the retries.
+    assertEquals(failed.publication.attempts, 1);
     assertEquals(await Deno.readFile(path), before);
   } finally {
     await runner?.close();

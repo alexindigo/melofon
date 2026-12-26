@@ -108,6 +108,19 @@ async function byId(q: Queries, id: string): Promise<Candidate | null> {
   return (await read(q, 'WHERE id = ?', [id]))[0] ?? null;
 }
 
+/** Job diagnostics can contain internal paths; only these texts are public. */
+function publicationFailure(candidate: Candidate, error?: string | null) {
+  if (candidate.kind === 'fields') {
+    if (error?.includes('Tag write changed an unrelated tag')) {
+      return 'The file was not changed because saving would alter an unrelated tag.';
+    }
+    if (error?.includes('The chosen tag values or proposal changed')) {
+      return 'The file was not changed because its tags are different now.';
+    }
+  }
+  return 'Could not publish this proposal. See the server logs for details.';
+}
+
 async function withPublication(
   q: Queries,
   candidates: Candidate[],
@@ -136,14 +149,10 @@ async function withPublication(
       ...candidate,
       publication: {
         state: failed ? 'failed' : job ? 'pending' : 'none',
-        // Job diagnostics can contain internal paths; the public error is safe.
         error: failed
           ? {
             code: 'publication_failed',
-            message: candidate.kind === 'fields' &&
-                job?.lastError?.includes('Tag write changed an unrelated tag')
-              ? 'The file was not changed because saving would alter an unrelated tag.'
-              : 'Could not publish this proposal. See the server logs for details.',
+            message: publicationFailure(candidate, job?.lastError),
           }
           : null,
         attempts: job?.attempts ?? 0,
@@ -562,6 +571,34 @@ export function createCandidatesStore(engine: Engine) {
           ...before.filter((row) => !pending.some((p) => p.id === row.id)),
           ...added,
         ].map((row) => row.id);
+      });
+    },
+    /** Songs with an open cleanup proposal, read once for a whole scan. */
+    openFieldSongs(): Promise<Set<string>> {
+      return engine.exclusive(async (q) =>
+        new Set(
+          (await q.all<{ id: string }>(
+            `SELECT DISTINCT entity_id AS id FROM candidates
+            WHERE entity_type = 'song' AND kind = 'fields'
+              AND source = 'cleanup' AND state = 'open'`,
+          )).map((row) => row.id),
+        )
+      );
+    },
+    /** A song that left the catalog has no file to fix. Decided proposals keep
+     * their history, and a returning file is read and suggested again. */
+    withdrawMissingFields(): Promise<string[]> {
+      return atomic(engine, async (q) => {
+        const missing = `entity_type = 'song' AND kind = 'fields'
+          AND source = 'cleanup' AND state = 'open'
+          AND NOT EXISTS (SELECT 1 FROM files WHERE files.id = candidates.entity_id)
+          AND NOT EXISTS (SELECT 1 FROM lookup_jobs j WHERE j.plugin = 'core.unify'
+            AND j.facts_hash = candidates.id AND j.state IN ('waiting', 'active'))`;
+        const rows = await q.all<{ id: string }>(
+          `SELECT id FROM candidates WHERE ${missing}`,
+        );
+        if (rows.length) await q.run(`DELETE FROM candidates WHERE ${missing}`);
+        return rows.map((row) => row.id);
       });
     },
     candidatesFor(

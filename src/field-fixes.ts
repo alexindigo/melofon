@@ -98,8 +98,9 @@ export function fieldPublication(
 export async function fieldTarget(store: Store, candidate: Candidate) {
   proposalFieldFixes(candidate);
   const song = await store.catalog.getSong(candidate.entityId);
+  // The song's own library, not the one it was in when this was suggested.
   const library = (await store.catalog.listLibraries()).find((row) =>
-    row.id === candidate.libraryId && row.id === song?.libraryId
+    row.id === song?.libraryId
   );
   if (!song || !library) throw new ProposalChangedError();
   try {
@@ -162,7 +163,12 @@ export async function prepareFieldPublication(
   const after = Object.fromEntries(
     Object.entries(chosen).map(([key, fix]) => [key, fix!.after]),
   );
-  if (previous?.direction === 'accept' && !previous.completed) {
+  // The writer durably records staged bytes before it may swap the live file.
+  // Without that receipt no publication took place; a fresh selection is safe.
+  if (
+    previous?.direction === 'accept' && !previous.completed &&
+    previous.stagedFileHash
+  ) {
     if (!isDeepStrictEqual(previous.after, after)) {
       throw new TagFixSelectionError();
     }
