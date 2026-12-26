@@ -1829,6 +1829,88 @@ test('completion close cancels and joins admitted polls/waits before attachment 
   }
 });
 
+for (
+  const joining of ['another', 'an encrypted', 'its only remaining'] as const
+) {
+  test(`the stream position survives ${joining} speaker joining`, async () => {
+    const stream = createFfiStream();
+    const first = await startFakeRaop();
+    const reply = Promise.withResolvers<void>();
+    let connecting = false;
+    const second = await startFakeRaop({
+      captureAudio: true,
+      captureWire: true,
+      recoverAudioGaps: true,
+      beforeRecordReply() {
+        connecting = true;
+        return reply.promise;
+      },
+    });
+    const original = stream.attach(() => {}), joined = stream.attach(() => {});
+    const bytes = pcm(44100 * 8, 67), total = BigInt(bytes.length / 4);
+    let shown = 0n;
+    const position = async () => {
+      const { sourceFrames } =
+        (await stream.progress(stream.epoch, highSource))!;
+      assert(sourceFrames >= shown, `fell from ${shown} to ${sourceFrames}`);
+      return shown = sourceFrames;
+    };
+    const plays = async (what: string, frames: bigint) => {
+      const from = await position();
+      await until(what, async () => await position() >= from + frames);
+    };
+    const feeding = append(stream, highSource, bytes);
+    void feeding.catch(() => {}); // Joined below; a failure ends the test first.
+    try {
+      await original.start(profile(first), item);
+      await plays('the first speaker plays', 44100n);
+      if (joining === 'its only remaining') await original.transport.close();
+      await joined.start({
+        ...profile(second),
+        encrypt: joining === 'an encrypted',
+        devtype: joining === 'an encrypted' ? 'other' : 'appletv',
+      }, item);
+      await until('the second speaker connects', async () => {
+        await position();
+        return connecting;
+      });
+      if (joining !== 'its only remaining') {
+        await plays('the first plays on meanwhile', 11025n);
+      }
+      reply.resolve();
+      await until(
+        'the second speaker plays',
+        async () =>
+          await position() > 0n &&
+          (await stream.progress(stream.epoch, highSource, joined.id))!
+              .sourceFrames > 4410n,
+      );
+      await plays('both keep one position', 22050n);
+      await feeding;
+      await stream.seal(stream.epoch, highSource, total);
+      await stream.endStream(stream.epoch, total);
+      await until('the song ends', async () => await position() === total);
+      const own = (await stream.progress(stream.epoch, highSource, joined.id))!;
+      assert(own.coverageStart > 44100n, 'the joiner missed the start');
+      assertEquals(own.sourceFrames, total - own.coverageStart);
+      await ranges(stream); // One continuous frame coordinate for the epoch.
+      if (joining !== 'an encrypted') {
+        const heard = renderScheduledAudio(second.sessions[0], second.nowMs());
+        assertEquals(heard.issues, []);
+        const expected = bytes.subarray(Number(own.coverageStart) * 4);
+        assertEquals(heard.pcm.subarray(0, expected.length), expected);
+      }
+      await libraryProof();
+    } finally {
+      reply.resolve();
+      await stream.close();
+      await feeding.catch(() => {});
+      first.close();
+      second.close();
+    }
+  });
+}
+
 async function lateJoinMissingPrefix(expireSnapshot: boolean) {
   const stream = createFfiStream();
   const healthy = await startFakeRaop({

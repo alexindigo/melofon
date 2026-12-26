@@ -219,6 +219,19 @@ export interface Proposal {
   publication?: PublicationStatus;
 }
 
+export type TagField =
+  | 'title'
+  | 'artists'
+  | 'album'
+  | 'albumArtists'
+  | 'genre'
+  | 'trackNumber';
+export interface ProposalBatchResult {
+  id: string;
+  proposal: Proposal | null;
+  error: { code: string; message: string } | null;
+}
+
 export interface HatError {
   phase: string;
   code: string;

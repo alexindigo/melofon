@@ -19,7 +19,12 @@ import {
 } from '../images.ts';
 import type { Notify } from '../notify.ts';
 import { type Log, scopedLog } from '../logging.ts';
-import { createUnify, type UnifyHandler } from '../unify.ts';
+import {
+  createUnify,
+  PublicationRefusedError,
+  type UnifyHandler,
+} from '../unify.ts';
+import type { ScanService } from '../scan.ts';
 import {
   type Capability,
   discoverLookups,
@@ -35,6 +40,7 @@ import { createReference, type ReferenceProvider } from '../reference.ts';
 import type { ReferenceType } from '../reference-types.ts';
 import { imageHeader } from '../image-header.ts';
 import { LookupHost, LookupRevoked } from './host.ts';
+import { createJobQueue, type QueueClock, systemClock } from './queue.ts';
 import { createLyrics, lyricsCollectionHash } from '../lyrics.ts';
 import {
   createLookupNetwork,
@@ -113,9 +119,13 @@ export async function createLookupRunner(options: {
   network?: LookupNetwork;
   log?: Log;
   unify?: UnifyHandler;
+  scan?: Pick<ScanService, 'request'>;
   now?: () => number;
+  /** Decides when a waiting job may run. */
+  clock?: QueueClock;
 }) {
   const { store, state } = options;
+  const clock = options.clock ?? systemClock;
   declareImageDownload(state);
   const lyrics = createLyrics(store, state);
   const log = options.log ?? scopedLog('lookups');
@@ -123,7 +133,7 @@ export async function createLookupRunner(options: {
     createLibrary(store, undefined, { dataDir: options.dataDir });
   const network = options.network ?? createLookupNetwork({ log, state });
   const unify = options.unify ??
-    createUnify(store, { dataDir: options.dataDir });
+    createUnify(store, { dataDir: options.dataDir, scan: options.scan });
   const declarations = {
     jobTimeoutSeconds: {
       type: 'integer',
@@ -182,7 +192,8 @@ export async function createLookupRunner(options: {
   }
   let closed = false;
   const shutdown = new AbortController();
-  const busy = new Map<LookupHost | string, Promise<void>>();
+  // Filled once startup has settled: nothing may be claimed before then.
+  const queues = new Map<string, ReturnType<typeof createJobQueue>>();
   let configuration = Promise.resolve();
   releases.add('configuration', () => configuration, 10);
   const revisions = new Map<LookupHost, number>();
@@ -221,7 +232,9 @@ export async function createLookupRunner(options: {
     revisions.set(host, revision);
     configuration = configuration.then(() => configure(host, revision)).catch((
       error,
-    ) => log.event('lookup_failed', { plugin: host.plugin.id, error }));
+    ) => log.event('lookup_failed', { plugin: host.plugin.id, error }))
+      // An enabled source may have work waiting; a disabled one stops its timer.
+      .then(() => queues.get(host.plugin.id)?.wake());
   };
   const unsubscribeState = state.onChange((key, value) => {
     for (const host of hosts) {
@@ -426,7 +439,6 @@ export async function createLookupRunner(options: {
       }
     }
     if (!closed && jobs.length) await store.lookups.enqueue(jobs);
-    pump();
   }
   const queueIntake = (
     mode: 'missing' | 'all',
@@ -489,7 +501,7 @@ export async function createLookupRunner(options: {
       if ('retryAfter' in result) {
         await store.lookups.finish(job.id, {
           state: 'waiting',
-          notBeforeMs: Date.now() + result.retryAfter * 1000,
+          notBeforeMs: clock.now() + result.retryAfter * 1000,
           error: result.reason,
           countAttempt: false,
         });
@@ -620,12 +632,12 @@ export async function createLookupRunner(options: {
       ) as number[];
       const wait = delays[Math.min(job.attempts - 1, delays.length - 1)] ?? 60;
       const outcome: LookupOutcome = disabled
-        ? { state: 'waiting', notBeforeMs: Date.now(), countAttempt: false }
-        : job.attempts >= max
+        ? { state: 'waiting', notBeforeMs: clock.now(), countAttempt: false }
+        : job.attempts >= max || error instanceof PublicationRefusedError
         ? { state: 'failed', error: String(error) }
         : {
           state: 'waiting',
-          notBeforeMs: Date.now() + wait * 1000,
+          notBeforeMs: clock.now() + wait * 1000,
           error: String(error),
         };
       await store.lookups.finish(job.id, outcome);
@@ -638,32 +650,6 @@ export async function createLookupRunner(options: {
       }
     } finally {
       clearTimeout(timer);
-    }
-  }
-  function pump() {
-    if (closed) return;
-    const queues = [undefined, ...hosts];
-    for (const host of queues) {
-      const key = host ?? 'core.unify';
-      const plugin = host?.plugin.id ?? 'core.unify';
-      const available = () =>
-        !host ||
-        (host.plugin.manifest !== undefined && host.state !== 'disabled' &&
-          host.state !== 'stopping');
-      if (!available() || busy.has(key)) continue;
-      const task = (async () => {
-        while (!closed) {
-          await configuration;
-          if (
-            closed || !available()
-          ) return;
-          const job = await store.lookups.claimNext(plugin);
-          if (!job) return;
-          await execute(host, job);
-        }
-      })().catch((error) => log.event('lookup_failed', { plugin, error }))
-        .finally(() => busy.delete(key));
-      busy.set(key, task);
     }
   }
   const unsubscribeNotify = options.notify?.subscribe((types) => {
@@ -718,11 +704,33 @@ export async function createLookupRunner(options: {
         });
       }
       if (!closed) await store.lookups.enqueue(jobs);
-      pump();
     },
   });
-  const poll = setInterval(pump, 50);
-  releases.add('poll timer', () => clearInterval(poll));
+  for (const host of [undefined, ...hosts]) {
+    const plugin = host?.plugin.id ?? 'core.unify';
+    queues.set(
+      plugin,
+      createJobQueue<LookupJob>({
+        ready: () => configuration,
+        available: () =>
+          !host ||
+          (host.plugin.manifest !== undefined && host.state !== 'disabled' &&
+            host.state !== 'stopping'),
+        claim: (nowMs) => store.lookups.claimNext(plugin, nowMs),
+        nextDue: () => store.lookups.nextDue(plugin),
+        execute: (job) => execute(host, job),
+        failed: (error) => log.event('lookup_failed', { plugin, error }),
+        clock,
+      }),
+    );
+  }
+  const closeQueues = () =>
+    Promise.all([...queues.values()].map((queue) => queue.close()));
+  releases.add('lookup timers', () => void closeQueues());
+  releases.add(
+    'enqueued jobs',
+    store.lookups.onEnqueued((plugin) => queues.get(plugin)?.wake()),
+  );
   let cleanup = Promise.resolve();
   const daily = setInterval(() => {
     cleanup = cleanup.then(housekeeping).catch((error) =>
@@ -731,8 +739,10 @@ export async function createLookupRunner(options: {
   }, 86400000);
   releases.add('housekeeping timer', () => clearInterval(daily));
   releases.add('runner work', async () => {
-    await Promise.all([intake, cleanup, ...busy.values()]);
+    await Promise.all([intake, cleanup, closeQueues()]);
   }, 30);
+  // Work kept from before the start, and jobs a stop had interrupted.
+  for (const queue of queues.values()) queue.wake();
   let closing: Promise<void> | undefined;
   return {
     hosts,

@@ -398,10 +398,12 @@ async function createUploadParents(
   return [...new Set([...folders, parent])].reverse();
 }
 
-/** Remove an unpublished upload's own folders. Only empty ones can go. */
-async function removeUploadParents(created: string[]) {
+/** Remove an unpublished upload's own folders. Only empty ones can go, and
+ * none reached through a root that became a symlink. */
+async function removeUploadParents(root: string, created: string[]) {
   for (const folder of created.toReversed()) {
     try {
+      await uploadFolderInside(folder, root);
       await rmdir(folder);
     } catch (error) {
       if (['ENOTEMPTY', 'EEXIST', 'ENOENT'].includes(ioCode(error) ?? '')) {
@@ -536,11 +538,23 @@ export async function createLibraryUpload(options: {
       return folders;
     } finally {
       if (!published) {
-        await removeUploadParents(created).catch((error) =>
+        await removeUploadParents(root, created).catch((error) =>
           cleanupFailure(error, input.libraryId, 'upload')
         );
       }
     }
+  }
+  /** Learn before the body is sent that this storage cannot publish. The
+   * second name is an owned part name, so a crash leaves nothing unknown. */
+  async function requireHardLinks(root: string, part: string) {
+    const directory = dirname(part);
+    const second = join(directory, `${crypto.randomUUID()}.part`);
+    try {
+      await (options.link ?? link)(part, second);
+    } catch (error) {
+      await uploadLinkFailure(error, directory);
+    }
+    await removeUploadPart(root, second);
   }
   function cleanupFailure(
     error: unknown,
@@ -658,6 +672,7 @@ export async function createLibraryUpload(options: {
           const file = await open(temporary, 'wx', 0o600);
           part = temporary;
           try {
+            await requireHardLinks(root, part);
             received = await receiveUpload(
               input.body,
               signal,

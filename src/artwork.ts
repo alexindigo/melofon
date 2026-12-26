@@ -1,7 +1,7 @@
 // Core owns resolution, budgets, admission and disposable derived image bytes.
 // Hats translate unknown/placeholder/image into their own protocol responses.
 import { decodeBase64 } from '@std/encoding/base64';
-import type { Library } from './library.ts';
+import type { Library, PageCovers } from './library.ts';
 import type { Playlists } from './playlists.ts';
 import type { State } from './state.ts';
 import {
@@ -25,6 +25,7 @@ import {
   type ReadArtworkSource,
 } from './artwork-sources.ts';
 import type { Store } from './store/index.ts';
+import type { ArtworkPreview } from './store/artwork.ts';
 import type { createRadio } from './radio.ts';
 import { createRadioArtwork, RADIO_TILE_REVISION } from './radio-artwork.ts';
 
@@ -109,6 +110,12 @@ export interface ArtworkService {
     ref: ArtworkRef,
     options?: Pick<Options, 'username'>,
   ): Promise<ArtworkDescription>;
+  /** The same descriptions in the same order, for everything one reply shows.
+   * Songs and albums are resolved together, whatever their number. */
+  describePage(
+    refs: readonly ArtworkRef[],
+    options?: Pick<Options, 'username'>,
+  ): Promise<ArtworkDescription[]>;
   /** First-frame aspect fit, no upscale; never encoded bytes or a stand-in tile. */
   pixels(
     ref: ArtworkRef,
@@ -209,6 +216,7 @@ export function createArtwork(library: Library, options: {
     maxBytes: number,
     kind?: ArtworkRef['kind'],
     read: ReadArtworkSource = sources.file(maxBytes),
+    covers: Library | PageCovers = library,
   ): Promise<Source | null | 'unknown'> {
     if (kind === 'radio' || !kind && id.startsWith('radio-')) {
       const image = await options.radio?.cover(id, maxBytes);
@@ -257,9 +265,9 @@ export function createArtwork(library: Library, options: {
       }
       if (kind === 'podcast') return 'unknown';
     }
-    const song = !kind || kind === 'song' ? await library.getSong(id) : null;
+    const song = !kind || kind === 'song' ? await covers.getSong(id) : null;
     if (song !== null) {
-      const own = await library.embeddedCover(
+      const own = await covers.embeddedCover(
         id,
         maxBytes,
         read,
@@ -267,10 +275,10 @@ export function createArtwork(library: Library, options: {
       if (own !== null) return { ...own, sourceKind: 'embedded' };
       return song.albumId === null
         ? null
-        : await resolve(song.albumId, maxBytes, 'album', read);
+        : await resolve(song.albumId, maxBytes, 'album', read, covers);
     }
-    if ((!kind || kind === 'album') && await library.getAlbum(id) !== null) {
-      const path = await library.albumCoverPath(id);
+    if ((!kind || kind === 'album') && await covers.getAlbum(id) !== null) {
+      const path = await covers.albumCoverPath(id);
       if (path !== null) {
         try {
           const image = await read(
@@ -295,13 +303,13 @@ export function createArtwork(library: Library, options: {
           /* Vanished/unreadable sources fall through the same chain. */
         }
       }
-      const embedded = await library.embeddedCover(
+      const embedded = await covers.embeddedCover(
         id,
         maxBytes,
         read,
       );
       if (embedded !== null) return { ...embedded, sourceKind: 'embedded' };
-      const candidate = await library.candidateCover(
+      const candidate = await covers.candidateCover(
         id,
         maxBytes,
         read,
@@ -413,27 +421,123 @@ export function createArtwork(library: Library, options: {
       : await resolve(typed?.id ?? ref as string, rules.maxBytes, typed?.kind);
     if (source === 'unknown') return { kind: 'unknown' };
     if (source === null) return { kind: 'missing' };
-    const header = imageHeader(source.bytes);
-    const sourceHash = source.facts?.sourceHash ??
-      await imageHash(source.bytes);
-    const preview = await options.facts?.preview(sourceHash);
+    const descriptor = await describeSource(source, rules);
+    const preview = await options.facts?.preview(descriptor.sourceHash);
     return {
       kind: 'image',
       bytes: source.bytes,
-      descriptor: {
-        sourceHash,
-        // Bump the revision when the rendition algorithm/encoder policy changes.
-        version: await imageHash(new TextEncoder().encode(
-          `${sourceHash}:rendition-v1:${rules.quality}:${rules.maxPixels}`,
-        )),
-        sourceKind: source.sourceKind,
-        width: source.facts ? source.facts.width : header?.width ?? null,
-        height: source.facts ? source.facts.height : header?.height ?? null,
-        mime: source.format,
-        thumbHash: preview?.thumbHash ?? null,
-        dominantColor: preview?.dominantColor ?? null,
-      },
+      descriptor: withPreview(descriptor, preview),
     };
+  }
+  /** Everything about the image itself, without its computed preview. */
+  async function describeSource(
+    source: Source,
+    rules: Policy,
+  ): Promise<ArtworkDescriptor> {
+    const header = imageHeader(source.bytes);
+    const sourceHash = source.facts?.sourceHash ??
+      await imageHash(source.bytes);
+    return {
+      sourceHash,
+      // Bump the revision when the rendition algorithm/encoder policy changes.
+      version: await imageHash(new TextEncoder().encode(
+        `${sourceHash}:rendition-v1:${rules.quality}:${rules.maxPixels}`,
+      )),
+      sourceKind: source.sourceKind,
+      width: source.facts ? source.facts.width : header?.width ?? null,
+      height: source.facts ? source.facts.height : header?.height ?? null,
+      mime: source.format,
+    };
+  }
+  const withPreview = (
+    descriptor: ArtworkDescriptor,
+    preview?: ArtworkPreview | null,
+  ): ArtworkDescriptor => ({
+    ...descriptor,
+    thumbHash: preview?.thumbHash ?? null,
+    dominantColor: preview?.dominantColor ?? null,
+  });
+  async function describe(
+    ref: ArtworkRef,
+    opts: Pick<Options, 'username'> = {},
+  ): Promise<ArtworkDescription> {
+    const selected = await snapshot(ref, opts, await policy());
+    return selected.kind === 'image'
+      ? { kind: 'image', descriptor: selected.descriptor }
+      : selected;
+  }
+  /** Songs and albums only: their whole chain can be read in sets. */
+  async function describeCovers(
+    refs: readonly ArtworkRef[],
+  ): Promise<ArtworkDescription[]> {
+    const rules = await policy();
+    const songs = refs.filter((ref) => ref.kind === 'song').map((r) => r.id);
+    const albums = refs.filter((ref) => ref.kind === 'album').map((r) => r.id);
+    const covers = await library.pageCovers({ songs, albums });
+    const page = sources.page(rules.maxBytes);
+    await page.know('embedded-v1', covers.songPaths());
+    // Only an album which is shown, itself or for a song without its own
+    // picture, is worth a look into its folders.
+    await page.know(
+      'image-v1',
+      await covers.imagePaths([
+        ...new Set([
+          ...albums,
+          ...covers.albumsOfSongs((path) =>
+            !page.hasImage('embedded-v1', path)
+          ),
+        ]),
+      ]),
+    );
+    const found = await Promise.all(refs.map(async (ref) => {
+      const source = await resolve(
+        ref.id,
+        rules.maxBytes,
+        ref.kind,
+        page.read,
+        covers,
+      );
+      // Keep the description, not the bytes of a whole page of pictures.
+      return source && source !== 'unknown'
+        ? await describeSource(source, rules)
+        : source;
+    }));
+    const previews = await options.facts?.previews([
+      ...new Set(
+        found.flatMap((image) =>
+          image && image !== 'unknown' ? [image.sourceHash] : []
+        ),
+      ),
+    ]);
+    return found.map((image) =>
+      image === 'unknown'
+        ? { kind: 'unknown' }
+        : image === null
+        ? { kind: 'missing' }
+        : {
+          kind: 'image',
+          descriptor: withPreview(image, previews?.get(image.sourceHash)),
+        }
+    );
+  }
+  async function describePage(
+    refs: readonly ArtworkRef[],
+    opts: Pick<Options, 'username'> = {},
+  ): Promise<ArtworkDescription[]> {
+    const key = (ref: ArtworkRef) => `${ref.kind}:${ref.id}`;
+    const unique = new Map(refs.map((ref) => [key(ref), ref]));
+    const covers = [...unique.values()].filter((ref) =>
+      ref.kind === 'song' || ref.kind === 'album'
+    );
+    const described = new Map<string, ArtworkDescription>();
+    if (covers.length) {
+      const descriptions = await describeCovers(covers);
+      covers.forEach((ref, i) => described.set(key(ref), descriptions[i]));
+    }
+    await Promise.all([...unique].map(async ([key, ref]) => {
+      if (!described.has(key)) described.set(key, await describe(ref, opts));
+    }));
+    return refs.map((ref) => described.get(key(ref))!);
   }
   async function get(
     id: string | ArtworkRef,
@@ -533,12 +637,8 @@ export function createArtwork(library: Library, options: {
     placeholder,
     snapshot: async (ref, opts = {}) =>
       await snapshot(ref, opts, await policy()),
-    async describe(ref, opts = {}) {
-      const selected = await snapshot(ref, opts, await policy());
-      return selected.kind === 'image'
-        ? { kind: 'image', descriptor: selected.descriptor }
-        : selected;
-    },
+    describe,
+    describePage,
     async pixels(ref, opts) {
       const rules = await policy();
       const selected = await snapshot(ref, opts, rules);

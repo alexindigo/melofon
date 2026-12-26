@@ -29,6 +29,16 @@ async function failure(work: () => Promise<unknown>, code: string) {
   return error;
 }
 
+/** A link which behaves normally until the song itself is published. */
+function linkAtPublication(publish: typeof Deno.link): typeof Deno.link {
+  const link = Deno.link;
+  return (source, target) =>
+    (String(target).includes('/.melofon/uploads/') ? link : publish)(
+      source,
+      target,
+    );
+}
+
 async function fixture(
   options: { max?: number; concurrent?: number; audio?: boolean } = {},
 ) {
@@ -507,7 +517,7 @@ Deno.test('publication failures leave no partial destination and preserve existi
         [new Deno.errors.PermissionDenied(), 'library_unavailable'],
       ] as const
     ) {
-      Deno.link = () => Promise.reject(error);
+      Deno.link = linkAtPublication(() => Promise.reject(error));
       await failure(() => f.put(), code);
       assertEquals(await f.parts(), []);
       await assertRejects(
@@ -561,17 +571,18 @@ Deno.test('link permission failures distinguish unsupported publication from an 
   try {
     await Deno.mkdir(`${f.root}/album`);
     for (const code of ['EPERM', 'EACCES']) {
-      Deno.link = () =>
-        Promise.reject(Object.assign(new Error('no hard links'), { code }));
+      Deno.link = linkAtPublication(() =>
+        Promise.reject(Object.assign(new Error('no hard links'), { code }))
+      );
       const error = await failure(() => f.put(), 'library_unavailable');
       assert(error.message.includes('exclusive upload publication'));
       assertEquals(await f.parts(), []);
     }
     for (const mode of [0o555, 0o222]) {
-      Deno.link = async () => {
+      Deno.link = linkAtPublication(async () => {
         await Deno.chmod(`${f.root}/album`, mode);
         throw new Deno.errors.PermissionDenied();
-      };
+      });
       await failure(() => f.put(), 'library_read_only');
       assertEquals(await f.parts(), []);
       await Deno.chmod(`${f.root}/album`, 0o755);
@@ -936,12 +947,45 @@ Deno.test('startup survives every storage error of one library', async () => {
   }
 });
 
+Deno.test('storage without hard links is refused before the body is read', async () => {
+  const f = await fixture();
+  const link = Deno.link;
+  let reads = 0;
+  try {
+    Deno.link = () => Promise.reject(new Deno.errors.NotSupported('no links'));
+    const error = await failure(() =>
+      f.service.put({
+        libraryId: 'music',
+        path: 'Album/song.mp3',
+        body: new ReadableStream<Uint8Array>({
+          pull(controller) {
+            reads++;
+            controller.enqueue(bytes);
+            controller.close();
+          },
+        }, { highWaterMark: 0 }),
+      }), 'library_unavailable');
+    assert(error.message.includes('exclusive upload publication'));
+    assertEquals(reads, 0);
+    assertEquals(await f.parts(), []);
+    assertEquals(
+      [...Deno.readDirSync(f.root)].map((entry) => entry.name),
+      ['.melofon'],
+    );
+  } finally {
+    Deno.link = link;
+    await f.close();
+  }
+});
+
 Deno.test('a refused publication leaves no new folders and keeps the existing ones', async () => {
   const f = await fixture();
   const link = Deno.link;
   try {
     await Deno.mkdir(`${f.root}/Artist`);
-    Deno.link = () => Promise.reject(new Deno.errors.NotSupported('no links'));
+    Deno.link = linkAtPublication(() =>
+      Promise.reject(new Deno.errors.NotSupported('no links'))
+    );
     await failure(
       () => f.put('Artist/Album/Disc 1/song.mp3'),
       'library_unavailable',
@@ -986,6 +1030,28 @@ Deno.test('a refused publication never removes a folder which another upload nee
     refuse.resolve();
     Deno.link = link;
     await f.close();
+  }
+});
+
+Deno.test('a refused publication never removes a folder outside the library', async () => {
+  const f = await fixture();
+  const link = Deno.link;
+  const other = await Deno.realPath(await Deno.makeTempDir());
+  try {
+    await Deno.mkdir(`${other}/Album`);
+    Deno.link = linkAtPublication(async () => {
+      await Deno.rename(f.root, `${f.root}-moved`);
+      await Deno.symlink(other, f.root);
+      throw new Deno.errors.NotSupported('no links');
+    });
+    await failure(() => f.put('Album/song.mp3'), 'library_unavailable');
+    assertEquals([...Deno.readDirSync(other)].map((e) => e.name), ['Album']);
+  } finally {
+    Deno.link = link;
+    await Deno.remove(f.root);
+    await Deno.rename(`${f.root}-moved`, f.root);
+    await f.close();
+    await Deno.remove(other, { recursive: true });
   }
 });
 

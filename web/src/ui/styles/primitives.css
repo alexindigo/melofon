@@ -107,10 +107,10 @@
   .surface {
     --surface-pad: 12px;
     color: var(--fg-primary);
-    background: var(--bg-canvas);
+    background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
     border-radius: 12px;
-    box-shadow: 0 8px 32px rgb(15 34 61 / 16%);
+    box-shadow: 0 8px 32px var(--shadow-surface);
   }
   .surface-popover {
     position: fixed;

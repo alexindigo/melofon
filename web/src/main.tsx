@@ -167,7 +167,10 @@ function mountApp(): void {
   const adminLibraries = createAdminLibraries(settingsPorts);
   const adminSettings = createAdminSettings(settingsPorts);
   const adminPlugins = createAdminPlugins(settingsPorts);
-  const adminProposals = createAdminProposals(settingsPorts);
+  const adminProposals = createAdminProposals({
+    ...settingsPorts,
+    song: (id, signal) => catalog.song(id, signal),
+  });
   const adminHats = createAdminHats(settingsPorts);
   const adminLog = createAdminLog({ ...settingsPorts, baseUri, clock });
   const serverOverview = createServerOverview(settingsPorts);

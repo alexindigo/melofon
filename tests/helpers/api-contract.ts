@@ -53,17 +53,34 @@ function answers(node: Deno.lint.Node): boolean {
       parent.parent.type === 'ReturnStatement');
 }
 
+/** Whether a function's declared return type constrains what it returns. */
+function returnsSentResponse(node: Deno.lint.Node): boolean {
+  const { returnType } = node as { returnType?: Deno.lint.TSTypeAnnotation };
+  return isSentResponse(returnType?.typeAnnotation);
+}
+
+/** Returned directly as the JSON answer. Calls answer for themselves. */
+const answerNodes = new Set([
+  'Identifier',
+  'ObjectExpression',
+  'TSAsExpression',
+  'TSSatisfiesExpression',
+]);
+
 /** JSON answers in a handler's code which no contract type constrains, such as
  * a second branch beside a checked one. */
 export function uncheckedAnswers(source: string): string[] {
   const unchecked: string[] = [];
   const checkedNames = new Set<string>();
+  // A name also declared without the type is not trusted anywhere.
+  const uncheckedNames = new Set<string>();
   function check(answer: Deno.lint.Node | null | undefined, code: string) {
     if (
       !answer ||
       (answer.type === 'TSSatisfiesExpression' &&
         isSentResponse(answer.typeAnnotation)) ||
-      (answer.type === 'Identifier' && checkedNames.has(answer.name))
+      (answer.type === 'Identifier' && checkedNames.has(answer.name) &&
+        !uncheckedNames.has(answer.name))
     ) return;
     unchecked.push(code);
   }
@@ -73,10 +90,10 @@ export function uncheckedAnswers(source: string): string[] {
       answers: {
         create: (context) => ({
           VariableDeclarator(node) {
-            if (
-              node.id.type === 'Identifier' &&
-              isSentResponse(node.id.typeAnnotation?.typeAnnotation)
-            ) checkedNames.add(node.id.name);
+            if (node.id.type !== 'Identifier') return;
+            (isSentResponse(node.id.typeAnnotation?.typeAnnotation)
+              ? checkedNames
+              : uncheckedNames).add(node.id.name);
           },
           CallExpression(node) {
             if (
@@ -88,18 +105,24 @@ export function uncheckedAnswers(source: string): string[] {
             ) check(node.arguments[0], context.sourceCode.getText(node));
           },
           ArrowFunctionExpression(node) {
-            if (node.body.type === 'ObjectExpression' && answers(node)) {
+            if (
+              answerNodes.has(node.body.type) && answers(node) &&
+              !returnsSentResponse(node)
+            ) {
               check(node.body, context.sourceCode.getText(node.body));
             }
           },
           ReturnStatement(node) {
-            if (node.argument?.type !== 'ObjectExpression') return;
+            if (!node.argument || !answerNodes.has(node.argument.type)) return;
             let owner: Deno.lint.Node = node.parent;
             while (
               !/Function(Declaration|Expression)$/.test(owner.type) &&
               owner.type !== 'Program'
             ) owner = (owner as { parent: Deno.lint.Node }).parent;
-            if (owner.type !== 'Program' && answers(owner)) {
+            if (
+              owner.type !== 'Program' && answers(owner) &&
+              !returnsSentResponse(owner)
+            ) {
               check(node.argument, context.sourceCode.getText(node));
             }
           },

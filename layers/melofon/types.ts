@@ -1,6 +1,6 @@
 // Structural ports only: hats never import core or its store.
 import type { PathfinderRequest } from '@pathfinder/pathfinder';
-import type { SettingSchema, SettingValue } from '#protocol/admin.ts';
+import type { SettingSchema, SettingValue, TagField } from '#protocol/admin.ts';
 import type { JsonValue } from '#protocol/types.ts';
 import type { PlaybackState } from './playback-state.ts';
 
@@ -348,6 +348,10 @@ export interface HatContext {
         ref: ArtworkRef,
         options?: { username?: string },
       ): Promise<ArtworkDescription>;
+      describePage(
+        refs: readonly ArtworkRef[],
+        options?: { username?: string },
+      ): Promise<ArtworkDescription[]>;
       snapshot(
         ref: ArtworkRef,
         options?: { username?: string },
@@ -406,9 +410,13 @@ export interface HatContext {
       openImage(proposal: Proposal): Promise<
         { file: Deno.FsFile; size: number; contentType: string } | null
       >;
-      accept(id: string, selection: { lyricsEntries?: number[] }): Promise<
+      accept(
+        id: string,
+        selection: { lyricsEntries?: number[]; fields?: TagField[] },
+      ): Promise<
         Proposal
       >;
+      revert(id: string): Promise<Proposal>;
       reject(id: string): Promise<Proposal>;
     };
     preferences: {

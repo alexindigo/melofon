@@ -124,6 +124,17 @@ covers the supported native C API: normal `FfiTransport` retains its sole feed
 token until free and constructs fresh replacement handles. It does not elect
 native feed producers or authorize competing PCM feeds.
 
+## Intentional local patch: one frame coordinate per stream
+
+`output_buffer.stream_frame` carries the stream frame at which a write starts. A
+master made mid-stream, for a receiver that needs its own encryption or replaces
+the last one, takes its first `epoch_frames` from it instead of zero, so its
+schedule, coverage and metadata agree with the timeline and every other master.
+
+`raop_transport_position` answers where the stream is being presented, from the
+sessions which have a schedule. `raop_transport_progress` keeps answering what
+sessions have covered, for completion receipts and drain.
+
 ## Explicit stream ownership (additive migration surface)
 
 `ffi.h` exposes a stream-owned PCM/pacer/PTS lifetime and immutable device

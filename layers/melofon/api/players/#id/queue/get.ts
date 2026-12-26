@@ -32,7 +32,7 @@ export default async function (request: HatRequest, context: HatContext) {
       context.app.players.get(id).queuePageView({ view, offset, limit }),
     )
   );
-  const media = await playbackMediaOptions(context);
+  const media = await playbackMediaOptions(context, page.items);
   return Response.json(
     {
       ...page,

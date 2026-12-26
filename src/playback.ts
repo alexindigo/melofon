@@ -1310,11 +1310,15 @@ export function createPlayback(deps: {
   // A sink can still hold its dead reader, so only a new run starts input.
   const restartLostInput = () => {
     const { state, current, generation, itemProgressMs } = player.status();
+    const lost = sourcePlans.playing;
     if (
-      state === 'play' && current && !reanchoring &&
-      sourcePlans.playing?.signal.aborted &&
-      sourcePlans.playingGeneration === generation
-    ) player.reanchorSource(generation, current.id, Math.trunc(itemProgressMs));
+      state !== 'play' || !current || reanchoring || !lost?.signal.aborted ||
+      sourcePlans.playingGeneration !== generation ||
+      !player.reanchorSource(generation, current.id, Math.trunc(itemProgressMs))
+    ) return;
+    // It was cancelled before this run ended, so nothing else retires it.
+    const mapping = timelineSources.get(lost);
+    if (mapping) timeline.retire(mapping);
   };
   const afterMutation = <T>(result: T): T | Promise<T> =>
     reanchoring ? reanchoring.ready.then(() => result) : result;

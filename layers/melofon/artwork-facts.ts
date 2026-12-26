@@ -1,4 +1,9 @@
-import type { ArtworkDescriptor, ArtworkRef, HatContext } from './types.ts';
+import type {
+  ArtworkDescription,
+  ArtworkDescriptor,
+  ArtworkRef,
+  HatContext,
+} from './types.ts';
 import type * as wire from '#protocol/types.ts';
 import type { Sent } from '#protocol/compatibility.ts';
 import { artworkUrl } from './artwork.ts';
@@ -26,19 +31,33 @@ export function artworkDescriptorPayload(
 }
 
 /** Core owns discovery, background computation and persistence. A hat only
- * projects currently available facts after authorized source resolution. */
-export function artworkFacts(context: HatContext, prefix?: string) {
+ * projects currently available facts after authorized source resolution.
+ * What a reply shows several of is named up front and described together. */
+export function artworkFacts(
+  context: HatContext,
+  prefix?: string,
+  page: readonly ArtworkRef[] = [],
+) {
+  const user = { username: context.state.user.username };
+  const key = (ref: ArtworkRef) => `${ref.kind}:${ref.id}`;
+  const shown = new Set(page.map(key));
+  let address = prefix === undefined ? undefined : Promise.resolve(prefix);
+  let described: Promise<Map<string, ArtworkDescription>> | undefined;
+  async function describePage() {
+    const descriptions = await context.app.artwork.describePage(page, user);
+    return new Map(page.map((ref, i) => [key(ref), descriptions[i]]));
+  }
   return async (ref: ArtworkRef): Promise<Sent<wire.Artwork> | null> => {
-    const result = await context.app.artwork.describe(ref, {
-      username: context.state.user.username,
-    });
+    const result = shown.has(key(ref))
+      ? (await (described ??= describePage())).get(key(ref))!
+      : await context.app.artwork.describe(ref, user);
     if (result.kind !== 'image') return null;
     const descriptor = result.descriptor;
     return {
       url: artworkUrl(
         ref,
         descriptor.version,
-        prefix ?? await context.app.publicAddress.prefix(),
+        await (address ??= context.app.publicAddress.prefix()),
       ),
       version: descriptor.version,
       width: descriptor.width,

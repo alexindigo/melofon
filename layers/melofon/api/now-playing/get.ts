@@ -11,7 +11,7 @@ export default async function (_request: HatRequest, context: HatContext) {
   // separate from the retained start/report anchors; clients must not advance
   // a returned position from the original report time a second time.
   const rows = await context.app.playback.nowPlayingView();
-  const media = await playbackMediaOptions(context);
+  const media = await playbackMediaOptions(context, rows);
   const observedAtMs = Date.now();
   const nowPlaying = await Promise.all(
     rows.map((row) => nowPlayingPayload(row, media, observedAtMs)),

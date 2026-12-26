@@ -16,11 +16,16 @@ export interface PlaybackMediaOptions {
   artwork: ReturnType<typeof artworkFacts>;
 }
 
+/** For the payloads of these rows, whose artwork is described together. */
 export async function playbackMediaOptions(
   context: HatContext,
+  rows: readonly (PlayerQueueEntry | NowPlayingViewRow)[],
 ): Promise<PlaybackMediaOptions> {
   const prefix = await context.app.publicAddress.prefix();
-  return { prefix, artwork: artworkFacts(context, prefix) };
+  const songs = rows.flatMap(({ facts }) =>
+    facts.kind === 'song' ? [{ kind: 'song' as const, id: facts.song.id }] : []
+  );
+  return { prefix, artwork: artworkFacts(context, prefix, songs) };
 }
 
 /** Reuse catalog labels, explicitly selecting household-safe display facts. */

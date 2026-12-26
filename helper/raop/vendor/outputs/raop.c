@@ -3203,19 +3203,21 @@ packet_send_first(struct raop_session *rs, struct rtp_packet *pkt)
 /* Loop-only, wide epoch coordinates, independent of RTP timestamp/sequence wrap.
  * Successful wire sync establishes origin; packet submission only extends a
  * contiguous suffix. Clock passage alone can never extend that coverage. */
-void
-raop_transport_progress(uint64_t stream_id, uint64_t attachment, uint64_t now_ns,
-                         struct raop_progress_snapshot *out)
+static void
+transport_snapshot(uint64_t stream_id, uint64_t attachment, bool playing_only,
+                   uint64_t now_ns, struct raop_progress_snapshot *out)
 {
   *out = (struct raop_progress_snapshot){ .captured_ns = now_ns };
   uint64_t submitted = UINT64_MAX, scheduled = UINT64_MAX;
-  bool valid = true;
+  bool valid = true, playing = false;
   for (struct raop_session *rs = raop_sessions; rs; rs = rs->next) {
     if (rs->stream_id != stream_id || rs->retiring || rs->only_probe ||
         rs->failure_pending || rs->coverage_failed ||
         rs->cancel_pending || (attachment && rs->device_id != attachment)) continue;
     out->participants++;
-    if (!rs->schedule_valid) valid = false;
+    if (rs->schedule_valid) playing = true;
+    else if (playing_only) continue;
+    else valid = false;
     uint64_t elapsed = now_ns > rs->schedule_origin_ns ? now_ns - rs->schedule_origin_ns : 0;
     uint64_t played = elapsed / 1000000000ULL * 44100 +
       elapsed % 1000000000ULL * 44100 / 1000000000ULL;
@@ -3227,10 +3229,24 @@ raop_transport_progress(uint64_t stream_id, uint64_t attachment, uint64_t now_ns
     if (rs->schedule_origin_ns > out->schedule_origin_ns)
       out->schedule_origin_ns = rs->schedule_origin_ns;
   }
-  if (!out->participants) return;
+  if (!out->participants || (playing_only && !playing)) return;
   out->submitted_frames = submitted;
   out->scheduled_frames = valid ? scheduled : 0;
   out->status = valid ? 1 : 0;
+}
+
+void
+raop_transport_progress(uint64_t stream_id, uint64_t attachment, uint64_t now_ns,
+                         struct raop_progress_snapshot *out)
+{
+  transport_snapshot(stream_id, attachment, false, now_ns, out);
+}
+
+void
+raop_transport_position(uint64_t stream_id, uint64_t now_ns,
+                        struct raop_progress_snapshot *out)
+{
+  transport_snapshot(stream_id, 0, true, now_ns, out);
 }
 
 uint64_t
@@ -5333,6 +5349,11 @@ raop_write(struct output_buffer *obuf)
 	{
 	  if (!quality_is_equal(&obuf->data[i].quality, &rms->rtp_session->quality))
 	    continue;
+
+	  // A master made mid-stream joins the stream's frame coordinate. It is
+	  // shared by the timeline, receipts and every other master.
+	  if (!rms->epoch_frames && !rms->input_buffer_samples)
+	    rms->epoch_frames = obuf->stream_frame;
 
 	  // Set rms->cur_stamp, which involves a calculation of which session
 	  // rtptime corresponds to the pts we are given by the player.
