@@ -68,6 +68,11 @@ export interface EventFacts {
     phase: 'startup' | 'upload' | 'close';
     code: string;
   } & ErrorFacts;
+  cleanup_file_failed: { code: string; reason?: string };
+  cleanup_file_storage_failed: {
+    phase: 'startup' | 'request' | 'close';
+    code: string;
+  };
   scan_complete: {
     files: number;
     skipped: number;
@@ -331,6 +336,18 @@ export const events: Record<EventId, EventDefinition> = {
     'warn',
     'Library upload cleanup deferred',
     'library phase code error',
+  ),
+  cleanup_file_failed: definition(
+    'cleanup-files',
+    'info',
+    'File cleanup refused',
+    'code reason',
+  ),
+  cleanup_file_storage_failed: definition(
+    'cleanup-files',
+    'warn',
+    'Temporary files could not be removed; file cleanup is off until a restart removes them',
+    'phase code',
   ),
   scan_skipped: definition(
     'scan',

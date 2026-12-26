@@ -73,6 +73,11 @@ function sensitive(key: string): boolean {
       );
 }
 const REDACTED = '[redacted]';
+/** Request parts which describe a private song, not a library's. */
+const PRIVATE_SONG = new Set(['name', 'melofon-cleanup', 'content-digest']);
+function privateSongRequest(pathname: string): boolean {
+  return /\/cleanup\/files\/?$/.test(pathname);
+}
 const MAX_STRING = 4096, MAX_DEPTH = 6, MAX_ITEMS = 64, MAX_NODES = 256;
 type Value = null | string | number | boolean | Value[] | {
   [key: string]: Value;
@@ -488,8 +493,14 @@ export function createLogger(options: LoggerOptions = {}): Logger {
         if (url.username) url.username = REDACTED;
         if (url.password) url.password = REDACTED;
         const params = new URLSearchParams();
+        const song = privateSongRequest(url.pathname);
         for (const [key, value] of url.searchParams) {
-          params.append(scrub(key), sensitive(key) ? REDACTED : scrub(value));
+          params.append(
+            scrub(key),
+            sensitive(key) || (song && PRIVATE_SONG.has(key))
+              ? REDACTED
+              : scrub(value),
+          );
         }
         url.search = params.toString();
         url.hash = '';
@@ -499,7 +510,7 @@ export function createLogger(options: LoggerOptions = {}): Logger {
         return '[invalid URL]';
       }
     }
-    function headerFacts(headers: Headers): Value {
+    function headerFacts(headers: Headers, song = false): Value {
       const result: Record<string, Value> = Object.create(null);
       let count = 0;
       for (const [key, value] of Headers.prototype.entries.call(headers)) {
@@ -507,7 +518,9 @@ export function createLogger(options: LoggerOptions = {}): Logger {
           metadata.truncated++;
           break;
         }
-        result[scrub(key)] = sensitive(key) ? REDACTED : scrub(value);
+        result[scrub(key)] = sensitive(key) || (song && PRIVATE_SONG.has(key))
+          ? REDACTED
+          : scrub(value);
       }
       return result;
     }
@@ -526,7 +539,10 @@ export function createLogger(options: LoggerOptions = {}): Logger {
         ...(trace
           ? {
             url: safeUrl(url.toString()),
-            headers: headerFacts(get('headers')),
+            headers: headerFacts(
+              get('headers'),
+              privateSongRequest(url.pathname),
+            ),
           }
           : {}),
       };

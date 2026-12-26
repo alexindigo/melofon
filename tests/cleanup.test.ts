@@ -14,6 +14,7 @@ import { readTextTags } from '../src/tags.ts';
 import { parseFile } from 'music-metadata';
 import { TagLib } from 'taglib-wasm';
 import { textFixture } from './helpers/text-tags.ts';
+import { suggestCleanup } from '../src/cleanup-session.ts';
 
 Deno.test('cleanup: scans suggest once without changing files or listener facts; reject survives rescan', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'cleanup-' });
@@ -179,6 +180,19 @@ for (const format of ['mp3', 'flac', 'm4a', 'ogg', 'opus']) {
         'fixture',
       );
       const fields = proposal.details.fields as Record<string, unknown>;
+      assertEquals(
+        suggestCleanup({
+          songs: [{
+            ref: 'fixture',
+            fileName: `Artist - Song.${format}`,
+            tags: { ...tags, title: [''], artists: [' A ', '', 'B'] },
+          }],
+        }),
+        {
+          suggestions: [{ ref: 'fixture', fields }],
+          ruleVersion: proposal.details.ruleVersion,
+        },
+      );
       assertEquals('title' in fields, format === 'm4a');
       assertEquals('artists' in fields, format === 'm4a');
       assert('album' in fields);
@@ -245,6 +259,51 @@ Deno.test('cleanup: reuse scan observations, acquire exact values only for a pro
     await createState(store).set('cleanup.suggestTagFixes', 'false');
     await cleanup.reconcile(song, { ...observed, title: ['Artist - Song'] });
     assertEquals(reads, 2);
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('cleanup suggestions: exact library parity for encoding, transport and title evidence', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'cleanup-parity-' });
+  const store = await openStore(`${dir}/db`);
+  try {
+    const library = await createLibraries(store).add('Fixture', dir);
+    const cleanup = createCleanup(store, createState(store));
+    for (
+      const [index, title] of [
+        'Fran\u00c3\u00a7ais',
+        '\u200B A song \uE000 ',
+        'Artist - A SHOUTING TITLE (Official Video)',
+        '',
+      ].entries()
+    ) {
+      const fileName = `0${index + 1} - Artist - Song.mp3`;
+      const path = `${dir}/${fileName}`;
+      await tagged(path, { TIT2: title, TPE1: 'Artist', TALB: ' Album ' });
+      const tags = await readTextTags(path);
+      await cleanup.reconcile({
+        id: String(index),
+        libraryId: library.id,
+        path,
+        rel: fileName,
+      });
+      const [proposal] = await store.candidates.candidatesFor(
+        'song',
+        String(index),
+      );
+      assertEquals(
+        suggestCleanup({ songs: [{ ref: String(index), fileName, tags }] }),
+        {
+          suggestions: [{
+            ref: String(index),
+            fields: proposal.details.fields,
+          }],
+          ruleVersion: proposal.details.ruleVersion,
+        },
+      );
+    }
   } finally {
     await store.close();
     await Deno.remove(dir, { recursive: true });

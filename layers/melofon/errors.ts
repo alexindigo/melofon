@@ -66,10 +66,12 @@ const statuses = {
   too_large: 413,
   unsupported_media_type: 415,
   incompatible_media: 422,
+  cleanup_refused: 422,
   upgrade_required: 426,
   too_many_attempts: 429,
   too_many_streams: 429,
   too_many_uploads: 429,
+  too_many_cleanup_files: 429,
   internal_error: 500,
   persistence_failed: 500,
   secret_missing: 500,
@@ -79,6 +81,7 @@ const statuses = {
   authentication_failed: 500,
   source_unavailable: 502,
   closed: 503,
+  cleanup_unavailable: 503,
   storage_full: 507,
 } as const;
 
@@ -89,6 +92,7 @@ type ErrorDetails = {
   field?: string;
   key?: string;
   limit?: number;
+  reason?: string;
   version?: number;
   owner?: string | null;
   state?: 'complete';
@@ -240,6 +244,18 @@ const mappings: Record<string, Record<string, Mapping>> = {
     file_exists: 'file_exists',
     closed: 'closed',
   },
+  CleanupSessionError: {
+    invalid_field: 'invalid_field',
+    unknown_field: 'unknown_field',
+    too_large: 'too_large',
+    unsupported_media_type: 'unsupported_media_type',
+    upload_incomplete: 'upload_incomplete',
+    cleanup_refused: 'cleanup_refused',
+    too_many_cleanup_files: 'too_many_cleanup_files',
+    storage_full: 'storage_full',
+    cleanup_unavailable: 'cleanup_unavailable',
+    closed: 'closed',
+  },
   PodcastFeedUrlError: {
     invalid_feed_url: {
       code: 'invalid_field',
@@ -304,6 +320,10 @@ function coreDetails(
 ): ErrorDetails | undefined {
   const details: ErrorDetails = {};
   if (code === 'pairing_completed') details.state = 'complete';
+  if (
+    code === 'cleanup_refused' && 'reason' in error &&
+    typeof error.reason === 'string'
+  ) details.reason = error.reason;
   if (
     code === 'speaker_owner_conflict' && 'owner' in error &&
     (error.owner === null || typeof error.owner === 'number')
