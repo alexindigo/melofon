@@ -15,7 +15,7 @@ import { createLyrics, type Lyrics, type LyricsEntry } from './lyrics.ts';
 import { type CatalogOrder, createCatalogOrder } from './catalog-order.ts';
 import { createState, type State } from './state.ts';
 import type { Notify } from './notify.ts';
-import type { ArtworkImage, ReadArtworkSource } from './artwork-sources.ts';
+import { type ReadArtworkSource, readDirect } from './artwork-sources.ts';
 import {
   artistImagePaths,
   artworkSourceMaxBytes,
@@ -49,19 +49,19 @@ export type {
 
 export interface CoverReads {
   /** Embedded (APIC) cover of an album's first song, or of a song id itself. */
-  embeddedCover(
+  embeddedCover<T>(
     id: string,
-    maxBytes?: number,
-    read?: ReadArtworkSource,
-  ): Promise<ArtworkImage | null>;
+    maxBytes: number,
+    read: ReadArtworkSource<T>,
+  ): Promise<T | null>;
   /** Absolute path of cover.{jpg,jpeg,png,webp} in album folder/root. */
   albumCoverPath(id: string): Promise<string | null>;
   /** Strong open album proposal, resolved outside the store slot. */
-  candidateCover(
+  candidateCover<T>(
     id: string,
-    maxBytes?: number,
-    read?: ReadArtworkSource,
-  ): Promise<ArtworkImage | null>;
+    maxBytes: number,
+    read: ReadArtworkSource<T>,
+  ): Promise<T | null>;
 }
 
 /** Answers only for the songs and albums it was made for. */
@@ -101,20 +101,20 @@ export interface Library extends
   pageCovers(
     ids: { songs: readonly string[]; albums: readonly string[] },
   ): Promise<PageCovers>;
-  artistPhoto(
+  artistPhoto<T>(
     id: string,
-    maxBytes?: number,
-    read?: ReadArtworkSource,
-  ): Promise<ArtworkImage | null>;
+    maxBytes: number,
+    read: ReadArtworkSource<T>,
+  ): Promise<T | null>;
   artistPhotoMissing(id: string): Promise<boolean>;
 }
 
-async function localArtistPhoto(
+async function localArtistPhoto<T>(
   catalog: Pick<CatalogReads, 'artistFolders'>,
   id: string,
   maxBytes: number,
-  read: ReadArtworkSource,
-): Promise<ArtworkImage | null> {
+  read: ReadArtworkSource<T>,
+): Promise<T | null> {
   for (const folder of await catalog.artistFolders(id)) {
     let paths: string[];
     try {
@@ -147,13 +147,11 @@ interface CoverFacts {
   libraries(): Promise<LibraryRow[]>;
 }
 
-const direct: ReadArtworkSource = (_path, _kind, load) => load();
-
 /** The file reads behind song and album covers. The caller decides whether
  * the facts come from the store one by one or were read for a whole page. */
 function coverReads(facts: CoverFacts): CoverReads {
   return {
-    async embeddedCover(id, maxBytes = Infinity, read = direct) {
+    async embeddedCover(id, maxBytes, read) {
       const path = await facts.coverSongPath(id);
       if (path === null) return null;
       try {
@@ -191,7 +189,7 @@ function coverReads(facts: CoverFacts): CoverReads {
       }
       return null;
     },
-    async candidateCover(id, maxBytes, read = direct) {
+    async candidateCover(id, maxBytes, read) {
       const candidate = await facts.albumCandidate(id);
       if (candidate === null) return null;
       const library = (await facts.libraries()).find((l) =>
@@ -316,10 +314,10 @@ export function createLibrary(
     },
     async artistPhotoMissing(id) {
       const maxBytes = await artworkSourceMaxBytes(state);
-      return !await localArtistPhoto(catalog, id, maxBytes, direct) &&
+      return !await localArtistPhoto(catalog, id, maxBytes, readDirect) &&
         !await store.candidates.acceptedArtistPhoto(id);
     },
-    async artistPhoto(id, maxBytes = Infinity, read = direct) {
+    async artistPhoto(id, maxBytes, read) {
       const local = await localArtistPhoto(catalog, id, maxBytes, read);
       if (local) return local;
       const candidate = await store.candidates.acceptedArtistPhoto(id) ??

@@ -245,12 +245,12 @@ export function createPodcastFiles(dataDir: string) {
       }
       return path;
     },
-    async image(
+    async image<T>(
       channelId: string,
       path: string | null,
       maxBytes: number,
-      read?: ReadArtworkSource,
-    ) {
+      read: ReadArtworkSource<T>,
+    ): Promise<T | null> {
       if (!path || !/^cover\.(png|jpg|gif|webp)$/.test(basename(path))) {
         return null;
       }
@@ -259,7 +259,7 @@ export function createPodcastFiles(dataDir: string) {
           return null;
         }
         if ((await Deno.lstat(path)).isSymlink) return null;
-        const load = async () => {
+        return await read(path, 'image-v1', async () => {
           const bytes = await readImage(path, maxBytes);
           return bytes
             ? {
@@ -269,8 +269,7 @@ export function createPodcastFiles(dataDir: string) {
               }`,
             }
             : null;
-        };
-        return read ? await read(path, 'image-v1', load) : await load();
+        });
       } catch (error) {
         if (missing(error)) return null;
         throw error;

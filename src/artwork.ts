@@ -21,8 +21,9 @@ import { createArtworkCache } from './artwork-cache.ts';
 import type { Podcasts } from './podcasts.ts';
 import {
   type ArtworkImage,
+  type ArtworkReader,
   createArtworkSources,
-  type ReadArtworkSource,
+  type DescribedImage,
 } from './artwork-sources.ts';
 import type { Store } from './store/index.ts';
 import type { ArtworkPreview } from './store/artwork.ts';
@@ -85,9 +86,7 @@ interface Options {
   username?: string;
 }
 type Image = ArtworkImage;
-interface Source extends Image {
-  sourceKind: ArtworkDescriptor['sourceKind'];
-}
+type Source<T> = T & { sourceKind: ArtworkDescriptor['sourceKind'] };
 interface Policy {
   maxBytes: number;
   maxPixels: number;
@@ -211,17 +210,20 @@ export function createArtwork(library: Library, options: {
     }
   }
 
-  async function resolve(
+  /** The reader decides whether the result has the image or describes it. */
+  async function resolve<T extends DescribedImage>(
     id: string,
     maxBytes: number,
+    reader: ArtworkReader<T>,
     kind?: ArtworkRef['kind'],
-    read: ReadArtworkSource = sources.file(maxBytes),
     covers: Library | PageCovers = library,
-  ): Promise<Source | null | 'unknown'> {
+  ): Promise<Source<T> | null | 'unknown'> {
     if (kind === 'radio' || !kind && id.startsWith('radio-')) {
       const image = await options.radio?.cover(id, maxBytes);
       if (image === undefined || image === 'unknown') return 'unknown';
-      if (image) return image;
+      if (image) {
+        return { ...await reader.held(image), sourceKind: image.sourceKind };
+      }
       const station = await options.radio?.get(id);
       if (!station) return 'unknown';
       const size = await setting('radioTileSize');
@@ -234,7 +236,7 @@ export function createArtwork(library: Library, options: {
         size,
         characters,
       ]);
-      const generated = await sources.generated(
+      const generated = await reader.generated(
         `radio-name:${id}`,
         stamp,
         async () => {
@@ -250,7 +252,7 @@ export function createArtwork(library: Library, options: {
           }
         },
       );
-      return generated && generated.bytes.length <= maxBytes
+      return generated && generated.facts.byteLength <= maxBytes
         ? { ...generated, sourceKind: 'radio-name' }
         : null;
     }
@@ -258,7 +260,7 @@ export function createArtwork(library: Library, options: {
       const podcast = await options.podcasts?.cover(
         id,
         maxBytes,
-        sources.file(maxBytes),
+        reader.file,
       );
       if (podcast !== undefined && podcast !== 'unknown') {
         return podcast && { ...podcast, sourceKind: 'podcast' };
@@ -270,18 +272,18 @@ export function createArtwork(library: Library, options: {
       const own = await covers.embeddedCover(
         id,
         maxBytes,
-        read,
+        reader.file,
       );
       if (own !== null) return { ...own, sourceKind: 'embedded' };
       return song.albumId === null
         ? null
-        : await resolve(song.albumId, maxBytes, 'album', read, covers);
+        : await resolve(song.albumId, maxBytes, reader, 'album', covers);
     }
     if ((!kind || kind === 'album') && await covers.getAlbum(id) !== null) {
       const path = await covers.albumCoverPath(id);
       if (path !== null) {
         try {
-          const image = await read(
+          const image = await reader.file(
             path,
             'image-v1',
             async () => {
@@ -306,13 +308,13 @@ export function createArtwork(library: Library, options: {
       const embedded = await covers.embeddedCover(
         id,
         maxBytes,
-        read,
+        reader.file,
       );
       if (embedded !== null) return { ...embedded, sourceKind: 'embedded' };
       const candidate = await covers.candidateCover(
         id,
         maxBytes,
-        read,
+        reader.file,
       );
       return candidate && { ...candidate, sourceKind: 'album-candidate' };
     }
@@ -320,12 +322,12 @@ export function createArtwork(library: Library, options: {
       const photo = await library.artistPhoto(
         id,
         maxBytes,
-        sources.file(maxBytes),
+        reader.file,
       );
       if (photo) return { ...photo, sourceKind: 'artist-photo' };
       const albums = await library.albumsByArtist(id);
       return albums.length
-        ? await resolve(albums[0].id, maxBytes, 'album')
+        ? await resolve(albums[0].id, maxBytes, reader, 'album')
         : null;
     }
     return 'unknown';
@@ -338,12 +340,13 @@ export function createArtwork(library: Library, options: {
         ...(cacheStatus ? { 'x-artwork-cache': cacheStatus } : {}),
       },
     });
-  async function playlist(
+  /** The covers of a playlist's collage, and the key of that collage. */
+  async function collage<T extends DescribedImage>(
     id: string,
     username: string | undefined,
-    maxBytes: number,
-    maxPixels: number,
-  ): Promise<Source | null | 'unknown'> {
+    { maxBytes, maxPixels }: Policy,
+    reader: ArtworkReader<T>,
+  ) {
     // Always authorize BEFORE resolving any bytes or reading any cached cover.
     if (!username || !options.playlists) return 'unknown';
     const list = await options.playlists.get(username, id);
@@ -361,27 +364,35 @@ export function createArtwork(library: Library, options: {
       ),
     })));
     ranked.sort((a, b) => a.rank.localeCompare(b.rank));
-    const images: Image[] = [];
+    const images: T[] = [];
     for (const album of ranked.slice(0, 4)) {
-      const image = await resolve(album.id, maxBytes);
+      const image = await resolve(album.id, maxBytes, reader);
       if (
-        image && image !== 'unknown' &&
-        withinPixels(imageHeader(image.bytes), maxPixels)
+        image && image !== 'unknown' && withinPixels(image.facts, maxPixels)
       ) images.push(image);
     }
     if (!images.length) return null;
     const tileSize = 2 * await setting('playlistTileSize');
     if (tileSize > maxPixels / tileSize) return null;
-    const hashes = await Promise.all(
-      images.map((image) => image.facts?.sourceHash ?? imageHash(image.bytes)),
-    );
+    const hashes = images.map((image) => image.facts.sourceHash);
     const key = `${await imageHash(
       new TextEncoder().encode(
         `playlist-v1:${id}:${list.changedAtMs}:${tileSize}:${hashes.join(':')}`,
       ),
     )}.png`;
+    return { images, tileSize, key };
+  }
+  async function playlist(
+    id: string,
+    username: string | undefined,
+    rules: Policy,
+  ): Promise<Source<Image & DescribedImage> | null | 'unknown'> {
+    const reader = sources.images(rules.maxBytes);
+    const wanted = await collage(id, username, rules, reader);
+    if (wanted === null || wanted === 'unknown') return wanted;
+    const { images, tileSize, key } = wanted;
     const limit = await setting('cacheMegabytes') * 1024 * 1024;
-    const image = await sources.generated(`playlist:${id}`, key, async () => {
+    const image = await reader.generated(`playlist:${id}`, key, async () => {
       let bytes = await cache.get(key, limit);
       if (!bytes) {
         try {
@@ -397,6 +408,24 @@ export function createArtwork(library: Library, options: {
       return { bytes, format: 'image/png' };
     });
     return image && { ...image, sourceKind: 'playlist' };
+  }
+  /** Reads the covers themselves only if this collage was never made. */
+  async function describePlaylist(
+    id: string,
+    username: string | undefined,
+    rules: Policy,
+  ): Promise<Source<DescribedImage> | null | 'unknown'> {
+    const wanted = await collage(
+      id,
+      username,
+      rules,
+      sources.descriptions(rules.maxBytes),
+    );
+    if (wanted === null || wanted === 'unknown') return wanted;
+    const image = await sources.generatedBefore(`playlist:${id}`, wanted.key);
+    return image
+      ? { ...image, sourceKind: 'playlist' }
+      : await playlist(id, username, rules);
   }
 
   async function policy(): Promise<Policy> {
@@ -417,36 +446,36 @@ export function createArtwork(library: Library, options: {
         : null
       : ref;
     const source = typed?.kind === 'playlist'
-      ? await playlist(typed.id, opts.username, rules.maxBytes, rules.maxPixels)
-      : await resolve(typed?.id ?? ref as string, rules.maxBytes, typed?.kind);
+      ? await playlist(typed.id, opts.username, rules)
+      : await resolve(
+        typed?.id ?? ref as string,
+        rules.maxBytes,
+        sources.images(rules.maxBytes),
+        typed?.kind,
+      );
     if (source === 'unknown') return { kind: 'unknown' };
     if (source === null) return { kind: 'missing' };
-    const descriptor = await describeSource(source, rules);
-    const preview = await options.facts?.preview(descriptor.sourceHash);
     return {
       kind: 'image',
       bytes: source.bytes,
-      descriptor: withPreview(descriptor, preview),
+      descriptor: await previewed(await describeSource(source, rules)),
     };
   }
   /** Everything about the image itself, without its computed preview. */
   async function describeSource(
-    source: Source,
+    { format, facts, sourceKind }: Source<DescribedImage>,
     rules: Policy,
   ): Promise<ArtworkDescriptor> {
-    const header = imageHeader(source.bytes);
-    const sourceHash = source.facts?.sourceHash ??
-      await imageHash(source.bytes);
     return {
-      sourceHash,
+      sourceHash: facts.sourceHash,
       // Bump the revision when the rendition algorithm/encoder policy changes.
       version: await imageHash(new TextEncoder().encode(
-        `${sourceHash}:rendition-v1:${rules.quality}:${rules.maxPixels}`,
+        `${facts.sourceHash}:rendition-v1:${rules.quality}:${rules.maxPixels}`,
       )),
-      sourceKind: source.sourceKind,
-      width: source.facts ? source.facts.width : header?.width ?? null,
-      height: source.facts ? source.facts.height : header?.height ?? null,
-      mime: source.format,
+      sourceKind,
+      width: facts.width,
+      height: facts.height,
+      mime: format,
     };
   }
   const withPreview = (
@@ -457,14 +486,31 @@ export function createArtwork(library: Library, options: {
     thumbHash: preview?.thumbHash ?? null,
     dominantColor: preview?.dominantColor ?? null,
   });
+  const previewed = async (descriptor: ArtworkDescriptor) =>
+    withPreview(
+      descriptor,
+      await options.facts?.preview(descriptor.sourceHash),
+    );
+  /** From the stored facts; an image is read only if it was never seen. */
   async function describe(
     ref: ArtworkRef,
     opts: Pick<Options, 'username'> = {},
   ): Promise<ArtworkDescription> {
-    const selected = await snapshot(ref, opts, await policy());
-    return selected.kind === 'image'
-      ? { kind: 'image', descriptor: selected.descriptor }
-      : selected;
+    const rules = await policy();
+    const source = ref.kind === 'playlist'
+      ? await describePlaylist(ref.id, opts.username, rules)
+      : await resolve(
+        ref.id,
+        rules.maxBytes,
+        sources.descriptions(rules.maxBytes),
+        ref.kind,
+      );
+    if (source === 'unknown') return { kind: 'unknown' };
+    if (source === null) return { kind: 'missing' };
+    return {
+      kind: 'image',
+      descriptor: await previewed(await describeSource(source, rules)),
+    };
   }
   /** Songs and albums only: their whole chain can be read in sets. */
   async function describeCovers(
@@ -493,11 +539,10 @@ export function createArtwork(library: Library, options: {
       const source = await resolve(
         ref.id,
         rules.maxBytes,
+        page.reader,
         ref.kind,
-        page.read,
         covers,
       );
-      // Keep the description, not the bytes of a whole page of pictures.
       return source && source !== 'unknown'
         ? await describeSource(source, rules)
         : source;
@@ -623,7 +668,15 @@ export function createArtwork(library: Library, options: {
       const maxBytes = await artworkSourceMaxBytes(options.state);
       const image = ref.kind === 'radio'
         ? await options.radio?.cover(ref.id, maxBytes)
-        : await resolve(ref.id, maxBytes, 'song', sources.cachedFile(maxBytes));
+        : await resolve(
+          ref.id,
+          maxBytes,
+          {
+            ...sources.images(maxBytes),
+            file: sources.cachedFile(maxBytes),
+          },
+          'song',
+        );
       return image && image !== 'unknown' ? image : null;
     },
     async hasArtistPhoto(id) {
@@ -631,7 +684,7 @@ export function createArtwork(library: Library, options: {
       return !!await library.artistPhoto(
         id,
         maxBytes,
-        sources.file(maxBytes),
+        sources.descriptions(maxBytes).file,
       );
     },
     placeholder,

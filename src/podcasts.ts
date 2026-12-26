@@ -1,5 +1,5 @@
 import type { Store } from './store/index.ts';
-import type { ReadArtworkSource } from './artwork-sources.ts';
+import { type ReadArtworkSource, readDirect } from './artwork-sources.ts';
 import type { State } from './state.ts';
 import {
   type CoreNetworkAuthority,
@@ -348,7 +348,12 @@ export async function createPodcasts(
       1024 * 1024;
     if (
       row.imageSourceUrl === row.imageUrl &&
-      await files.image(id, row.imagePath, maxBytes)
+      await files.image(
+        id,
+        row.imagePath,
+        maxBytes,
+        readDirect,
+      )
     ) return;
     try {
       const response = await network.fetch(
@@ -584,7 +589,11 @@ export async function createPodcasts(
       }
       return null;
     },
-    async cover(id: string, maxBytes: number, read?: ReadArtworkSource) {
+    async cover<T>(
+      id: string,
+      maxBytes: number,
+      read: ReadArtworkSource<T>,
+    ) {
       if (!id.startsWith('podcast-')) return 'unknown' as const;
       const row = await store.podcasts.channel(id);
       return row
