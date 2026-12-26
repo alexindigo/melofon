@@ -128,6 +128,8 @@ export async function concurrentFixture(
     ): ReturnType<Media['decodePcm']>;
     crossfadeObserved?(playerId: number, record: CrossfadeRecord): void;
     beforeRecordReply?(): Promise<void>;
+    /** Hold a source's completion from the players: their cursor stays on it. */
+    completionPublication?(): Promise<void>;
   } = {},
 ) {
   const dir = await Deno.makeTempDir({ prefix: 'concurrent-http-' });
@@ -248,10 +250,16 @@ export async function concurrentFixture(
               },
             }));
             traces.push({ audio, ports, native, seals, completions, cutoffs });
+            const traced = audio.stream();
             return {
-              ...audio.stream(),
+              ...traced,
               get epoch() {
                 return native.epoch;
+              },
+              async waitCompletion(key: AirplayCompletionKey) {
+                const result = await traced.waitCompletion(key);
+                await hooks.completionPublication?.();
+                return result;
               },
               close: () =>
                 hooks.closeStream

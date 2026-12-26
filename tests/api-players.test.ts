@@ -30,7 +30,10 @@ import { createPlayer } from '../src/player.ts';
 import { imageHash } from '../src/images.ts';
 import { tagged } from './helpers/tagged.ts';
 
-async function setup(beforePrepare?: () => Promise<void>) {
+async function setup(
+  beforePrepare?: () => Promise<void>,
+  retryTimer?: Parameters<typeof createPersistence>[4],
+) {
   const wall = Date.now();
   const dir = await restored('api-players', async (dir) => {
     const store = await openStore(dir);
@@ -61,7 +64,13 @@ async function setup(beforePrepare?: () => Promise<void>) {
     services: async (f) => {
       const library = createLibrary(f.store);
       const nowPlaying = createNowPlaying(f.store);
-      persistence = createPersistence(f.store);
+      persistence = createPersistence(
+        f.store,
+        undefined,
+        undefined,
+        undefined,
+        retryTimer,
+      );
       outputs = createOutputs({ notify: f.notify, persistence });
       const speakers = createSpeakers({
         outputs,
@@ -1496,7 +1505,8 @@ Deno.test('queue copy HTTP snapshots source without cancelling it and rejects st
 
 Deno.test('queue copy HTTP acknowledges applied changes and retries both command receipts and destination bookmark/queue atomically', async () => {
   for (const mode of ['replace', 'add'] as const) {
-    const t = await setup();
+    // Only the drain below retries the failed save, however late it comes.
+    const t = await setup(undefined, { set: () => ({ cancel() {} }) });
     try {
       await assertRejects(
         () =>

@@ -127,6 +127,12 @@ export function traceTimelineAudio(factory: () => AirplayTimelineStream) {
 
   return {
     epochs,
+    /** Transport frame right after the last real one of the newest epoch. */
+    realEnd() {
+      const tail = epochs.at(-1)?.ranges.findLast((r) => r.kind === 'real');
+      assert(tail, 'a completed epoch has real audio');
+      return Number(tail.transportStart + tail.frames);
+    },
     stream() {
       const native = factory();
       return {
