@@ -7,6 +7,7 @@ import {
   link,
   mkdir,
   open,
+  rmdir,
   unlink,
 } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -130,10 +131,26 @@ export function uploadFailure(
   if (
     ['ENOSPC', 'EDQUOT'].includes(ioCode(error) ?? '')
   ) return new LibraryUploadError('storage_full', 'Library storage is full');
+  if (ioCode(error) === 'ENAMETOOLONG') {
+    return new LibraryUploadError(
+      'invalid_field',
+      'File path is too long',
+      'path',
+    );
+  }
   return new LibraryUploadError(
     'library_unavailable',
     'Library cannot receive this file',
   );
+}
+
+/** The operating system refused or failed the call; not a defect in this code. */
+function storageError(error: unknown): boolean {
+  return error instanceof Deno.errors.NotFound ||
+    error instanceof Deno.errors.NotADirectory ||
+    error instanceof Deno.errors.PermissionDenied ||
+    error instanceof Deno.errors.NotCapable ||
+    /^E[A-Z0-9]+$/.test(ioCode(error) ?? '');
 }
 
 async function existing(path: string): Promise<Deno.FileInfo | null> {
@@ -179,8 +196,21 @@ async function uploadAncestors(root: string, path: string) {
   return parent;
 }
 
+/** A root that became a symlink is refused storage, not a programming error. */
+async function uploadFolderInside(path: string, root: string) {
+  try {
+    await inLibrary(path, root);
+  } catch (error) {
+    if (storageError(error)) throw error;
+    throw new LibraryUploadError(
+      'library_unavailable',
+      'Library folder is a symlink',
+    );
+  }
+}
+
 async function uploadDirectory(root: string, create: boolean) {
-  await inLibrary(root, root);
+  await uploadFolderInside(root, root);
   let path = root;
   for (const name of ['.melofon', 'uploads']) {
     path = join(path, name);
@@ -198,7 +228,7 @@ async function uploadDirectory(root: string, create: boolean) {
         'Unsafe upload folder',
       );
     }
-    await inLibrary(path, root);
+    await uploadFolderInside(path, root);
   }
   return path;
 }
@@ -237,24 +267,7 @@ async function removeUploadPart(root: string, part: string) {
 }
 
 function deferredCleanupError(error: unknown): boolean {
-  return error instanceof Deno.errors.NotFound ||
-    error instanceof Deno.errors.NotADirectory ||
-    error instanceof Deno.errors.PermissionDenied ||
-    error instanceof Deno.errors.NotCapable ||
-    (error instanceof LibraryUploadError &&
-      ['library_unavailable', 'library_read_only'].includes(error.code)) ||
-    [
-      'ENOENT',
-      'ENOTDIR',
-      'EACCES',
-      'EPERM',
-      'EROFS',
-      'EIO',
-      'ESTALE',
-      'ENOSPC',
-      'EDQUOT',
-    ]
-      .includes(ioCode(error) ?? '');
+  return error instanceof LibraryUploadError || storageError(error);
 }
 
 /** Reader cancellation unblocks an indefinitely pending body on close/disconnect. */
@@ -353,13 +366,19 @@ async function sameUpload(
   return hash.digest('hex') === received.sha256;
 }
 
-async function createUploadParents(root: string, path: string) {
+/** Records each folder it makes in `created`, also when a later one fails. */
+async function createUploadParents(
+  root: string,
+  path: string,
+  created: string[],
+) {
   const folders: string[] = [];
   let parent = root;
   for (const segment of path.split('/').slice(0, -1)) {
     const folder = join(parent, segment);
     try {
       await mkdir(folder);
+      created.push(folder);
     } catch (error) {
       if (!alreadyExists(error)) throw error;
     }
@@ -377,6 +396,33 @@ async function createUploadParents(root: string, path: string) {
   // Include existing ancestors: another admitted upload may just have created
   // one of their children, but not yet synced that new name.
   return [...new Set([...folders, parent])].reverse();
+}
+
+/** Remove an unpublished upload's own folders. Only empty ones can go. */
+async function removeUploadParents(created: string[]) {
+  for (const folder of created.toReversed()) {
+    try {
+      await rmdir(folder);
+    } catch (error) {
+      if (['ENOTEMPTY', 'EEXIST', 'ENOENT'].includes(ioCode(error) ?? '')) {
+        return;
+      }
+      throw error;
+    }
+  }
+}
+
+/** Run work for one key at a time, in order, whatever earlier work did. */
+export function createTurns() {
+  const last = new Map<string, Promise<unknown>>();
+  return function take<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const turn = (last.get(key) ?? Promise.resolve()).then(work);
+    const settled = turn.then(() => {}, () => {}).then(() => {
+      if (last.get(key) === settled) last.delete(key);
+    });
+    last.set(key, settled);
+    return turn;
+  };
 }
 
 async function syncUploadFolders(folders: string[]) {
@@ -449,6 +495,53 @@ export async function createLibraryUpload(options: {
     default: 4,
   });
   const roots = new Map<string, string>();
+  const publication = createTurns();
+  async function uploadLibrary(id: string) {
+    const library = (await libraries.list()).find((row) => row.id === id);
+    if (!library) {
+      throw new LibraryUploadError('not_found', 'Library not found');
+    }
+    return library;
+  }
+  /** Folders and link are one turn: a refused upload takes back only folders
+   * that no other upload is using. Returns the folders to sync. */
+  async function publish(
+    root: string,
+    input: LibraryUploadInput,
+    part: string,
+    signal: AbortSignal,
+  ) {
+    // Receiving can take long: the library may have moved in the meantime.
+    if ((await uploadLibrary(input.libraryId)).path !== root) {
+      throw new LibraryUploadError(
+        'library_unavailable',
+        'Library folder changed during the upload',
+      );
+    }
+    const destination = join(root, input.path);
+    const created: string[] = [];
+    let published = false;
+    try {
+      await uploadAncestors(root, input.path);
+      const folders = await createUploadParents(root, input.path, created);
+      await uploadAncestors(root, input.path);
+      signal.throwIfAborted();
+      try {
+        await (options.link ?? link)(part, destination);
+      } catch (error) {
+        if (alreadyExists(error)) throw error;
+        await uploadLinkFailure(error, dirname(destination));
+      }
+      published = true;
+      return folders;
+    } finally {
+      if (!published) {
+        await removeUploadParents(created).catch((error) =>
+          cleanupFailure(error, input.libraryId, 'upload')
+        );
+      }
+    }
+  }
   function cleanupFailure(
     error: unknown,
     library: string,
@@ -497,12 +590,7 @@ export async function createLibraryUpload(options: {
     try {
       try {
         signal.throwIfAborted();
-        const library = (await libraries.list()).find((row) =>
-          row.id === input.libraryId
-        );
-        if (!library) {
-          throw new LibraryUploadError('not_found', 'Library not found');
-        }
+        const library = await uploadLibrary(input.libraryId);
         root = library.path;
         roots.set(root, library.id);
         if (!library.available || !(await existing(root))?.isDirectory) {
@@ -520,15 +608,19 @@ export async function createLibraryUpload(options: {
         if (length !== undefined && length > max) {
           throw new LibraryUploadError('too_large', 'Upload is too large');
         }
-        const parent = await uploadAncestors(root, input.path);
-        if (!scannerSupportsMedia(input.path)) {
-          throw new LibraryUploadError(
-            'unsupported_media_type',
-            'Unsupported media file',
-          );
-        }
-        await access(root, constants.W_OK | constants.X_OK);
-        await access(parent, constants.W_OK | constants.X_OK);
+        const base = root;
+        // In turn: a refused upload may be taking back this folder right now.
+        await publication(base, async () => {
+          const parent = await uploadAncestors(base, input.path);
+          if (!scannerSupportsMedia(input.path)) {
+            throw new LibraryUploadError(
+              'unsupported_media_type',
+              'Unsupported media file',
+            );
+          }
+          await access(base, constants.W_OK | constants.X_OK);
+          await access(parent, constants.W_OK | constants.X_OK);
+        });
         const limit = Number(await state.getTyped('uploads.maxConcurrent'));
         signal.throwIfAborted();
         if (active >= limit) {
@@ -582,22 +674,18 @@ export async function createLibraryUpload(options: {
                 'File has no supported audio',
               );
             }
-            await uploadAncestors(root, input.path);
-            const folders = await createUploadParents(root, input.path);
-            await uploadAncestors(root, input.path);
-            signal.throwIfAborted();
             await file.chmod(0o666 & ~Deno.umask());
             await file.sync();
             signal.throwIfAborted();
+            let folders: string[] = [];
             try {
-              await (options.link ?? link)(part, destination);
+              folders = await publication(
+                base,
+                () => publish(base, input, temporary, signal),
+              );
               published = true;
-              await syncUploadFolders(folders);
             } catch (error) {
-              if (published) throw error;
-              if (!alreadyExists(error)) {
-                await uploadLinkFailure(error, dirname(destination));
-              }
+              if (!alreadyExists(error)) throw error;
               if (!await sameUpload(root, input.path, received, signal)) {
                 throw new LibraryUploadError(
                   'file_exists',
@@ -605,6 +693,7 @@ export async function createLibraryUpload(options: {
                 );
               }
             }
+            await syncUploadFolders(folders);
           } finally {
             await file.close();
           }
@@ -623,10 +712,10 @@ export async function createLibraryUpload(options: {
           failure ??= cleanup;
         }
       }
-      if (!failure) {
+      if (!failure || published) {
         try {
-          // Publication is never rolled back. An identical retry also requests a
-          // scan, so recovery never needs replacing the song.
+          // Publication is never rolled back, so the song is scanned even if a
+          // later step failed. An identical retry also requests a scan.
           await scan.request({
             mode: 'quick',
             folder: {
@@ -635,7 +724,7 @@ export async function createLibraryUpload(options: {
             },
           });
         } catch (error) {
-          failure = uploadFailure(error, signal);
+          failure ??= uploadFailure(error, signal);
         }
       }
       // Cleanup settles before the single public result/error and its diagnostic.

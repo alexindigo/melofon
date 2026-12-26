@@ -296,6 +296,50 @@ Deno.test('merged scan requests: exactly one full follow-up and exact disjoint f
   }
 });
 
+Deno.test('merged scan requests: a folder removed before its turn does not stop the others', async () => {
+  let hold: ReturnType<typeof barrier> | undefined;
+  const f = await scanFixture({
+    beforeTags: async () => {
+      if (hold) {
+        const h = hold;
+        hold = undefined;
+        h.entered.resolve();
+        await h.released.promise;
+      }
+    },
+  });
+  const gate = barrier();
+  try {
+    await f.write('A', 'first/song.mp3', 'First');
+    const a = await f.add('A');
+    await f.write('A', 'gone/song.mp3', 'Gone');
+    await f.write('A', 'kept/song.mp3', 'Kept');
+    hold = gate;
+    const request = async (path: string) => {
+      const response = await f.json('/api/v1/admin/scans', 'POST', {
+        mode: 'quick',
+        folder: { libraryId: a.id, path },
+      }, f.bearer);
+      assertEquals(response.status, 202);
+      await response.json();
+    };
+    await request('first');
+    await gate.entered.promise;
+    await request('gone');
+    await request('kept');
+    await Deno.remove(`${f.root}/A/gone`, { recursive: true });
+    gate.released.resolve();
+    await f.idle();
+    assertEquals(
+      (await f.songs()).map((s: { title: string }) => s.title).sort(),
+      ['First', 'Kept'],
+    );
+  } finally {
+    gate.released.resolve();
+    await f.close();
+  }
+});
+
 Deno.test('scan statistics: whole-library published totals, null before scan, partial/unavailable and restart persistence', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'melofon-scan-stats-' });
   let f = await scanFixture({ storeDir: dir });
