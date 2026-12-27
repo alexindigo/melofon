@@ -174,7 +174,10 @@ Deno.test('clearing what comes next gives up only the songs behind the current o
   assertEquals(t.place(), ['pause', 3, 7000]);
 });
 
-Deno.test('songs come back after a start in progress, without cancelling it', async () => {
+export async function startWhileReturningWithheld(
+  checkPending: (queued: number[]) => void = (queued) =>
+    assertEquals(queued, [1, 4]),
+) {
   const speaker = Promise.withResolvers<void>();
   const preparing = Promise.withResolvers<void>();
   await using t = await restored(['a', 'd'], {
@@ -185,14 +188,23 @@ Deno.test('songs come back after a start in progress, without cancelling it', as
     hasPlaybackTarget: () => true,
   });
   const starting = t.playback.play();
-  await preparing.promise;
-  t.catalog.add('b').add('c');
-  const returning = t.playback.returnWithheld();
-  await new Promise((done) => setTimeout(done, 0));
-  assertEquals(t.queued(), [1, 4]);
-  speaker.resolve();
-  await starting;
-  await returning;
-  assertEquals(t.queued(), [1, 2, 3, 4]);
-  assertEquals(t.place().slice(0, 2), ['play', 4]);
-});
+  let returning: Promise<void> | undefined;
+  try {
+    await preparing.promise;
+    t.catalog.add('b').add('c');
+    returning = t.playback.returnWithheld();
+    await new Promise((done) => setTimeout(done, 0));
+    checkPending(t.queued());
+    speaker.resolve();
+    await starting;
+    await returning;
+    assertEquals(t.queued(), [1, 2, 3, 4]);
+    assertEquals(t.place().slice(0, 2), ['play', 4]);
+  } finally {
+    speaker.resolve();
+    await Promise.allSettled([starting, returning]);
+  }
+}
+
+Deno.test('songs come back after a start in progress, without cancelling it', () =>
+  startWhileReturningWithheld());

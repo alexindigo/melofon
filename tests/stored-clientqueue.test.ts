@@ -1,6 +1,69 @@
 import { assert, assertEquals } from '@std/assert';
 import { situations, storedSongs, until } from './helpers/stored-songs.ts';
 
+Deno.test('native saved-queue timestamps identify saves, not catalog visibility changes', async () => {
+  await using f = await storedSongs();
+  const { a, hidden, b } = f.id;
+  const saved = await f.s.api('PUT', '/me/queue', {
+    songIds: [a, hidden, b],
+    currentIndex: 1,
+    positionMs: 700,
+  });
+  await f.hide('away for one scan');
+  const absent = await f.s.api('GET', '/me/queue');
+  assertEquals(absent.version, saved.version + 1);
+  assertEquals(absent.queue.updatedAtMs, saved.queue.updatedAtMs);
+  assertEquals(absent.queue.positionAtMs, saved.queue.positionAtMs);
+  assertEquals(absent.queue.songIds, [a, b]);
+  const stale = await f.s.raw('PUT', '/me/queue', {
+    songIds: [a, b],
+    expectedVersion: saved.version,
+  });
+  assertEquals(stale.status, 409);
+  await f.restore('away for one scan');
+  const visible = await f.s.api('GET', '/me/queue');
+  assertEquals(visible.version, absent.version + 1);
+  assertEquals(visible.queue.updatedAtMs, saved.queue.updatedAtMs);
+  assertEquals(visible.queue.positionAtMs, saved.queue.positionAtMs);
+  assertEquals(visible.queue.songIds, [a, hidden, b]);
+  const changed = await f.s.api('PUT', '/me/queue', {
+    songIds: [a, hidden, b],
+    currentIndex: 2,
+    positionMs: 900,
+    expectedVersion: visible.version,
+  });
+  assert(changed.queue.updatedAtMs > visible.queue.updatedAtMs);
+  assertEquals(changed.version, visible.version + 1);
+});
+
+Deno.test('native reordered save selects the submitted fallback, not the hidden place in the old order', async () => {
+  await using f = await storedSongs();
+  const { a, hidden, b } = f.id;
+  await f.s.api('PUT', '/me/queue', {
+    songIds: [a, hidden, b],
+    currentIndex: 1,
+    positionMs: 700,
+  });
+  await f.hide('away for one scan');
+  const before = await f.s.api('GET', '/me/queue');
+  assertEquals([before.queue.currentIndex, before.queue.positionMs], [1, 0]);
+  const saved = await f.s.api('PUT', '/me/queue', {
+    songIds: [b, a],
+    currentIndex: 0,
+    positionMs: 0,
+    expectedVersion: before.version,
+  });
+  assertEquals(saved.queue.songIds, [b, a]);
+  assertEquals([saved.queue.currentIndex, saved.queue.positionMs], [0, 0]);
+  await f.restore('away for one scan');
+  const restored = await f.s.api('GET', '/me/queue');
+  assertEquals(restored.queue.songIds, [b, a, hidden]);
+  assertEquals([restored.queue.currentIndex, restored.queue.positionMs], [
+    0,
+    0,
+  ]);
+});
+
 for (const situation of situations) {
   Deno.test(`saved queues keep withheld occurrences: ${situation}`, async (t) => {
     await using f = await storedSongs();

@@ -71,3 +71,41 @@ Deno.test('unchanged fallback keeps the hidden bookmark; using the fallback give
     ['X', 'Y'],
   );
 });
+
+Deno.test('reordering a hidden current keeps its bookmark only when the new projection selects the submitted occurrence', () => {
+  const stored = entries('aXb');
+  const replaced = replaceSavedQueue(stored, {
+    currentIndex: 1,
+    positionMs: 700,
+  }, {
+    trackIds: ['b', 'a'],
+    currentIndex: 0,
+    positionMs: 0,
+  });
+  assertEquals(replaced, {
+    trackIds: ['b', 'a', 'X'],
+    currentIndex: 0,
+    positionMs: 0,
+  });
+  const visible = visibleQueuePlace(
+    entries(replaced.trackIds.join('')),
+    replaced,
+  );
+  assertEquals(visible, { currentIndex: 0, positionMs: 0 });
+  // The new fallback can even have the same song ID but be another occurrence.
+  assertEquals(
+    replaceSavedQueue(entries('abXaa'), {
+      currentIndex: 2,
+      positionMs: 700,
+    }, {
+      trackIds: ['a', 'a', 'b', 'a'],
+      currentIndex: 1,
+      positionMs: 0,
+    }),
+    {
+      trackIds: ['a', 'a', 'b', 'X', 'a'],
+      currentIndex: 1,
+      positionMs: 0,
+    },
+  );
+});

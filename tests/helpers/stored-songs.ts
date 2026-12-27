@@ -4,6 +4,7 @@ import { scanLibrary } from '../../src/scan.ts';
 import { openStore } from '../../src/store/index.ts';
 import { reservePorts } from './ports.ts';
 import { tagged } from './tagged.ts';
+import { waitForBrowser } from './browser-wait.ts';
 
 const password = 'stored-password';
 export const situations = [
@@ -170,6 +171,31 @@ async function boot(dir: string, held = false) {
   };
 }
 
+export async function waitForStoredPublication(
+  fixture: {
+    entered: Promise<void>;
+    release(): void;
+    server: { shutdown(): Promise<void> };
+  },
+  wait: (pending: Promise<void>) => Promise<void> = (pending) =>
+    waitForBrowser('startup-scan catalog publication', pending),
+) {
+  try {
+    await wait(fixture.entered);
+  } catch (error) {
+    fixture.release();
+    try {
+      await fixture.server.shutdown();
+    } catch (cleanup) {
+      throw new AggregateError(
+        [error, cleanup],
+        'Startup publication and cleanup failed',
+      );
+    }
+    throw error;
+  }
+}
+
 export async function storedSongs() {
   const dir = await Deno.realPath(
     await Deno.makeTempDir({ prefix: 'stored-' }),
@@ -215,7 +241,7 @@ export async function storedSongs() {
           await s.server.shutdown();
           await Deno.rename(`${dir}/hidden.mp3`, `${root}/hidden.mp3`);
           s = await boot(dir, true);
-          await s.entered;
+          await waitForStoredPublication(s);
           for (const user of ['bob', 'other']) await s.login(user);
         }
       }

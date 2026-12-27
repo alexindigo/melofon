@@ -499,6 +499,7 @@ the next surviving one (or the last survivor) becomes current at position
 0. Nothing saved or no survivors returns `queue: null`. The version is 0
 before the first save and increases on each successful write, even if the
 queue is cleared and stays empty.
+`updatedAtMs` changes only on a saved-queue save; catalog visibility changes advance the version without changing that timestamp.
 
 #### `PUT /api/v1/me/queue`
 
@@ -1222,7 +1223,7 @@ PATCH. Emits `playlists` and `libraries` (`catalog`).
 
 **Owner or admin.** Send `{songIds: string[], expectedVersion?: number}` to replace the entire order.
 Missing catalog occurrences are kept behind the entry they followed.
-An empty array clears the playlist, including those. 200 `{playlist: Playlist}`.
+An empty array clears the playlist, including hidden occurrences, if any occurrence is visible; when none are visible, an empty save preserves the hidden occurrences. 200 `{playlist: Playlist}`.
 Same ownership and visibility errors as playlist PATCH.
 Emits `playlists` and `libraries` (`catalog`).
 

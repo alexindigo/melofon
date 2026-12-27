@@ -46,11 +46,24 @@ export function replaceSavedQueue(
     next.trackIds,
   )[next.currentIndex]?.id;
   const oldVisible = stored.flatMap(({ visible }, id) => visible ? [id] : []);
+  const projectedEntries = entries.map(({ id, trackId }) => ({
+    id,
+    trackId,
+    visible: stored[id]?.visible !== false,
+  }));
+  const projected = visibleQueuePlace(projectedEntries, {
+    currentIndex: entries.findIndex(({ id }) => id === place.currentIndex),
+    positionMs: place.positionMs,
+  });
+  const projectedId = projected === null
+    ? undefined
+    : projectedEntries.filter(({ visible }) => visible)[projected.currentIndex]
+      ?.id;
   const keepPlace = !unrelated &&
     stored[place.currentIndex]?.visible === false &&
     (previous === null && next.trackIds.length === 0 ||
       previous !== null && nextPlace === oldVisible[previous.currentIndex] &&
-        next.positionMs === previous.positionMs);
+        next.positionMs === previous.positionMs && projectedId === nextPlace);
   const currentId = keepPlace ? place.currentIndex : nextPlace;
   const currentIndex = entries.findIndex(({ id }) => id === currentId);
   return {

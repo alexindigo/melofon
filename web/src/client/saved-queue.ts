@@ -52,6 +52,11 @@ export function createSavedQueue(ports: {
     | (() => { entry: SavedOccurrence; positionMs: number } | undefined)
     | undefined;
   let correction: SavedSelection | undefined;
+  // Only a newly discovered correction writes immediately. Failed attempts
+  // remain selected, but their retries belong to regular playback saves.
+  let correctionDue = false;
+  // The last saved bookmark, independent of catalog visibility versions.
+  let updatedAtMs: number | null = null;
 
   function occurrence(songId: string): SavedOccurrence {
     return { id: `saved-${++nextId}`, songId };
@@ -77,29 +82,47 @@ export function createSavedQueue(ports: {
       occurrence,
     );
     const selected = entries[reply.queue?.currentIndex ?? 0];
-    const keepPlaying = visibilityOnly && playing &&
+    const sameSave = updatedAtMs !== null &&
+      reply.queue?.updatedAtMs === updatedAtMs;
+    const keepPlaying = sameSave && visibilityOnly && playing &&
       entries.includes(playing.entry) && selected && !known.includes(selected);
+    const retained = sameSave && correction
+      ? entries.indexOf(correction.entries[correction.currentIndex])
+      : -1;
     const selection: SavedSelection = {
       entries,
       currentIndex: keepPlaying
         ? entries.indexOf(playing.entry)
+        : retained >= 0
+        ? retained
         : reply.queue?.currentIndex ?? 0,
       positionMs: keepPlaying
         ? playing.positionMs
+        : retained >= 0
+        ? correction!.positionMs
         : reply.queue?.positionMs ?? 0,
     };
-    correction = keepPlaying ? selection : undefined;
+    if (retained >= 0) {
+      correction = selection;
+    } else {
+      correction = keepPlaying ? selection : undefined;
+      correctionDue = !!keepPlaying;
+    }
+    updatedAtMs = reply.queue?.updatedAtMs ?? null;
     store.update({
       version: reply.version,
       ...selection,
       error: null,
+      // A catalog-only conflict has been reread, not superseded by a save.
+      // Regular playback saves must remain eligible to retry this correction.
+      ...(correction ? { conflicted: false } : {}),
     });
   }
 
   async function savePlaybackSelection() {
-    if (!correction || pending || read) return;
+    if (!correction || !correctionDue || pending || read) return;
     const next = correction;
-    correction = undefined;
+    correctionDue = false;
     await write(next);
   }
 
@@ -109,6 +132,8 @@ export function createSavedQueue(ports: {
     pending = read = undefined;
     invalidated = false;
     correction = undefined;
+    correctionDue = false;
+    updatedAtMs = null;
     store.update(empty);
   }
 
@@ -137,7 +162,7 @@ export function createSavedQueue(ports: {
       } catch (error) {
         if (current(at)) store.update({ error });
       }
-    } while (current(at) && invalidated && !correction);
+    } while (current(at) && invalidated && !correctionDue);
     if (current(at)) {
       read = undefined;
       store.update({ loading: false });
@@ -190,6 +215,8 @@ export function createSavedQueue(ports: {
         },
       );
       if (current(at)) {
+        correction = undefined;
+        correctionDue = false;
         apply(data, next.entries, next.currentIndex);
         return 'applied' as const;
       }
