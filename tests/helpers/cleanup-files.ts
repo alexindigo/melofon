@@ -74,11 +74,12 @@ export function cleanupState(limits: { max?: number; concurrent?: number }) {
       declarations.set(key, schema);
     },
     getTyped(key: string) {
-      return Promise.resolve(
-        key === 'cleanup.maxMegabytes'
-          ? limits.max ?? 1
-          : limits.concurrent ?? 2,
-      );
+      const values: Record<string, number> = {
+        'cleanup.maxMegabytes': limits.max ?? 1,
+        'cleanup.maxConcurrent': limits.concurrent ?? 2,
+        'lookups.bodyIdleSeconds': 600,
+      };
+      return Promise.resolve(values[key]);
     },
   } as unknown as Pick<State, 'declare' | 'getTyped'>;
   return { state, declarations };

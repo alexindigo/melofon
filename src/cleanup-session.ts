@@ -14,6 +14,11 @@ import {
   openCleanupDirectory,
   removeCleanupRequest,
 } from './cleanup-staging.ts';
+import {
+  createBodyIdle,
+  type createDeadline,
+  type IdleLimit,
+} from './body-idle.ts';
 import { createFileReceiver, createReceivePart } from './file-receive.ts';
 import { type Log, scopedLog } from './logging.ts';
 import { type Media, withPrivateDiagnostics } from './media.ts';
@@ -238,6 +243,12 @@ interface CleanupFileInput {
   contentDigest?: string | null;
   signal?: AbortSignal;
 }
+interface ReceiveLimits {
+  idle: IdleLimit;
+  max: number;
+  length?: number;
+  digest?: string;
+}
 interface CleanedFile {
   body: ReadableStream<Uint8Array>;
   sizeBytes: number;
@@ -277,6 +288,7 @@ export async function createCleanupFiles(options: {
   writeTags?: typeof writeTags;
   createPart?: typeof createReceivePart;
   availableBytes?: typeof availableBytes;
+  deadline?: typeof createDeadline;
   log?: Log;
 }) {
   const { dataDir, state, media } = options;
@@ -291,6 +303,7 @@ export async function createCleanupFiles(options: {
     minimum: 1,
     default: 2,
   });
+  const bodyIdle = createBodyIdle(state, options.deadline);
   const operations = createOperationScope('File cleanup');
   let active = 0;
   // A private file that could not be removed. Take no more until a restart
@@ -318,7 +331,7 @@ export async function createCleanupFiles(options: {
   async function receiveSong(
     request: string,
     input: CleanupFileInput,
-    limits: { max: number; length?: number; digest?: string },
+    limits: ReceiveLimits,
     signal: AbortSignal,
   ) {
     const { path, file } = await (options.createPart ?? createReceivePart)(
@@ -328,6 +341,7 @@ export async function createCleanupFiles(options: {
       await receiver.receive(
         input.body,
         signal,
+        limits.idle,
         limits.max,
         limits.length,
         limits.digest,
@@ -396,7 +410,7 @@ export async function createCleanupFiles(options: {
   async function cleanSong(
     input: CleanupFileInput,
     changes: CleanupChanges,
-    limits: { max: number; length?: number; digest?: string },
+    limits: ReceiveLimits,
     owned: AbortSignal,
     signal: AbortSignal,
   ) {
@@ -455,9 +469,11 @@ export async function createCleanupFiles(options: {
     const changes = validateCleanupChanges(input.changes);
     const length = receiver.length(input.contentLength);
     const digest = receiver.digest(input.contentDigest);
-    const [megabytes, concurrent] = await Promise.all([
+    const [megabytes, concurrent, idle, unread] = await Promise.all([
       state.getTyped('cleanup.maxMegabytes'),
       state.getTyped('cleanup.maxConcurrent'),
+      bodyIdle.limit(),
+      bodyIdle.answerLimit(),
     ]);
     const max = Number(megabytes) * 1024 * 1024;
     if (length !== undefined && length > max) {
@@ -480,15 +496,29 @@ export async function createCleanupFiles(options: {
       const { file, sizeBytes, sha256 } = await cleanSong(
         input,
         changes,
-        { max, length, digest },
+        { idle, max, length, digest },
         owned,
         signal,
       );
       // The open file still uses disk space, so its place is kept until the
       // response has ended, however it ends.
-      const body = ownResponseBody(file.readable, undefined, signal);
+      let silent = false;
+      const body = ownResponseBody(
+        file.readable,
+        undefined,
+        signal,
+        (expire) =>
+          unread(() => {
+            silent = true;
+            expire();
+          }),
+      );
       deliver({ body: body.stream, sizeBytes, sha256, audioUnchanged: true });
       await body.settled.catch(() => {});
+      // The connection itself ends only when the client reads again or leaves.
+      if (silent) {
+        log.event('cleanup_file_failed', { code: 'upload_incomplete' });
+      }
     } finally {
       active--;
     }

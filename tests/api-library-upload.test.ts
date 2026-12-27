@@ -11,6 +11,7 @@ import { createScan, type ScanService } from '../src/scan.ts';
 import { createMedia, type Media } from '../src/media.ts';
 import { createStream } from '../src/stream.ts';
 import { createLibrary } from '../src/library.ts';
+import { idleClock } from './helpers/idle-clock.ts';
 import { captureLogs } from './helpers/logging.ts';
 
 const mp3 =
@@ -74,6 +75,7 @@ async function fixture() {
     await Deno.makeTempDir({ prefix: 'api-upload-' }),
   );
   const logs = captureLogs();
+  const clock = idleClock();
   let uploads!: LibraryUpload;
   let scan!: ScanService;
   let libraries!: Libraries;
@@ -99,6 +101,7 @@ async function fixture() {
         scan,
         media,
         log: logs.log,
+        deadline: clock.deadline,
         link: (source, destination) => Deno.link(source, destination),
       });
       return {
@@ -170,6 +173,7 @@ async function fixture() {
   }
   return {
     ...f,
+    clock,
     root,
     libraryId,
     credential,

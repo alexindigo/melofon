@@ -2777,7 +2777,9 @@ without hard links (checked before the body is read): 409
 `library_unavailable`. So is a library whose folder is a symlink or was changed
 during the upload, and a target folder on another filesystem than the library root.
 Unwritable library/destination folder: 409 `library_read_only`. Interrupted,
-empty or length/digest-mismatched body: 400 `upload_incomplete`. A malformed
+empty or length/digest-mismatched body: 400 `upload_incomplete`. So is a body
+of which no byte arrives for `lookups.bodyIdleSeconds` (default 10); a slow
+upload that keeps sending is never cut off. A malformed
 digest header gives 400 `invalid_field` with `details.field: "Content-Digest"`.
 Exceeding `uploads.maxMegabytes` (default 4096 MiB) gives 413 `too_large`,
 including chunked bodies. Exceeding `uploads.maxConcurrent` (default 4)
@@ -3413,11 +3415,16 @@ size, the number of songs being cleaned and free space for twice the file, or fo
 twice `cleanup.maxMegabytes` without a `Content-Length`. A song counts towards
 `cleanup.maxConcurrent` until its response has ended.
 
+Read the response without long pauses. If the server cannot send any more of it
+for 30 times `lookups.bodyIdleSeconds` (5 minutes by default), it gives up the
+song and its place. The client then gets fewer bytes than `Content-Length`, and
+has to send the song again.
+
 | Status and code              | Cause                                                                                                                                                                  |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 400 `invalid_field`          | Invalid `name`, header or change; `details.field` is `name`, `Melofon-Cleanup`, `before`, `after`, a field such as `after.title`, `Content-Length` or `Content-Digest` |
 | 400 `unknown_field`          | Unknown query parameter, or unknown key in the header                                                                                                                  |
-| 400 `upload_incomplete`      | Missing, empty, interrupted or length/digest-mismatched body                                                                                                           |
+| 400 `upload_incomplete`      | Missing, empty, interrupted or length/digest-mismatched body, or no byte of it for `lookups.bodyIdleSeconds` (default 10); slow sending is never cut off               |
 | 413 `too_large`              | File, header or value over its limit                                                                                                                                   |
 | 415 `unsupported_media_type` | Unsupported extension, or a file without audio                                                                                                                         |
 | 422 `cleanup_refused`        | See the reasons below                                                                                                                                                  |
@@ -3573,7 +3580,7 @@ down, with a minimum of 2.
 | `net.streamBodyIdleSeconds`      | number 0.001-600                      | 10                                                                     | Maximum idle wait for demanded outbound stream body data.                                  |
 | `net.streamBufferBytes`          | integer 1-1048576                     | 65536                                                                  | Buffer byte budget for outbound response streams.                                          |
 | `lookups.requestTimeoutSeconds`  | number 0.001-600                      | 10                                                                     | Default time limit to get response headers for a bounded fetch.                            |
-| `lookups.bodyIdleSeconds`        | number 0.001-600                      | 10                                                                     | Maximum idle wait for body data on a bounded fetch.                                        |
+| `lookups.bodyIdleSeconds`        | number 0.001-600                      | 10                                                                     | Seconds a download, or a song sent to the server, may go without any bytes.                |
 | `lookups.requestAttempts`        | integer 1-10                          | 2                                                                      | Attempt limit for a retryable outbound fetch, including the first attempt.                 |
 | `lookups.jobTimeoutSeconds`      | integer 5-600                         | 60                                                                     | Lookup job time limit in seconds.                                                          |
 | `lookups.maxAttempts`            | integer 1-10                          | 3                                                                      | Attempt limit per lookup job.                                                              |
