@@ -413,9 +413,9 @@ export interface Playback {
    * it with source internal:restore. Refreshed activation facts can invalidate
    * the queue; other values came from the store. */
   restore(snapshot: RestoreSnapshot): void | Promise<void>;
-  /** The first scan has finished: look up the saved entries which restore()
-   * had to withhold, and queue the ones that exist. */
-  returnWithheld(): Promise<void>;
+  /** Look up saved entries after publication and return those found. Only a
+   * complete observation gives up the rest; returns whether any still wait. */
+  returnWithheld(complete?: boolean): Promise<boolean>;
 
   playerView(): PlayerStatus;
   shuffleMethod(): Promise<ShuffleSettings['method']>;
@@ -3056,8 +3056,9 @@ export function createPlayback(deps: {
         : restorePlayer();
     },
 
-    returnWithheld() {
+    returnWithheld(complete = true) {
       return operations.run(async ({ signal }) => {
+        if (!player.withheldEntries().length) return false;
         const found: QueueEntry[] = [];
         const missing: QueueSnapshot['items'] = [];
         for (const entry of player.withheldEntries()) {
@@ -3074,11 +3075,16 @@ export function createPlayback(deps: {
         }
         signal.throwIfAborted();
         // A cleared or replaced queue has given them up meanwhile.
-        if (!player.returnWithheld(found)) return;
-        for (const entry of missing) logRestoreMissing(log, entry);
+        if (!player.returnWithheld(found, complete)) {
+          return player.withheldEntries().length > 0;
+        }
+        if (complete) {
+          for (const entry of missing) logRestoreMissing(log, entry);
+        }
         flushQueue();
         if (found.length) emit(['queue', 'player']);
         await afterMutation(undefined);
+        return player.withheldEntries().length > 0;
       });
     },
 

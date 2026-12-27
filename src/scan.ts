@@ -42,6 +42,7 @@ import {
   isReadFailure,
 } from './acquisition.ts';
 import {
+  completeScanCoverage,
   covered,
   currentScanScopes,
   mergeScanScopes,
@@ -199,7 +200,7 @@ export async function scanLibrary(
     startedAt?: string;
     progress?: (progress: ScanProgress) => void;
     /** Catalog and its scan record committed, before candidate acquisition. */
-    published?: () => void;
+    published?: (publication: CatalogPublication) => void | Promise<void>;
     notify?: Notify;
     signal?: AbortSignal;
   } = {},
@@ -809,7 +810,9 @@ export async function scanLibrary(
     events,
     retainedIds: [...byId.keys()],
   }, options.signal);
-  options.published?.();
+  await options.published?.({
+    complete: completeScanCoverage(coverage, sources),
+  });
   // This invalidates only committed catalog facts, even if later candidate
   // acquisition fails or is cancelled. Revocation cannot undo the committed write.
   // Progress and legacy database/update events stay separate.
@@ -1055,6 +1058,10 @@ export interface ScanStatus extends Partial<ScanProgress> {
   lastError: string | null;
   queued: QueuedScan | null;
 }
+export interface CatalogPublication {
+  /** Every configured library was observed without excluded paths. */
+  complete: boolean;
+}
 export interface ScanService {
   /** Foreground scan. Concurrent callers await the same result. */
   run(scope?: ScanRequest): Promise<ScanCounts>;
@@ -1069,12 +1076,14 @@ export interface ScanService {
     truncated: boolean;
   }>;
   status(): Promise<ScanStatus>;
-  /** The first complete scan of this process, once the catalog holds it. Until
-   * then a song missing from the catalog can still be on disk. */
+  /** First successfully finished whole scan, for startup reporting. Finishing
+   * does not imply complete coverage of every library. */
   scanned: Promise<ScanCounts>;
-  /** The catalog holds a whole scan of this process, even if something after
-   * its publication failed. What is missing from it now was not found. */
-  catalogued: Promise<void>;
+  /** Each published whole scan, before post-publication work or the next scan.
+   * The subscriber owns the returned release. */
+  onCatalogued(
+    listener: (publication: CatalogPublication) => void | Promise<void>,
+  ): () => void;
   /** Background entry point, sharing run's single-flight and logging failures. */
   start(
     options?: { afterCurrent?: boolean; ifRunning?: boolean },
@@ -1118,7 +1127,9 @@ export function createScan(
   });
   let pending: Promise<ScanCounts> | null = null;
   const scanned = Promise.withResolvers<ScanCounts>();
-  const catalogued = Promise.withResolvers<void>();
+  const catalogListeners = new Set<
+    (publication: CatalogPublication) => void | Promise<void>
+  >();
   let count = opts?.last?.files ?? 0;
   let lastScanMs = opts?.last?.endedMs ?? null;
   let lastScanStartedMs = opts?.last?.startedMs ?? null;
@@ -1190,9 +1201,16 @@ export function createScan(
               progress: (value) => {
                 progress = value;
               },
-              published: function catalogPublished() {
+              published: async function catalogPublished(publication) {
                 catalogScanStartedMs = lastScanStartedMs;
-                if (!Object.keys(request.scope).length) catalogued.resolve();
+                if (Object.keys(request.scope).length) return;
+                for (const listener of [...catalogListeners]) {
+                  try {
+                    await listener(publication);
+                  } catch (error) {
+                    log.event('notify_listener_failed', { error });
+                  }
+                }
               },
               notify: opts?.notify,
               signal,
@@ -1249,7 +1267,12 @@ export function createScan(
   return {
     run,
     scanned: scanned.promise,
-    catalogued: catalogued.promise,
+    onCatalogued(listener) {
+      catalogListeners.add(listener);
+      return () => {
+        catalogListeners.delete(listener);
+      };
+    },
     request(input = {}) {
       return operations.run(async ({ signal }) => {
         const { mode = 'quick', ...scope } = input;
@@ -1317,6 +1340,7 @@ export function createScan(
     cancel,
     close() {
       cancel();
+      catalogListeners.clear();
       return operations.close();
     },
   };

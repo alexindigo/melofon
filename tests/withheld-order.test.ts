@@ -72,6 +72,11 @@ function returnAll(target: Player) {
   target.returnWithheld(found);
 }
 
+function history(target: Player) {
+  const { shuffleHistory, shuffleHistoryCursor } = target.shuffleSnapshot();
+  return [shuffleHistory, shuffleHistoryCursor];
+}
+
 for (const method of ['melofon', 'preshuffle', 'random'] as const) {
   for (
     const history of [
@@ -187,3 +192,50 @@ Deno.test('a planned replacement with shuffle off does not retain withheld entri
   assertEquals(held.queue().items.map(({ id }) => id), [4]);
   assertEquals(held.withheldEntries(), []);
 });
+
+for (const method of ['melofon', 'preshuffle', 'random'] as const) {
+  Deno.test(`partial returns keep both orders, bookmark and shuffle history: ${method}`, async () => {
+    const source = player(method);
+    source.queueAdd(['a', 'b', 'c', 'd', 'e'].map(song));
+    source.setShuffle(true);
+    source.play(1);
+    source.next();
+    source.previous();
+    source.pause();
+    const baseline = await restore(source, method);
+    const current =
+      source.queueSnapshot().items[source.placeSnapshot().currentIndex!].id;
+    const unknown = new Set(source.queue().items.map(({ id }) => id));
+    const partial = await restore(source, method, unknown);
+    const all = partial.withheldEntries().map(({ id, reference }) => {
+      assert(reference.kind === 'song');
+      return { ...catalogMedia(song(reference.id)), id };
+    });
+    partial.returnWithheld(all.filter(({ id }) => id === current), false);
+    assertEquals(partial.placeSnapshot(), baseline.placeSnapshot());
+    assertEquals(history(partial), history(baseline));
+    assertEquals(partial.queueSnapshot().items, baseline.queueSnapshot().items);
+    const remaining = new Set([...unknown].filter((id) => id !== current));
+    const restarted = await restore(partial, method, remaining);
+    for (const target of [partial, restarted]) {
+      for (const entry of all.filter(({ id }) => id !== current)) {
+        target.returnWithheld([entry], false);
+        assertEquals(
+          target.queueSnapshot().items,
+          baseline.queueSnapshot().items,
+        );
+        assertEquals(target.placeSnapshot(), baseline.placeSnapshot());
+        assertEquals(history(target), history(baseline));
+      }
+      assertEquals(target.withheldEntries(), []);
+      target.setShuffle(false);
+    }
+    baseline.setShuffle(false);
+    for (const target of [partial, restarted]) {
+      assertEquals(
+        target.queueSnapshot().items,
+        baseline.queueSnapshot().items,
+      );
+    }
+  });
+}
