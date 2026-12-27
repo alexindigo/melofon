@@ -51,8 +51,10 @@ async function setup(
   async function reply(state: PlayerDetails) {
     fixture.take(detail).reply({ player: state });
     await settled();
-    fixture.take(`${detail}/queue?view=all&limit=1`).reply({ total: 1 });
-    await settled();
+    if (!state.current) {
+      fixture.take(`${detail}/queue?view=all&limit=1`).reply({ total: 1 });
+      await settled();
+    }
   }
   const start = players.start();
   fixture.take('/players').reply({ players: [player] });
@@ -107,6 +109,265 @@ Deno.test('Web editing a player fences stale details without changing the playba
   await settled();
   assertEquals(players.state.managed, null);
   assertEquals(calls.length, 0);
+});
+
+function episodePlayer(version: string, id = 'home'): PlayerDetails {
+  return testPlayer({
+    id,
+    current: {
+      kind: 'episode',
+      episode: {
+        id: 'episode-1',
+        podcastId: 'podcast-1',
+        title: 'Episode',
+        podcastTitle: 'Podcast',
+        durationMs: 1000,
+        artwork: {
+          url: `/music/api/v1/artwork/podcast%3Apodcast-1?v=${version}`,
+          version,
+          width: null,
+          height: null,
+          thumbHash: null,
+          dominantColor: null,
+        },
+      },
+      playbackSource: 'server',
+      label: 'Episode',
+      playerId: id,
+      playerName: id,
+      commander: null,
+      speakers: [],
+      entryId: 'entry-1',
+      positionMs: 10,
+      positionAtMs: 0,
+      startedAtMs: null,
+      reportedAtMs: 0,
+      playbackRate: 1,
+    },
+  });
+}
+
+function playerEpisodeCover(player: PlayerDetails | null) {
+  return player?.current?.kind === 'episode'
+    ? player.current.episode.artwork
+    : null;
+}
+
+for (const ids of [['podcast-1'], '*'] satisfies (string[] | '*')[]) {
+  Deno.test(`Web player podcast covers refresh selected and managed payloads for ${ids}`, async () => {
+    const f = await setup(episodePlayer('old'));
+    const managed = f.players.showManaged('bedroom');
+    f.take('/players/bedroom').reply({
+      player: episodePlayer('old', 'bedroom'),
+    });
+    await managed;
+    const oldCover = playerEpisodeCover(f.players.state.player);
+    assertEquals(oldCover?.version, 'old');
+    f.change({});
+    assertEquals(f.calls.length, 0);
+    f.change({ podcasts: { ids, aspects: [] } });
+    const selectedRead = f.take(detail);
+    const managedRead = f.take('/players/bedroom');
+    assertEquals(f.calls.length, 0, 'No household or queue read is needed');
+    selectedRead.reply({ player: episodePlayer('fresh') });
+    managedRead.reply({ player: episodePlayer('fresh', 'bedroom') });
+    await settled();
+    const expected = {
+      ...oldCover,
+      version: 'fresh',
+      url:
+        'http://melofon.home/music/api/v1/artwork/podcast%3Apodcast-1?v=fresh',
+    };
+    assertEquals(playerEpisodeCover(f.players.state.player), expected);
+    assertEquals(playerEpisodeCover(f.players.state.managed), expected);
+    assertEquals(f.players.state.selectedId, 'home');
+    assertEquals(f.calls.length, 0);
+    f.players.dispose();
+  });
+}
+
+for (const episodeLane of ['selected', 'managed'] as const) {
+  Deno.test(`Web player podcast covers invalidate the ${episodeLane} episode independently`, async () => {
+    const f = await setup(
+      episodeLane === 'selected' ? episodePlayer('old') : testPlayer(),
+    );
+    const managed = f.players.showManaged('bedroom');
+    f.take('/players/bedroom').reply({
+      player: episodeLane === 'managed'
+        ? episodePlayer('old', 'bedroom')
+        : testPlayer({ id: 'bedroom' }),
+    });
+    await managed;
+    f.change({ podcasts: { ids: '*', aspects: [] } });
+    const id = episodeLane === 'selected' ? 'home' : 'bedroom';
+    f.take(`/players/${id}`).reply({ player: episodePlayer('fresh', id) });
+    await settled();
+    assertEquals(
+      playerEpisodeCover(
+        episodeLane === 'selected'
+          ? f.players.state.player
+          : f.players.state.managed,
+      )?.version,
+      'fresh',
+    );
+    assertEquals(f.calls.length, 0);
+    f.players.dispose();
+  });
+}
+
+Deno.test('Web player podcast covers do not read song, web, null or absent views', async () => {
+  const f = await setup();
+  const media = episodePlayer('unused').current!;
+  const currents: PlayerDetails['current'][] = [
+    null,
+    {
+      ...media,
+      kind: 'song',
+      song: {
+        id: 'song-1',
+        title: 'Song',
+        label: 'Song',
+        albumId: null,
+        albumName: null,
+        albumLabel: null,
+        artistId: null,
+        artistName: null,
+        artistLabel: '',
+        durationMs: 1000,
+        isVideo: false,
+        streamUrl: '/stream/song-1',
+        hlsUrl: null,
+      },
+    },
+    ...(['station', 'url'] as const).map((kind) => ({
+      ...media,
+      kind,
+      media: {
+        title: 'Web',
+        artistName: null,
+        durationMs: null,
+        mode: 'live' as const,
+        isSeekable: false,
+        streamTitle: null,
+      },
+    })),
+  ];
+  for (const current of currents) {
+    const refresh = f.players.refreshDetail();
+    await f.reply(testPlayer({ current }));
+    await refresh;
+    const managed = f.players.showManaged('bedroom');
+    f.take('/players/bedroom').reply({
+      player: testPlayer({ id: 'bedroom', current }),
+    });
+    await managed;
+    f.change({ podcasts: { ids: '*', aspects: [] } });
+    assertEquals(f.calls.length, 0);
+    f.players.closeManaged();
+  }
+  f.players.reset();
+  f.change({ podcasts: { ids: '*', aspects: [] } });
+  assertEquals(f.calls.length, 0);
+  f.players.dispose();
+});
+
+for (const transition of ['selection', 'reset', 'session'] as const) {
+  Deno.test(`Web player podcast covers discard selected and managed refreshes after ${transition}`, async () => {
+    const f = await setup(episodePlayer('old'));
+    const list = f.players.refresh();
+    f.take('/players').reply({
+      players: [
+        episodePlayer('old'),
+        episodePlayer('new-selection', 'kitchen'),
+      ],
+    });
+    await settled();
+    await f.reply(episodePlayer('old'));
+    await list;
+    const managed = f.players.showManaged('bedroom');
+    f.take('/players/bedroom').reply({
+      player: episodePlayer('old', 'bedroom'),
+    });
+    await managed;
+    f.change({ podcasts: { ids: '*', aspects: [] } });
+    const staleSelected = f.take(detail);
+    const staleManaged = f.take('/players/bedroom');
+    if (transition === 'selection') {
+      f.players.select('kitchen');
+      const switched = f.players.showManaged('office');
+      f.take('/players/kitchen').reply({
+        player: episodePlayer('new-selection', 'kitchen'),
+      });
+      f.take('/players/office').reply({
+        player: episodePlayer('new-selection', 'office'),
+      });
+      await switched;
+    } else {
+      if (transition === 'session') f.api.advanceGeneration();
+      f.players.reset();
+    }
+    assertEquals(staleSelected.options.signal?.aborted, true);
+    assertEquals(staleManaged.options.signal?.aborted, true);
+    staleSelected.reply({ player: episodePlayer('stale') });
+    staleManaged.reply({ player: episodePlayer('stale', 'bedroom') });
+    await settled();
+    const expected = transition === 'selection' ? 'new-selection' : undefined;
+    assertEquals(playerEpisodeCover(f.players.state.player)?.version, expected);
+    assertEquals(
+      playerEpisodeCover(f.players.state.managed)?.version,
+      expected,
+    );
+    assertEquals(f.players.state.error, null);
+    assertEquals(f.players.state.managedError, null);
+    assertEquals(f.calls.length, 0);
+    f.players.dispose();
+  });
+}
+
+Deno.test('Web player podcast covers keep newer payloads when superseded reads finish last', async () => {
+  const f = await setup(episodePlayer('old'));
+  const managed = f.players.showManaged('bedroom');
+  f.take('/players/bedroom').reply({ player: episodePlayer('old', 'bedroom') });
+  await managed;
+  f.change({ podcasts: { ids: ['podcast-1'], aspects: [] } });
+  const oldSelected = f.take(detail);
+  const oldManaged = f.take('/players/bedroom');
+  f.change({ podcasts: { ids: '*', aspects: [] } });
+  const newSelected = f.take(detail);
+  const newManaged = f.take('/players/bedroom');
+  assertEquals(oldSelected.options.signal?.aborted, true);
+  assertEquals(oldManaged.options.signal?.aborted, true);
+  newSelected.reply({ player: episodePlayer('latest') });
+  newManaged.reply({ player: episodePlayer('latest', 'bedroom') });
+  await settled();
+  oldSelected.reply({ player: episodePlayer('stale') });
+  oldManaged.reply({ player: episodePlayer('stale', 'bedroom') });
+  await settled();
+  assertEquals(playerEpisodeCover(f.players.state.player)?.version, 'latest');
+  assertEquals(playerEpisodeCover(f.players.state.managed)?.version, 'latest');
+  assertEquals(f.calls.length, 0);
+  f.players.dispose();
+});
+
+Deno.test('Web player podcast covers cannot read or publish across a session generation', async () => {
+  const f = await setup(episodePlayer('old'));
+  const managed = f.players.showManaged('bedroom');
+  f.take('/players/bedroom').reply({ player: episodePlayer('old', 'bedroom') });
+  await managed;
+  f.change({ podcasts: { ids: '*', aspects: [] } });
+  const staleSelected = f.take(detail);
+  const staleManaged = f.take('/players/bedroom');
+  f.api.advanceGeneration();
+  f.change({ podcasts: { ids: '*', aspects: [] } });
+  assertEquals(f.calls.length, 0);
+  staleSelected.reject(new Error('Previous session failed'));
+  staleManaged.reply({ player: episodePlayer('stale', 'bedroom') });
+  await settled();
+  assertEquals(playerEpisodeCover(f.players.state.player)?.version, 'old');
+  assertEquals(playerEpisodeCover(f.players.state.managed)?.version, 'old');
+  assertEquals(f.players.state.error, null);
+  assertEquals(f.players.state.managedError, null);
+  f.players.dispose();
 });
 
 Deno.test('Web player modes and seek use exact payloads and independent capabilities', async () => {

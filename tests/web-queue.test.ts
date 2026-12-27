@@ -441,6 +441,187 @@ Deno.test('Web queue reads an episode cover from its episode, never a station', 
   assertEquals(fixture.calls.length, 0);
 });
 
+function episodeRow(
+  version: string,
+  position = 2,
+): Extract<QueueItem, { kind: 'episode' }> {
+  return {
+    entryId: `episode-${position}`,
+    position,
+    reference: { kind: 'episode', id: 'episode-1' },
+    kind: 'episode',
+    episode: {
+      id: 'episode-1',
+      podcastId: 'podcast-1',
+      title: 'Episode',
+      podcastTitle: 'Podcast',
+      durationMs: 1000,
+      artwork: {
+        url: `/music/api/v1/artwork/podcast%3Apodcast-1?v=${version}`,
+        version,
+        width: null,
+        height: null,
+        thumbHash: null,
+        dominantColor: null,
+      },
+    },
+  };
+}
+
+function queueEpisodeCover(page: QueuePage | null) {
+  const row = page?.items.find((item) => item.kind === 'episode');
+  return row?.kind === 'episode' ? row.episode.artwork : null;
+}
+
+for (const ids of [['podcast-1'], '*'] satisfies (string[] | '*')[]) {
+  Deno.test(`Web queue podcast covers refresh the whole retained window for ${ids}`, async () => {
+    const f = queueFixture();
+    const shown = f.queue.show('home');
+    const initial = page(null);
+    f.take(first).reply(initial);
+    await shown;
+    const more = f.queue.more();
+    const later = `${path}?view=upNext&offset=2`;
+    const tail = {
+      ...initial,
+      offset: 2,
+      items: [episodeRow('old', 4), episodeRow('old', 5)],
+    };
+    f.take(later).reply(tail);
+    await more;
+    const oldCover = queueEpisodeCover(f.queue.state.page);
+    assertEquals(oldCover?.version, 'old');
+    f.change({});
+    assertEquals(f.calls.length, 0);
+    f.change({ podcasts: { ids, aspects: [] } });
+    f.take(first).reply(initial);
+    await settled();
+    assertEquals(queueEpisodeCover(f.queue.state.page), oldCover);
+    f.take(later).reply({
+      ...tail,
+      items: [episodeRow('fresh', 4), episodeRow('fresh', 5)],
+    });
+    await settled();
+    assertEquals(f.queue.state.page?.items.length, 4);
+    assertEquals(queueEpisodeCover(f.queue.state.page), {
+      ...oldCover,
+      version: 'fresh',
+      url:
+        'http://melofon.home/music/api/v1/artwork/podcast%3Apodcast-1?v=fresh',
+    });
+    assertEquals(f.calls.length, 0);
+    f.queue.dispose();
+  });
+}
+
+Deno.test('Web queue podcast covers do not read absent, pending, empty or song/web-only views', async () => {
+  const f = queueFixture();
+  const change = () => f.change({ podcasts: { ids: '*', aspects: [] } });
+  change();
+  assertEquals(f.calls.length, 0);
+  const shown = f.queue.show('home');
+  const pending = f.take(first);
+  change();
+  assertEquals(f.calls.length, 0);
+  pending.reply(page(null));
+  await shown;
+  change();
+  assertEquals(f.calls.length, 0);
+  for (const kind of ['station', 'url'] as const) {
+    const refresh = f.queue.refresh();
+    f.take(first).reply({
+      ...page(null),
+      total: 1,
+      items: [{
+        entryId: kind,
+        position: 0,
+        kind,
+        reference: kind === 'station'
+          ? { kind, id: 'station-1' }
+          : { kind, url: 'http://radio.test/live' },
+        media: {
+          title: 'Web',
+          artistName: null,
+          durationMs: null,
+          mode: 'live',
+          isSeekable: false,
+          streamTitle: null,
+        },
+      }],
+    });
+    await refresh;
+    change();
+    assertEquals(f.calls.length, 0);
+  }
+  const refresh = f.queue.refresh();
+  f.take(first).reply({ ...page(null), items: [], total: 0 });
+  await refresh;
+  change();
+  assertEquals(f.calls.length, 0);
+  const episode = f.queue.refresh();
+  f.take(first).reply({ ...page(null), items: [episodeRow('old')], total: 1 });
+  await episode;
+  f.queue.show(null);
+  change();
+  assertEquals(f.calls.length, 0);
+  f.queue.dispose();
+});
+
+for (const transition of ['selection', 'hidden', 'session'] as const) {
+  Deno.test(`Web queue podcast covers discard a refresh after ${transition} changes`, async () => {
+    const f = queueFixture();
+    const initial = { ...page(null), items: [episodeRow('old')], total: 1 };
+    const shown = f.queue.show('home');
+    f.take(first).reply(initial);
+    await shown;
+    f.change({ podcasts: { ids: '*', aspects: [] } });
+    const stale = f.take(first);
+    if (transition === 'hidden') {
+      f.queue.show(null);
+      assertEquals(stale.options.signal?.aborted, true);
+    } else {
+      if (transition === 'session') f.api.advanceGeneration();
+      const id = transition === 'selection' ? 'kitchen' : 'home';
+      const switched = f.queue.show(id);
+      assertEquals(stale.options.signal?.aborted, true);
+      f.take(`/players/${id}/queue?view=upNext&offset=0`).reply({
+        ...initial,
+        items: [episodeRow('new-selection')],
+      });
+      await switched;
+    }
+    stale.reply({ ...initial, items: [episodeRow('stale')] });
+    await settled();
+    assertEquals(
+      queueEpisodeCover(f.queue.state.page)?.version ?? null,
+      transition === 'hidden' ? null : 'new-selection',
+    );
+    assertEquals(f.queue.state.error, null);
+    assertEquals(f.calls.length, 0);
+    f.queue.dispose();
+  });
+}
+
+Deno.test('Web queue podcast covers keep the newest invalidation result', async () => {
+  const f = queueFixture();
+  const initial = { ...page(null), items: [episodeRow('old')], total: 1 };
+  const shown = f.queue.show('home');
+  f.take(first).reply(initial);
+  await shown;
+  f.change({ podcasts: { ids: ['podcast-1'], aspects: [] } });
+  const stale = f.take(first);
+  f.change({ podcasts: { ids: '*', aspects: [] } });
+  const latest = f.take(first);
+  assertEquals(stale.options.signal?.aborted, true);
+  latest.reply({ ...initial, items: [episodeRow('latest')] });
+  await settled();
+  stale.reply({ ...initial, items: [episodeRow('stale')] });
+  await settled();
+  assertEquals(queueEpisodeCover(f.queue.state.page)?.version, 'latest');
+  assertEquals(f.calls.length, 0);
+  f.queue.dispose();
+});
+
 for (
   const [kind, path, key, changes] of [
     ['song', '/songs/1', 'song', {
