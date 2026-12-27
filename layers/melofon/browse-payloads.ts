@@ -20,7 +20,7 @@ import type { Folder, Library as LibraryPayload } from '#protocol/catalog.ts';
 import type { Sent } from '#protocol/compatibility.ts';
 import type { Video } from '#protocol/video.ts';
 import { artworkFacts } from './artwork-facts.ts';
-import { songMediaUrls } from './media-urls.ts';
+import { episodeStreamUrl, songMediaUrls } from './media-urls.ts';
 import { instantMs } from './time.ts';
 import { loadPersonal, personalPayload } from './personal.ts';
 
@@ -112,7 +112,7 @@ export function browseArtwork(
     },
     async episode(episode: PodcastEpisode): Promise<Sent<wire.Episode>> {
       return {
-        ...episodeSummary(episode),
+        ...episodeSummary(episode, await mediaPrefix()),
         artwork: await artwork({ kind: 'podcast', id: episode.channelId }),
       };
     },
@@ -134,6 +134,7 @@ export function podcastSummary(
 
 export function episodeSummary(
   episode: PodcastEpisode,
+  prefix: string,
 ): Omit<Sent<wire.Episode>, 'artwork'> {
   return {
     id: episode.id,
@@ -145,6 +146,10 @@ export function episodeSummary(
       ? null
       : Math.round(episode.duration * 1000),
     status: episode.status,
+    // Not derived from status: an older copy outlives a failed replacement.
+    streamUrl: episode.streamId === undefined
+      ? null
+      : episodeStreamUrl(episode.id, prefix),
   };
 }
 

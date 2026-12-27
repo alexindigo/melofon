@@ -64,6 +64,7 @@ export type ApiFeature =
   | 'speaker-transfer-precondition'
   | 'speaker-pair-cancel'
   | 'library-upload'
+  | 'podcast-episode-stream'
   | 'cleanup-files'
   | 'queue-play-entry';
 
@@ -440,6 +441,8 @@ export interface Episode {
   durationMs: number | null;
   status: 'new' | 'downloading' | 'completed' | 'error' | 'deleted' | 'skipped';
   artwork: Artwork | null;
+  /** Null without a playable copy; absent without podcast-episode-stream. */
+  streamUrl?: string | null;
 }
 
 export type PlaybackState = 'starting' | 'playing' | 'paused' | 'stopped';
