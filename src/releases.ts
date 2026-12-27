@@ -5,9 +5,19 @@ export function createReleaseSet() {
     name: string;
     phase: number;
     run: () => void | Promise<void>;
+    cancel?: () => void;
     work?: Promise<void>;
   };
   const entries = new Map<string, Entry>();
+  const cancelFailures = new Map<string, unknown>();
+  const stop = new AbortController();
+  function cancelEntry(entry: Entry) {
+    try {
+      entry.cancel?.();
+    } catch (error) {
+      cancelFailures.set(entry.name, error);
+    }
+  }
   const release = (entry: Entry) => {
     if (!entry.work) {
       entry.work = Promise.resolve().then(entry.run).then(() => {
@@ -19,11 +29,30 @@ export function createReleaseSet() {
     return entry.work;
   };
   return {
-    add(name: string, run: () => void | Promise<void>, phase = 0) {
+    /** `cancel` stops work that can be repeated. It never waits. */
+    add(
+      name: string,
+      run: () => void | Promise<void>,
+      phase = 0,
+      cancel?: () => void,
+    ) {
       if (entries.has(name)) throw new Error(`Release already owned: ${name}`);
-      entries.set(name, { name, run, phase });
+      const entry = { name, run, phase, cancel };
+      entries.set(name, entry);
+      if (stop.signal.aborted) cancelEntry(entry);
     },
     pending: () => [...entries.keys()],
+    /** Aborted by `cancel`, for an owner that waits before it can be added. */
+    stopping: stop.signal,
+    /** Cancel every owner's work in one step, so that no release waits for work
+     * that only a later release would cancel. Call before `release`, which
+     * reports an owner that failed to cancel. */
+    cancel() {
+      if (stop.signal.aborted) return;
+      stop.abort();
+      const owned = [...entries.values()].sort((a, b) => a.phase - b.phase);
+      for (const entry of owned) cancelEntry(entry);
+    },
     /** Lower phases release first; independent siblings all settle. Successful
      * records disappear, failed ones remain owned with their original action. */
     async release(names: Iterable<string> = entries.keys()) {
@@ -33,6 +62,11 @@ export function createReleaseSet() {
       });
       const released: string[] = [];
       const failed: { name: string; error: unknown }[] = [];
+      for (const { name } of selected) {
+        if (!cancelFailures.has(name)) continue;
+        failed.push({ name, error: cancelFailures.get(name) });
+        cancelFailures.delete(name);
+      }
       const phases = [...new Set(selected.map((entry) => entry.phase))].sort((
         a,
         b,

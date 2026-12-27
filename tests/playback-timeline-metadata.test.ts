@@ -162,12 +162,15 @@ function test(name: string, fn: () => Promise<void>) {
 
 async function naturalMarkers(timingReplyDelayMs: number) {
   const parts = [timelinePcm(4410 + 137), timelinePcm(44100 + 19, 2)];
+  // Each source stays current until it has been read, however late that is.
+  const read = [1, 2].map(() => Promise.withResolvers<void>());
   const f = await nativeHttpFixture({
     pcm: parts[0],
     additionalPcm: [parts[1]],
     titles: ['Marker A', 'Marker B'],
     metadata: true,
     receiver: { timingReplyDelayMs },
+    completionPublication: (source) => read[Number(source) - 1].promise,
   });
   let socket: WebSocket | undefined;
   try {
@@ -195,11 +198,7 @@ async function naturalMarkers(timingReplyDelayMs: number) {
       () => !!f.key && f.key.target === BigInt(parts[1].length / 4),
     );
     assertEquals((await c.current()).current.entryId, String(entries[0].id));
-    assertEquals(
-      text(f.receiver.sessions[0]),
-      [],
-      'read-ahead never publishes receiver metadata',
-    );
+    read[0].resolve();
     await timelineUntil(
       'B publicly scheduled',
       async () =>
@@ -207,6 +206,7 @@ async function naturalMarkers(timingReplyDelayMs: number) {
     );
     assertEquals((await f.own('/player')).item_id, entries[1].id);
     assertEquals((await c.current()).current.song.title, 'Marker B');
+    read[1].resolve();
     await timelineUntil(
       'B receiver marker',
       () =>
@@ -235,6 +235,10 @@ async function naturalMarkers(timingReplyDelayMs: number) {
         ) !== undefined,
     );
     const replay = renderScheduledAudio(session, f.receiver.nowMs());
+    // Read-ahead never publishes receiver metadata: no marker precedes its frame.
+    for (const message of text(session)) {
+      assertMarkerNotEarly(session, replay, epoch, message);
+    }
     const earliest = assertMarkerNotEarly(session, replay, epoch, b);
     // The same timestamp arriving early must fail the same oracle. A correct
     // RTP-Info header is not evidence of on-time publication.
@@ -264,6 +268,7 @@ async function naturalMarkers(timingReplyDelayMs: number) {
     );
     await timelineLibraryProof();
   } finally {
+    for (const { resolve } of read) resolve();
     socket?.close();
     await f.close();
   }

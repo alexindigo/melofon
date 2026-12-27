@@ -3,7 +3,11 @@ import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { browseQuery } from '#melofon/browse.ts';
 import { core } from '#melofon/errors.ts';
 import { fields } from '#melofon/input.ts';
-import { lyricsSelection, proposalPayload } from '#melofon/proposals.ts';
+import {
+  fieldSelection,
+  lyricsSelection,
+  proposalPayload,
+} from '#melofon/proposals.ts';
 
 export const allowEmptyJsonBody = true;
 
@@ -12,7 +16,8 @@ export default async function acceptProposal(
   context: HatContext,
 ) {
   browseQuery(request);
-  const selection = lyricsSelection(fields(context, ['lyricsEntries']));
+  const body = fields(context, ['lyricsEntries', 'fields']);
+  const selection = { ...lyricsSelection(body), ...fieldSelection(body) };
   const proposal = await core(() =>
     context.app.decisions.accept(request.params.id, selection)
   );

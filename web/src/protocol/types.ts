@@ -58,12 +58,15 @@ export type ApiFeature =
   | 'admin-users-delete'
   | 'proposals'
   | 'proposal-publication-status'
+  | 'tag-fixes'
   | 'songs-batch'
   | 'queue-move-relative'
   | 'speaker-transfer-precondition'
   | 'speaker-pair-cancel'
   | 'library-upload'
-  | 'podcast-episode-stream';
+  | 'podcast-episode-stream'
+  | 'cleanup-files'
+  | 'queue-play-entry';
 
 /** Names this contract defines. Received lists stay open: ignore the rest. */
 export type ApiRight =

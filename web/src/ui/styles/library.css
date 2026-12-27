@@ -349,15 +349,17 @@
     min-block-size: var(--control-size);
     border: 1px solid var(--border-control);
     border-radius: var(--radius-control);
+    background: var(--bg-canvas);
     padding-inline: var(--space-2);
   }
   .song-table {
     inline-size: 100%;
-    table-layout: fixed;
     border-collapse: collapse;
   }
+  /* Titles ask for no width, so they evenly share what the other columns leave. */
   .song-table :is(th, td) {
     text-align: start;
+    max-inline-size: 0;
     padding: var(--space-2);
     overflow: hidden;
     white-space: nowrap;
@@ -368,12 +370,16 @@
   }
   .song-table :is(th, td).song-time {
     inline-size: 5em;
+    max-inline-size: none;
   }
+  /* A table cell never gets narrower than its buttons. */
   .song-table :is(th, td):last-child {
-    inline-size: calc(var(--control-size) * 2 + var(--space-2) * 3);
+    inline-size: 1px;
+    max-inline-size: none;
   }
   .song-table:has(th:nth-child(6)) :is(th, td):first-child {
     inline-size: 4em;
+    max-inline-size: none;
   }
   .song-table tr.is-playing {
     background: var(--bg-row-active);
@@ -386,6 +392,9 @@
   @container library (width < 30rem) {
     .song-table .song-time {
       display: none;
+    }
+    .song-actions {
+      flex-wrap: wrap;
     }
     .media-summary {
       gap: var(--space-2);
@@ -404,6 +413,7 @@
     padding-inline: 12px;
     border: 1px solid var(--border-control);
     border-radius: var(--radius-control);
+    background: var(--bg-canvas);
   }
   @container library (width >= 1120px) {
     .album-card,

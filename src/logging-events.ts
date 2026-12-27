@@ -68,6 +68,12 @@ export interface EventFacts {
     phase: 'startup' | 'upload' | 'close';
     code: string;
   } & ErrorFacts;
+  cleanup_file_failed: { code: string; reason?: string };
+  cleanup_foreign_objects: { count: number };
+  cleanup_file_storage_failed: {
+    phase: 'startup' | 'request' | 'close';
+    code: string;
+  };
   scan_complete: {
     files: number;
     skipped: number;
@@ -77,6 +83,7 @@ export interface EventFacts {
   scan_skipped: { path: string } & ErrorFacts;
   scan_fingerprint_failed: { path: string } & ErrorFacts;
   scan_tags_failed: { path: string } & ErrorFacts;
+  scan_cleanup_failed: { path: string; kind: 'read' | 'parse' } & ErrorFacts;
   scan_failed: ErrorFacts;
   lookup_request: { plugin: string; host: string; status: string | number };
   lookup_lifecycle: {
@@ -332,6 +339,24 @@ export const events: Record<EventId, EventDefinition> = {
     'Library upload cleanup deferred',
     'library phase code error',
   ),
+  cleanup_file_failed: definition(
+    'cleanup-files',
+    'info',
+    'File cleanup refused',
+    'code reason',
+  ),
+  cleanup_foreign_objects: definition(
+    'cleanup-files',
+    'info',
+    'Objects that Melofon did not create in its cleanup folder were left alone',
+    'count',
+  ),
+  cleanup_file_storage_failed: definition(
+    'cleanup-files',
+    'warn',
+    'Temporary files could not be removed; file cleanup is off until a restart removes them',
+    'phase code',
+  ),
   scan_skipped: definition(
     'scan',
     'warn',
@@ -406,6 +431,12 @@ export const events: Record<EventId, EventDefinition> = {
     'path error',
   ),
   scan_tags_failed: definition('scan', 'warn', 'Tags skipped', 'path error'),
+  scan_cleanup_failed: definition(
+    'scan',
+    'warn',
+    'Tag suggestions skipped',
+    'path kind error',
+  ),
   restore_complete: definition(
     'player',
     'info',

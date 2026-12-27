@@ -123,10 +123,12 @@ export function imageHeader(bytes: Uint8Array): ImageHeader | null {
   return null;
 }
 
-export function withinPixels(
-  header: ImageHeader | null,
+export function withinPixels<
+  T extends { width: number | null; height: number | null },
+>(
+  size: T | null,
   maxPixels: number,
-): header is ImageHeader {
-  return header !== null && header.width > 0 && header.height > 0 &&
-    header.width <= maxPixels / header.height;
+): size is T & { width: number; height: number } {
+  return size !== null && size.width !== null && size.height !== null &&
+    size.width > 0 && size.height > 0 && size.width <= maxPixels / size.height;
 }

@@ -45,6 +45,8 @@ export interface TimelineCompletion {
   readonly target: bigint;
   readonly revision: bigint;
   readonly status: 'pending' | 'complete' | 'canceled' | 'failed';
+  /** Exclusive stream frame at which this source ends. */
+  readonly transportEnd?: bigint;
   readonly attachments?: readonly {
     readonly attachment: bigint;
     readonly outcome:
@@ -55,7 +57,24 @@ export interface TimelineCompletion {
       | 'canceled';
     readonly excluded: boolean;
     readonly error: string;
+    readonly submittedFrames?: bigint;
+    readonly scheduledFrames?: bigint;
   }[];
+}
+/** Whether the stream presented this source to its end. A speaker which joined
+ * late never covers the whole source, so its receipt stays failed; the source is
+ * over all the same once a remaining speaker has played past its end. */
+export function reachedSourceEnd(receipt: TimelineCompletion): boolean {
+  if (receipt.status === 'complete') return true;
+  const { transportEnd, attachments } = receipt;
+  if (receipt.status !== 'failed' || !transportEnd || !attachments) {
+    return false;
+  }
+  return attachments.some((attachment) =>
+    !attachment.excluded && attachment.outcome === 'failed' &&
+    (attachment.submittedFrames ?? 0n) >= transportEnd &&
+    (attachment.scheduledFrames ?? 0n) >= transportEnd
+  );
 }
 /** The reader consumes an injected timeline port, not a protocol adapter. */
 export interface TimelineWriter {
@@ -324,7 +343,7 @@ export function createPlaybackTimeline() {
         receipt.streamId !== source.streamId ||
         receipt.epoch !== source.epoch ||
         receipt.source !== source.source || receipt.target !== record.target ||
-        receipt.revision !== record.revision || receipt.status !== 'complete'
+        receipt.revision !== record.revision || !reachedSourceEnd(receipt)
       ) return false;
       record.completed = true;
       return true;

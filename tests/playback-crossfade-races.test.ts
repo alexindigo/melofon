@@ -214,6 +214,7 @@ for (const phase of ['before', 'during', 'after'] as const) {
     const action of [
       'next',
       'previous',
+      'play entry',
       'restart',
       'seek',
       'stop',
@@ -267,6 +268,7 @@ for (const phase of ['before', 'during', 'after'] as const) {
         let index = primary, offset = 0;
         if (action === 'next') index++;
         if (action === 'previous') index = Math.max(0, primary - 1);
+        if (action === 'play entry') index = primary ? 0 : 2;
         if (action === 'seek') offset = 13230;
         const { oldSession, oldBoundary, cutoffIndex, epoch } = await gate.at(
           f,
@@ -291,7 +293,9 @@ for (const phase of ['before', 'during', 'after'] as const) {
             );
             const cutoffIndex = f.capturedCutoffs.length;
             if (action === 'clear') await c.remove();
-            else {
+            else if (action === 'play entry') {
+              await c.command('play', { entryId: String(entries[index].id) });
+            } else {
               await c.command(
                 action,
                 action === 'seek' ? { positionMs: 300 } : {},

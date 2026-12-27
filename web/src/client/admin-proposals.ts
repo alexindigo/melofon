@@ -1,12 +1,16 @@
 import type {
   Proposal as WireProposal,
   PublicationStatus,
+  TagField,
 } from '../protocol/admin.ts';
 import { hasFeature, hasRight } from '../protocol/capabilities.ts';
 import type { ApiResponse } from '../protocol/responses.ts';
-import type { ApiRight, JsonValue, Me } from '../protocol/types.ts';
+import type { ApiRight, JsonValue, Me, Song } from '../protocol/types.ts';
 import { resolveMediaUrl } from '../protocol/urls.ts';
 import type { ApiOptions } from './api.ts';
+import type { ProposalFilter } from './proposal-query.ts';
+import { createProposalReview } from './proposal-review.ts';
+import type { ProposalQuery } from './proposal-query.ts';
 import {
   createSettingsRead,
   requireAdmin,
@@ -81,7 +85,11 @@ function proposalImageUrl(proposal: WireProposal, responseUrl: string) {
   }
 }
 
-export function createAdminProposals(ports: SettingsPorts) {
+export function createAdminProposals(
+  ports: SettingsPorts & {
+    song?(id: string, signal?: AbortSignal): Promise<Song>;
+  },
+) {
   function resolveProposal(
     proposal: WireProposal,
     responseUrl: string,
@@ -100,47 +108,69 @@ export function createAdminProposals(ports: SettingsPorts) {
     return await ports.api.request<T>(path, options);
   }
 
-  function list(offset: number, openOnly: boolean) {
+  async function readPage(
+    offset: number,
+    openOnly: boolean,
+    filter: ProposalFilter = 'all',
+    signal?: AbortSignal,
+  ) {
     const params = new URLSearchParams({ offset: String(offset) });
     if (openOnly) params.set('state', 'open');
+    if (filter === 'covers' || filter === 'photos') {
+      params.set('kind', 'cover');
+      params.set('entityType', filter === 'covers' ? 'album' : 'artist');
+    }
+    if (filter === 'lyrics') params.set('kind', 'lyrics');
+    if (filter === 'tags') params.set('kind', 'fields');
+    const { data, url } = await request<
+      ApiResponse<'GET /admin/proposals'>
+    >(
+      `${root}?${params}`,
+      { signal },
+    );
+    return {
+      ...data,
+      proposals: data.proposals.map((item) => resolveProposal(item, url)),
+    };
+  }
+  function list(
+    offset: number,
+    openOnly: boolean,
+    filter: ProposalFilter = 'all',
+  ) {
     return createSettingsRead(
       ports,
-      async function read(signal) {
-        const { data, url } = await request<
-          ApiResponse<'GET /admin/proposals'>
-        >(
-          `${root}?${params}`,
-          { signal },
-        );
-        return {
-          ...data,
-          proposals: data.proposals.map((item) => resolveProposal(item, url)),
-        };
-      },
+      (signal) => readPage(offset, openOnly, filter, signal),
       (changes) => !!changes.proposals,
     );
   }
 
   const proposalPath = (id: string) => `${root}/${encodeURIComponent(id)}`;
+  async function readOne(id: string, signal?: AbortSignal) {
+    const { data, url } = await request<
+      ApiResponse<'GET /admin/proposals/{id}'>
+    >(
+      proposalPath(id),
+      { signal },
+    );
+    return resolveProposal(data.proposal, url);
+  }
   function detail(id: string) {
-    return createSettingsRead(ports, async function read(signal) {
-      const { data, url } = await request<
-        ApiResponse<'GET /admin/proposals/{id}'>
-      >(
-        proposalPath(id),
-        { signal },
-      );
-      return resolveProposal(data.proposal, url);
-    }, (changes) => {
-      const ids = changes.proposals?.ids;
-      return ids === '*' || !!ids?.includes(id);
-    });
+    return createSettingsRead(
+      ports,
+      (signal) => readOne(id, signal),
+      (changes) => {
+        const ids = changes.proposals?.ids;
+        return ids === '*' || !!ids?.includes(id);
+      },
+    );
   }
 
   async function decide(
     proposal: Proposal,
     decision: 'accept' | 'reject',
     lyricsEntries?: number[],
+    fields?: TagField[],
   ) {
     const { data, url } = await request<
       ApiResponse<
@@ -152,13 +182,56 @@ export function createAdminProposals(ports: SettingsPorts) {
       {
         method: 'POST',
         priority: 'interactive',
-        body:
-          proposal.kind === 'lyrics' && decision === 'accept' && lyricsEntries
-            ? { lyricsEntries }
-            : {},
+        body: proposal.kind === 'fields' && decision === 'accept' && fields
+          ? { fields }
+          : proposal.kind === 'lyrics' && decision === 'accept' && lyricsEntries
+          ? { lyricsEntries }
+          : {},
       },
     );
     return resolveProposal(data.proposal, url);
   }
-  return { list, detail, decide };
+  async function revert(id: string) {
+    requireAdmin(ports, proposalsRight(ports.account()), 'tag-fixes');
+    const { data, url } = await request<
+      ApiResponse<'POST /admin/proposals/{id}/revert'>
+    >(
+      `${proposalPath(id)}/revert`,
+      { method: 'POST', priority: 'interactive', body: {} },
+    );
+    return resolveProposal(data.proposal, url);
+  }
+  async function acceptBatch(ids: string[]) {
+    requireAdmin(ports, proposalsRight(ports.account()), 'tag-fixes');
+    const { data, url } = await request<
+      ApiResponse<'POST /admin/proposals/accept'>
+    >(
+      `${root}/accept`,
+      { method: 'POST', priority: 'interactive', body: { ids } },
+    );
+    return data.results.map((result) => ({
+      ...result,
+      proposal: result.proposal ? resolveProposal(result.proposal, url) : null,
+    }));
+  }
+  function review(
+    query: ProposalQuery,
+    id?: string,
+    focus?: (id: string) => void,
+  ) {
+    return createProposalReview(
+      {
+        ...ports,
+        readPage,
+        readOne,
+        decide,
+        revert,
+        acceptBatch,
+        focus,
+      },
+      query,
+      id,
+    );
+  }
+  return { list, detail, decide, revert, acceptBatch, review };
 }

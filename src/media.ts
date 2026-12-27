@@ -74,6 +74,7 @@ import { extname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { type Log, scopedLog } from './logging.ts';
 import { acquireHeartbeat } from './heartbeat.ts';
+import { holdDiagnostics, publicDiagnostic } from './private-diagnostics.ts';
 import {
   createReleaseSet,
   releaseOrThrow,
@@ -107,14 +108,36 @@ import {
 } from './video.ts';
 
 const ffmpegLevel = FFmpegLog.getLevel();
+const ffmpegMarkers = new Map<string, () => void>();
 FFmpegLog.setCallback(
-  (sourceLevel, payload) =>
+  (sourceLevel, payload) => {
+    const reached = ffmpegMarkers.get(payload.trim());
+    if (reached) return reached();
     scopedLog('media-native').event('dependency_ffmpeg', {
       sourceLevel,
-      payload,
-    }),
+      payload: publicDiagnostic(payload),
+    });
+  },
   { maxLevel: ffmpegLevel },
 );
+
+/** Read a private song without its tag names reaching the log. FFmpeg's
+ * messages arrive later but in order, so its own marker ends the hold. */
+export async function withPrivateDiagnostics<T>(
+  work: () => Promise<T>,
+): Promise<T> {
+  const release = holdDiagnostics();
+  try {
+    return await work();
+  } finally {
+    const marker = `private-diagnostics-${crypto.randomUUID()}`;
+    ffmpegMarkers.set(marker, () => {
+      ffmpegMarkers.delete(marker);
+      release();
+    });
+    FFmpegLog.log(ffmpegLevel, marker);
+  }
+}
 
 /** The audio codec as a format token ('mp3', 'aac', 'ogg', …) when known. */
 export type AudioCodecToken = string;

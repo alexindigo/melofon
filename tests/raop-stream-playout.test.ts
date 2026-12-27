@@ -15,6 +15,7 @@ import { startFakeRaop } from './helpers/fake-raop.ts';
 import { decodeReceiverAudio } from './helpers/raop-audio-consumer.ts';
 import {
   parseRtpInfo,
+  presentedAudio,
   renderScheduledAudio,
 } from './helpers/raop-scheduled-consumer.ts';
 
@@ -1823,6 +1824,197 @@ test('completion close cancels and joins admitted polls/waits before attachment 
     await assertRejects(() => stream.pollCompletion(identity), Error, 'closed');
     await assertRejects(() => stream.ackCompletion(identity), Error, 'closed');
     await libraryProof();
+  } finally {
+    await stream.close();
+    receiver.close();
+  }
+});
+
+for (const heldMs of [100, 1000]) {
+  const mode = `cutoff with the loop held ${heldMs} ms`;
+  test(`progress ${mode}`, async () => {
+    if (Deno.env.get('RAOP_PROGRESS_CASE') !== mode) {
+      return await progressChild(mode);
+    }
+    const faults = Deno.dlopen(
+      `${Deno.env.get('RAOP_PROGRESS_DIRECTORY')}/progress.so`,
+      {
+        raop_fi_hold_write: { parameters: ['u64'], result: 'void' },
+        raop_fi_write_held: { parameters: [], result: 'i32' },
+        raop_fi_release_write: { parameters: [], result: 'void' },
+      },
+    ).symbols;
+    const stream = createFfiStream();
+    const receiver = await startFakeRaop();
+    const attachment = stream.attach(() => {});
+    const feeding = append(stream, highSource, pcm(44100 * 8));
+    void feeding.catch(() => {}); // The cancel ends it early.
+    try {
+      await attachment.start(profile(receiver), item);
+      const epoch = stream.epoch;
+      const marker = {
+        epoch,
+        source: highSource,
+        sourceFrame: 0n,
+        originFrame: 0n,
+        durationFrames: 44100n * 8n,
+        title: 'Song',
+        artist: '',
+      };
+      // With a title showing, every tick reads the position for itself.
+      await until(
+        'the title is accepted',
+        async () => await stream.metadata(marker) === 'accepted',
+      );
+      await until(
+        'the song plays',
+        async () =>
+          (await stream.progress(epoch, highSource))!.sourceFrames > 22050n,
+      );
+      const shown = (await stream.progress(epoch, highSource))!;
+      faults.raop_fi_hold_write(stream.id);
+      await until('a tick is held', () => faults.raop_fi_write_held() === 1);
+      const canceling = stream.cancelSource(epoch, highSource);
+      await sleep(heldMs);
+      // The held tick finishes, and reads the position, before the cancel runs.
+      faults.raop_fi_release_write();
+      const { admittedNs, progress } = await canceling;
+      const presented = (admittedNs - shown.scheduleOriginNs) * 44100n /
+        1000000000n;
+      console.log(
+        `playout native library: cutoff ${
+          Number(progress!.sourceFrames - presented) * 1000 / 44100
+        } ms after the cancel, held ${heldMs} ms`,
+      );
+      assert(
+        progress!.sourceFrames <= presented + 1n,
+        `cutoff ${progress!.sourceFrames}, presented ${presented}`,
+      );
+      assert(progress!.sourceFrames >= shown.sourceFrames);
+      assert(
+        progress!.sourceFrames >= presented - 1n,
+        'nor does it lose what was presented before the cancel',
+      );
+    } finally {
+      faults.raop_fi_release_write();
+      await stream.close();
+      receiver.close();
+    }
+  });
+}
+
+for (
+  const joining of ['another', 'an encrypted', 'its only remaining'] as const
+) {
+  test(`the stream position survives ${joining} speaker joining`, async () => {
+    const stream = createFfiStream();
+    const first = await startFakeRaop();
+    const reply = Promise.withResolvers<void>();
+    let connecting = false;
+    const second = await startFakeRaop({
+      captureAudio: true,
+      captureWire: true,
+      recoverAudioGaps: true,
+      beforeRecordReply() {
+        connecting = true;
+        return reply.promise;
+      },
+    });
+    const original = stream.attach(() => {}), joined = stream.attach(() => {});
+    const bytes = pcm(44100 * 8, 67), total = BigInt(bytes.length / 4);
+    let shown = 0n;
+    const position = async () => {
+      const { sourceFrames } =
+        (await stream.progress(stream.epoch, highSource))!;
+      assert(sourceFrames >= shown, `fell from ${shown} to ${sourceFrames}`);
+      return shown = sourceFrames;
+    };
+    const plays = async (what: string, frames: bigint) => {
+      const from = await position();
+      await until(what, async () => await position() >= from + frames);
+    };
+    const feeding = append(stream, highSource, bytes);
+    void feeding.catch(() => {}); // Joined below; a failure ends the test first.
+    try {
+      await original.start(profile(first), item);
+      await plays('the first speaker plays', 44100n);
+      if (joining === 'its only remaining') await original.transport.close();
+      await joined.start({
+        ...profile(second),
+        encrypt: joining === 'an encrypted',
+        devtype: joining === 'an encrypted' ? 'other' : 'appletv',
+      }, item);
+      await until('the second speaker connects', async () => {
+        await position();
+        return connecting;
+      });
+      if (joining !== 'its only remaining') {
+        await plays('the first plays on meanwhile', 11025n);
+      }
+      reply.resolve();
+      await until(
+        'the second speaker plays',
+        async () =>
+          await position() > 0n &&
+          (await stream.progress(stream.epoch, highSource, joined.id))!
+              .sourceFrames > 4410n,
+      );
+      await plays('both keep one position', 22050n);
+      await feeding;
+      await stream.seal(stream.epoch, highSource, total);
+      await stream.endStream(stream.epoch, total);
+      await until('the song ends', async () => await position() === total);
+      const own = (await stream.progress(stream.epoch, highSource, joined.id))!;
+      assert(own.coverageStart > 44100n, 'the joiner missed the start');
+      assertEquals(own.sourceFrames, total - own.coverageStart);
+      await ranges(stream); // One continuous frame coordinate for the epoch.
+      if (joining !== 'an encrypted') {
+        const expected = bytes.subarray(Number(own.coverageStart) * 4);
+        const heard = await presentedAudio(
+          second.sessions[0],
+          () => second.nowMs(),
+          expected.length / 4,
+        );
+        assertEquals(heard.issues, []);
+        assertEquals(heard.pcm.subarray(0, expected.length), expected);
+      }
+      await libraryProof();
+    } finally {
+      reply.resolve();
+      await stream.close();
+      await feeding.catch(() => {});
+      first.close();
+      second.close();
+    }
+  });
+}
+
+test('a receiver whose first clock exchange stalls plays on time all the same', async () => {
+  const stream = createFfiStream();
+  const receiver = await startFakeRaop({
+    captureAudio: true,
+    captureWire: true,
+    timingReplyDelayMs: (exchange) => exchange === 1 ? 120 : 0,
+  });
+  const attachment = stream.attach(() => {});
+  const bytes = pcm(44100);
+  try {
+    await append(stream, highSource, bytes);
+    await stream.seal(stream.epoch, highSource, 44100n);
+    await stream.endStream(stream.epoch, 44100n);
+    await attachment.start(profile(receiver), item);
+    await until('the speaker connects', () => receiver.sessions.length > 0);
+    const heard = await presentedAudio(
+      receiver.sessions[0],
+      () => receiver.nowMs(),
+      44100,
+    );
+    assertEquals(heard.issues, []);
+    assertEquals(heard.pcm.subarray(0, bytes.length), bytes);
+    assert(
+      heard.clockUncertaintyMs! < 60,
+      `the stalled exchange set the clock: ${heard.clockUncertaintyMs} ms`,
+    );
   } finally {
     await stream.close();
     receiver.close();

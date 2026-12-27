@@ -1,7 +1,11 @@
 // Core and real lazy device owner -> shipping native timeline -> independent
 // scheduled UDP/ALAC consumer, including public position and command bookmarks.
 import { assert, assertEquals, assertRejects, assertThrows } from '@std/assert';
-import { createPlaybackTimeline } from '../src/playback-timeline.ts';
+import {
+  createPlaybackTimeline,
+  reachedSourceEnd,
+  type TimelineCompletion,
+} from '../src/playback-timeline.ts';
 import { createAirplayDevices } from '../src/boots/airplay-device.ts';
 import { createFfiStream, raopFfiInternals } from '../src/boots/raop-ffi.ts';
 import type {
@@ -1424,6 +1428,50 @@ test('core end authority requires its own sealed target and matching terminal co
   );
   timeline.retire(source);
   assertEquals(timeline.complete(source, result), false);
+});
+
+test('a source ends once a remaining speaker played past its end, not before', () => {
+  const timeline = createPlaybackTimeline(), source = timeline.begin(origin);
+  assert(timeline.seal(source, 353n));
+  const late = {
+    attachment: 2n,
+    outcome: 'failed' as const,
+    excluded: false,
+    error: 'transport',
+    submittedFrames: 704n,
+    scheduledFrames: 353n,
+  };
+  const receipt: TimelineCompletion = {
+    ...source,
+    target: 353n,
+    revision: 1n,
+    status: 'failed',
+    transportEnd: 353n,
+    attachments: [
+      { ...late, attachment: 1n, outcome: 'withdrawn', excluded: true },
+      late,
+    ],
+  };
+  const only = (change: Partial<typeof late>) => ({
+    ...receipt,
+    attachments: [{ ...late, ...change }],
+  });
+  for (
+    const lost of [
+      only({ scheduledFrames: 352n }),
+      only({ submittedFrames: 352n }),
+      only({ excluded: true }),
+      { ...receipt, attachments: [] },
+      { ...receipt, attachments: [receipt.attachments![0]] },
+      { ...receipt, transportEnd: 0n },
+      { ...receipt, status: 'canceled' as const },
+    ]
+  ) {
+    assertEquals(reachedSourceEnd(lost), false);
+    assertEquals(timeline.complete(source, lost), false);
+  }
+  assert(reachedSourceEnd(receipt));
+  assert(timeline.complete(source, receipt));
 });
 
 test('core commits the atomic old cutoff and rejects delayed old facts after repeat or seek', () => {

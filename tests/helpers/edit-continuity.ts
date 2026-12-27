@@ -29,6 +29,7 @@ export const EDITS = [
   'crossfade',
   'add speaker',
   'remove speaker',
+  'clear what comes next',
 ] as const;
 export const MOMENTS = ['before', 'during', 'after'] as const;
 export type Edit = typeof EDITS[number];
@@ -42,6 +43,7 @@ const CHANGES_NEXT = new Set<Edit>([
   'remove next',
   'repeat one',
   'shuffle',
+  'clear what comes next',
 ]);
 
 type Opened = { entryId: number; startMs: number };
@@ -90,24 +92,63 @@ function runAudio(run: Run, part: (entryId: number) => Uint8Array) {
   return { pcm, starts };
 }
 
-/** Real frames only: the songs never contain a zero frame, silence always. */
-function heardRuns(
-  sessions: Parameters<typeof renderScheduledAudio>[0][],
-  nowMs: number,
-) {
-  return sessions.flatMap((session) => {
-    const replay = renderScheduledAudio(session, nowMs);
-    assertEquals(replay.issues, []);
-    const epochs = new Map<number, Uint8Array[]>();
-    for (const range of replay.ranges) {
-      const words = new Uint32Array(range.pcm.slice().buffer);
-      const real = words.filter((word) => word !== 0);
-      if (!real.length) continue;
-      const parts = epochs.get(range.epoch) ?? [];
-      parts.push(new Uint8Array(real.buffer));
-      epochs.set(range.epoch, parts);
+type Heard = {
+  pcm: Uint8Array;
+  fromMs: number;
+  toMs: number;
+  /** How late this clock may run against the sender's. */
+  lateMs: number;
+};
+
+/** What a speaker played, one entry per uninterrupted run, on its own clock.
+ * Songs never contain a zero frame, silence always does. Silence before the
+ * first and after the last real frame is padding; any in between stays, so the
+ * run no longer equals the songs. A pause between two packets fails here. */
+export function heardRuns(
+  replays: Pick<
+    ReturnType<typeof renderScheduledAudio>,
+    'ranges' | 'issues' | 'clockUncertaintyMs'
+  >[],
+): Heard[] {
+  return replays.flatMap(({ ranges, issues, clockUncertaintyMs }) => {
+    assertEquals(issues, []);
+    const epochs = new Map<number, typeof ranges>();
+    for (const range of ranges) {
+      epochs.set(range.epoch, [...epochs.get(range.epoch) ?? [], range]);
     }
-    return [...epochs.values()].map(concatenate);
+    return [...epochs.values()].flatMap((run) => {
+      const pcm = concatenate(run.map((range) => range.pcm));
+      const words = new Uint32Array(pcm.buffer);
+      const from = words.findIndex((word) => word !== 0);
+      if (from < 0) return [];
+      const to = words.findLastIndex((word) => word !== 0) + 1;
+      // Each clock sample is off by at most the uncertainty, in either way.
+      const tolerance = 2 * (clockUncertaintyMs ?? 0) + 1000 / RATE;
+      let frame = 0, fromMs = 0, toMs = 0;
+      for (const [i, range] of run.entries()) {
+        const first = frame, previous = run[i - 1];
+        frame += range.frames;
+        if (previous && first > from && first < to) {
+          const pauseMs = range.atMs - previous.endMs;
+          assert(
+            pauseMs <= tolerance,
+            `silence of ${pauseMs} ms, ${first - from} frames into a run`,
+          );
+        }
+        if (first <= from && from < frame) {
+          fromMs = range.atMs + (from - first) * 1000 / RATE;
+        }
+        if (first < to && to <= frame) {
+          toMs = range.atMs + (to - first) * 1000 / RATE;
+        }
+      }
+      return [{
+        pcm: pcm.slice(from * 4, to * 4),
+        fromMs,
+        toMs,
+        lateMs: clockUncertaintyMs ?? 0,
+      }];
+    });
   });
 }
 
@@ -141,7 +182,7 @@ export async function editContinuity(
     /** The first song was started by Play, a later one by the song before. */
     song?: 'first' | 'later';
   },
-) {
+): Promise<{ silenceMs: number[] }> {
   const parts = Array.from(
     { length: 5 },
     (_, i) => timelinePcm(SONG_MS * RATE / 1000 + i * 37, i + 1),
@@ -200,6 +241,7 @@ export async function editContinuity(
     });
     const runsBefore = runs.length;
     const playedBefore = played.length;
+    const openedBefore = runs.reduce((n, run) => n + run.opened.length, 0);
     // Straight on the engine, in the turn which saw the moment: a slow request
     // could otherwise land after the song changed.
     const [first] = entries;
@@ -213,6 +255,7 @@ export async function editContinuity(
     if (edit === 'remove next') await playback.queueRemove(next.id);
     if (edit === 'remove later song') await playback.queueRemove(last.id);
     if (edit === 'clear') playback.queueClear();
+    if (edit === 'clear what comes next') await playback.queueClearUpcoming();
     if (edit === 'repeat one') await playback.setRepeat('single');
     if (edit === 'repeat all') await playback.setRepeat('all');
     if (edit === 'shuffle') await playback.setShuffle(true);
@@ -233,7 +276,7 @@ export async function editContinuity(
     }
     if (edit === 'clear') {
       assertEquals((await control.current()).state, 'stopped');
-      return;
+      return { silenceMs: [] };
     }
     const endless = repeating || edit === 'repeat one' ||
       edit === 'repeat all';
@@ -264,6 +307,25 @@ export async function editContinuity(
       following,
       'the edited order plays',
     );
+    if (edit === 'clear what comes next') {
+      assertEquals(played.slice(playedBefore), [], 'no cleared song plays');
+      const reopened = runs.slice(runsBefore).flatMap((run) => run.opened);
+      assertEquals(
+        reopened.filter(({ entryId }) => entryId !== current.id),
+        [],
+        'no cleared song is sent again',
+      );
+    }
+    if (edit === 'repeat one') {
+      const occurrences = runs.flatMap((run) => run.opened)
+        .slice(openedBefore).map(({ entryId }) => entryId);
+      assert(occurrences.length > 2, 'the song repeats');
+      assertEquals(
+        occurrences,
+        occurrences.map(() => current.id),
+        'only the current song repeats',
+      );
+    }
 
     const order = entries.map(({ id }) => id);
     const audio = runs.map((run, i) =>
@@ -292,10 +354,17 @@ export async function editContinuity(
     // The speaker which connects first hears a run from its first frame. A
     // slower one joins it and may miss only the start.
     const missed = audio.map(() => [] as number[]);
+    const silenceMs: number[] = [];
     for (const receiver of listeners) {
-      const heard = heardRuns(receiver.sessions, receiver.nowMs());
+      const heard = heardRuns(
+        receiver.sessions.map((session) =>
+          renderScheduledAudio(session, receiver.nowMs())
+        ),
+      );
       assertEquals(heard.length, audio.length, 'every run is heard');
-      for (const [i, pcm] of heard.entries()) {
+      for (const [i, { pcm, fromMs, lateMs }] of heard.entries()) {
+        // Reopening a song is audible. Report it; how long it takes is no test.
+        if (i) silenceMs.push(Math.round(fromMs - heard[i - 1].toMs));
         const start = heardFrom(pcm, audio[i].pcm);
         assert(
           start >= 0,
@@ -310,7 +379,8 @@ export async function editContinuity(
         const following = runs[i + 1]?.opened[0];
         if (!following) continue;
         const from = audio[i].starts.findLast((s) =>
-          s.entryId === following.entryId && s.frame < end
+          s.entryId === following.entryId &&
+          s.frame < end + lateMs * RATE / 1000
         );
         if (!from) {
           // The queue had already ended its input: an ordinary next start.
@@ -320,13 +390,14 @@ export async function editContinuity(
         }
         const heardMs = (end - from.frame) * 1000 / RATE;
         assert(
-          following.startMs <= heardMs + 1,
-          `nothing is skipped: heard ${heardMs} ms, reopened at ${following.startMs} ms`,
+          following.startMs <= heardMs + lateMs + 1,
+          `nothing is skipped: heard ${heardMs} ms, reopened at ` +
+            `${following.startMs} ms, clock up to ${lateMs} ms late`,
         );
       }
       if (!endless) {
         assertEquals(
-          missed.at(-1)!.at(-1)! + heard.at(-1)!.length / 4,
+          missed.at(-1)!.at(-1)! + heard.at(-1)!.pcm.length / 4,
           audio.at(-1)!.pcm.length / 4,
           'the queue is heard to its end',
         );
@@ -337,6 +408,7 @@ export async function editContinuity(
       audio.map(() => 0),
       'one speaker hears every run from its start',
     );
+    return { silenceMs };
   } finally {
     await f.close();
   }

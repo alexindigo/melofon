@@ -1,5 +1,53 @@
 # Changelog
 
+## [0.5.7] - 2026-12-26
+
+**Upgrade if music stops by itself, or if an idle server keeps a CPU core busy.** Coming from v0.3.0 to v0.5.5, also read the [0.5.6 notes](https://github.com/alexindigo/melofon/releases/tag/v0.5.6) first.
+
+### Playback and speakers (#118, #121, #125)
+
+- Changing what plays next in the last seconds of a song could silence the speakers while the app still said "playing". The music now goes on with the changed queue. This affects v0.3.0 and later.
+- A speaker that joins, drops out or comes back during a song no longer moves the shown position back, and Pause and restarts keep the right place.
+- Moving the music to another room during a song no longer disturbs the end of that song.
+- Playback goes on when the only speaker comes back at another network address.
+- Pause saves the position of the moment it was pressed, also on a busy server.
+
+### Less work when idle (#119)
+
+- An idle server with 6,000 songs used 17% of a CPU core and now uses 2%. Its memory grew by about 40 MB an hour and now grows by about 1.4 MB.
+- Lists and queues open with far fewer database queries: 32 instead of 359 for a list of 24 songs.
+
+### Tag cleanup (#110, #124)
+
+- Scans suggest fixes for titles from video downloads, repeated artist names, broken encodings and similar. Admins review them in Settings > Suggestions, for single fields or in batches. Files change only when a fix is accepted, and every accepted fix can be undone. `cleanup.suggestTagFixes` turns the suggestions off. Advertised as `tag-fixes`.
+- ID3v2.3 files with a slash in the artist or genre, such as AC/DC, can be written now. Before, they refused every change, including covers and lyrics.
+
+### Cleaning songs outside a library (#114)
+
+- Apps can send a song to the server and get it back with clean tags: `POST /api/v1/cleanup/suggestions` and `POST /api/v1/cleanup/files`. Nothing enters a library or stays on the server. For MP3, FLAC, M4A, OGG and OPUS, up to `cleanup.maxMegabytes`. Advertised as `cleanup-files`. The WebUI does not use this yet.
+
+### Faster stop (#126)
+
+- A stop no longer waits for radio stations and podcast hosts that don't answer, and it cancels a running library scan. Changes that are being saved are finished first, and an interrupted tag fix is completed at the next start.
+- A song or station that is still being added to a queue when the stop comes is not added, and the app gets an error.
+- A stop during startup ends it at once.
+
+### Library and display (#120, #123)
+
+- Uploads to storage without hard links are refused before the file is sent.
+- The buttons at the end of a song row are no longer cut off.
+
+### Known limits
+
+- Changing what plays next in the last 4 to 6 seconds of a song can cause about 2.5 seconds of silence, because the next song was already sent to the speakers.
+- After every start the server reads the whole library before it answers, which took 2 to 5 minutes with 6,000 songs on a busy machine. During a library scan the app can stop answering for a while. Checking artwork then keeps about half a CPU core busy for 10 to 25 minutes.
+- While a library scan saves its results, a stop still has to wait, for more than a minute with 6,000 songs. Use `docker stop -t 120 melofon`.
+- MP3 files with APEv2 or ID3v2.2 tags can't be changed yet. Suggested fixes for them are refused and the files stay as they are.
+- If a speaker change or queue edit cancels a Next that is still loading, playback stops after the tracks already prepared. Play continues from the next track.
+- A podcast host that keeps sending very small amounts of data can hold up other episode downloads until the size limit is reached or the episode is deleted.
+
+[Full changes since 0.5.6](https://github.com/alexindigo/melofon/compare/v0.5.6...v0.5.7)
+
 ## [0.5.6] - 2026-12-26
 
 **Upgrade now if you run v0.3.0 to v0.5.5.** If Melofon already fails to start with "Failure while replaying WAL file" after a kill or power cut, stop it, copy the whole data directory somewhere safe, then upgrade. Leave `melofon.duckdb` and `melofon.duckdb.wal` where they are: the new version opens them with everything that was saved. A write-ahead log that is really damaged can show the same message; upgrading does not repair that, so keep the copy.

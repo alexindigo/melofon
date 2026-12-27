@@ -13,13 +13,14 @@ import type {
 import type { Notify } from './notify.ts';
 import { type Log, scopedLog } from './logging.ts';
 import {
-  artistImagePaths,
   embeddedPictures as picturesFromMetadata,
   imageExtension,
   imageHash,
   isCoverFile,
   libraryImagesWritable,
+  listArtistImages,
 } from './images.ts';
+import type { ArtistFolder } from './store/artist-folders.ts';
 import type { LocalVersion } from './store/candidates.ts';
 import { createLyrics, type Lyrics, type LyricsSource } from './lyrics.ts';
 import {
@@ -33,7 +34,13 @@ import { createState, type State } from './state.ts';
 import { type VideoDetails, videoDetails } from './video.ts';
 import { trackDetailsFromTags } from './music-credits.ts';
 import { LibrarySourcesChanged } from './library-errors.ts';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
+import {
+  acquire,
+  AcquisitionError,
+  isCancelled,
+  isReadFailure,
+} from './acquisition.ts';
 import {
   covered,
   currentScanScopes,
@@ -48,6 +55,16 @@ import type { ScanMode, ScanProblem, ScanProblemKind } from './store/scan.ts';
 import type { LibraryFilter } from './store/catalog-sql.ts';
 import { LibraryError } from './library-errors.ts';
 import { createOperationScope } from './operations.ts';
+import {
+  CleanupAcquisitionError,
+  createCleanup,
+  textTagsFromMetadata,
+} from './cleanup.ts';
+import type { TextTags } from './cleanup-rules.ts';
+import {
+  FieldPublicationUnreadableError,
+  settleFieldPublication,
+} from './field-fixes.ts';
 import {
   createTagReader,
   declareTagSettings,
@@ -91,6 +108,22 @@ function pathKey(libraryId: string, rel: string): string {
 function statKey(stat: FileStat): string | null {
   const fields = [stat.dev, stat.ino, stat.size, stat.mtime_ms];
   return fields.some((n) => n === null) ? null : fields.join('/');
+}
+
+/** Albums whose folders are looked up in one slot. */
+const OBSERVED_ALBUMS = 500;
+type LocalVersions = { id: string; versions: LocalVersion[] };
+
+/** This is the scan's single tag/probe cache decision, also used to decide
+ * whether cleanup needs a new exact observation. Missing facts never hit. */
+export function scanFileFactsReusable(
+  mode: ScanMode,
+  stat: FileStat,
+  old: FileIn | undefined,
+): boolean {
+  const key = statKey(stat);
+  return mode === 'quick' && key !== null && !!old?.scanFacts &&
+    statKey(old.stat) === key;
 }
 
 /** Only successful acquisition for the complete current signature is reusable. */
@@ -176,6 +209,8 @@ export async function scanLibrary(
     ? { scopes: await currentScanScopes(selected.scopes, sources) }
     : await validateScanScope(selected, sources);
   const mode = options.mode ?? 'full';
+  const cleanup = createCleanup(store, options.state ?? createState(store));
+  const rereadFiles = new Set<FileIn>();
   const startedAt = options.startedAt ?? new Date().toISOString();
   const targets = scanTargets(scope, sources);
   const coverage: ScanCoverage = {
@@ -271,7 +306,78 @@ export async function scanLibrary(
   const embeddedPictures = new Map<FileIn, Omit<LocalVersion, 'origin'>[]>();
   const coverPictures = new Map<string, LocalVersion>();
   const songLyrics = new Map<FileIn, LyricsSource[]>();
+  const cleanupPreviews = new Map<string, TextTags>();
+  /** Folders whose cover could not be read: their albums keep what is stored. */
+  const unreadableCovers = new Set<string>();
   let skipped = 0;
+
+  const unread = new Set<string>();
+  /** A cancelled scan ends here instead: its reads fail for that reason only. */
+  function skipUnread(path: string, error: unknown) {
+    check();
+    if (isCancelled(error)) throw error;
+    if (unread.has(path)) return;
+    unread.add(path);
+    log.event('scan_skipped', { path, error });
+  }
+
+  /** Runs one album's, song's or artist's step after the catalog is saved. */
+  async function skipUnreadable(step: () => Promise<void>) {
+    try {
+      await step();
+    } catch (error) {
+      check();
+      if (!(error instanceof AcquisitionError)) throw error;
+      skipUnread(error.path, error.cause);
+    }
+  }
+
+  /** Lyrics that could not all be read are no answer: the song keeps its mark
+   * and its stored choices. */
+  async function observeLyrics(
+    file: FileIn,
+    old: FileIn | undefined,
+    embedded?: LyricsSource[],
+  ): Promise<LyricsSource[]> {
+    let complete = true;
+    const found = await lyrics.sources(
+      file.path,
+      embedded,
+      false,
+      lyricsLimit,
+      (path, error) => {
+        // The song itself: the walk leaves it out and keeps its earlier row.
+        if (path === file.path) throw error;
+        skipUnread(path, error);
+        complete = false;
+      },
+    );
+    file.hasLyrics = found.length > 0 || !complete && !!old?.hasLyrics;
+    if (complete) songLyrics.set(file, found);
+    return found;
+  }
+
+  async function artistPhotos(folder?: ArtistFolder): Promise<LocalVersion[]> {
+    if (!folder) return [];
+    const { directory, libraryId } = folder;
+    const root = sources.find((source) => source.id === libraryId)!.path;
+    const versions = new Map<string, LocalVersion>();
+    for (
+      const path of await acquire(directory, () => listArtistImages(directory))
+    ) {
+      const hash = await acquire(
+        path,
+        async () => await imageHash(await Deno.readFile(path)),
+      );
+      versions.set(hash, {
+        imageHash: hash,
+        imageExt: imageExtension(extOf(path).slice(1)),
+        libraryId,
+        origin: path.slice(root.length + 1),
+      });
+    }
+    return [...versions.values()];
+  }
 
   async function acquireFingerprint(
     abs: string,
@@ -305,6 +411,7 @@ export async function scanLibrary(
     }
   }
 
+  const lyricsLimit = await lyrics.maxBytes();
   for (const source of sources) {
     check();
     if (!coverage.libraries.includes(source.id)) continue;
@@ -346,10 +453,13 @@ export async function scanLibrary(
                 origin: rel,
               });
             } catch (error) {
+              check();
+              unreadableCovers.add(dirname(abs));
               if (
                 !(error instanceof Deno.errors.NotFound ||
                   error instanceof Deno.errors.PermissionDenied)
               ) throw error;
+              skipUnread(abs, error);
             }
             continue;
           }
@@ -362,7 +472,6 @@ export async function scanLibrary(
             dev: info?.dev ?? null,
             ino: info?.ino ?? null,
           };
-          const cacheKey = statKey(stat);
           const previous = byPath.get(pathKey(source.id, rel));
           if (!info) {
             problem(
@@ -375,10 +484,7 @@ export async function scanLibrary(
             continue;
           }
           const old = oldByPath.get(pathKey(source.id, rel));
-          if (
-            mode === 'quick' && cacheKey !== null && old?.scanFacts &&
-            statKey(old.stat) === cacheKey
-          ) {
+          if (scanFileFactsReusable(mode, stat, old)) {
             using _readable = await Deno.open(abs, { read: true });
             const audio = await acquireFingerprint(
               abs,
@@ -387,23 +493,18 @@ export async function scanLibrary(
               stat,
               previous,
             );
-            const file: FileIn = { ...old, ...audio, path: abs, stat };
-            if (old.video) {
+            const file: FileIn = { ...old!, ...audio, path: abs, stat };
+            if (old!.video) {
               file.video = await videoDetails(
                 abs,
-                old.video.audio,
-                old.video.subtitles,
+                old!.video.audio,
+                old!.video.subtitles,
               );
             }
             // File tags/probes are cached; sidecars and directory pictures are
             // independent filesystem inputs and must still be observed.
-            const localLyrics = await lyrics.sources(
-              abs,
-              old.scanFacts.embeddedLyrics,
-            );
-            file.hasLyrics = localLyrics.length > 0;
-            songLyrics.set(file, localLyrics);
-            embeddedPictures.set(file, old.scanFacts.pictures);
+            await observeLyrics(file, old, old!.scanFacts!.embeddedLyrics);
+            embeddedPictures.set(file, old!.scanFacts!.pictures);
             albumInputs.set(file, file.albumInput!);
             files.push(file);
             continue;
@@ -451,6 +552,7 @@ export async function scanLibrary(
             ) {
               throw new Error('unrecognized audio format');
             }
+            cleanupPreviews.set(abs, textTagsFromMetadata(meta));
             title = meta.common.title?.trim() || undefined;
             trackArtist = meta.common.artist?.trim() || undefined;
             albumName = meta.common.album?.trim() || undefined;
@@ -541,13 +643,11 @@ export async function scanLibrary(
             metadata,
             pictureHash: pictures[0]?.imageHash ?? null,
           };
-          const localLyrics = await lyrics.sources(abs);
+          const localLyrics = await observeLyrics(file, old);
           file.scanFacts = {
             pictures,
             embeddedLyrics: localLyrics.filter((s) => s.origin === 'embedded'),
           };
-          file.hasLyrics = localLyrics.length > 0;
-          songLyrics.set(file, localLyrics);
           embeddedPictures.set(file, pictures);
           albumInputs.set(file, {
             libraryId: source.id,
@@ -558,20 +658,13 @@ export async function scanLibrary(
             disc: discNo,
           });
           file.albumInput = albumInputs.get(file)!;
+          rereadFiles.add(file);
           files.push(file);
         } catch (error) {
           // Permission/mount races can happen after tags, while acquiring audio,
           // captions or lyrics too. Exclude the file at this one I/O boundary;
           // programming/service failures still fail the run atomically.
-          if (
-            !(error instanceof Deno.errors.PermissionDenied ||
-              error instanceof Deno.errors.NotFound ||
-              error instanceof Deno.errors.NotADirectory ||
-              ['EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'EIO', 'ESTALE']
-                .includes(
-                  (error as { code?: string }).code ?? '',
-                ))
-          ) throw error;
+          if (!isReadFailure(error)) throw error;
           problem(source.id, rel, 'tags_unreadable', error);
           skipped++;
         }
@@ -687,6 +780,7 @@ export async function scanLibrary(
     ...albumInputs.get(file)!,
     metadata: file.metadata,
   })));
+  const albumFiles = Map.groupBy(allFiles, (file) => file.albumId);
   report('publishing');
   const changedLibraries = await store.catalog.replaceCatalog({
     coverage,
@@ -700,16 +794,14 @@ export async function scanLibrary(
     })),
     albums: grouped.albums.map((album) => ({
       ...album,
-      metadata: albumMetadata(
-        allFiles.filter((file) => file.albumId === album.id),
-      ),
+      metadata: albumMetadata(albumFiles.get(album.id) ?? []),
     })),
     albumIdentities: grouped.identities,
     albumEvents: grouped.events,
     files,
     events,
     retainedIds: [...byId.keys()],
-  });
+  }, options.signal);
   // This invalidates only committed catalog facts, even if later candidate
   // acquisition fails or is cancelled. Revocation cannot undo the committed write.
   // Progress and legacy database/update events stay separate.
@@ -735,80 +827,167 @@ export async function scanLibrary(
     }
     picturesByAlbum.set(file.albumId!, versions);
   }
+  const coversByFolder = Map.groupBy(
+    [...coverPictures].map(([path, picture], order) => ({
+      folder: path.slice(0, path.lastIndexOf('/')),
+      picture,
+      order,
+    })),
+    ({ folder }) => folder,
+  );
+  // Local candidates are acquired only for completely observed albums.
+  // An excluded track's picture/lyrics facts are not an empty observation.
+  const partial = new Set(preserved.map((file) => file.albumId));
+  const observed = grouped.albums.filter(({ id }) =>
+    picturesByAlbum.has(id) && !partial.has(id)
+  );
+  const openCovers = await store.candidates.openLocal('cover', 'album');
   const writable = new Map<string, boolean>();
-  for (const album of grouped.albums) {
+  const albumVersions: LocalVersions[] = [];
+  for (let at = 0; at < observed.length; at += OBSERVED_ALBUMS) {
     check();
-    const versions = picturesByAlbum.get(album.id);
-    // Local candidates are acquired only for completely observed albums.
-    // An excluded track's picture/lyrics facts are not an empty observation.
-    if (!versions || preserved.some((f) => f.albumId === album.id)) continue;
-    const dirs = new Set(await store.catalog.albumCoverDirectories(album.id));
-    for (const [path, picture] of coverPictures) {
-      if (
-        dirs.has(path.slice(0, path.lastIndexOf('/'))) &&
-        !versions.has(picture.imageHash)
-      ) {
-        versions.set(picture.imageHash, picture);
-      }
-    }
-    if (versions.size > 1 && !writable.has(album.libraryId)) {
-      writable.set(
-        album.libraryId,
-        await libraryImagesWritable(
-          sources.find((s) => s.id === album.libraryId)!,
-        ),
+    const part = observed.slice(at, at + OBSERVED_ALBUMS);
+    const { albums: coverSources } = await store.catalog.coverSources({
+      songs: [],
+      albums: part.map(({ id }) => id),
+    });
+    for (const album of part) {
+      const versions = picturesByAlbum.get(album.id)!;
+      const folders = coverSources.get(album.id)?.directories ?? [];
+      // Without all of its covers an album is left out, like a partial one.
+      if (folders.some((folder) => unreadableCovers.has(folder))) continue;
+      const covers = folders.flatMap((folder) =>
+        coversByFolder.get(folder) ?? []
       );
+      for (
+        const { picture } of covers.sort((a, b) => a.order - b.order)
+      ) {
+        if (!versions.has(picture.imageHash)) {
+          versions.set(picture.imageHash, picture);
+        }
+      }
+      await skipUnreadable(async () => {
+        if (versions.size > 1 && !writable.has(album.libraryId)) {
+          const library = sources.find((s) => s.id === album.libraryId)!;
+          writable.set(
+            album.libraryId,
+            await acquire(library.path, () => libraryImagesWritable(library)),
+          );
+        }
+        const choices = versions.size > 1 && writable.get(album.libraryId)
+          ? [...versions.values()]
+          : [];
+        if (choices.length || openCovers.has(album.id)) {
+          albumVersions.push({ id: album.id, versions: choices });
+        }
+      });
     }
-    check();
-    await store.candidates.replaceLocal(
-      album.id,
-      versions.size > 1 && writable.get(album.libraryId)
-        ? [...versions.values()]
-        : [],
-    );
   }
+  check();
+  await store.candidates.reconcileLocal('cover', 'album', albumVersions);
+  // Before suggestions are compared with the files: a fix that failed late may
+  // be in its file, and is then not a stale suggestion but one to undo.
+  for (const id of await store.candidates.unsettledFieldPublications()) {
+    check();
+    try {
+      const outcome = await settleFieldPublication(store, id);
+      if (outcome === 'written' || outcome === 'unwritten') {
+        options.notify?.emit(['proposals'], { proposals: [id] }, 'admins');
+      }
+    } catch (error) {
+      check();
+      if (!(error instanceof FieldPublicationUnreadableError)) throw error;
+      log.event('scan_cleanup_failed', {
+        path: error.path,
+        kind: 'read',
+        error: error.cause,
+      });
+    }
+  }
+  const openFixes = await store.candidates.openFieldSongs();
+  const openLyrics = await store.candidates.openLocal('lyrics', 'song');
+  let songVersions: LocalVersions[] = [];
+  const reconcileLyrics = async () => {
+    const songs = songVersions;
+    songVersions = [];
+    await store.candidates.reconcileLocal('lyrics', 'song', songs);
+  };
   for (const file of files) {
     check();
-    await lyrics.reconcile(
-      file.id,
-      sources.find((source) => source.id === file.libraryId)!,
-      songLyrics.get(file) ?? [],
-    );
-  }
-  for (const artist of artists.values()) {
-    check();
+    // Without all of its lyrics a song is left out, so nothing stored is lost.
+    const localLyrics = songLyrics.get(file);
+    if (localLyrics) {
+      await skipUnreadable(async () => {
+        const versions = await lyrics.localVersions(
+          file.id,
+          sources.find((source) => source.id === file.libraryId)!,
+          localLyrics,
+        );
+        if (versions.length || openLyrics.has(file.id)) {
+          songVersions.push({ id: file.id, versions });
+        }
+      });
+    }
+    // Quick scans reuse unchanged file facts. Full scans also refresh cleanup
+    // after a setting/rule change; incomplete observations never withdraw it.
+    const preview = cleanupPreviews.get(file.path);
     if (
-      preserved.some((f) =>
-        f.artistId === artist.id ||
-        grouped.albums.some((a) =>
-          a.id === f.albumId && a.albumArtistId === artist.id
-        )
-      )
-    ) continue;
-    const folder = await store.catalog.artistFolder(artist.id);
-    const versions = new Map<string, LocalVersion>();
-    if (folder) {
-      for (const path of await artistImagePaths(folder.directory)) {
-        const imageHashValue = await imageHash(await Deno.readFile(path));
-        versions.set(imageHashValue, {
-          imageHash: imageHashValue,
-          imageExt: imageExtension(extOf(path).slice(1)),
-          libraryId: folder.libraryId,
-          origin: path.slice(
-            sources.find((source) => source.id === folder.libraryId)!.path
-              .length + 1,
-          ),
+      !file.isVideo && rereadFiles.has(file) &&
+      cleanup.concerns(file, preview, openFixes.has(file.id))
+    ) {
+      // Proposals are numbered in the order of the songs.
+      await reconcileLyrics();
+      let changed: string[];
+      try {
+        changed = await cleanup.reconcile(
+          file,
+          preview,
+          openFixes.has(file.id),
+        );
+      } catch (error) {
+        check();
+        if (!(error instanceof CleanupAcquisitionError)) throw error;
+        log.event('scan_cleanup_failed', {
+          path: file.path,
+          kind: error.kind,
+          error: error.cause,
         });
+        continue;
+      }
+      if (changed.length) {
+        options.notify?.emit(['proposals'], { proposals: changed }, 'admins');
       }
     }
-    check();
-    await store.candidates.replaceLocal(
-      artist.id,
-      versions.size > 1 ? [...versions.values()] : [],
-      'cover',
-      'artist',
-    );
   }
+  check();
+  await reconcileLyrics();
+  const withdrawn = await store.candidates.withdrawMissingFields();
+  if (withdrawn.length) {
+    options.notify?.emit(['proposals'], { proposals: withdrawn }, 'admins');
+  }
+  const partialArtists = new Set([
+    ...preserved.map((file) => file.artistId),
+    ...grouped.albums.filter(({ id }) => partial.has(id))
+      .map((album) => album.albumArtistId),
+  ]);
+  const artistFolders = await store.catalog.dedicatedArtistFolders();
+  const openPhotos = await store.candidates.openLocal('cover', 'artist');
+  const artistVersions: LocalVersions[] = [];
+  for (const artist of artists.values()) {
+    check();
+    if (partialArtists.has(artist.id)) continue;
+    await skipUnreadable(async () => {
+      const versions = await artistPhotos(artistFolders.get(artist.id));
+      if (versions.length > 1 || openPhotos.has(artist.id)) {
+        artistVersions.push({
+          id: artist.id,
+          versions: versions.length > 1 ? versions : [],
+        });
+      }
+    });
+  }
+  check();
+  await store.candidates.reconcileLocal('cover', 'artist', artistVersions);
   return {
     files: allFiles.length,
     skipped,
@@ -868,6 +1047,9 @@ export interface ScanService {
   start(
     options?: { afterCurrent?: boolean; ifRunning?: boolean },
   ): Promise<void>;
+  /** Stop scanning without waiting. Requests are still accepted, but the next
+   * start's full scan serves them. */
+  cancel(): void;
   /** Fence intake, cancel the scan and join admitted work and cleanup. */
   close(): Promise<void>;
 }
@@ -887,6 +1069,7 @@ export function createScan(
   const operations = createOperationScope('Scan');
   const state = opts?.state ?? createState(store);
   declareTagSettings(state);
+  createCleanup(store, state);
   state.declare('scan.problemListLimit', {
     type: 'integer',
     default: 1000,
@@ -907,6 +1090,11 @@ export function createScan(
   let queued: QueuedScan | null = null;
   let progress: ScanProgress | null = null;
   let active = false;
+  const stop = new AbortController();
+  function cancel() {
+    queued = null;
+    stop.abort();
+  }
   const enqueue = (request: QueuedScan) => {
     queued = queued
       ? {
@@ -919,7 +1107,8 @@ export function createScan(
   };
   const launch = (initial: QueuedScan): Promise<ScanCounts> => {
     if (pending !== null) return pending;
-    const launched = operations.run(async ({ signal }) => {
+    const launched = operations.run(async (operation) => {
+      const signal = AbortSignal.any([operation.signal, stop.signal]);
       try {
         // Preserve scan's deferred launch, not a scheduling policy in the scope.
         // The single-flight receipt is installed before traversal can begin.
@@ -1007,7 +1196,7 @@ export function createScan(
     return launched;
   };
   const run = (input: ScanRequest = {}): Promise<ScanCounts> => {
-    if (operations.closed) {
+    if (operations.closed || stop.signal.aborted) {
       return Promise.reject(new Error('Scan is closed'));
     }
     if (pending !== null) return pending;
@@ -1028,6 +1217,7 @@ export function createScan(
           await store.catalog.listLibraries(),
         );
         signal.throwIfAborted();
+        if (stop.signal.aborted) return;
         const request = { scope: validated, mode };
         if (pending !== null) enqueue(request);
         else {void launch(request).catch((error) =>
@@ -1067,6 +1257,7 @@ export function createScan(
     start(options = {}) {
       return operations.run(async ({ signal }) => {
         signal.throwIfAborted();
+        if (stop.signal.aborted) return;
         if (options.ifRunning && pending === null) return;
         if (options.afterCurrent && pending !== null) {
           enqueue({ mode: 'full', scope: {} });
@@ -1078,10 +1269,10 @@ export function createScan(
         }
       });
     },
+    cancel,
     close() {
-      const closing = operations.close();
-      queued = null;
-      return closing;
+      cancel();
+      return operations.close();
     },
   };
 }

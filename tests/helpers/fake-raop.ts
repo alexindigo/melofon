@@ -131,6 +131,8 @@ export interface FakeRaop {
   port: number;
   sessions: FakeRaopSession[];
   close(): void;
+  /** Lose every RTSP connection, as in a dropout. New ones are accepted. */
+  drop(): void;
   requestRetransmit(id: string, sequence?: number, target?: RaopEndpoint): void;
   requestTiming(id: string): void;
   /** Same clock as wire.atMs, for scheduled snapshots. */
@@ -159,7 +161,7 @@ export function startFakeRaop(
     /** Lossless raw scheduling evidence, separate from legacy arrival capture. */
     captureWire?: boolean;
     /** Delay receiver-side timing observation, preserving measured RTT bounds. */
-    timingReplyDelayMs?: number;
+    timingReplyDelayMs?: number | ((exchange: number) => number);
     refuseRecord?: () => boolean;
     digest?: { password: string; realm?: string };
     /** Test barrier for inspecting restored native input before fake rejection.
@@ -187,6 +189,7 @@ export function startFakeRaop(
   const respond = async (conn: Deno.TcpConn) => {
     const nonce = randomBytes(16).toString('hex');
     let recording = false;
+    let timingSentAt = 0;
     let nextAudioSequence: number | undefined;
     sessionSeq++;
     const session: FakeRaopSession = {
@@ -232,14 +235,32 @@ export function startFakeRaop(
     const timing = await bindUdp(({ data, peer, at }) => {
       const atMs = at - started;
       recordPeer(session.timingSenders, peer, atMs);
-      if (opts.timingReplyDelayMs) {
-        const timer = setTimeout(
-          () => capture('timing-reply', data, peer, timing, now()),
-          opts.timingReplyDelayMs,
-        );
-        sockets.push({ close: () => clearTimeout(timer) });
-      } else capture('timing-reply', data, peer, timing, atMs);
+      const delay = opts.timingReplyDelayMs;
+      const delayMs = typeof delay === 'function' ? delay(data[2]) : delay;
+      const receive = (at: number) => {
+        capture('timing-reply', data, peer, timing, at);
+        // A constant delay is this receiver's link: asking again won't help.
+        if (typeof delay !== 'number') measureClockAgain(at);
+      };
+      if (delayMs) later(() => receive(now()), delayMs);
+      else receive(atMs);
     });
+    function later(run: () => void, ms: number) {
+      const timer = setTimeout(run, ms);
+      sockets.push({ close: () => clearTimeout(timer) });
+    }
+    // One exchange while the host stands still would misplace the whole song by
+    // half of its round trip. Like a real receiver, ask again until one was
+    // quick, but only while everything sent (2 s ahead) has yet to play.
+    function measureClockAgain(repliedAt: number) {
+      if (
+        !opts.captureWire || repliedAt - timingSentAt <= 2 ||
+        repliedAt > (session.firstRtpAtMs ?? Infinity) + 1500
+      ) return;
+      later(() => {
+        if (session.closedAtMs === null) timingRequests.get(session.id)?.();
+      }, 50);
+    }
     const endpoint = (socket: ReceiverSocket) => socket.address();
     session.endpoints = {
       audio: endpoint(udp),
@@ -490,7 +511,7 @@ export function startFakeRaop(
             const request = new Uint8Array(32);
             const view = new DataView(request.buffer);
             request.set([0x80, 0xd2, ++timingSequence & 0xff, 0]);
-            const sentAt = now();
+            const sentAt = timingSentAt = now();
             // A receiver-local NTP clock with an arbitrary epoch. The consumer
             // measures the sender offset from the reply, not from process time.
             view.setUint32(24, 2208988800 + Math.floor(sentAt / 1000));
@@ -577,6 +598,13 @@ export function startFakeRaop(
       timingRequests.get(id)?.();
     },
     nowMs: now,
+    drop() {
+      for (const conn of conns.splice(0)) {
+        try {
+          conn.close();
+        } catch { /* already closed */ }
+      }
+    },
     close() {
       retransmits.clear();
       timingRequests.clear();

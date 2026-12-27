@@ -16,12 +16,15 @@ export const apiIdentity = {
     'admin-users-delete',
     'proposals',
     'proposal-publication-status',
+    'tag-fixes',
     'songs-batch',
     'queue-move-relative',
     'speaker-transfer-precondition',
     'speaker-pair-cancel',
     'library-upload',
     'podcast-episode-stream',
+    'cleanup-files',
+    'queue-play-entry',
   ],
 } satisfies { version: 1; features: ApiFeature[] };
 

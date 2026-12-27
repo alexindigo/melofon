@@ -60,12 +60,15 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
         'admin-users-delete',
         'proposals',
         'proposal-publication-status',
+        'tag-fixes',
         'songs-batch',
         'queue-move-relative',
         'speaker-transfer-precondition',
         'speaker-pair-cancel',
         'library-upload',
         'podcast-episode-stream',
+        'cleanup-files',
+        'queue-play-entry',
       ],
     });
     assertEquals(status.api, basic.api);

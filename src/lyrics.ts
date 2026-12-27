@@ -6,12 +6,13 @@ import type { IAudioMetadata, ILyricsTag } from 'music-metadata';
 import type { Store } from './store/index.ts';
 import { createState, type State } from './state.ts';
 import { imageHash, libraryImagesWritable } from './images.ts';
+import { acquire, isCancelled, isReadFailure } from './acquisition.ts';
 import { lyricsMetadata } from './lyrics-metadata.ts';
 import {
   parseLyricsEntries,
   parseLyricsEntry,
 } from './lookups/lyrics-values.ts';
-import type { Candidate } from './store/candidates.ts';
+import type { Candidate, LocalVersion } from './store/candidates.ts';
 
 export interface LyricsCue {
   start: number;
@@ -436,6 +437,11 @@ export function selectLyricsEntries(
   return uniqueLyricsEntries(entries.filter((_, index) => selected.has(index)));
 }
 
+/** Read, and not usable by the user's own limit: nothing is left to find out. */
+class OversizedSidecarError extends Error {
+  override name = 'OversizedSidecarError';
+}
+
 export async function lyricsSidecars(path: string): Promise<string[]> {
   const stem = basename(path, extname(path));
   const rank = ['elrc', 'lrc', 'txt'];
@@ -508,7 +514,9 @@ export async function readLyricsSidecar(
   if (stat.ino !== before.ino || stat.dev !== before.dev) {
     throw new Error('Lyrics changed before read');
   }
-  if (stat.size > limit) throw new Error('Sidecar exceeds lyrics.maxBytes');
+  if (stat.size > limit) {
+    throw new OversizedSidecarError('Sidecar exceeds lyrics.maxBytes');
+  }
   const bytes = new Uint8Array(stat.size);
   let at = 0;
   while (at < bytes.length) {
@@ -636,8 +644,12 @@ export function createLyrics(
     path: string,
     cachedEmbedded?: LyricsSource[],
     vocalLayers = false,
+    maximum?: number,
+    /** Told about every file that may hold lyrics but could not be read, so
+     * that a scan doesn't take it for a song without them. */
+    unreadable: (path: string, error: unknown) => void = () => {},
   ): Promise<LyricsSource[]> => {
-    const limit = await maxBytes();
+    const limit = maximum ?? await maxBytes();
     let embedded: LyricsSource[] = cachedEmbedded ?? [];
     try {
       if (cachedEmbedded === undefined) {
@@ -646,9 +658,15 @@ export function createLyrics(
           vocalLayers,
         );
       }
-    } catch { /* Unreadable/oversized tag is missing. */ }
+    } catch (error) { // Unreadable/oversized tag is missing.
+      if (isReadFailure(error) || isCancelled(error)) unreadable(path, error);
+    }
     const sides: LyricsSource[] = [];
-    for (const sidecar of await lyricsSidecars(path).catch(() => [])) {
+    const sidecars = await lyricsSidecars(path).catch((error) => {
+      unreadable(dirname(path), error);
+      return [];
+    });
+    for (const sidecar of sidecars) {
       try {
         const { bytes, entry } = await readLyricsSidecar(
           sidecar,
@@ -664,8 +682,12 @@ export function createLyrics(
             bytes: Buffer.from(bytes).toString('base64'),
           });
         }
-      } catch {
+      } catch (error) {
         /* Malformed, missing or unreadable: the next source can win. */
+        if (
+          !(error instanceof OversizedSidecarError ||
+            error instanceof Deno.errors.NotFound)
+        ) unreadable(sidecar, error);
       }
     }
     return [...embedded, ...sides];
@@ -724,16 +746,19 @@ export function createLyrics(
       }
       return null;
     },
-    async reconcile(
+    /** The texts between which someone has to choose, if there are several. */
+    async localVersions(
       songId: string,
       library: { id: string; path: string },
       all: LyricsSource[],
-    ) {
+    ): Promise<LocalVersion[]> {
+      if (all.length < 2) return [];
       const versions = new Map<string, LyricsSource>();
       for (const source of all) {
         versions.set(await lyricsHash(source.entry), source);
       }
-      const local = versions.size > 1 && await libraryImagesWritable(library)
+      return versions.size > 1 &&
+          await acquire(library.path, () => libraryImagesWritable(library))
         ? [...versions].map(([imageHash, source]) => ({
           imageHash,
           imageExt: 'lyrics',
@@ -744,7 +769,6 @@ export function createLyrics(
           details: { lyrics: source },
         }))
         : [];
-      await store.candidates.replaceLocal(songId, local, 'lyrics');
     },
   };
 }

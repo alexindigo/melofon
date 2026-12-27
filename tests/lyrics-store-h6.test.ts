@@ -4,6 +4,7 @@ import {
   assertNotEquals,
   assertRejects,
 } from '@std/assert';
+import type { LocalVersion } from '../src/store/candidates.ts';
 import { openStore } from '../src/store/index.ts';
 import { rawSql } from '../src/store/testing.ts';
 import {
@@ -314,10 +315,14 @@ Deno.test('H6 queued lyrics selection survives a scan that resolves the live con
       origin: 'kept',
       details,
     };
-    await store.candidates.replaceLocal('kept', [version], 'lyrics');
+    const keep = (versions: LocalVersion[]) =>
+      store.candidates.reconcileLocal('lyrics', 'song', [
+        { id: 'kept', versions },
+      ]);
+    await keep([version]);
     const [candidate] = await store.candidates.candidatesFor('song', 'kept');
     await store.candidates.accept(candidate.id);
-    await store.candidates.replaceLocal('kept', [{
+    await keep([{
       ...version,
       details: {
         lyrics: {
@@ -327,9 +332,9 @@ Deno.test('H6 queued lyrics selection survives a scan that resolves the live con
           },
         },
       },
-    }], 'lyrics');
+    }]);
     assertEquals((await store.candidates.byId(candidate.id))!.details, details);
-    await store.candidates.replaceLocal('kept', [], 'lyrics');
+    await keep([]);
     assertEquals((await store.candidates.byId(candidate.id))!.state, 'open');
     assertEquals((await store.lookups.stats('core.unify')).waiting, 1);
   } finally {

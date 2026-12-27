@@ -1,6 +1,11 @@
 import { ApiError, originGuidance } from '../protocol/errors.ts';
 import type { Clock } from './events.ts';
 import { createState, type StateFactory } from './state.ts';
+import {
+  formatProposalQuery,
+  parseProposalQuery,
+  type ProposalQuery,
+} from './proposal-query.ts';
 
 export const libraryViews = [
   'albums',
@@ -26,7 +31,12 @@ export type ShellRoute =
     section: 'radio' | 'playlists' | 'podcasts' | 'videos';
     id?: string;
   }
-  | { section: 'settings'; view?: string; id?: string }
+  | {
+    section: 'settings';
+    view?: string;
+    id?: string;
+    proposals?: ProposalQuery;
+  }
   | { section: 'search'; query: string }
   | { section: 'not-found' };
 
@@ -63,9 +73,14 @@ export function parseShellRoute(hash: string): ShellRoute {
     if (section === 'settings') {
       if (sub === undefined) return { section };
       if (id && detail !== '') {
+        const proposals = id === 'proposals' && query.length
+          ? {
+            proposals: parseProposalQuery(new URLSearchParams(query.join('?'))),
+          }
+          : {};
         return detail === undefined
-          ? { section, view: id }
-          : { section, view: id, id: decodeURIComponent(detail) };
+          ? { section, view: id, ...proposals }
+          : { section, view: id, id: decodeURIComponent(detail), ...proposals };
       }
     }
     if (detail === undefined) {
@@ -96,7 +111,11 @@ export function formatShellRoute(route: ShellRoute): string {
   if (route.section === 'settings') {
     const view = route.view ? `/${encodeURIComponent(route.view)}` : '';
     const detail = view && route.id ? `/${encodeURIComponent(route.id)}` : '';
-    return `#/settings${view}${detail}`;
+    return `#/settings${view}${detail}${
+      route.view === 'proposals' && route.proposals
+        ? formatProposalQuery(route.proposals)
+        : ''
+    }`;
   }
   if (
     route.section === 'library' && route.view === 'folders' && route.libraryId

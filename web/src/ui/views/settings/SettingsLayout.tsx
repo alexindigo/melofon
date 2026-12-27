@@ -33,7 +33,7 @@ const sections = [
   { id: 'plugins', title: 'Plugins', rights: ['admin.plugins'] },
   {
     id: 'proposals',
-    title: 'Proposals',
+    title: 'Suggestions',
     feature: proposalsFeature,
   },
   { id: 'hats', title: 'Protocol Hats', rights: ['admin.hats'] },

@@ -15,6 +15,7 @@ import { createLibraries } from '../src/libraries.ts';
 import { scanLibrary } from '../src/scan.ts';
 import { createLibrary } from '../src/library.ts';
 import { createArtwork } from '../src/artwork.ts';
+import { readDirect } from '../src/artwork-sources.ts';
 import { createAnnotation } from '../src/annotation.ts';
 import { createListens } from '../src/listens.ts';
 import { createDecisions } from '../src/decisions.ts';
@@ -307,7 +308,7 @@ Deno.test('collab artist photos prefer the dedicated folder, then the shared alb
     await s.state.set('artwork.maxSourceMegabytes', '1');
     await Deno.truncate(oversized, 2 * 1024 * 1024);
     assertEquals(
-      (await s.library.artistPhoto(alpha.id, 1024 * 1024))?.bytes,
+      (await s.library.artistPhoto(alpha.id, 1024 * 1024, readDirect))?.bytes,
       s.albumCover,
     );
     assertEquals(await dimensions(await s.cover(alpha.id)), [18, 12]);
@@ -399,7 +400,10 @@ Deno.test('collab artists cannot both show a shared lookup photo without an expl
     const [second] = await s.store.candidates.candidatesFor('artist', bravo.id);
     assertEquals(first.imageHash, second.imageHash);
     assertEquals(await servedHash(alpha.id), first.imageHash);
-    assertEquals(await s.library.artistPhoto(bravo.id), null);
+    assertEquals(
+      await s.library.artistPhoto(bravo.id, Infinity, readDirect),
+      null,
+    );
     assertNotEquals(await servedHash(bravo.id), first.imageHash);
     assertEquals(second.state, 'open');
     assertEquals(second.details.artistPhotoCollision, alpha.id);
@@ -415,7 +419,10 @@ Deno.test('collab artists cannot both show a shared lookup photo without an expl
     );
     assertEquals(third.imageHash, first.imageHash);
     assertEquals(third.details.artistPhotoCollision, alpha.id);
-    assertEquals(await s.library.artistPhoto(charlie.id), null);
+    assertEquals(
+      await s.library.artistPhoto(charlie.id, Infinity, readDirect),
+      null,
+    );
     assertNotEquals(await servedHash(charlie.id), first.imageHash);
 
     await s.decisions.accept(second.id);

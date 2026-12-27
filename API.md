@@ -92,7 +92,7 @@ Native JSON errors use `{code, message, details?}`. Branch on `code`, not
 the human-readable `message`. Each code has one HTTP status. Validation
 errors identify the input in `details.field`; for `unknown_field`, this
 is the unrecognized key. Other structured error data, including `limit`,
-`version`, `key` and `revisions`, also belongs under `details`. Malformed
+`version`, `key`, `reason` and `revisions`, also belongs under `details`. Malformed
 resource IDs in paths return 404 `not_found`, like IDs that do not exist.
 A method miss can include an `Allow` header. Media HTTP responses and
 embedded status diagnostics are not always API error envelopes.
@@ -114,7 +114,7 @@ embedded status diagnostics are not always API error envelopes.
 | `method_not_allowed`                                                                                                                                          | 405         | Method not available at this path.                                                                                          |
 | `name_conflict`                                                                                                                                               | 409         | Username or player name already in use.                                                                                     |
 | `file_exists`, `library_unavailable`, `library_read_only`                                                                                                     | 409         | Different bytes at the upload path, unavailable library/exclusive publication, or an unwritable library/destination folder. |
-| `upload_incomplete`                                                                                                                                           | 400         | Interrupted, empty or length/digest-mismatched library upload.                                                              |
+| `upload_incomplete`                                                                                                                                           | 400         | Interrupted, empty or length/digest-mismatched library upload or song to clean.                                             |
 | `last_admin`, `last_player`, `default_player`                                                                                                                 | 409         | Attempt to remove the last admin or delete the last or default player.                                                      |
 | `queue_limit`, `queue_conflict`                                                                                                                               | 409         | Queue capacity exceeded (`details.limit`) or stale edit (`details.version` is the current version).                         |
 | `playlist_conflict`                                                                                                                                           | 409         | Stale playlist edit (`details.version` is the current version); no change was applied.                                      |
@@ -128,16 +128,19 @@ embedded status diagnostics are not always API error envelopes.
 | `too_large`                                                                                                                                                   | 413         | Per-user preference quota or request, capability, artwork or upload size limit exceeded.                                    |
 | `unsupported_media_type`                                                                                                                                      | 415         | Expected `application/json`, or unsupported uploaded media.                                                                 |
 | `incompatible_media`                                                                                                                                          | 422         | No compatible stream, including an unavailable requested encoder.                                                           |
+| `cleanup_refused`                                                                                                                                             | 422         | The song cannot be cleaned safely; `details.reason` says why.                                                               |
 | `upgrade_required`                                                                                                                                            | 426         | The events route requires a WebSocket upgrade.                                                                              |
 | `too_many_attempts`                                                                                                                                           | 429         | Sign-in temporarily locked out; observe `Retry-After` when present.                                                         |
 | `too_many_streams`                                                                                                                                            | 429         | The session or server has reached its radio relay limit.                                                                    |
 | `too_many_uploads`                                                                                                                                            | 429         | The concurrent library upload limit has been reached.                                                                       |
-| `storage_full`                                                                                                                                                | 507         | The library has no space left for the upload.                                                                               |
+| `too_many_cleanup_files`                                                                                                                                      | 429         | The limit of songs being cleaned at the same time has been reached.                                                         |
+| `storage_full`                                                                                                                                                | 507         | The library, or the storage for songs being cleaned, has no space left for the file.                                        |
 | `internal_error`                                                                                                                                              | 500         | Unexpected error or media preparation failed.                                                                               |
 | `persistence_failed`                                                                                                                                          | 500         | Could not save speaker configuration.                                                                                       |
 | `secret_missing`, `secret_unavailable`, `invalid_ciphertext`, `unsupported_ciphertext`, `authentication_failed`                                               | 500         | Saved speaker credential configuration, encryption or recovery error.                                                       |
 | `source_unavailable`                                                                                                                                          | 502         | Station audio could not be opened for relay.                                                                                |
-| `closed`                                                                                                                                                      | 503         | Player registry closed.                                                                                                     |
+| `closed`                                                                                                                                                      | 503         | Player registry or file cleanup closed.                                                                                     |
+| `cleanup_unavailable`                                                                                                                                         | 503         | Storage for songs being cleaned is unsafe or cannot be used.                                                                |
 
 ### IDs, units and conditional requests
 
@@ -200,14 +203,18 @@ those routes are available at runtime.
 `library-upload` advertises admin-only raw media uploads to library paths.
 `podcast-episode-stream` advertises `Episode.streamUrl` and the episode stream
 route.
+`cleanup-files` advertises tag cleanup for songs outside a library.
 
 `"admin-users-delete"` advertises account deletion.
 `"proposals"` advertises lookup proposal review.
 `"proposal-publication-status"` advertises durable proposal publication status.
+`"tag-fixes"` advertises selected-field tag publication, exact undo and batch acceptance.
 `songs-batch` advertises batch lookup by song ID; `server.songsBatchMaxIds`
 in `GET /api/v1/server` gives the current request cap.
 `queue-move-relative` advertises relative queue moves and the current-entry
 precondition for positional moves.
+`queue-play-entry` advertises playing a named queue entry and clearing only
+what comes after the current one.
 
 ## Events
 
@@ -1887,6 +1894,18 @@ or `playback_cancelled`.
 **Signed in.** No body or JSON `{}`. Resume at the bookmark or start at the first
 queue item. An empty queue does not start playback. Emits `players` (`state`).
 
+With `queue-play-entry` advertised, JSON `{entryId: string}` plays that queue
+entry from its beginning, whether the player was playing, paused or stopped,
+also if the entry is already current. The queue order does not change. With
+`melofon` and `random` shuffle, `previous` returns to the entry that was
+current; otherwise it follows the queue order as always. With `random` the entry
+is also taken out of the picks already drawn, unless the queue has fewer than
+three entries.
+The ID names the entry wherever other clients have moved it, so there is no
+`expectedVersion`. A malformed ID gives `not_found`, an entry that is not in
+this queue (any more) `missing_entry`. A refused start changes nothing.
+A station that no longer exists is skipped, as with `next`.
+
 #### `POST /api/v1/players/{id}/pause`
 
 **Signed in.** No body or JSON `{}`. Pause, keeping the current item and position.
@@ -2172,6 +2191,22 @@ play with the successor can fail with the playback start errors above.
 **Signed in.** Clear the queue and stop playback, dropping the bookmark.
 No body; optional query `expectedVersion`. 204, no body. Emits `queue`
 and `players` (`state`).
+
+With `queue-play-entry` advertised, the query `after=current` removes only the
+entries after the current one, which stays playing, paused or stopped at its
+position. These are the entries `GET .../queue` lists after the current one with
+the default `view=upNext`. Emits `queue`. Without a current entry the whole
+queue is still to come, so it is cleared as without `after`. Any other value
+gives `invalid_field`.
+
+With `random` shuffle, entries that stand before the current one stay in the
+queue and can still be drawn, also if they were not played yet; with no other
+entry left the current one repeats. With repeat `all`, playback goes on with the
+entries that stay.
+
+If the next song was already sent to an AirPlay speaker, in the last seconds of
+the current one, it is withdrawn and the current song sent again from its
+position. That can be heard as a silence of about 2.5 seconds.
 
 Both copy commands below snapshot the whole queue on source `{id}` and
 leave the source's queue and playback alone. JSON `targetPlayerId` is a
@@ -2797,7 +2832,9 @@ without hard links (checked before the body is read): 409
 `library_unavailable`. So is a library whose folder is a symlink or was changed
 during the upload, and a target folder on another filesystem than the library root.
 Unwritable library/destination folder: 409 `library_read_only`. Interrupted,
-empty or length/digest-mismatched body: 400 `upload_incomplete`. A malformed
+empty or length/digest-mismatched body: 400 `upload_incomplete`. So is a body
+of which no byte arrives for `lookups.bodyIdleSeconds` (default 10); a slow
+upload that keeps sending is never cut off. A malformed
 digest header gives 400 `invalid_field` with `details.field: "Content-Digest"`.
 Exceeding `uploads.maxMegabytes` (default 4096 MiB) gives 413 `too_large`,
 including chunked bodies. Exceeding `uploads.maxConcurrent` (default 4)
@@ -3106,8 +3143,47 @@ the response that contains it. `details` contains source-specific evidence and p
 data. For lyrics, index `details.lyrics.entries` in its stored order, or use
 index 0 for a single local `details.lyrics.entry`.
 
+Local tag cleanup uses `kind: "fields"`, `source: "cleanup"`, and `confidence:
+"medium"`. These proposals never change listener labels or files on their own.
+`details.ruleVersion` identifies the rules; `details.fields` maps `title`,
+`artists`, `album`, `albumArtists`, `genre`, or `trackNumber` to
+`{before, after, reason}`. Values are exact ordered string arrays, or `null`
+for an absent tag, not catalog fallbacks. Track numbers retain their text form,
+including totals. `imageHash` identifies the field/before/after payload, not an
+image, and `imageExt` is `fields`.
+
+`cleanup.suggestTagFixes` defaults to `true`. Scans generate local suggestions
+without network access, including in read-only libraries. A quick scan checks
+new or changed audio files; a full scan also refreshes unchanged ones after
+settings or rules change. There is at most one open cleanup proposal per song;
+stale, unrequested proposals are withdrawn, also when the song left the library.
+Every edit that was rejected, undone, or left out of `fields` on accept stays
+rejected, even when the song's other tags change later.
+Aliases, music-video policies, inferred releases, spelling corrections, and
+transliteration are not cleanup rules.
+
+Only reversible fixes are offered. MP3, FLAC, Ogg and Opus fields with any
+present-empty value are excluded because the current writer cannot restore them;
+other fields still get suggestions. M4A retains empty values and is not excluded.
+If saving would drop any unrelated tag, publication fails without replacing the
+file. No change to a field outside the selection is authorized.
+
+Ordinary library titles retain capitalization, quotes, dots, numeric hashes,
+full-width punctuation, meaningful joiners and variation selectors. Broader
+download cleanup needs an original download-ID, official-video, resolution,
+handle or download-service marker. Even then, numeric hashes, leading hashtags,
+dotted initialisms and Roman numerals are protected. Filename hints never
+replace a present title. An artist is inferred only from an unambiguous
+`Artist - Title` pair with both tags missing, or when its title agrees with the
+existing title. Placeholders such as `Unknown Artist`, numbers and the album
+name are never taken for an artist, and a name with more than two parts is not
+split. Plain space-separated numbers need a leading zero before they can become
+track numbers, and so do numbers with three digits; a number already starting the
+title stays in the title. The artist stays in front of a title that names only a
+version (`Black Sabbath - Live`).
+
 When `proposal-publication-status` is advertised, `publication` reports the
-durable lyrics, cover art, or artist photo job for this proposal. `pending`
+durable fields, lyrics, cover art, or artist photo job for this proposal. `pending`
 covers queued, active, and retry-scheduled work; `attempts` is the number of
 attempts started for the current job and `updatedAtMs` is its last update time.
 `failed` is terminal, with error code `publication_failed`; the server logs
@@ -3137,7 +3213,13 @@ Deciding a proposal does not by itself remove its image.
 
 #### `POST /api/v1/admin/proposals/{id}/accept`
 
-**Admin.** Send no body, `{}`, or for lyrics `{lyricsEntries: number[]}`.
+**Admin.** Send no body, `{}`, for lyrics `{lyricsEntries: number[]}`, or for
+tag fixes `{fields: TagField[]}`. `TagField` is `title`, `artists`, `album`,
+`albumArtists`, `genre`, or `trackNumber`. Omit `fields` to choose all proposed
+fields. A selection is nonempty, distinct, and limited to that proposal's
+fields; invalid selections return 400 `invalid_field` with field `fields`.
+Field selections cannot be used on lyrics or cover proposals, or combined with
+`lyricsEntries`.
 Omit `lyricsEntries` to select the whole proposal. A selection must be a
 nonempty array of distinct zero-based indexes in range. Publication preserves
 proposal order, regardless of the order of the supplied indexes. Invalid
@@ -3155,11 +3237,63 @@ After terminal failure, a new accept can queue another job. Terminal failure
 emits an admin `proposals` invalidation for the accepted proposal ID (the
 returned ID when accepting a subset).
 
+Tag fixes keep their proposal ID and record `details.selectedFields`. They stay
+`open` until the verified file write succeeds, then become `accepted`. Each
+chosen field must still have its exact `before` values, otherwise 409
+`proposal_changed`; unselected edits, including accepted covers or lyrics, do
+not invalidate the fix. Read-only libraries return 409 `library_read_only`
+before queuing anything. The job resolves the kept song ID, not a saved path,
+and requests a quick folder scan after publication. Song/album identity and
+personal data survive that scan. A job fails at once, without the usual retries,
+when the chosen tags have changed, the song has left the library, its path is now
+a link, a folder or outside the library, or saving would alter anything else in
+the file; the file then stays as it was. A missing file is
+tried again, because the job follows the song after the next scan. If the file
+can't be read, accepting returns 409 `library_unavailable`. After a failure another `fields` selection
+is allowed unless the file may already have been replaced.
+
+#### `POST /api/v1/admin/proposals/{id}/revert`
+
+**Admin.** With `tag-fixes`, send no body or `{}` to undo a published fields
+proposal. Returns 200 `{proposal: Proposal}` with pending publication. There is
+no expiry. The chosen fields must still have the accepted values, otherwise
+409 `proposal_changed`. Pending publication returns 409 `publication_pending`.
+The durable job restores only the selected original values, including absence
+and supported empty tags, then marks the proposal `rejected` and requests a
+quick scan. A later unrelated edit survives. A failed undo keeps the accepted
+state and reports failed publication; retry this same route.
+
+MP3 edits clear only the selected legacy ID3v1 slots so stale fallback cannot
+resurrect removed values. Undo restores their exact original bytes and selected
+ID3v2 frames into the current file, not a whole-file backup. Unselected legacy
+slots, audio, cover, lyrics, totals, other properties and unknown frames are
+preserved.
+
+#### `POST /api/v1/admin/proposals/accept`
+
+**Admin.** With `tag-fixes`, send `{ids: string[]}` with 1 to 200 proposal IDs.
+Returns 200 `{results: {id, proposal: Proposal | null, error:
+{code, message} | null}[]}` in request order. Each ID is independently accepted
+with all its fields; one error does not prevent later results. A successful
+result is a queue receipt, not proof of completed publication.
+
 #### `POST /api/v1/admin/proposals/{id}/reject`
 
 **Admin.** Send no body or `{}`. Returns 200 `{proposal: Proposal}` with state
 `rejected`. Does not queue publication. Unknown ID: 404 `not_found`. Emits
 `proposals` and a catalog invalidation.
+
+A fields proposal with pending publication cannot be rejected (409
+`publication_pending`). Use `revert` to undo an accepted fields proposal;
+`reject` on one returns 409 `proposal_changed` rather than discarding its undo
+receipt.
+
+A publication can fail after the file was replaced. The next scan, a rejection
+or an undo then looks at the file. If it has the new values, the proposal becomes
+`accepted` and can be undone; the rejection is refused with 409
+`proposal_applied`. An undo that had worked after all is reported as `rejected`. If it has the earlier values, the proposal is an ordinary
+failed one. If it can't be read, a rejection returns 409 `library_unavailable`.
+Scans never withdraw a proposal before this is known.
 
 ```ts
 type Hat = {
@@ -3258,6 +3392,108 @@ filters or paging. 200 `text/plain; charset=utf-8`, with
 **Admin.** Clear the in-memory log, leaving already emitted output and
 the sequence counter intact. No JSON body. 204 with no body; no event.
 
+### Songs outside a library
+
+Available with `cleanup-files`. Ask for suggestions first, then send only the
+songs with accepted changes.
+
+#### `POST /api/v1/cleanup/suggestions`
+
+Any signed-in user can request suggestions without sending audio. JSON body:
+`{songs: [{ref, fileName, tags}]}`, with 1 to 500 songs. `tags` supplies all six
+keys: `title`, `artists`, `album`, `albumArtists`, `genre`, `trackNumber`.
+Each value is `null` (absent) or a nonempty array of strings. Values remain
+exact, including empty strings, ordering, duplicates, whitespace and slashes.
+Unknown keys are refused. Each string/ref is at most 4096 UTF-8 bytes,
+well-formed Unicode without control characters. Refs may be empty or duplicated.
+The filename is nonempty, at most 255 UTF-8 bytes, not `.` or `..`, and has
+no slash, backslash or controls.
+
+Returns 200 `{suggestions: [{ref, fields}], ruleVersion}`, in request order,
+including `fields: {}` when nothing changes. Each field fix is
+`{before, after, reason}`. Reasons are `transport_characters`, `title_cleanup`,
+`filename`, `youtube_category` or `encoding_roundtrip`. Rules are the same as
+library cleanup. Empty-before eligibility uses the advertised filename format;
+only M4A/MP4 can restore empty values, and WAV gets no suggestions because its
+tags cannot be written safely yet. The file writer is still authoritative.
+`cleanup.suggestTagFixes` does not suppress an explicit request.
+
+The JSON byte cap is `melofon.jsonMaxBytes`, including chunked bodies.
+Responses use `Cache-Control: private, no-store`. No files, proposals, events,
+catalog entries or saved suggestions are created. Validation uses structural
+field paths, never private values. Errors: 400 `invalid_field`/`unknown_field`/
+`not_json`, 401 `unauthenticated`, 403 `origin`, 413 `too_large`, 415
+`unsupported_media_type`.
+
+#### `POST /api/v1/cleanup/files?name={fileName}`
+
+Any signed-in user can send one song with the changes to make and get the
+cleaned file back in the same response. The body is the raw media file, not
+JSON or multipart data; `Content-Type: application/octet-stream` is suitable.
+`name` follows the filename rules above and needs one of the extensions listed
+for library uploads. It only selects the format. Percent-encode it as UTF-8;
+invalid UTF-8 is refused.
+
+The required `Melofon-Cleanup` header is unpadded base64url of UTF-8 JSON, at
+most 16384 bytes before encoding:
+
+```ts
+{ before: {title: [" Artist - Song "]}, after: {title: ["Song"]} }
+```
+
+`before` and `after` name the same fields, one or more of the six above, and at
+least one value changes. Values follow the same rules as in suggestions. `before`
+holds the exact values in the file. `after` can differ from a suggestion.
+Optional `Content-Digest: sha-256=:<base64>:` verifies the complete body.
+`Content-Length`, when sent, must match the received byte count.
+
+Returns 200 with the complete file and these headers:
+
+| Header                            | Value                                             |
+| --------------------------------- | ------------------------------------------------- |
+| `Content-Type`                    | `application/octet-stream`                        |
+| `Content-Length`                  | Size of the returned file                         |
+| `Content-Digest`                  | `sha-256=:<base64>:` of the returned file         |
+| `Melofon-Cleanup-Audio-Unchanged` | `true`: the audio is the same as in the sent file |
+| `Cache-Control`                   | `private, no-store`                               |
+
+Check the size and digest before replacing the original: a transfer that fails
+after the headers can only end early. Changes are written with the same checks
+as for library songs: a file whose audio or other tags would change is refused,
+never returned. WAV files are currently always refused by those checks.
+
+The song does not enter a library and creates no proposal or event. While it is
+being cleaned it is in a private folder below the data directory, under a random
+name. It is removed before the first byte is returned, or when the request fails
+or the server stops. Startup removes what a killed server left.
+
+Nothing is read from the body before these checks: `name`, the header, a known
+size, the number of songs being cleaned and free space for twice the file, or for
+twice `cleanup.maxMegabytes` without a `Content-Length`. A song counts towards
+`cleanup.maxConcurrent` until its response has ended.
+
+Read the response without long pauses. If the server cannot send any more of it
+for 30 times `lookups.bodyIdleSeconds` (5 minutes by default), it gives up the
+song and its place. The client then gets fewer bytes than `Content-Length`, and
+has to send the song again.
+
+| Status and code              | Cause                                                                                                                                                                  |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400 `invalid_field`          | Invalid `name`, header or change; `details.field` is `name`, `Melofon-Cleanup`, `before`, `after`, a field such as `after.title`, `Content-Length` or `Content-Digest` |
+| 400 `unknown_field`          | Unknown query parameter, or unknown key in the header                                                                                                                  |
+| 400 `upload_incomplete`      | Missing, empty, interrupted or length/digest-mismatched body, or no byte of it for `lookups.bodyIdleSeconds` (default 10); slow sending is never cut off               |
+| 413 `too_large`              | File, header or value over its limit                                                                                                                                   |
+| 415 `unsupported_media_type` | Unsupported extension, or a file without audio                                                                                                                         |
+| 422 `cleanup_refused`        | See the reasons below                                                                                                                                                  |
+| 429 `too_many_cleanup_files` | `cleanup.maxConcurrent` songs are being cleaned                                                                                                                        |
+| 503 `cleanup_unavailable`    | Unsafe or unusable storage, or a temporary file that could not be removed                                                                                              |
+| 503 `closed`                 | The server is shutting down                                                                                                                                            |
+| 507 `storage_full`           | Not enough free space                                                                                                                                                  |
+
+`details.reason` of `cleanup_refused` is `before_mismatch` (the file has other
+values than `before`), `no_audio_fingerprint` (its audio cannot be verified) or
+`writer_refused` (the changes cannot be written without losing something).
+
 ## Settings
 
 Only admins can change these settings through `PATCH /api/v1/admin/settings`.
@@ -3314,6 +3550,8 @@ empty array. Reset an override with `value: null`.
 | `scan.problemListLimit`        | integer 1-1000                                              | 1000                                                                   | Maximum scan problems retained in the recent problem list.                                            |
 | `uploads.maxMegabytes`         | integer >= 1                                                | 4096                                                                   | Maximum library upload size in MiB, including streaming bodies.                                       |
 | `uploads.maxConcurrent`        | integer >= 1                                                | 4                                                                      | Concurrent admitted library uploads.                                                                  |
+| `cleanup.maxMegabytes`         | integer >= 1                                                | 1024                                                                   | Maximum size in MiB of a song sent for cleanup, including streaming bodies.                           |
+| `cleanup.maxConcurrent`        | integer >= 1                                                | 2                                                                      | Songs being cleaned at the same time, including responses still being sent.                           |
 | `scan.progressIntervalMs`      | integer 1000-2147483647                                     | 1000                                                                   | Interval in ms for scan progress reporting.                                                           |
 | `artwork.jpegQuality`          | integer 1-100                                               | 75                                                                     | Quality used when encoding artwork renditions.                                                        |
 | `artwork.maxSourceMegabytes`   | number >= 0                                                 | 20                                                                     | Source artwork size cap in MiB.                                                                       |
@@ -3399,7 +3637,7 @@ down, with a minimum of 2.
 | `net.streamBodyIdleSeconds`      | number 0.001-600                      | 10                                                                     | Maximum idle wait for demanded outbound stream body data.                                  |
 | `net.streamBufferBytes`          | integer 1-1048576                     | 65536                                                                  | Buffer byte budget for outbound response streams.                                          |
 | `lookups.requestTimeoutSeconds`  | number 0.001-600                      | 10                                                                     | Default time limit to get response headers for a bounded fetch.                            |
-| `lookups.bodyIdleSeconds`        | number 0.001-600                      | 10                                                                     | Maximum idle wait for body data on a bounded fetch.                                        |
+| `lookups.bodyIdleSeconds`        | number 0.001-600                      | 10                                                                     | Seconds a download, or a song sent to the server, may go without any bytes.                |
 | `lookups.requestAttempts`        | integer 1-10                          | 2                                                                      | Attempt limit for a retryable outbound fetch, including the first attempt.                 |
 | `lookups.jobTimeoutSeconds`      | integer 5-600                         | 60                                                                     | Lookup job time limit in seconds.                                                          |
 | `lookups.maxAttempts`            | integer 1-10                          | 3                                                                      | Attempt limit per lookup job.                                                              |
@@ -3523,8 +3761,9 @@ approval is always limited to hosts the plugin requested.
    and the read `expectedVersion`. With `queue-move-relative` advertised,
    also send `expectedCurrentEntryId` from the same page for positional
    moves, or use `{where: "next"}` to move after whichever item is current
-   when the edit applies. For DELETE on an item or the whole
-   queue, pass `expectedVersion` in the query. On queue add and copy, pass it
+   when the edit applies. To jump to an entry, or to clear only what comes
+   next, use the single requests of `queue-play-entry`. For DELETE on an item or
+   the whole queue, pass `expectedVersion` in the query. On queue add and copy, pass it
    in the body to check the destination's version.
 3. On 409 `queue_conflict`, refetch and recalculate the edit against the
    latest entries. Do not just substitute the returned version into an

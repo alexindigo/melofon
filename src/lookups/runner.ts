@@ -19,7 +19,12 @@ import {
 } from '../images.ts';
 import type { Notify } from '../notify.ts';
 import { type Log, scopedLog } from '../logging.ts';
-import { createUnify, type UnifyHandler } from '../unify.ts';
+import {
+  createUnify,
+  PublicationRefusedError,
+  type UnifyHandler,
+} from '../unify.ts';
+import type { ScanService } from '../scan.ts';
 import {
   type Capability,
   discoverLookups,
@@ -36,6 +41,7 @@ import type { ReferenceType } from '../reference-types.ts';
 import { imageHeader } from '../image-header.ts';
 import { LookupHost, LookupRevoked } from './host.ts';
 import { createJobQueue, type QueueClock, systemClock } from './queue.ts';
+import { readDirect } from '../artwork-sources.ts';
 import { createLyrics, lyricsCollectionHash } from '../lyrics.ts';
 import {
   createLookupNetwork,
@@ -114,6 +120,7 @@ export async function createLookupRunner(options: {
   network?: LookupNetwork;
   log?: Log;
   unify?: UnifyHandler;
+  scan?: Pick<ScanService, 'request'>;
   now?: () => number;
   /** Decides when a waiting job may run. */
   clock?: QueueClock;
@@ -127,7 +134,7 @@ export async function createLookupRunner(options: {
     createLibrary(store, undefined, { dataDir: options.dataDir });
   const network = options.network ?? createLookupNetwork({ log, state });
   const unify = options.unify ??
-    createUnify(store, { dataDir: options.dataDir });
+    createUnify(store, { dataDir: options.dataDir, scan: options.scan });
   const declarations = {
     jobTimeoutSeconds: {
       type: 'integer',
@@ -317,7 +324,9 @@ export async function createLookupRunner(options: {
         if (await library.albumCoverPath(id)) continue;
         let embedded = false;
         for (const track of facts.tracks) {
-          if (await library.embeddedCover(String(track.id))) {
+          if (
+            await library.embeddedCover(String(track.id), Infinity, readDirect)
+          ) {
             embedded = true;
             break;
           }
@@ -627,7 +636,7 @@ export async function createLookupRunner(options: {
       const wait = delays[Math.min(job.attempts - 1, delays.length - 1)] ?? 60;
       const outcome: LookupOutcome = disabled
         ? { state: 'waiting', notBeforeMs: clock.now(), countAttempt: false }
-        : job.attempts >= max
+        : job.attempts >= max || error instanceof PublicationRefusedError
         ? { state: 'failed', error: String(error) }
         : {
           state: 'waiting',

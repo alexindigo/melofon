@@ -9,6 +9,7 @@ import type {
   Plugin,
   PluginDetail,
   Proposal,
+  ProposalBatchResult,
   Scan,
   ScanProblem,
   Setting,
@@ -61,10 +62,12 @@ import type {
   UploadedArtwork,
 } from './types.ts';
 import type { Video, VideoDiscovery } from './video.ts';
+import type { CleanupSuggestionsResponse } from './cleanup.ts';
 
 /** Successful JSON answers, keyed as API.md writes routes, without /api/v1.
  * Where the request selects between answers, the entry is their union. */
 export interface ApiResponses {
+  'POST /cleanup/suggestions': CleanupSuggestionsResponse;
   'POST /session': { me: Me; key: string | null };
   'GET /me': { me: Me };
   'PATCH /me': { me: Me };
@@ -189,6 +192,8 @@ export interface ApiResponses {
   'GET /admin/proposals': CollectionPage<'proposals', Proposal>;
   'GET /admin/proposals/{id}': { proposal: Proposal };
   'POST /admin/proposals/{id}/accept': { proposal: Proposal };
+  'POST /admin/proposals/{id}/revert': { proposal: Proposal };
+  'POST /admin/proposals/accept': { results: ProposalBatchResult[] };
   'POST /admin/proposals/{id}/reject': { proposal: Proposal };
   'GET /admin/hats': CollectionPage<'hats', Hat> & Hats;
   'POST /admin/hats/rescan': Hats;

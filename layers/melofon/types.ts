@@ -1,8 +1,9 @@
 // Structural ports only: hats never import core or its store.
 import type { PathfinderRequest } from '@pathfinder/pathfinder';
-import type { SettingSchema, SettingValue } from '#protocol/admin.ts';
+import type { SettingSchema, SettingValue, TagField } from '#protocol/admin.ts';
 import type { JsonValue } from '#protocol/types.ts';
 import type { PlaybackState } from './playback-state.ts';
+import type { CleanupSuggestionsResponse } from '#protocol/cleanup.ts';
 
 export type HatRequest = PathfinderRequest<Record<string, string>>;
 type PageWindow = { offset: number; limit: number };
@@ -416,9 +417,13 @@ export interface HatContext {
       openImage(proposal: Proposal): Promise<
         { file: Deno.FsFile; size: number; contentType: string } | null
       >;
-      accept(id: string, selection: { lyricsEntries?: number[] }): Promise<
+      accept(
+        id: string,
+        selection: { lyricsEntries?: number[]; fields?: TagField[] },
+      ): Promise<
         Proposal
       >;
+      revert(id: string): Promise<Proposal>;
       reject(id: string): Promise<Proposal>;
     };
     preferences: {
@@ -552,6 +557,26 @@ export interface HatContext {
           sizeBytes: number;
           sha256: string;
         };
+      }>;
+    };
+    cleanupFiles: {
+      suggestions(input: unknown):
+        | CleanupSuggestionsResponse
+        | Promise<CleanupSuggestionsResponse>;
+      /** Refuses an unsafe or unsupported name before anything else is read. */
+      validateName(name: string | null): string;
+      file(input: {
+        name: string;
+        changes: unknown;
+        body: ReadableStream<Uint8Array> | null;
+        contentLength?: string | null;
+        contentDigest?: string | null;
+        signal?: AbortSignal;
+      }): Promise<{
+        body: ReadableStream<Uint8Array>;
+        sizeBytes: number;
+        sha256: string;
+        audioUnchanged: true;
       }>;
     };
     folders: {
@@ -974,6 +999,10 @@ export interface PlayerPlayback {
     source?: Source,
   ): PlayerQueueMoveResult | Promise<PlayerQueueMoveResult>;
   queueClear(source?: Source, expectedVersion?: number): void;
+  queueClearUpcoming(
+    source?: Source,
+    expectedVersion?: number,
+  ): void | Promise<void>;
   queueAddReferences(
     references: PlayerQueueReference[],
     options: {
@@ -999,6 +1028,7 @@ export interface PlayerPlayback {
     items: PlayerQueueEntry[];
   };
   play(source?: Source): void | Promise<void>;
+  playEntry(entryId: number, source?: Source): void | Promise<void>;
   pause(source?: Source): void;
   stop(source?: Source): void;
   next(source?: Source): void | Promise<void>;

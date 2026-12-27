@@ -1,5 +1,5 @@
 import type { Store } from './store/index.ts';
-import type { ReadArtworkSource } from './artwork-sources.ts';
+import { type ReadArtworkSource, readDirect } from './artwork-sources.ts';
 import type { State } from './state.ts';
 import {
   type CoreNetworkAuthority,
@@ -79,6 +79,8 @@ export async function createPodcasts(
     network?: LookupNetwork;
     clock?: PodcastClock;
     notify?: Notify;
+    /** Cancels the refreshes that creation waits for. */
+    stopping?: AbortSignal;
   },
 ) {
   const { store, state } = options;
@@ -348,7 +350,12 @@ export async function createPodcasts(
       1024 * 1024;
     if (
       row.imageSourceUrl === row.imageUrl &&
-      await files.image(id, row.imagePath, maxBytes)
+      await files.image(
+        id,
+        row.imagePath,
+        maxBytes,
+        readDirect,
+      )
     ) return;
     try {
       const response = await network.fetch(
@@ -472,20 +479,26 @@ export async function createPodcasts(
       }).catch(scheduledError);
     }
   });
-  async function close() {
-    closed = true;
-    clock.clearTimeout(timer);
-    unsubscribe();
-    shutdown.abort(new Error('Podcasts closed'));
-    try {
-      await tail;
-      await worker;
-    } finally {
-      // In-flight work can finish scheduling after the first timer clear.
+  let closing: Promise<void> | undefined;
+  function close() {
+    return closing ??= (async () => {
+      closed = true;
       clock.clearTimeout(timer);
-    }
+      unsubscribe();
+      shutdown.abort(new Error('Podcasts closed'));
+      try {
+        await tail;
+        await worker;
+      } finally {
+        // In-flight work can finish scheduling after the first timer clear.
+        clock.clearTimeout(timer);
+      }
+    })();
   }
+  const cancelStart = () => void close().catch(() => {});
+  options.stopping?.addEventListener('abort', cancelStart, { once: true });
   try {
+    options.stopping?.throwIfAborted();
     await serial(async () => {
       await reconcileAll();
       await refreshDue();
@@ -500,6 +513,8 @@ export async function createPodcasts(
       );
     }
     throw error;
+  } finally {
+    options.stopping?.removeEventListener('abort', cancelStart);
   }
   kick();
   return {
@@ -584,7 +599,11 @@ export async function createPodcasts(
       }
       return null;
     },
-    async cover(id: string, maxBytes: number, read?: ReadArtworkSource) {
+    async cover<T>(
+      id: string,
+      maxBytes: number,
+      read: ReadArtworkSource<T>,
+    ) {
       if (!id.startsWith('podcast-')) return 'unknown' as const;
       const row = await store.podcasts.channel(id);
       return row

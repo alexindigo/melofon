@@ -2,7 +2,7 @@
 import { assert, assertEquals } from '@std/assert';
 import { fixturePcm, stageDecodedPcm } from './decoded-pcm.ts';
 import { apiFixture } from './api.ts';
-import { withinRunningTime } from './http.ts';
+import { HANG_GUARD_MS, withinRunningTime } from './http.ts';
 import { createMedia } from '../../src/media.ts';
 import { createLibrary } from '../../src/library.ts';
 import { createLibraries } from '../../src/libraries.ts';
@@ -113,6 +113,10 @@ export async function nativeHttpFixture(options: {
   receiver?: Parameters<typeof startFakeRaop>[0];
   receiverCount?: number;
   receiverSelection?: boolean[];
+  /** Hold one speaker's connection before it can be scheduled. */
+  beforeRecordReply?: (receiver: number) => Promise<void>;
+  /** Reconnect lost speakers after these delays; omit for never. */
+  retryBackoffMs?: number[];
   beforeDecode?: (path: string, startMs: number) => Promise<void>;
   /** Stage tiny file fixtures through real decode before giving PCM to the reader. */
   bufferDecodedPcm?: boolean | ((path: string) => boolean);
@@ -134,7 +138,7 @@ export async function nativeHttpFixture(options: {
   targetChecks?: boolean;
   /** Hold a start before it commits. Needs `targetChecks`. */
   preparePlayback?: () => Promise<void>;
-  completionPublication?: () => Promise<void>;
+  completionPublication?: (source: bigint) => Promise<void>;
   /** Hold reader progress independently of direct reads from `native`. */
   beforeProgress?: (source: bigint) => Promise<void>;
   cutoffCapture?: Promise<void>;
@@ -209,12 +213,18 @@ export async function nativeHttpFixture(options: {
     );
   }
   const receivers = await Promise.all(
-    Array.from({ length: options.receiverCount ?? 1 }, () =>
-      startFakeRaop({
-        captureAudio: true,
-        captureWire: true,
-        ...options.receiver,
-      })),
+    Array.from(
+      { length: options.receiverCount ?? 1 },
+      (_, index) =>
+        startFakeRaop({
+          captureAudio: true,
+          captureWire: true,
+          ...(options.beforeRecordReply && {
+            beforeRecordReply: () => options.beforeRecordReply!(index),
+          }),
+          ...options.receiver,
+        }),
+    ),
   );
   const receiver = receivers[0];
   let playback!: Playback;
@@ -526,7 +536,7 @@ export async function nativeHttpFixture(options: {
               // Trace the terminal receipt, then hold its publication to the
               // reader. A periodic progress poll cannot consume this barrier.
               if (result.status === 'complete') {
-                await options.completionPublication!();
+                await options.completionPublication!(key.source);
               }
               return result;
             },
@@ -595,7 +605,7 @@ export async function nativeHttpFixture(options: {
             playback: engine,
             notify,
             devices,
-            retryBackoffMs: [],
+            retryBackoffMs: options.retryBackoffMs ?? [],
             crossfadeMs: options.crossfadeMs,
             crossfadeObserved: options.crossfadeObserved,
             crossfadeWaiting: options.crossfadeWaiting,
@@ -616,7 +626,7 @@ export async function nativeHttpFixture(options: {
   });
   const own = async (path: string, method = 'GET', payload?: unknown) => {
     const { response, body } = await withinRunningTime(
-      10000,
+      HANG_GUARD_MS,
       async (signal) => {
         const response = await fetch(
           `http://melofon.home:${f.extraPorts[0]}/api${path}`,

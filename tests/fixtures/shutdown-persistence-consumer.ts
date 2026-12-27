@@ -1,4 +1,5 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
+import { denoProcess } from '../helpers/fixture-process.ts';
 import { startServer } from '../../src/server.ts';
 import { openStore } from '../../src/store/index.ts';
 import { appLogger, createLogger, installLogger } from '../../src/logging.ts';
@@ -148,25 +149,20 @@ Deno.test(mode, async () => {
     }
     // Fresh process read-back proves the actual DuckDB owner was released and
     // that the durable final value, not just a save callback, reached the store.
-    const probe = await new Deno.Command(Deno.execPath(), {
-      args: [
-        'eval',
-        '--frozen',
-        '--cached-only',
-        '--node-modules-dir=manual',
-        `import { openStore } from './src/store/index.ts';
+    const probe = await denoProcess([
+      'eval',
+      '--frozen',
+      '--cached-only',
+      '--node-modules-dir=manual',
+      `import { openStore } from './src/store/index.ts';
          const store = await openStore(${JSON.stringify(dir)});
          const volume = (await store.players.list())[0].volume;
          await store.close();
          if (volume !== ${
-          recover ? 73 : 50
-        }) throw new Error('lost final volume: ' + volume);`,
-      ],
-      stdout: 'piped',
-      stderr: 'piped',
-      signal: AbortSignal.timeout(10_000),
-    }).output();
-    assertEquals(probe.code, 0, new TextDecoder().decode(probe.stderr));
+        recover ? 73 : 50
+      }) throw new Error('lost final volume: ' + volume);`,
+    ]);
+    assertEquals(probe.code, 0, probe.output);
   } finally {
     release.resolve();
     await server.shutdown().catch(() => {});

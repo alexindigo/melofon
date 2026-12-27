@@ -18,6 +18,36 @@ export interface ArtworkSource {
   facts: ArtworkSourceFacts | null;
 }
 
+export interface ArtworkReference {
+  kind: 'song' | 'album' | 'artist' | 'playlist' | 'podcast' | 'radio';
+  id: string;
+  /** The owner of a playlist, who may always read it. */
+  username: string | null;
+}
+/** Items by the names which change events use. A proposal stands for the album
+ * or artist whose cover it is; other proposals stand for nothing. */
+export type ArtworkNames = Partial<
+  Record<'playlists' | 'radioStations' | 'podcasts' | 'proposals', string[]>
+>;
+
+/** The condition for named items on the columns `kind` and `id`. */
+export function namedReferences(names: ArtworkNames): string {
+  const list = (ids: string[]) => ids.map(esc).join(', ');
+  const terms = ([
+    ['playlist', names.playlists],
+    ['radio', names.radioStations],
+    ['podcast', names.podcasts],
+  ] as const).flatMap(([kind, ids]) =>
+    ids?.length ? [`(kind = '${kind}' AND id IN (${list(ids)}))`] : []
+  );
+  if (names.proposals?.length) {
+    terms.push(`EXISTS (SELECT 1 FROM candidates c WHERE c.kind = 'cover'
+      AND c.entity_type = r.kind AND c.entity_id = r.id
+      AND c.id IN (${list(names.proposals)}))`);
+  }
+  return terms.join(' OR ') || 'false';
+}
+
 export function createArtworkStore(engine: Engine) {
   /** Hashes without a computed preview have no entry. */
   function previews(
@@ -71,21 +101,22 @@ export function createArtworkStore(engine: Engine) {
         )
       );
     },
-    /** Internal discovery inventory, including private playlists under their owner. */
-    references(): Promise<{
-      kind: 'song' | 'album' | 'artist' | 'playlist' | 'podcast' | 'radio';
-      id: string;
-      username: string | null;
-    }[]> {
-      return engine.exclusive((q) =>
-        q.all(
-          `SELECT 'song' AS kind, id, NULL::VARCHAR AS username FROM files
+    /** Internal discovery inventory, including private playlists under their
+     * owner: everything, or only those of the named items which still exist. */
+    references(names?: ArtworkNames): Promise<ArtworkReference[]> {
+      const everything =
+        `SELECT 'song' AS kind, id, NULL::VARCHAR AS username FROM files
          UNION ALL SELECT 'album', id, NULL FROM albums
          UNION ALL SELECT 'artist', id, NULL FROM artists
          UNION ALL SELECT 'radio', id, NULL FROM radio_stations
          UNION ALL SELECT 'podcast', id, NULL FROM podcast_channels
          UNION ALL SELECT 'playlist', p.id, u.name FROM playlists p
-           JOIN users u ON u.id = p.user_id`,
+           JOIN users u ON u.id = p.user_id`;
+      return engine.exclusive((q) =>
+        q.all(
+          names
+            ? `SELECT * FROM (${everything}) r WHERE ${namedReferences(names)}`
+            : everything,
         )
       );
     },

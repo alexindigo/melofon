@@ -21,7 +21,11 @@ import {
   type SourceMetadata,
 } from './queue-source.ts';
 import { pcmOrigin } from './pcm-origin.ts';
-import type { TimelineSource, TimelineWriter } from './playback-timeline.ts';
+import {
+  reachedSourceEnd,
+  type TimelineSource,
+  type TimelineWriter,
+} from './playback-timeline.ts';
 import type { PlaybackPcm } from './playback-source.ts';
 import { createPlaybackHead } from './playback-head.ts';
 import {
@@ -326,7 +330,7 @@ export function createPlaybackReader(deps: {
           completion = await sink.waitCompletion(key);
         }
         if (!owns(source)) return;
-        if (completion.status !== 'complete') {
+        if (!reachedSourceEnd(completion)) {
           throw new Error(`Source completion failed: ${completion.status}`);
         }
         // Native completion is a fact, but publication must also follow the

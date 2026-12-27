@@ -78,3 +78,37 @@ Deno.test('concurrent release attempts share child settlement; explicit retry ow
   await releaseOrThrow(releases, 'retry');
   assertEquals(releases.pending(), []);
 });
+
+Deno.test('every owner is cancelled before the first release, and a failed cancel is reported', async () => {
+  const releases = createReleaseSet();
+  const events: string[] = [];
+  const refused = new Error('cannot cancel');
+  const add = (name: string, phase: number, cancel?: () => void) =>
+    releases.add(
+      name,
+      () => void events.push(`release ${name}`),
+      phase,
+      cancel,
+    );
+  add('store', 90);
+  add('players', 10, () => events.push('cancel players'));
+  add('broken', 5, () => {
+    throw refused;
+  });
+  add('listeners', 0, () => events.push('cancel listeners'));
+  releases.cancel();
+  releases.cancel();
+  add('late', 20, () => events.push('cancel late'));
+  assertEquals(events, ['cancel listeners', 'cancel players', 'cancel late']);
+  const report = await releases.release();
+  assertEquals(events.slice(3), [
+    'release listeners',
+    'release broken',
+    'release players',
+    'release late',
+    'release store',
+  ]);
+  assertEquals(report.failed, [{ name: 'broken', error: refused }]);
+  assertEquals(releases.pending(), []);
+  assertEquals((await releases.release()).failed, []);
+});

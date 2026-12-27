@@ -11,19 +11,48 @@ export interface ArtworkImage {
   format: string;
   facts?: ArtworkSourceFacts;
 }
+/** What is known about a picture, without its bytes. */
+export interface DescribedImage {
+  format: string;
+  facts: ArtworkSourceFacts;
+}
+export type ReadArtworkSource<T = ArtworkImage> = (
+  path: string,
+  kind: string,
+  load: () => Promise<ArtworkImage | null>,
+) => Promise<T | null>;
+/** Reads the image itself, without a cache or stored facts. */
+export const readDirect: ReadArtworkSource = (_path, _kind, load) => load();
+/** Reads sources either as whole images or as descriptions only. */
+export interface ArtworkReader<T extends DescribedImage> {
+  file: ReadArtworkSource<T>;
+  generated(
+    key: string,
+    stamp: string,
+    read: () => Promise<ArtworkImage | null>,
+  ): Promise<T | null>;
+  /** An image which its owner has already read. */
+  held(image: ArtworkImage): Promise<T>;
+}
 /** Source facts for one reply, read in sets instead of one by one. */
 export interface ArtworkSourcePage {
-  read: ReadArtworkSource;
+  reader: ArtworkReader<DescribedImage>;
   /** Looks these files up together. Others are looked up when they are read. */
   know(kind: string, paths: readonly string[]): Promise<void>;
   /** Whether a known file had a picture when it was last read. */
   hasImage(kind: string, path: string): boolean;
 }
-export type ReadArtworkSource = (
-  path: string,
-  kind: string,
-  load: () => Promise<ArtworkImage | null>,
-) => Promise<ArtworkImage | null>;
+
+async function sourceFacts(image: ArtworkImage): Promise<ArtworkSourceFacts> {
+  const header = imageHeader(image.bytes);
+  return {
+    sourceHash: await imageHash(image.bytes),
+    width: header?.width ?? null,
+    height: header?.height ?? null,
+    format: image.format,
+    byteLength: image.bytes.length,
+  };
+}
 
 async function signature(path: string, wait = true): Promise<string | null> {
   try {
@@ -50,78 +79,87 @@ export function createArtworkSources(
   cache: ReturnType<typeof createArtworkCache>,
   limit: () => Promise<number>,
 ) {
-  async function load(
+  /** What a caller gets: from stored facts, or from an image just read. */
+  interface Form<T> {
+    known(facts: ArtworkSourceFacts): Promise<T | null>;
+    fresh(image: ArtworkImage, facts: ArtworkSourceFacts): T;
+  }
+  const whole: Form<ArtworkImage & DescribedImage> = {
+    async known(facts) {
+      const bytes = await cache.get(`${facts.sourceHash}.png`, await limit());
+      return bytes?.length === facts.byteLength
+        ? { bytes, format: facts.format, facts }
+        : null;
+    },
+    fresh: ({ bytes, format }, facts) => ({ bytes, format, facts }),
+  };
+  const described: Form<DescribedImage> = {
+    known: (facts) => Promise.resolve({ format: facts.format, facts }),
+    fresh: ({ format }, facts) => ({ format, facts }),
+  };
+  type Recall = (
+    key: string,
+  ) => Promise<ArtworkSource | null> | undefined;
+  async function load<T>(
+    form: Form<T>,
     key: string,
     stamp: string | null,
     read: () => Promise<ArtworkImage | null>,
     valid: () => Promise<boolean>,
-    cacheMissing = true,
-    recall = (key: string) => store?.get(key),
-    budget = limit,
-  ): Promise<ArtworkImage | null> {
+    cacheMissing: boolean,
+    recall: Recall,
+  ): Promise<T | null> {
     const previous = stamp === null ? null : await recall(key);
     if (previous && previous.signature === stamp) {
-      if (!previous.facts) {
-        if (await valid()) return null;
-      } else {
-        const bytes = await cache.get(
-          `${previous.facts.sourceHash}.png`,
-          await budget(),
-        );
-        if (
-          bytes && bytes.length === previous.facts.byteLength && await valid()
-        ) {
-          return {
-            bytes,
-            format: previous.facts.format,
-            facts: previous.facts,
-          };
-        }
-      }
+      const known = previous.facts && await form.known(previous.facts);
+      if ((known || !previous.facts) && await valid()) return known;
     }
     const image = await read();
-    const header = image && imageHeader(image.bytes);
-    const facts = image
-      ? {
-        sourceHash: await imageHash(image.bytes),
-        width: header?.width ?? null,
-        height: header?.height ?? null,
-        format: image.format,
-        byteLength: image.bytes.length,
-      }
-      : null;
+    const facts = image && await sourceFacts(image);
     // Never bind a read racing a replacement to the replacement's stat signature.
     if (store && stamp !== null && (image || cacheMissing) && await valid()) {
       if (image && facts) {
-        await cache.put(`${facts.sourceHash}.png`, image.bytes, await budget());
+        await cache.put(`${facts.sourceHash}.png`, image.bytes, await limit());
       }
       await store.put(key, stamp, facts);
     }
-    return image && { ...image, facts: facts! };
+    return image && form.fresh(image, facts!);
   }
-  function file(
+  function reader<T extends DescribedImage>(
+    form: Form<T>,
     maxBytes: number,
-    recall?: Parameters<typeof load>[5],
-    budget?: typeof limit,
-  ): ReadArtworkSource {
-    return async (path, kind, read) => {
-      if (!store) {
-        return await load('', null, read, () => Promise.resolve(false));
-      }
-      const before = await signature(path);
-      return await load(
-        `${kind}:${path}`,
-        before === null ? null : `${maxBytes}:${before}`,
-        read,
-        async () => before === await signature(path),
-        true,
-        recall,
-        budget,
-      );
+    recall: Recall = (key) => store?.get(key),
+  ): ArtworkReader<T> {
+    return {
+      async file(path, kind, read) {
+        const before = store ? await signature(path) : null;
+        return await load(
+          form,
+          `${kind}:${path}`,
+          before === null ? null : `${maxBytes}:${before}`,
+          read,
+          async () => before === await signature(path),
+          true,
+          recall,
+        );
+      },
+      generated: (key, stamp, read) =>
+        load(
+          form,
+          key,
+          stamp,
+          read,
+          () => Promise.resolve(true),
+          false,
+          recall,
+        ),
+      held: async (image) => form.fresh(image, await sourceFacts(image)),
     };
   }
   return {
-    cachedFile(maxBytes: number): ReadArtworkSource {
+    cachedFile(
+      maxBytes: number,
+    ): ReadArtworkSource<ArtworkImage & DescribedImage> {
       return async (path, kind) => {
         if (!store) return null;
         const before = await signature(path, false);
@@ -130,29 +168,40 @@ export function createArtworkSources(
         if (prior?.signature !== `${maxBytes}:${before}` || !prior.facts) {
           return null;
         }
-        const facts = prior.facts;
-        const bytes = await cache.get(`${facts.sourceHash}.png`, await limit());
-        return bytes?.length === facts.byteLength &&
-            before === await signature(path, false)
-          ? { bytes, format: facts.format, facts }
-          : null;
+        const image = await whole.known(prior.facts);
+        return before === await signature(path, false) ? image : null;
       };
     },
-    file: (maxBytes: number) => file(maxBytes),
+    images: (maxBytes: number) => reader(whole, maxBytes),
+    descriptions: (maxBytes: number) => reader(described, maxBytes),
+    /** The description of a generated image, if it was made for this stamp. */
+    async generatedBefore(
+      key: string,
+      stamp: string,
+    ): Promise<DescribedImage | null> {
+      const previous = await store?.get(key);
+      return previous?.signature === stamp && previous.facts
+        ? await described.known(previous.facts)
+        : null;
+    },
     page(maxBytes: number): ArtworkSourcePage {
       const known = new Map<string, ArtworkSource | null>();
-      let bytes: Promise<number> | undefined;
+      const files = new Map<string, Promise<DescribedImage | null>>();
+      const each = reader(described, maxBytes, (key) => {
+        const source = known.get(key);
+        return source === undefined ? store?.get(key) : Promise.resolve(source);
+      });
       return {
-        read: file(
-          maxBytes,
-          (key) => {
-            const source = known.get(key);
-            return source === undefined
-              ? store?.get(key)
-              : Promise.resolve(source);
+        reader: {
+          ...each,
+          // The songs of an album ask for the same cover at the same time.
+          file(path, kind, read) {
+            const key = `${kind}:${path}`;
+            const image = files.get(key) ?? each.file(path, kind, read);
+            files.set(key, image);
+            return image;
           },
-          () => bytes ??= limit(),
-        ),
+        },
         async know(kind, paths) {
           const keys = [...new Set(paths)].map((path) => `${kind}:${path}`);
           const rows = await store?.sources(keys);
@@ -160,13 +209,6 @@ export function createArtworkSources(
         },
         hasImage: (kind, path) => !!known.get(`${kind}:${path}`)?.facts,
       };
-    },
-    generated(
-      key: string,
-      stamp: string,
-      read: () => Promise<ArtworkImage | null>,
-    ) {
-      return load(key, stamp, read, () => Promise.resolve(true), false);
     },
   };
 }

@@ -45,6 +45,7 @@ Deno.test('Web contrast: all light and glass text pairs and active controls meet
         'bg-row-alt',
         'bg-row-active',
         'bg-surface-hover',
+        'bg-surface',
       ]
         .flatMap((bg) =>
           ['fg-primary', 'fg-secondary'].map((foreground) => ({
@@ -67,11 +68,17 @@ Deno.test('Web contrast: all light and glass text pairs and active controls meet
       ),
       { foreground: 'fg-applied', background: ['bg-canvas'], minimum: AA_TEXT },
       {
+        foreground: 'fg-placeholder',
+        background: ['bg-canvas'],
+        minimum: AA_TEXT,
+      },
+      {
         foreground: 'bg-canvas',
         background: ['accent-strong'],
         minimum: AA_TEXT,
       },
       { foreground: 'danger', background: ['bg-canvas'], minimum: AA_TEXT },
+      { foreground: 'danger', background: ['bg-surface'], minimum: AA_TEXT },
       { foreground: 'accent', background: ['bg-bar'], minimum: AA_CONTROL },
       {
         foreground: 'accent',

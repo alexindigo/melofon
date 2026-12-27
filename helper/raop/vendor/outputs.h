@@ -193,6 +193,8 @@ struct output_data
 struct output_buffer
 {
   uint64_t stream_id;
+  // Frames of this stream's epoch written before this buffer
+  uint64_t stream_frame;
   struct timespec pts;
   // The array is two larger than max quality subscriptions because element 0
   // holds the original, untranscoded, data (which might not have any

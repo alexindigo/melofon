@@ -24,18 +24,24 @@ function songs(...names: string[]): SongRow[] {
   );
 }
 
-function setup(method: ShuffleSettings['method'] = 'melofon') {
+function setup(
+  method: ShuffleSettings['method'] = 'melofon',
+  seed = 121,
+) {
   let time = 0;
   const player = createPlayer({
     now: () => time,
     monotonicNow: () => time,
-    rng: seeded(121),
+    rng: seeded(seed),
     shuffleSettings: { method, reshuffleOnAdd: false },
   });
   return {
     player,
     ids: () => player.queue().items.map(({ id }) => id),
     current: () => player.status().current?.id,
+    pass(ms: number) {
+      time += ms;
+    },
     finish() {
       time += 10;
       return player.advanceEnded();
@@ -355,4 +361,203 @@ Deno.test('Changing method while shuffled is off then on, without interrupting c
   assertEquals(player.status().shuffle, true);
   assertEquals(player.status().generation, generation);
   assertNotEquals(player.successorPlan('natural').entryId, 4);
+});
+
+for (const method of ['off', 'melofon', 'preshuffle', 'random'] as const) {
+  Deno.test(`Playing an entry starts it from the beginning in every state and keeps the order: ${method}`, () => {
+    const { player, ids, pass } = setup(method === 'off' ? undefined : method);
+    player.queueAdd(songs('A', 'B', 'C', 'D', 'E'));
+    player.play();
+    if (method !== 'off') player.setShuffle(true);
+    const order = ids();
+    const { version } = player.queue();
+    function playsFromStart(entryId: number) {
+      player.playEntry(entryId);
+      const { state, current, itemProgressMs } = player.status();
+      assertEquals([state, current?.id, itemProgressMs], ['play', entryId, 0]);
+      assertEquals(ids(), order);
+      assertEquals(player.queue().version, version);
+      pass(4);
+      assertEquals(player.status().itemProgressMs, 4);
+    }
+    playsFromStart(order[3]);
+    playsFromStart(order[3]);
+    player.pause();
+    playsFromStart(order[1]);
+    player.pause('stop');
+    playsFromStart(order[1]);
+    player.stop();
+    playsFromStart(order[4]);
+    player.setRepeat('all');
+    playsFromStart(order[0]);
+  });
+}
+
+for (const method of ['melofon', 'random'] as const) {
+  Deno.test(`Previous after playing an entry returns to the one heard before: ${method}`, () => {
+    const { player, current } = setup(method);
+    player.queueAdd(songs('A', 'B', 'C', 'D', 'E'));
+    player.play();
+    player.setShuffle(true);
+    player.playEntry(4);
+    player.playEntry(2);
+    player.previous();
+    assertEquals(current(), 4);
+    // Going back and choosing again continues from the entry gone back to.
+    player.playEntry(5);
+    player.previous();
+    assertEquals(current(), 4);
+    player.playEntry(4);
+    player.playEntry(3);
+    player.previous();
+    assertEquals(current(), 4);
+  });
+}
+
+Deno.test('Melofon continues in queue order after a played entry and does not repeat it when turned off', () => {
+  const { player, ids, current } = setup();
+  player.queueAdd(songs('A', 'B', 'C', 'D', 'E'));
+  player.play();
+  player.setShuffle(true);
+  const order = ids();
+  player.playEntry(order[3]);
+  player.previous();
+  player.setShuffle(false);
+  assertEquals(ids().indexOf(order[3]), 0, 'heard, so no longer upcoming');
+  assertEquals(current(), 1);
+  player.setShuffle(true);
+  const reordered = ids();
+  player.playEntry(reordered[2]);
+  player.next();
+  assertEquals(current(), reordered[3]);
+});
+
+Deno.test('Random takes a played entry out of its drawn picks and keeps the others in order', () => {
+  let seen = 0;
+  for (let seed = 1; seed <= 200; seed++) {
+    const { player, ids } = setup('random', seed);
+    player.queueAdd(songs('A', 'B', 'C', 'D', 'E', 'F'));
+    player.play();
+    player.setShuffle(true);
+    const picks = player.successorPlan('natural').randomUpcoming!;
+    const chosen = ids()[1 + seed % 5];
+    const others = picks.filter((id) => id !== chosen);
+    // Two equal neighbors can't follow each other: redraw from there.
+    const repeat = others.findIndex((id, i) => id === others[i - 1]);
+    const kept = repeat < 0 ? others : others.slice(0, repeat);
+    player.playEntry(chosen);
+    const after = player.successorPlan('natural').randomUpcoming!;
+    assertEquals(after.length, 8);
+    assertEquals(after.slice(0, kept.length), kept);
+    assert(!after.includes(chosen), `seed ${seed}: ${after}`);
+    if (picks.includes(chosen)) seen++;
+  }
+  assert(seen > 100, 'most rounds had drawn the chosen entry');
+});
+
+Deno.test('Random keeps drawing in a queue of one or two entries', () => {
+  const { player, current } = setup('random');
+  player.queueAdd(songs('A'));
+  player.setShuffle(true);
+  player.playEntry(1);
+  player.next();
+  assertEquals(current(), 1);
+  player.queueAdd(songs('B'));
+  player.playEntry(2);
+  player.next();
+  assertEquals(current(), 1);
+  player.next();
+  assertEquals(current(), 2);
+});
+
+Deno.test('Playing an entry which is not in the queue changes nothing', () => {
+  const { player, pass } = setup('random');
+  player.queueAdd(songs('A', 'B', 'C'));
+  player.play();
+  player.setShuffle(true);
+  pass(4);
+  const before = [player.status(), player.queue(), player.shuffleSnapshot()];
+  player.playEntry(99);
+  assertEquals(
+    [player.status(), player.queue(), player.shuffleSnapshot()],
+    before,
+  );
+});
+
+for (const method of ['off', 'melofon', 'preshuffle', 'random'] as const) {
+  Deno.test(`Clearing what comes next leaves the current song alone: ${method}`, () => {
+    const { player, ids, pass, finish } = setup(
+      method === 'off' ? undefined : method,
+    );
+    player.queueAdd(songs('A', 'B', 'C', 'D', 'E'));
+    player.play();
+    if (method !== 'off') player.setShuffle(true);
+    const order = ids();
+    player.playEntry(order[3]);
+    player.playEntry(order[1]);
+    const source = player.openSource(order[1], player.status().generation)!;
+    pass(4);
+    const before = player.status();
+    const { version } = player.queue();
+    player.queueClearUpcoming();
+    assertEquals(player.status(), before);
+    assert(player.hasSource(source));
+    assertEquals(ids(), order.slice(0, 2));
+    assertEquals(player.queue().version, version + 1);
+    const { randomUpcoming = [], shuffleHistory = [] } = player
+      .shuffleSnapshot();
+    assertEquals(
+      [...randomUpcoming, ...shuffleHistory].filter((id) =>
+        !order.slice(0, 2).includes(id)
+      ),
+      [],
+    );
+    player.queueClearUpcoming();
+    assertEquals(player.queue().version, version + 1, 'nothing left to clear');
+    player.cancelSource(source);
+    finish();
+    // Random draws from what is left; in the other modes the queue is over.
+    if (method === 'random') {
+      assertEquals(player.status().current?.id, order[0]);
+    } else assertEquals(player.status().state, 'stop');
+  });
+}
+
+Deno.test('Clearing what comes next keeps the shuffled round usable', () => {
+  const { player, ids, current } = setup();
+  player.queueAdd(songs('A', 'B', 'C', 'D', 'E'));
+  player.play();
+  player.setShuffle(true);
+  player.next();
+  const kept = ids().slice(0, 2);
+  player.queueClearUpcoming();
+  assertEquals(
+    player.queueSnapshot().items.map((
+      { id, originalPos },
+    ) => [id, originalPos]),
+    kept.map((id) => [id, id - 1]),
+  );
+  player.previous();
+  assertEquals(current(), kept[0]);
+  player.queueAdd(songs('F'));
+  player.setShuffle(false);
+  assertEquals(ids().slice(-1), [6]);
+});
+
+Deno.test('Random with one entry left after clearing repeats it', () => {
+  const { player, ids, current, finish } = setup('random');
+  player.queueAdd(songs('A', 'B', 'C'));
+  player.play();
+  player.setShuffle(true);
+  player.queueClearUpcoming();
+  assertEquals(ids(), [1]);
+  finish();
+  assertEquals([player.status().state, current()], ['play', 1]);
+});
+
+Deno.test('Clearing what comes next without a current song is left to a full clear', () => {
+  const { player, ids } = setup();
+  player.queueAdd(songs('A', 'B'));
+  player.queueClearUpcoming();
+  assertEquals(ids(), [1, 2]);
 });

@@ -68,6 +68,13 @@ async function insertJobs(
   return ids;
 }
 
+/** The work of a failed job turned out to be done. */
+export function completeFailedLookup(q: Queries, id: string): Promise<void> {
+  return q.run(`UPDATE lookup_jobs SET state = 'done', last_error = NULL,
+    finished_at = now(), updated_at = now()
+    WHERE id = ${esc(id)} AND state = 'failed'`);
+}
+
 export function createLookupsStore(engine: Engine) {
   const listeners = new Set<(plugin: string) => void>();
   /** Store-internal composition: the queue remains the sole lookup_jobs writer,

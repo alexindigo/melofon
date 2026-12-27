@@ -11,6 +11,8 @@ import { createHttpRequests } from './http-requests.ts';
 export interface ListenManager {
   list(): ListenView[];
   ensure(ports: number[]): Promise<void>;
+  /** Stop accepting and cancel every request, without waiting for them. */
+  cancel(): void;
   shutdown(): Promise<void>;
 }
 export interface ListenView {
@@ -45,7 +47,13 @@ export function createListenManager(opts: {
     tail = result.catch(() => {});
     return result;
   }
+  function cancel() {
+    closed = true;
+    // Close admission/cancel synchronously, before the serialized release pass.
+    for (const owner of owners.values()) void owner.close().catch(() => {});
+  }
   return {
+    cancel,
     list: () =>
       [...servers.entries()].map(([port, server]) => ({
         hostname: server.addr.hostname,
@@ -136,9 +144,7 @@ export function createListenManager(opts: {
       });
     },
     shutdown() {
-      closed = true;
-      // Close admission/cancel synchronously, before the serialized release pass.
-      for (const owner of owners.values()) void owner.close().catch(() => {});
+      cancel();
       return closing ??= serial(async () => {
         await releaseOrThrow(releases, 'Listen shutdown failed');
       }).finally(() => {
