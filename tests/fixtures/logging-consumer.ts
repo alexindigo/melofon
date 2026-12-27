@@ -258,7 +258,7 @@ if (mode === 'streams') {
     );
   const automatic = async (marker: string) => {
     emit(marker);
-    const deadline = performance.now() + 500;
+    const deadline = performance.now() + 5000;
     while (
       !delivered.some((row) => row.marker === marker) &&
       performance.now() < deadline

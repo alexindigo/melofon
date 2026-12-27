@@ -45,6 +45,7 @@ import type {
 import { appLogger, type EventFacts, type Log, scopedLog } from '../logging.ts';
 import { createOperationScope } from '../operations.ts';
 import { createReleaseSet, releaseOrThrow } from '../releases.ts';
+import type { QueueClock } from '../lookups/queue.ts';
 
 const START_PARAMETERS = [
   'pointer',
@@ -230,25 +231,41 @@ function resolveLibPath(): string {
 }
 
 let loaded: RaopLibrary | undefined;
-let logDrain: ReturnType<typeof setInterval> | undefined;
+let logDrain: (() => void) | undefined;
+const nativeLogClock: QueueClock = {
+  now: () => Date.now(),
+  schedule(run, delayMs) {
+    const timer = setTimeout(run, delayMs);
+    Deno.unrefTimer(timer);
+    return () => clearTimeout(timer);
+  },
+};
+let logClock = nativeLogClock;
+let logDrainMs: number | undefined;
+const logBuffer = new Uint8Array(32768);
 let diagnosticLog: Log = scopedLog('raop-native');
 let activeHandles = 0;
 let activeStreams = 0;
 function startLogDrain(): void {
-  if (logDrain !== undefined) return;
-  logDrain = setInterval(drainLogs, 25);
-  Deno.unrefTimer(logDrain);
+  const delayMs = activeHandles || activeStreams ? 25 : 1000;
+  if (logDrain !== undefined && logDrainMs === delayMs) return;
+  logDrain?.();
+  logDrainMs = delayMs;
+  logDrain = logClock.schedule(() => {
+    logDrain = undefined;
+    drainLogs();
+    startLogDrain();
+  }, delayMs);
 }
 function drainLogs(): void {
   if (!loaded) return;
-  const buffer = new Uint8Array(32768);
   for (let i = 0; i < 512; i++) {
-    const n = loaded.symbols.raop_log_poll(buffer, BigInt(buffer.length));
+    const n = loaded.symbols.raop_log_poll(logBuffer, BigInt(logBuffer.length));
     if (n <= 0) return;
     diagnosticLog.event(
       'native_record',
       JSON.parse(
-        new TextDecoder().decode(buffer.subarray(0, n)),
+        decode.decode(logBuffer.subarray(0, n)),
       ) as EventFacts['native_record'],
     );
   }
@@ -258,17 +275,22 @@ export function shutdownNativeLogging(): void {
   if (!loaded) return;
   drainLogs();
   if (activeHandles !== 0 || activeStreams !== 0) return;
-  if (logDrain !== undefined) clearInterval(logDrain);
+  logDrain?.();
   logDrain = undefined;
+  logDrainMs = undefined;
   loaded.symbols.raop_log_consumer(0);
   loaded.close();
   loaded = undefined;
 }
 
-function loadLibrary(log: Log = scopedLog('raop-native')): RaopLibrary {
+function loadLibrary(
+  log: Log = scopedLog('raop-native'),
+  clock = nativeLogClock,
+): RaopLibrary {
   if (loaded !== undefined) return loaded;
   const path = resolveLibPath();
   diagnosticLog = log;
+  logClock = clock;
   try {
     const library = Deno.dlopen(path, SYMBOLS);
     if (library.symbols.raop_log_consumer(1) < 0) {
@@ -283,6 +305,19 @@ function loadLibrary(log: Log = scopedLog('raop-native')): RaopLibrary {
     throw new Error(`RAOP library ${path} failed to load`, { cause: err });
   }
   return loaded;
+}
+
+/** Reserve the fast cadence before native allocation can start its thread.
+ * A failed allocation releases immediately; a failed free retains ownership. */
+function retainNativeLogging(kind: 'handle' | 'stream'): () => void {
+  if (kind === 'handle') activeHandles++;
+  else activeStreams++;
+  startLogDrain();
+  return () => {
+    if (kind === 'handle') activeHandles--;
+    else activeStreams--;
+    startLogDrain();
+  };
 }
 
 const text = new TextEncoder();
@@ -322,6 +357,7 @@ class FfiTransport implements AirplayTransport {
   private closed = false;
   private closePromise: Promise<void> | null = null;
   private credentialPending = false;
+  private readonly releaseLogging: () => void;
   /** PCM write generation (plan atv3-session-recycle): bumped synchronously
    * before every FLUSH/TEARDOWN/close, so a pcm() call already parked in
    * backpressure from BEFORE the discontinuity abandons its remaining
@@ -336,16 +372,23 @@ class FfiTransport implements AirplayTransport {
   ) {
     this.lib = lib;
     this.onEvent = onEvent;
-    const handle = stream
-      ? lib.symbols.raop_stream_attach(stream)
-      : lib.symbols.raop_new();
-    drainLogs();
-    if (handle === null) {
-      throw new Error('raop_new failed (out of memory or loop thread)');
+    const releaseLogging = retainNativeLogging('handle');
+    let handle: Deno.PointerObject | null;
+    try {
+      handle = stream
+        ? lib.symbols.raop_stream_attach(stream)
+        : lib.symbols.raop_new();
+      if (handle === null) {
+        throw new Error('raop_new failed (out of memory or loop thread)');
+      }
+    } catch (error) {
+      releaseLogging();
+      throw error;
     }
+    this.releaseLogging = releaseLogging;
+    drainLogs();
     this.handle = handle;
     this.attachmentId = lib.symbols.raop_attachment_id(handle);
-    activeHandles++;
     // Events arrive at state-change rates; a light interval is plenty (and
     // avoids UnsafeCallback entirely — we poll).
     this.pollTimer = setInterval(() => {
@@ -620,7 +663,7 @@ class FfiTransport implements AirplayTransport {
       // The feed token releases only at proven native cleanup.
       if (feed === this.token) feed = null;
       drainLogs();
-      activeHandles--;
+      this.releaseLogging();
     })();
     return this.closePromise;
   }
@@ -634,9 +677,15 @@ export function createFfiStream(
   log: Log = scopedLog('raop-native'),
 ): AirplayTimelineStream {
   const lib = loadLibrary(log);
-  const handle = lib.symbols.raop_stream_new();
-  if (!handle) throw new Error('raop_stream_new failed');
-  activeStreams++;
+  const releaseLogging = retainNativeLogging('stream');
+  let handle: Deno.PointerObject | null;
+  try {
+    handle = lib.symbols.raop_stream_new();
+    if (!handle) throw new Error('raop_stream_new failed');
+  } catch (error) {
+    releaseLogging();
+    throw error;
+  }
   const id = lib.symbols.raop_stream_id(handle);
   let epoch = lib.symbols.raop_stream_epoch(handle);
   const operations = createOperationScope('RAOP stream');
@@ -946,8 +995,8 @@ export function createFfiStream(
     if (rc < 0) {
       throw new Error('raop_stream_free failed: native cleanup not proven');
     }
-    activeStreams--;
     drainLogs();
+    releaseLogging();
   }, 1);
   return {
     id,
