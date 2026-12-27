@@ -462,6 +462,9 @@ export interface Player {
   ): QueueAddition;
   /** Clears the queue and stops playback. */
   queueClear(): void;
+  /** Remove every entry after the current one, which keeps its lease. Without a
+   * current entry nothing is "after" it: a no-op. */
+  queueClearUpcoming(): void;
   /** Remove one occurrence; current advances without changing play/pause. */
   queueRemove(entryId: number): void;
   /** Final zero-based position, clamped to the end; current keeps its lease. */
@@ -813,10 +816,10 @@ export function createPlayer(options: {
     historyCursor = roundHistory.length - 1;
   }
 
-  function forgetHistory(id: number) {
+  function forgetHistory(ids: ReadonlySet<number>) {
     let cursor = -1;
     roundHistory = roundHistory.filter(function keepVisit(visit, index) {
-      if (visit === id) return false;
+      if (ids.has(visit)) return false;
       if (index <= historyCursor) cursor++;
       return true;
     });
@@ -856,10 +859,10 @@ export function createPlayer(options: {
     randomUpcoming = picks;
   }
 
-  function forgetOccurrence(id: number) {
-    originalPos.delete(id);
-    forgetHistory(id);
-    randomUpcoming = randomUpcoming.filter((pick) => pick !== id);
+  function forgetOccurrences(ids: ReadonlySet<number>) {
+    for (const id of ids) originalPos.delete(id);
+    forgetHistory(ids);
+    randomUpcoming = randomUpcoming.filter((pick) => !ids.has(pick));
   }
 
   // Pool edits preserve the valid prefix of the published pick chain. An
@@ -1424,7 +1427,9 @@ export function createPlayer(options: {
     } else if (entryId === null) doStop();
     else startAt(items.findIndex((item) => item.id === entryId));
     if (reading) source = reading;
-    if (plan.removedEntryId !== null) forgetOccurrence(plan.removedEntryId);
+    if (plan.removedEntryId !== null) {
+      forgetOccurrences(new Set([plan.removedEntryId]));
+    }
     if (entryId === null && activeShuffle() === 'melofon') clearHistory();
     else if (entryId !== null) {
       rememberSelection(
@@ -1827,6 +1832,15 @@ export function createPlayer(options: {
     planQueueAddition,
     queueClear,
 
+    queueClearUpcoming() {
+      if (currentIndex === null || currentIndex === items.length - 1) return;
+      const upcoming = items.slice(currentIndex + 1);
+      items = items.slice(0, currentIndex + 1);
+      version++;
+      forgetOccurrences(new Set(upcoming.map(({ id }) => id)));
+      reconcileRandomPool();
+    },
+
     queueRemove(entryId) {
       const at = items.findIndex((entry) => entry.id === entryId);
       if (at < 0) return;
@@ -1842,7 +1856,7 @@ export function createPlayer(options: {
           if (paused) doPause(intent);
         }
       } else if (currentIndex !== null && at < currentIndex) currentIndex--;
-      forgetOccurrence(entryId);
+      forgetOccurrences(new Set([entryId]));
       reconcileRandomPool();
     },
 
@@ -1877,14 +1891,13 @@ export function createPlayer(options: {
           entryId !== currentId &&
           items.findIndex(({ id }) => id === entryId) > currentIndex
         ) {
-          forgetHistory(entryId);
+          forgetHistory(new Set([entryId]));
         } else if (entryId === currentId && currentIndex < before) {
           const nowUpcoming = new Set(
             items.slice(currentIndex + 1).map(({ id }) => id),
           );
-          for (const played of oldItems.slice(0, before)) {
-            if (nowUpcoming.has(played.id)) forgetHistory(played.id);
-          }
+          const played = oldItems.slice(0, before).map(({ id }) => id);
+          forgetHistory(new Set(played.filter((id) => nowUpcoming.has(id))));
         }
       }
       version++;

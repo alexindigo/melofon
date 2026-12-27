@@ -2123,6 +2123,225 @@ Deno.test('play HTTP follows its entry through edits another client makes before
   }
 });
 
+Deno.test('queue clear HTTP after=current removes exactly the listed upcoming entries while the song plays on', async () => {
+  for (const method of ['off', 'melofon', 'preshuffle', 'random'] as const) {
+    const t = await setup();
+    try {
+      const { credential } = await t.f.login('bearer');
+      await t.addSpeaker('clear');
+      await t.players.join(1, 'clear');
+      const home = t.players.get(1);
+      if (method !== 'off') {
+        await t.f.state.set('playback.shuffleMethod', method);
+      }
+      await home.queueAdd([
+        t.songs[0],
+        t.songs[1],
+        t.songs[0],
+        t.songs[1],
+        t.songs[0],
+      ], { play: true });
+      if (method !== 'off') await home.setShuffle(true);
+      const path = '/api/v1/players/1/queue';
+      const all = (await t.read(`${path}?view=all`, credential)).items;
+      await home.playEntry(Number(all[2].entryId));
+      await home.seek({ positionMs: 100 });
+      const lease = home.openSource(
+        Number(all[2].entryId),
+        home.playerView().generation,
+      )!;
+      const prepared = await home.prepareNextSource(lease);
+      assert(prepared.status === 'read');
+      const listed = await t.read(path, credential);
+      assertEquals(listed.items.length, 3);
+      for (const state of ['play', 'pause', 'stop'] as const) {
+        if (state !== 'play') await home[state]();
+        const before = home.playerView();
+        const { version } = home.queueView();
+        const events: string[][] = [];
+        const off = t.f.notify!.subscribe((types) => events.push([...types]));
+        await t.command(`${path}?after=current`, 'DELETE', credential);
+        off();
+        // Now-playing only follows who gave the last command.
+        assertEquals(
+          events.flat().filter((type) => type !== 'nowPlaying'),
+          ['queue'],
+        );
+        assertEquals(home.playerView(), before);
+        if (state === 'play') {
+          assert(!lease.signal.aborted, 'the playing source goes on');
+          // Random may have drawn one of the entries which stay.
+          const { source } = prepared.read;
+          const stays = home.queueView().items.some(({ id }) =>
+            id === source.entryId
+          );
+          if (method !== 'random') assert(!stays);
+          assertEquals(source.signal.aborted, !stays);
+          assertEquals(home.queueView().version, version + 1);
+        }
+        const upcoming = await t.read(path, credential);
+        assertEquals(upcoming.items, listed.items.slice(0, 1));
+        const rest = await t.read(`${path}?view=all`, credential);
+        assertEquals(rest.items, all.slice(0, 3), method);
+        assertEquals([home.lastCommand()?.kind, home.lastCommand()?.intent], [
+          'queueClear',
+          'none',
+        ]);
+        await t.persistence.drain();
+        const saved = await t.f.store.playback.loadQueue(1);
+        assertEquals(
+          saved.items.map(({ id }) => String(id)),
+          all.slice(0, 3).map((item: { entryId: string }) => item.entryId),
+        );
+        await home.queueAdd(t.songs);
+      }
+    } finally {
+      await t.close();
+    }
+  }
+});
+
+Deno.test('queue clear HTTP after=current without a current song ends like a normal clear', async () => {
+  const t = await setup();
+  try {
+    const { credential } = await t.f.login('bearer');
+    const home = t.players.get(1);
+    const path = '/api/v1/players/1';
+    const cleared = async (query: string) => {
+      await home.queueAdd(t.songs);
+      await t.command(`${path}/queue${query}`, 'DELETE', credential);
+      const { player } = await t.read(path, credential);
+      const { positionAtMs: _at, queueVersion: _version, ...state } = player;
+      return { state, queue: home.queueView().items };
+    };
+    const normal = await cleared('');
+    assertEquals(normal.queue, []);
+    assertEquals(normal.state.state, 'stopped');
+    assertEquals(await cleared('?after=current'), normal);
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('queue clear HTTP after=current checks its value and the version before anything changes', async () => {
+  const t = await setup();
+  try {
+    const { credential } = await t.f.login('bearer');
+    await t.addSpeaker('clear');
+    await t.players.join(1, 'clear');
+    const home = t.players.get(1);
+    await home.queueAdd(t.songs, { play: true });
+    const path = '/api/v1/players/1/queue';
+    const stale = home.queueView().version;
+    const [, , added] = [
+      ...home.queueView().items,
+      ...await home.queueAdd(t.songs),
+    ];
+    const before = [home.playerView(), home.queueView(), home.lastCommand()];
+    const refused = async (query: string, status: number, code: string) => {
+      const response = await t.f.json(
+        `${path}?${query}`,
+        'DELETE',
+        undefined,
+        credential,
+      );
+      const body = await response.json();
+      assertEquals([response.status, body.code], [status, code]);
+      assertEquals(
+        [home.playerView(), home.queueView(), home.lastCommand()],
+        before,
+      );
+      return body;
+    };
+    for (
+      const query of [
+        'after=',
+        'after=next',
+        `after=${added.id}`,
+        'after=current&after=current',
+        'after=current&expectedVersion=x',
+      ]
+    ) await refused(query, 400, 'invalid_field');
+    await refused('after=current&extra=1', 400, 'unknown_field');
+    const conflict = await refused(
+      `after=current&expectedVersion=${stale}`,
+      409,
+      'queue_conflict',
+    );
+    const { version } = home.queueView();
+    assertEquals(conflict.details, { version });
+    // One entry's own route knows no "after".
+    const item = await t.f.json(
+      `${path}/items/${added.id}?after=current`,
+      'DELETE',
+      undefined,
+      credential,
+    );
+    await error(item, 400, 'unknown_field');
+    await t.command(
+      `${path}?after=current&expectedVersion=${version}`,
+      'DELETE',
+      credential,
+    );
+    assertEquals(home.queueView().items.length, 1);
+    assertEquals(home.playerView().state, 'play');
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('queue clear HTTP after=current meets a waiting jump: a kept entry plays, a cleared one is missing', async () => {
+  let hold: PromiseWithResolvers<void> | undefined;
+  let entered = Promise.withResolvers<void>();
+  const t = await setup(async () => {
+    entered.resolve();
+    await hold?.promise;
+  });
+  try {
+    const { credential: one } = await t.f.login('bearer');
+    const { credential: two } = await t.f.login(
+      'bearer',
+      'member',
+      'password-member',
+    );
+    await t.addSpeaker('clear');
+    await t.players.join(1, 'clear');
+    const home = t.players.get(1);
+    const path = '/api/v1/players/1';
+    for (const target of [0, 2]) {
+      await home.queueAdd([t.songs[0], t.songs[1], t.songs[0]], {
+        play: true,
+        clear: true,
+      });
+      const entries = home.queueView().items;
+      await home.next();
+      const before = home.playerView();
+      hold = Promise.withResolvers<void>();
+      entered = Promise.withResolvers<void>();
+      const jump = t.f.json(`${path}/play`, 'POST', {
+        entryId: String(entries[target].id),
+      }, one);
+      await entered.promise;
+      await t.command(`${path}/queue?after=current`, 'DELETE', two);
+      assertEquals(home.playerView(), before);
+      hold.resolve();
+      hold = undefined;
+      const response = await jump;
+      assertEquals(home.queueView().items, entries.slice(0, 2));
+      if (target === 0) {
+        assertEquals(response.status, 204, await response.text());
+        assertEquals(home.playerView().current?.id, entries[0].id);
+      } else {
+        await error(response, 404, 'missing_entry');
+        assertEquals(home.playerView(), before);
+      }
+    }
+  } finally {
+    hold?.resolve();
+    await t.close();
+  }
+});
+
 Deno.test('queue move HTTP rejects an observed-current mismatch at the same version', async () => {
   const t = await setup();
   try {

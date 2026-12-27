@@ -313,6 +313,12 @@ export interface Playback {
     source?: CommandSource,
   ): Promise<QueueEntry[]>;
   queueClear(source?: CommandSource, expectedVersion?: number): void;
+  /** Remove what comes after the current entry, which plays on. Without a
+   * current entry everything is still to come: the same as queueClear. */
+  queueClearUpcoming(
+    source?: CommandSource,
+    expectedVersion?: number,
+  ): void | Promise<void>;
   queueRemove(
     entryId: number,
     expectedVersion?: number,
@@ -1449,6 +1455,35 @@ export function createPlayback(deps: {
       throw new PlaybackError('missing_entry', 'Queue entry not found');
     }
     return { entry: items[position], position };
+  }
+  function queueClear(source?: CommandSource, expectedVersion?: number) {
+    requireOpen();
+    checkVersion(expectedVersion);
+    submitCommand();
+    cancelAdditions();
+    player.queueClear();
+    record('queueClear', undefined, source, 'stop', true);
+    flushQueue();
+    // The clear also stopped the engine — both reads changed.
+    emit(['queue', 'player']);
+  }
+  function queueClearUpcoming(
+    source?: CommandSource,
+    expectedVersion?: number,
+  ): void | Promise<void> {
+    if (player.status().current === null) {
+      return queueClear(source, expectedVersion);
+    }
+    requireOpen();
+    checkVersion(expectedVersion);
+    cancelPositionalStart();
+    player.queueClearUpcoming();
+    record('queueClear', 'after=current', source, 'none', false, {
+      after: 'current',
+    });
+    flushQueue();
+    emit(['queue']);
+    return afterMutation(undefined);
   }
   // The position tick: writes only while the engine plays ("on while play,
   // off otherwise"), so a restored play needs no extra wiring. SIGKILL
@@ -2683,17 +2718,8 @@ export function createPlayback(deps: {
       emit(['queue']);
       return afterMutation(moved);
     },
-    queueClear(source, expectedVersion) {
-      requireOpen();
-      checkVersion(expectedVersion);
-      submitCommand();
-      cancelAdditions();
-      player.queueClear();
-      record('queueClear', undefined, source, 'stop', true);
-      flushQueue();
-      // The clear also stopped the engine — both reads changed.
-      emit(['queue', 'player']);
-    },
+    queueClear,
+    queueClearUpcoming,
 
     queueCopyView() {
       const view = player.status();

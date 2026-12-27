@@ -33,6 +33,7 @@ Deno.test('withApiIdentity adds API discovery separately from the build version'
         'speaker-pair-cancel',
         'library-upload',
         'cleanup-files',
+        'queue-play-entry',
       ],
     },
   });

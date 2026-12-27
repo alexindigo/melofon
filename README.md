@@ -540,7 +540,8 @@ client to apply the command again.
 clamped to the end; moving preserves the current song, spot and source lifetime.
 The 200 response contains the moved occurrence as `{entry}`.
 `DELETE .../queue/items/{entryId}` removes one occurrence; `DELETE .../queue`
-clears and stops. Both DELETE routes accept optional `?expectedVersion=12`.
+clears and stops, or with `?after=current` removes only what comes after the
+current song, which plays on. Both DELETE routes accept optional `?expectedVersion=12`.
 PATCH's `expectedVersion` is optional too. A stale version returns 409
 `queue_conflict` with the current `details.version`, without applying the edit. Missing
 entries return 404. Removing the current song chooses its successor and keeps

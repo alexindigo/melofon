@@ -464,6 +464,7 @@ export async function createPlayers(deps: {
     queueAddSources: (...args) => current().queueAddSources(...args),
     queueAddReferences: (...args) => current().queueAddReferences(...args),
     queueClear: (...args) => current().queueClear(...args),
+    queueClearUpcoming: (...args) => current().queueClearUpcoming(...args),
     queueRemove: (...args) => current().queueRemove(...args),
     queueMove: (...args) => current().queueMove(...args),
     queueCopyView: () => current().queueCopyView(),
