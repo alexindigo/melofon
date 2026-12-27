@@ -210,6 +210,8 @@ those routes are available at runtime.
 in `GET /api/v1/server` gives the current request cap.
 `queue-move-relative` advertises relative queue moves and the current-entry
 precondition for positional moves.
+`queue-play-entry` advertises playing a named queue entry and clearing only
+what comes after the current one.
 
 ## Events
 
@@ -1867,6 +1869,18 @@ or `playback_cancelled`.
 **Signed in.** No body or JSON `{}`. Resume at the bookmark or start at the first
 queue item. An empty queue does not start playback. Emits `players` (`state`).
 
+With `queue-play-entry` advertised, JSON `{entryId: string}` plays that queue
+entry from its beginning, whether the player was playing, paused or stopped,
+also if the entry is already current. The queue order does not change. With
+`melofon` and `random` shuffle, `previous` returns to the entry that was
+current; otherwise it follows the queue order as always. With `random` the entry
+is also taken out of the picks already drawn, unless the queue has fewer than
+three entries.
+The ID names the entry wherever other clients have moved it, so there is no
+`expectedVersion`. A malformed ID gives `not_found`, an entry that is not in
+this queue (any more) `missing_entry`. A refused start changes nothing.
+A station that no longer exists is skipped, as with `next`.
+
 #### `POST /api/v1/players/{id}/pause`
 
 **Signed in.** No body or JSON `{}`. Pause, keeping the current item and position.
@@ -2152,6 +2166,22 @@ play with the successor can fail with the playback start errors above.
 **Signed in.** Clear the queue and stop playback, dropping the bookmark.
 No body; optional query `expectedVersion`. 204, no body. Emits `queue`
 and `players` (`state`).
+
+With `queue-play-entry` advertised, the query `after=current` removes only the
+entries after the current one, which stays playing, paused or stopped at its
+position. These are the entries `GET .../queue` lists after the current one with
+the default `view=upNext`. Emits `queue`. Without a current entry the whole
+queue is still to come, so it is cleared as without `after`. Any other value
+gives `invalid_field`.
+
+With `random` shuffle, entries that stand before the current one stay in the
+queue and can still be drawn, also if they were not played yet; with no other
+entry left the current one repeats. With repeat `all`, playback goes on with the
+entries that stay.
+
+If the next song was already sent to an AirPlay speaker, in the last seconds of
+the current one, it is withdrawn and the current song sent again from its
+position. That can be heard as a silence of about 2.5 seconds.
 
 Both copy commands below snapshot the whole queue on source `{id}` and
 leave the source's queue and playback alone. JSON `targetPlayerId` is a
@@ -3706,8 +3736,9 @@ approval is always limited to hosts the plugin requested.
    and the read `expectedVersion`. With `queue-move-relative` advertised,
    also send `expectedCurrentEntryId` from the same page for positional
    moves, or use `{where: "next"}` to move after whichever item is current
-   when the edit applies. For DELETE on an item or the whole
-   queue, pass `expectedVersion` in the query. On queue add and copy, pass it
+   when the edit applies. To jump to an entry, or to clear only what comes
+   next, use the single requests of `queue-play-entry`. For DELETE on an item or
+   the whole queue, pass `expectedVersion` in the query. On queue add and copy, pass it
    in the body to check the destination's version.
 3. On 409 `queue_conflict`, refetch and recalculate the edit against the
    latest entries. Do not just substitute the returned version into an

@@ -29,6 +29,7 @@ export const EDITS = [
   'crossfade',
   'add speaker',
   'remove speaker',
+  'clear what comes next',
 ] as const;
 export const MOMENTS = ['before', 'during', 'after'] as const;
 export type Edit = typeof EDITS[number];
@@ -42,6 +43,7 @@ const CHANGES_NEXT = new Set<Edit>([
   'remove next',
   'repeat one',
   'shuffle',
+  'clear what comes next',
 ]);
 
 type Opened = { entryId: number; startMs: number };
@@ -253,6 +255,7 @@ export async function editContinuity(
     if (edit === 'remove next') await playback.queueRemove(next.id);
     if (edit === 'remove later song') await playback.queueRemove(last.id);
     if (edit === 'clear') playback.queueClear();
+    if (edit === 'clear what comes next') await playback.queueClearUpcoming();
     if (edit === 'repeat one') await playback.setRepeat('single');
     if (edit === 'repeat all') await playback.setRepeat('all');
     if (edit === 'shuffle') await playback.setShuffle(true);
@@ -304,6 +307,15 @@ export async function editContinuity(
       following,
       'the edited order plays',
     );
+    if (edit === 'clear what comes next') {
+      assertEquals(played.slice(playedBefore), [], 'no cleared song plays');
+      const reopened = runs.slice(runsBefore).flatMap((run) => run.opened);
+      assertEquals(
+        reopened.filter(({ entryId }) => entryId !== current.id),
+        [],
+        'no cleared song is sent again',
+      );
+    }
     if (edit === 'repeat one') {
       const occurrences = runs.flatMap((run) => run.opened)
         .slice(openedBefore).map(({ entryId }) => entryId);

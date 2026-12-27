@@ -993,6 +993,10 @@ export interface PlayerPlayback {
     source?: Source,
   ): PlayerQueueMoveResult | Promise<PlayerQueueMoveResult>;
   queueClear(source?: Source, expectedVersion?: number): void;
+  queueClearUpcoming(
+    source?: Source,
+    expectedVersion?: number,
+  ): void | Promise<void>;
   queueAddReferences(
     references: PlayerQueueReference[],
     options: {
@@ -1018,6 +1022,7 @@ export interface PlayerPlayback {
     items: PlayerQueueEntry[];
   };
   play(source?: Source): void | Promise<void>;
+  playEntry(entryId: number, source?: Source): void | Promise<void>;
   pause(source?: Source): void;
   stop(source?: Source): void;
   next(source?: Source): void | Promise<void>;

@@ -427,7 +427,8 @@ speaker, whether selected or not.
 
 Signed-in clients send `POST /api/v1/players/{id}/{command}` for `play`, `pause`,
 `stop`, `next`, `previous` or `restart`. These commands accept no body (omit
-`Content-Type`) or JSON `{}`. Seek uses `POST
+`Content-Type`) or JSON `{}`. `play` also accepts `{"entryId":"..."}` to play
+that queue entry from its beginning without changing the order. Seek uses `POST
 /api/v1/players/{id}/seek` with exactly one integer millisecond field:
 `{"positionMs": 30000}` (absolute, nonnegative) or `{"seekMs": -10000}`
 (relative). Commands return 204; read `GET /api/v1/players/{id}` for state.
@@ -539,7 +540,8 @@ client to apply the command again.
 clamped to the end; moving preserves the current song, spot and source lifetime.
 The 200 response contains the moved occurrence as `{entry}`.
 `DELETE .../queue/items/{entryId}` removes one occurrence; `DELETE .../queue`
-clears and stops. Both DELETE routes accept optional `?expectedVersion=12`.
+clears and stops, or with `?after=current` removes only what comes after the
+current song, which plays on. Both DELETE routes accept optional `?expectedVersion=12`.
 PATCH's `expectedVersion` is optional too. A stale version returns 409
 `queue_conflict` with the current `details.version`, without applying the edit. Missing
 entries return 404. Removing the current song chooses its successor and keeps

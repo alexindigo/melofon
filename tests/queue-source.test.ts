@@ -474,6 +474,37 @@ Deno.test('typed queue: station edits wait for activation, deleted stations skip
   }
 });
 
+Deno.test('typed queue: playing a deleted station starts what follows it and keeps the shuffled order', async () => {
+  const t = await setup(true);
+  try {
+    const station = await t.f.store.radio.create({
+      name: 'Gone',
+      streamUrl: 'http://melofon.home/gone',
+      homePageUrl: null,
+    });
+    const source = web('station');
+    source.reference = { kind: 'station', id: station.id };
+    const songs = t.songs.slice(0, 2).map(catalogMedia);
+    await t.playback.queueAddSources(songs, { play: true });
+    await t.playback.setShuffle(true);
+    const [gone, following] = await t.playback.queueAddSources(
+      [source, songs[0]],
+      { where: { position: 2 } },
+    );
+    await t.f.store.radio.delete(station.id);
+    const order = t.playback.queueView().items.map(({ id }) => id);
+    const heard = t.playback.playerView().current?.id;
+    await t.playback.playEntry(gone.id);
+    assertEquals(t.playback.playerView().state, 'play');
+    assertEquals(t.playback.playerView().current?.id, following.id);
+    assertEquals(t.playback.queueView().items.map(({ id }) => id), order);
+    await t.playback.previous();
+    assertEquals(t.playback.playerView().current?.id, heard);
+  } finally {
+    await t.close();
+  }
+});
+
 Deno.test('typed queue: a newer clear cancels pending station resolution before any stale activation', async () => {
   const t = await setup();
   let release!: () => void;
