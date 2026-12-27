@@ -15,6 +15,7 @@ import { startFakeRaop } from './helpers/fake-raop.ts';
 import { decodeReceiverAudio } from './helpers/raop-audio-consumer.ts';
 import {
   parseRtpInfo,
+  presentedAudio,
   renderScheduledAudio,
 } from './helpers/raop-scheduled-consumer.ts';
 
@@ -1968,9 +1969,13 @@ for (
       assertEquals(own.sourceFrames, total - own.coverageStart);
       await ranges(stream); // One continuous frame coordinate for the epoch.
       if (joining !== 'an encrypted') {
-        const heard = renderScheduledAudio(second.sessions[0], second.nowMs());
-        assertEquals(heard.issues, []);
         const expected = bytes.subarray(Number(own.coverageStart) * 4);
+        const heard = await presentedAudio(
+          second.sessions[0],
+          () => second.nowMs(),
+          expected.length / 4,
+        );
+        assertEquals(heard.issues, []);
         assertEquals(heard.pcm.subarray(0, expected.length), expected);
       }
       await libraryProof();
@@ -1983,6 +1988,38 @@ for (
     }
   });
 }
+
+test('a receiver whose first clock exchange stalls plays on time all the same', async () => {
+  const stream = createFfiStream();
+  const receiver = await startFakeRaop({
+    captureAudio: true,
+    captureWire: true,
+    timingReplyDelayMs: (exchange) => exchange === 1 ? 120 : 0,
+  });
+  const attachment = stream.attach(() => {});
+  const bytes = pcm(44100);
+  try {
+    await append(stream, highSource, bytes);
+    await stream.seal(stream.epoch, highSource, 44100n);
+    await stream.endStream(stream.epoch, 44100n);
+    await attachment.start(profile(receiver), item);
+    await until('the speaker connects', () => receiver.sessions.length > 0);
+    const heard = await presentedAudio(
+      receiver.sessions[0],
+      () => receiver.nowMs(),
+      44100,
+    );
+    assertEquals(heard.issues, []);
+    assertEquals(heard.pcm.subarray(0, bytes.length), bytes);
+    assert(
+      heard.clockUncertaintyMs! < 60,
+      `the stalled exchange set the clock: ${heard.clockUncertaintyMs} ms`,
+    );
+  } finally {
+    await stream.close();
+    receiver.close();
+  }
+});
 
 async function lateJoinMissingPrefix(expireSnapshot: boolean) {
   const stream = createFfiStream();

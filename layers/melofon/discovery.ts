@@ -23,6 +23,7 @@ export const apiIdentity = {
     'speaker-pair-cancel',
     'library-upload',
     'cleanup-files',
+    'queue-play-entry',
   ],
 } satisfies { version: 1; features: ApiFeature[] };
 

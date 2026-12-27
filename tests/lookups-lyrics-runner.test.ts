@@ -203,7 +203,7 @@ Deno.test('lyrics runner: failed, foreign, malformed and oversized outcomes publ
       );
       await runner.request({ type: 'song', id: song.id }, 'all');
       failed++;
-      await eventually(async () => (await f.stats()).failed === failed, 10000);
+      await eventually(async () => (await f.stats()).failed === failed);
       assertEquals(await f.candidates(song.id), []);
     }
     await f.state.set(

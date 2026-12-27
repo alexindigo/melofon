@@ -1,4 +1,6 @@
-import { assert } from '@std/assert';
+import { abortable } from '../../src/net-address.ts';
+import { HANG_GUARD_MS, withinRunningTime } from './http.ts';
+
 export const lookupManifest = (overrides: Record<string, unknown> = {}) => ({
   contract: 1,
   name: 'Fixture',
@@ -28,13 +30,23 @@ export async function lookupPlugin(
   await Deno.writeTextFile(`${dir}/index.ts`, code);
   return dir;
 }
+/** Waits for an outcome of the lookup queue. The guard also ends a check which
+ * itself never answers. */
 export async function eventually(
   fn: () => boolean | Promise<boolean>,
-  timeoutMs = 10000,
+  timeoutMs = HANG_GUARD_MS,
 ) {
-  const until = performance.now() + timeoutMs;
-  while (!await fn()) {
-    assert(performance.now() < until, 'Timed out waiting for lookup outcome');
-    await new Promise((resolve) => setTimeout(resolve, 20));
+  try {
+    await withinRunningTime(timeoutMs, async (signal) => {
+      while (!await abortable(Promise.resolve(fn()), signal)) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        signal.throwIfAborted();
+      }
+    });
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === 'TimeoutError')) {
+      throw error;
+    }
+    throw new Error('Timed out waiting for lookup outcome', { cause: error });
   }
 }

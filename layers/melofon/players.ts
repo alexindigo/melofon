@@ -58,7 +58,7 @@ export async function queueEntryPayload(
 export async function playerCommand(
   request: HatRequest,
   context: HatContext,
-  command: 'play' | 'pause' | 'stop' | 'next' | 'previous' | 'restart',
+  command: 'pause' | 'stop' | 'next' | 'previous' | 'restart',
 ) {
   fields(context, []);
   await core(async () => {

@@ -480,6 +480,9 @@ export interface Player {
   replaceOccurrence(entryId: number, media: QueueMedia): boolean;
   /** Start exactly this occurrence, independent of its current position. */
   playOccurrence(entryId: number): void;
+  /** Start this occurrence from its beginning, where it stands: unlike
+   * playOccurrence, the order never changes. No-op for an unknown id. */
+  playEntry(entryId: number): void;
   /** Appends — or inserts at 0-based `position` (OwnTone queue add
    * semantics: omit = append). Inserting at/before the current item shifts
    * it so it stays current. */
@@ -502,6 +505,9 @@ export interface Player {
   ): QueueAddition;
   /** Clears the queue and stops playback. */
   queueClear(): void;
+  /** Remove every entry after the current one, which keeps its lease. Without a
+   * current entry nothing is "after" it: a no-op. */
+  queueClearUpcoming(): void;
   /** Remove one occurrence; current advances without changing play/pause. */
   queueRemove(entryId: number): void;
   /** Final zero-based position, clamped to the end; current keeps its lease. */
@@ -854,10 +860,10 @@ export function createPlayer(options: {
     historyCursor = roundHistory.length - 1;
   }
 
-  function forgetHistory(id: number) {
+  function forgetHistory(ids: ReadonlySet<number>) {
     let cursor = -1;
     roundHistory = roundHistory.filter(function keepVisit(visit, index) {
-      if (visit === id) return false;
+      if (ids.has(visit)) return false;
       if (index <= historyCursor) cursor++;
       return true;
     });
@@ -897,10 +903,10 @@ export function createPlayer(options: {
     randomUpcoming = picks;
   }
 
-  function forgetOccurrence(id: number) {
-    originalPos.delete(id);
-    forgetHistory(id);
-    randomUpcoming = randomUpcoming.filter((pick) => pick !== id);
+  function forgetOccurrences(ids: ReadonlySet<number>) {
+    for (const id of ids) originalPos.delete(id);
+    forgetHistory(ids);
+    randomUpcoming = randomUpcoming.filter((pick) => !ids.has(pick));
   }
 
   // Pool edits preserve the valid prefix of the published pick chain. An
@@ -909,6 +915,18 @@ export function createPlayer(options: {
   function reconcileRandomPool() {
     if (activeShuffle() !== 'random') return;
     randomUpcoming = reconcilePicks(items, randomUpcoming, currentEntry()?.id);
+  }
+
+  // A chosen entry was heard out of turn: drop it from the picks already drawn
+  // and leave it out of the redraw, unless too few others are left to choose.
+  function dropDrawnPick(entryId: number) {
+    if (activeShuffle() !== 'random') return;
+    const others = items.filter(({ id }) => id !== entryId);
+    randomUpcoming = reconcilePicks(
+      others.length > 1 ? others : items,
+      randomUpcoming,
+      entryId,
+    );
   }
 
   function resetRandomUpcoming() {
@@ -1305,6 +1323,23 @@ export function createPlayer(options: {
       : { items, originalPos };
   }
 
+  /** Forget the withheld entries behind this one: nobody wants them back. */
+  function giveUpWithheldAfter(entryId: number): boolean {
+    if (!withheld) return false;
+    const { queue } = withheld;
+    const saved = savedQueue().items.map(({ id }) => id);
+    const kept = new Set(saved.slice(0, saved.indexOf(entryId) + 1));
+    const entries = queue.entries.filter(({ id }) => kept.has(id));
+    if (entries.length === queue.entries.length) return false;
+    const { place, ...rest } = queue;
+    withheld.queue = {
+      ...rest,
+      entries,
+      ...(place && kept.has(place.entryId) ? { place } : {}),
+    };
+    return true;
+  }
+
   function returnWithheld(found: readonly QueueEntry[]): boolean {
     if (!withheld) return false;
     const place = withheldPlace();
@@ -1522,7 +1557,9 @@ export function createPlayer(options: {
     } else if (entryId === null) doStop();
     else startAt(items.findIndex((item) => item.id === entryId));
     if (reading) source = reading;
-    if (plan.removedEntryId !== null) forgetOccurrence(plan.removedEntryId);
+    if (plan.removedEntryId !== null) {
+      forgetOccurrences(new Set([plan.removedEntryId]));
+    }
     if (entryId === null && activeShuffle() === 'melofon') clearHistory();
     else if (entryId !== null) {
       rememberSelection(
@@ -1923,6 +1960,14 @@ export function createPlayer(options: {
       }
       startNewAt(at, previous);
     },
+    playEntry(entryId) {
+      const at = items.findIndex((entry) => entry.id === entryId);
+      if (at < 0) return;
+      const previous = currentEntry()?.id;
+      startAt(at);
+      rememberSelection(previous, entryId);
+      dropDrawnPick(entryId);
+    },
 
     queueAdd(songs, position) {
       return addSources(songs.map(catalogMedia), position);
@@ -1930,6 +1975,17 @@ export function createPlayer(options: {
     queueAddSources: addSources,
     planQueueAddition,
     queueClear,
+
+    queueClearUpcoming() {
+      if (currentIndex === null) return;
+      if (giveUpWithheldAfter(items[currentIndex].id)) version++;
+      if (currentIndex === items.length - 1) return;
+      const upcoming = items.slice(currentIndex + 1);
+      items = items.slice(0, currentIndex + 1);
+      version++;
+      forgetOccurrences(new Set(upcoming.map(({ id }) => id)));
+      reconcileRandomPool();
+    },
 
     queueRemove(entryId) {
       const at = items.findIndex((entry) => entry.id === entryId);
@@ -1946,7 +2002,7 @@ export function createPlayer(options: {
           if (paused) doPause(intent);
         }
       } else if (currentIndex !== null && at < currentIndex) currentIndex--;
-      forgetOccurrence(entryId);
+      forgetOccurrences(new Set([entryId]));
       reconcileRandomPool();
     },
 
@@ -1981,14 +2037,13 @@ export function createPlayer(options: {
           entryId !== currentId &&
           items.findIndex(({ id }) => id === entryId) > currentIndex
         ) {
-          forgetHistory(entryId);
+          forgetHistory(new Set([entryId]));
         } else if (entryId === currentId && currentIndex < before) {
           const nowUpcoming = new Set(
             items.slice(currentIndex + 1).map(({ id }) => id),
           );
-          for (const played of oldItems.slice(0, before)) {
-            if (nowUpcoming.has(played.id)) forgetHistory(played.id);
-          }
+          const played = oldItems.slice(0, before).map(({ id }) => id);
+          forgetHistory(new Set(played.filter((id) => nowUpcoming.has(id))));
         }
       }
       version++;

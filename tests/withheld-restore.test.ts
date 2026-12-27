@@ -156,6 +156,24 @@ Deno.test('clearing or replacing the queue gives up the songs it waited for', as
   }
 });
 
+Deno.test('clearing what comes next gives up only the songs behind the current one', async () => {
+  // Entry 2 waits before the current one, entry 4 behind it.
+  await using t = await restored(['a', 'c']);
+  assertEquals(t.queued(), [1, 3]);
+  const { version } = t.playback.queueView();
+  await t.playback.queueClearUpcoming();
+  assert(t.playback.queueView().version > version, 'the saved queue changed');
+  assertEquals(await t.saved(), {
+    items: [1, 2, 3],
+    current: 3,
+    positionMs: 7000,
+  });
+  t.catalog.add('b').add('d');
+  await t.playback.returnWithheld();
+  assertEquals(t.queued(), [1, 2, 3]);
+  assertEquals(t.place(), ['pause', 3, 7000]);
+});
+
 Deno.test('songs come back after a start in progress, without cancelling it', async () => {
   const speaker = Promise.withResolvers<void>();
   const preparing = Promise.withResolvers<void>();

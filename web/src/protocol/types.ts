@@ -64,7 +64,8 @@ export type ApiFeature =
   | 'speaker-transfer-precondition'
   | 'speaker-pair-cancel'
   | 'library-upload'
-  | 'cleanup-files';
+  | 'cleanup-files'
+  | 'queue-play-entry';
 
 /** Names this contract defines. Received lists stay open: ignore the rest. */
 export type ApiRight =

@@ -13,13 +13,14 @@ import type {
 import type { Notify } from './notify.ts';
 import { type Log, scopedLog } from './logging.ts';
 import {
-  artistImagePaths,
   embeddedPictures as picturesFromMetadata,
   imageExtension,
   imageHash,
   isCoverFile,
   libraryImagesWritable,
+  listArtistImages,
 } from './images.ts';
+import type { ArtistFolder } from './store/artist-folders.ts';
 import type { LocalVersion } from './store/candidates.ts';
 import { createLyrics, type Lyrics, type LyricsSource } from './lyrics.ts';
 import {
@@ -33,7 +34,13 @@ import { createState, type State } from './state.ts';
 import { type VideoDetails, videoDetails } from './video.ts';
 import { trackDetailsFromTags } from './music-credits.ts';
 import { LibrarySourcesChanged } from './library-errors.ts';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
+import {
+  acquire,
+  AcquisitionError,
+  isCancelled,
+  isReadFailure,
+} from './acquisition.ts';
 import {
   covered,
   currentScanScopes,
@@ -305,7 +312,77 @@ export async function scanLibrary(
   const coverPictures = new Map<string, LocalVersion>();
   const songLyrics = new Map<FileIn, LyricsSource[]>();
   const cleanupPreviews = new Map<string, TextTags>();
+  /** Folders whose cover could not be read: their albums keep what is stored. */
+  const unreadableCovers = new Set<string>();
   let skipped = 0;
+
+  const unread = new Set<string>();
+  /** A cancelled scan ends here instead: its reads fail for that reason only. */
+  function skipUnread(path: string, error: unknown) {
+    check();
+    if (isCancelled(error)) throw error;
+    if (unread.has(path)) return;
+    unread.add(path);
+    log.event('scan_skipped', { path, error });
+  }
+
+  /** Runs one album's, song's or artist's step after the catalog is saved. */
+  async function skipUnreadable(step: () => Promise<void>) {
+    try {
+      await step();
+    } catch (error) {
+      check();
+      if (!(error instanceof AcquisitionError)) throw error;
+      skipUnread(error.path, error.cause);
+    }
+  }
+
+  /** Lyrics that could not all be read are no answer: the song keeps its mark
+   * and its stored choices. */
+  async function observeLyrics(
+    file: FileIn,
+    old: FileIn | undefined,
+    embedded?: LyricsSource[],
+  ): Promise<LyricsSource[]> {
+    let complete = true;
+    const found = await lyrics.sources(
+      file.path,
+      embedded,
+      false,
+      lyricsLimit,
+      (path, error) => {
+        // The song itself: the walk leaves it out and keeps its earlier row.
+        if (path === file.path) throw error;
+        skipUnread(path, error);
+        complete = false;
+      },
+    );
+    file.hasLyrics = found.length > 0 || !complete && !!old?.hasLyrics;
+    if (complete) songLyrics.set(file, found);
+    return found;
+  }
+
+  async function artistPhotos(folder?: ArtistFolder): Promise<LocalVersion[]> {
+    if (!folder) return [];
+    const { directory, libraryId } = folder;
+    const root = sources.find((source) => source.id === libraryId)!.path;
+    const versions = new Map<string, LocalVersion>();
+    for (
+      const path of await acquire(directory, () => listArtistImages(directory))
+    ) {
+      const hash = await acquire(
+        path,
+        async () => await imageHash(await Deno.readFile(path)),
+      );
+      versions.set(hash, {
+        imageHash: hash,
+        imageExt: imageExtension(extOf(path).slice(1)),
+        libraryId,
+        origin: path.slice(root.length + 1),
+      });
+    }
+    return [...versions.values()];
+  }
 
   async function acquireFingerprint(
     abs: string,
@@ -381,10 +458,13 @@ export async function scanLibrary(
                 origin: rel,
               });
             } catch (error) {
+              check();
+              unreadableCovers.add(dirname(abs));
               if (
                 !(error instanceof Deno.errors.NotFound ||
                   error instanceof Deno.errors.PermissionDenied)
               ) throw error;
+              skipUnread(abs, error);
             }
             continue;
           }
@@ -428,14 +508,7 @@ export async function scanLibrary(
             }
             // File tags/probes are cached; sidecars and directory pictures are
             // independent filesystem inputs and must still be observed.
-            const localLyrics = await lyrics.sources(
-              abs,
-              old!.scanFacts!.embeddedLyrics,
-              false,
-              lyricsLimit,
-            );
-            file.hasLyrics = localLyrics.length > 0;
-            songLyrics.set(file, localLyrics);
+            await observeLyrics(file, old, old!.scanFacts!.embeddedLyrics);
             embeddedPictures.set(file, old!.scanFacts!.pictures);
             albumInputs.set(file, file.albumInput!);
             files.push(file);
@@ -575,18 +648,11 @@ export async function scanLibrary(
             metadata,
             pictureHash: pictures[0]?.imageHash ?? null,
           };
-          const localLyrics = await lyrics.sources(
-            abs,
-            undefined,
-            false,
-            lyricsLimit,
-          );
+          const localLyrics = await observeLyrics(file, old);
           file.scanFacts = {
             pictures,
             embeddedLyrics: localLyrics.filter((s) => s.origin === 'embedded'),
           };
-          file.hasLyrics = localLyrics.length > 0;
-          songLyrics.set(file, localLyrics);
           embeddedPictures.set(file, pictures);
           albumInputs.set(file, {
             libraryId: source.id,
@@ -603,15 +669,7 @@ export async function scanLibrary(
           // Permission/mount races can happen after tags, while acquiring audio,
           // captions or lyrics too. Exclude the file at this one I/O boundary;
           // programming/service failures still fail the run atomically.
-          if (
-            !(error instanceof Deno.errors.PermissionDenied ||
-              error instanceof Deno.errors.NotFound ||
-              error instanceof Deno.errors.NotADirectory ||
-              ['EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'EIO', 'ESTALE']
-                .includes(
-                  (error as { code?: string }).code ?? '',
-                ))
-          ) throw error;
+          if (!isReadFailure(error)) throw error;
           problem(source.id, rel, 'tags_unreadable', error);
           skipped++;
         }
@@ -800,32 +858,34 @@ export async function scanLibrary(
     });
     for (const album of part) {
       const versions = picturesByAlbum.get(album.id)!;
-      const covers = coverSources.get(album.id)?.directories.flatMap((folder) =>
+      const folders = coverSources.get(album.id)?.directories ?? [];
+      // Without all of its covers an album is left out, like a partial one.
+      if (folders.some((folder) => unreadableCovers.has(folder))) continue;
+      const covers = folders.flatMap((folder) =>
         coversByFolder.get(folder) ?? []
-      ) ?? [];
+      );
       for (
-        const { picture } of covers.sort((a, b) =>
-          a.order - b.order
-        )
+        const { picture } of covers.sort((a, b) => a.order - b.order)
       ) {
         if (!versions.has(picture.imageHash)) {
           versions.set(picture.imageHash, picture);
         }
       }
-      if (versions.size > 1 && !writable.has(album.libraryId)) {
-        writable.set(
-          album.libraryId,
-          await libraryImagesWritable(
-            sources.find((s) => s.id === album.libraryId)!,
-          ),
-        );
-      }
-      const choices = versions.size > 1 && writable.get(album.libraryId)
-        ? [...versions.values()]
-        : [];
-      if (choices.length || openCovers.has(album.id)) {
-        albumVersions.push({ id: album.id, versions: choices });
-      }
+      await skipUnreadable(async () => {
+        if (versions.size > 1 && !writable.has(album.libraryId)) {
+          const library = sources.find((s) => s.id === album.libraryId)!;
+          writable.set(
+            album.libraryId,
+            await acquire(library.path, () => libraryImagesWritable(library)),
+          );
+        }
+        const choices = versions.size > 1 && writable.get(album.libraryId)
+          ? [...versions.values()]
+          : [];
+        if (choices.length || openCovers.has(album.id)) {
+          albumVersions.push({ id: album.id, versions: choices });
+        }
+      });
     }
   }
   check();
@@ -869,13 +929,19 @@ export async function scanLibrary(
   };
   for (const file of files) {
     check();
-    const versions = await lyrics.localVersions(
-      file.id,
-      sources.find((source) => source.id === file.libraryId)!,
-      songLyrics.get(file) ?? [],
-    );
-    if (versions.length || openLyrics.has(file.id)) {
-      songVersions.push({ id: file.id, versions });
+    // Without all of its lyrics a song is left out, so nothing stored is lost.
+    const localLyrics = songLyrics.get(file);
+    if (localLyrics) {
+      await skipUnreadable(async () => {
+        const versions = await lyrics.localVersions(
+          file.id,
+          sources.find((source) => source.id === file.libraryId)!,
+          localLyrics,
+        );
+        if (versions.length || openLyrics.has(file.id)) {
+          songVersions.push({ id: file.id, versions });
+        }
+      });
     }
     // Quick scans reuse unchanged file facts. Full scans also refresh cleanup
     // after a setting/rule change; incomplete observations never withdraw it.
@@ -925,28 +991,15 @@ export async function scanLibrary(
   for (const artist of artists.values()) {
     check();
     if (partialArtists.has(artist.id)) continue;
-    const folder = artistFolders.get(artist.id);
-    const versions = new Map<string, LocalVersion>();
-    if (folder) {
-      for (const path of await artistImagePaths(folder.directory)) {
-        const imageHashValue = await imageHash(await Deno.readFile(path));
-        versions.set(imageHashValue, {
-          imageHash: imageHashValue,
-          imageExt: imageExtension(extOf(path).slice(1)),
-          libraryId: folder.libraryId,
-          origin: path.slice(
-            sources.find((source) => source.id === folder.libraryId)!.path
-              .length + 1,
-          ),
+    await skipUnreadable(async () => {
+      const versions = await artistPhotos(artistFolders.get(artist.id));
+      if (versions.length > 1 || openPhotos.has(artist.id)) {
+        artistVersions.push({
+          id: artist.id,
+          versions: versions.length > 1 ? versions : [],
         });
       }
-    }
-    if (versions.size > 1 || openPhotos.has(artist.id)) {
-      artistVersions.push({
-        id: artist.id,
-        versions: versions.size > 1 ? [...versions.values()] : [],
-      });
-    }
+    });
   }
   check();
   await store.candidates.reconcileLocal(

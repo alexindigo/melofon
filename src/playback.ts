@@ -133,7 +133,8 @@ interface ActivationPlan {
   items: PlannedOccurrence[];
   direction?: number;
   successor?: SuccessorPlan;
-  traversal?: 'next' | 'previous';
+  /** 'entry' starts the occurrence it names, wherever edits put it. */
+  traversal?: 'next' | 'previous' | 'entry';
 }
 const existingOccurrences = (
   entries: readonly QueueEntry[],
@@ -263,6 +264,8 @@ export interface Playback {
     source?: CommandSource,
     authority?: PlaybackAuthority,
   ): void | Promise<void>;
+  /** Start one queue entry from its beginning without reordering the queue. */
+  playEntry(entryId: number, source?: CommandSource): void | Promise<void>;
   pause(source?: CommandSource): void;
   stop(source?: CommandSource): void;
   toggle(source?: CommandSource): void | Promise<void>;
@@ -311,6 +314,12 @@ export interface Playback {
     source?: CommandSource,
   ): Promise<QueueEntry[]>;
   queueClear(source?: CommandSource, expectedVersion?: number): void;
+  /** Remove what comes after the current entry, which plays on. Without a
+   * current entry everything is still to come: the same as queueClear. */
+  queueClearUpcoming(
+    source?: CommandSource,
+    expectedVersion?: number,
+  ): void | Promise<void>;
   queueRemove(
     entryId: number,
     expectedVersion?: number,
@@ -757,6 +766,7 @@ export function createPlayback(deps: {
     },
   });
   let pendingStart: CommandHandle | undefined;
+  let pendingEntryStart: CommandHandle | undefined;
   let startEnded: PromiseWithResolvers<void> | undefined;
   const endStart = (command: CommandHandle | undefined) => {
     if (pendingStart !== command) return;
@@ -773,6 +783,14 @@ export function createPlayback(deps: {
   const cancelStart = (command: CommandHandle | undefined) => {
     command?.cancel();
     endStart(command);
+  };
+  // An edit cancels a waiting start which was planned from queue positions. One
+  // which names its entry finds it again, or reports it missing.
+  const cancelPositionalStart = () => {
+    if (
+      pendingStart && pendingStart !== pendingEntryStart &&
+      sourcePlans.reading?.command !== pendingStart
+    ) cancelStart(pendingStart);
   };
   const targetKey = () =>
     JSON.stringify(
@@ -922,6 +940,7 @@ export function createPlayback(deps: {
       authority?.signal.addEventListener('abort', abort, { once: true });
       command.signal.addEventListener('abort', abort, { once: true });
       pendingStart = command;
+      if (activation?.traversal === 'entry') pendingEntryStart = command;
       const prepare = async () => {
         await pendingBookmark;
         if (!current() || controller.signal.aborted) throw cancelled();
@@ -964,13 +983,13 @@ export function createPlayback(deps: {
           ? planned.entryId
           : undefined;
         const originalIndex = before.findIndex((entry) => entry.id === entryId);
+        const traversal = activation?.traversal;
         if (
-          originalIndex >= 0 &&
+          traversal !== 'entry' && originalIndex >= 0 &&
           player.queue().items[originalIndex]?.id !== entryId
         ) {
           throw cancelled();
         }
-        const traversal = activation?.traversal;
         const fallbackId = traversal && selected !== undefined
           ? selected === null
             ? null
@@ -1442,6 +1461,35 @@ export function createPlayback(deps: {
       throw new PlaybackError('missing_entry', 'Queue entry not found');
     }
     return { entry: items[position], position };
+  }
+  function queueClear(source?: CommandSource, expectedVersion?: number) {
+    requireOpen();
+    checkVersion(expectedVersion);
+    submitCommand();
+    cancelAdditions();
+    player.queueClear();
+    record('queueClear', undefined, source, 'stop', true);
+    flushQueue();
+    // The clear also stopped the engine — both reads changed.
+    emit(['queue', 'player']);
+  }
+  function queueClearUpcoming(
+    source?: CommandSource,
+    expectedVersion?: number,
+  ): void | Promise<void> {
+    if (player.status().current === null) {
+      return queueClear(source, expectedVersion);
+    }
+    requireOpen();
+    checkVersion(expectedVersion);
+    cancelPositionalStart();
+    player.queueClearUpcoming();
+    record('queueClear', 'after=current', source, 'none', false, {
+      after: 'current',
+    });
+    flushQueue();
+    emit(['queue']);
+    return afterMutation(undefined);
   }
   // The position tick: writes only while the engine plays ("on while play,
   // off otherwise"), so a restored play needs no extra wiring. SIGKILL
@@ -2314,6 +2362,36 @@ export function createPlayback(deps: {
           : existingActivation(player.queue().items, index),
       );
     },
+    playEntry(entryId, source) {
+      requireOpen();
+      const { position } = requireEntry(entryId);
+      return transition(
+        true,
+        (activate, _prepareNew, fallbackId) => {
+          // Another client may have removed it while the speakers got ready.
+          requireEntry(entryId);
+          if (fallbackId !== undefined && fallbackId !== null) {
+            requireEntry(fallbackId);
+          }
+          if (fallbackId !== null) player.playEntry(fallbackId ?? entryId);
+          activate();
+          record(
+            'play',
+            `entryId=${entryId}`,
+            source,
+            player.status().state,
+            false,
+            { entryId },
+          );
+          flushState();
+          emit(['player']);
+        },
+        undefined,
+        existingActivation(player.queue().items, position, {
+          traversal: 'entry',
+        }),
+      );
+    },
     pause(source) {
       requireOpen();
       submitCommand();
@@ -2591,9 +2669,7 @@ export function createPlayback(deps: {
         entry.id !== entryId
       );
       if (!current) {
-        if (pendingStart && sourcePlans.reading?.command !== pendingStart) {
-          cancelStart(pendingStart);
-        }
+        cancelPositionalStart();
         player.queueRemove(entryId);
         record('queueRemove', `entryId=${entryId}`, source, 'none', false, {
           entryId,
@@ -2634,9 +2710,7 @@ export function createPlayback(deps: {
         preconditions?.expectedCurrentEntryId,
       );
       requireEntry(entryId);
-      if (pendingStart && sourcePlans.reading?.command !== pendingStart) {
-        cancelStart(pendingStart);
-      }
+      cancelPositionalStart();
       player.queueMove(entryId, destination);
       // Reanchor readiness can outlive this queue version.
       const moved = structuredClone(requireEntry(entryId));
@@ -2653,17 +2727,8 @@ export function createPlayback(deps: {
       emit(['queue']);
       return afterMutation(moved);
     },
-    queueClear(source, expectedVersion) {
-      requireOpen();
-      checkVersion(expectedVersion);
-      submitCommand();
-      cancelAdditions();
-      player.queueClear();
-      record('queueClear', undefined, source, 'stop', true);
-      flushQueue();
-      // The clear also stopped the engine — both reads changed.
-      emit(['queue', 'player']);
-    },
+    queueClear,
+    queueClearUpcoming,
 
     queueCopyView() {
       const view = player.status();
