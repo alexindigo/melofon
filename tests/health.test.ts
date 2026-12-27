@@ -1,8 +1,10 @@
 // tests/health.test.ts — in-process contract: the core tree serves /_/health
-// only when context.app.db is open.
-import { assertEquals } from '@std/assert';
+// from the store's lifecycle and published-save state, never a database query.
+import { assertEquals, assertRejects } from '@std/assert';
 import { pathfinder } from '@pathfinder/pathfinder';
 import { openStore } from '../src/store/index.ts';
+import health from '../core/health/get.ts';
+import { engineForTesting } from '../src/store/engine.ts';
 
 Deno.test('GET /health on the core tree returns {"ok":true} with a live DuckDB', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'melofon-health-' });
@@ -19,11 +21,150 @@ Deno.test('GET /health on the core tree returns {"ok":true} with a live DuckDB',
   }
 });
 
-Deno.test('GET /health on the core tree is 500 without a db on context.app', async () => {
+Deno.test('GET /health on the core tree is 503 without an open store', async () => {
   const app = await pathfinder({
     roots: ['core/'],
     app: { store: null, cfg: {} },
   });
   const res = await app(new Request('http://x/health'));
-  assertEquals(res.status, 500);
+  assertEquals(res.status, 503);
+  assertEquals(await res.json(), { ok: false });
+});
+
+Deno.test('health distinguishes a waiting database, retrying saves and closed stores without ping', async () => {
+  const states = [
+    {
+      open: true,
+      waitingMs: 0,
+      failed: false,
+      pending: 0,
+      status: 200,
+      body: { ok: true },
+    },
+    {
+      open: true,
+      waitingMs: 10000,
+      failed: false,
+      pending: 2,
+      status: 200,
+      body: { ok: true },
+    },
+    {
+      open: true,
+      waitingMs: 10001,
+      failed: false,
+      pending: 2,
+      status: 200,
+      body: { ok: true, database: { waitingMs: 10001 } },
+    },
+    {
+      open: true,
+      waitingMs: 30000,
+      failed: true,
+      pending: 2,
+      status: 503,
+      body: { ok: false, persistence: { pendingWrites: 2 } },
+    },
+    {
+      open: false,
+      waitingMs: 30000,
+      failed: true,
+      pending: 2,
+      status: 503,
+      body: { ok: false },
+    },
+  ];
+  for (const row of states) {
+    const app = {
+      store: {
+        ping: () =>
+          Promise.reject(new Error('Health entered the database lane')),
+        health: () => ({ ok: row.open, waitingMs: row.waitingMs }),
+      },
+      persistence: {
+        health: () => ({ pendingWrites: row.pending }),
+        hasFailedWrites: () => row.failed,
+      },
+    };
+    const response = await health(undefined, { app });
+    const res = response instanceof Response
+      ? response
+      : Response.json(response);
+    assertEquals(res.status, row.status);
+    assertEquals(await res.json(), row.body);
+  }
+});
+
+Deno.test('health answers during a real held COMMIT and refuses while closing and after close', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'melofon-health-held-' });
+  const store = await openStore(dir);
+  const engine = engineForTesting(store), original = engine.exclusive;
+  const held = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  let writing: Promise<void> = Promise.resolve();
+  let closing: Promise<void> | undefined;
+  const originalNow = performance.now.bind(performance);
+  let clock = originalNow();
+  Object.defineProperty(performance, 'now', {
+    value: () => clock,
+    configurable: true,
+  });
+  try {
+    const app = await pathfinder({ roots: ['core/'], app: { store, cfg: {} } });
+    engine.exclusive = (fn) =>
+      original((q) =>
+        fn({
+          ...q,
+          async run(sql) {
+            if (sql === 'COMMIT') {
+              held.resolve();
+              await release.promise;
+            }
+            await q.run(sql);
+          },
+        })
+      );
+    writing = store.state.set('health.hold', 'saved');
+    await held.promise;
+    clock += 10001;
+    // Ping must never be invoked, including through its lexical engine path.
+    store.ping = () => Promise.reject(new Error('Health pinged'));
+    const response = await app(new Request('http://x/health'));
+    assertEquals(response.status, 200);
+    assertEquals(await response.json(), {
+      ok: true,
+      database: { waitingMs: 10001 },
+    });
+    closing = store.close();
+    const whileClosing = await app(new Request('http://x/health'));
+    assertEquals(whileClosing.status, 503);
+    assertEquals(await whileClosing.json(), { ok: false });
+    await assertRejects(
+      () => store.users.byId('absent'),
+      Error,
+      'Store is closed',
+    );
+    release.resolve();
+    await writing;
+    await closing;
+    const closed = await app(new Request('http://x/health'));
+    assertEquals(closed.status, 503);
+    assertEquals(await closed.json(), { ok: false });
+    await assertRejects(
+      () => store.state.get('health.hold'),
+      Error,
+      'Store is closed',
+    );
+  } finally {
+    release.resolve();
+    await writing;
+    await closing;
+    engine.exclusive = original;
+    Object.defineProperty(performance, 'now', {
+      value: originalNow,
+      configurable: true,
+    });
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
 });

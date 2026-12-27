@@ -280,6 +280,17 @@ Deno.test('an authenticated request opens no transaction to read its session', a
   }
 });
 
+Deno.test('a signed-in players read sends no statement within the touch interval', async () => {
+  const t = await setup();
+  try {
+    await t.read('/players');
+    await engineForTesting(t.f.store).exclusive(async () => {});
+    assertEquals((await t.read('/players')).queries, 0);
+  } finally {
+    await t.close();
+  }
+});
+
 Deno.test('artwork described for a page equals each description on its own', async () => {
   const t = await setup();
   try {

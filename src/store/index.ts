@@ -26,6 +26,7 @@ import { createScanStore } from './scan.ts';
 import { createFoldersStore } from './folders.ts';
 import { createArtworkStore } from './artwork.ts';
 import { createHatDataStore } from './hat-data.ts';
+import { closeTableRows, tableRowsReady } from './table-rows.ts';
 
 export interface Store {
   hatData: ReturnType<typeof createHatDataStore>;
@@ -55,6 +56,7 @@ export interface Store {
   reference: ReturnType<typeof createReferenceStore>;
   referenceMatcher: ReturnType<typeof createReferenceMatcherStore>;
   ping(): Promise<void>;
+  health(): { ok: boolean; waitingMs?: number };
   close(): Promise<void>;
 }
 
@@ -94,10 +96,18 @@ export async function openStore(
     reference: createReferenceStore(engine),
     referenceMatcher: createReferenceMatcherStore(engine),
     ping: engine.ping,
-    close: engine.close,
+    health: engine.health,
+    close() {
+      const closing = engine.close();
+      void closing.then(function closeCommittedRows() {
+        closeTableRows(engine);
+      }, () => {});
+      return closing;
+    },
   };
   registerStore(store, engine);
   try {
+    await tableRowsReady(engine);
     await store.lookups.resetActive();
   } catch (error) {
     await engine.close();

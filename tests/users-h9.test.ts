@@ -1,7 +1,7 @@
 import { assertEquals } from '@std/assert';
 import { h9Facade, h9Setup, quote } from './helpers/h9.ts';
 import { openStore } from '../src/store/index.ts';
-import { rawSql } from '../src/store/testing.ts';
+import { rawSql, rawSqlThenClose } from '../src/store/testing.ts';
 import { encryptPassword, seedFirstUser } from '../src/users.ts';
 
 Deno.test('H9 first-user admin and getUser/getUsers rights over GET, POST and XML', async () => {
@@ -45,32 +45,33 @@ Deno.test('H9 BASE-shaped upgrade promotes only the seeded user, defaults privat
   let store = await openStore(dir);
   try {
     const fixture = await Deno.readTextFile('tests/fixtures/schema-pre-h9.sql');
-    for (const table of ['playlist_tracks', 'playlists', 'users']) {
-      await rawSql(store).run(`DROP TABLE ${table}`);
-    }
-    for (const statement of fixture.split(';')) {
-      if (statement.trim()) await rawSql(store).run(statement);
-    }
-    await rawSql(store).run(
-      "DELETE FROM migrations WHERE id = 'playlists-version-001'",
-    );
     const enc = quote(await encryptPassword('h9-secret', 'test'));
-    await rawSql(store).run(
-      `INSERT INTO users VALUES ('seed', 'seeded', ${enc}, epoch_ms(1000)), ('other', 'other', ${enc}, epoch_ms(2000))`,
-    );
-    await rawSql(store).run(
-      "INSERT INTO playlists VALUES ('kept', 'seed', 'Kept', 'comment', epoch_ms(3000), epoch_ms(4000))",
-    );
-    await rawSql(store).run(
-      "INSERT INTO playlist_tracks VALUES ('kept', 0, 'returning')",
-    );
-    assertEquals(
-      await rawSql(store).all(
-        "SELECT column_name FROM information_schema.columns WHERE (table_name='users' AND column_name='role') OR (table_name='playlists' AND column_name='public')",
-      ),
-      [],
-    );
-    await store.close();
+    await rawSqlThenClose(store, async (sql) => {
+      for (const table of ['playlist_tracks', 'playlists', 'users']) {
+        await sql.run(`DROP TABLE ${table}`);
+      }
+      for (const statement of fixture.split(';')) {
+        if (statement.trim()) await sql.run(statement);
+      }
+      await sql.run(
+        "DELETE FROM migrations WHERE id = 'playlists-version-001'",
+      );
+      await sql.run(
+        `INSERT INTO users VALUES ('seed', 'seeded', ${enc}, epoch_ms(1000)), ('other', 'other', ${enc}, epoch_ms(2000))`,
+      );
+      await sql.run(
+        "INSERT INTO playlists VALUES ('kept', 'seed', 'Kept', 'comment', epoch_ms(3000), epoch_ms(4000))",
+      );
+      await sql.run(
+        "INSERT INTO playlist_tracks VALUES ('kept', 0, 'returning')",
+      );
+      assertEquals(
+        await sql.all(
+          "SELECT column_name FROM information_schema.columns WHERE (table_name='users' AND column_name='role') OR (table_name='playlists' AND column_name='public')",
+        ),
+        [],
+      );
+    });
     store = await openStore(dir);
     let api = await h9Facade(store, dir);
     assertEquals(

@@ -1,8 +1,16 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { passwordToken } from '../password-crypto.ts';
 import { UserError } from '../user-errors.ts';
-import { endUserSessions } from './sessions.ts';
+import { endUserSessions, ensureSessionRows } from './sessions.ts';
 import { deleteHatRecordsForUser } from './hat-data.ts';
+import { Buffer } from 'node:buffer';
+import {
+  createTableRows,
+  publishTableRows,
+  registerTableRows,
+  requireTableRows,
+} from './table-rows.ts';
+import { createTouches } from './touches.ts';
 
 export interface UserProfile {
   username: string;
@@ -25,6 +33,89 @@ type StoredUser =
     lastLoginAt: number | null;
     lastAccessAt: number | null;
   };
+type UserRow = StoredUser & { passwordEnc: string };
+const owners = new WeakMap<Engine, ReturnType<typeof userRows>>();
+
+function userRows(engine: Engine) {
+  const rows = createTableRows<UserRow>((row) => row.id);
+  async function capture(q: Queries, ids?: string[]) {
+    return await q.all<UserRow>(
+      `SELECT ${fields}, password_enc AS passwordEnc FROM users${
+        ids ? ` WHERE id IN (${ids.map(esc).join(', ') || 'NULL'})` : ''
+      } ORDER BY created_at, id`,
+    );
+  }
+  async function load(q: Queries) {
+    const next = await capture(q);
+    return function loadUsers() {
+      rows.load(next);
+    };
+  }
+  const ready = registerTableRows(engine, load);
+  async function readyToRead() {
+    await ready;
+    requireTableRows(engine);
+  }
+  async function publish(q: Queries, ids: string[]) {
+    const next = await capture(q, ids);
+    publishTableRows(q, function publishUsers() {
+      for (const id of ids) {
+        const row = next.find((row) => row.id === id);
+        if (!row) rows.remove(id);
+        else {
+          const access = rows.get(id)?.lastAccessAt;
+          rows.put({
+            ...row,
+            lastAccessAt: access === null || access === undefined
+              ? row.lastAccessAt
+              : Math.max(access, row.lastAccessAt ?? access),
+          });
+        }
+      }
+    });
+  }
+  const touches = createTouches(engine, (q, id, now) =>
+    q.run(
+      `UPDATE users SET last_access_at = epoch_ms(greatest(coalesce(epoch_ms(last_access_at), ${now}), ${now})) WHERE id = ${
+        esc(id)
+      }`,
+    ));
+  return { rows, readyToRead, publish, touches };
+}
+
+function owner(engine: Engine) {
+  let value = owners.get(engine);
+  if (!value) {
+    value = userRows(engine);
+    owners.set(engine, value);
+  }
+  return value;
+}
+
+/** Private synchronous projection, used with sessions in one admission step. */
+export function committedUser(engine: Engine, id: string): UserRecord | null {
+  requireTableRows(engine);
+  const row = owner(engine).rows.get(id);
+  if (!row) return null;
+  const { passwordEnc: _passwordEnc, ...user } = row;
+  return userRecord(user);
+}
+
+export function requireCommittedCaller(
+  engine: Engine,
+  caller: string,
+  target?: string,
+): UserRecord {
+  const user = committedUser(engine, caller);
+  if (!user || (user.role !== 'admin' && caller !== target)) {
+    throw new UserError('forbidden');
+  }
+  return user;
+}
+
+export function publishUsers(engine: Engine, q: Queries, ids: string[]) {
+  return owner(engine).publish(q, ids);
+}
 
 type NewUser = {
   id: string;
@@ -90,10 +181,16 @@ async function requireOtherAdmin(q: Queries): Promise<void> {
   if (await countAdmins(q) <= 1) throw new UserError('last_admin');
 }
 
-export function noteLogin(q: Queries, id: string, now: number): Promise<void> {
-  return q.run(
+export async function noteLogin(
+  engine: Engine,
+  q: Queries,
+  id: string,
+  now: number,
+): Promise<void> {
+  await q.run(
     `UPDATE users SET last_login_at = epoch_ms(${now}) WHERE id = ${esc(id)}`,
   );
+  await publishUsers(engine, q, [id]);
 }
 
 export async function requireCaller(
@@ -186,61 +283,59 @@ export async function requireUserId(
 }
 
 export function createUsersStore(engine: Engine) {
+  const { rows, readyToRead, publish, touches } = owner(engine);
+  ensureSessionRows(engine);
+  function orderedRows() {
+    return rows.all().sort((a, b) =>
+      Buffer.compare(Buffer.from(a.username), Buffer.from(b.username)) ||
+      Buffer.compare(Buffer.from(a.id), Buffer.from(b.id))
+    );
+  }
   return {
-    idForName(username: string): Promise<string | null> {
-      return engine.exclusive((q) => userIdForName(q, username));
+    async idForName(username: string): Promise<string | null> {
+      await readyToRead();
+      return rows.all().find((row) => row.username === username)?.id ?? null;
     },
-    profile(username: string): Promise<UserProfile | null> {
-      return engine.exclusive(async (q) =>
-        (await q.all<UserProfile>(
-          `SELECT name AS username, role FROM users WHERE name = ${
-            esc(username)
-          }`,
-        ))[0] ?? null
-      );
+    async profile(username: string): Promise<UserProfile | null> {
+      await readyToRead();
+      const row = rows.all().find((row) => row.username === username);
+      return row ? { username: row.username, role: row.role } : null;
     },
-    profiles(): Promise<UserProfile[]> {
-      return engine.exclusive((q) =>
-        q.all<UserProfile>(
-          'SELECT name AS username, role FROM users ORDER BY name',
-        )
-      );
+    async profiles(): Promise<UserProfile[]> {
+      await readyToRead();
+      return orderedRows().map(({ username, role }) => ({ username, role }));
     },
-    count(): Promise<number> {
-      return engine.exclusive(async (q) => {
-        const rows = await q.all<{ n: number }>(
-          'SELECT count(*) AS n FROM users',
-        );
-        return Number(rows[0]?.n ?? 0);
-      });
+    async count(): Promise<number> {
+      await readyToRead();
+      return rows.all().length;
     },
-    adminCount(): Promise<number> {
-      return engine.exclusive(countAdmins);
+    async adminCount(): Promise<number> {
+      await readyToRead();
+      return rows.all().filter((row) => row.role === 'admin').length;
     },
     createFirstAdmin(input: Omit<NewUser, 'role' | 'email'>) {
       return atomic(engine, async (q) => {
         if (await countAdmins(q) !== 0) throw new UserError('forbidden');
-        return insertUser(q, { ...input, role: 'admin' });
-      });
-    },
-    byId(id: string) {
-      return engine.exclusive((q) => readUser(q, id));
-    },
-    get(caller: string, id: string) {
-      return engine.exclusive(async (q) => {
-        await requireCaller(q, caller, id);
-        const user = await readUser(q, id);
-        if (!user) throw new UserError('not_found');
+        const user = await insertUser(q, { ...input, role: 'admin' });
+        await publish(q, [input.id]);
         return user;
       });
     },
-    list(caller: string) {
-      return engine.exclusive(async (q) => {
-        await requireCaller(q, caller);
-        return (await q.all<StoredUser>(
-          `SELECT ${fields} FROM users ORDER BY name, id`,
-        )).map(userRecord);
-      });
+    async byId(id: string) {
+      await readyToRead();
+      return committedUser(engine, id);
+    },
+    async get(caller: string, id: string) {
+      await readyToRead();
+      requireCommittedCaller(engine, caller, id);
+      const user = committedUser(engine, id);
+      if (!user) throw new UserError('not_found');
+      return user;
+    },
+    async list(caller: string) {
+      await readyToRead();
+      requireCommittedCaller(engine, caller);
+      return orderedRows().map((row) => committedUser(engine, row.id)!);
     },
     create(
       caller: string,
@@ -255,7 +350,9 @@ export function createUsersStore(engine: Engine) {
     ) {
       return atomic(engine, async (q) => {
         await requireCaller(q, caller);
-        return insertUser(q, input);
+        const user = await insertUser(q, input);
+        await publish(q, [input.id]);
+        return user;
       });
     },
     update(
@@ -303,6 +400,7 @@ export function createUsersStore(engine: Engine) {
             `UPDATE users SET ${changes.join(', ')} WHERE id = ${esc(id)}`,
           );
         }
+        await publish(q, [id]);
         return (await readUser(q, id))!;
       });
     },
@@ -316,7 +414,7 @@ export function createUsersStore(engine: Engine) {
         if (!target) throw new UserError('not_found');
         if (target.role === 'admin') await requireOtherAdmin(q);
 
-        const sessionIds = await endUserSessions(q, id);
+        const sessionIds = await endUserSessions(engine, q, id);
         const hatRecords = await deleteHatRecordsForUser(q, id);
         const owned = `user_id = ${esc(id)}`;
         const appReports = await q.all(
@@ -343,26 +441,27 @@ export function createUsersStore(engine: Engine) {
           await q.run(`DELETE FROM ${table} WHERE ${owned}`);
         }
         await q.run(`DELETE FROM users WHERE id = ${esc(id)}`);
+        await publish(q, [id]);
         return { sessionIds, hatRecords, hadAppReports: appReports.length > 0 };
       });
     },
-    credentials(identity: { username: string } | { id: string }) {
-      return engine.exclusive(async (q) => {
-        // One identical query for present/absent identities. Exact spelling
-        // preserves access to each legacy case-colliding account.
-        const rows = await q.all<StoredUser & { passwordEnc: string }>(
-          `SELECT ${fields}, password_enc AS passwordEnc FROM users ORDER BY created_at, id`,
-        );
-        const row = 'id' in identity
-          ? rows.find((r) => r.id === identity.id)
-          : rows.find((r) => r.username === identity.username) ??
-            rows.find((r) =>
-              r.username.toLowerCase() === identity.username.toLowerCase()
-            );
-        if (!row) return null;
-        const { passwordEnc, ...user } = row;
-        return { user: userRecord(user), passwordEnc };
-      });
+    async credentials(identity: { username: string } | { id: string }) {
+      await readyToRead();
+      // One identical projection for present/absent identities. Exact spelling
+      // preserves access to each legacy case-colliding account.
+      const ordered = rows.all().sort((a, b) =>
+        a.createdAt - b.createdAt ||
+        Buffer.compare(Buffer.from(a.id), Buffer.from(b.id))
+      );
+      const row = 'id' in identity
+        ? ordered.find((r) => r.id === identity.id)
+        : ordered.find((r) => r.username === identity.username) ??
+          ordered.find((r) =>
+            r.username.toLowerCase() === identity.username.toLowerCase()
+          );
+      if (!row) return null;
+      const { passwordEnc, ...user } = row;
+      return { user: userRecord(user), passwordEnc };
     },
     setPassword(
       caller: string,
@@ -387,20 +486,20 @@ export function createUsersStore(engine: Engine) {
             esc(id)
           }`,
         );
-        return endUserSessions(q, id);
+        const ids = await endUserSessions(engine, q, id);
+        await publish(q, [id]);
+        return ids;
       });
     },
-    noteAccess(id: string, now: number, intervalMs: number) {
-      return engine.exclusive((q) =>
-        q.run(
-          `UPDATE users SET last_access_at = epoch_ms(${now}) WHERE id = ${
-            esc(id)
-          }
-        AND (last_access_at IS NULL OR epoch_ms(last_access_at) <= ${
-            now - intervalMs
-          })`,
-        )
-      );
+    async noteAccess(id: string, now: number, intervalMs: number) {
+      await readyToRead();
+      const row = rows.get(id);
+      if (
+        !row || (row.lastAccessAt !== null &&
+          (now <= row.lastAccessAt || now - row.lastAccessAt < intervalMs))
+      ) return;
+      rows.put({ ...row, lastAccessAt: now });
+      touches.accept(id, now);
     },
     seedFirst(id: string, name: string, passwordEnc: string): Promise<void> {
       return atomic(engine, async (q) => {
@@ -415,15 +514,13 @@ export function createUsersStore(engine: Engine) {
             esc(name.toLowerCase())
           })`,
         );
+        await publish(q, [id]);
       });
     },
-    passwordForName(username: string): Promise<string | null> {
-      return engine.exclusive(async (q) => {
-        const rows = await q.all<{ password_enc: string }>(
-          `SELECT password_enc FROM users WHERE name = ${esc(username)}`,
-        );
-        return rows[0]?.password_enc ?? null;
-      });
+    async passwordForName(username: string): Promise<string | null> {
+      await readyToRead();
+      return rows.all().find((row) => row.username === username)?.passwordEnc ??
+        null;
     },
     passwordToken(passwordAndSalt: string): Promise<string> {
       // Compatibility for existing consumers; pure TypeScript, no SQL slot.

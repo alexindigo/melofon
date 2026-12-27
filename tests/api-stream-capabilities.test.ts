@@ -1,7 +1,7 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import { apiFixture, error } from './helpers/api.ts';
 import { authFixture } from './helpers/authentication.ts';
-import { rawSql } from '../src/store/testing.ts';
+import { rawSql, rawSqlThenClose } from '../src/store/testing.ts';
 import { CapabilityError } from '../src/stream-capabilities.ts';
 import { UserError } from '../src/user-errors.ts';
 
@@ -581,8 +581,10 @@ Deno.test('API stream capabilities: old session schema migrates and HTTP declara
     const a = await f.login();
     const b = await f.login('bearer');
     const before = await f.auth.sessions.list(f.admin.id);
-    await rawSql(f.store).run(
-      'ALTER TABLE sessions DROP COLUMN playback_capabilities',
+    await rawSqlThenClose(
+      f.store,
+      (sql) =>
+        sql.run('ALTER TABLE sessions DROP COLUMN playback_capabilities'),
     );
     await f.close();
     f = await apiFixture({ storeDir: dir });

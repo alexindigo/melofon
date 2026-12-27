@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { authFixture } from './helpers/authentication.ts';
 import { encryptPassword, UserError } from '../src/users.ts';
 import { openStore } from '../src/store/index.ts';
-import { rawSql } from '../src/store/testing.ts';
+import { rawSql, rawSqlThenClose } from '../src/store/testing.ts';
 import { createAuthentication } from '../src/authentication.ts';
 import { createState } from '../src/state.ts';
 import { createPasswordVerifier } from '../src/password-verifier.ts';
@@ -185,17 +185,17 @@ Deno.test('users core: BASE schema upgrades once, preserves passwords and case-c
   let store = f.store;
   const captured = captureLogs();
   try {
-    const raw = rawSql(store);
-    await raw.run('DROP TABLE users');
-    await raw.run(
-      "CREATE TABLE users (id VARCHAR PRIMARY KEY, name VARCHAR UNIQUE NOT NULL, password_enc VARCHAR NOT NULL, created_at TIMESTAMPTZ NOT NULL, role VARCHAR NOT NULL DEFAULT 'user')",
-    );
-    await raw.run("DELETE FROM migrations WHERE id = 'users-001'");
     const enc = quote(await encryptPassword(f.cfg.secret, 'legacy'));
-    await raw.run(
-      `INSERT INTO users VALUES ('a', 'Legacy', ${enc}, epoch_ms(1000), 'admin'), ('b', 'legacy', ${enc}, epoch_ms(2000), 'user')`,
-    );
-    await store.close();
+    await rawSqlThenClose(store, async (raw) => {
+      await raw.run('DROP TABLE users');
+      await raw.run(
+        "CREATE TABLE users (id VARCHAR PRIMARY KEY, name VARCHAR UNIQUE NOT NULL, password_enc VARCHAR NOT NULL, created_at TIMESTAMPTZ NOT NULL, role VARCHAR NOT NULL DEFAULT 'user')",
+      );
+      await raw.run("DELETE FROM migrations WHERE id = 'users-001'");
+      await raw.run(
+        `INSERT INTO users VALUES ('a', 'Legacy', ${enc}, epoch_ms(1000), 'admin'), ('b', 'legacy', ${enc}, epoch_ms(2000), 'user')`,
+      );
+    });
     store = await openStore(f.dir, { log: captured.log });
     const auth = createAuthentication(store, f.cfg, createState(store));
     for (const [username, id] of [['Legacy', 'a'], ['legacy', 'b']]) {

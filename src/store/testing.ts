@@ -1,10 +1,12 @@
-import { engineForTesting } from './engine.ts';
+import { engineForTesting, type Queries } from './engine.ts';
 import type { Store } from './index.ts';
+import { reloadTableRows } from './table-rows.ts';
 
 /** One statement per call. Comments and literals cannot hide a second one. */
-function checkSql(sql: string): void {
+function checkSql(sql: string): string {
   let first = true;
   let ended = false;
+  let verb = '';
   for (let i = 0; i < sql.length;) {
     if (/\s/.test(sql[i])) {
       i++;
@@ -44,6 +46,7 @@ function checkSql(sql: string): void {
         /^(BEGIN|START|COMMIT|END|ROLLBACK|ABORT|CHECKPOINT|FORCE|ATTACH|DETACH|CALL|PREPARE|EXECUTE)$/
           .test(word)
       ) throw new Error(`rawSql rejects ${word ?? 'unknown'} statements`);
+      verb = word;
       first = false;
     }
     const escaped = /[Ee]/.test(sql[i]) && sql[i + 1] === "'";
@@ -73,6 +76,11 @@ function checkSql(sql: string): void {
       i = end + delimiter.length;
     } else i++;
   }
+  return verb;
+}
+
+function writesRows(verb: string): boolean {
+  return !['SELECT', 'SHOW', 'DESCRIBE', 'SUMMARIZE'].includes(verb);
 }
 
 /** Test-only fixture seeding and driver-faithful rows, through the store queue. */
@@ -80,12 +88,46 @@ export function rawSql(store: Store) {
   const engine = engineForTesting(store);
   return {
     async run(sql: string): Promise<void> {
+      const verb = checkSql(sql);
+      await engine.exclusive(async function runFixtureStatement(q) {
+        await q.run(sql);
+        if (writesRows(verb)) await reloadTableRows(engine, q);
+      });
+    },
+    async all<T = Record<string, unknown>>(sql: string): Promise<T[]> {
+      const verb = checkSql(sql);
+      return await engine.exclusive(async function readFixtureStatement(q) {
+        const result = await q.rawAll<T>(sql);
+        if (writesRows(verb)) await reloadTableRows(engine, q);
+        return result;
+      });
+    },
+  };
+}
+
+function closingSql(q: Queries): ReturnType<typeof rawSql> {
+  return {
+    async run(sql) {
       checkSql(sql);
-      await engine.exclusive((q) => q.run(sql));
+      await q.run(sql);
     },
     async all<T = Record<string, unknown>>(sql: string): Promise<T[]> {
       checkSql(sql);
-      return await engine.exclusive((q) => q.rawAll<T>(sql));
+      return await q.rawAll<T>(sql);
     },
   };
+}
+
+/** A legacy rewrite cannot leave an open store with obsolete committed rows. */
+export async function rawSqlThenClose<T>(
+  store: Store,
+  fn: (sql: ReturnType<typeof rawSql>) => Promise<T>,
+): Promise<T> {
+  try {
+    return await engineForTesting(store).exclusive(
+      (q) => fn(closingSql(q)),
+    );
+  } finally {
+    await store.close();
+  }
 }

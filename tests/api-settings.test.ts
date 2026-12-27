@@ -6,7 +6,7 @@ import { findHats } from '../src/layers.ts';
 import { createState } from '../src/state.ts';
 import { createSettings } from '../src/settings.ts';
 import { openStore } from '../src/store/index.ts';
-import { rawSql } from '../src/store/testing.ts';
+import { rawSql, rawSqlThenClose } from '../src/store/testing.ts';
 import { UserError } from '../src/user-errors.ts';
 import { captureLogs } from './helpers/logging.ts';
 import { appLogger, installLogger } from '../src/logging.ts';
@@ -868,15 +868,16 @@ Deno.test('settings upgrade: BASE rows and revisions survive ledger migration; r
     };
     await seedFirstUser(store, cfg);
     const admin = (await store.users.credentials({ username: 'admin' }))!.user;
-    await rawSql(store).run('DROP TABLE state');
-    await rawSql(store).run(
-      'CREATE TABLE state (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL, revision BIGINT DEFAULT 0, declared BOOLEAN DEFAULT false)',
-    );
-    await rawSql(store).run(
-      "INSERT INTO state VALUES ('fixture.kept', '12', 41, true)",
-    );
-    await rawSql(store).run("DELETE FROM migrations WHERE id = 'settings-001'");
-    await store.close();
+    await rawSqlThenClose(store, async (sql) => {
+      await sql.run('DROP TABLE state');
+      await sql.run(
+        'CREATE TABLE state (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL, revision BIGINT DEFAULT 0, declared BOOLEAN DEFAULT false)',
+      );
+      await sql.run(
+        "INSERT INTO state VALUES ('fixture.kept', '12', 41, true)",
+      );
+      await sql.run("DELETE FROM migrations WHERE id = 'settings-001'");
+    });
     store = await openStore(dir);
     const state = createState(store);
     state.declare('fixture.kept', { type: 'integer', default: 9 });
