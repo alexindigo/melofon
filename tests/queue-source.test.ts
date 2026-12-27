@@ -17,10 +17,18 @@ import {
   type PlayerPersistence,
 } from '../src/player.ts';
 import {
+  activationMedia,
   catalogMedia,
+  crossfades,
+  endsNaturally,
+  isWebReference,
+  queueAlbum,
+  queueCapabilities,
+  queueCover,
   type QueueMedia,
   type QueueSnapshot,
   queueSong,
+  resolvesAtActivation,
 } from '../src/queue-source.ts';
 import { preferredWireInt as wireInt } from '../layers/owntone/payloads.ts';
 import { createPersistence, type Persistence } from '../src/persistence.ts';
@@ -573,4 +581,111 @@ Deno.test('typed queue: natural and consume transitions resolve and skip station
     await core.close();
     await t.close();
   }
+});
+
+const episode = {
+  reference: { kind: 'episode', id: 'episode-1' },
+  facts: {
+    kind: 'episode',
+    channelId: 'podcast-1',
+    title: 'Pilot',
+    artistName: 'Test Show',
+    durationMs: 1000,
+  },
+} satisfies QueueMedia;
+
+Deno.test('episode queue policy: finite, seekable, never crossfaded and resolved at activation', () => {
+  const live = web(), station = web('station');
+  const finite: QueueMedia = {
+    ...live,
+    facts: { ...live.facts, mode: 'finite', seekable: true },
+  } as QueueMedia;
+  const song = (durationMs: number | null) =>
+    catalogMedia({ id: 's', durationMs } as Parameters<typeof catalogMedia>[0]);
+  const policy = (media: QueueMedia) => {
+    const { live, seekable } = queueCapabilities(media);
+    return {
+      live,
+      seekable,
+      ends: endsNaturally(media),
+      fades: crossfades(media),
+      resolves: resolvesAtActivation(media.reference),
+      web: isWebReference(media.reference),
+    };
+  };
+  const file = { live: false, seekable: true, web: false };
+  assertEquals(policy(episode), {
+    ...file,
+    ends: true,
+    fades: false,
+    resolves: true,
+  });
+  assertEquals(policy(song(1000)), {
+    ...file,
+    ends: true,
+    fades: true,
+    resolves: false,
+  });
+  assertEquals(policy(song(null)).ends, false);
+  assertEquals(policy(station), {
+    live: true,
+    seekable: false,
+    ends: false,
+    fades: false,
+    resolves: true,
+    web: true,
+  });
+  assertEquals(policy(finite), {
+    live: false,
+    seekable: true,
+    ends: true,
+    fades: true,
+    resolves: false,
+    web: true,
+  });
+  assertEquals(queueCapabilities(null), { live: false, seekable: false });
+});
+
+Deno.test('queue resolver loads episode facts and reports an unknown episode', async () => {
+  const { kind: _, ...facts } = episode.facts;
+  const resolve = createQueueResolver({
+    getSong: () => Promise.resolve(null),
+    getStation: () => Promise.resolve(null),
+    getEpisode: (id) => Promise.resolve(id === 'episode-1' ? facts : null),
+  });
+  assertEquals(await resolve(episode.reference), episode);
+  assertEquals(await resolve({ kind: 'episode', id: 'other' }), null);
+});
+
+Deno.test('activation refreshes changed episode facts and keeps a removed episode for its own failure', async () => {
+  const activate = (media: QueueMedia, resolved: QueueMedia | null) =>
+    activationMedia(media, () => Promise.resolve(resolved));
+  const longer = {
+    ...episode,
+    facts: { ...episode.facts, durationMs: 2000 },
+  };
+  assertEquals(await activate(episode, longer), longer);
+  assert(
+    await activate(episode, structuredClone(episode)) === episode,
+    'unchanged facts keep the occurrence, so the queue revision stays',
+  );
+  assert(await activate(episode, null) === episode);
+  assertEquals(await activate(web('station'), null), null);
+});
+
+Deno.test('speaker metadata names the right cover and album for every kind', () => {
+  const song = catalogMedia(
+    { id: 's', albumName: 'Album' } as Parameters<typeof catalogMedia>[0],
+  );
+  assertEquals([song, episode, web('station'), web('url')].map(queueCover), [
+    { kind: 'song', id: 's' },
+    { kind: 'podcast', id: 'podcast-1' },
+    { kind: 'radio', id: 'station-1' },
+    null,
+  ]);
+  assertEquals([song, episode, web('station')].map(queueAlbum), [
+    'Album',
+    'Test Show',
+    null,
+  ]);
 });

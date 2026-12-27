@@ -347,3 +347,74 @@ Deno.test('playback source retains original host trust across playlist compositi
     await target.close();
   }
 });
+
+Deno.test('an episode read leases the current copy per open and releases it after the decoder', async () => {
+  const log: string[] = [];
+  let copy: string | null = 'first.wav';
+  let decode: (path: string) => Promise<InputPcm | null> = () =>
+    Promise.resolve(null);
+  const sources = createPlaybackSource({
+    media: {
+      decodePcm: (path) => {
+        log.push(`decode ${path}`);
+        return decode(path);
+      },
+      decodeInputPcm: () => Promise.reject(new Error('expected a file read')),
+    },
+    acquireEpisode(id) {
+      const path = copy;
+      log.push(`lease ${id}`);
+      return Promise.resolve(
+        path === null ? null : {
+          path,
+          release() {
+            log.push(`release ${path}`);
+            return Promise.resolve();
+          },
+        },
+      );
+    },
+  });
+  const open = () =>
+    sources.open({
+      reference: { kind: 'episode', id: 'e' },
+      facts: {
+        kind: 'episode',
+        channelId: 'p',
+        title: null,
+        artistName: null,
+        durationMs: null,
+      },
+    }, { signal: new AbortController().signal });
+  const taken = () => log.splice(0);
+
+  assertEquals(await open(), null);
+  assertEquals(taken(), ['lease e', 'decode first.wav', 'release first.wav']);
+
+  decode = () => Promise.reject(new Error('unreadable'));
+  await assertRejects(open, Error, 'unreadable');
+  assertEquals(taken(), ['lease e', 'decode first.wav', 'release first.wav']);
+
+  copy = 'second.wav';
+  decode = () => {
+    async function* chunks() {
+      try {
+        yield new Uint8Array(8);
+        yield new Uint8Array(8);
+      } finally {
+        log.push('close decoder');
+      }
+    }
+    return Promise.resolve(fixturePcm(chunks()));
+  };
+  const pcm = await open();
+  assert(pcm);
+  assertEquals((await pcm.next()).done, false);
+  assertEquals(taken(), ['lease e', 'decode second.wav']);
+  await pcm.return();
+  assertEquals(taken(), ['close decoder', 'release second.wav']);
+
+  copy = null;
+  assertEquals(await open(), null);
+  assertEquals(taken(), ['lease e']);
+});

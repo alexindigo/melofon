@@ -2872,7 +2872,7 @@ Deno.test('reading a player deleted during the shuffle setting read returns not_
   });
 });
 
-Deno.test('reserved episode reference fails without changing the queue', async () => {
+Deno.test('unknown episode reference fails without changing the queue', async () => {
   const t = await setup();
   try {
     const { credential } = await t.f.login('bearer');
@@ -2884,11 +2884,10 @@ Deno.test('reserved episode reference fails without changing the queue', async (
         { kind: 'episode', id: 'future-episode' },
       ],
     }, credential);
-    assertEquals(response.status, 400);
+    assertEquals(response.status, 404);
     assertEquals(await response.json(), {
-      code: 'invalid_field',
-      message: 'Episode queue references are not supported yet',
-      details: { field: 'references' },
+      code: 'missing_reference',
+      message: 'Media not found',
     });
     assertEquals(await t.read(path, credential), before);
   } finally {

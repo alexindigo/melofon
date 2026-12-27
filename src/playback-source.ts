@@ -3,7 +3,11 @@
 import { separateIcy } from './icy.ts';
 import type { InputPcm, Media, PcmOptions } from './media.ts';
 import { pcmOrigin } from './pcm-origin.ts';
-import type { QueueMedia, SourceMetadata } from './queue-source.ts';
+import type {
+  QueueMedia,
+  QueueReference,
+  SourceMetadata,
+} from './queue-source.ts';
 import type { createRadioSource } from './radio-source.ts';
 import type { State } from './state.ts';
 import type { SourceOutcome } from './player.ts';
@@ -229,6 +233,48 @@ function ownPlaybackPcm(options: {
   };
 }
 
+interface EpisodeLease {
+  path: string;
+  release(): Promise<void>;
+}
+
+/** Decode one local file, holding its lease until the decoder has closed. */
+async function decodeFile(
+  media: Pick<Media, 'decodePcm'>,
+  file: { path: string; release?(): Promise<void> },
+  options: PcmOptions & { signal: AbortSignal },
+) {
+  const releases = createReleaseSet();
+  if (file.release) releases.add('file lease', () => file.release!(), 1);
+  let pcm: InputPcm | null;
+  try {
+    pcm = await media.decodePcm(file.path, options);
+  } catch (error) {
+    await releaseOrThrow(releases, 'File acquisition cleanup failed', {
+      error,
+    });
+    throw error;
+  }
+  if (!pcm) {
+    await releaseOrThrow(releases, 'File acquisition cleanup failed');
+    return null;
+  }
+  const decoder = pcm;
+  releases.add('decoder', async () => {
+    try {
+      await decoder.return();
+    } finally {
+      await decoder.completion;
+    }
+  });
+  return {
+    pcm: decoder,
+    close: async () => {
+      await releaseOrThrow(releases, 'File decoder cleanup failed');
+    },
+  };
+}
+
 export function createPlaybackSource(deps: {
   media:
     & Pick<Media, 'decodePcm' | 'decodeInputPcm'>
@@ -236,6 +282,8 @@ export function createPlaybackSource(deps: {
   radio?: ReturnType<typeof createRadioSource>;
   artwork?: Pick<ReturnType<typeof createRadio>, 'streamArtwork'>;
   state?: Pick<State, 'declare' | 'getTyped'>;
+  /** Leases an episode's current downloaded copy; null when there is none. */
+  acquireEpisode?(id: string): Promise<EpisodeLease | null>;
 }) {
   const limits = {
     prepareBytes: {
@@ -254,12 +302,18 @@ export function createPlaybackSource(deps: {
   for (const [name, schema] of Object.entries(limits)) {
     deps.state?.declare(`playback.source.${name}`, schema);
   }
+  function acquireEpisode(reference: QueueReference) {
+    if (reference.kind !== 'episode' || !deps.acquireEpisode) {
+      throw new Error('Episode playback is not available');
+    }
+    return deps.acquireEpisode(reference.id);
+  }
   return {
     /** Bounded, disposable inspection; no files/cache or catalog imports. The
      * queue command owns publication, after every input has prepared. */
     async prepare(media: QueueMedia, signal: AbortSignal): Promise<QueueMedia> {
       signal.throwIfAborted();
-      if (media.facts.kind === 'song' || media.reference.kind !== 'url') {
+      if (media.facts.kind !== 'web' || media.reference.kind !== 'url') {
         return media;
       }
       if (!deps.radio) throw new Error('Web source playback is not available');
@@ -398,29 +452,23 @@ export function createPlaybackSource(deps: {
         media.facts.kind === 'web' && media.facts.mode !== 'finite'
           ? 0n
           : pcmOrigin(options);
-      if (media.facts.kind === 'song') {
-        const path = media.facts.song.path;
+      if (media.facts.kind !== 'web') {
+        const { facts, reference } = media;
         const owner = ownPlaybackPcm({
           originFrame,
           signal: options.signal,
           finite: true,
           acquire: async (signal, startFrame) => {
-            const pcm = await deps.media.decodePcm(path, {
+            // Every open leases again: a new download moves an episode's file.
+            const file = facts.kind === 'song'
+              ? { path: facts.song.path }
+              : await acquireEpisode(reference);
+            return file && await decodeFile(deps.media, file, {
               signal,
               ...(options.startFrame === undefined
                 ? { startMs: options.startMs ?? 0 }
                 : { startFrame }),
             });
-            return pcm && {
-              pcm,
-              close: async () => {
-                try {
-                  await pcm.return();
-                } finally {
-                  await pcm.completion;
-                }
-              },
-            };
           },
           close: () => Promise.resolve(),
           failureReason: () => 'decode-error',

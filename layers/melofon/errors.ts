@@ -160,6 +160,7 @@ const mappings: Record<string, Record<string, Mapping>> = {
     playback_cancelled: 'playback_cancelled',
     invalid_reference: { code: 'invalid_reference', field: 'references' },
     missing_reference: 'missing_reference',
+    episode_not_downloaded: 'episode_not_downloaded',
     missing_entry: 'missing_entry',
     missing_add_anchor: { code: 'not_found', field: 'where.afterEntry' },
     queue_limit: 'queue_limit',

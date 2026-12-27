@@ -8,7 +8,7 @@ import { createLibrary } from '../../src/library.ts';
 import { createLibraries } from '../../src/libraries.ts';
 import { scanLibrary } from '../../src/scan.ts';
 import { createOutputs } from '../../src/player.ts';
-import { createQueueResolver } from '../../src/queue-source.ts';
+import { createQueueResolver, isWebReference } from '../../src/queue-source.ts';
 import type { Playback } from '../../src/playback.ts';
 import { createPlayers, type Players } from '../../src/players.ts';
 import { createPlaybackReports } from '../../src/playback-reports.ts';
@@ -501,7 +501,7 @@ export async function nativeHttpFixture(options: {
       function resolveReference(reference: QueueReference) {
         if (!options.resolveSource) return resolveCatalog(reference);
         return options.resolveSource(reference, async function inspectSource() {
-          if (reference.kind === 'song') return resolveCatalog(reference);
+          if (!isWebReference(reference)) return resolveCatalog(reference);
           assert(radio);
           // Inspect the actual URL before restoring the caller's reference.
           const media = await resolveCatalog({

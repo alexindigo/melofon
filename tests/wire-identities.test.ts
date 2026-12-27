@@ -523,3 +523,48 @@ Deno.test('track projection and persisted reverse lookup never browse', async ()
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test('OwnTone shows a queued episode as a podcast without a path or address', async () => {
+  const app = {} as Parameters<typeof queueItemsPayload>[0];
+  const facts = {
+    kind: 'episode' as const,
+    channelId: 'podcast-1',
+    title: 'Pilot',
+    artistName: 'Test Show',
+    durationMs: 61000,
+  };
+  const reference = { kind: 'episode' as const, id: 'episode-1' };
+  assertEquals(
+    await queueItemsPayload(app, [
+      { id: 7, reference, facts },
+      {
+        id: 8,
+        reference,
+        facts: { ...facts, title: null, artistName: null, durationMs: null },
+      },
+    ]),
+    [{
+      id: 7,
+      position: 0,
+      title: 'Pilot',
+      artist: 'Test Show',
+      artist_sort: 'Test Show',
+      album: 'Test Show',
+      album_sort: 'Test Show',
+      length_ms: 61000,
+      media_kind: 'podcast',
+      data_kind: 'file',
+      uri: 'library:episode:episode-1',
+      artwork_url: './artwork/podcast/podcast-1',
+    }, {
+      id: 8,
+      position: 1,
+      title: '',
+      length_ms: 0,
+      media_kind: 'podcast',
+      data_kind: 'file',
+      uri: 'library:episode:episode-1',
+      artwork_url: './artwork/podcast/podcast-1',
+    }],
+  );
+});

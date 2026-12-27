@@ -53,7 +53,11 @@ export function resolvePlaybackArtwork<T extends PlaybackMedia>(
   item: T,
   url: string,
 ): T {
-  return item.kind === 'song' && item.song?.artwork
-    ? { ...item, song: resolveArtwork(item.song, url) }
-    : item;
+  if (item.kind === 'song' && item.song?.artwork) {
+    return { ...item, song: resolveArtwork(item.song, url) };
+  }
+  if (item.kind === 'episode' && item.episode.artwork) {
+    return { ...item, episode: resolveArtwork(item.episode, url) };
+  }
+  return item;
 }

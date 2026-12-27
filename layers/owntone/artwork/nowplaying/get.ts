@@ -7,6 +7,9 @@ import type { HatContext } from '#owntone/types.ts';
 
 export default async (_request: unknown, context: HatContext) => {
   const view = await context.app.playback.playerView();
+  if (view.current?.facts.kind === 'episode') {
+    return context.app.artwork.cover(view.current.facts.channelId);
+  }
   if (view.current === null || view.current.facts.kind !== 'song') {
     return notFound();
   }

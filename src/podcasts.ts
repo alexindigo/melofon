@@ -514,6 +514,20 @@ export async function createPodcasts(
     options.stopping?.removeEventListener('abort', cancelStart);
   }
   kick();
+  /** Lease the committed copy. The caller releases it. */
+  async function acquireEpisode(id: string) {
+    // Retry only if publication changed the committed pointer while the
+    // file owner was arbitrating acquisition against retirement.
+    let previousPath: string | undefined;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const row = await store.podcasts.episode(id);
+      if (!row || !hasAsset(row) || row.filePath === previousPath) return null;
+      const lease = await files.acquire(row.channelId, row.id, row.filePath);
+      if (lease) return lease;
+      previousPath = row.filePath;
+    }
+    return null;
+  }
   return {
     /** Refresh what is due now, and from then on when it becomes due. Nobody
      * waits for the feeds: a host that never answers holds up only podcasts. */
@@ -587,19 +601,28 @@ export async function createPodcasts(
     },
     async fileSource(id: string) {
       if (!id.startsWith('stream-episode-')) return null;
-      // Retry only if publication changed the committed pointer while the
-      // file owner was arbitrating acquisition against retirement.
-      let previousPath: string | undefined;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const row = await store.podcasts.episode(id.slice(7));
-        if (!row || !hasAsset(row) || row.filePath === previousPath) {
-          return null;
-        }
-        const lease = await files.acquire(row.channelId, row.id, row.filePath);
-        if (lease) return { ...lease, isVideo: false };
-        previousPath = row.filePath;
-      }
-      return null;
+      const lease = await acquireEpisode(id.slice(7));
+      return lease && { ...lease, isVideo: false };
+    },
+    acquireEpisode,
+    /** Whether a copy can be read now, whatever the latest download's status. */
+    async hasEpisodeCopy(id: string) {
+      const lease = await acquireEpisode(id);
+      await lease?.release();
+      return lease !== null;
+    },
+    /** What a queue shows for an episode; null when it is unknown. */
+    async queueFacts(id: string) {
+      const row = await store.podcasts.episode(id);
+      const channel = row && await store.podcasts.channel(row.channelId);
+      return row && {
+        channelId: row.channelId,
+        title: row.title,
+        artistName: channel?.title ?? null,
+        durationMs: row.duration === null
+          ? null
+          : Math.round(row.duration * 1000),
+      };
     },
     async cover<T>(
       id: string,

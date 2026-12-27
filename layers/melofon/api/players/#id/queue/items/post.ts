@@ -16,12 +16,6 @@ export function reference(value: unknown): PlayerQueueReference {
     invalidField('references', 'Invalid queue reference');
   }
   const row = value as Record<string, unknown>;
-  if (row.kind === 'episode') {
-    invalidField(
-      'references',
-      'Episode queue references are not supported yet',
-    );
-  }
   const keys = row.kind === 'url'
     ? ['kind', 'url']
     : row.kind === 'folder'
@@ -40,7 +34,8 @@ export function reference(value: unknown): PlayerQueueReference {
   }
   if (
     (row.kind === 'song' || row.kind === 'album' || row.kind === 'artist' ||
-      row.kind === 'playlist' || row.kind === 'station') &&
+      row.kind === 'playlist' || row.kind === 'station' ||
+      row.kind === 'episode') &&
     typeof row.id === 'string' && row.id
   ) {
     return { kind: row.kind, id: row.id };

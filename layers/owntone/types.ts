@@ -272,6 +272,17 @@ export type QueueMediaRow =
     facts: { kind: 'song'; song: SongRow };
   }
   | {
+    reference: { kind: 'episode'; id: string };
+    facts: {
+      kind: 'episode';
+      channelId: string;
+      title: string | null;
+      /** The podcast's name. */
+      artistName: string | null;
+      durationMs: number | null;
+    };
+  }
+  | {
     reference: { kind: 'station'; id: string } | { kind: 'url'; url: string };
     facts: {
       kind: 'web';

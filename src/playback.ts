@@ -62,6 +62,7 @@ import {
   type TimelineSource,
 } from './playback-timeline.ts';
 import {
+  activationMedia,
   catalogMedia,
   createQueueResolver,
   type QueueAddReference,
@@ -70,6 +71,7 @@ import {
   type QueueMedia,
   type QueueReference,
   type QueueSnapshot,
+  resolvesAtActivation,
   type SourceMetadata,
 } from './queue-source.ts';
 import type {
@@ -472,6 +474,8 @@ export function createPlayback(deps: {
   resolveQueueReference?: (
     reference: QueueReference,
   ) => Promise<QueueMedia | null>;
+  /** Whether an episode has a copy to play. Adding one without it is refused. */
+  hasEpisodeCopy?: (id: string) => Promise<boolean>;
   expandQueueReference?: (
     reference: QueueAddReference,
     username: string | undefined,
@@ -759,8 +763,8 @@ export function createPlayback(deps: {
           : media;
       };
       const media =
-        item.reference.kind === 'station' && deps.resolveQueueReference
-          ? deps.resolveQueueReference(item.reference)
+        resolvesAtActivation(item.reference) && deps.resolveQueueReference
+          ? activationMedia(item, deps.resolveQueueReference)
           : item;
       return media instanceof Promise ? media.then(resolved) : resolved(media);
     },
@@ -824,7 +828,7 @@ export function createPlayback(deps: {
       const candidate = activation?.entry;
       const needsResolution = starts && activation && candidate &&
         (deps.resolveQueueReference &&
-            candidate.media.reference.kind === 'station' ||
+            resolvesAtActivation(candidate.media.reference) ||
           needsPreparation(candidate.media));
       const ordered = needsResolution
         ? activationCandidates(player, activation)
@@ -951,10 +955,11 @@ export function createPlayback(deps: {
         if (needsResolution) {
           selected = null;
           for (const item of ordered) {
-            let media = item.media.reference.kind === 'station' &&
+            let media: QueueMedia | null =
+              resolvesAtActivation(item.media.reference) &&
                 deps.resolveQueueReference
-              ? await deps.resolveQueueReference!(item.media.reference)
-              : item.media;
+                ? await activationMedia(item.media, deps.resolveQueueReference)
+                : item.media;
             if (media && needsPreparation(media)) {
               media = await deps.prepareQueueMedia!(media, controller.signal);
             }
@@ -2613,7 +2618,7 @@ export function createPlayback(deps: {
             const expanded = deps.expandQueueReference
               ? await deps.expandQueueReference(input, source?.user, limit)
               : input.kind === 'song' || input.kind === 'station' ||
-                  input.kind === 'url'
+                  input.kind === 'episode' || input.kind === 'url'
               ? [input]
               : [];
             if (!expanded.length && !deps.expandQueueReference) {
@@ -2649,6 +2654,16 @@ export function createPlayback(deps: {
                   'Media not found',
                 );
               }
+              if (
+                reference.kind === 'episode' &&
+                !await deps.hasEpisodeCopy?.(reference.id)
+              ) {
+                throw new PlaybackError(
+                  'episode_not_downloaded',
+                  'Episode has no downloaded copy',
+                );
+              }
+              signal.throwIfAborted();
               media.push(item);
             }
           }

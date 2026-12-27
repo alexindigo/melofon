@@ -345,7 +345,8 @@ CREATE TABLE IF NOT EXISTS server_queue (
   player_id INTEGER NOT NULL,
   pos INTEGER NOT NULL,
   entry_id BIGINT UNIQUE NOT NULL,
-  reference_kind VARCHAR NOT NULL CHECK (reference_kind IN ('song', 'station', 'url')),
+  reference_kind VARCHAR NOT NULL
+    CHECK (reference_kind IN ('song', 'station', 'episode', 'url')),
   reference_value VARCHAR NOT NULL,
   PRIMARY KEY (player_id, pos)
 );

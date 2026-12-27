@@ -6,6 +6,8 @@ import { startServer } from '../src/server.ts';
 import type { Share } from '../web/src/protocol/types.ts';
 import type {
   Episode,
+  PlayerDetails,
+  PlayerSummary,
   Playlist,
   Podcast,
   QueuePage,
@@ -22,6 +24,7 @@ import {
   cleanupBrowserFixture,
 } from './helpers/browser.ts';
 import { waitForBrowser } from './helpers/browser-wait.ts';
+import { wave } from './helpers/concurrent-playback.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import { airplayAnswer } from './mdns-builder.ts';
@@ -2009,3 +2012,212 @@ Deno.test({
     );
   }
 });
+
+for (const mount of ['', prefix]) {
+  Deno.test({
+    name:
+      `WebUI browser: a downloaded episode in the household queue at ${mount}/`,
+    ignore,
+  }, async () => {
+    const root = await Deno.makeTempDir({ prefix: 'melofon-browser-episode-' });
+    const native = `${mount}/api/v1`;
+    const cover = await Deno.readFile(
+      'tests/fixtures/library/Fixture Artist/Fixture Album/cover.jpg',
+    );
+    const audio = wave(44100 * 60, 1000);
+    const feed = Deno.serve(
+      { hostname: '0.0.0.0', port: 0, onListen() {} },
+      (request) => {
+        const url = new URL(request.url);
+        if (url.pathname.endsWith('.wav')) {
+          return new Response(audio, {
+            headers: { 'Content-Type': 'audio/wav' },
+          });
+        }
+        if (url.pathname === '/cover.jpg') {
+          return new Response(cover, {
+            headers: { 'Content-Type': 'image/jpeg' },
+          });
+        }
+        return new Response(
+          `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Signal Path</title>
+        <itunes:image href="${url.origin}/cover.jpg"/>${
+            ['Listening after dark', 'Before the rain'].map((title, i) =>
+              `<item><guid isPermaLink="false">${i}</guid><title>${title}</title>
+        <pubDate>Sat, ${19 - i} Dec 2026 08:00:00 GMT</pubDate>
+        <enclosure url="${url.origin}/${i}.wav" type="audio/wav"/></item>`
+            ).join('')
+          }</channel></rss>`,
+          { headers: { 'Content-Type': 'application/rss+xml' } },
+        );
+      },
+    );
+    let server: Awaited<ReturnType<typeof startServer>> | undefined;
+    let ingress: BrowserIngress | undefined;
+    let browser: Browser | undefined;
+    let receiver: Awaited<ReturnType<typeof radioReceiver>> | undefined;
+    using ports = reservePorts(3);
+    const [port, own, ws] = ports.ports;
+    try {
+      receiver = await radioReceiver();
+      ports.release();
+      server = await startServer({
+        exit: (code) => assertEquals(code, 0),
+        env: {
+          MELOFON_DATA: `${root}/data`,
+          MELOFON_SECRET: 'browser-episode-disposable-secret',
+          MELOFON_USER: 'collections-admin',
+          MELOFON_PASSWORD: 'browser-collections-password',
+          MELOFON_LISTEN: `0.0.0.0:${port}`,
+          MELOFON_LISTEN_owntone: `${own},${ws}`,
+          MELOFON_BASE_URL: `${origin}${mount}`,
+          MELOFON_AIRPLAY_MDNS: 'off',
+        },
+      });
+      const proxy = ingress = browserIngress(`http://127.0.0.1:${port}`, root);
+      await proxy.start();
+      const page = browser = await chromium();
+      await page.send('Emulation.setDeviceMetricsOverride', {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await page.send('Page.addScriptToEvaluateOnNewDocument', {
+        source: `(() => {
+          const original = window.fetch;
+          window.mediaLookups = [];
+          window.fetch = (input, init) => {
+            const { pathname } = new URL(input, location.href);
+            if (/\\/(radio-stations|songs|podcast-episodes)\\/./.test(pathname)) {
+              window.mediaLookups.push(pathname);
+            }
+            return original(input, init);
+          };
+        })()`,
+      });
+      await page.send('Page.navigate', { url: `${origin}${mount}/#/podcasts` });
+      await fill(page, '.sign-in', 'username', 'collections-admin');
+      await fill(page, '.sign-in', 'password', 'browser-collections-password');
+      await click(page, '.sign-in button[type=submit]');
+      await heading(page, 'Podcasts');
+      const send = <T>(path: string, method: string, data?: unknown) =>
+        write<T>(page, path, method, data, native);
+      await send('/admin/settings', 'PATCH', {
+        changes: [
+          { key: 'podcasts.autoDownloadNewest', value: 0 },
+          { key: 'podcasts.requestsPerMinute', value: 600000 },
+        ],
+      });
+      const { podcast } = await send<{ podcast: Podcast }>(
+        '/podcasts',
+        'POST',
+        { feedUrl: `${origin}:${feed.addr.port}/feed.xml` },
+      );
+      const { episodes } = await read<{ episodes: Episode[] }>(
+        page,
+        `/podcasts/${encodeURIComponent(podcast.id)}/episodes`,
+        native,
+      );
+      assertEquals(episodes.length, 2);
+      for (const { id } of episodes) {
+        const path = `/podcast-episodes/${encodeURIComponent(id)}`;
+        await send(`${path}/download`, 'POST');
+        await page.poll(
+          `fetch(${q(`${native}${path}`)}).then(r => r.json()).then(r =>
+            r.episode.status === 'completed')`,
+        );
+      }
+      const { players } = await read<{ players: PlayerSummary[] }>(
+        page,
+        '/players',
+        native,
+      );
+      const active = players.find((player) => player.isDefault)!;
+      const player = `/players/${encodeURIComponent(active.id)}`;
+      const { speaker } = await send<{ speaker: { id: string } }>(
+        '/speakers',
+        'POST',
+        {
+          protocol: 'airplay',
+          address: '127.0.0.1',
+          port: receiver.port,
+          name: 'Study',
+        },
+      );
+      await send(
+        `${player}/speakers/${encodeURIComponent(speaker.id)}`,
+        'PUT',
+        {},
+      );
+      await page.evaluate('window.mediaLookups.length = 0');
+      await send(`${player}/queue/items`, 'POST', {
+        references: episodes.map(({ id }) => ({ kind: 'episode', id })),
+        startPlaying: true,
+      });
+      const shows = (selector: string, wanted: string) =>
+        page.poll(
+          `document.querySelector(${q(selector)})?.textContent.includes(${
+            q(wanted)
+          })`,
+        );
+      const coverLoaded = (selector: string) =>
+        page.poll(`(() => {
+          const image = document.querySelector(${q(selector)});
+          return image?.naturalWidth > 0 &&
+            new URL(image.src).pathname.startsWith(${
+          q(`${native}/artwork/podcast%3A`)
+        });
+        })()`);
+      await shows('.playback-title', 'Listening after dark');
+      await click(page, '.playback-bar [aria-label="Now playing and queue"]');
+      const compact = '#now-playing';
+      await shows(`${compact} .now-playing-track`, 'Listening after dark');
+      await shows(`${compact} .now-playing-track`, 'Signal Path');
+      await coverLoaded(`${compact} .now-playing-track .artwork-cover`);
+      await shows(`${compact} .queue-row`, 'Before the rain');
+      await shows(`${compact} .queue-row`, 'Signal Path');
+      await shows(`${compact} .queue-row .queue-duration`, '1:00');
+      await coverLoaded(`${compact} .queue-row .artwork-cover`);
+      await capture(page, `episode-queue${mount.replace('/', '-')}`);
+      await click(page, 'button[aria-label="Expand now playing"]');
+      const expanded = '.now-playing-expanded';
+      await shows(expanded, 'Listening after dark');
+      await shows(expanded, 'Signal Path');
+      await coverLoaded(`${expanded} .artwork-cover`);
+      await capture(page, `episode-expanded${mount.replace('/', '-')}`);
+      assertEquals(
+        await page.evaluate('window.mediaLookups'),
+        [],
+        'the queue already carries every title and cover',
+      );
+      const { player: playing } = await read<{ player: PlayerDetails }>(
+        page,
+        player,
+        native,
+      );
+      assertEquals([playing.state, playing.current?.kind], [
+        'playing',
+        'episode',
+      ]);
+      assertEquals(page.exceptions, []);
+    } finally {
+      await cleanupBrowserFixture(
+        root,
+        ingress,
+        function closeChromium() {
+          return browser?.close();
+        },
+        function shutDownMelofon() {
+          return server?.shutdown();
+        },
+        function shutDownReceiver() {
+          return Promise.resolve(receiver?.close());
+        },
+        function shutDownPodcastFeed() {
+          return feed.shutdown();
+        },
+      );
+    }
+  });
+}

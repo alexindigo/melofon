@@ -1,4 +1,5 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
+import { playbackTitle } from '../web/src/client/players.ts';
 import { createArtworkCache } from '../web/src/client/artwork-cache.ts';
 import { resolveArtwork } from '../web/src/client/catalog-query.ts';
 import type { Invalidations } from '../web/src/client/events.ts';
@@ -228,7 +229,7 @@ Deno.test('Web queue refresh publishes all loaded ranges together, even on the s
   }
   function titles() {
     return queue.state.page?.items.map((item) =>
-      item.kind === 'song' ? item.song.title : item.media.title
+      item.kind === 'song' ? item.song.title : playbackTitle(item)
     );
   }
   const start = queue.show('home');
@@ -423,6 +424,20 @@ Deno.test('Web queue artwork reuses catalog facts and reads visible station deta
   request.reply({ radioStation: { artwork: null } });
   assertEquals(await pending, null);
   assertEquals(await queue.artwork(ref), null);
+  assertEquals(fixture.calls.length, 0);
+});
+
+Deno.test('Web queue reads an episode cover from its episode, never a station', async () => {
+  const fixture = queueFixture();
+  const { queue } = fixture;
+  const ref = { kind: 'episode', id: 'episode-1' } as const;
+  const pending = queue.artwork(ref);
+  fixture.take('/podcast-episodes/episode-1').reply({
+    episode: { artwork: { url: '/api/v1/artwork/podcast%3Ap?v=1' } },
+  });
+  const art = await pending;
+  assertEquals(art?.url, 'http://melofon.home/api/v1/artwork/podcast%3Ap?v=1');
+  assertEquals(await queue.artwork(ref), art);
   assertEquals(fixture.calls.length, 0);
 });
 

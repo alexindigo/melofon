@@ -45,17 +45,16 @@ Deno.test('queue add parses afterEntry without accepting two destinations', () =
   });
 });
 
-Deno.test('episode is reserved without relaxing supported reference validation', () => {
-  assertEquals(reference({ kind: 'station', id: 'one' }), {
-    kind: 'station',
-    id: 'one',
-  });
-  assertThrows(function reservedEpisode() {
-    reference({ kind: 'episode', id: 'future-episode' });
-  });
-  assertThrows(function unexpectedReferenceField() {
-    reference({ kind: 'station', id: 'one', path: '' });
-  });
+Deno.test('station and episode references take an ID and nothing else', () => {
+  for (const kind of ['station', 'episode'] as const) {
+    assertEquals(reference({ kind, id: 'one' }), { kind, id: 'one' });
+    assertThrows(function missingId() {
+      reference({ kind });
+    });
+    assertThrows(function unexpectedReferenceField() {
+      reference({ kind, id: 'one', path: '' });
+    });
+  }
 });
 
 Deno.test('web playback media kind follows the leaf reference, not the transport mode', async () => {

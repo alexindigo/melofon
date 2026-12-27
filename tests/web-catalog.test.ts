@@ -2,7 +2,10 @@ import { assert, assertEquals, assertRejects, assertThrows } from '@std/assert';
 import type { ApiClient, ApiOptions, ApiReply } from '../web/src/client/api.ts';
 import { createArtworkCache } from '../web/src/client/artwork-cache.ts';
 import { createCatalog, groupDiscs } from '../web/src/client/catalog.ts';
-import { artworkUrl } from '../web/src/client/catalog-query.ts';
+import {
+  artworkUrl,
+  resolvePlaybackArtwork,
+} from '../web/src/client/catalog-query.ts';
 import type {
   Clock,
   EventBus,
@@ -10,6 +13,9 @@ import type {
 } from '../web/src/client/events.ts';
 import {
   createPlayers,
+  playbackArtist,
+  playbackCover,
+  playbackDuration,
   playbackTitle,
   playingSong,
   projectedPosition,
@@ -1112,6 +1118,59 @@ Deno.test('Web playback title uses media facts, not the server player label', ()
   } as NonNullable<PlayerDetails['current']>;
   assertEquals(playbackTitle(current), 'Music track');
   assertEquals(playbackTitle(null), 'Nothing playing');
+});
+
+Deno.test('Web playback shows an episode with its podcast, length and cover', () => {
+  const artwork = {
+    url: '/api/v1/artwork/podcast%3Ap?v=1',
+    version: '1',
+    width: 1,
+    height: 1,
+    thumbHash: null,
+    dominantColor: null,
+  };
+  const episode = {
+    id: 'e',
+    title: 'Pilot',
+    podcastId: 'p',
+    podcastTitle: 'Test Show',
+    durationMs: 61000,
+    artwork,
+  };
+  const item = resolvePlaybackArtwork(
+    { kind: 'episode' as const, episode },
+    'http://melofon.home/music/api/v1/players/1',
+  );
+  assertEquals(playbackTitle(item), 'Pilot');
+  assertEquals(playbackArtist(item), 'Test Show');
+  assertEquals(playbackDuration(item), 61000);
+  assertEquals(playbackCover(item), {
+    media: { kind: 'episode', id: 'e' },
+    artwork: { ...artwork, url: `http://melofon.home${artwork.url}` },
+  });
+  const untitled = {
+    kind: 'episode' as const,
+    episode: { ...episode, title: null },
+  };
+  assertEquals(playbackTitle(untitled), 'Test Show');
+  assertEquals(
+    playbackTitle({
+      kind: 'episode',
+      episode: { ...episode, title: null, podcastTitle: null },
+    }),
+    'Untitled episode',
+  );
+  const media = {
+    title: 'FM',
+    artistName: null,
+    durationMs: null,
+    mode: 'live' as const,
+    isSeekable: false,
+    streamTitle: null,
+  };
+  assertEquals(playbackCover({ kind: 'station', media }), null);
+  assertEquals(playbackDuration({ kind: 'station', media }), null);
+  assertEquals(playbackCover(null), null);
 });
 
 Deno.test('Web playback clock: offset, playback rate, pause and duration', () => {

@@ -122,6 +122,27 @@ export async function migrateShuffle(q: Queries): Promise<void> {
   );
 }
 
+/** DuckDB cannot alter a CHECK, so the queue is rebuilt to accept episodes.
+ * Every row, position and occurrence id is copied as it was. The old table
+ * steps aside first: DuckDB cannot replay a transaction that writes rows to a
+ * table and then renames it, so a kill would lock the household out. */
+export async function migrateEpisodeReferences(q: Queries): Promise<void> {
+  await q.run(
+    'ALTER TABLE server_queue RENAME TO server_queue_before_episodes',
+  );
+  await q.run(`CREATE TABLE server_queue (
+    player_id INTEGER NOT NULL, pos INTEGER NOT NULL, entry_id BIGINT UNIQUE NOT NULL,
+    reference_kind VARCHAR NOT NULL
+      CHECK (reference_kind IN ('song', 'station', 'episode', 'url')),
+    reference_value VARCHAR NOT NULL, original_pos INTEGER,
+    PRIMARY KEY (player_id, pos))`);
+  const columns =
+    'player_id, pos, entry_id, reference_kind, reference_value, original_pos';
+  await q.run(`INSERT INTO server_queue (${columns})
+    SELECT ${columns} FROM server_queue_before_episodes`);
+  await q.run('DROP TABLE server_queue_before_episodes');
+}
+
 function volumeValue(volume: number): number {
   if (!Number.isInteger(volume) || volume < 0 || volume > 100) {
     throw new Error('Invalid player volume');

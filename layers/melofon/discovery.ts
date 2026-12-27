@@ -25,6 +25,7 @@ export const apiIdentity = {
     'podcast-episode-stream',
     'cleanup-files',
     'queue-play-entry',
+    'queue-episodes',
   ],
 } satisfies { version: 1; features: ApiFeature[] };
 

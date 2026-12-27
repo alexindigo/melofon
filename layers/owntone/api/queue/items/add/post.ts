@@ -1,6 +1,7 @@
 // layers/owntone/api/queue/items/add/post.ts — POST
 // /api/queue/items/add?uris=…&position=&playback=&playback_from_position=&clear=&shuffle=
 // uris: library:track|album|artist|playlist:<digits> or library:genre:<name>
+// or library:episode:<id> as queue reads return it (Melofon's own form),
 // or explicit HTTP(S) URLs (comma-separated, as httpd_jsonapi.c:2340-2349).
 // The hat expands library grammar; core resolves references, prepares web facts,
 // owns clear/insert/shuffle/play and emits.
@@ -84,6 +85,11 @@ export default async (request: HatRequest, context: HatContext) => {
       references.push(
         ...found.map((song) => ({ kind: 'song' as const, id: song.id })),
       );
+      continue;
+    }
+    const episode = /^library:episode:([\w-]+)$/.exec(uri);
+    if (episode !== null) {
+      references.push({ kind: 'episode', id: episode[1] });
       continue;
     }
     const g = /^library:genre:(.+)$/.exec(uri);
