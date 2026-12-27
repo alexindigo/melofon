@@ -3809,6 +3809,17 @@ approval is always limited to hosts the plugin requested.
 Core operator routes are served at `/_/`; except for the health probe, they
 are loopback-only. See [the server documentation](README.md) for these routes.
 
+### Health
+
+`GET /_/health` is public and reads memory without issuing database statements.
+An open store returns HTTP 200 `{"ok":true}` even while ordinary saves wait.
+If the current database operation has run for more than 10 seconds, it adds
+`"database":{"waitingMs":...}` but stays 200. This diagnostic does not mean
+the server should be restarted.
+A published save that failed and remains pending retry returns HTTP 503
+`{"ok":false,"persistence":{"pendingWrites":...}}`; success clears that failure.
+A missing, closing, closed or failed store returns HTTP 503 `{"ok":false}`.
+
 ### OpenSubsonic
 
 For existing Subsonic clients, use the [OpenSubsonic specification](https://opensubsonic.netlify.app/)

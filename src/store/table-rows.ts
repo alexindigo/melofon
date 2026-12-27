@@ -47,7 +47,9 @@ export function closeTableRows(engine: Engine): void {
 }
 
 export function requireTableRows(engine: Engine): void {
-  if (closed.has(engine)) throw new Error('Store is closed');
+  if (closed.has(engine) || !engine.health().ok) {
+    throw new Error('Store is closed');
+  }
 }
 
 /** Store construction starts hydration before a port can be consumed. */

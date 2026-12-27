@@ -84,6 +84,8 @@ export interface Persistence extends PlayerPersistence, OutputPersistence {
   drain(): Promise<void>;
   /** Unsaved published batches, without exposing private failure details. */
   health(): { pendingWrites: number };
+  /** A retained published batch has failed, including while its retry runs. */
+  hasFailedWrites(): boolean;
   /** Reject publications and stop automatic retries, then drain accepted writes
    * with bounded shutdown retries. Exhaustion logs the batches lost on exit;
    * they remain retained for an explicit later close or drain. */
@@ -164,6 +166,7 @@ export function createPersistence(
     save(): Promise<void>;
     target: string;
     saved(): void;
+    failed: boolean;
   }[] = [];
   const cancelRetry = () => {
     retryEpoch++;
@@ -183,7 +186,12 @@ export function createPersistence(
   const retryWrites = async () => {
     cancelRetry();
     while (pendingWrites.length) {
-      await pendingWrites[0].save();
+      try {
+        await pendingWrites[0].save();
+      } catch (error) {
+        pendingWrites[0].failed = true;
+        throw error;
+      }
       const batch = pendingWrites.shift()!;
       acceptedWrites--;
       retryAttempt = 0;
@@ -212,7 +220,12 @@ export function createPersistence(
     const work = tail.then(async () => {
       // Published intent succeeds independently of storage. Retain every whole
       // batch behind its predecessors; this owner wakes itself when idle.
-      pendingWrites.push({ save: write, target, saved: receipt.resolve });
+      pendingWrites.push({
+        save: write,
+        target,
+        saved: receipt.resolve,
+        failed: false,
+      });
       await retryWrites();
     });
     observe(work);
@@ -384,6 +397,9 @@ export function createPersistence(
   const home = forPlayer(1);
   const changePlayers = async <T>(change: () => T): Promise<T> =>
     await publishedCommands.publish(change).command;
+  function hasFailedWrites(): boolean {
+    return pendingWrites.some((write) => write.failed);
+  }
   return {
     forPlayer,
     async deletePlayer(playerId) {
@@ -525,6 +541,7 @@ export function createPersistence(
 
     drain,
     health: () => ({ pendingWrites: acceptedWrites }),
+    hasFailedWrites,
     close() {
       if (closeWork) return closeWork;
       if (!closed) {

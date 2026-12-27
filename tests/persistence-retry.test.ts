@@ -113,7 +113,7 @@ Deno.test('closed persistence rejects forget without removing its adopted cache 
   }
 });
 
-Deno.test('health counts a published save waiting behind an accepted configuration write until close drains both', async () => {
+Deno.test('health permits an ordinary published save waiting behind configuration while close drains both', async () => {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   let persistence!: ReturnType<typeof createPersistence>;
@@ -146,11 +146,9 @@ Deno.test('health counts a published save waiting behind an accepted configurati
     persistence.saveState({ ...stopped, repeat: 'all' });
     closing = persistence.close();
     const health = await f.request('/_/health');
-    assertEquals(health.status, 503);
-    assertEquals(await health.json(), {
-      ok: false,
-      persistence: { pendingWrites: 1 },
-    });
+    assertEquals(persistence.health(), { pendingWrites: 1 });
+    assertEquals(health.status, 200);
+    assertEquals(await health.json(), { ok: true });
     assertEquals(await f.store.playback.loadPlayerState(1), null);
     release.resolve();
     await Promise.all([adopting, closing]);
@@ -162,6 +160,68 @@ Deno.test('health counts a published save waiting behind an accepted configurati
     release.resolve();
     await adopting;
     await closing;
+    await persistence.close();
+    await f.close();
+  }
+});
+
+Deno.test('health stays degraded during a failed published batch retry and recovers only after it saves', async () => {
+  const entered = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  let fail = true;
+  let persistence!: ReturnType<typeof createPersistence>;
+  const f = await apiFixture({
+    services: ({ store }) => {
+      persistence = createPersistence(
+        {
+          ...store,
+          playback: {
+            ...store.playback,
+            async saveState(id, state) {
+              if (fail) throw new Error('published save failed');
+              entered.resolve();
+              await release.promise;
+              await store.playback.saveState(id, state);
+            },
+          },
+        },
+        undefined,
+        undefined,
+        undefined,
+        { set: () => ({ cancel() {} }) },
+      );
+      return Promise.resolve({ persistence });
+    },
+  });
+  let retry: Promise<void> | undefined;
+  try {
+    persistence.saveState({ ...stopped, repeat: 'all' });
+    await assertRejects(
+      () => persistence.drain(),
+      Error,
+      'published save failed',
+    );
+    assertEquals(persistence.hasFailedWrites(), true);
+    fail = false;
+    retry = persistence.drain();
+    await entered.promise;
+    const degraded = await f.request('/_/health');
+    assertEquals(degraded.status, 503);
+    assertEquals(await degraded.json(), {
+      ok: false,
+      persistence: { pendingWrites: 1 },
+    });
+    release.resolve();
+    await retry;
+    assertEquals(persistence.hasFailedWrites(), false);
+    const recovered = await f.request('/_/health');
+    assertEquals(recovered.status, 200);
+    assertEquals(await recovered.json(), { ok: true });
+    assertEquals((await f.store.playback.loadPlayerState(1))?.repeat, 'all');
+  } finally {
+    fail = false;
+    release.resolve();
+    await retry;
     await persistence.close();
     await f.close();
   }

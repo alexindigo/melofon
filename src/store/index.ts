@@ -56,6 +56,7 @@ export interface Store {
   reference: ReturnType<typeof createReferenceStore>;
   referenceMatcher: ReturnType<typeof createReferenceMatcherStore>;
   ping(): Promise<void>;
+  health(): { ok: boolean; waitingMs?: number };
   close(): Promise<void>;
 }
 
@@ -95,6 +96,7 @@ export async function openStore(
     reference: createReferenceStore(engine),
     referenceMatcher: createReferenceMatcherStore(engine),
     ping: engine.ping,
+    health: engine.health,
     close() {
       const closing = engine.close();
       void closing.then(function closeCommittedRows() {
