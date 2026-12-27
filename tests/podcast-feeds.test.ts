@@ -294,6 +294,12 @@ Deno.test('podcast refresh schedule uses persisted per-channel age, injected tim
       dataDir: `${s.dir}/data`,
     });
     try {
+      // Whoever creates it does not wait for a feed.
+      assertEquals(s.hits(), initial + 2);
+      restarted.start();
+      await restarted.idle();
+      await s.clock.advance(0);
+      await restarted.idle();
       assertEquals(s.hits(), initial + 3);
       assertEquals((await restarted.channels())[0].lastRefreshMs, s.clock.time);
     } finally {

@@ -630,6 +630,7 @@ async function startServerRuntime(
   }
 
   await listens.ensure([cfg.listen?.port ?? 8000]);
+  podcasts.start();
   options.acquired?.('serving');
   return { shutdown: termination.shutdown, setupMode, hats, players };
 }

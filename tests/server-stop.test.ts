@@ -155,7 +155,7 @@ Deno.test('stopping cancels an HLS request that waits for the video timing', asy
   }
 });
 
-Deno.test('stopping interrupts a startup that waits for a podcast feed', async () => {
+Deno.test('a server answers while a podcast feed that is due does not, and a stop cancels it', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'server-stop-startup-' });
   const host = silentHost();
   const store = await openStore(dir);
@@ -165,10 +165,13 @@ Deno.test('stopping interrupts a startup that waits for a podcast feed', async (
   await store.close();
   const server = serverProcess(dir);
   try {
+    await server.signIn();
     await until(() => host.requests.length > 0);
-    assert(!await server.healthy(), 'the server has not started yet');
+    const { podcasts } = await (await server.api('/podcasts')).json();
+    assertEquals(podcasts.length, 1);
+    assertEquals(podcasts[0].lastRefreshedAtMs, null);
     const output = await server.stops();
-    assert(!output.includes('startup_failed'), output);
+    assert(!output.includes('podcast_failed'), output);
   } finally {
     await server.kill();
     await host.close();
