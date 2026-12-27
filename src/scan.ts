@@ -1072,6 +1072,9 @@ export interface ScanService {
   /** The first complete scan of this process, once the catalog holds it. Until
    * then a song missing from the catalog can still be on disk. */
   scanned: Promise<ScanCounts>;
+  /** The catalog holds a whole scan of this process, even if something after
+   * its publication failed. What is missing from it now was not found. */
+  catalogued: Promise<void>;
   /** Background entry point, sharing run's single-flight and logging failures. */
   start(
     options?: { afterCurrent?: boolean; ifRunning?: boolean },
@@ -1115,6 +1118,7 @@ export function createScan(
   });
   let pending: Promise<ScanCounts> | null = null;
   const scanned = Promise.withResolvers<ScanCounts>();
+  const catalogued = Promise.withResolvers<void>();
   let count = opts?.last?.files ?? 0;
   let lastScanMs = opts?.last?.endedMs ?? null;
   let lastScanStartedMs = opts?.last?.startedMs ?? null;
@@ -1188,6 +1192,7 @@ export function createScan(
               },
               published: function catalogPublished() {
                 catalogScanStartedMs = lastScanStartedMs;
+                if (!Object.keys(request.scope).length) catalogued.resolve();
               },
               notify: opts?.notify,
               signal,
@@ -1244,6 +1249,7 @@ export function createScan(
   return {
     run,
     scanned: scanned.promise,
+    catalogued: catalogued.promise,
     request(input = {}) {
       return operations.run(async ({ signal }) => {
         const { mode = 'quick', ...scope } = input;

@@ -55,6 +55,8 @@ export function createSavedQueue(ports: {
   // Only a newly discovered correction writes immediately. Failed attempts
   // remain selected, but their retries belong to regular playback saves.
   let correctionDue = false;
+  /** Until the queue has been read again after a conflict. */
+  let conflicting = false;
   // The last saved bookmark, independent of catalog visibility versions.
   let updatedAtMs: number | null = null;
 
@@ -113,10 +115,11 @@ export function createSavedQueue(ports: {
       version: reply.version,
       ...selection,
       error: null,
-      // A catalog-only conflict has been reread, not superseded by a save.
-      // Regular playback saves must remain eligible to retry this correction.
-      ...(correction ? { conflicted: false } : {}),
+      // Only the catalog had changed the version, nobody has saved: regular
+      // playback saves go on. A later reread can't tell that any more.
+      ...(correction || conflicting && sameSave ? { conflicted: false } : {}),
     });
+    conflicting = false;
   }
 
   async function savePlaybackSelection() {
@@ -133,6 +136,7 @@ export function createSavedQueue(ports: {
     invalidated = false;
     correction = undefined;
     correctionDue = false;
+    conflicting = false;
     updatedAtMs = null;
     store.update(empty);
   }
@@ -223,6 +227,7 @@ export function createSavedQueue(ports: {
     } catch (error) {
       if (!current(at)) return;
       conflict = error instanceof ApiError && error.code === 'queue_conflict';
+      conflicting = conflict;
       store.update({ conflicted: conflict, error: conflict ? null : error });
       if (!conflict) throw error;
     } finally {
