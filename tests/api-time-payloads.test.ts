@@ -199,12 +199,14 @@ Deno.test('podcast payloads preserve missing instants and convert fractional sec
       channelId: channel.id,
       publishDate: iso,
       duration: 1.2346,
-    }),
+      streamId: 'stream-episode',
+    }, '/music'),
     {
       ...episode,
       podcastId: channel.id,
       publishedAtMs: ms,
       durationMs: 1235,
+      streamUrl: '/music/api/v1/podcast-episodes/episode/stream',
     },
   );
   assertEquals(
@@ -213,12 +215,13 @@ Deno.test('podcast payloads preserve missing instants and convert fractional sec
       channelId: channel.id,
       publishDate: null,
       duration: null,
-    }),
+    }, '/music'),
     {
       ...episode,
       podcastId: channel.id,
       publishedAtMs: null,
       durationMs: null,
+      streamUrl: null,
     },
   );
   assertEquals(
@@ -227,7 +230,7 @@ Deno.test('podcast payloads preserve missing instants and convert fractional sec
       channelId: channel.id,
       publishDate: null,
       duration: 0,
-    }).durationMs,
+    }, '').durationMs,
     0,
   );
 });
