@@ -65,18 +65,25 @@ export function isArtistFile(name: string): boolean {
   return /^artist\.(jpg|jpeg|png|webp)$/i.test(name);
 }
 
-/** Extension priority is explicit, independent of directory enumeration/case. */
+/** An unreadable folder has no pictures to show or replace. A scan must not
+ * take it for an empty one: it uses `listArtistImages`. */
 export async function artistImagePaths(directory: string): Promise<string[]> {
-  const names: string[] = [];
   try {
-    for await (const entry of Deno.readDir(directory)) {
-      if (entry.isFile && isArtistFile(entry.name)) names.push(entry.name);
-    }
+    return await listArtistImages(directory);
   } catch (error) {
     if (
       !(error instanceof Deno.errors.NotFound ||
         error instanceof Deno.errors.PermissionDenied)
     ) throw error;
+    return [];
+  }
+}
+
+/** Extension priority is explicit, independent of directory enumeration/case. */
+export async function listArtistImages(directory: string): Promise<string[]> {
+  const names: string[] = [];
+  for await (const entry of Deno.readDir(directory)) {
+    if (entry.isFile && isArtistFile(entry.name)) names.push(entry.name);
   }
   const rank = (name: string) =>
     ['jpg', 'jpeg', 'png', 'webp'].indexOf(

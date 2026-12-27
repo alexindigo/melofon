@@ -2,6 +2,8 @@ import { assertEquals, assertRejects, assertThrows } from '@std/assert';
 import {
   fieldPublication,
   fieldPublicationOutcome,
+  FieldPublicationUnreadableError,
+  fieldTarget,
   prepareFieldPublication,
   proposalFieldFixes,
   publicationExpected,
@@ -13,6 +15,8 @@ import {
   type Candidate,
   hasUnsettledPublication,
   ProposalChangedError,
+  SongFileMissingError,
+  SongFileRefusedError,
 } from '../src/store/candidates.ts';
 import { textTagFileHash } from '../src/tags.ts';
 import type { FieldFixes, TextField } from '../src/cleanup-rules.ts';
@@ -286,4 +290,41 @@ Deno.test('field fixes: the file decides what became of an unfinished publicatio
     ],
     [false, false, false, true, true],
   );
+});
+
+Deno.test('field fixes: only an absent song file is missing; a storage error is neither missing nor a refusal', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'fields-target-' });
+  const root = `${dir}/music`;
+  const path = `${root}/song.mp3`;
+  const store = await openStore(`${dir}/db`);
+  const lstat = Deno.lstat;
+  try {
+    await Deno.mkdir(root);
+    await tagged(path, { TIT2: 'Artist - Song', TPE1: 'Artist' });
+    await createLibraries(store).add('Fixture', root);
+    await scanLibrary(store);
+    const [song] = await store.catalog.scanFilesSnapshot();
+    const [fix] = await store.candidates.candidatesFor('song', song.id);
+    assertEquals((await fieldTarget(store, fix)).song.path, path);
+    Deno.lstat = (target) =>
+      String(target) === path
+        ? Promise.reject(
+          Object.assign(new Error('Input/output error'), { code: 'EIO' }),
+        )
+        : lstat(target);
+    await assertRejects(
+      () => fieldTarget(store, fix),
+      FieldPublicationUnreadableError,
+      'cannot be read',
+    );
+    Deno.lstat = lstat;
+    await Deno.rename(path, `${dir}/away.mp3`);
+    await assertRejects(() => fieldTarget(store, fix), SongFileMissingError);
+    await Deno.symlink(`${dir}/away.mp3`, path);
+    await assertRejects(() => fieldTarget(store, fix), SongFileRefusedError);
+  } finally {
+    Deno.lstat = lstat;
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
 });
