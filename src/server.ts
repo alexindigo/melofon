@@ -26,6 +26,7 @@ import { createRadioSource } from './radio-source.ts';
 import { createPlaybackSource } from './playback-source.ts';
 import { createShares } from './shares.ts';
 import { createPodcasts } from './podcasts.ts';
+import { createPodcastProgress } from './podcast-progress.ts';
 import { createNetwork } from './lookups/net.ts';
 import { createClientQueue } from './clientqueue.ts';
 import { createBookmarks } from './bookmarks.ts';
@@ -273,6 +274,8 @@ async function startServerRuntime(
     stopping: releases.stopping,
   });
   own('podcasts', () => podcasts.close(), 10, begin(podcasts.close));
+  const podcastProgress = createPodcastProgress(store, notify);
+  own('podcast progress', () => podcastProgress.close(), 60, 'finishes');
   const playbackSources = createPlaybackSource({
     media,
     radio: radioSource,
@@ -455,6 +458,7 @@ async function startServerRuntime(
     capacity: airplay.capacity,
     playback: {
       nowPlaying,
+      podcastProgress,
       library,
       cfg,
       resolveQueueReference,
@@ -575,6 +579,7 @@ async function startServerRuntime(
     shares: createShares(store, state, library, playlists, notify),
     podcasts,
     clientQueue: createClientQueue(store, notify),
+    podcastProgress,
     bookmarks: createBookmarks(store, notify),
     nowPlaying,
     playback,

@@ -69,6 +69,7 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
         'podcast-episode-stream',
         'cleanup-files',
         'queue-play-entry',
+        'podcast-progress',
         'queue-episodes',
       ],
     });

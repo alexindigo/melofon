@@ -134,6 +134,8 @@ export function createPodcastsStore(engine: Engine) {
     delete(id: string): Promise<boolean> {
       return atomic(engine, async (q) => {
         if (!await channel(q, id)) return false;
+        await q.run(`DELETE FROM podcast_progress WHERE episode_id IN
+          (SELECT id FROM podcast_episodes WHERE channel_id=${esc(id)})`);
         await q.run(`DELETE FROM podcast_episodes WHERE channel_id=${esc(id)}`);
         await q.run(`DELETE FROM podcast_channels WHERE id=${esc(id)}`);
         return true;

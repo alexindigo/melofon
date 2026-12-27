@@ -31,6 +31,7 @@ export function browseArtwork(
     songs?: SongRow[];
     albums?: AlbumRow[];
     artists?: ArtistGroupRow[];
+    episodes?: PodcastEpisode[];
   } = {},
 ) {
   const artwork = artworkFacts(context, undefined, [
@@ -39,6 +40,15 @@ export function browseArtwork(
   ]);
   let prefix: Promise<string> | undefined;
   let personal: ReturnType<typeof loadPersonal> | undefined;
+  let progress:
+    | ReturnType<HatContext['app']['podcastProgress']['getMany']>
+    | undefined;
+  function episodeProgress(episodeId: string) {
+    return progress ??= context.app.podcastProgress.getMany(
+      context.state.user.id,
+      rows.episodes?.map(({ id }) => id) ?? [episodeId],
+    );
+  }
   function mediaPrefix() {
     return prefix ??= context.app.publicAddress.prefix();
   }
@@ -113,6 +123,7 @@ export function browseArtwork(
     async episode(episode: PodcastEpisode): Promise<Sent<wire.Episode>> {
       return {
         ...episodeSummary(episode, await mediaPrefix()),
+        progress: (await episodeProgress(episode.id))[episode.id] ?? null,
         artwork: await artwork({ kind: 'podcast', id: episode.channelId }),
       };
     },
@@ -135,7 +146,7 @@ export function podcastSummary(
 export function episodeSummary(
   episode: PodcastEpisode,
   prefix: string,
-): Omit<Sent<wire.Episode>, 'artwork'> {
+): Omit<Sent<wire.Episode>, 'artwork' | 'progress'> {
   return {
     id: episode.id,
     podcastId: episode.channelId,

@@ -90,6 +90,11 @@ export interface PodcastEpisode {
   /** Present while a playable copy exists, whatever the status. */
   streamId?: string;
 }
+export interface PodcastProgress {
+  positionMs: number;
+  isPlayed: boolean;
+  changedAtMs: number;
+}
 export type ShareKind = 'song' | 'album' | 'playlist' | 'artist';
 export interface ShareRow {
   id: string;
@@ -244,6 +249,18 @@ export interface HatContext {
         comment: string | null,
       ): Promise<SongBookmark | null>;
       removeForUser(userId: string, trackId: string): Promise<boolean>;
+    };
+    podcastProgress: {
+      get(userId: string, episodeId: string): Promise<PodcastProgress | null>;
+      getMany(
+        userId: string,
+        episodeIds: string[],
+      ): Promise<Record<string, PodcastProgress>>;
+      patch(
+        userId: string,
+        episodeId: string,
+        patch: { positionMs: number } | { isPlayed: boolean },
+      ): Promise<PodcastProgress | null>;
     };
     speakers: {
       list(options?: { includeIgnored?: boolean }): SpeakerListEntry[];

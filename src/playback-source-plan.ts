@@ -23,6 +23,7 @@ export interface PreparationState {
   readonly command: CommandHandle | undefined;
   readonly generation: number;
   readonly plan: SuccessorPlan | null;
+  readonly context?: unknown;
 }
 
 /** Whether a source may be prepared again. Repeating an attempt in the state it
@@ -33,7 +34,8 @@ export function mayPrepareAgain(
 ): boolean {
   if (
     !attempted || attempted.command !== state.command ||
-    attempted.generation !== state.generation
+    attempted.generation !== state.generation ||
+    attempted.context !== state.context
   ) return true;
   if (!attempted.plan || !state.plan) return attempted.plan !== state.plan;
   return attempted.plan.revision !== state.plan.revision ||
@@ -46,6 +48,7 @@ export interface SourcePreparation {
   readonly plan: SuccessorPlan;
   readonly generation: number;
   readonly command: CommandHandle;
+  readonly context?: unknown;
   readonly after?: PlaybackSource;
   readonly signal: AbortSignal;
   readonly settled: Promise<void>;
@@ -59,6 +62,12 @@ export interface SourcePreparation {
 
 export function createSourcePlanOwner(deps: {
   player: Player;
+  context?(): unknown;
+  startPosition?(
+    media: QueueMedia,
+    plan: SuccessorPlan,
+    after?: PlaybackSource,
+  ): number | Promise<number>;
   resolve(
     media: QueueMedia,
     signal: AbortSignal,
@@ -88,7 +97,7 @@ export function createSourcePlanOwner(deps: {
   };
   const reconcile = (record: SourcePreparation) => {
     if (
-      record.signal.aborted ||
+      record.signal.aborted || record.context !== deps.context?.() ||
       !admitted.includes(record) && !record.command.isCurrent() ||
       (record.after
         ? !deps.player.hasSource(record.after)
@@ -157,6 +166,7 @@ export function createSourcePlanOwner(deps: {
       const record: SourcePreparation = {
         plan,
         command,
+        context: deps.context?.(),
         after,
         generation: deps.player.status().generation,
         signal: controller.signal,
@@ -205,34 +215,45 @@ export function createSourcePlanOwner(deps: {
               const entryId = plan.candidates[index];
               record.through = entryId;
               if (!reconcile(record)) throw cancelled();
-              const source = deps.player.prepareSource(
-                entryId,
-                record.generation,
-              );
-              if (!source) throw cancelled();
-              record.source = source;
               const item = plan.items.find((item) => item.id === entryId)!;
-              const resolved = (media: QueueMedia | null) => {
-                if (!reconcile(record) || source.signal.aborted) {
-                  throw cancelled();
-                }
-                if (media) {
-                  record.media = media;
-                  record.refreshed = media !== item;
-                  return { source, media, refreshed: record.refreshed };
-                }
-                deps.player.cancelSource(source);
-                record.source = null;
-                return null;
-              };
-              const media = deps.resolve(item, controller.signal);
-              if (media instanceof Promise) {
-                const next = index + 1;
-                return media.then(resolved).then((result) =>
-                  result ?? acquire(next)
+              const acquireAt = (
+                startMs: number,
+              ): PreparedSource | Promise<PreparedSource> => {
+                if (!reconcile(record)) throw cancelled();
+                const source = deps.player.prepareSource(
+                  entryId,
+                  record.generation,
+                  startMs,
                 );
+                if (!source) throw cancelled();
+                record.source = source;
+                const resolved = (media: QueueMedia | null) => {
+                  if (!reconcile(record) || source.signal.aborted) {
+                    throw cancelled();
+                  }
+                  if (media) {
+                    record.media = media;
+                    record.refreshed = media !== item;
+                    return { source, media, refreshed: record.refreshed };
+                  }
+                  deps.player.cancelSource(source);
+                  record.source = null;
+                  return null;
+                };
+                const media = deps.resolve(item, controller.signal);
+                if (media instanceof Promise) {
+                  return media.then(resolved);
+                }
+                return resolved(media);
+              };
+              const start = deps.startPosition?.(item, plan, after) ?? 0;
+              const result = start instanceof Promise
+                ? start.then(acquireAt)
+                : acquireAt(start);
+              if (result instanceof Promise) {
+                const next = index + 1;
+                return result.then((selected) => selected ?? acquire(next));
               }
-              const result = resolved(media);
               if (result) return result;
             }
             record.through = null;

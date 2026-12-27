@@ -14,6 +14,7 @@ const collections = {
   library: ['libraries', 'catalog'],
   podcasts: ['podcasts'],
   episodes: ['podcast-episodes'],
+  'podcast-progress': ['podcast-progress'],
   shares: ['shares'],
   libraries: ['libraries', 'configuration'],
   scan: ['scans'],
