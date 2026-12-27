@@ -18,6 +18,10 @@ import { createPodcasts, type Podcasts } from '../src/podcasts.ts';
 import { createNetwork } from '../src/lookups/net.ts';
 import { apiIdentity } from '../layers/melofon/discovery.ts';
 import { engineForTesting } from '../src/store/engine.ts';
+import {
+  closingEventsProcess,
+  closingWait,
+} from './helpers/events-closing-server.ts';
 
 type Fixture = Awaited<ReturnType<typeof apiFixture>>;
 interface Frame {
@@ -30,6 +34,106 @@ interface Frame {
 }
 function invalidation(ids: Invalidation['ids'], ...aspects: string[]) {
   return { ids, aspects };
+}
+
+for (const scenario of ['peer', 'sign-out', 'stop'] as const) {
+  Deno.test(`events: closing lifecycle ${scenario} ends pending delivery without starving requests`, async () => {
+    const server = await closingEventsProcess();
+    const sockets: WebSocket[] = [];
+    const closes: Promise<CloseEvent>[] = [];
+    try {
+      const count = scenario === 'stop' ? 3 : 1;
+      for (let index = 0; index < count; index++) {
+        const socket = new WebSocket(
+          `${server.origin.replace('http:', 'ws:')}/api/v1/events`,
+          {
+            headers: {
+              Authorization: `Bearer ${server.credential}`,
+              Origin: server.origin,
+            },
+          },
+        );
+        sockets.push(socket);
+        const hello = Promise.withResolvers<unknown>();
+        socket.addEventListener('message', (event) => {
+          const frame = JSON.parse(String(event.data));
+          if (frame.type === 'hello') hello.resolve(frame);
+        });
+        closes.push(
+          new Promise((resolve) =>
+            socket.addEventListener('close', resolve, { once: true })
+          ),
+        );
+        await closingWait(hello.promise);
+      }
+      const armed = await server.control(`arm?count=${count}`);
+      assertEquals(armed.waiting, count, 'Actual send-time validation is held');
+      await server.control('more');
+      if (scenario === 'peer') {
+        sockets[0].close(1000, 'peer_done');
+      } else if (scenario === 'sign-out') {
+        const response = await fetch(`${server.origin}/api/v1/session`, {
+          method: 'DELETE',
+          headers: {
+            Authorization: `Bearer ${server.credential}`,
+            Origin: server.origin,
+          },
+          signal: AbortSignal.timeout(20_000),
+        });
+        assertEquals(response.status, 204);
+        await response.body?.cancel();
+      } else {
+        await server.control('stop');
+      }
+      const turn = await server.control('turn');
+      assertEquals(
+        turn.subscriptions,
+        0,
+        'Terminal socket cannot keep receiving changes',
+      );
+      assertEquals(turn.endings, 0);
+      const ended = await closingWait(Promise.all(closes));
+      assertEquals(
+        ended.map((event) => event.code),
+        Array(count).fill(
+          scenario === 'peer' ? 1000 : scenario === 'sign-out' ? 4401 : 1001,
+        ),
+      );
+      assert(ended.every((event) => event.wasClean));
+      const validations = turn.validations;
+      await server.control('more');
+      const after = await server.control('turn');
+      assertEquals(
+        after.validations,
+        validations,
+        'No validation is rescheduled after terminal cleanup',
+      );
+      assertEquals(after.nativeCloses, count);
+      assertEquals(
+        after.deliveredCloses,
+        count,
+        'The real close callback still runs after cleanup',
+      );
+      if (scenario !== 'stop') {
+        const response = await fetch(`${server.origin}/_/health`, {
+          signal: AbortSignal.timeout(20_000),
+        });
+        assertEquals(response.status, 200);
+        assert((await response.json()).ok);
+      }
+      await server.finish();
+    } finally {
+      await server.dispose();
+      await closingWait(Promise.all(sockets.map(async (socket) => {
+        if (socket.readyState < WebSocket.CLOSING) socket.close();
+        if (socket.readyState !== WebSocket.CLOSED) {
+          await new Promise<void>((resolve) =>
+            socket.addEventListener('close', () => resolve(), { once: true })
+          );
+        }
+      })));
+    }
+  });
 }
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitFor(condition: () => boolean, ms = 3000) {
