@@ -52,7 +52,9 @@ for (const failure of ['publication', 'after publication'] as const) {
         };
       }
       let catalogued = false;
-      void scan.catalogued.then(() => catalogued = true);
+      const releaseCatalog = scan.onCatalogued(() => {
+        catalogued = true;
+      });
       const rejected = assertRejects(() => scan.run());
       if (failure === 'after publication') {
         await entered.promise;
@@ -82,6 +84,7 @@ for (const failure of ['publication', 'after publication'] as const) {
         released.resolve();
       }
       await rejected;
+      releaseCatalog();
       assertEquals(
         catalogued,
         failure === 'after publication',

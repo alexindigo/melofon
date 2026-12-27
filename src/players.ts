@@ -30,6 +30,7 @@ import {
   releaseOrThrow,
   type ReleaseSet,
 } from './releases.ts';
+import type { CatalogPublication, ScanService } from './scan.ts';
 
 export class PlayerError extends Error {
   constructor(
@@ -102,9 +103,9 @@ export async function createPlayers(deps: {
   clock?: Parameters<typeof createPlayer>[0];
   now?: () => number;
   maxResumeAgeMs: number;
-  /** The first scan of this process. Until it has finished, a saved song which
-   * the catalog does not know is kept. Without it the catalog is complete. */
-  scanned?: Promise<unknown>;
+  /** Published whole scans; unknown saved songs wait for complete coverage.
+   * Without this subscription the catalog is already complete. */
+  onCatalogued?: ScanService['onCatalogued'];
   /** Cancels the restored playback that creation waits for. */
   stopping?: AbortSignal;
 }) {
@@ -125,12 +126,15 @@ export async function createPlayers(deps: {
   let closed = false;
   let closeWork: Promise<void> | undefined;
   let tail: Promise<unknown> = Promise.resolve();
+  let releaseCatalog: (() => void) | undefined;
   const requireOpen = () => {
     if (closed) throw new PlayerError('closed', 'Player registry is closed');
   };
   /** Disposal waits for the closes started here, and reports their failures. */
   function cancel() {
     closed = true;
+    releaseCatalog?.();
+    releaseCatalog = undefined;
     for (const engine of engines.values()) {
       clearInterval(engine.clock);
       void engine.playback.close().catch(() => {});
@@ -312,15 +316,23 @@ export async function createPlayers(deps: {
     }, 500);
     engine.releases.add('clock', () => clearInterval(engine.clock), -1);
   };
-  function returnWithheld() {
+  async function returnWithheld({ complete }: CatalogPublication) {
     if (closed) return;
+    let waiting = false;
     for (const engine of engines.values()) {
       if (engine.disposing) continue;
-      engine.playback.returnWithheld().catch((error) => {
+      try {
+        waiting = await engine.playback.returnWithheld(complete) || waiting;
+      } catch (error) {
         if (!closed && !engine.disposing) {
+          waiting = true;
           log.event('restore_failed', { playerId: engine.row.id, error });
         }
-      });
+      }
+    }
+    if (!waiting) {
+      releaseCatalog?.();
+      releaseCatalog = undefined;
     }
   }
   const dispose = async (engine: Engine) => {
@@ -341,7 +353,7 @@ export async function createPlayers(deps: {
         resolve: deps.playback.resolveQueueReference,
         nowMs: (deps.now ?? Date.now)(),
         maxAgeMs: deps.maxResumeAgeMs,
-        scanned: deps.scanned === undefined,
+        scanned: deps.onCatalogued === undefined,
         selectedOutputPresent: engine.outputs.list().some((row) =>
           row.selected
         ),
@@ -357,7 +369,11 @@ export async function createPlayers(deps: {
       }
     }
     for (const engine of engines.values()) start(engine);
-    void deps.scanned?.then(returnWithheld);
+    releaseCatalog = deps.onCatalogued?.(returnWithheld);
+    releases.add('catalog', () => {
+      releaseCatalog?.();
+      releaseCatalog = undefined;
+    }, -1);
   } catch (error) {
     await releaseOrThrow(releases, 'Player startup rollback failed', { error });
   } finally {
@@ -512,7 +528,7 @@ export async function createPlayers(deps: {
     reportSourceOutcome: (...args) => current().reportSourceOutcome(...args),
     reportSourceMetadata: (...args) => current().reportSourceMetadata(...args),
     restore: (...args) => current().restore(...args),
-    returnWithheld: () => current().returnWithheld(),
+    returnWithheld: (complete) => current().returnWithheld(complete),
     playerView: () => current().playerView(),
     queueView: () => current().queueView(),
     queuePageView: (options) => current().queuePageView(options),
