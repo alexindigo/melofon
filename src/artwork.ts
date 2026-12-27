@@ -216,7 +216,7 @@ export function createArtwork(library: Library, options: {
     maxBytes: number,
     reader: ArtworkReader<T>,
     kind?: ArtworkRef['kind'],
-    covers: Library | PageCovers = library,
+    page?: PageCovers,
   ): Promise<Source<T> | null | 'unknown'> {
     if (kind === 'radio' || !kind && id.startsWith('radio-')) {
       const image = await options.radio?.cover(id, maxBytes);
@@ -267,8 +267,17 @@ export function createArtwork(library: Library, options: {
       }
       if (kind === 'podcast') return 'unknown';
     }
-    const song = !kind || kind === 'song' ? await covers.getSong(id) : null;
-    if (song !== null) {
+    const asSong = !kind || kind === 'song';
+    const asAlbum = !kind || kind === 'album';
+    // The same facts as for a page, never the album with all its songs.
+    const covers = page ?? (asSong || asAlbum
+      ? await library.pageCovers({
+        songs: asSong ? [id] : [],
+        albums: asAlbum ? [id] : [],
+      })
+      : null);
+    const song = covers && asSong ? await covers.getSong(id) : null;
+    if (covers && song) {
       const own = await covers.embeddedCover(
         id,
         maxBytes,
@@ -279,7 +288,7 @@ export function createArtwork(library: Library, options: {
         ? null
         : await resolve(song.albumId, maxBytes, reader, 'album', covers);
     }
-    if ((!kind || kind === 'album') && await covers.getAlbum(id) !== null) {
+    if (covers && asAlbum && await covers.getAlbum(id)) {
       const path = await covers.albumCoverPath(id);
       if (path !== null) {
         try {

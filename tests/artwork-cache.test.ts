@@ -107,3 +107,32 @@ Deno.test('the order of last use survives a restart', async () => {
     assertEquals(kept(dir), [1, 4, 5]);
   });
 });
+
+Deno.test('storage which refuses file dates still serves its images and keeps the limit', async () => {
+  await setup(async (dir) => {
+    const limit = 3 * SIZE;
+    const cache = createArtworkCache(dir);
+    const { utime } = Deno;
+    let refused = 0;
+    Deno.utime = () => {
+      refused++;
+      return Promise.reject(new Deno.errors.PermissionDenied('fixture'));
+    };
+    try {
+      for (const n of [1, 2, 3]) await cache.put(name(n), image(n), limit);
+      assertEquals(await cache.get(name(1), limit), image(1));
+      // The order of use still counts, only the next start won't know it.
+      await cache.put(name(4), image(4), limit);
+      assertEquals(kept(dir), [1, 3, 4]);
+      await cache.put(name(5), image(5), limit);
+      assertEquals(kept(dir), [1, 4, 5]);
+      const restarted = createArtworkCache(dir);
+      assertEquals(await restarted.get(name(5), limit), image(5));
+      await restarted.put(name(6), image(6), limit);
+      assertEquals(kept(dir).length, 3);
+    } finally {
+      Deno.utime = utime;
+    }
+    assertEquals(refused, 8);
+  });
+});
