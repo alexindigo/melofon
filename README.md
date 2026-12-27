@@ -865,8 +865,10 @@ Core expires playing/starting reports after their projected end plus
 `playback.pausedSessionMinutes` since the last report (both default to 30).
 Expiry never records a listen. A background sweep removes expired reports
 and notifies observers even when nobody reads the view. Its live setting
-`playback.sessionSweepSeconds` defaults to 1 second (range 0.01–3600),
-configurable through the admin settings API. Reads hide expired reports
+`playback.sessionSweepSeconds` bounds removal lateness, defaults to 1 second
+(range 0.01-3600), and is configurable through the admin settings API.
+The sweep waits for the earliest expiry and rechecks the clock at least hourly.
+Reads hide expired reports
 without deleting them; retained app-player identities survive expiry.
 
 ### Device playback abilities

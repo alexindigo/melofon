@@ -26,6 +26,7 @@ function emptyReports(): NowPlaying {
     clearByStreamId: () => Promise.resolve(false),
     list: () => Promise.resolve([]),
     expire: () => Promise.resolve(false),
+    nextExpiry: () => Promise.resolve(null),
   };
 }
 
