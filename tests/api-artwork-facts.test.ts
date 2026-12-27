@@ -1,7 +1,11 @@
 import { assert, assertEquals, assertNotEquals } from '@std/assert';
 import { decodeBase64, encodeBase64 } from '@std/encoding/base64';
-import { createArtwork } from '../src/artwork.ts';
-import { createArtworkBackground } from '../src/artwork/background.ts';
+import { type ArtworkRef, createArtwork } from '../src/artwork.ts';
+import {
+  artworkPages,
+  changedArtwork,
+  createArtworkBackground,
+} from '../src/artwork/background.ts';
 import { dominantColor } from '../src/artwork/dominant-color.ts';
 import { rgbaToThumbHash } from '../src/artwork/thumbhash.ts';
 import { createLibraries } from '../src/libraries.ts';
@@ -13,6 +17,7 @@ import { createPodcasts, type Podcasts } from '../src/podcasts.ts';
 import { imagePixels } from '../src/media.ts';
 import { imageHash } from '../src/images.ts';
 import { scanLibrary } from '../src/scan.ts';
+import { namedReferences } from '../src/store/artwork.ts';
 import { apiFixture, error } from './helpers/api.ts';
 import { pixelPng } from './helpers/pixel-image.ts';
 import { tagged } from './helpers/tagged.ts';
@@ -37,6 +42,8 @@ async function fixture(
   const source = pixelPng(red.w, red.h, decodeBase64(red.rgba));
   const cover = `${root}/music/Artist/Album/cover.png`;
   let calls: number[][] = [];
+  /** Items the background asked about, as 'kind:id'. */
+  const looked: string[] = [];
   const logs: string[] = [];
   let background: ReturnType<typeof createArtworkBackground> | undefined;
   let radio!: ReturnType<typeof createRadio>;
@@ -84,8 +91,20 @@ async function fixture(
           };
         }
         if (options.background !== false) {
+          const watch = (refs: readonly ArtworkRef[]) =>
+            looked.push(...refs.map((ref) => `${ref.kind}:${ref.id}`));
           background = createArtworkBackground({
-            artwork,
+            artwork: {
+              ...artwork,
+              describe: (ref, opts) => {
+                watch([ref]);
+                return artwork.describe(ref, opts);
+              },
+              describePage: (refs, opts) => {
+                watch(refs);
+                return artwork.describePage(refs, opts);
+              },
+            },
             store: f.store,
             state: f.state,
             notify: f.notify!,
@@ -117,6 +136,8 @@ async function fixture(
           await scanLibrary(f.store, undefined, undefined, undefined, {
             notify: f.notify,
           });
+          // Like the scan service, once everything is reconciled.
+          f.notify!.emit(['database'], undefined, 'all');
         }
         return {
           library,
@@ -160,10 +181,19 @@ async function fixture(
     async idle() {
       await background?.idle();
     },
+    /** Everything the background looks at because of this change, sorted. */
+    async lookedAt(change: () => unknown) {
+      await background?.idle();
+      looked.length = 0;
+      await change();
+      await background?.idle();
+      return looked.toSorted();
+    },
     async rescan() {
       await scanLibrary(f.store, undefined, undefined, undefined, {
         notify: f.notify,
       });
+      f.notify!.emit(['database'], undefined, 'all');
       await background?.idle();
     },
     async restart() {
@@ -588,14 +618,14 @@ Deno.test('API core artwork: a source race cannot persist new pixels under an ol
     const blackImage = pixelPng(1, 1, decodeBase64(black.rgba));
     const oldHash = await imageHash(blackImage);
     const greenImage = pixelPng(1, 1, new Uint8Array([0, 255, 0, 255]));
-    const preview = t.f.store.artwork.preview;
+    const { preview, previews } = t.f.store.artwork;
     let replaced = false;
-    t.f.store.artwork.preview = async (hash) => {
-      if (hash === oldHash && !replaced) {
+    t.f.store.artwork.previews = async (hashes) => {
+      if (hashes.includes(oldHash) && !replaced) {
         replaced = true;
         await Deno.writeFile(t.cover, greenImage);
       }
-      return await preview(hash);
+      return await previews(hashes);
     };
     await Deno.writeFile(t.cover, blackImage);
     t.background!.refresh();
@@ -617,4 +647,231 @@ Deno.test('API core artwork: a source race cannot persist new pixels under an ol
   } finally {
     await t.close();
   }
+});
+
+Deno.test('API core artwork: a change looks only at the items it names, a scan and artwork settings at all', async () => {
+  const t = await fixture();
+  try {
+    const { notify, state, store } = t.f;
+    const all = (await store.artwork.references()).map(({ kind, id }) =>
+      `${kind}:${id}`
+    ).sort();
+    assertEquals(all.length, 7, 'three songs, their albums and the artist');
+    assertEquals(
+      await t.lookedAt(() => state.set('melofon.queuePageRecords', '20')),
+      [],
+    );
+    assertEquals(
+      await t.lookedAt(() => state.set('artwork.maxPixels', '1000000')),
+      all,
+    );
+    assertEquals(await t.lookedAt(() => t.rescan()), all);
+
+    // Announced twice, to its owner and to the admins.
+    let id = '';
+    assertEquals(
+      await t.lookedAt(async () => {
+        id = (await t.playlists.create('admin', 'Mine', [t.song.id])).id;
+      }),
+      [`playlist:${id}`],
+    );
+    assertEquals(
+      await t.lookedAt(async () => {
+        const station = await t.radio.create({
+          name: 'Station',
+          streamUrl: 'http://radio.home/live',
+          homePageUrl: null,
+        });
+        assert(!('invalid' in station));
+        id = station.id;
+      }),
+      [`radio:${id}`],
+    );
+    assertEquals(
+      await t.lookedAt(async () => {
+        await t.radio.create({
+          name: 'Second',
+          streamUrl: 'http://radio.home/second',
+          homePageUrl: null,
+        });
+        await t.radio.delete(id);
+      }),
+      [
+        `radio:${
+          (await t.radio.list()).find((row) => row.name === 'Second')!.id
+        }`,
+      ],
+      'a deleted item is nothing to look at',
+    );
+    assertEquals(
+      await t.lookedAt(() =>
+        notify!.emit(
+          ['library'],
+          { podcasts: ['podcast-gone'], episodes: ['episode'] },
+          'all',
+        )
+      ),
+      [],
+    );
+
+    // A found or decided cover is announced as its proposal.
+    const album = t.songs.find((song) => song.albumName === 'Missing')!
+      .albumId!;
+    const [cover, tags] = await store.candidates.addCandidates(
+      (['cover', 'lyrics'] as const).map((kind) => ({
+        entityType: kind === 'cover' ? 'album' as const : 'song' as const,
+        entityId: kind === 'cover' ? album : t.song.id,
+        kind,
+        source: 'fixture',
+        confidence: 'strong' as const,
+        imageHash: (kind === 'cover' ? 'c' : 'd').repeat(64),
+        imageExt: 'png',
+        libraryId: t.song.libraryId,
+        origin: 'https://fixture.test/image',
+        ...(kind === 'lyrics' ? { details: { lyrics: {} } } : {}),
+      })),
+    );
+    assertEquals(
+      await t.lookedAt(() => {
+        for (const row of [cover, tags]) {
+          notify!.emit(['proposals'], { proposals: [row.id] }, 'admins');
+        }
+        notify!.emit(['library'], undefined, 'all');
+      }),
+      [`album:${album}`],
+    );
+    // A cover was written into its album's folder: no name, so everything.
+    assertEquals(
+      await t.lookedAt(() => notify!.emit(['proposals'], undefined, 'admins')),
+      (await store.artwork.references()).map(({ kind, id }) => `${kind}:${id}`)
+        .sort(),
+    );
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('API core artwork: one item which cannot be described hides no other of its page', async () => {
+  const t = await fixture();
+  try {
+    await t.idle();
+    const { artwork } = t.f.store;
+    const { sources } = artwork;
+    let failures = 0;
+    // Sets are asked for whole pages; the song's file fails in any of them.
+    artwork.sources = (keys) => {
+      if (keys.some((key) => key.endsWith(t.song.path))) {
+        failures++;
+        return Promise.reject(new Error('fixture read failure'));
+      }
+      return sources(keys);
+    };
+    const other = t.songs.find((song) => song.albumName === 'Copy')!;
+    await Deno.writeFile(
+      `${t.root}/music/Artist/Copy/cover.png`,
+      pixelPng(1, 1, decodeBase64(black.rgba)),
+    );
+    t.background!.refresh();
+    await t.idle();
+    assert(failures > 0);
+    assert(t.logs.includes('artwork_facts_failed'));
+    artwork.sources = sources;
+    const key = (await t.f.login('bearer')).credential;
+    assertEquals(
+      (await read(t.f, `songs/${other.id}`, key)).body.song.artwork.thumbHash,
+      black.hash,
+    );
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('changedArtwork: only a scan, artwork settings and unnamed covers ask for everything', () => {
+  for (
+    const [types, keys, expected] of [
+      [['database'], undefined, 'all'],
+      [['settings'], { settings: ['x.y', 'artwork.maxPixels'] }, 'all'],
+      [['settings'], undefined, 'all'],
+      [['settings'], { settings: ['x.artwork.y'] }, null],
+      [['proposals'], undefined, 'all'],
+      [['proposals'], { proposals: ['a'] }, { proposals: ['a'] }],
+      [['library'], undefined, null],
+      [['library'], { playlists: ['a'] }, { playlists: ['a'] }],
+      [['library'], { podcasts: ['a'], episodes: ['b'] }, { podcasts: ['a'] }],
+      [['library'], { radioStations: [] }, null],
+      [['nowPlaying', 'queue'], undefined, null],
+    ] as const
+  ) {
+    assertEquals<unknown>(
+      changedArtwork(types, keys as Record<string, string[]> | undefined),
+      expected,
+    );
+  }
+});
+
+Deno.test('artworkPages: songs and albums share pages, everything else stands alone', () => {
+  const refs = (kind: ArtworkRef['kind'], count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      kind,
+      id: `${kind}-${i}`,
+      username: null,
+    }));
+  const all = [
+    ...refs('song', 40),
+    ...refs('artist', 2),
+    ...refs('album', 15),
+  ];
+  const pages = artworkPages(all);
+  assertEquals(pages.map((page) => page.length), [25, 25, 5, 1, 1]);
+  assertEquals(new Set(pages.flat()), new Set(all));
+  assertEquals(artworkPages([]), []);
+});
+
+Deno.test('API core artwork: songs which share an unseen cover read it once', async () => {
+  const t = await fixture({ background: false });
+  try {
+    const { artwork } = t.f.store;
+    const { put } = artwork;
+    const stored: string[] = [];
+    artwork.put = (key, ...rest) => {
+      stored.push(key);
+      return put(key, ...rest);
+    };
+    for (const name of ['two', 'three']) {
+      await tagged(`${t.root}/music/Artist/Album/${name}.mp3`, {
+        TALB: 'Album',
+        TPE1: 'Artist',
+        TPE2: 'Artist',
+        TIT2: name,
+      });
+    }
+    await t.rescan();
+    const key = (await t.f.login('bearer')).credential;
+    const { songs } = (await read(t.f, 'songs?limit=20', key)).body;
+    assertEquals(
+      songs.filter((song: { albumId: string }) =>
+        song.albumId === t.song.albumId
+      ).map((song: { artwork: { width: number } }) => song.artwork.width),
+      [red.w, red.w, red.w],
+    );
+    assertEquals(
+      stored.filter((key) => key === `image-v1:${t.cover}`).length,
+      1,
+    );
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('namedReferences: each name reaches its own kind, quoted, and no name reaches nothing', () => {
+  assertEquals(namedReferences({}), 'false');
+  assertEquals(namedReferences({ playlists: [], proposals: [] }), 'false');
+  assertEquals(
+    namedReferences({ playlists: ["a'b", 'c'], podcasts: ['d'] }),
+    "(kind = 'playlist' AND id IN ('a''b', 'c')) OR (kind = 'podcast' AND id IN ('d'))",
+  );
+  assertEquals(
+    namedReferences({ radioStations: ['a'] }),
+    "(kind = 'radio' AND id IN ('a'))",
+  );
 });
