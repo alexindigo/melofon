@@ -230,3 +230,33 @@ export function crossfades(media: QueueMedia): boolean {
 export function queueDisplay(media: QueueMedia) {
   return media.facts.kind === 'song' ? media.facts.song : media.facts;
 }
+
+/** The album line a speaker shows; a podcast stands in for one. */
+export function queueAlbum(media: QueueMedia): string | null {
+  switch (media.facts.kind) {
+    case 'song':
+      return media.facts.song.albumName;
+    case 'episode':
+      return media.facts.artistName;
+    case 'web':
+      return null;
+  }
+}
+
+/** Whose cover an entry shows. A direct URL has none. */
+export function queueCover(
+  media: QueueMedia,
+): { kind: 'song' | 'radio' | 'podcast'; id: string } | null {
+  switch (media.reference.kind) {
+    case 'song':
+      return { kind: 'song', id: media.reference.id };
+    case 'station':
+      return { kind: 'radio', id: media.reference.id };
+    case 'episode':
+      return media.facts.kind === 'episode'
+        ? { kind: 'podcast', id: media.facts.channelId }
+        : null;
+    case 'url':
+      return null;
+  }
+}

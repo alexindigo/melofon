@@ -554,6 +554,8 @@ Deno.test('OwnTone shows a queued episode as a podcast without a path or address
       length_ms: 61000,
       media_kind: 'podcast',
       data_kind: 'file',
+      uri: 'library:episode:episode-1',
+      artwork_url: './artwork/podcast/podcast-1',
     }, {
       id: 8,
       position: 1,
@@ -561,6 +563,8 @@ Deno.test('OwnTone shows a queued episode as a podcast without a path or address
       length_ms: 0,
       media_kind: 'podcast',
       data_kind: 'file',
+      uri: 'library:episode:episode-1',
+      artwork_url: './artwork/podcast/podcast-1',
     }],
   );
 });

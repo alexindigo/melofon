@@ -96,7 +96,7 @@ interface Policy {
 export interface ArtworkService {
   /** Existing cover bytes only; never decode or fill a miss. */
   cachedCover(
-    ref: { kind: 'song' | 'radio'; id: string },
+    ref: { kind: 'song' | 'radio' | 'podcast'; id: string },
   ): Promise<ArtworkImage | null>;
   /** A real artist photo, never the first-album artwork fallback. */
   hasArtistPhoto(id: string): Promise<boolean>;
@@ -677,6 +677,12 @@ export function createArtwork(library: Library, options: {
       const maxBytes = await artworkSourceMaxBytes(options.state);
       const image = ref.kind === 'radio'
         ? await options.radio?.cover(ref.id, maxBytes)
+        : ref.kind === 'podcast'
+        ? await options.podcasts?.cover(
+          ref.id,
+          maxBytes,
+          sources.cachedFile(maxBytes),
+        )
         : await resolve(
           ref.id,
           maxBytes,

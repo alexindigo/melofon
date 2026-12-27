@@ -9,7 +9,7 @@ import {
 import { type Log, scopedLog } from '../logging.ts';
 import { createOperationScope } from '../operations.ts';
 import { type CommandHandle, createCommandLane } from '../command-authority.ts';
-import { queueDisplay } from '../queue-source.ts';
+import { queueAlbum, queueCover, queueDisplay } from '../queue-source.ts';
 import type { Notify } from '../notify.ts';
 import type { CommandSource, Output, Outputs } from '../player.ts';
 import type { Playback } from '../playback.ts';
@@ -1071,13 +1071,9 @@ export function createAirplayBoot(
         const coverEntry = view.current;
         const profile = prepared.ok ? devices.protocol.facts(id) : null;
         const wanted = profile?.wantedMetadata ?? 0;
-        const ref = coverEntry?.reference;
-        const image = deps.artwork && (wanted & RAOP_MD_ARTWORK) && ref &&
-            ref.kind !== 'url'
-          ? await deps.artwork.cachedCover({
-            kind: ref.kind === 'song' ? 'song' : 'radio',
-            id: ref.id,
-          }).catch(() => null)
+        const cover = coverEntry && queueCover(coverEntry);
+        const image = deps.artwork && (wanted & RAOP_MD_ARTWORK) && cover
+          ? await deps.artwork.cachedCover(cover).catch(() => null)
           : null;
         if (preparing.get(id) !== work || !current()) return;
         preparing.delete(id);
@@ -1160,9 +1156,7 @@ export function createAirplayBoot(
             ...(wanted
               ? {
                 startup: {
-                  album: view.current.facts.kind === 'song'
-                    ? view.current.facts.song.albumName ?? ''
-                    : '',
+                  album: queueAlbum(view.current) ?? '',
                   artwork: wanted & RAOP_MD_ARTWORK
                     ? artwork ?? startupPlaceholder()
                     : undefined,

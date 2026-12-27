@@ -75,15 +75,17 @@ export async function episodeFixture(
         }),
       });
       const library = createLibrary(store);
+      const artwork = createArtwork(library, {
+        state,
+        dataDir: directory,
+        facts: store.artwork,
+        podcasts,
+      });
       return {
+        artwork,
         app: {
           podcasts,
-          artwork: createArtwork(library, {
-            state,
-            dataDir: directory,
-            facts: store.artwork,
-            podcasts,
-          }),
+          artwork,
         },
         playback: {
           resolveQueueReference: createQueueResolver({
@@ -134,6 +136,7 @@ export async function episodeFixture(
       songs,
       channel,
       audio,
+      picture,
       requests,
       episodes: episodes.map(({ id }) => ({ kind: 'episode' as const, id })),
       get podcasts() {

@@ -23,6 +23,7 @@ import { createAirplayBoot } from '../../src/boots/airplay.ts';
 import { createFfiStream } from '../../src/boots/raop-ffi.ts';
 import { createMedia } from '../../src/media.ts';
 import type { InputPcm, Media, PcmOptions } from '../../src/media.ts';
+import type { ArtworkService } from '../../src/artwork.ts';
 import type { Notify } from '../../src/notify.ts';
 import type { PlaybackSources } from '../../src/playback-source.ts';
 import type { State } from '../../src/state.ts';
@@ -133,6 +134,7 @@ export async function concurrentFixture(
     beforeRecordReply?(): Promise<void>;
     /** Hold a source's completion from the players: their cursor stays on it. */
     completionPublication?(): Promise<void>;
+    hats?: NonNullable<Parameters<typeof apiFixture>[0]>['hats'];
     /** More real services for this graph, e.g. podcasts with their sources. */
     services?(
       fixture: { store: Store; state: State; notify: Notify },
@@ -141,6 +143,7 @@ export async function concurrentFixture(
       app: Record<string, unknown>;
       playback: Partial<Parameters<typeof createPlayers>[0]['playback']>;
       sources: PlaybackSources;
+      artwork: ArtworkService;
       close(): Promise<void>;
     }>;
   } = {},
@@ -202,6 +205,7 @@ export async function concurrentFixture(
   const start = async () => {
     const f = await apiFixture({
       storeDir: `${dir}/db`,
+      hats: hooks.hats,
       services: async (f) => {
         assert(f.notify);
         const libraries = createLibraries(f.store);
@@ -359,7 +363,9 @@ export async function concurrentFixture(
               capacity,
               devices,
               notify: f.notify!,
-              ...(extra ? { sources: extra.sources } : {}),
+              ...(extra
+                ? { sources: extra.sources, artwork: extra.artwork }
+                : {}),
               media: {
                 ...createMedia(),
                 decodePcm(path, options) {

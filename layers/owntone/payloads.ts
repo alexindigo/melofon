@@ -470,12 +470,18 @@ export async function queueItemsPayload(
   );
 }
 
+type EpisodeEntry = Extract<QueueEntryRow, { facts: { kind: 'episode' } }>;
+
+function isEpisode(entry: QueueEntryRow): entry is EpisodeEntry {
+  return entry.facts.kind === 'episode';
+}
+
 /** An episode has no catalog track and its path is private, so the item names
- * neither. OwnTone lists a podcast's name as both artist and album. */
+ * neither. OwnTone lists a podcast's name as both artist and album. Home
+ * Assistant restores a queue from item URIs, so the add route takes this one. */
 function episodeItemPayload(
-  id: number,
+  { id, reference, facts }: EpisodeEntry,
   position: number,
-  facts: Extract<QueueEntryRow['facts'], { kind: 'episode' }>,
 ) {
   const podcast = facts.artistName;
   return {
@@ -491,6 +497,8 @@ function episodeItemPayload(
     length_ms: facts.durationMs ?? 0,
     media_kind: 'podcast',
     data_kind: 'file',
+    uri: `library:episode:${reference.id}`,
+    artwork_url: `./artwork/podcast/${facts.channelId}`,
   };
 }
 
@@ -544,9 +552,7 @@ export async function queueItemPayload(
       uri,
     };
   }
-  if (entry.facts.kind === 'episode') {
-    return episodeItemPayload(entry.id, position, entry.facts);
-  }
+  if (isEpisode(entry)) return episodeItemPayload(entry, position);
   const song = entry.facts.song;
   const track = await trackPayload(app, song, albumArtist, ids);
   return {
@@ -652,7 +658,10 @@ export async function playbackCommand<T>(
       'code' in error
     ) {
       if (error.code === 'invalid_reference') return badRequest();
-      if (error.code === 'missing_reference') return notFound();
+      if (
+        error.code === 'missing_reference' ||
+        error.code === 'episode_not_downloaded'
+      ) return notFound();
       const messages: Record<string, string> = {
         no_target: 'Select a speaker before playing',
         target_unavailable: 'Selected speakers are unavailable',

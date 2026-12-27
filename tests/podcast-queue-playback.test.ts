@@ -357,3 +357,89 @@ for (const kind of ['song', 'episode'] as const) {
     }
   });
 }
+
+test('speakers and OwnTone show the podcast and its cover without a path', async () => {
+  const t = await episodeFixture([44100, 4410], [44100 * 5], {
+    hats: {
+      layersRoot: 'layers',
+      extraPorts: 1,
+      env: ([port]) => ({ MELOFON_LISTEN_owntone: `${port},${port}` }),
+    },
+  });
+  try {
+    const { songs: [song], episodes: [episode, missing], f, channel } = t;
+    const base = `http://melofon.home:${f.server.f.extraPorts[0]}`;
+    const send = (path: string, method = 'GET') =>
+      fetch(`${base}${path}`, { method });
+    const read = async (path: string) => {
+      const response = await send(path);
+      const text = await response.text();
+      assertEquals(response.status, 200, `${path}: ${text}`);
+      return JSON.parse(text);
+    };
+    const cover = async (path: string) => {
+      const response = await send(path);
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      assertEquals([response.status, response.headers.get('content-type')], [
+        200,
+        'image/jpeg',
+      ]);
+      assertEquals(bytes, t.picture);
+    };
+    await t.add([episode]);
+    await f.server.call('/players/1/play', 'POST', {});
+    await until(() => t.state().itemProgressMs > 0);
+
+    const { items: [item] } = await read('/api/queue');
+    const uri = `library:episode:${episode.id}`;
+    assertEquals(item, {
+      id: item.id,
+      position: 0,
+      title: 'Episode 1',
+      artist: 'Test Show',
+      artist_sort: 'Test Show',
+      album: 'Test Show',
+      album_sort: 'Test Show',
+      length_ms: 5000,
+      media_kind: 'podcast',
+      data_kind: 'file',
+      uri,
+      artwork_url: `./artwork/podcast/${channel.id}`,
+    });
+    const player = await read('/api/player');
+    assertEquals([player.state, player.item_id, player.item_length_ms], [
+      'play',
+      item.id,
+      5000,
+    ]);
+    await cover(item.artwork_url.slice(1));
+    await cover('/artwork/nowplaying');
+    const other = await send(`/artwork/podcast/${song.id}`);
+    assertEquals([other.status, await other.text()], [404, '']);
+
+    const { parameters } = f.receivers[0].sessions[0];
+    const image = parameters.find((p) => p.contentType === 'image/jpeg');
+    assertEquals(image?.body, t.picture);
+    const tags = parameters.find((p) =>
+      p.contentType === 'application/x-dmap-tagged'
+    );
+    const shown = new TextDecoder().decode(tags?.body);
+    assert(shown.includes('Episode 1') && shown.includes('Test Show'));
+
+    // Home Assistant clears the queue for an announcement and replays URIs.
+    const before = f.players.get(1).queueView();
+    const add = (value: string) =>
+      send(`/api/queue/items/add?clear=true&uris=${value}`, 'POST');
+    for (const id of [missing.id, 'episode-unknown']) {
+      const refused = await add(`library:episode:${id}`);
+      assertEquals([refused.status, await refused.text()], [404, '']);
+      assertEquals(f.players.get(1).queueView(), before);
+    }
+    const restored = await add(uri);
+    assertEquals(restored.status, 200);
+    assertEquals((await restored.json()).items[0].uri, uri);
+    assertEquals(f.players.get(1).queueView().items[0].reference, episode);
+  } finally {
+    await t.close();
+  }
+});

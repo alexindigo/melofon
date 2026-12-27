@@ -22,7 +22,9 @@ import {
   crossfades,
   endsNaturally,
   isWebReference,
+  queueAlbum,
   queueCapabilities,
+  queueCover,
   type QueueMedia,
   type QueueSnapshot,
   queueSong,
@@ -669,4 +671,21 @@ Deno.test('activation refreshes changed episode facts and keeps a removed episod
   );
   assert(await activate(episode, null) === episode);
   assertEquals(await activate(web('station'), null), null);
+});
+
+Deno.test('speaker metadata names the right cover and album for every kind', () => {
+  const song = catalogMedia(
+    { id: 's', albumName: 'Album' } as Parameters<typeof catalogMedia>[0],
+  );
+  assertEquals([song, episode, web('station'), web('url')].map(queueCover), [
+    { kind: 'song', id: 's' },
+    { kind: 'podcast', id: 'podcast-1' },
+    { kind: 'radio', id: 'station-1' },
+    null,
+  ]);
+  assertEquals([song, episode, web('station')].map(queueAlbum), [
+    'Album',
+    'Test Show',
+    null,
+  ]);
 });
