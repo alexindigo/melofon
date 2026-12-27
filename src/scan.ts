@@ -824,7 +824,12 @@ export async function scanLibrary(
     }
   }
   check();
-  await store.candidates.reconcileLocal('cover', 'album', albumVersions);
+  await store.candidates.reconcileLocal(
+    'cover',
+    'album',
+    albumVersions,
+    options.signal,
+  );
   // Before suggestions are compared with the files: a fix that failed late may
   // be in its file, and is then not a stale suggestion but one to undo.
   for (const id of await store.candidates.unsettledFieldPublications()) {
@@ -850,7 +855,12 @@ export async function scanLibrary(
   const reconcileLyrics = async () => {
     const songs = songVersions;
     songVersions = [];
-    await store.candidates.reconcileLocal('lyrics', 'song', songs);
+    await store.candidates.reconcileLocal(
+      'lyrics',
+      'song',
+      songs,
+      options.signal,
+    );
   };
   for (const file of files) {
     check();
@@ -934,7 +944,12 @@ export async function scanLibrary(
     }
   }
   check();
-  await store.candidates.reconcileLocal('cover', 'artist', artistVersions);
+  await store.candidates.reconcileLocal(
+    'cover',
+    'artist',
+    artistVersions,
+    options.signal,
+  );
   return {
     files: allFiles.length,
     skipped,

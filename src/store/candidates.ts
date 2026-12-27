@@ -854,16 +854,22 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
       );
     },
     /** The current local versions of each entity become its open proposals.
-     * Other entities and earlier decisions stay as they are. */
+     * Other entities and earlier decisions stay as they are. `signal` ends it
+     * between two parts, and after the last one what would follow it. */
     async reconcileLocal(
       kind: 'cover' | 'lyrics',
       entityType: EntityType,
       entities: readonly { id: string; versions: LocalVersion[] }[],
+      signal?: AbortSignal,
     ): Promise<void> {
       for (let at = 0; at < entities.length; at += LOCAL_ENTITIES) {
         const part = entities.slice(at, at + LOCAL_ENTITIES);
-        await atomic(engine, (q) => reconcileLocal(q, kind, entityType, part));
+        await atomic(engine, async (q) => {
+          signal?.throwIfAborted();
+          await reconcileLocal(q, kind, entityType, part);
+        });
       }
+      signal?.throwIfAborted();
     },
   };
 }

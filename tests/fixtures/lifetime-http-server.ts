@@ -84,8 +84,8 @@ Deno.test('cold production lifetime consumer', async () => {
           const replace = store.catalog.replaceCatalog;
           store.catalog.replaceCatalog = async (...args) => {
             if (mode !== 'scan' || !exists('arm')) return replace(...args);
-            await held('scan');
             const result = await replace(...args);
+            await held('scan');
             event('scan-settled');
             return result;
           };

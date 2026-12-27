@@ -2507,8 +2507,8 @@ export function createCatalogStore(engine: Engine) {
     },
     /** Readers see the old catalog until the one slot which changes all of it.
      * Songs beyond the last part are staged before, in temporary tables which
-     * nobody reads and which end with the process. `signal` ends the staging;
-     * a publication which has begun is finished. */
+     * nobody reads and which end with the process. `signal` ends the staging
+     * and the wait for that slot; once the slot has begun it is finished. */
     async replaceCatalog(
       snapshot: CatalogSnapshot,
       signal?: AbortSignal,
@@ -2523,6 +2523,7 @@ export function createCatalogStore(engine: Engine) {
       const rest = Math.max(0, files.length - STAGED_SONGS);
       const publish = () =>
         atomic(engine, async (q) => {
+          signal?.throwIfAborted();
           await stageSongs(q, staged, files.slice(rest), rest === 0);
           if (snapshot.sources) {
             const current = await q.all<{ id: string; path: string }>(

@@ -220,6 +220,41 @@ const replaceAlbum = (store: Store, versions: LocalVersion[]) =>
     { id: 'album', versions },
   ]);
 
+Deno.test('a stop ends the reconciliation of local versions after the part in progress', async () => {
+  for (const [parts, kept] of [[3, 1], [1, 1]]) {
+    await setup(async (store) => {
+      const stop = new AbortController();
+      const albums = Array.from({ length: parts * 500 }, (_, index) => ({
+        id: `album-${index}`,
+        // Read while its part is being written.
+        get versions(): LocalVersion[] {
+          stop.abort();
+          return [{
+            imageHash: `cover-${index}`,
+            imageExt: 'jpg',
+            libraryId: 'lib',
+            origin: 'cover.jpg',
+          }];
+        },
+      }));
+      await assertRejects(
+        () =>
+          store.candidates.reconcileLocal(
+            'cover',
+            'album',
+            albums,
+            stop.signal,
+          ),
+        DOMException,
+      );
+      assertEquals(
+        (await store.candidates.openLocal('cover', 'album')).size,
+        kept * 500,
+      );
+    });
+  }
+});
+
 Deno.test('reconcileLocal reconciles versions, refreshes origins and keeps decided and nonlocal proposals', async () => {
   await setup(async (store) => {
     const version = (imageHash: string): LocalVersion => ({
