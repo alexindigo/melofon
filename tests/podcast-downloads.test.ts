@@ -149,7 +149,7 @@ async function setup(auto: number | null = 0) {
   const artwork = createArtwork(library, {
     state,
     dataDir,
-    podcasts: { cover: (id, max) => podcasts.cover(id, max) },
+    podcasts: { cover: (id, max, read) => podcasts.cover(id, max, read) },
   });
   const bag = {
     cfg,
