@@ -186,13 +186,22 @@ export function createArtworkSources(
     },
     page(maxBytes: number): ArtworkSourcePage {
       const known = new Map<string, ArtworkSource | null>();
+      const files = new Map<string, Promise<DescribedImage | null>>();
+      const each = reader(described, maxBytes, (key) => {
+        const source = known.get(key);
+        return source === undefined ? store?.get(key) : Promise.resolve(source);
+      });
       return {
-        reader: reader(described, maxBytes, (key) => {
-          const source = known.get(key);
-          return source === undefined
-            ? store?.get(key)
-            : Promise.resolve(source);
-        }),
+        reader: {
+          ...each,
+          // The songs of an album ask for the same cover at the same time.
+          file(path, kind, read) {
+            const key = `${kind}:${path}`;
+            const image = files.get(key) ?? each.file(path, kind, read);
+            files.set(key, image);
+            return image;
+          },
+        },
         async know(kind, paths) {
           const keys = [...new Set(paths)].map((path) => `${kind}:${path}`);
           const rows = await store?.sources(keys);
