@@ -21,7 +21,7 @@ import { rawSql } from '../src/store/testing.ts';
 function emptyReports(): NowPlaying {
   return {
     set: () => Promise.resolve(),
-    report: () => Promise.resolve(),
+    report: () => Promise.resolve(true),
     reportSession: () => Promise.resolve(false),
     clearByStreamId: () => Promise.resolve(false),
     list: () => Promise.resolve([]),

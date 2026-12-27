@@ -26,6 +26,7 @@ export function createClientQueue(store: Store, notify?: Notify): ClientQueue {
   function changed(userId: string) {
     notify?.emit(['savedQueue'], undefined, { userId });
   }
+  if (notify) store.clientQueue.onVisibilityChanged(changed);
   return {
     get: store.clientQueue.get,
     getByUserId: store.clientQueue.getByUserId,

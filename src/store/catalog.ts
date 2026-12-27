@@ -26,6 +26,7 @@ import { covered, type ScanCoverage } from '../scan-scope.ts';
 import { type ScanResult, writeScanResult } from './scan.ts';
 import { advanceCatalogRevision, catalogRevision } from './catalog-revision.ts';
 import { trackPlaylistVisibility } from './playlist-versions.ts';
+import type { createClientQueueStore } from './clientqueue.ts';
 import { type PersonalFilter, personalPredicates } from './annotations.ts';
 import {
   albumMetadataColumns,
@@ -2406,7 +2407,19 @@ function libraries(q: Queries): Promise<LibraryRow[]> {
   );
 }
 
-export function createCatalogStore(engine: Engine) {
+export function createCatalogStore(
+  engine: Engine,
+  clientQueues?: Pick<
+    ReturnType<typeof createClientQueueStore>,
+    'trackVisibilityIn'
+  >,
+) {
+  function trackVisibility(q: Queries, change: () => Promise<void>) {
+    const playlists = () => trackPlaylistVisibility(q, change);
+    return clientQueues
+      ? clientQueues.trackVisibilityIn(q, playlists)
+      : playlists();
+  }
   let publications = 0;
   return {
     ...createCatalogReadStore(engine),
@@ -2507,8 +2520,8 @@ export function createCatalogStore(engine: Engine) {
     },
     /** Readers see the old catalog until the one slot which changes all of it.
      * Songs beyond the last part are staged before, in temporary tables which
-     * nobody reads and which end with the process. `signal` ends the staging;
-     * a publication which has begun is finished. */
+     * nobody reads and which end with the process. `signal` ends the staging
+     * and the wait for that slot; once the slot has begun it is finished. */
     async replaceCatalog(
       snapshot: CatalogSnapshot,
       signal?: AbortSignal,
@@ -2523,6 +2536,7 @@ export function createCatalogStore(engine: Engine) {
       const rest = Math.max(0, files.length - STAGED_SONGS);
       const publish = () =>
         atomic(engine, async (q) => {
+          signal?.throwIfAborted();
           await stageSongs(q, staged, files.slice(rest), rest === 0);
           if (snapshot.sources) {
             const current = await q.all<{ id: string; path: string }>(
@@ -2535,8 +2549,7 @@ export function createCatalogStore(engine: Engine) {
               throw new LibrarySourcesChanged();
             }
           }
-          await trackPlaylistVisibility(q, () =>
-            publishCatalog(q, staged, snapshot));
+          await trackVisibility(q, () => publishCatalog(q, staged, snapshot));
           await dropStagedSongs(q, staged);
           const changed = snapshot.scanResult
             ? await writeScanResult(q, snapshot.scanResult)
@@ -2717,7 +2730,7 @@ export function createCatalogStore(engine: Engine) {
         );
         if (existing.length === 0) return false;
         await q.run(`DELETE FROM libraries WHERE id = ${esc(id)}`);
-        await trackPlaylistVisibility(
+        await trackVisibility(
           q,
           () => q.run(`DELETE FROM files WHERE library_id = ${esc(id)}`),
         );

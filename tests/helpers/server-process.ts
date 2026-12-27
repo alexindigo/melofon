@@ -40,6 +40,8 @@ export function serverProcess(dir: string) {
     stdout: 'piped',
     stderr: 'piped',
   }).spawn();
+  let exited: Deno.CommandStatus | undefined;
+  void child.status.then((status) => exited = status);
   // Drain both pipes so the child never blocks on a full buffer.
   const output = Promise.all([
     new Response(child.stdout).text(),
@@ -71,6 +73,11 @@ export function serverProcess(dir: string) {
     healthy,
     async signIn() {
       while (!await healthy()) {
+        if (exited) {
+          throw new Error(
+            `the server exited with ${exited.code} at startup\n${await output}`,
+          );
+        }
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
       const response = await api('/session', 'POST', {

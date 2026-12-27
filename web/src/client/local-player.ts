@@ -310,6 +310,13 @@ export function createLocalPlayer(ports: {
   saved.subscribeKey('conflicted', (value) => {
     if (value) queue.cancelDrag();
   });
+  saved.followPlayback(() => {
+    const state = store.state.player?.state;
+    return applies() && !live && active && election?.held &&
+        (state === 'playing' || state === 'starting')
+      ? { entry: active, positionMs: position() }
+      : undefined;
+  });
 
   function reset() {
     lifetime?.abort();

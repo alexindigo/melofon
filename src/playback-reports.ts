@@ -172,17 +172,18 @@ export function createPlaybackReports(deps: {
       operations.run(async ({ signal }) => {
         const song = await library.getSong(report.trackId);
         signal.throwIfAborted();
-        if (!song) return false;
-        await nowPlaying.report(report, song.durationMs);
-        invalidate();
-        return true;
+        const changed = await nowPlaying.report(report, song?.durationMs);
+        if (changed) invalidate();
+        return changed;
       }),
     reportSessionPlayback: (report) =>
       operations.run(async ({ signal }) => {
         const song = await library.getSong(report.trackId);
         signal.throwIfAborted();
-        if (!song) return false;
-        const changed = await nowPlaying.reportSession(report, song.durationMs);
+        const changed = await nowPlaying.reportSession(
+          report,
+          song?.durationMs,
+        );
         if (changed) invalidate();
         return changed;
       }),

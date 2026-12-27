@@ -1235,7 +1235,7 @@ Artist indexes and alphabetical album lists ignore the leading articles
 Article matching is case-sensitive and requires a following space, as in
 Navidrome. Index groups are A–W, X-Z (X/Y/Z), [Unknown] (names starting with `[`) and
 `#` for unmatched names; group labels sort ascending. `getIndexes.lastModified`
-is the last scan's start time in epoch milliseconds. `ifModifiedSince` at or
+is the last finished scan's start time in epoch milliseconds. `ifModifiedSince` at or
 after it omits `index`, while retaining `lastModified` and `ignoredArticles`.
 
 Album and song `created` dates are first-seen dates, retained across retags and

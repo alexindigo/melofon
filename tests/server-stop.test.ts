@@ -9,6 +9,7 @@ import { createListenManager } from '../src/listen-manager.ts';
 import { abortable } from '../src/net-address.ts';
 import { createReleaseSet } from '../src/releases.ts';
 import { openStore } from '../src/store/index.ts';
+import { consumer } from './helpers/consumer.ts';
 import { withinRunningTime } from './helpers/http.ts';
 import { httpRadio } from './helpers/http-radio.ts';
 import { reservePorts } from './helpers/ports.ts';
@@ -139,6 +140,7 @@ Deno.test('stopping cancels an HLS request that waits for the video timing', asy
   try {
     ports.release();
     await listens.ensure([ports.ports[0]]);
+    // Not the test host's name: /_/ answers only callers on loopback.
     dropped(fetch(`http://127.0.0.1:${ports.ports[0]}/_/`));
     await reading.promise;
     releases.cancel();
@@ -154,7 +156,7 @@ Deno.test('stopping cancels an HLS request that waits for the video timing', asy
   }
 });
 
-Deno.test('stopping interrupts a startup that waits for a podcast feed', async () => {
+Deno.test('a server answers while a podcast feed that is due does not, and a stop cancels it', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'server-stop-startup-' });
   const host = silentHost();
   const store = await openStore(dir);
@@ -164,10 +166,13 @@ Deno.test('stopping interrupts a startup that waits for a podcast feed', async (
   await store.close();
   const server = serverProcess(dir);
   try {
+    await server.signIn();
     await until(() => host.requests.length > 0);
-    assert(!await server.healthy(), 'the server has not started yet');
+    const { podcasts } = await (await server.api('/podcasts')).json();
+    assertEquals(podcasts.length, 1);
+    assertEquals(podcasts[0].lastRefreshedAtMs, null);
     const output = await server.stops();
-    assert(!output.includes('startup_failed'), output);
+    assert(!output.includes('podcast_failed'), output);
   } finally {
     await server.kill();
     await host.close();
@@ -175,30 +180,7 @@ Deno.test('stopping interrupts a startup that waits for a podcast feed', async (
   }
 });
 
-/** In a process of its own: the fixture owns the server's signals. */
-async function consumer(file: string) {
-  const child = await new Deno.Command(Deno.execPath(), {
-    args: [
-      'test',
-      '--frozen',
-      '--cached-only',
-      '--node-modules-dir=manual',
-      '--allow-all',
-      `tests/fixtures/${file}`,
-    ],
-    stdout: 'piped',
-    stderr: 'piped',
-    signal: AbortSignal.timeout(300_000),
-  }).output();
-  assertEquals(
-    child.code,
-    0,
-    new TextDecoder().decode(child.stdout) +
-      new TextDecoder().decode(child.stderr),
-  );
-}
-
-Deno.test('stopping interrupts a startup that scans or restores playback', () =>
+Deno.test('stopping interrupts a startup that restores playback', () =>
   consumer('startup-stop-consumer.ts'));
 
 Deno.test('stopping keeps a rename and a queue change whose save is in progress', () =>

@@ -790,7 +790,11 @@ Deno.test('household now-playing: native sessions separate same-name devices and
         );}
     }
     assertEquals(await send({ userId: c.body.me.id, sequence: 1 }), false);
-    assertEquals(await send({ sequence: 1, trackId: 'missing' }), false);
+    await assertRejects(
+      () => send({ sequence: 1, trackId: 'missing' }),
+      Error,
+      'Song not found',
+    );
     assertEquals(await send({ sequence: 1, trackId: t.songs[1].id }), false);
     await t.drain();
     assert(

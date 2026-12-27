@@ -51,7 +51,12 @@ import {
   scanTargets,
   validateScanScope,
 } from './scan-scope.ts';
-import type { ScanMode, ScanProblem, ScanProblemKind } from './store/scan.ts';
+import type {
+  LastScan,
+  ScanMode,
+  ScanProblem,
+  ScanProblemKind,
+} from './store/scan.ts';
 import type { LibraryFilter } from './store/catalog-sql.ts';
 import { LibraryError } from './library-errors.ts';
 import { createOperationScope } from './operations.ts';
@@ -193,6 +198,8 @@ export async function scanLibrary(
     mode?: ScanMode;
     startedAt?: string;
     progress?: (progress: ScanProgress) => void;
+    /** Catalog and its scan record committed, before candidate acquisition. */
+    published?: () => void;
     notify?: Notify;
     signal?: AbortSignal;
   } = {},
@@ -802,6 +809,7 @@ export async function scanLibrary(
     events,
     retainedIds: [...byId.keys()],
   }, options.signal);
+  options.published?.();
   // This invalidates only committed catalog facts, even if later candidate
   // acquisition fails or is cancelled. Revocation cannot undo the committed write.
   // Progress and legacy database/update events stay separate.
@@ -884,7 +892,12 @@ export async function scanLibrary(
     }
   }
   check();
-  await store.candidates.reconcileLocal('cover', 'album', albumVersions);
+  await store.candidates.reconcileLocal(
+    'cover',
+    'album',
+    albumVersions,
+    options.signal,
+  );
   // Before suggestions are compared with the files: a fix that failed late may
   // be in its file, and is then not a stale suggestion but one to undo.
   for (const id of await store.candidates.unsettledFieldPublications()) {
@@ -910,7 +923,12 @@ export async function scanLibrary(
   const reconcileLyrics = async () => {
     const songs = songVersions;
     songVersions = [];
-    await store.candidates.reconcileLocal('lyrics', 'song', songs);
+    await store.candidates.reconcileLocal(
+      'lyrics',
+      'song',
+      songs,
+      options.signal,
+    );
   };
   for (const file of files) {
     check();
@@ -987,7 +1005,12 @@ export async function scanLibrary(
     });
   }
   check();
-  await store.candidates.reconcileLocal('cover', 'artist', artistVersions);
+  await store.candidates.reconcileLocal(
+    'cover',
+    'artist',
+    artistVersions,
+    options.signal,
+  );
   return {
     files: allFiles.length,
     skipped,
@@ -1024,8 +1047,11 @@ export interface ScanStatus extends Partial<ScanProgress> {
   folderCount: number;
   /** Completion time of the last scan (Navidrome's lastScan extra). */
   lastScanMs: number | null;
-  /** Start time of the latest scan, for conditional catalog reads. */
+  /** Start time of the latest scan, which can still be running. */
   lastScanStartedMs: number | null;
+  /** Start time of the last scan which the catalog holds, for conditional
+   * catalog reads: a change that a running scan finds is newer than this. */
+  catalogScanStartedMs: number | null;
   lastError: string | null;
   queued: QueuedScan | null;
 }
@@ -1043,6 +1069,9 @@ export interface ScanService {
     truncated: boolean;
   }>;
   status(): Promise<ScanStatus>;
+  /** The first complete scan of this process, once the catalog holds it. Until
+   * then a song missing from the catalog can still be on disk. */
+  scanned: Promise<ScanCounts>;
   /** Background entry point, sharing run's single-flight and logging failures. */
   start(
     options?: { afterCurrent?: boolean; ifRunning?: boolean },
@@ -1063,6 +1092,8 @@ export function createScan(
     lyrics?: Lyrics;
     state?: State;
     tagReader?: () => TagReader;
+    /** What the catalog already holds from an earlier process. */
+    last?: LastScan | null;
   },
 ): ScanService {
   const log = opts?.log ?? scopedLog('scan');
@@ -1083,9 +1114,11 @@ export function createScan(
     maximum: 2147483647,
   });
   let pending: Promise<ScanCounts> | null = null;
-  let count = 0;
-  let lastScanMs: number | null = null;
-  let lastScanStartedMs: number | null = null;
+  const scanned = Promise.withResolvers<ScanCounts>();
+  let count = opts?.last?.files ?? 0;
+  let lastScanMs = opts?.last?.endedMs ?? null;
+  let lastScanStartedMs = opts?.last?.startedMs ?? null;
+  let catalogScanStartedMs = lastScanStartedMs;
   let lastError: string | null = null;
   let queued: QueuedScan | null = null;
   let progress: ScanProgress | null = null;
@@ -1153,6 +1186,9 @@ export function createScan(
               progress: (value) => {
                 progress = value;
               },
+              published: function catalogPublished() {
+                catalogScanStartedMs = lastScanStartedMs;
+              },
               notify: opts?.notify,
               signal,
             });
@@ -1161,6 +1197,7 @@ export function createScan(
             lastScanMs = Date.now();
             // Core emits after successful completion; hats just consume the event.
             opts?.notify?.emit(['database'], undefined, 'all');
+            if (!Object.keys(request.scope).length) scanned.resolve(counts);
           } catch (error) {
             if (signal.aborted) throw error;
             // A source changed during I/O: the store refused the stale catalog.
@@ -1206,6 +1243,7 @@ export function createScan(
   };
   return {
     run,
+    scanned: scanned.promise,
     request(input = {}) {
       return operations.run(async ({ signal }) => {
         const { mode = 'quick', ...scope } = input;
@@ -1249,6 +1287,7 @@ export function createScan(
           folderCount,
           lastScanMs,
           lastScanStartedMs,
+          catalogScanStartedMs,
           lastError,
           queued: structuredClone(queued),
         };

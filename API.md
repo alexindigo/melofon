@@ -502,6 +502,7 @@ the next surviving one (or the last survivor) becomes current at position
 0. Nothing saved or no survivors returns `queue: null`. The version is 0
 before the first save and increases on each successful write, even if the
 queue is cleared and stays empty.
+`updatedAtMs` changes only on a saved-queue save; catalog visibility changes advance the version without changing that timestamp.
 
 #### `PUT /api/v1/me/queue`
 
@@ -1216,14 +1217,16 @@ Emits `playlists` and `libraries` (`catalog`).
 #### `POST /api/v1/playlists/{id}/songs`
 
 **Owner or admin.** Send `{songIds: string[], replace?: boolean, expectedVersion?: number}`. Appends
-by default; `replace: true` replaces the entire order. Duplicates are kept.
+by default; `replace: true` replaces the entire order, as PATCH below does.
+Duplicates are kept.
 200 `{playlist: Playlist}`. Same ownership and visibility errors as playlist
 PATCH. Emits `playlists` and `libraries` (`catalog`).
 
 #### `PATCH /api/v1/playlists/{id}/songs`
 
 **Owner or admin.** Send `{songIds: string[], expectedVersion?: number}` to replace the entire order.
-An empty array clears the playlist. 200 `{playlist: Playlist}`.
+Missing catalog occurrences are kept behind the entry they followed.
+An empty array clears the playlist, including hidden occurrences, if any occurrence is visible; when none are visible, an empty save preserves the hidden occurrences. 200 `{playlist: Playlist}`.
 Same ownership and visibility errors as playlist PATCH.
 Emits `playlists` and `libraries` (`catalog`).
 
@@ -2298,7 +2301,8 @@ from server player control and from fetching media. Send JSON:
 | `recordListen` | boolean                                                        | Default true. Set false on stop to prevent recording that listen.   |
 
 200 `{"accepted":true}`. Emits `now-playing` to all signed-in users.
-Unknown song returns `not_found`. An older run, duplicate or out-of-order
+Unknown song returns `not_found`; a previously scanned song hidden from the catalog is accepted when this login/run retains its length or the reported position is at least 240 seconds, otherwise it still returns 404 `not_found`.
+An older run, duplicate or out-of-order
 sequence, song change within a run, or report for a stopped or expired
 run returns `playback_conflict`. Stop requires a matching active run;
 use a larger `run` to resume reporting after expiry or to change songs.

@@ -42,7 +42,8 @@ export interface Playlists {
     public_?: boolean,
     comment?: string | null,
   ): Promise<PlaylistWithTracks>;
-  /** Replace the whole track list (Subsonic createPlaylist-by-playlistId). */
+  /** Replace the visible track list (Subsonic createPlaylist-by-playlistId).
+   * Entries missing from the catalog stay in their places. */
   setTracks(
     username: string,
     id: string,

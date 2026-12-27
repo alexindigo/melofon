@@ -1,6 +1,7 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { requireUserId } from './users.ts';
 import { appendListen, type ListenAppend } from './listens.ts';
+import { knownSong } from './known-song.ts';
 
 export interface NowPlayingRow {
   userId: string;
@@ -173,6 +174,36 @@ async function writeRow(
 
 export function createNowPlayingStore(engine: Engine) {
   return {
+    /** Only this report's own, unexpired login/run can supply a missing length. */
+    reportFacts(
+      report: NativeReport | {
+        username: string;
+        client: string;
+        trackId: string;
+      },
+      expiry: SessionExpiry,
+    ): Promise<{ durationMs: number | null } | null> {
+      return engine.exclusive(async (q) => {
+        if (!await knownSong(q, report.trackId)) return null;
+        const native = 'sessionId' in report;
+        const userId = native
+          ? report.userId
+          : await requireUserId(q, report.username);
+        const client = native
+          ? `melofon:${report.sessionId}`
+          : `opensubsonic:${report.client}`;
+        const [row] = await q.all<{ duration_ms: number | null }>(`
+          SELECT n.duration_ms FROM now_playing n
+          JOIN client_players p ON p.user_id = n.user_id AND p.client = n.client
+          WHERE n.user_id = ${esc(userId)} AND n.client = ${esc(client)}
+            AND n.track_id = ${esc(report.trackId)}
+            AND (n.user_id, n.client) NOT IN (${expiredKeys(expiry)})
+            ${native ? `AND p.playback_run = ${report.run}` : ''}`);
+        return {
+          durationMs: row?.duration_ms == null ? null : Number(row.duration_ms),
+        };
+      });
+    },
     set(
       username: string,
       client: string,

@@ -1,8 +1,8 @@
 // layers/opensubsonic/rest/star/get.ts — GET /rest/star.
 // Targets come from repeated `id`, `albumId` and `artistId` (in that order,
 // duplicates kept); core classifies each id as artist, album or song, so an
-// old-style `id=<albumId>` stars the album. One core write per id; ids that
-// are not in the catalog are skipped and the answer is still ok.
+// old-style `id=<albumId>` stars the album. Retained songs also qualify in
+// configured libraries; unknown ids are skipped and the answer is still ok.
 import { fail, ok } from '#opensubsonic/envelope.ts';
 import type { HatContext, HatRequest } from '#opensubsonic/types.ts';
 

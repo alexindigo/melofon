@@ -1,5 +1,6 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { requireUserId } from './users.ts';
+import { knownSong } from './known-song.ts';
 
 export interface Play {
   playCount: number;
@@ -40,8 +41,7 @@ export async function appendListen(
   opts: ListenAppend,
 ): Promise<boolean> {
   const userId = await requireUserId(q, username);
-  const known = await q.all(`SELECT 1 FROM files WHERE id = ${esc(trackId)}`);
-  if (known.length === 0) return false;
+  if (!await knownSong(q, trackId)) return false;
   const playedAt = opts.playedAtMs === undefined
     ? 'now()'
     : `to_timestamp(${Math.trunc(opts.playedAtMs) / 1000})`;

@@ -4,7 +4,7 @@ import type { Play } from './store/listens.ts';
 export type { Play } from './store/listens.ts';
 
 export interface Listens {
-  /** false when the track is not a catalog file. */
+  /** false when the track is neither current nor retained in a configured library. */
   record(
     username: string,
     trackId: string,

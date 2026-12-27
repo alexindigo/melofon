@@ -29,6 +29,11 @@ import {
   type SourceMetadata,
 } from './queue-source.ts';
 export type { QueueEntry } from './queue-source.ts';
+import {
+  type WithheldQueue,
+  withholdEntries,
+  withWithheld,
+} from './withheld-queue.ts';
 import type { Notify } from './notify.ts';
 import type { State } from './state.ts';
 import type { SettingValue } from './settings-schema.ts';
@@ -202,6 +207,8 @@ export interface RestoreSnapshot extends PlayerStateSnapshot {
   nextId?: number;
   version?: number;
   queueChanged?: boolean;
+  /** Saved entries which wait for the first scan. */
+  withheld?: WithheldQueue;
   originalPos?: readonly (readonly [number, number])[];
 }
 
@@ -249,10 +256,20 @@ function shuffleHistoryForRestore(
   };
 }
 
+export function logRestoreMissing(
+  log: Log,
+  { id, reference }: QueueSnapshot['items'][number],
+) {
+  log.event('restore_missing', {
+    track: reference.kind === 'url' ? String(id) : reference.id,
+  });
+}
+
 /** Build the boot-time RestoreSnapshot from the persisted rows: rehydrate
  * the queue via the library (missing tracks drop with a warn), map the
  * persisted current index onto the kept songs, and decide play-vs-pause
- * per shouldAutoResume. Null when there is nothing to restore. */
+ * per shouldAutoResume. Before the first scan a missing song is withheld
+ * instead: the scan can still find it. Null when there is nothing to restore. */
 export async function planRestore(opts: {
   queue: QueueSnapshot;
   saved: (PlayerStateSnapshot & { updatedAtMs: number }) | null;
@@ -260,20 +277,21 @@ export async function planRestore(opts: {
   nowMs: number;
   maxAgeMs: number;
   selectedOutputPresent: boolean;
+  /** False while the first scan of this process has not finished. */
+  scanned?: boolean;
   log?: Log;
 }): Promise<RestoreSnapshot | null> {
   const log = opts.log ?? scopedLog('player');
   const queue: QueueEntry[] = [];
   const originalPos: [number, number][] = [];
   const keptPositions: number[] = []; // original queue pos per kept song
+  const unknown = new Set<number>();
   for (const [pos, entry] of opts.queue.items.entries()) {
     const media = await opts.resolve(entry.reference);
     if (media === null) {
-      log.event('restore_missing', {
-        track: entry.reference.kind === 'url'
-          ? String(entry.id)
-          : entry.reference.id,
-      });
+      if (opts.scanned === false && entry.reference.kind === 'song') {
+        unknown.add(entry.id);
+      } else logRestoreMissing(log, entry);
       continue;
     }
     keptPositions.push(pos);
@@ -286,6 +304,10 @@ export async function planRestore(opts: {
   if (saved === null && queue.length === 0 && opts.queue.nextId === 1) {
     return null;
   }
+  const savedCurrent = saved === null || saved.state === 'stop' ||
+      saved.currentIndex === null
+    ? undefined
+    : opts.queue.items[saved.currentIndex];
   // Map the persisted current index onto the rehydrated queue: subtract
   // the missing tracks before it. The current track itself missing leaves
   // the engine at the entry that shifted into its place, position 0.
@@ -322,6 +344,16 @@ export async function planRestore(opts: {
     version: opts.queue.version +
       (queue.length !== opts.queue.items.length ? 1 : 0),
     queueChanged: queue.length !== opts.queue.items.length,
+    ...(unknown.size
+      ? {
+        withheld: withholdEntries(
+          opts.queue.items,
+          unknown,
+          savedCurrent &&
+            { entryId: savedCurrent.id, positionMs: saved!.positionMs },
+        ),
+      }
+      : {}),
     state: saved === null || saved.state === 'stop'
       ? 'stop'
       : resume
@@ -336,7 +368,10 @@ export async function planRestore(opts: {
     ...(saved?.randomUpcoming ? { randomUpcoming: saved.randomUpcoming } : {}),
     ...shuffleHistoryForRestore(
       saved,
-      currentTrackPresent || saved?.state === 'stop' ? undefined : current?.id,
+      currentTrackPresent || saved?.state === 'stop' ||
+        savedCurrent && unknown.has(savedCurrent.id)
+        ? undefined
+        : current?.id,
     ),
   };
 }
@@ -428,7 +463,18 @@ export interface Player {
    * starts playback (OwnTone semantics). False when the queue is empty. */
   seek(opts: { positionMs?: number; seekMs?: number }): boolean;
   queue(): { version: number; items: QueueEntry[] };
+  /** The queue to save, with the withheld entries in their places. */
   queueSnapshot(): QueueSnapshot;
+  /** The place to save, as an index into queueSnapshot(). */
+  placeSnapshot(): Pick<
+    PlayerStateSnapshot,
+    'state' | 'currentIndex' | 'positionMs'
+  >;
+  /** Saved entries which wait for the first scan. */
+  withheldEntries(): QueueSnapshot['items'];
+  /** The first scan has finished: queue the withheld entries it has found and
+   * forget the others. False when nothing was withheld any more. */
+  returnWithheld(found: readonly QueueEntry[]): boolean;
   shuffleSnapshot(): Pick<
     PlayerStateSnapshot,
     'randomUpcoming' | 'shuffleHistory' | 'shuffleHistoryCursor'
@@ -707,6 +753,14 @@ export function createPlayer(options: {
     playbackRate: number;
   };
   let source: SourceRecord | null = null;
+  let withheld: {
+    queue: WithheldQueue;
+    generation: number;
+    history?: Pick<
+      PlayerStateSnapshot,
+      'shuffleHistory' | 'shuffleHistoryCursor'
+    >;
+  } | null = null;
   const preparedSources = new Map<PlaybackSource, SourceRecord>();
   const makeSource = (entryId: number, startMs: number): SourceRecord => {
     const controller = new AbortController();
@@ -786,6 +840,7 @@ export function createPlayer(options: {
   }
 
   function clearHistory() {
+    if (withheld) withheld.history = undefined;
     roundHistory = [];
     historyCursor = -1;
   }
@@ -817,6 +872,7 @@ export function createPlayer(options: {
   }
 
   function forgetHistory(ids: ReadonlySet<number>) {
+    if (withheld && ids.size) withheld.history = undefined;
     let cursor = -1;
     roundHistory = roundHistory.filter(function keepVisit(visit, index) {
       if (ids.has(visit)) return false;
@@ -914,6 +970,28 @@ export function createPlayer(options: {
 
   function applyShuffleChange(on: boolean, order: readonly QueueEntry[]) {
     if (shuffle === on) return;
+    if (!on && shuffleSettings.method === 'melofon' && withheld) {
+      // Apply the same transition to the whole saved round, including a current
+      // occurrence which the catalog has not found yet. Project it onto the
+      // visible queue only after deciding both orders.
+      const whole = savedQueue();
+      if (whole.originalPos.size) {
+        const current = withheldPlace()?.entryId ?? currentEntry()?.id;
+        const index = whole.items.findIndex(({ id }) => id === current);
+        const unshuffled = orderAfterShuffleOff(
+          whole.items,
+          index < 0 ? null : index,
+          whole.originalPos,
+          shuffleSnapshot().shuffleHistory,
+        );
+        withheld.queue = {
+          ...withheld.queue,
+          order: unshuffled.map(({ id }) => id),
+        };
+        const visible = new Map(items.map((entry) => [entry.id, entry]));
+        order = unshuffled.flatMap(({ id }) => visible.get(id) ?? []);
+      }
+    }
     shuffle = on;
     roundPreviews = new WeakMap();
     const method = shuffleSettings.method;
@@ -1253,8 +1331,138 @@ export function createPlayer(options: {
     return [...base.slice(0, at), ...added, ...base.slice(at)];
   }
 
+  /** Where playback was before the start, until somebody uses the player. */
+  function withheldPlace() {
+    return withheld?.generation === generation
+      ? withheld.queue.place
+      : undefined;
+  }
+
+  function playbackPlace() {
+    return state === 'stop'
+      ? { entryId: undefined, positionMs: 0 }
+      : { entryId: currentEntry()?.id, positionMs: progressMs() };
+  }
+
+  function savedQueue(): {
+    items: readonly QueueSnapshot['items'][number][];
+    originalPos: ReadonlyMap<number, number>;
+  } {
+    return withheld
+      ? withWithheld<QueueSnapshot['items'][number]>(
+        { items, originalPos },
+        withheld.queue.entries,
+        withheld.queue,
+      )
+      : { items, originalPos };
+  }
+
+  /** Forget the withheld entries behind this one: nobody wants them back. */
+  function giveUpWithheldAfter(entryId: number): boolean {
+    if (!withheld) return false;
+    const { queue } = withheld;
+    const saved = savedQueue().items.map(({ id }) => id);
+    const kept = new Set(saved.slice(0, saved.indexOf(entryId) + 1));
+    const entries = queue.entries.filter(({ id }) => kept.has(id));
+    if (entries.length === queue.entries.length) return false;
+    const { place, ...rest } = queue;
+    withheld.queue = {
+      ...rest,
+      entries,
+      ...(place && kept.has(place.entryId) ? { place } : {}),
+    };
+    withheld.history = undefined;
+    return true;
+  }
+
+  function returnWithheld(found: readonly QueueEntry[]): boolean {
+    if (!withheld) return false;
+    const place = withheldPlace();
+    const history = withheld.generation === generation
+      ? withheld.history
+      : undefined;
+    const { queue } = withheld;
+    withheld = null;
+    const waiting = new Set(queue.entries.map(({ id }) => id));
+    const returning = found.filter(({ id }) => waiting.has(id));
+    if (!returning.length) return true;
+    const currentId = currentEntry()?.id;
+    const whole = withWithheld(
+      { items, originalPos },
+      returning,
+      queue,
+    );
+    items = whole.items;
+    if (history) {
+      restoreShuffleHistory(
+        history,
+        new Set(items.map(({ id }) => id)),
+      );
+    }
+    originalPos.clear();
+    for (const [id, position] of whole.originalPos) {
+      originalPos.set(id, position);
+    }
+    version++;
+    const index = items.findIndex(({ id }) => id === place?.entryId);
+    if (place && index !== -1) {
+      discontinuity();
+      pauseAt(index, place.positionMs);
+    } else if (currentId !== undefined) {
+      currentIndex = items.findIndex(({ id }) => id === currentId);
+    }
+    reconcileRandomPool();
+    return true;
+  }
+
+  function restoreShuffleHistory(
+    snapshot: Pick<
+      PlayerStateSnapshot,
+      'shuffleHistory' | 'shuffleHistoryCursor'
+    >,
+    ids: ReadonlySet<number>,
+  ) {
+    roundHistory = [];
+    historyCursor = -1;
+    const savedHistory = snapshot.shuffleHistory ?? [];
+    const savedCursor = snapshot.shuffleHistoryCursor ??
+      savedHistory.length - 1;
+    for (const [index, id] of savedHistory.entries()) {
+      if (!ids.has(id)) continue;
+      roundHistory.push(id);
+      if (index <= savedCursor) historyCursor++;
+    }
+  }
+
+  function shuffleSnapshot(): ReturnType<Player['shuffleSnapshot']> {
+    const history = withheld?.generation === generation
+      ? withheld.history
+      : undefined;
+    return {
+      ...(randomUpcoming.length ? { randomUpcoming: [...randomUpcoming] } : {}),
+      ...(history ?? (roundHistory.length
+        ? {
+          shuffleHistory: [...roundHistory],
+          shuffleHistoryCursor: historyCursor,
+        }
+        : {})),
+    };
+  }
+
+  /** At a saved place. Only the position is known, not when it started. */
+  function pauseAt(index: number, positionMs: number) {
+    currentIndex = index;
+    // A declared catalog duration is not an upper bound on decoded media.
+    // Keep the saved native bookmark even for longer/unknown decodes.
+    baseProgressMs = Math.max(0, Math.round(positionMs));
+    startedAt = monotonicNow();
+    state = 'pause';
+    clock = { startedAtMs: null, reportedAtMs: now() };
+  }
+
   function queueClear() {
     items = [];
+    withheld = null;
     originalPos.clear();
     clearShuffleRun();
     version++;
@@ -1769,12 +1977,26 @@ export function createPlayer(options: {
     queue() {
       return { version, items: [...items] };
     },
+    withheldEntries: () => [...withheld?.queue.entries ?? []],
+    returnWithheld,
+    placeSnapshot() {
+      const place = withheldPlace();
+      const status = playbackPlace();
+      const id = place?.entryId ?? status.entryId;
+      const index = savedQueue().items.findIndex((entry) => entry.id === id);
+      return {
+        state: place ? 'pause' : state,
+        currentIndex: index === -1 ? null : index,
+        positionMs: place?.positionMs ?? status.positionMs,
+      };
+    },
     queueSnapshot() {
+      const saved = savedQueue();
       return {
         version,
         nextId,
-        items: items.map(function snapshotOccurrence({ id, reference }) {
-          const position = originalPos.get(id);
+        items: saved.items.map(function snapshotOccurrence({ id, reference }) {
+          const position = saved.originalPos.get(id);
           return {
             id,
             reference: { ...reference },
@@ -1783,19 +2005,7 @@ export function createPlayer(options: {
         }),
       };
     },
-    shuffleSnapshot() {
-      return {
-        ...(randomUpcoming.length
-          ? { randomUpcoming: [...randomUpcoming] }
-          : {}),
-        ...(roundHistory.length
-          ? {
-            shuffleHistory: [...roundHistory],
-            shuffleHistoryCursor: historyCursor,
-          }
-          : {}),
-      };
-    },
+    shuffleSnapshot,
     replaceOccurrence,
     playOccurrence(entryId) {
       const at = items.findIndex((entry) => entry.id === entryId);
@@ -1833,7 +2043,9 @@ export function createPlayer(options: {
     queueClear,
 
     queueClearUpcoming() {
-      if (currentIndex === null || currentIndex === items.length - 1) return;
+      if (currentIndex === null) return;
+      if (giveUpWithheldAfter(items[currentIndex].id)) version++;
+      if (currentIndex === items.length - 1) return;
       const upcoming = items.slice(currentIndex + 1);
       items = items.slice(0, currentIndex + 1);
       version++;
@@ -1917,6 +2129,9 @@ export function createPlayer(options: {
     restore(snapshot) {
       discontinuity();
       items = [...snapshot.queue];
+      withheld = snapshot.withheld
+        ? { queue: snapshot.withheld, generation }
+        : null;
       nextId = Math.max(
         snapshot.nextId ?? nextId,
         ...items.map((entry) => entry.id + 1),
@@ -1936,13 +2151,12 @@ export function createPlayer(options: {
         randomUpcoming = snapshot.randomUpcoming?.filter((id) => ids.has(id)) ??
           [];
       }
-      const savedHistory = snapshot.shuffleHistory ?? [];
-      const savedCursor = snapshot.shuffleHistoryCursor ??
-        savedHistory.length - 1;
-      for (const [index, id] of savedHistory.entries()) {
-        if (!ids.has(id)) continue;
-        roundHistory.push(id);
-        if (index <= savedCursor) historyCursor++;
+      restoreShuffleHistory(snapshot, ids);
+      if (withheld) {
+        withheld.history = {
+          shuffleHistory: snapshot.shuffleHistory,
+          shuffleHistoryCursor: snapshot.shuffleHistoryCursor,
+        };
       }
       const index = snapshot.currentIndex;
       stoppedAtBookmark = false;
@@ -1955,14 +2169,11 @@ export function createPlayer(options: {
         reconcileRandomPool();
         return;
       }
-      currentIndex = Math.min(Math.max(0, index), items.length - 1);
-      // A declared catalog duration is not an upper bound on decoded media.
-      // Keep the saved native bookmark even for longer/unknown decodes.
-      baseProgressMs = Math.max(0, Math.round(snapshot.positionMs));
-      startedAt = monotonicNow();
+      pauseAt(
+        Math.min(Math.max(0, index), items.length - 1),
+        snapshot.positionMs,
+      );
       state = snapshot.state;
-      // The snapshot stores position/state, not the original start time.
-      clock = { startedAtMs: null, reportedAtMs: now() };
       reconcileRandomPool();
     },
   };

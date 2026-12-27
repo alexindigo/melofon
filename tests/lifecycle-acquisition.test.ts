@@ -138,9 +138,10 @@ Deno.test('cancelled scan announces committed catalog changes before joining clo
     await tagged(`${root}/song.mp3`, { TIT2: 'Committed song', TALB: 'Album' });
     const replace = f.store.catalog.replaceCatalog;
     f.store.catalog.replaceCatalog = async (...args) => {
+      const changed = await replace(...args);
       entered.resolve();
       await release.promise;
-      return replace(...args);
+      return changed;
     };
     const reconcile = f.store.candidates.reconcileLocal;
     f.store.candidates.reconcileLocal = (...args) => {

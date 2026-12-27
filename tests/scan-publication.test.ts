@@ -236,6 +236,39 @@ Deno.test('a stop between two parts of a publication keeps the old catalog', asy
   }
 });
 
+Deno.test('a publication which is stopped before its turn keeps the old catalog', async () => {
+  const { dir, store } = await smallCatalog();
+  try {
+    const before = await answer(store);
+    await assertRejects(
+      () => store.catalog.replaceCatalog(catalogOf(3, 2), AbortSignal.abort()),
+      DOMException,
+    );
+    assertEquals(await answer(store), before);
+    // Stopped while it waits for the database.
+    const stop = new AbortController();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const busy = engineForTesting(store).exclusive(() => {
+      entered.resolve();
+      return release.promise;
+    });
+    await entered.promise;
+    const publishing = assertRejects(
+      () => store.catalog.replaceCatalog(catalogOf(3, 2), stop.signal),
+      DOMException,
+    );
+    stop.abort();
+    release.resolve();
+    await busy;
+    await publishing;
+    assertEquals(await answer(store), before);
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 for (
   const [moment, kept] of [
     ['between two parts', 'old'],

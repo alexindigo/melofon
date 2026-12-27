@@ -79,7 +79,7 @@ export async function createPodcasts(
     network?: LookupNetwork;
     clock?: PodcastClock;
     notify?: Notify;
-    /** Cancels the refreshes that creation waits for. */
+    /** Interrupts the reconciliation that creation waits for. */
     stopping?: AbortSignal;
   },
 ) {
@@ -499,10 +499,7 @@ export async function createPodcasts(
   options.stopping?.addEventListener('abort', cancelStart, { once: true });
   try {
     options.stopping?.throwIfAborted();
-    await serial(async () => {
-      await reconcileAll();
-      await refreshDue();
-    });
+    await serial(reconcileAll);
   } catch (error) {
     try {
       await close();
@@ -518,6 +515,11 @@ export async function createPodcasts(
   }
   kick();
   return {
+    /** Refresh what is due now, and from then on when it becomes due. Nobody
+     * waits for the feeds: a host that never answers holds up only podcasts. */
+    start() {
+      void serial(schedule).catch(scheduledError);
+    },
     async addChannel(input: string) {
       const url = podcastFeedUrl(input);
       return await serial(async () => {

@@ -221,7 +221,12 @@ async function startServerRuntime(
     releaseCredentials: credentials.release,
   });
   await outputs.ready();
-  const scan = createScan(store, media, { notify, lyrics, state });
+  const scan = createScan(store, media, {
+    notify,
+    lyrics,
+    state,
+    last: await store.scan.last(),
+  });
   own('scan', () => scan.close(), 10, scan.cancel);
   const libraries = createLibraries(store, {
     dataDir: cfg.dataDir,
@@ -283,8 +288,6 @@ async function startServerRuntime(
     scan,
   });
   own('lookups', () => lookups.close(), 5, begin(lookups.close));
-  const counts = await scan.run();
-  log.event('scan_complete', counts);
   const mapping = createPortMapping(env);
   if (env.MELOFON_AIRPLAY_MDNS !== undefined) {
     await state.seedIfUnset(
@@ -445,6 +448,7 @@ async function startServerRuntime(
     reports,
     notify,
     maxResumeAgeMs: (cfg.resumeMaxAgeSec ?? 300) * 1000,
+    scanned: scan.scanned,
     stopping: releases.stopping,
     capacity: airplay.capacity,
     playback: {
@@ -629,7 +633,13 @@ async function startServerRuntime(
     });
   }
 
+  // What changed on disk since the last run. Nobody waits for it: until it has
+  // finished, the catalog of the last run answers. Requested before the port
+  // opens, so that the first answer already says that a scan is running.
+  void scan.scanned.then((counts) => log.event('scan_complete', counts));
+  await scan.request({ mode: 'full' });
   await listens.ensure([cfg.listen?.port ?? 8000]);
+  podcasts.start();
   options.acquired?.('serving');
   return { shutdown: termination.shutdown, setupMode, hats, players };
 }
