@@ -156,7 +156,8 @@ export function transportAvailability(target: {
 }) {
   const { player, busy, hasQueueItems } = target.state;
   const localStream = target.kind === 'local' &&
-    !!player?.capabilities.isLive && !player.capabilities.isSeekable;
+    (player?.current?.kind === 'episode' ||
+      !!player?.capabilities.isLive && !player.capabilities.isSeekable);
   const active = player?.state === 'playing' || player?.state === 'starting';
   return {
     active,
@@ -177,6 +178,7 @@ export function createPlayers(ports: {
   remembered(): string | null;
   remember(id: string): void;
   reportError?(error: unknown): void;
+  onPlaybackIntent?(id: string): void;
   factory?: StateFactory;
 }) {
   const { api } = ports;
@@ -381,6 +383,9 @@ export function createPlayers(ports: {
   }
 
   function command(command: TransportCommand): Promise<void> {
+    if (store.state.selectedId) {
+      ports.onPlaybackIntent?.(store.state.selectedId);
+    }
     return write(function send(player) {
       return api.request(`${playerPath(player.id)}/${command}`, {
         method: 'POST',
@@ -572,6 +577,9 @@ export function createPlayers(ports: {
       }
       if (store.state.busy) {
         throw new Error('The player is busy. Try again.');
+      }
+      if (options.startPlaying) {
+        ports.onPlaybackIntent?.(store.state.player.id);
       }
       return enqueue(references, options);
     };

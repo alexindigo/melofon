@@ -29,14 +29,19 @@ Deno.test('Web audio restores user volume when disabling fallback ReplayGain', a
 });
 
 Deno.test('Web media session replaces same-track placeholder metadata', async () => {
-  type Metadata = { title: string; artwork: { src: string }[] };
+  type Metadata = { title: string; artist: string; artwork: { src: string }[] };
   const actions = new Map<string, unknown>();
+  let position: unknown;
+  const seeks: number[] = [];
   const session = {
     setActionHandler(action: string, handler: unknown) {
       actions.set(action, handler);
     },
     playbackState: 'none',
     metadata: null as Metadata | null,
+    setPositionState(value: unknown) {
+      position = value;
+    },
   };
   const { createMediaSession } = await loadAdapter<{
     createMediaSession(session: unknown, ports: unknown): (
@@ -64,8 +69,10 @@ Deno.test('Web media session replaces same-track placeholder metadata', async ()
   };
   const sync = createMediaSession(session, {
     command() {},
-    seek() {},
-    position: () => 0,
+    seek(value: number) {
+      seeks.push(value);
+    },
+    position: () => 12000,
   });
   const placeholder = { id: 'song', label: 'Loading track' };
   const player = (song: typeof placeholder, state: 'playing' | 'paused') =>
@@ -102,6 +109,32 @@ Deno.test('Web media session replaces same-track placeholder metadata', async ()
   assertEquals(session.playbackState, 'paused');
   sync(player(resolved, 'paused'), art);
   assertEquals(enabled().length, 7);
+  const episode = {
+    ...player(resolved, 'playing'),
+    durationMs: 90000,
+    current: {
+      kind: 'episode',
+      episode: { id: 'one', title: 'Pilot', podcastTitle: 'Signal Path' },
+    },
+  } as PlaybackDetails;
+  sync(episode, art);
+  assertEquals(session.metadata?.title, 'Pilot');
+  assertEquals(session.metadata?.artist, 'Signal Path');
+  assertEquals(session.metadata?.artwork, [{ src: art.url }]);
+  assertEquals(position, { duration: 90, position: 12, playbackRate: 1 });
+  assertEquals(enabled(), [
+    'play',
+    'pause',
+    'seekto',
+    'seekbackward',
+    'seekforward',
+  ]);
+  (actions.get('seekto') as (event: unknown) => void)({ seekTime: 33 });
+  (actions.get('seekbackward') as (event: unknown) => void)({ seekOffset: 5 });
+  (actions.get('seekforward') as (event: unknown) => void)({});
+  assertEquals(seeks, [33000, 7000, 22000]);
+  sync(live, null);
+  assertEquals(enabled(), ['play', 'pause']);
   sync(null, null);
   assertEquals(session.metadata, null);
   assertEquals(enabled(), []);

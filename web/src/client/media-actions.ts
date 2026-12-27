@@ -3,7 +3,10 @@ import type { Enqueue } from '../protocol/playback.ts';
 import type { EnqueueOptions, MediaReference } from './players.ts';
 
 export type MediaAction = 'play' | 'next' | 'end' | 'mix' | 'instant';
-type ActionReference = MediaReference | { kind: 'playlist'; id: string };
+type ActionReference = MediaReference | {
+  kind: 'playlist' | 'episode';
+  id: string;
+};
 
 export const mediaActions = {
   play: {
@@ -99,7 +102,10 @@ export async function runMediaAction(
   signal.throwIfAborted();
   let references: ActionReference[];
   if (action === 'instant') {
-    if (item.kind === 'folder' || item.kind === 'playlist') {
+    if (
+      item.kind === 'folder' || item.kind === 'playlist' ||
+      item.kind === 'episode'
+    ) {
       throw new Error(`Instant Mix is not available for ${item.kind}s.`);
     }
     references = (await ports.catalog.mix(item.kind, item.id, scope, signal))

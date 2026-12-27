@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { durationText } from '../../client/library-display.ts';
 import { episodeStatus } from '../../client/podcasts.ts';
-import type { Episode } from '../../protocol/types.ts';
+import type { Episode, Podcast } from '../../protocol/types.ts';
 import { CollectionDialog } from '../components/CollectionDialog.tsx';
 import { DetailScreen } from '../components/DetailScreen.tsx';
 import { EpisodeStatusBadge } from '../components/EpisodeStatusBadge.tsx';
@@ -10,18 +10,23 @@ import { PodcastRefresh } from '../components/PodcastRefresh.tsx';
 import { useApp } from '../context.ts';
 import { ArtworkImage } from '../primitives/ArtworkImage.tsx';
 import { Button } from '../primitives/Button.tsx';
+import { Icon } from '../primitives/Icon.tsx';
+import { Menu } from '../primitives/Menu.tsx';
 
 const publicationDate = new Intl.DateTimeFormat(undefined, {
   dateStyle: 'medium',
 });
 
-function EpisodeRow(props: { episode: Episode }) {
+function EpisodeRow(props: { episode: Episode; podcast: Podcast }) {
   const app = useApp();
   const [busy, setBusy] = createSignal(false);
   const request = new AbortController();
   onCleanup(() => request.abort());
   const title = () => props.episode.title || 'Untitled episode';
-  const status = () => props.episode.status;
+  const pending = () =>
+    app.episodePlayback.state.episodes.has(props.episode.id);
+  const status = () =>
+    pending() ? 'downloading' as const : props.episode.status;
   const published = () =>
     props.episode.publishedAtMs === null
       ? null
@@ -29,11 +34,13 @@ function EpisodeRow(props: { episode: Episode }) {
 
   async function download() {
     if (busy()) return;
+    const queue = status() !== 'downloading' && status() !== 'completed';
     setBusy(true);
     try {
+      await app.episodePlayback.cancelEpisode(props.episode.id);
       await app.podcasts.download(
         props.episode.id,
-        status() !== 'downloading' && status() !== 'completed',
+        queue,
         request.signal,
       );
     } catch (error) {
@@ -65,12 +72,67 @@ function EpisodeRow(props: { episode: Episode }) {
           )}
         </Show>
       </div>
-      <EpisodeStatusBadge status={status()} />
-      <Show when={app.podcasts.canWrite()}>
-        <Button disabled={busy()} onClick={() => void download()}>
-          {episodeStatus(status()).action}
-        </Button>
-      </Show>
+      <EpisodeStatusBadge
+        status={status()}
+        playAfterDownload={pending()}
+      />
+      <div class='collection-actions'>
+        <Show when={app.podcasts.canPlayEpisode(props.episode) && !pending()}>
+          <Button
+            class='station-play'
+            aria-label={`Play ${title()}`}
+            disabled={app.playback().kind === 'local' &&
+              app.playback().state.busy}
+            onClick={() =>
+              void app.episodePlayback.play(props.episode, props.podcast)}
+          >
+            <Icon name='play' />
+            Play
+          </Button>
+        </Show>
+        <Show when={app.podcasts.canWrite()}>
+          <Button disabled={busy()} onClick={() => void download()}>
+            {episodeStatus(status()).action}
+          </Button>
+        </Show>
+        <Show
+          when={app.podcasts.canPlay() && props.episode.streamUrl &&
+            app.playback().kind === 'household'}
+        >
+          <Menu icon='dots' label={`Actions for ${title()}`} title={title()}>
+            {(close) => (
+              <>
+                <button
+                  class='menu-action'
+                  type='button'
+                  onClick={() => {
+                    close();
+                    void app.runMediaAction('next', {
+                      kind: 'episode',
+                      id: props.episode.id,
+                    }, []);
+                  }}
+                >
+                  Play next
+                </button>
+                <button
+                  class='menu-action'
+                  type='button'
+                  onClick={() => {
+                    close();
+                    void app.runMediaAction('end', {
+                      kind: 'episode',
+                      id: props.episode.id,
+                    }, []);
+                  }}
+                >
+                  Add to queue
+                </button>
+              </>
+            )}
+          </Menu>
+        </Show>
+      </div>
     </li>
   );
 }
@@ -127,15 +189,19 @@ export function PodcastDetailView(props: { id: string }) {
                 </div>
               </div>
               <h2>Episodes</h2>
-              <p class='collection-instruction'>
-                Episode playback needs a server stream route and is not
-                available yet.
-              </p>
+              <Show when={!app.podcasts.canPlay()}>
+                <p class='collection-instruction'>
+                  Episode playback needs a server stream route and is not
+                  available yet.
+                </p>
+              </Show>
               <ul class='collection-list' aria-label='Podcast episodes'>
                 <For each={[...items().keys()]}>
                   {(id) => (
                     <Show when={items().get(id)}>
-                      {(episode) => <EpisodeRow episode={episode()} />}
+                      {(episode) => (
+                        <EpisodeRow episode={episode()} podcast={podcast()} />
+                      )}
                     </Show>
                   )}
                 </For>

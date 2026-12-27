@@ -37,12 +37,16 @@ Deno.test('Web player crossfade converts decimal seconds without clamping or los
   }
 });
 
-async function setup(player = testPlayer()) {
+async function setup(
+  player = testPlayer(),
+  onPlaybackIntent?: (id: string) => void,
+) {
   const fixture = playbackFixture();
   const players = createPlayers({
     ...fixture,
     remembered: () => null,
     remember() {},
+    onPlaybackIntent,
   });
   async function reply(state: PlayerDetails) {
     fixture.take(detail).reply({ player: state });
@@ -57,6 +61,29 @@ async function setup(player = testPlayer()) {
   await start;
   return { ...fixture, reply, players };
 }
+
+Deno.test('household Play and Pause cancel waiting episode intents on that player only', async () => {
+  const intents: string[] = [];
+  const f = await setup(testPlayer(), (id) => intents.push(id));
+  for (const command of ['play', 'pause'] as const) {
+    const sending = f.players.command(command);
+    assertEquals(intents.at(-1), 'home');
+    f.take(`${detail}/${command}`, 'POST').reply({});
+    await settled();
+    await f.reply(testPlayer());
+    await sending;
+  }
+  const enqueue = f.players.captureQueueTarget()!;
+  const sending = enqueue([{ kind: 'song', id: 'a' }], {
+    where: 'next',
+    startPlaying: true,
+  });
+  assertEquals(intents, ['home', 'home', 'home']);
+  f.take(`${detail}/queue/items`, 'POST').reply({});
+  await settled();
+  await f.reply(testPlayer());
+  await sending;
+});
 
 Deno.test('Web editing a player fences stale details without changing the playback target', async () => {
   const { players, take, change, calls } = await setup();
