@@ -90,7 +90,13 @@ function runAudio(run: Run, part: (entryId: number) => Uint8Array) {
   return { pcm, starts };
 }
 
-type Heard = { pcm: Uint8Array; fromMs: number; toMs: number };
+type Heard = {
+  pcm: Uint8Array;
+  fromMs: number;
+  toMs: number;
+  /** How late this clock may run against the sender's. */
+  lateMs: number;
+};
 
 /** What a speaker played, one entry per uninterrupted run, on its own clock.
  * Songs never contain a zero frame, silence always does. Silence before the
@@ -134,7 +140,12 @@ export function heardRuns(
           toMs = range.atMs + (to - first) * 1000 / RATE;
         }
       }
-      return [{ pcm: pcm.slice(from * 4, to * 4), fromMs, toMs }];
+      return [{
+        pcm: pcm.slice(from * 4, to * 4),
+        fromMs,
+        toMs,
+        lateMs: clockUncertaintyMs ?? 0,
+      }];
     });
   });
 }
@@ -339,7 +350,7 @@ export async function editContinuity(
         ),
       );
       assertEquals(heard.length, audio.length, 'every run is heard');
-      for (const [i, { pcm, fromMs }] of heard.entries()) {
+      for (const [i, { pcm, fromMs, lateMs }] of heard.entries()) {
         // Reopening a song is audible. Report it; how long it takes is no test.
         if (i) silenceMs.push(Math.round(fromMs - heard[i - 1].toMs));
         const start = heardFrom(pcm, audio[i].pcm);
@@ -356,7 +367,8 @@ export async function editContinuity(
         const following = runs[i + 1]?.opened[0];
         if (!following) continue;
         const from = audio[i].starts.findLast((s) =>
-          s.entryId === following.entryId && s.frame < end
+          s.entryId === following.entryId &&
+          s.frame < end + lateMs * RATE / 1000
         );
         if (!from) {
           // The queue had already ended its input: an ordinary next start.
@@ -366,8 +378,9 @@ export async function editContinuity(
         }
         const heardMs = (end - from.frame) * 1000 / RATE;
         assert(
-          following.startMs <= heardMs + 1,
-          `nothing is skipped: heard ${heardMs} ms, reopened at ${following.startMs} ms`,
+          following.startMs <= heardMs + lateMs + 1,
+          `nothing is skipped: heard ${heardMs} ms, reopened at ` +
+            `${following.startMs} ms, clock up to ${lateMs} ms late`,
         );
       }
       if (!endless) {

@@ -1,4 +1,5 @@
 import { assertEquals, assertRejects } from '@std/assert';
+import { denoProcess } from '../helpers/fixture-process.ts';
 import { startServer } from '../../src/server.ts';
 import { openStore } from '../../src/store/index.ts';
 import {
@@ -46,27 +47,22 @@ if (Deno.args[0] === 'probe') {
     try {
       await assertRejects(() => server.shutdown(), AggregateError);
       assertEquals(exits, [], 'cleanup errors propagate to the direct caller');
-      const probe = await new Deno.Command(Deno.execPath(), {
-        args: [
-          'run',
-          '--frozen',
-          '--cached-only',
-          '--node-modules-dir=manual',
-          '--allow-net',
-          '--allow-env',
-          '--allow-read',
-          '--allow-write',
-          '--allow-ffi',
-          '--allow-sys',
-          'tests/fixtures/shutdown-consumer.ts',
-          'probe',
-          dir,
-        ],
-        stdout: 'piped',
-        stderr: 'piped',
-        signal: AbortSignal.timeout(10_000),
-      }).output();
-      assertEquals(probe.code, 0, new TextDecoder().decode(probe.stderr));
+      const probe = await denoProcess([
+        'run',
+        '--frozen',
+        '--cached-only',
+        '--node-modules-dir=manual',
+        '--allow-net',
+        '--allow-env',
+        '--allow-read',
+        '--allow-write',
+        '--allow-ffi',
+        '--allow-sys',
+        'tests/fixtures/shutdown-consumer.ts',
+        'probe',
+        dir,
+      ]);
+      assertEquals(probe.code, 0, probe.output);
       assertEquals(
         native.symbols.raop_log_consumer(1),
         0,
