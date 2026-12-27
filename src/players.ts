@@ -102,6 +102,9 @@ export async function createPlayers(deps: {
   clock?: Parameters<typeof createPlayer>[0];
   now?: () => number;
   maxResumeAgeMs: number;
+  /** The first scan of this process. Until it has finished, a saved song which
+   * the catalog does not know is kept. Without it the catalog is complete. */
+  scanned?: Promise<unknown>;
   /** Cancels the restored playback that creation waits for. */
   stopping?: AbortSignal;
 }) {
@@ -309,6 +312,17 @@ export async function createPlayers(deps: {
     }, 500);
     engine.releases.add('clock', () => clearInterval(engine.clock), -1);
   };
+  function returnWithheld() {
+    if (closed) return;
+    for (const engine of engines.values()) {
+      if (engine.disposing) continue;
+      engine.playback.returnWithheld().catch((error) => {
+        if (!closed && !engine.disposing) {
+          log.event('restore_failed', { playerId: engine.row.id, error });
+        }
+      });
+    }
+  }
   const dispose = async (engine: Engine) => {
     engine.disposing = true;
     await releaseOrThrow(engine.releases, 'Player disposal failed');
@@ -327,6 +341,7 @@ export async function createPlayers(deps: {
         resolve: deps.playback.resolveQueueReference,
         nowMs: (deps.now ?? Date.now)(),
         maxAgeMs: deps.maxResumeAgeMs,
+        scanned: deps.scanned === undefined,
         selectedOutputPresent: engine.outputs.list().some((row) =>
           row.selected
         ),
@@ -342,6 +357,7 @@ export async function createPlayers(deps: {
       }
     }
     for (const engine of engines.values()) start(engine);
+    void deps.scanned?.then(returnWithheld);
   } catch (error) {
     await releaseOrThrow(releases, 'Player startup rollback failed', { error });
   } finally {
@@ -494,6 +510,7 @@ export async function createPlayers(deps: {
     reportSourceOutcome: (...args) => current().reportSourceOutcome(...args),
     reportSourceMetadata: (...args) => current().reportSourceMetadata(...args),
     restore: (...args) => current().restore(...args),
+    returnWithheld: () => current().returnWithheld(),
     playerView: () => current().playerView(),
     queueView: () => current().queueView(),
     queuePageView: (options) => current().queuePageView(options),

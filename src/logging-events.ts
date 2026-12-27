@@ -110,6 +110,7 @@ export interface EventFacts {
     positionMs: number;
   };
   restore_missing: { track: string };
+  restore_failed: { playerId: number } & ErrorFacts;
   address_registered: { host: string; preparation: string };
   listening: { hostname: string; port: number; kind: 'default' | 'extra' };
   server_error: ErrorFacts;
@@ -448,6 +449,12 @@ export const events: Record<EventId, EventDefinition> = {
     'warn',
     'Missing library track dropped during restore',
     'track',
+  ),
+  restore_failed: definition(
+    'players',
+    'warn',
+    'Saved songs could not be looked up after the first scan',
+    'playerId error',
   ),
   address_registered: definition(
     'airplay',

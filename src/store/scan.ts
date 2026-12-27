@@ -41,6 +41,29 @@ export interface LibraryStats {
   available: boolean;
 }
 
+/** The scans which the catalog holds, over all libraries. */
+export interface LastScan {
+  files: number;
+  startedMs: number;
+  endedMs: number;
+}
+
+/** Null when no library has been scanned yet. */
+export function lastScan(
+  libraries: Pick<
+    LibraryStats,
+    'files' | 'lastScanStartedAt' | 'lastScanEndedAt'
+  >[],
+): LastScan | null {
+  if (!libraries.length) return null;
+  const latest = (times: string[]) => Math.max(...times.map(Date.parse));
+  return {
+    files: libraries.reduce((files, row) => files + row.files, 0),
+    startedMs: latest(libraries.map((row) => row.lastScanStartedAt)),
+    endedMs: latest(libraries.map((row) => row.lastScanEndedAt)),
+  };
+}
+
 /** Sole writer, called inside the catalog publication transaction. */
 export async function writeScanResult(q: Queries, result: ScanResult) {
   const changed: string[] = [];
@@ -119,6 +142,15 @@ export function createScanStore(engine: Engine) {
           WHERE s.library_id = ${esc(libraryId)}`,
         );
         return row ? JSON.parse(row.stats) : null;
+      });
+    },
+    last(): Promise<LastScan | null> {
+      return engine.exclusive(async (q) => {
+        const rows = await q.all<{ stats: string }>(
+          `SELECT r.stats::VARCHAR AS stats
+          FROM scan_libraries s JOIN scan_runs r ON r.run_id = s.run_id AND r.library_id = s.library_id`,
+        );
+        return lastScan(rows.map((row) => JSON.parse(row.stats)));
       });
     },
     problems(libraryId: LibraryFilter | undefined, limit: number) {

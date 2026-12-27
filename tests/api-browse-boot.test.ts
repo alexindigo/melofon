@@ -349,6 +349,10 @@ async function scan(server: Server, admin: string) {
   );
   assertEquals(res.status, 202, await res.clone().text());
   await res.json();
+  await scanned(server, admin);
+}
+
+async function scanned(server: Server, admin: string) {
   await server.until(async (signal) => {
     const status = await server.get(
       '/admin/scans/current',
@@ -358,7 +362,7 @@ async function scan(server: Server, admin: string) {
     );
     assertEquals(status.status, 200);
     return (await status.json()).scan.isScanning === false;
-  }, 'HTTP-requested scan did not finish');
+  }, 'the scan did not finish');
 }
 
 Deno.test('API browse cold main: every route, personal isolation, WS publication and durable restart', async () => {
@@ -805,12 +809,13 @@ Deno.test('API browse cold main: every route, personal isolation, WS publication
     await server.stop();
     server = await boot(`${root}/data`);
     admin = await server.login('bearer');
+    await scanned(server, admin);
     // Both original sessions survive a real process restart; also prove fresh
     // cookie/Bearer login against the persisted one-way user/session owners.
     for (const credential of [alice, aliceBearer]) {
       for (const [path, before] of beforeRestart) {
         const res = await server.get(path, credential, before.etag);
-        assertEquals(res.status, 200, path); // startup publication advances revision
+        assertEquals(res.status, 200, path); // the startup scan advances the revision
         assertNotEquals(res.headers.get('etag'), before.etag, path);
         assertEquals(await res.json(), before.body, path);
         await conditional(server, path, credential, res.headers.get('etag')!);

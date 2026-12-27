@@ -44,7 +44,12 @@ import {
   scanTargets,
   validateScanScope,
 } from './scan-scope.ts';
-import type { ScanMode, ScanProblem, ScanProblemKind } from './store/scan.ts';
+import type {
+  LastScan,
+  ScanMode,
+  ScanProblem,
+  ScanProblemKind,
+} from './store/scan.ts';
 import type { LibraryFilter } from './store/catalog-sql.ts';
 import { LibraryError } from './library-errors.ts';
 import { createOperationScope } from './operations.ts';
@@ -986,8 +991,11 @@ export interface ScanStatus extends Partial<ScanProgress> {
   folderCount: number;
   /** Completion time of the last scan (Navidrome's lastScan extra). */
   lastScanMs: number | null;
-  /** Start time of the latest scan, for conditional catalog reads. */
+  /** Start time of the latest scan, which can still be running. */
   lastScanStartedMs: number | null;
+  /** Start time of the last scan which the catalog holds, for conditional
+   * catalog reads: a change that a running scan finds is newer than this. */
+  catalogScanStartedMs: number | null;
   lastError: string | null;
   queued: QueuedScan | null;
 }
@@ -1005,6 +1013,9 @@ export interface ScanService {
     truncated: boolean;
   }>;
   status(): Promise<ScanStatus>;
+  /** The first complete scan of this process, once the catalog holds it. Until
+   * then a song missing from the catalog can still be on disk. */
+  scanned: Promise<ScanCounts>;
   /** Background entry point, sharing run's single-flight and logging failures. */
   start(
     options?: { afterCurrent?: boolean; ifRunning?: boolean },
@@ -1025,6 +1036,8 @@ export function createScan(
     lyrics?: Lyrics;
     state?: State;
     tagReader?: () => TagReader;
+    /** What the catalog already holds from an earlier process. */
+    last?: LastScan | null;
   },
 ): ScanService {
   const log = opts?.log ?? scopedLog('scan');
@@ -1045,9 +1058,11 @@ export function createScan(
     maximum: 2147483647,
   });
   let pending: Promise<ScanCounts> | null = null;
-  let count = 0;
-  let lastScanMs: number | null = null;
-  let lastScanStartedMs: number | null = null;
+  const scanned = Promise.withResolvers<ScanCounts>();
+  let count = opts?.last?.files ?? 0;
+  let lastScanMs = opts?.last?.endedMs ?? null;
+  let lastScanStartedMs = opts?.last?.startedMs ?? null;
+  let catalogScanStartedMs = lastScanStartedMs;
   let lastError: string | null = null;
   let queued: QueuedScan | null = null;
   let progress: ScanProgress | null = null;
@@ -1121,8 +1136,10 @@ export function createScan(
             signal.throwIfAborted();
             count = counts.files;
             lastScanMs = Date.now();
+            catalogScanStartedMs = lastScanStartedMs;
             // Core emits after successful completion; hats just consume the event.
             opts?.notify?.emit(['database'], undefined, 'all');
+            if (!Object.keys(request.scope).length) scanned.resolve(counts);
           } catch (error) {
             if (signal.aborted) throw error;
             // A source changed during I/O: the store refused the stale catalog.
@@ -1168,6 +1185,7 @@ export function createScan(
   };
   return {
     run,
+    scanned: scanned.promise,
     request(input = {}) {
       return operations.run(async ({ signal }) => {
         const { mode = 'quick', ...scope } = input;
@@ -1211,6 +1229,7 @@ export function createScan(
           folderCount,
           lastScanMs,
           lastScanStartedMs,
+          catalogScanStartedMs,
           lastError,
           queued: structuredClone(queued),
         };

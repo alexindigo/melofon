@@ -757,6 +757,7 @@ export interface ScanStatusRow {
   folderCount: number;
   lastScanMs: number | null;
   lastScanStartedMs: number | null;
+  catalogScanStartedMs: number | null;
 }
 
 export interface BookmarkRow {

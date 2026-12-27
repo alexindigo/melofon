@@ -49,7 +49,7 @@ import type {
   PlaybackCapacity,
   PlaybackReservation,
 } from './playback-capacity.ts';
-import type { ShuffleSettings } from './player.ts';
+import { logRestoreMissing, type ShuffleSettings } from './player.ts';
 import {
   reconcilePlaybackSuccessor,
   type SuccessorPlan,
@@ -69,6 +69,7 @@ import {
   queueDuration,
   type QueueMedia,
   type QueueReference,
+  type QueueSnapshot,
   type SourceMetadata,
 } from './queue-source.ts';
 import type {
@@ -401,6 +402,9 @@ export interface Playback {
    * it with source internal:restore. Refreshed activation facts can invalidate
    * the queue; other values came from the store. */
   restore(snapshot: RestoreSnapshot): void | Promise<void>;
+  /** The first scan has finished: look up the saved entries which restore()
+   * had to withhold, and queue the ones that exist. */
+  returnWithheld(): Promise<void>;
 
   playerView(): PlayerStatus;
   shuffleMethod(): Promise<ShuffleSettings['method']>;
@@ -753,15 +757,22 @@ export function createPlayback(deps: {
     },
   });
   let pendingStart: CommandHandle | undefined;
-  const submitCommand = () => {
+  let startEnded: PromiseWithResolvers<void> | undefined;
+  const endStart = (command: CommandHandle | undefined) => {
+    if (pendingStart !== command) return;
     pendingStart = undefined;
+    startEnded?.resolve();
+    startEnded = undefined;
+  };
+  const submitCommand = () => {
+    endStart(pendingStart);
     return commands.submit();
   };
   // A completed start stays the authority for its natural successors. Callers
   // name what they revoke: `pendingStart`, or the lane's current command.
   const cancelStart = (command: CommandHandle | undefined) => {
     command?.cancel();
-    if (pendingStart === command) pendingStart = undefined;
+    endStart(command);
   };
   const targetKey = () =>
     JSON.stringify(
@@ -821,7 +832,7 @@ export function createPlayback(deps: {
           operation.signal.removeEventListener('abort', abort);
           authority?.signal.removeEventListener('abort', abort);
           command.signal.removeEventListener('abort', abort);
-          if (pendingStart === command) pendingStart = undefined;
+          endStart(command);
         };
         const prepare = (plan: SuccessorPlan): T | Promise<T> => {
           if (!authoritative()) throw cancelled();
@@ -1009,7 +1020,7 @@ export function createPlayback(deps: {
         authority?.signal.removeEventListener('abort', abort);
         command.signal.removeEventListener('abort', abort);
         operation.signal.removeEventListener('abort', abort);
-        if (pendingStart === command) pendingStart = undefined;
+        endStart(command);
       });
     });
   const unsubscribeOutputs = outputs &&
@@ -1086,13 +1097,8 @@ export function createPlayback(deps: {
   // adapter serializes writes; the engine stays synchronous.
   const stateSnapshot = () => {
     const status = player.status();
-    const currentIndex = status.current === null
-      ? null
-      : player.queue().items.findIndex((e) => e.id === status.current!.id);
     return {
-      state: status.state,
-      currentIndex: currentIndex === -1 ? null : currentIndex,
-      positionMs: status.itemProgressMs,
+      ...player.placeSnapshot(),
       repeat: status.repeat,
       shuffle: status.shuffle,
       consume: status.consume,
@@ -1633,7 +1639,7 @@ export function createPlayback(deps: {
         command?.signal.removeEventListener('abort', abort);
         additions.delete(controller);
         reservation?.release();
-        if (pendingStart === command) pendingStart = undefined;
+        endStart(command);
       };
       const failed = (error: unknown): never => {
         if (controller.signal.aborted) {
@@ -2826,7 +2832,7 @@ export function createPlayback(deps: {
           command?.signal.removeEventListener('abort', abort);
           additions.delete(controller);
           reservation?.release();
-          if (pendingStart === command) pendingStart = undefined;
+          endStart(command);
         }
       }),
 
@@ -2968,6 +2974,32 @@ export function createPlayback(deps: {
       return snapshot.shuffle
         ? withShuffleSettings(restorePlayer)
         : restorePlayer();
+    },
+
+    returnWithheld() {
+      return operations.run(async ({ signal }) => {
+        const found: QueueEntry[] = [];
+        const missing: QueueSnapshot['items'] = [];
+        for (const entry of player.withheldEntries()) {
+          const media = await resolveReference(entry.reference);
+          signal.throwIfAborted();
+          if (media) found.push({ ...media, id: entry.id });
+          else missing.push(entry);
+        }
+        // A start is planned for the queue as it is. This change is nobody's
+        // command, so it waits for the start instead of cancelling it.
+        while (pendingStart) {
+          startEnded ??= Promise.withResolvers();
+          await startEnded.promise;
+        }
+        signal.throwIfAborted();
+        // A cleared or replaced queue has given them up meanwhile.
+        if (!player.returnWithheld(found)) return;
+        for (const entry of missing) logRestoreMissing(log, entry);
+        flushQueue();
+        if (found.length) emit(['queue', 'player']);
+        await afterMutation(undefined);
+      });
     },
 
     checkpoint: flushState,

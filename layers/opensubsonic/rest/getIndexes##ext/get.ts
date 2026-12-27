@@ -15,7 +15,7 @@ export default async (_request: HatRequest, context: HatContext) => {
   const folderId = await folderIdParam(context);
   if (folderId instanceof Response) return folderId;
   const scan = await context.app.scan.status();
-  const lastModified = scan.lastScanStartedMs ?? 0;
+  const lastModified = scan.catalogScanStartedMs ?? 0;
   const since = safeIntParam(context.state.params!, 'ifModifiedSince', 0);
   const { ignoredArticles } = await context.app.library.order();
   return ok(context, {

@@ -75,76 +75,57 @@ async function playback(store: Store) {
   };
 }
 
-for (const held of ['scan', 'restore'] as const) {
-  Deno.test(`SIGTERM ends a startup that waits for its ${held}`, async () => {
-    const dir = await Deno.makeTempDir({ prefix: 'startup-stop-' });
-    const saved = await seed(dir);
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const exited = Promise.withResolvers<number>();
-    // Hears the lookup of the speaker, and never answers it.
-    const speaker = createSocket('udp4');
-    if (held === 'restore') speaker.once('message', () => entered.resolve());
-    await new Promise<void>((resolve) =>
-      speaker.bind(5353, '127.0.0.1', resolve)
-    );
-    const signalled = Promise.withResolvers<void>();
-    const onSignal = () => signalled.resolve();
-    Deno.addSignalListener('SIGTERM', onSignal);
-    using ports = reservePorts(3);
-    const [port, own, ws] = ports.ports;
-    const acquired: string[] = [];
-    ports.release();
-    const starting = startServer({
-      exit: (code) => exited.resolve(code),
-      acquired: (name) => acquired.push(name),
-      env: {
-        MELOFON_DATA: dir,
-        MELOFON_SECRET: 'startup-stop-secret',
-        MELOFON_USER: 'admin',
-        MELOFON_PASSWORD: 'startup-stop-password',
-        MELOFON_LISTEN: `0.0.0.0:${port}`,
-        MELOFON_LISTEN_owntone: `${own},${ws}`,
-        MELOFON_AIRPLAY_MDNS: 'off',
-      },
-      async openStore(...args) {
-        const store = await openStore(...args);
-        if (held === 'scan') {
-          const replace = store.catalog.replaceCatalog;
-          store.catalog.replaceCatalog = async (...args) => {
-            entered.resolve();
-            await release.promise;
-            return replace(...args);
-          };
-        }
-        return store;
-      },
-    });
-    const ended = starting.then(() => 'started', () => 'interrupted');
-    try {
-      await entered.promise;
-      Deno.kill(Deno.pid, 'SIGTERM');
-      // The catalog write in progress finishes once the server has been told.
-      await signalled.promise;
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      release.resolve();
-      assertEquals(await exited.promise, 0);
-      assertEquals(await ended, 'interrupted');
-      // Nothing more was acquired after the owner that was waiting.
-      assertEquals(acquired.at(-1), held === 'scan' ? 'lookups' : 'discovery');
-      const reopened = await openStore(dir);
-      try {
-        assertEquals(await playback(reopened), saved);
-        assert((await reopened.catalog.scanFilesSnapshot()).length > 0);
-      } finally {
-        await reopened.close();
-      }
-    } finally {
-      release.resolve();
-      await ended;
-      Deno.removeSignalListener('SIGTERM', onSignal);
-      speaker.close();
-      await Deno.remove(dir, { recursive: true });
-    }
+Deno.test('SIGTERM ends a startup that waits for its restored playback', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'startup-stop-' });
+  const saved = await seed(dir);
+  const entered = Promise.withResolvers<void>();
+  const exited = Promise.withResolvers<number>();
+  // Hears the lookup of the speaker, and never answers it.
+  const speaker = createSocket('udp4');
+  speaker.once('message', () => entered.resolve());
+  await new Promise<void>((resolve) =>
+    speaker.bind(5353, '127.0.0.1', resolve)
+  );
+  const signalled = Promise.withResolvers<void>();
+  const onSignal = () => signalled.resolve();
+  Deno.addSignalListener('SIGTERM', onSignal);
+  using ports = reservePorts(3);
+  const [port, own, ws] = ports.ports;
+  const acquired: string[] = [];
+  ports.release();
+  const starting = startServer({
+    exit: (code) => exited.resolve(code),
+    acquired: (name) => acquired.push(name),
+    env: {
+      MELOFON_DATA: dir,
+      MELOFON_SECRET: 'startup-stop-secret',
+      MELOFON_USER: 'admin',
+      MELOFON_PASSWORD: 'startup-stop-password',
+      MELOFON_LISTEN: `0.0.0.0:${port}`,
+      MELOFON_LISTEN_owntone: `${own},${ws}`,
+      MELOFON_AIRPLAY_MDNS: 'off',
+    },
   });
-}
+  const ended = starting.then(() => 'started', () => 'interrupted');
+  try {
+    await entered.promise;
+    Deno.kill(Deno.pid, 'SIGTERM');
+    await signalled.promise;
+    assertEquals(await exited.promise, 0);
+    assertEquals(await ended, 'interrupted');
+    // Nothing more was acquired after the owner that was waiting.
+    assertEquals(acquired.at(-1), 'discovery');
+    const reopened = await openStore(dir);
+    try {
+      assertEquals(await playback(reopened), saved);
+      assert((await reopened.catalog.scanFilesSnapshot()).length > 0);
+    } finally {
+      await reopened.close();
+    }
+  } finally {
+    await ended;
+    Deno.removeSignalListener('SIGTERM', onSignal);
+    speaker.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
