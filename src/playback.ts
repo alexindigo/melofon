@@ -132,7 +132,8 @@ interface ActivationPlan {
   items: PlannedOccurrence[];
   direction?: number;
   successor?: SuccessorPlan;
-  traversal?: 'next' | 'previous';
+  /** 'entry' starts the occurrence it names, wherever edits put it. */
+  traversal?: 'next' | 'previous' | 'entry';
 }
 const existingOccurrences = (
   entries: readonly QueueEntry[],
@@ -262,6 +263,8 @@ export interface Playback {
     source?: CommandSource,
     authority?: PlaybackAuthority,
   ): void | Promise<void>;
+  /** Start one queue entry from its beginning without reordering the queue. */
+  playEntry(entryId: number, source?: CommandSource): void | Promise<void>;
   pause(source?: CommandSource): void;
   stop(source?: CommandSource): void;
   toggle(source?: CommandSource): void | Promise<void>;
@@ -753,6 +756,7 @@ export function createPlayback(deps: {
     },
   });
   let pendingStart: CommandHandle | undefined;
+  let pendingEntryStart: CommandHandle | undefined;
   const submitCommand = () => {
     pendingStart = undefined;
     return commands.submit();
@@ -762,6 +766,14 @@ export function createPlayback(deps: {
   const cancelStart = (command: CommandHandle | undefined) => {
     command?.cancel();
     if (pendingStart === command) pendingStart = undefined;
+  };
+  // An edit cancels a waiting start which was planned from queue positions. One
+  // which names its entry finds it again, or reports it missing.
+  const cancelPositionalStart = () => {
+    if (
+      pendingStart && pendingStart !== pendingEntryStart &&
+      sourcePlans.reading?.command !== pendingStart
+    ) cancelStart(pendingStart);
   };
   const targetKey = () =>
     JSON.stringify(
@@ -911,6 +923,7 @@ export function createPlayback(deps: {
       authority?.signal.addEventListener('abort', abort, { once: true });
       command.signal.addEventListener('abort', abort, { once: true });
       pendingStart = command;
+      if (activation?.traversal === 'entry') pendingEntryStart = command;
       const prepare = async () => {
         await pendingBookmark;
         if (!current() || controller.signal.aborted) throw cancelled();
@@ -953,13 +966,13 @@ export function createPlayback(deps: {
           ? planned.entryId
           : undefined;
         const originalIndex = before.findIndex((entry) => entry.id === entryId);
+        const traversal = activation?.traversal;
         if (
-          originalIndex >= 0 &&
+          traversal !== 'entry' && originalIndex >= 0 &&
           player.queue().items[originalIndex]?.id !== entryId
         ) {
           throw cancelled();
         }
-        const traversal = activation?.traversal;
         const fallbackId = traversal && selected !== undefined
           ? selected === null
             ? null
@@ -2308,6 +2321,33 @@ export function createPlayback(deps: {
           : existingActivation(player.queue().items, index),
       );
     },
+    playEntry(entryId, source) {
+      requireOpen();
+      const { position } = requireEntry(entryId);
+      return transition(
+        true,
+        (activate, _prepareNew, fallbackId) => {
+          // Another client may have removed it while the speakers got ready.
+          requireEntry(fallbackId ?? entryId);
+          if (fallbackId !== null) player.playEntry(fallbackId ?? entryId);
+          activate();
+          record(
+            'play',
+            `entryId=${entryId}`,
+            source,
+            player.status().state,
+            false,
+            { entryId },
+          );
+          flushState();
+          emit(['player']);
+        },
+        undefined,
+        existingActivation(player.queue().items, position, {
+          traversal: 'entry',
+        }),
+      );
+    },
     pause(source) {
       requireOpen();
       submitCommand();
@@ -2585,9 +2625,7 @@ export function createPlayback(deps: {
         entry.id !== entryId
       );
       if (!current) {
-        if (pendingStart && sourcePlans.reading?.command !== pendingStart) {
-          cancelStart(pendingStart);
-        }
+        cancelPositionalStart();
         player.queueRemove(entryId);
         record('queueRemove', `entryId=${entryId}`, source, 'none', false, {
           entryId,
@@ -2628,9 +2666,7 @@ export function createPlayback(deps: {
         preconditions?.expectedCurrentEntryId,
       );
       requireEntry(entryId);
-      if (pendingStart && sourcePlans.reading?.command !== pendingStart) {
-        cancelStart(pendingStart);
-      }
+      cancelPositionalStart();
       player.queueMove(entryId, destination);
       // Reanchor readiness can outlive this queue version.
       const moved = structuredClone(requireEntry(entryId));

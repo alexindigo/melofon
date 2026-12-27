@@ -1867,6 +1867,15 @@ or `playback_cancelled`.
 **Signed in.** No body or JSON `{}`. Resume at the bookmark or start at the first
 queue item. An empty queue does not start playback. Emits `players` (`state`).
 
+JSON `{entryId: string}` plays that queue entry from its beginning, whether the
+player was playing, paused or stopped, also if the entry is already current.
+The queue order does not change, and `previous` returns to the entry that was
+current. With `random` the entry is also taken out of the picks already drawn.
+The ID names the entry wherever other clients have moved it, so there is no
+`expectedVersion`. A malformed ID gives `not_found`, an entry that is not in
+this queue (any more) `missing_entry`. A refused start changes nothing.
+A station that no longer exists is skipped, as with `next`.
+
 #### `POST /api/v1/players/{id}/pause`
 
 **Signed in.** No body or JSON `{}`. Pause, keeping the current item and position.

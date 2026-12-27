@@ -444,6 +444,7 @@ export async function createPlayers(deps: {
     expireReports: deps.reports.expireReports,
     startReportExpiry: deps.reports.startReportExpiry,
     play: (...args) => current().play(...args),
+    playEntry: (...args) => current().playEntry(...args),
     pause: (...args) => current().pause(...args),
     stop: (...args) => current().stop(...args),
     toggle: (...args) => current().toggle(...args),

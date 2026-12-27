@@ -427,7 +427,8 @@ speaker, whether selected or not.
 
 Signed-in clients send `POST /api/v1/players/{id}/{command}` for `play`, `pause`,
 `stop`, `next`, `previous` or `restart`. These commands accept no body (omit
-`Content-Type`) or JSON `{}`. Seek uses `POST
+`Content-Type`) or JSON `{}`. `play` also accepts `{"entryId":"..."}` to play
+that queue entry from its beginning without changing the order. Seek uses `POST
 /api/v1/players/{id}/seek` with exactly one integer millisecond field:
 `{"positionMs": 30000}` (absolute, nonnegative) or `{"seekMs": -10000}`
 (relative). Commands return 204; read `GET /api/v1/players/{id}` for state.

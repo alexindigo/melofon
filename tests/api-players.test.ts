@@ -1906,6 +1906,223 @@ Deno.test('queue move HTTP resolves next against the current occurrence at apply
   }
 });
 
+Deno.test('play HTTP starts the named entry from its beginning whatever the player was doing', async () => {
+  const t = await setup();
+  try {
+    const { credential } = await t.f.login(
+      'bearer',
+      'member',
+      'password-member',
+    );
+    const kitchen = await t.players.create('Kitchen');
+    await t.players.get(kitchen.id).queueAdd(t.songs);
+    const other = t.players.get(kitchen.id).queueView();
+    await t.addSpeaker('entry');
+    await t.players.join(1, 'entry');
+    const home = t.players.get(1);
+    const entries = await home.queueAdd([
+      t.songs[0],
+      t.songs[1],
+      t.songs[0],
+      t.songs[1],
+    ]);
+    const path = '/api/v1/players/1';
+    const queue = home.queueView();
+    const events: string[][] = [];
+    const off = t.f.notify!.subscribe((types) => events.push([...types]));
+    const plays = async (index: number) => {
+      events.length = 0;
+      const response = await t.f.json(`${path}/play`, 'POST', {
+        entryId: String(entries[index].id),
+      }, credential);
+      assertEquals(response.status, 204, await response.text());
+      assertEquals(events, [['player', 'nowPlaying']]);
+      const { player } = await t.read(path, credential);
+      assertEquals([player.state, player.current.entryId, player.positionMs], [
+        'playing',
+        String(entries[index].id),
+        0,
+      ]);
+      assertEquals(home.queueView(), queue);
+      const last = home.lastCommand()!;
+      assertEquals([last.kind, last.detail, last.source.user], [
+        'play',
+        `entryId=${entries[index].id}`,
+        'member',
+      ]);
+      await home.seek({ positionMs: 100 });
+    };
+    await plays(2); // stopped, never started
+    await plays(0); // playing
+    await plays(0); // the current entry
+    await t.command(`${path}/pause`, 'POST', credential, {});
+    await plays(3);
+    await t.command(`${path}/stop`, 'POST', credential, {});
+    await plays(1);
+    off();
+    assertEquals(t.players.get(kitchen.id).queueView(), other);
+
+    await t.persistence.drain();
+    const saved = await t.f.store.playback.loadPlayerState(1);
+    assertEquals([saved?.state, saved?.currentIndex], ['play', 1]);
+
+    // Without an entry, play still resumes where the player was.
+    await t.command(`${path}/pause`, 'POST', credential, {});
+    await t.command(`${path}/play`, 'POST', credential, {});
+    const { player } = await t.read(path, credential);
+    assertEquals([player.state, player.current.entryId, player.positionMs], [
+      'playing',
+      String(entries[1].id),
+      100,
+    ]);
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('play HTTP refuses unknown entries, fields and starts without changing anything', async () => {
+  const t = await setup();
+  try {
+    const { credential } = await t.f.login('bearer');
+    const kitchen = await t.players.create('Kitchen');
+    const [foreign] = await t.players.get(kitchen.id).queueAdd(t.songs);
+    await t.addSpeaker('entry');
+    await t.players.join(1, 'entry');
+    const home = t.players.get(1);
+    const [first, second] = await home.queueAdd(t.songs, { play: true });
+    const before = [home.playerView(), home.queueView(), home.lastCommand()];
+    const refused = async (body: unknown, status: number, code: string) => {
+      await error(
+        await t.f.json('/api/v1/players/1/play', 'POST', body, credential),
+        status,
+        code,
+      );
+      assertEquals(
+        [home.playerView(), home.queueView(), home.lastCommand()],
+        before,
+      );
+    };
+    for (const entryId of ['', '0', '01', '-1', 'bad', '9007199254740992']) {
+      await refused({ entryId }, 404, 'not_found');
+    }
+    for (const entryId of [null, first.id, [String(first.id)], {}]) {
+      await refused({ entryId }, 400, 'invalid_field');
+    }
+    await refused({ entryId: String(foreign.id) }, 404, 'missing_entry');
+    await refused({ entryId: '999999' }, 404, 'missing_entry');
+    await refused(
+      { entryId: String(second.id), expectedVersion: 1 },
+      400,
+      'unknown_field',
+    );
+    await error(
+      await t.f.json('/api/v1/players/999/play', 'POST', {
+        entryId: String(second.id),
+      }, credential),
+      404,
+      'not_found',
+    );
+
+    // No speaker: the start is refused and the bookmark stays.
+    await t.players.leave(1, 'entry');
+    const paused = [home.playerView(), home.queueView(), home.lastCommand()];
+    await error(
+      await t.f.json('/api/v1/players/1/play', 'POST', {
+        entryId: String(second.id),
+      }, credential),
+      409,
+      'no_target',
+    );
+    assertEquals(
+      [home.playerView(), home.queueView(), home.lastCommand()],
+      paused,
+    );
+    assertEquals(home.playerView().current?.id, first.id);
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('play HTTP follows its entry through edits another client makes before and during the start', async () => {
+  let hold: PromiseWithResolvers<void> | undefined;
+  let entered = Promise.withResolvers<void>();
+  const t = await setup(async () => {
+    entered.resolve();
+    await hold?.promise;
+  });
+  try {
+    const { credential: one } = await t.f.login('bearer');
+    const { credential: two } = await t.f.login(
+      'bearer',
+      'member',
+      'password-member',
+    );
+    await t.addSpeaker('entry');
+    await t.players.join(1, 'entry');
+    const home = t.players.get(1);
+    const [a, b, c, d, e] = await home.queueAdd([
+      t.songs[0],
+      t.songs[1],
+      t.songs[0],
+      t.songs[1],
+      t.songs[0],
+    ], { play: true });
+    const path = '/api/v1/players/1';
+    const play = (id: number) =>
+      t.f.json(`${path}/play`, 'POST', { entryId: String(id) }, one);
+    const move = (id: number, position: number) =>
+      t.command(`${path}/queue/items/${id}`, 'PATCH', two, { position }, 200);
+    const remove = (id: number) =>
+      t.command(`${path}/queue/items/${id}`, 'DELETE', two);
+    const order = () => home.queueView().items.map(({ id }) => id);
+    const during = async (id: number, edit: () => Promise<unknown>) => {
+      hold = Promise.withResolvers<void>();
+      entered = Promise.withResolvers<void>();
+      const response = play(id);
+      await entered.promise;
+      const before = home.playerView();
+      await edit();
+      assertEquals(home.playerView(), before, 'the current song plays on');
+      hold.resolve();
+      hold = undefined;
+      return { response: await response, before };
+    };
+
+    await move(d.id, 0);
+    const moved = await play(d.id);
+    assertEquals(moved.status, 204, await moved.text());
+    assertEquals(home.playerView().current?.id, d.id);
+    assertEquals(order(), [d.id, a.id, b.id, c.id, e.id]);
+
+    await remove(c.id);
+    const before = [home.playerView(), home.queueView(), home.lastCommand()];
+    await error(await play(c.id), 404, 'missing_entry');
+    assertEquals(
+      [home.playerView(), home.queueView(), home.lastCommand()],
+      before,
+    );
+
+    // The same two edits while the speakers get ready.
+    const target = await during(e.id, () => move(e.id, 1));
+    assertEquals(target.response.status, 204, await target.response.text());
+    assertEquals(home.playerView().current?.id, e.id);
+    assertEquals(order(), [d.id, e.id, a.id, b.id]);
+
+    const unrelated = await during(b.id, () => remove(d.id));
+    assertEquals(unrelated.response.status, 204);
+    await unrelated.response.body?.cancel();
+    assertEquals(home.playerView().current?.id, b.id);
+
+    const removed = await during(a.id, () => remove(a.id));
+    await error(removed.response, 404, 'missing_entry');
+    assertEquals(home.playerView(), removed.before);
+    assertEquals(order(), [e.id, b.id]);
+  } finally {
+    hold?.resolve();
+    await t.close();
+  }
+});
+
 Deno.test('queue move HTTP rejects an observed-current mismatch at the same version', async () => {
   const t = await setup();
   try {

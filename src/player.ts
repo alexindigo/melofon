@@ -437,6 +437,9 @@ export interface Player {
   replaceOccurrence(entryId: number, media: QueueMedia): boolean;
   /** Start exactly this occurrence, independent of its current position. */
   playOccurrence(entryId: number): void;
+  /** Start this occurrence from its beginning, where it stands: unlike
+   * playOccurrence, the order never changes. No-op for an unknown id. */
+  playEntry(entryId: number): void;
   /** Appends — or inserts at 0-based `position` (OwnTone queue add
    * semantics: omit = append). Inserting at/before the current item shifts
    * it so it stays current. */
@@ -865,6 +868,18 @@ export function createPlayer(options: {
   function reconcileRandomPool() {
     if (activeShuffle() !== 'random') return;
     randomUpcoming = reconcilePicks(items, randomUpcoming, currentEntry()?.id);
+  }
+
+  // A chosen entry was heard out of turn: drop it from the picks already drawn
+  // and leave it out of the redraw, unless too few others are left to choose.
+  function dropDrawnPick(entryId: number) {
+    if (activeShuffle() !== 'random') return;
+    const others = items.filter(({ id }) => id !== entryId);
+    randomUpcoming = reconcilePicks(
+      others.length > 1 ? others : items,
+      randomUpcoming,
+      entryId,
+    );
   }
 
   function resetRandomUpcoming() {
@@ -1795,6 +1810,14 @@ export function createPlayer(options: {
         return;
       }
       startNewAt(at, previous);
+    },
+    playEntry(entryId) {
+      const at = items.findIndex((entry) => entry.id === entryId);
+      if (at < 0) return;
+      const previous = currentEntry()?.id;
+      startAt(at);
+      rememberSelection(previous, entryId);
+      dropDrawnPick(entryId);
     },
 
     queueAdd(songs, position) {
