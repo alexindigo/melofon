@@ -88,10 +88,12 @@ async function localQueueFixture(
     | undefined;
   let interceptHead: ((request: Request) => void) | undefined;
   let playing = false;
+  let clears = 0;
   let audioUrl: string | undefined;
   let onAudioEvent!: (event: 'ended' | 'error') => void;
   let sample = 0;
   const reports: unknown[] = [];
+  const writes: unknown[] = [];
   const api = {
     ...fixture.api,
     request<T>(
@@ -101,7 +103,15 @@ async function localQueueFixture(
       const pending = fixture.api.request<T>(path, options);
       const request = fixture.take(path, options?.method ?? 'GET');
       if (path === '/me/queue' && options?.method === 'PUT') {
+        writes.push(options.body);
         const apply = () => {
+          if (
+            (options.body as { expectedVersion: number }).expectedVersion !==
+              version
+          ) {
+            request.reject(new ApiError(409, { code: 'queue_conflict' }));
+            return;
+          }
           queue = options.body as typeof queue;
           request.reply({ version: ++version, queue });
         };
@@ -151,6 +161,7 @@ async function localQueueFixture(
         playing = false;
       },
       clear() {
+        clears++;
         playing = false;
         audioUrl = undefined;
       },
@@ -171,6 +182,21 @@ async function localQueueFixture(
     clock,
     channel,
     reports,
+    writes,
+    get clears() {
+      return clears;
+    },
+    get savedEntries() {
+      return saved.state.entries;
+    },
+    get serverQueue() {
+      return queue;
+    },
+    publishQueue(songIds: string[], currentIndex = 0, positionMs = 0) {
+      queue = { songIds, currentIndex, positionMs };
+      version++;
+      fixture.change({ 'saved-queue': { ids: '*', aspects: [] } });
+    },
     audioEvent: onAudioEvent,
     savedIdle: saved.idle,
     get audioUrl() {
@@ -212,6 +238,145 @@ async function localQueueFixture(
     },
   };
 }
+
+for (const change of ['before', 'behind', 'remove', 'duplicate'] as const) {
+  Deno.test(`local playback survives a saved-queue visibility change ${change}`, async () => {
+    const f = await localQueueFixture();
+    try {
+      if (change === 'duplicate') {
+        f.publishQueue(['a', 'b', 'a', 'c'], 2);
+        await f.savedIdle();
+      }
+      const playing = f.target.command('play');
+      f.clock.tick(150);
+      await playing;
+      await f.target.queue.show('local');
+      f.samplePosition(1234);
+      const old = f.savedEntries;
+      const active = old[f.currentIndex];
+      const clears = f.clears;
+      const ids = change === 'before'
+        ? ['x', 'a', 'b', 'c']
+        : change === 'behind'
+        ? ['a', 'x', 'b', 'c']
+        : change === 'remove'
+        ? ['a', 'c']
+        : ['x', 'a', 'b', 'a', 'c'];
+      const current = change === 'before' ? 1 : change === 'duplicate' ? 3 : 0;
+      f.publishQueue(ids, current);
+      await f.savedIdle();
+      assertEquals(f.savedEntries.map((entry) => entry.songId), ids);
+      assertEquals(f.savedEntries[f.currentIndex], active);
+      assertEquals(f.clears, clears);
+      assertEquals(f.playing, true);
+      assertEquals(f.target.position(f.clock.now()), 1234);
+      f.samplePosition(2345);
+      assertEquals(f.target.position(f.clock.now()), 2345);
+      assertEquals(
+        f.reports.some((body) =>
+          (body as { state: string }).state === 'stopped'
+        ),
+        false,
+      );
+      assertEquals(
+        f.target.queue.state.page?.items.map((item) =>
+          item.reference.kind === 'song' && item.reference.id
+        ),
+        ids.slice(current + 1),
+      );
+    } finally {
+      f.dispose();
+    }
+  });
+}
+
+for (const state of ['playing', 'starting', 'paused'] as const) {
+  Deno.test(`a returned saved current respects local ${state} before the regular save`, async () => {
+    const f = await localQueueFixture();
+    try {
+      const head = state === 'starting' ? f.holdHead() : undefined;
+      const playing = f.target.command('play');
+      f.clock.tick(150);
+      const request = head ? await head : undefined;
+      if (!head) await playing;
+      f.samplePosition(state === 'starting' ? 0 : 1234);
+      if (state === 'paused') await f.target.command('pause');
+      if (state !== 'paused') assertEquals(f.writes, []);
+      const clears = f.clears;
+      const active = f.savedEntries[0];
+      f.publishQueue(['hidden', 'a', 'b', 'c'], 0, 7000);
+      await f.savedIdle();
+      if (state === 'paused') {
+        assertEquals(f.savedEntries[f.currentIndex].songId, 'hidden');
+        assertEquals(f.target.position(f.clock.now()), 7000);
+        assertEquals(f.serverQueue.currentIndex, 0);
+      } else {
+        assertEquals(f.savedEntries[f.currentIndex], active);
+        assertEquals(f.clears, clears);
+        assertEquals(f.serverQueue.songIds, ['hidden', 'a', 'b', 'c']);
+        assertEquals(f.serverQueue.currentIndex, 1);
+        assertEquals(f.serverQueue.positionMs, state === 'starting' ? 0 : 1234);
+        assertEquals(f.writes, [{
+          songIds: ['hidden', 'a', 'b', 'c'],
+          currentIndex: 1,
+          positionMs: state === 'starting' ? 0 : 1234,
+          expectedVersion: 2,
+        }]);
+        request?.reply(undefined, { 'Accept-Ranges': 'bytes' });
+        await playing;
+        assertEquals(f.playing, true);
+        f.samplePosition(2345);
+        assertEquals(f.target.position(f.clock.now()), 2345);
+      }
+    } finally {
+      f.dispose();
+    }
+  });
+}
+
+Deno.test('local playback still stops when its song leaves or another device selects a known entry', async () => {
+  for (const removeCurrent of [false, true]) {
+    const f = await localQueueFixture();
+    try {
+      const playing = f.target.command('play');
+      f.clock.tick(150);
+      await playing;
+      f.publishQueue(
+        removeCurrent ? ['b', 'c'] : ['x', 'a', 'b', 'c'],
+        removeCurrent ? 0 : 2,
+      );
+      await f.savedIdle();
+      assertEquals(f.playing, false);
+      const current = f.target.state.player?.current;
+      assertEquals(current?.kind === 'song' && current.song.id, 'b');
+    } finally {
+      f.dispose();
+    }
+  }
+});
+
+Deno.test('a conflicting local selection correction reads again without replaying the save', async () => {
+  const f = await localQueueFixture();
+  try {
+    const playing = f.target.command('play');
+    f.clock.tick(150);
+    await playing;
+    f.samplePosition(1234);
+    let attempts = 0;
+    f.writeOnce((request) => {
+      attempts++;
+      f.publishQueue(['hidden', 'a', 'b', 'c'], 2, 5000);
+      request.reject(new ApiError(409, { code: 'queue_conflict' }));
+    });
+    f.publishQueue(['hidden', 'a', 'b', 'c'], 0, 7000);
+    await f.savedIdle();
+    assertEquals(attempts, 1);
+    assertEquals(f.currentIndex, 2);
+    assertEquals(f.playing, false);
+  } finally {
+    f.dispose();
+  }
+});
 
 Deno.test('local song invalidation reloads current and visible rows without publishing stale facts', async () => {
   const old = Promise.withResolvers<Song>();

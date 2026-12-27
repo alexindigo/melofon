@@ -65,6 +65,7 @@ export async function openStore(
   const engine = await openEngine(dataDir, opts);
   const speakers = createSpeakersStore(engine);
   const lookups = createLookupsStore(engine);
+  const clientQueue = createClientQueueStore(engine);
   const store: Store = {
     hatData: createHatDataStore(engine),
     artwork: createArtworkStore(engine),
@@ -76,7 +77,7 @@ export async function openStore(
     users: createUsersStore(engine),
     state: createStateStore(engine),
     bookmarks: createBookmarksStore(engine),
-    clientQueue: createClientQueueStore(engine),
+    clientQueue,
     nowPlaying: createNowPlayingStore(engine),
     listens: createListensStore(engine),
     annotations: createAnnotationsStore(engine),
@@ -87,7 +88,7 @@ export async function openStore(
     playback: createPlaybackStore(engine, speakers),
     players: createPlayersStore(engine),
     speakers,
-    catalog: createCatalogStore(engine),
+    catalog: createCatalogStore(engine, clientQueue),
     candidates: createCandidatesStore(engine, lookups),
     lookups,
     reference: createReferenceStore(engine),

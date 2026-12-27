@@ -2,6 +2,8 @@ import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { readUser, requireUserId } from './users.ts';
 import { UserError } from '../user-errors.ts';
 import { QueueConflictError } from '../playback-errors.ts';
+import { replaceSavedQueue, visibleQueuePlace } from '../saved-queue.ts';
+import type { StoredEntry } from '../stored-order.ts';
 
 export interface PlayQueueRow {
   trackIds: string[];
@@ -54,7 +56,7 @@ export async function upgradeClientQueues(
   }
 }
 
-async function readQueue(
+async function readStoredQueue(
   q: Queries,
   userId: string,
 ): Promise<PlayQueueRow | null> {
@@ -70,25 +72,43 @@ async function readQueue(
          FROM play_queues WHERE user_id = ${esc(userId)}`);
   const row = rows[0];
   if (!row || row.track_ids.length === 0) return null;
-  // Retain original ordinals until the current entry is resolved. Filtering
-  // ids first would shift the pointer, especially with duplicate tracks.
-  const present = new Set((await q.all<{ id: string }>(
-    `SELECT id FROM files WHERE id IN (${row.track_ids.map(esc).join(', ')})`,
-  )).map(({ id }) => id));
-  const entries = row.track_ids.map((id, index) => ({ id, index }))
-    .filter(({ id }) => present.has(id));
-  if (entries.length === 0) return null;
-  let currentIndex = entries.findIndex(({ index }) =>
-    index >= row.current_index
-  );
-  if (currentIndex === -1) currentIndex = entries.length - 1;
-  const currentSurvives = entries[currentIndex].index === row.current_index;
   return {
-    trackIds: entries.map(({ id }) => id),
-    currentIndex,
-    positionMs: currentSurvives ? Number(row.position_ms ?? 0) : 0,
+    trackIds: row.track_ids,
+    currentIndex: row.current_index,
+    positionMs: Number(row.position_ms ?? 0),
     changedAtMs: Number(row.changed_ms),
     changedBy: row.changed_by,
+  };
+}
+
+async function storedEntries(
+  q: Queries,
+  trackIds: string[],
+): Promise<StoredEntry[]> {
+  if (!trackIds.length) return [];
+  const present = new Set((await q.all<{ id: string }>(
+    `SELECT id FROM files WHERE id IN (${trackIds.map(esc).join(', ')})`,
+  )).map(({ id }) => id));
+  return trackIds.map((trackId) => ({
+    trackId,
+    visible: present.has(trackId),
+  }));
+}
+
+async function readQueue(
+  q: Queries,
+  userId: string,
+): Promise<PlayQueueRow | null> {
+  const stored = await readStoredQueue(q, userId);
+  if (!stored) return null;
+  const entries = await storedEntries(q, stored.trackIds);
+  const place = visibleQueuePlace(entries, stored);
+  return place && {
+    ...stored,
+    ...place,
+    trackIds: entries.filter(({ visible }) => visible).map(({ trackId }) =>
+      trackId
+    ),
   };
 }
 
@@ -116,7 +136,22 @@ async function writeQueue(q: Queries, userId: string, queue: QueueInput) {
   ) {
     throw new QueueConflictError(version);
   }
-  await writeQueueContents(q, userId, queue);
+  const previous = await readStoredQueue(q, userId);
+  if (
+    queue.trackIds.length && (!Number.isInteger(queue.currentIndex ?? 0) ||
+      (queue.currentIndex ?? 0) < 0 ||
+      (queue.currentIndex ?? 0) >= queue.trackIds.length)
+  ) throw new RangeError('Current queue index is out of range');
+  const contents = replaceSavedQueue(
+    await storedEntries(q, previous?.trackIds ?? []),
+    previous ?? { currentIndex: 0, positionMs: 0 },
+    {
+      trackIds: queue.trackIds,
+      currentIndex: queue.currentIndex ?? 0,
+      positionMs: queue.positionMs ?? 0,
+    },
+  );
+  await writeQueueContents(q, userId, { ...queue, ...contents });
   await q.run(`INSERT INTO play_queue_versions (user_id, version)
     VALUES (${esc(userId)}, ${version + 1})
     ON CONFLICT (user_id) DO UPDATE SET version = excluded.version`);
@@ -160,7 +195,41 @@ async function writeQueueContents(
 }
 
 export function createClientQueueStore(engine: Engine) {
+  const listeners = new Set<(userId: string) => void>();
+  async function visibleTracks(q: Queries) {
+    const rows = await q.all<{ id: string }>(`SELECT DISTINCT f.id FROM files f
+      JOIN (SELECT DISTINCT unnest(track_ids) AS id FROM play_queues) pq ON pq.id = f.id`);
+    return new Set(rows.map(({ id }) => id));
+  }
   return {
+    /** Catalog composition: versions and publication belong to the same commit. */
+    async trackVisibilityIn(q: Queries, change: () => Promise<void>) {
+      const before = await visibleTracks(q);
+      await change();
+      const after = await visibleTracks(q);
+      const changed = [...before.symmetricDifference(after)];
+      if (!changed.length) return;
+      const owners = await q.all<{ user_id: string }>(
+        `SELECT user_id FROM play_queues
+        WHERE list_has_any(track_ids, [${changed.map(esc).join(', ')}])`,
+      );
+      for (const { user_id } of owners) {
+        await q.run(`INSERT INTO play_queue_versions (user_id, version)
+          VALUES (${esc(user_id)}, 1)
+          ON CONFLICT (user_id) DO UPDATE SET version = play_queue_versions.version + 1`);
+      }
+      q.afterCommit(() => {
+        for (const { user_id } of owners) {
+          for (const listener of listeners) listener(user_id);
+        }
+      });
+    },
+    onVisibilityChanged(listener: (userId: string) => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
     get: (username: string) =>
       atomic(
         engine,

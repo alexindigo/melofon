@@ -4,7 +4,7 @@ import { sortKeySql } from './catalog-sql.ts';
 import { catalogSongRows } from './catalog.ts';
 import { type PageWindow, pageWindowSql } from './paging.ts';
 import { PlaylistConflictError } from '../playlist-errors.ts';
-import { replaceVisibleTracks, type StoredEntry } from '../playlist-order.ts';
+import { replaceVisibleTracks, type StoredEntry } from '../stored-order.ts';
 import { bumpPlaylistVersion } from './playlist-versions.ts';
 
 export interface PlaylistPageOptions {

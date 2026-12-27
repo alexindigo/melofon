@@ -84,3 +84,27 @@ Deno.test('saved queue refreshes on invalidation and rejects a reply from a prev
   assertEquals(saved.state.entries, []);
   saved.dispose();
 });
+
+for (const change of ['insert', 'remove', 'duplicate'] as const) {
+  Deno.test(`saved queue retains shared occurrence objects across visibility ${change}`, async () => {
+    const fixture = playbackFixture();
+    const saved = createSavedQueue(fixture);
+    const ids = change === 'duplicate' ? ['a', 'b', 'a', 'c'] : ['a', 'b', 'c'];
+    const current = change === 'duplicate' ? 2 : 0;
+    const start = saved.start();
+    fixture.take('/me/queue').reply(reply(1, ids, current));
+    await start;
+    const old = saved.state.entries;
+    const next = change === 'remove' ? ['a', 'c'] : ['x', ...ids];
+    fixture.change({ 'saved-queue': { ids: '*', aspects: [] } });
+    fixture.take('/me/queue').reply(
+      reply(2, next, current + (change === 'remove' ? 0 : 1)),
+    );
+    await saved.idle();
+    assertEquals(saved.state.entries.map((entry) => entry.songId), next);
+    const retained = saved.state.entries.filter((entry) => old.includes(entry));
+    assertEquals(retained, change === 'remove' ? [old[0], old[2]] : old);
+    assertEquals(saved.state.entries[saved.state.currentIndex], old[current]);
+    saved.dispose();
+  });
+}

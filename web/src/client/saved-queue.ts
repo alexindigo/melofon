@@ -4,6 +4,7 @@ import type { SavedQueueSnapshot } from '../protocol/types.ts';
 import type { ApiClient } from './api.ts';
 import type { EventBus } from './events.ts';
 import { createState, type StateFactory } from './state.ts';
+import { reconcileSavedOccurrences } from './saved-occurrences.ts';
 
 export interface SavedOccurrence {
   id: string;
@@ -47,6 +48,10 @@ export function createSavedQueue(ports: {
   let read: Promise<void> | undefined;
   let pending: Promise<'applied' | 'conflict' | undefined> | undefined;
   let invalidated = false;
+  let playbackSelection:
+    | (() => { entry: SavedOccurrence; positionMs: number } | undefined)
+    | undefined;
+  let correction: SavedSelection | undefined;
 
   function occurrence(songId: string): SavedOccurrence {
     return { id: `saved-${++nextId}`, songId };
@@ -56,21 +61,46 @@ export function createSavedQueue(ports: {
     return !!at && at === lifetime && generation === api.generation;
   }
 
-  function apply(reply: SavedQueueSnapshot, known: SavedOccurrence[]) {
+  function apply(
+    reply: SavedQueueSnapshot,
+    known: SavedOccurrence[],
+    knownIndex: number,
+  ) {
     const ids = reply.queue?.songIds ?? [];
-    // The API identifies occurrences by index only; preserve keys for our own
-    // edits and position-only reads, never guess keys after a foreign reorder.
-    const entries = known.length === ids.length &&
-        known.every((entry, i) => entry.songId === ids[i])
-      ? known
-      : ids.map(occurrence);
+    const playing = playbackSelection?.();
+    const playingIndex = playing ? known.indexOf(playing.entry) : -1;
+    const { entries, visibilityOnly } = reconcileSavedOccurrences(
+      known,
+      playingIndex < 0 ? knownIndex : playingIndex,
+      ids,
+      reply.queue?.currentIndex ?? 0,
+      occurrence,
+    );
+    const selected = entries[reply.queue?.currentIndex ?? 0];
+    const keepPlaying = visibilityOnly && playing &&
+      entries.includes(playing.entry) && selected && !known.includes(selected);
+    const selection: SavedSelection = {
+      entries,
+      currentIndex: keepPlaying
+        ? entries.indexOf(playing.entry)
+        : reply.queue?.currentIndex ?? 0,
+      positionMs: keepPlaying
+        ? playing.positionMs
+        : reply.queue?.positionMs ?? 0,
+    };
+    correction = keepPlaying ? selection : undefined;
     store.update({
       version: reply.version,
-      entries,
-      currentIndex: reply.queue?.currentIndex ?? 0,
-      positionMs: reply.queue?.positionMs ?? 0,
+      ...selection,
       error: null,
     });
+  }
+
+  async function savePlaybackSelection() {
+    if (!correction || pending || read) return;
+    const next = correction;
+    correction = undefined;
+    await write(next);
   }
 
   function reset() {
@@ -78,6 +108,7 @@ export function createSavedQueue(ports: {
     lifetime = undefined;
     pending = read = undefined;
     invalidated = false;
+    correction = undefined;
     store.update(empty);
   }
 
@@ -101,15 +132,16 @@ export function createSavedQueue(ports: {
           { signal: at.signal },
         );
         if (current(at) && data.version >= (store.state.version ?? 0)) {
-          apply(data, store.state.entries);
+          apply(data, store.state.entries, store.state.currentIndex);
         }
       } catch (error) {
         if (current(at)) store.update({ error });
       }
-    } while (current(at) && invalidated);
+    } while (current(at) && invalidated && !correction);
     if (current(at)) {
       read = undefined;
       store.update({ loading: false });
+      await savePlaybackSelection();
     }
   }
 
@@ -158,7 +190,7 @@ export function createSavedQueue(ports: {
         },
       );
       if (current(at)) {
-        apply(data, next.entries);
+        apply(data, next.entries, next.currentIndex);
         return 'applied' as const;
       }
     } catch (error) {
@@ -171,6 +203,7 @@ export function createSavedQueue(ports: {
         pending = undefined;
         if (invalidated || conflict) await refresh();
         if (current(at) && !pending) store.update({ writing: false });
+        if (current(at)) await savePlaybackSelection();
       }
     }
     if (conflict && current(at)) return 'conflict' as const;
@@ -189,6 +222,11 @@ export function createSavedQueue(ports: {
     reset,
     refresh,
     occurrence,
+    /** Playback supplies its own active occurrence and clock; paused readers
+     * leave this undefined and restore the server's bookmark normally. */
+    followPlayback(read: NonNullable<typeof playbackSelection>) {
+      playbackSelection = read;
+    },
     write,
     get busy() {
       return !!(pending || read);

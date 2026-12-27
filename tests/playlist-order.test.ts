@@ -1,5 +1,5 @@
 import { assertEquals } from '@std/assert';
-import { replaceVisibleTracks } from '../src/playlist-order.ts';
+import { replaceVisibleTracks } from '../src/stored-order.ts';
 
 /** Lowercase songs are shown, uppercase ones are not in the catalog. */
 const replaced = (stored: string, next: string) =>
