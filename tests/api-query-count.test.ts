@@ -9,6 +9,7 @@ import { createPlaybackReports } from '../src/playback-reports.ts';
 import { createPlayers } from '../src/players.ts';
 import { createOutputs } from '../src/player.ts';
 import { createPlaylists } from '../src/playlists.ts';
+import { createRadio } from '../src/radio.ts';
 import { createFolders } from '../src/folders.ts';
 import { createQueueExpansion } from '../src/queue-expansion.ts';
 import { createQueueResolver } from '../src/queue-source.ts';
@@ -110,6 +111,7 @@ async function setup() {
         dataDir: f.cfg.dataDir,
         facts: f.store.artwork,
         playlists,
+        radio: createRadio(f.store, { state: f.state }),
       });
       persistence = createPersistence(f.store);
       reports = createPlaybackReports({
@@ -301,6 +303,68 @@ Deno.test('artwork described for a page equals each description on its own', asy
       'shared disc folder': 'album-file',
       'first track': 'embedded',
     });
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('describing pictures which are already known reads no image, even after the cache is gone', async () => {
+  const t = await setup();
+  try {
+    const { songs } = (await t.read('/songs?limit=100')).body as Page;
+    const { albums } = (await t.read('/albums?limit=100')).body as {
+      albums: { id: string; artistId: string }[];
+    };
+    const playlist = await t.playlists.create(
+      'admin',
+      'Mix',
+      songs.slice(0, 12).map((song) => song.id),
+    );
+    const station = await t.f.store.radio.create({
+      name: 'Station',
+      streamUrl: 'http://radio.home/stream',
+      homePageUrl: null,
+    });
+    const refs = [
+      ...songs.map(({ id }) => ({ kind: 'song' as const, id })),
+      ...albums.map(({ id }) => ({ kind: 'album' as const, id })),
+      { kind: 'artist' as const, id: albums[0].artistId },
+      { kind: 'playlist' as const, id: playlist.id },
+      { kind: 'radio' as const, id: station.id },
+    ];
+    const user = { username: 'admin' };
+    // The first look reads each picture and keeps its facts.
+    const first = await t.artwork.describePage(refs, user);
+    assertEquals(
+      first.slice(-3).map((description) => description.kind),
+      ['image', 'image', 'image'],
+    );
+    const { readFile } = Deno;
+    const images: string[] = [];
+    Deno.readFile = (path, options) => {
+      images.push(String(path));
+      return readFile(path, options);
+    };
+    try {
+      assertEquals(await t.artwork.describePage(refs, user), first);
+      const single = [];
+      for (const ref of refs) single.push(await t.artwork.describe(ref, user));
+      assertEquals(single, first);
+      assertEquals(images, []);
+      await Deno.remove(`${t.f.cfg.dataDir}/cache`, { recursive: true });
+      assertEquals(await t.artwork.describePage(refs, user), first);
+      assertEquals(images, []);
+    } finally {
+      Deno.readFile = readFile;
+    }
+    // The picture itself is still served, and still the described one.
+    for (const [i, ref] of refs.entries()) {
+      const picture = await t.artwork.snapshot(ref, user);
+      assertEquals(
+        picture.kind === 'image' ? picture.descriptor : picture.kind,
+        first[i].kind === 'image' ? first[i].descriptor : first[i].kind,
+      );
+    }
   } finally {
     await t.close();
   }

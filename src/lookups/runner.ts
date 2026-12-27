@@ -41,6 +41,7 @@ import type { ReferenceType } from '../reference-types.ts';
 import { imageHeader } from '../image-header.ts';
 import { LookupHost, LookupRevoked } from './host.ts';
 import { createJobQueue, type QueueClock, systemClock } from './queue.ts';
+import { readDirect } from '../artwork-sources.ts';
 import { createLyrics, lyricsCollectionHash } from '../lyrics.ts';
 import {
   createLookupNetwork,
@@ -323,7 +324,9 @@ export async function createLookupRunner(options: {
         if (await library.albumCoverPath(id)) continue;
         let embedded = false;
         for (const track of facts.tracks) {
-          if (await library.embeddedCover(String(track.id))) {
+          if (
+            await library.embeddedCover(String(track.id), Infinity, readDirect)
+          ) {
             embedded = true;
             break;
           }
