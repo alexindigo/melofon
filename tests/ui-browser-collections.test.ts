@@ -27,7 +27,13 @@ import { waitForBrowser } from './helpers/browser-wait.ts';
 import { until, wave } from './helpers/concurrent-playback.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
+import { decodeReceiverAudio } from './helpers/raop-audio-consumer.ts';
+import { pcmOrigin } from '../src/pcm-origin.ts';
 import { airplayAnswer } from './mdns-builder.ts';
+import {
+  failedProgressFloorUpperBound,
+  type ProgressClockSample,
+} from './helpers/podcast-progress-clock.ts';
 
 type Browser = Awaited<ReturnType<typeof chromium>>;
 const origin = 'http://melofon.home';
@@ -1223,6 +1229,1503 @@ async function write<T>(
   );
 }
 
+/** C2 shares A's real HTTP, downloaded synthetic audio and Chromium driver. */
+async function progressBrowserFixture(
+  mount: string,
+  run: (fixture: {
+    page: Browser;
+    open(
+      username?: string,
+      absent?: boolean,
+      shared?: boolean,
+    ): Promise<Browser>;
+    release(page: Browser): Promise<void>;
+    api: string;
+    podcast: Podcast;
+    episodes: Episode[];
+    savedQueue: unknown;
+    send<T>(path: string, method: string, data?: unknown): Promise<T>;
+  }) => Promise<void>,
+) {
+  const root = await Deno.makeTempDir({ prefix: 'melofon-browser-progress-' });
+  const api = `${mount}/api/v1`;
+  const pages: Browser[] = [];
+  const audio = wave(44100 * 90, 1000);
+  const titles = [
+    'The Room Tone of Empty Stations',
+    'Listening after Dark',
+    'How to Mic a River',
+  ];
+  const cover = await Deno.readFile(
+    'tests/fixtures/library/Fixture Artist/Fixture Album/cover.jpg',
+  );
+  const feed = Deno.serve(
+    { hostname: '0.0.0.0', port: 0, onListen() {} },
+    (request) => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith('.wav')) {
+        return new Response(audio, {
+          headers: { 'Content-Type': 'audio/wav' },
+        });
+      }
+      if (url.pathname === '/cover.jpg') {
+        return new Response(cover, {
+          headers: { 'Content-Type': 'image/jpeg' },
+        });
+      }
+      return new Response(
+        `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+        <title>Signal Path</title><description>Field recordings and conversations about sound.</description>
+        <itunes:image href="${url.origin}/cover.jpg"/>${
+          titles.map((title, id) =>
+            `<item><guid isPermaLink="false">${id}</guid>
+          <title>${title}</title><description>Conversations about listening and recording.</description>
+          <pubDate>Sat, ${19 - id} Dec 2026 08:00:00 GMT</pubDate>
+          <itunes:duration>1:30</itunes:duration>
+          <enclosure url="${url.origin}/${id}.wav" type="audio/wav"/></item>`
+          ).join('')
+        }</channel></rss>`,
+        { headers: { 'Content-Type': 'application/rss+xml' } },
+      );
+    },
+  );
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  let ingress: BrowserIngress | undefined;
+  using ports = reservePorts(3);
+  const [port, own, ws] = ports.ports;
+  async function open(
+    username = 'collections-admin',
+    absent = false,
+    shared = false,
+  ) {
+    const owner = pages[0];
+    const page = shared
+      ? {
+        ...await owner.openTab(),
+        close: () => Promise.resolve(),
+        openTab: owner.openTab,
+      }
+      : await chromium();
+    pages.push(page);
+    await page.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `{
+        window.progressRequests = [];
+        window.progressEvents = [];
+        window.progressSequence = 0;
+        window.progressTrace = [];
+        window.progressSockets = [];
+        window.progressClockSamples = [];
+        let discoverySentLower = Date.now();
+        const NativeSocket = window.WebSocket;
+        window.WebSocket = class extends NativeSocket {
+          constructor(...args) {
+            super(...args);
+            window.progressSockets.push(this);
+            this.addEventListener('message', event => {
+              if (JSON.parse(event.data).type==='hello') discoverySentLower=Date.now();
+              window.progressEvents.push(event.data);
+              if (event.data.includes('podcast-progress') || JSON.parse(event.data).type==='hello') {
+                window.progressTrace.push({sequence:++window.progressSequence, event:event.data});
+              }
+            });
+          }
+        };
+        const nativeFetch = window.fetch;
+        window.fetch = async (input, options) => {
+          const path = new URL(typeof input === 'string' ? input : input.url, location.href).pathname;
+          const method = options?.method ?? 'GET';
+          const receipt = {path, method, body:options?.body, keepalive:!!options?.keepalive,
+            sequence:++window.progressSequence, at:Date.now()};
+          const sentLower=discoverySentLower;
+          window.progressRequests.push(receipt);
+          if (/podcast-episodes/.test(path)) window.progressTrace.push(receipt);
+          if (method === 'PUT' && path.endsWith('/progress')) {
+            localStorage.setItem('progressCloseReceipts', JSON.stringify(
+              [...JSON.parse(localStorage.getItem('progressCloseReceipts') ?? '[]'), receipt]));
+            if (window.failProgressSave === path) {
+              window.failProgressSave = null;
+              receipt.failed = ++window.progressSequence;
+              throw new TypeError('Failed progress save');
+            }
+            if (window.holdProgressPath === path) {
+              window.holdProgressPath = null;
+              await new Promise(resolve => window.releaseProgressSave = resolve);
+            }
+          }
+          if (window.failProgressRead === path && method === 'GET') {
+            window.failProgressRead = null;
+            return new Response(JSON.stringify({code:'internal',message:'Fresh episode read failed'}),
+              {status:503,headers:{'Content-Type':'application/json'}});
+          }
+          const response = await nativeFetch(input, options);
+          receipt.status = response.status;
+          receipt.acknowledged = ++window.progressSequence;
+          const nativeJson = response.json.bind(response);
+          response.json = async function progressConsumedJson() {
+            const body = await nativeJson();
+            receipt.consumed = ++window.progressSequence;
+            receipt.progress = body.episode ? body.episode.progress : body.progress;
+            if (body.server) window.progressClockSamples.push({
+              sentLower, sent:receipt.at, received:Date.now(),
+              serverAt:body.server.startedAtMs+body.server.uptimeMs});
+            if (path===${q(`${api}/session`)} || path===${q(`${api}/me`)}) {
+              discoverySentLower=Date.now();
+            }
+            return body;
+          };
+          if (${absent} && path === ${q(`${api}/server`)} && response.ok) {
+            const body = await response.json();
+            body.server.api.features = body.server.api.features.filter(f => f !== 'podcast-progress');
+            return new Response(JSON.stringify(body), {headers:response.headers});
+          }
+          return response;
+        };
+      }`,
+    });
+    await page.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-color-scheme', value: 'light' }],
+    });
+    await resize(page, 1440, 900);
+    await page.send('Page.navigate', { url: `${origin}${mount}/#/podcasts` });
+    if (!shared) {
+      await fill(page, '.sign-in', 'username', username);
+      await fill(page, '.sign-in', 'password', 'browser-collections-password');
+      await click(page, '.sign-in button[type=submit]');
+    }
+    await heading(page, 'Podcasts');
+    return page;
+  }
+  async function release(page: Browser) {
+    assertEquals(page.exceptions, []);
+    await page.close();
+    pages.splice(pages.indexOf(page), 1);
+  }
+  try {
+    const media = `${root}/media`;
+    await Deno.mkdir(media);
+    await Deno.writeFile(`${media}/Queue fixture.wav`, audio);
+    ports.release();
+    server = await startServer({
+      exit: (code) => assertEquals(code, 0),
+      env: {
+        MELOFON_DATA: `${root}/data`,
+        MELOFON_SECRET: 'browser-progress-disposable-secret',
+        MELOFON_USER: 'collections-admin',
+        MELOFON_PASSWORD: 'browser-collections-password',
+        MELOFON_LISTEN: `0.0.0.0:${port}`,
+        MELOFON_LISTEN_owntone: `${own},${ws}`,
+        MELOFON_BASE_URL: `${origin}${mount}`,
+        MELOFON_AIRPLAY_MDNS: 'off',
+      },
+    });
+    const proxy = ingress = browserIngress(`http://127.0.0.1:${port}`, root);
+    await proxy.start();
+    const page = await open();
+    const send = <T>(path: string, method: string, data?: unknown) =>
+      write<T>(page, path, method, data, api);
+    await send('/admin/settings', 'PATCH', {
+      changes: [
+        { key: 'podcasts.autoDownloadNewest', value: 0 },
+        { key: 'podcasts.requestsPerMinute', value: 600000 },
+      ],
+    });
+    await send('/admin/users', 'POST', {
+      username: 'listener',
+      password: 'browser-collections-password',
+      role: 'user',
+    });
+    await send('/admin/libraries', 'POST', { name: 'Fixture', path: media });
+    await page.poll(
+      `fetch(${
+        q(`${api}/songs`)
+      }).then(r=>r.json()).then(d=>d.songs?.length===1)`,
+    );
+    const { songs: [song] } = await read<{ songs: Song[] }>(
+      page,
+      '/songs',
+      api,
+    );
+    await send('/me/queue', 'PUT', {
+      songIds: [song.id, song.id],
+      currentIndex: 0,
+      positionMs: 5000,
+    });
+    const savedQueue = await read(page, '/me/queue', api);
+    const { podcast } = await send<{ podcast: Podcast }>('/podcasts', 'POST', {
+      feedUrl: `${origin}:${feed.addr.port}/feed.xml`,
+    });
+    await page.poll(
+      `fetch(${
+        q(`${api}/podcasts/${podcast.id}/episodes`)
+      }).then(r=>r.json()).then(d=>d.episodes?.length===3)`,
+    );
+    const { episodes: rows } = await read<{ episodes: Episode[] }>(
+      page,
+      `/podcasts/${podcast.id}/episodes`,
+      api,
+    );
+    const episodes = titles.map((title) =>
+      rows.find((row) => row.title === title)!
+    );
+    for (const episode of episodes) {
+      await send(`/podcast-episodes/${episode.id}/download`, 'POST');
+      await page.poll(
+        `fetch(${
+          q(`${api}/podcast-episodes/${episode.id}`)
+        }).then(r=>r.json()).then(d=>d.episode.status==='completed')`,
+      );
+    }
+    await run({
+      page,
+      open,
+      release,
+      api,
+      podcast,
+      episodes,
+      savedQueue,
+      send,
+    });
+    for (const page of pages) assertEquals(page.exceptions, []);
+  } finally {
+    await cleanupBrowserFixture(
+      root,
+      ingress,
+      ...pages.map((page) => () => page.close()),
+      () => server?.shutdown(),
+      () => feed.shutdown(),
+    );
+  }
+}
+
+async function progressDetail(page: Browser, podcast: Podcast) {
+  await page.evaluate(`location.hash=${q(`#/podcasts/${podcast.id}`)}`);
+  await heading(page, podcast.title ?? 'Untitled podcast');
+  await settledEpisodeList(page);
+}
+
+async function progressLocal(page: Browser) {
+  await click(page, '.playback-bar .player-picker');
+  await click(page, `${menu} .picker-local button`);
+  await page.poll(
+    `document.querySelector('.playback-bar .player-picker')?.textContent.includes('This browser')`,
+  );
+}
+
+async function progressPlay(page: Browser, episode: Episode, offset: number) {
+  await click(page, `button[aria-label=${q(`Play ${episode.title}`)}]`);
+  await page.poll(`(() => {
+    const audio=document.querySelector('audio');
+    return audio && !audio.paused && audio.currentTime > ${offset} &&
+      document.querySelector('.playback-title')?.textContent.includes(${
+    q(episode.title)
+  });
+  })()`);
+}
+
+async function progressPause(page: Browser) {
+  await click(page, '.playback-bar button[aria-label="Pause"]');
+  await page.poll(`document.querySelector('audio')?.paused`);
+  return await page.evaluate<number>(
+    `Math.round(document.querySelector('audio').currentTime*1000)`,
+  );
+}
+
+async function progressFailedPause(
+  page: Browser,
+  episode: Episode,
+  api: string,
+) {
+  await progressPlay(page, episode, 0);
+  await progressFrame(page, 10);
+  const path = `${api}/podcast-episodes/${episode.id}/progress`;
+  await page.evaluate(
+    `window.progressRequests=[]; window.failProgressSave=${q(path)}`,
+  );
+  assertEquals(await progressPause(page), 10000);
+  await page.poll(
+    `window.progressRequests.some(r=>r.path===${
+      q(path)
+    } && r.method==='PUT' && r.failed)`,
+  );
+  assertEquals(
+    await page.evaluate(
+      `window.progressRequests.filter(r=>r.path===${
+        q(path)
+      } && r.method==='PUT').map(r=>({body:r.body,failed:!!r.failed,status:r.status??null}))`,
+    ),
+    [{ body: '{"positionMs":10000}', failed: true, status: null }],
+  );
+  await page.evaluate(
+    `window.lastFailedProgressPause=window.progressRequests.find(r=>r.failed)`,
+  );
+}
+
+async function progressDisconnect(page: Browser) {
+  await page.poll(
+    `window.progressSockets.some(socket=>socket.readyState===WebSocket.OPEN) &&
+      window.progressEvents.some(event=>JSON.parse(event).type==='hello')`,
+  );
+  await page.evaluate(`(async function disconnectProgressSocket() {
+    const socket=window.progressSockets.find(socket=>socket.readyState===WebSocket.OPEN);
+    window.progressRequests=[]; window.progressEvents=[]; window.progressTrace=[];
+    await new Promise(resolve=>{
+      socket.addEventListener('close',resolve,{once:true});
+      socket.close();
+    });
+  })()`);
+}
+
+async function progressWriteNewer(
+  failedPage: Browser,
+  other: Browser,
+  episode: Episode,
+  api: string,
+) {
+  const recorded = await failedPage.evaluate<{
+    failedAt: number;
+    samples: ProgressClockSample[];
+  }>(`({
+    failedAt:window.lastFailedProgressPause.at,
+    samples:window.progressClockSamples
+  })`);
+  const floorUpperBound = failedProgressFloorUpperBound(
+    recorded.samples,
+    recorded.failedAt,
+  );
+  // Request order and position40s alone do not prove a newer server timestamp.
+  await other.poll(
+    `fetch(${q(`${api}/server`)}).then(r=>r.json()).then(({server})=>
+      server.startedAtMs+server.uptimeMs>${floorUpperBound})`,
+  );
+  const { progress } = await write<
+    { progress: NonNullable<Episode['progress']> }
+  >(
+    other,
+    `/podcast-episodes/${episode.id}/progress`,
+    'PUT',
+    { positionMs: 40000 },
+    api,
+  );
+  assert(
+    progress.changedAtMs > floorUpperBound,
+    'Competing PUT must be strictly later than the captured floor upper bound',
+  );
+  console.log('C2 newer-server precondition', {
+    api,
+    id: episode.id,
+    floorUpperBound,
+    changedAtMs: progress.changedAtMs,
+  });
+  return progress;
+}
+
+for (const mount of ['', prefix]) {
+  Deno.test({
+    name:
+      `WebUI browser: C2 failed place recovery respects newer server at ${mount}/`,
+    ignore,
+  }, async () => {
+    await progressBrowserFixture(
+      mount,
+      async ({ page, open, api, podcast, episodes, savedQueue }) => {
+        const [closingEpisode, newerEpisode, retryEpisode] = episodes;
+        const detail = (episode: Episode) => `/podcast-episodes/${episode.id}`;
+        const other = await open();
+        const closing = await open('collections-admin', false, true);
+        await progressDetail(closing, podcast);
+        await progressLocal(closing);
+        await closing.send('Page.bringToFront');
+        await progressFailedPause(closing, closingEpisode, api);
+        assertEquals(
+          (await read<{ episode: Episode }>(
+            page,
+            detail(closingEpisode),
+            api,
+          )).episode.progress,
+          null,
+        );
+        // Close the actual socket first so the paused tab has not learned the
+        // competing row when its actual target is closed.
+        await progressDisconnect(closing);
+        const closingWrite = await progressWriteNewer(
+          closing,
+          other,
+          closingEpisode,
+          api,
+        );
+        const closeNewer = (await read<{ episode: Episode }>(
+          page,
+          detail(closingEpisode),
+          api,
+        )).episode.progress;
+        assertEquals(closeNewer?.positionMs, 40000);
+        assertEquals(closeNewer, closingWrite);
+        await page.evaluate(
+          `localStorage.setItem('progressCloseReceipts','[]')`,
+        );
+        await progressClose(page, closing);
+        assertEquals(
+          await page.evaluate(
+            `JSON.parse(localStorage.getItem('progressCloseReceipts'))`,
+          ),
+          [],
+        );
+        assertEquals(
+          (await read<{ episode: Episode }>(
+            page,
+            detail(closingEpisode),
+            api,
+          )).episode.progress,
+          closeNewer,
+          'Actual close preserves the newer position and changedAtMs',
+        );
+
+        const recovering = await open('collections-admin', false, true);
+        await progressDetail(recovering, podcast);
+        await progressLocal(recovering);
+        await recovering.send('Page.bringToFront');
+        for (
+          const [episode, newer] of [
+            [newerEpisode, true],
+            [retryEpisode, false],
+          ] as const
+        ) {
+          await progressFailedPause(recovering, episode, api);
+          // Recovery must work without visible episode point-read interest.
+          await recovering.evaluate(`location.hash='#/podcasts'`);
+          await heading(recovering, 'Podcasts');
+          await progressDisconnect(recovering);
+          if (newer) {
+            await progressWriteNewer(
+              recovering,
+              other,
+              episode,
+              api,
+            );
+          }
+          const before = (await read<{ episode: Episode }>(
+            page,
+            detail(episode),
+            api,
+          )).episode.progress;
+          if (newer) assertEquals(before?.positionMs, 40000);
+          else assertEquals(before, null);
+          const path = api + detail(episode);
+          await recovering.poll(
+            `window.progressEvents.some(event=>JSON.parse(event).type==='hello') &&
+              window.progressRequests.some(r=>r.path===${
+              q(path)
+            } && r.method==='GET' && r.consumed)`,
+          );
+          if (!newer) {
+            await recovering.poll(
+              `window.progressRequests.some(r=>r.path===${
+                q(`${path}/progress`)
+              } && r.method==='PUT' && r.status===200 && r.consumed)`,
+            );
+          }
+          const trace = await recovering.evaluate<{
+            hello: number;
+            reads: { sequence: number; consumed: number; progress: unknown }[];
+            writes: { sequence: number; body: string; status: number }[];
+          }>(`({
+            hello:window.progressTrace.find(r=>r.event && JSON.parse(r.event).type==='hello').sequence,
+            reads:window.progressRequests.filter(r=>r.path===${
+            q(path)
+          } && r.method==='GET'),
+            writes:window.progressRequests.filter(r=>r.path===${
+            q(`${path}/progress`)
+          } && r.method==='PUT')
+          })`);
+          assertEquals(trace.reads.length, 1, 'One reconnect validation GET');
+          assert(trace.hello < trace.reads[0].sequence);
+          assertEquals(trace.reads[0].progress, before);
+          if (newer) {
+            console.log(
+              'C2 recovery freshness boundary',
+              mount || '/',
+              await recovering.evaluate(`JSON.stringify({
+                trace:window.progressTrace, failed:window.lastFailedProgressPause,
+                clock:window.progressClockSamples
+              })`),
+            );
+            assertEquals(
+              trace.writes,
+              [],
+              'Newer server place retires failure',
+            );
+            assertEquals(
+              (await read<{ episode: Episode }>(page, detail(episode), api))
+                .episode.progress,
+              before,
+            );
+            await progressDetail(recovering, podcast);
+          } else {
+            assertEquals(trace.writes.length, 1);
+            assert(trace.reads[0].consumed < trace.writes[0].sequence);
+            assertEquals(trace.writes[0].body, '{"positionMs":10000}');
+            assertEquals(trace.writes[0].status, 200);
+            assertEquals(
+              (await read<{ episode: Episode }>(page, detail(episode), api))
+                .episode.progress?.positionMs,
+              10000,
+            );
+          }
+        }
+        const preserved = (await read<{ episode: Episode }>(
+          page,
+          detail(newerEpisode),
+          api,
+        )).episode.progress;
+        await progressClose(page, recovering);
+        assertEquals(
+          (await read<{ episode: Episode }>(
+            page,
+            detail(newerEpisode),
+            api,
+          )).episode.progress,
+          preserved,
+          'Close after reconnect cannot revive the retired failed place',
+        );
+        assertEquals(await read(page, '/me/queue', api), savedQueue);
+        console.log(
+          'C2 recovery consumer: failed pause10s, other-context40s survives actual close and socket reconnect; no-newer reconnect reads before original10s delivery',
+          mount || '/',
+        );
+      },
+    );
+  });
+}
+
+async function progressCapture(
+  page: Browser,
+  mount: string,
+  state: string,
+  trigger?: string,
+) {
+  const output = Deno.env.get('MELOFON_PROGRESS_CAPTURES');
+  if (!output) return;
+  await Deno.mkdir(output, { recursive: true });
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await resize(page, width, height);
+    await settledEpisodeList(page);
+    if (width === 390 && state.startsWith('list')) {
+      const index = state === 'list-played' ? 2 : state === 'list-none' ? 3 : 1;
+      await page.evaluate(
+        `document.querySelector('.episode-row:nth-child(${index})').scrollIntoView({block:'start'})`,
+      );
+    }
+    if (trigger) {
+      await page.evaluate(`document.querySelector(${q(menu)})?.hidePopover()`);
+      await click(page, trigger);
+      await page.poll(`!!document.querySelector(${q(menu)})`);
+    }
+    await page.evaluate(
+      `new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`,
+    );
+    const geometry = await page.evaluate(`(() => {
+      const failures=[];
+      for (const row of document.querySelectorAll('.episode-row')) {
+        const facts=row.querySelector('.collection-row-facts');
+        const children=[...facts.children].map(e=>e.getBoundingClientRect());
+        if (children.some(box=>Math.abs(box.left-children[0].left)>0.5)) failures.push('facts left edges');
+        const meta=[...row.querySelector('.episode-meta').children].map(e=>e.getBoundingClientRect());
+        const center=box=>(box.top+box.bottom)/2;
+        if (meta.some(box=>Math.abs(center(box)-center(meta[0]))>0.5)) failures.push('metadata centerline');
+      }
+      const box=document.querySelector(${q(menu)})?.getBoundingClientRect();
+      if (box && (box.left<0 || box.right>innerWidth || box.top<0 || box.bottom>innerHeight)) failures.push('menu outside viewport');
+      return failures;
+    })()`);
+    assertEquals(geometry, [], `C2 geometry ${state} ${width}x${height}`);
+    const png = await page.send<{ data: string }>('Page.captureScreenshot', {
+      format: 'png',
+      captureBeyondViewport: false,
+    });
+    await Deno.writeFile(
+      `${output}/${Deno.env.get('MELOFON_CAPTURE_STAMP')}-${
+        mount ? 'music' : 'root'
+      }-${state}-${width}x${height}.png`,
+      decodeBase64(png.data),
+    );
+  }
+  await resize(page, 1440, 900);
+}
+
+for (const mount of ['', prefix]) {
+  Deno.test({
+    name: `WebUI browser: C2 resume mark named event and privacy at ${mount}/`,
+    ignore,
+  }, async () => {
+    await progressBrowserFixture(
+      mount,
+      async (
+        { page, open, release, api, podcast, episodes, send, savedQueue },
+      ) => {
+        const [episode, played] = episodes;
+        const path = `/podcast-episodes/${episode.id}`;
+        const row = '.episode-row:first-child';
+        const actions = `${row} button[aria-label^="Actions for"]`;
+        await send(`${path}/progress`, 'PUT', { positionMs: 22000 });
+        await send(`/podcast-episodes/${played.id}/progress`, 'PUT', {
+          isPlayed: true,
+        });
+        await progressDetail(page, podcast);
+        await progressLocal(page);
+        await verifyEpisodeActions(page);
+        await page.poll(
+          `document.querySelector(${
+            q(row)
+          })?.textContent.includes('1:08 left')`,
+        );
+        await progressCapture(page, mount, 'list');
+        for (const state of ['list-played', 'list-none']) {
+          await progressCapture(page, mount, state);
+        }
+        await progressCapture(page, mount, 'row-menu', actions);
+        await page.evaluate(
+          `document.querySelector(${q(menu)})?.hidePopover()`,
+        );
+        await page.evaluate('window.progressRequests=[]');
+        await progressPlay(page, episode, 22);
+        assert(
+          await page.evaluate(
+            `window.progressRequests.some(r=>r.method==='GET' && r.path===${
+              q(api + path)
+            })`,
+          ),
+        );
+        // The real slider seeks, then Pause saves the actual media time.
+        await click(
+          page,
+          '.playback-bar [role="slider"][aria-label="Track progress"]',
+        );
+        await page.poll(`document.querySelector('audio').currentTime >= 40`);
+        const paused = await progressPause(page);
+        await page.poll(
+          `fetch(${
+            q(`${api}${path}`)
+          }).then(r=>r.json()).then(d=>Math.abs(d.episode.progress.positionMs-${paused})<200)`,
+        ).catch(async (error) => {
+          console.log('C2 pause boundary', {
+            paused,
+            episode: (await read<{ episode: Episode }>(page, path, api)).episode
+              .progress,
+            requests: await page.evaluate(
+              `window.progressRequests.filter(r=>r.path.endsWith('/progress'))`,
+            ),
+            audio: await page.evaluate(
+              `({src:document.querySelector('audio').currentSrc,time:document.querySelector('audio').currentTime,paused:document.querySelector('audio').paused})`,
+            ),
+          });
+          throw error;
+        });
+        assertEquals(await read(page, '/me/queue', api), savedQueue);
+        await page.send('Page.reload');
+        await heading(page, 'Signal Path');
+        await settledEpisodeList(page);
+        // Output kind is intentionally page-local; choose This browser again.
+        await progressLocal(page);
+        await progressPlay(page, episode, (paused - 200) / 1000);
+        await progressPause(page);
+        // A separate same-person browser advances the server while this audio is paused.
+        const other = await open();
+        await progressDetail(other, podcast);
+        await write(
+          other,
+          `${path}/progress`,
+          'PUT',
+          { positionMs: 65000 },
+          api,
+        );
+        const newer =
+          (await read<{ episode: Episode }>(other, path, api)).episode.progress;
+        await page.evaluate(
+          `window.progressRequests=[]; window.progressEvents=[]`,
+        );
+        await page.evaluate(
+          `document.dispatchEvent(new Event('visibilitychange'))`,
+        );
+        assertEquals(
+          (await read<{ episode: Episode }>(other, path, api)).episode.progress,
+          newer,
+        );
+        const stillPaused = await page.evaluate<number>(
+          `document.querySelector('audio').currentTime`,
+        );
+        await click(page, '.playback-bar button[aria-label="Play"]');
+        await page.poll(
+          `!document.querySelector('audio').paused && document.querySelector('audio').currentTime > ${stillPaused}`,
+        );
+        assert(
+          await page.evaluate(
+            `document.querySelector('audio').currentTime < 65`,
+          ),
+          'Same-tab Play resumes paused audio, not the newer server place',
+        );
+        await progressPause(page);
+        // Mark mutates only the flag; active audio keeps its source and advances.
+        await click(page, '.playback-bar button[aria-label="Play"]');
+        await page.poll(`!document.querySelector('audio').paused`);
+        const before = await page.evaluate<{ src: string; time: number }>(
+          `({src:document.querySelector('audio').currentSrc,time:document.querySelector('audio').currentTime})`,
+        );
+        await click(page, actions);
+        await button(page, menu, 'Mark as played');
+        await page.poll(
+          `document.querySelector(${q(row)})?.textContent.includes('Played')`,
+        );
+        await click(page, actions);
+        await page.poll(
+          `document.querySelector(${
+            q(menu)
+          })?.textContent.includes('Mark as not played')`,
+        );
+        await button(page, menu, 'Mark as not played');
+        await page.poll(
+          `document.querySelector(${q(row)})?.textContent.includes('left')`,
+        );
+        await page.poll(
+          `document.querySelector('audio').currentTime>${before.time}`,
+        );
+        assertEquals(
+          await page.evaluate(
+            `({src:document.querySelector('audio').currentSrc,paused:document.querySelector('audio').paused})`,
+          ),
+          { src: before.src, paused: false },
+        );
+        await progressPause(page);
+        console.log(
+          'C2 prior pause/event sequence',
+          mount || '/',
+          await page.evaluate(
+            `JSON.stringify(window.progressTrace.slice(-12))`,
+          ),
+        );
+        // Audio pause is not a save/event barrier. Event frames carry only ids,
+        // so a fresh subscriber after all write ACKs isolates the one named event.
+        await page.poll(`window.progressRequests
+          .filter(r=>r.method==='PUT' && r.path.endsWith('/progress'))
+          .every(r=>r.status===200 && r.consumed)`);
+        const named = await open();
+        await progressDetail(named, podcast);
+        assertEquals(
+          await named.evaluate('document.visibilityState'),
+          'visible',
+        );
+        // Retain the exact point-read, node, focus, scroll and busy assertions.
+        await click(named, actions);
+        await named.evaluate(`(() => {
+        window.progressRequests=[];
+        window.progressIdentity={row:document.querySelector(${
+          q(row)
+        }),menu:document.querySelector(${q(menu)}),
+          focus:document.activeElement,scroll:document.querySelector('.catalog-scroll').scrollTop};
+        window.progressBusy=false;
+        window.progressObserver=new MutationObserver(()=>{
+          if ([...document.querySelectorAll('.results-status')].some(e=>e.textContent.includes('Loading episodes'))) window.progressBusy=true;
+        });
+        window.progressObserver.observe(document.querySelector('.detail-body'),{subtree:true,childList:true,characterData:true});
+      })()`);
+        await write(
+          other,
+          `${path}/progress`,
+          'PUT',
+          { positionMs: 30000 },
+          api,
+        );
+        await named.poll(
+          `document.querySelector(${
+            q(row)
+          })?.textContent.includes('1:00 left')`,
+        );
+        console.log(
+          'C2 after named-event consumer',
+          mount || '/',
+          await named.evaluate(
+            `JSON.stringify(window.progressTrace.slice(-4))`,
+          ),
+        );
+        assertEquals(
+          await named.evaluate(`({
+        row:window.progressIdentity.row===document.querySelector(${q(row)}),
+        menu:window.progressIdentity.menu===document.querySelector(${q(menu)}),
+        focus:window.progressIdentity.focus===document.activeElement,
+        scroll:window.progressIdentity.scroll===document.querySelector('.catalog-scroll').scrollTop,
+        busy:window.progressBusy,
+        reads:window.progressRequests.filter(r=>r.method==='GET' && /podcast/.test(r.path)).map(r=>r.path)
+      })`),
+          {
+            row: true,
+            menu: true,
+            focus: true,
+            scroll: true,
+            busy: false,
+            reads: [api + path],
+          },
+        );
+        await named.evaluate(
+          `window.progressObserver.disconnect(); document.querySelector(${
+            q(menu)
+          })?.hidePopover()`,
+        );
+        await release(named);
+        // Two people have separate detail payloads, rows and progress events.
+        const listener = await open('listener');
+        await progressDetail(listener, podcast);
+        assertEquals(
+          (await read<{ episode: Episode }>(listener, path, api)).episode
+            .progress,
+          null,
+        );
+        await listener.evaluate('window.progressEvents=[]');
+        await send(`${path}/progress`, 'PUT', { positionMs: 31000 });
+        await page.poll(
+          `document.querySelector(${q(row)})?.textContent.includes('59 left')`,
+        );
+        assertEquals(
+          await listener.evaluate(`({
+        progress:document.querySelector(${
+            q(row)
+          }).textContent.includes('left') || document.querySelector(${
+            q(row)
+          }).textContent.includes('Played'),
+        events:window.progressEvents.filter(e=>e.includes('podcast-progress'))
+      })`),
+          { progress: false, events: [] },
+        );
+        await click(page, '.playback-bar [aria-label="Now playing and queue"]');
+        await page.poll(`!!document.querySelector('.now-playing-compact')`);
+        await progressCapture(
+          page,
+          mount,
+          'compact-menu',
+          '.now-playing-compact button[aria-label^="Actions for"]',
+        );
+        await page.evaluate(
+          `document.querySelector(${q(menu)})?.hidePopover()`,
+        );
+        await click(page, 'button[aria-label="Expand now playing"]');
+        await progressCapture(
+          page,
+          mount,
+          'expanded-menu',
+          '.now-playing-expanded button[aria-label^="Actions for"]',
+        );
+        console.log(
+          'C2 consumer: fresh resume/reload, same-tab pause, mark flags, named point-only identity, private person and saved queue proven',
+          mount || '/',
+        );
+      },
+    );
+  });
+}
+
+for (const mount of ['', prefix]) {
+  Deno.test({
+    name: `WebUI browser: C2 fractional media place saves at ${mount}/`,
+    ignore,
+  }, async () => {
+    await progressBrowserFixture(
+      mount,
+      async ({ page, api, podcast, episodes }) => {
+        const [episode] = episodes;
+        const path = `/podcast-episodes/${episode.id}`;
+        await progressDetail(page, podcast);
+        await progressLocal(page);
+        await progressPlay(page, episode, 0);
+        // HTMLMediaElement time is fractional seconds, not integer milliseconds.
+        // Hold a real seeked frame to make that media-domain boundary deterministic.
+        await page.evaluate(`(() => {
+        const audio=document.querySelector('audio');
+        audio.pause();
+        audio.currentTime=40.123456;
+      })()`);
+        await page.poll(
+          `!document.querySelector('audio').seeking && document.querySelector('audio').currentTime===40.123456`,
+        );
+        await page.evaluate('window.progressRequests=[]');
+        await progressPause(page);
+        await page.poll(
+          `window.progressRequests.some(r=>r.path.endsWith('/progress') && r.status)`,
+        );
+        const requests = await page.evaluate<
+          { body: string; status: number }[]
+        >(
+          `window.progressRequests.filter(r=>r.path.endsWith('/progress'))`,
+        );
+        const progress =
+          (await read<{ episode: Episode }>(page, path, api)).episode.progress;
+        console.log('C2 fractional position boundary', { requests, progress });
+        assertEquals(requests.map(({ body, status }) => ({ body, status })), [{
+          body: '{"positionMs":40123}',
+          status: 200,
+        }]);
+        assertEquals(progress?.positionMs, 40123);
+      },
+    );
+  });
+
+  Deno.test({
+    name:
+      `WebUI browser: C2 fresh read failure and absent feature at ${mount}/`,
+    ignore,
+  }, async () => {
+    await progressBrowserFixture(
+      mount,
+      async ({ page, open, api, podcast, episodes, send, savedQueue }) => {
+        const [episode] = episodes;
+        const path = `/podcast-episodes/${episode.id}`;
+        await send(`${path}/progress`, 'PUT', { positionMs: 22000 });
+        await progressDetail(page, podcast);
+        await progressLocal(page);
+        const saved =
+          (await read<{ episode: Episode }>(page, path, api)).episode.progress;
+        await page.evaluate(
+          `window.progressRequests=[]; window.failProgressRead=${
+            q(api + path)
+          }`,
+        );
+        await click(page, `button[aria-label=${q(`Play ${episode.title}`)}]`);
+        await page.poll(
+          `document.querySelector('.toast-host')?.textContent.includes('Fresh episode read failed')`,
+        );
+        assertEquals(
+          await page.evaluate(`({
+        paused:document.querySelector('audio').paused,
+        source:document.querySelector('audio').getAttribute('src'),
+        puts:window.progressRequests.filter(r=>r.method==='PUT' && r.path.endsWith('/progress')),
+        gets:window.progressRequests.filter(r=>r.method==='GET' && r.path===${
+            q(api + path)
+          }).length
+      })`),
+          { paused: true, source: null, puts: [], gets: 1 },
+        );
+        assertEquals(
+          (await read<{ episode: Episode }>(page, path, api)).episode.progress,
+          saved,
+        );
+        // Discovery removes only podcast-progress; real part-A audio still plays.
+        const absent = await open('collections-admin', true);
+        await progressDetail(absent, podcast);
+        await progressLocal(absent);
+        await absent.evaluate('window.progressRequests=[]');
+        assertEquals(
+          await absent.evaluate(`({
+        menus:!!document.querySelector('.episode-row button[aria-label^="Actions for"]'),
+        copy:/\\bleft\\b|Played/.test(document.querySelector('ul[aria-label="Podcast episodes"]').textContent)
+      })`),
+          { menus: false, copy: false },
+        );
+        await progressPlay(absent, episode, 0);
+        await progressPause(absent);
+        assertEquals(
+          await absent.evaluate(
+            `window.progressRequests.filter(r=>r.path.endsWith('/progress') || r.path===${
+              q(api + path)
+            })`,
+          ),
+          [],
+        );
+        await absent.send('Page.navigate', { url: 'about:blank' });
+        assertEquals(
+          (await read<{ episode: Episode }>(page, path, api)).episode.progress,
+          saved,
+        );
+        assertEquals(await read(page, '/me/queue', api), savedQueue);
+        console.log(
+          'C2 consumer: failed fresh GET leaves audio unset and progress unchanged; absent feature retains part-A playback without copy/menu/save',
+          mount || '/',
+        );
+      },
+    );
+  });
+
+  Deno.test({
+    name: `WebUI browser: C2 current and noncurrent Start over at ${mount}/`,
+    ignore,
+  }, async () => {
+    await progressBrowserFixture(
+      mount,
+      async ({ page, api, podcast, episodes, send }) => {
+        const [episode, other] = episodes;
+        const path = `/podcast-episodes/${episode.id}`;
+        await send(`${path}/progress`, 'PUT', { positionMs: 22000 });
+        await send(`/podcast-episodes/${other.id}/progress`, 'PUT', {
+          positionMs: 35000,
+        });
+        await progressDetail(page, podcast);
+        await progressLocal(page);
+        await progressPlay(page, episode, 22);
+        await progressPause(page);
+        await click(
+          page,
+          '.episode-row:first-child button[aria-label^="Actions for"]',
+        );
+        await button(page, menu, 'Start over');
+        await page.poll(`(() => {
+        const audio=document.querySelector('audio');
+        return !audio.paused && audio.currentTime>0 && audio.currentTime<2;
+      })()`);
+        await progressPause(page);
+        await page.evaluate('window.progressRequests=[]');
+        await click(
+          page,
+          '.episode-row:nth-child(2) button[aria-label^="Actions for"]',
+        );
+        await button(page, menu, 'Start over');
+        await progressPlayResult(page, other, 0);
+        assert(
+          await page.evaluate(`document.querySelector('audio').currentTime<2`),
+        );
+        assertEquals(
+          await page.evaluate(`window.progressRequests
+        .filter(r=>r.path.startsWith(${
+            q(`${api}/podcast-episodes/${other.id}`)
+          }))
+        .map(r=>({method:r.method,path:r.path,body:r.body??null})).slice(0,2)`),
+          [{
+            method: 'PUT',
+            path: `${api}/podcast-episodes/${other.id}/progress`,
+            body: '{"positionMs":0}',
+          }, {
+            method: 'GET',
+            path: `${api}/podcast-episodes/${other.id}`,
+            body: null,
+          }],
+        );
+        await progressPause(page);
+        console.log(
+          'C2 consumer: current Start over seeks and plays from zero; noncurrent PUT0 precedes fresh Play and real audio near zero',
+          mount || '/',
+        );
+      },
+    );
+  });
+}
+
+async function progressPlayResult(
+  page: Browser,
+  episode: Episode,
+  offset: number,
+) {
+  await page.poll(`(() => {
+    const audio=document.querySelector('audio');
+    return audio && !audio.paused && audio.currentTime>${offset} &&
+      document.querySelector('.playback-title')?.textContent.includes(${
+    q(episode.title)
+  });
+  })()`);
+}
+
+async function progressFrame(page: Browser, seconds: number) {
+  await page.evaluate(`(() => {
+    const audio=document.querySelector('audio');
+    audio.pause();
+    audio.currentTime=${seconds};
+  })()`);
+  await page.poll(
+    `!document.querySelector('audio').seeking && Math.trunc(document.querySelector('audio').currentTime*1000)===${
+      Math.trunc(seconds * 1000)
+    }`,
+  );
+}
+
+for (const mount of ['', prefix]) {
+  Deno.test({
+    name: `WebUI browser: C2 pending browser place Start over at ${mount}/`,
+    ignore,
+  }, async () => {
+    await progressBrowserFixture(
+      mount,
+      async ({ page, api, podcast, episodes, send }) => {
+        const [a, b] = episodes;
+        const path = `${api}/podcast-episodes/${a.id}`;
+        await send(`/podcast-episodes/${a.id}/progress`, 'PUT', {
+          positionMs: 10000,
+        });
+        await progressDetail(page, podcast);
+        await progressLocal(page);
+        await progressPlay(page, a, 10);
+        await page.evaluate(`window.holdProgressPath=${q(path + '/progress')}`);
+        await progressFrame(page, 22.123456);
+        await progressPlay(page, b, 0);
+        await page.poll(`typeof window.releaseProgressSave==='function'`);
+        await progressFrame(page, 33.123456);
+        await progressPlay(page, a, 22.123);
+        await progressFrame(page, 24.123456);
+        await progressPlay(page, b, 33.123);
+        await page.evaluate('window.progressRequests=[]');
+        await click(
+          page,
+          '.episode-row:first-child button[aria-label^="Actions for"]',
+        );
+        await button(page, menu, 'Start over');
+        assertEquals(
+          await page.evaluate(
+            `window.progressRequests.filter(r=>r.path===${
+              q(path)
+            } || r.path===${q(path + '/progress')})`,
+          ),
+          [],
+          'manual zero waits behind the held write; Play cannot race its receipt',
+        );
+        await page.evaluate('window.releaseProgressSave()');
+        await progressPlayResult(page, a, 0);
+        assert(
+          await page.evaluate(`document.querySelector('audio').currentTime<2`),
+        );
+        assertEquals(
+          await page.evaluate(
+            `window.progressRequests.filter(r=>r.path===${
+              q(path)
+            } || r.path===${
+              q(path + '/progress')
+            }).map(r=>({method:r.method,body:r.body??null,status:r.status})).slice(0,2)`,
+          ),
+          [
+            { method: 'PUT', body: '{"positionMs":0}', status: 200 },
+            { method: 'GET', body: null, status: 200 },
+          ],
+        );
+        await progressPause(page);
+        console.log(
+          'C2 pending Start over consumer: old held and waiting browser places superseded by acknowledged PUT0 before fresh Play and real audio zero',
+          mount || '/',
+        );
+      },
+    );
+  });
+}
+
+async function progressClose(observer: Browser, closing: Browser) {
+  const { targetInfo } = await closing.send<{
+    targetInfo: { targetId: string };
+  }>('Target.getTargetInfo');
+  const { success } = await observer.send<{ success: boolean }>(
+    'Target.closeTarget',
+    { targetId: targetInfo.targetId },
+  );
+  assertEquals(success, true);
+  await until(async () => {
+    const { targetInfos } = await observer.send<{
+      targetInfos: { targetId: string }[];
+    }>('Target.getTargets');
+    return targetInfos.every(({ targetId }) =>
+      targetId !== targetInfo.targetId
+    );
+  });
+}
+
+async function progressReceiverOffset(
+  receiver: Awaited<ReturnType<typeof radioReceiver>>,
+  offsetMs: number,
+  before = new Map(
+    receiver.sessions.map((session) => [session, session.audioPayloads.length]),
+  ),
+) {
+  const frame = Number(pcmOrigin({ startMs: offsetMs }));
+  const expected = wave(frame + 128, 1000).subarray(44 + frame * 4);
+  let consumed = false;
+  await until(() => {
+    for (const session of receiver.sessions) {
+      const payloads = session.audioPayloads.slice(before.get(session) ?? 0);
+      if (payloads.length < 4) continue;
+      const pcm = decodeReceiverAudio(session.sdp, payloads);
+      let first = 0;
+      while (
+        first + 4 <= pcm.length &&
+        pcm.subarray(first, first + 4).every((value) => value === 0)
+      ) first += 4;
+      if (first + expected.length > pcm.length) continue;
+      assertEquals(
+        pcm.subarray(first, first + expected.length),
+        expected,
+        `first receiver sound is the selected ${offsetMs}ms origin`,
+      );
+      consumed = true;
+      return true;
+    }
+    return false;
+  });
+  assert(consumed, `receiver decoded 128 exact frames from ${offsetMs}ms`);
+  console.log('C2 receiver decoded offset', { offsetMs, frame, frames: 128 });
+}
+
+for (const mount of ['', prefix]) {
+  Deno.test({
+    name:
+      `WebUI browser: C2 receiver round trip and household Start over at ${mount}/`,
+    ignore,
+  }, async () => {
+    const receiver = await radioReceiver();
+    try {
+      await progressBrowserFixture(
+        mount,
+        async ({ page, open, api, podcast, episodes, send, savedQueue }) => {
+          const [episode, other] = episodes;
+          const path = `/podcast-episodes/${episode.id}`;
+          await send(`${path}/progress`, 'PUT', { positionMs: 22000 });
+          await progressDetail(page, podcast);
+          await progressLocal(page);
+          await progressPlay(page, episode, 22);
+          await progressPause(page);
+          await page.poll(
+            `window.progressRequests.some(r=>r.method==='PUT' && r.path===${
+              q(api + path + '/progress')
+            } && r.status===200)`,
+          );
+          const browserPlace =
+            (await read<{ episode: Episode }>(page, path, api)).episode
+              .progress!
+              .positionMs;
+          const { players } = await read<{ players: PlayerSummary[] }>(
+            page,
+            '/players',
+            api,
+          );
+          const target = players.find((row) => row.isDefault)!;
+          const player = `/players/${encodeURIComponent(target.id)}`;
+          const { speaker } = await send<{ speaker: { id: string } }>(
+            '/speakers',
+            'POST',
+            {
+              protocol: 'airplay',
+              address: '127.0.0.1',
+              port: receiver.port,
+              name: 'Study',
+            },
+          );
+          await send(
+            `${player}/speakers/${encodeURIComponent(speaker.id)}`,
+            'PUT',
+            {},
+          );
+          await click(page, '.playback-bar .player-picker');
+          await click(page, `${menu} [aria-label="Household players"] button`);
+          const first = new Map(
+            receiver.sessions.map((s) => [s, s.audioPayloads.length]),
+          );
+          await click(page, `button[aria-label=${q(`Play ${episode.title}`)}]`);
+          await page.poll(
+            `fetch(${q(api + player)}).then(r=>r.json()).then(d=>
+              d.player.state==='playing' && d.player.current?.episode?.id===${
+              q(episode.id)
+            } && d.player.positionMs>${browserPlace + 500})`,
+          );
+          await progressReceiverOffset(receiver, browserPlace, first);
+          await click(page, '.playback-bar button[aria-label="Pause"]');
+          await page.poll(
+            `fetch(${
+              q(api + path)
+            }).then(r=>r.json()).then(d=>d.episode.progress?.positionMs>${
+              browserPlace + 500
+            })`,
+          );
+          const speakerPlace =
+            (await read<{ episode: Episode }>(page, path, api)).episode
+              .progress!
+              .positionMs;
+          const fresh = await open();
+          await progressDetail(fresh, podcast);
+          await progressLocal(fresh);
+          await fresh.evaluate('window.progressRequests=[]');
+          await progressPlay(fresh, episode, speakerPlace / 1000);
+          assert(
+            await fresh.evaluate(
+              `document.querySelector('audio').currentTime<${
+                speakerPlace / 1000 + 2
+              }`,
+            ),
+          );
+          assert(
+            await fresh.evaluate(
+              `window.progressRequests.some(r=>r.method==='GET' && r.path===${
+                q(api + path)
+              })`,
+            ),
+          );
+          await progressPause(fresh);
+          // Current household entry: seek zero and Play, never a fresh selection.
+          const current = new Map(
+            receiver.sessions.map((s) => [s, s.audioPayloads.length]),
+          );
+          await click(
+            page,
+            '.episode-row:first-child button[aria-label^="Actions for"]',
+          );
+          await button(page, menu, 'Start over');
+          await progressReceiverOffset(receiver, 0, current);
+          await page.poll(
+            `fetch(${q(api + player)}).then(r=>r.json()).then(d=>
+              d.player.state==='playing' && d.player.current?.episode?.id===${
+              q(episode.id)
+            } && d.player.positionMs<5000)`,
+          );
+          await click(page, '.playback-bar button[aria-label="Pause"]');
+          // Noncurrent household entry: acknowledged PUT0, then normal Play.
+          await send(`/podcast-episodes/${other.id}/progress`, 'PUT', {
+            positionMs: 35000,
+          });
+          const noncurrent = new Map(
+            receiver.sessions.map((s) => [s, s.audioPayloads.length]),
+          );
+          await page.evaluate('window.progressRequests=[]');
+          await click(
+            page,
+            '.episode-row:nth-child(2) button[aria-label^="Actions for"]',
+          );
+          await button(page, menu, 'Start over');
+          await page.poll(
+            `fetch(${q(api + player)}).then(r=>r.json()).then(d=>
+              d.player.state==='playing' && d.player.current?.episode?.id===${
+              q(other.id)
+            } && d.player.positionMs<5000)`,
+          );
+          await progressReceiverOffset(receiver, 0, noncurrent);
+          const writes = await page.evaluate<{ path: string; body: string }[]>(
+            `window.progressRequests.filter(r=>r.method==='PUT' || r.method==='POST')`,
+          );
+          assertEquals(
+            writes[0].path,
+            `${api}/podcast-episodes/${other.id}/progress`,
+          );
+          assertEquals(writes[0].body, '{"positionMs":0}');
+          assertEquals(writes[1].path, `${api}${player}/queue/items`);
+          await click(page, '.playback-bar button[aria-label="Pause"]');
+          assertEquals(await read(page, '/me/queue', api), savedQueue);
+          console.log(
+            'C2 receiver consumer: browser saved place decoded on receiver, speaker saved place freshly resumed in new browser, current and noncurrent household Start over decoded at zero, saved queue unchanged',
+            { mount: mount || '/', browserPlace, speakerPlace },
+          );
+        },
+      );
+    } finally {
+      receiver.close();
+    }
+  });
+}
+
+for (const mount of ['', prefix]) {
+  Deno.test({
+    name:
+      `WebUI browser: C2 actual hidden close and waiting places at ${mount}/`,
+    ignore,
+  }, async () => {
+    await progressBrowserFixture(
+      mount,
+      async ({ page, open, api, podcast, episodes, send }) => {
+        const path = (episode: Episode) =>
+          `/podcast-episodes/${episode.id}/progress`;
+        const detail = (episode: Episode) => `/podcast-episodes/${episode.id}`;
+        const [a, b, c] = episodes;
+        const playing = await open('collections-admin', false, true);
+        await progressDetail(playing, podcast);
+        await progressLocal(playing);
+        await playing.send('Page.bringToFront');
+        await progressPlay(playing, a, 0);
+        await progressFrame(playing, 20.123456);
+        await playing.evaluate('window.progressRequests=[]');
+        await page.send('Page.bringToFront');
+        await playing.poll(`document.visibilityState==='hidden'`);
+        await page.poll(
+          `fetch(${
+            q(api + detail(a))
+          }).then(r=>r.json()).then(d=>d.episode.progress?.positionMs===20123)`,
+        );
+        assertEquals(
+          await playing.evaluate(
+            `window.progressRequests.filter(r=>r.method==='PUT' && r.path.endsWith('/progress')).map(r=>({body:r.body,keepalive:r.keepalive,status:r.status}))`,
+          ),
+          [{ body: '{"positionMs":20123}', keepalive: true, status: 200 }],
+        );
+        await playing.send('Page.bringToFront');
+        if (
+          await playing.evaluate(
+            `!!document.querySelector('.playback-bar button[aria-label="Pause"]')`,
+          )
+        ) await progressPause(playing);
+        // The paused occurrence must not overwrite another device on real close.
+        await send(path(a), 'PUT', { positionMs: 65000 });
+        const newer =
+          (await read<{ episode: Episode }>(page, detail(a), api)).episode
+            .progress;
+        await page.evaluate(
+          `localStorage.setItem('progressCloseReceipts','[]')`,
+        );
+        await progressClose(page, playing);
+        assertEquals(
+          await page.evaluate(
+            `JSON.parse(localStorage.getItem('progressCloseReceipts'))`,
+          ),
+          [],
+        );
+        assertEquals(
+          (await read<{ episode: Episode }>(page, detail(a), api)).episode
+            .progress,
+          newer,
+        );
+        // Hold one normal save before fetch. Later facts for A, B and C must
+        // all dispatch on actual target closure, independently of that request.
+        const closing = await open('collections-admin', false, true);
+        await progressDetail(closing, podcast);
+        await progressLocal(closing);
+        await closing.send('Page.bringToFront');
+        await progressPlay(closing, a, 65);
+        await closing.evaluate(
+          `window.holdProgressPath=${
+            q(api + path(a))
+          }; localStorage.setItem('progressCloseReceipts','[]')`,
+        );
+        await progressFrame(closing, 22.123456);
+        await progressPlay(closing, b, 0);
+        await closing.poll(`typeof window.releaseProgressSave==='function'`);
+        await progressFrame(closing, 33.123456);
+        await progressPlay(closing, c, 0);
+        await progressFrame(closing, 44.123456);
+        await progressPlay(closing, a, 22.123);
+        await progressFrame(closing, 23.123456);
+        await progressClose(page, closing);
+        for (
+          const [episode, value] of [[a, 23123], [b, 33123], [
+            c,
+            44123,
+          ]] as const
+        ) {
+          await page.poll(
+            `fetch(${
+              q(api + detail(episode))
+            }).then(r=>r.json()).then(d=>d.episode.progress?.positionMs===${value})`,
+          );
+        }
+        assertEquals(
+          await page.evaluate(
+            `JSON.parse(localStorage.getItem('progressCloseReceipts')).filter(r=>r.keepalive).map(r=>({path:r.path,body:r.body})).sort((a,b)=>a.path.localeCompare(b.path))`,
+          ),
+          [[a, 23123], [b, 33123], [c, 44123]].map(([episode, value]) => ({
+            path: api + path(episode as Episode),
+            body: JSON.stringify({ positionMs: value }),
+          })).sort((a, b) => a.path.localeCompare(b.path)),
+        );
+        const resumed = await open();
+        await progressDetail(resumed, podcast);
+        await progressLocal(resumed);
+        await progressPlay(resumed, c, 44.123);
+        assert(
+          await resumed.evaluate(
+            `document.querySelector('audio').currentTime<46`,
+          ),
+        );
+        await progressPause(resumed);
+        console.log(
+          'C2 lifecycle consumer: real hidden keepalive, idle paused actual tab close retains newer row/timestamp, held lane flushes every waiting episode on actual tab close, new context resumes final place',
+          mount || '/',
+        );
+      },
+    );
+  });
+}
+
 async function radioReceiver() {
   const receiver = await startFakeRaop({ captureAudio: true });
   const dns = dgram.createSocket({ type: 'udp4', reuseAddr: true });
@@ -1276,25 +2779,77 @@ async function ffmpegFixture(root: string, args: string[]) {
 /** Working proof captures, deliberately not selected final user screenshots. */
 async function verifyEpisodeActions(browser: Browser) {
   const list = 'ul[aria-label="Podcast episodes"]';
+  let desktopMetrics: unknown;
   for (const width of [1440, 390, 320]) {
     await resize(browser, width, width === 1440 ? 900 : 844);
+    await browser.evaluate(
+      `new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`,
+    );
     const geometry = await browser.evaluate<{
       overflow: boolean;
       outside: unknown[];
+      failures: string[];
+      metrics: unknown;
+      scrollbar: number;
+      available: number;
     }>(`(() => {
       const list = document.querySelector(${q(list)});
       const port = list.closest('.catalog-scroll');
       port.scrollLeft = 0;
       const outside = [];
+      const failures = [];
+      const metrics = [];
+      const scrollbar = port.offsetWidth - port.clientWidth -
+        parseFloat(getComputedStyle(port).borderLeftWidth) -
+        parseFloat(getComputedStyle(port).borderRightWidth);
+      if (${width} === 390 && (port.scrollHeight <= port.clientHeight || scrollbar <= 0)) {
+        failures.push('390 requires actual vertical overflow and visible scrollbar');
+      }
       for (const row of list.querySelectorAll('.episode-row')) {
         row.scrollIntoView({block:'center', inline:'nearest'});
         const areas = [row, list, port].map(el => el.getBoundingClientRect());
-        for (const button of row.querySelectorAll('.collection-actions > button')) {
+        const actions = row.querySelector('.collection-actions');
+        const buttons = [...actions.querySelectorAll(':scope > button')];
+        const boxes = buttons.map(button => button.getBoundingClientRect());
+        const actionBox = actions.getBoundingClientRect();
+        const facts = row.querySelector('.collection-row-facts').getBoundingClientRect();
+        const center = box => (box.top + box.bottom) / 2;
+        if (getComputedStyle(actions).gap !== '8px') failures.push('action gap changed');
+        if (${width} === 390 && (boxes.some(box => Math.abs(center(box) - center(boxes[0])) > 0.5) ||
+            Math.abs(boxes[0].left - facts.left) > 0.5)) {
+          failures.push('390 Play, Remove download and dots must share one left-aligned line');
+        }
+        if (${width} === 320) {
+          for (const [index, box] of boxes.entries()) {
+            if ((index === 0 || Math.abs(center(box) - center(boxes[index - 1])) > 0.5) &&
+                Math.abs(box.left - actionBox.left) > 0.5) {
+              failures.push('320 wrapped line must start at actions left edge');
+            }
+          }
+        }
+        if (${width} === 1440 && (getComputedStyle(actions).justifyContent !== 'flex-end' ||
+            boxes.some(box => Math.abs(center(box) - center(boxes[0])) > 0.5))) {
+          failures.push('desktop alignment changed');
+        }
+        metrics.push(buttons.map((button, index) => {
+          const style = getComputedStyle(button);
+          if (${width} === 1440 && button.classList.contains('secondary-action') &&
+              style.paddingInlineStart !== (button.classList.contains('station-play') ? '12px' : '24px')) {
+            failures.push('desktop inline padding changed');
+          }
+          return {
+            height: boxes[index].height, font: style.font,
+            paddingBlock: style.paddingBlock, minHeight: style.minHeight,
+            iconWidth: button.classList.contains('icon-button') ? boxes[index].width : null,
+          };
+        }));
+        for (const button of buttons) {
           const box = button.getBoundingClientRect();
           const [rowBox] = areas;
           if (areas.some(area => box.left < area.left - 0.5 ||
               box.right > area.right + 0.5) ||
-              box.top < rowBox.top - 0.5 || box.bottom > rowBox.bottom + 0.5) {
+              box.top < rowBox.top - 0.5 || box.bottom > rowBox.bottom + 0.5 ||
+              box.left < 0 || box.right > innerWidth) {
             outside.push({
               episode: row.querySelector('strong').textContent,
               status: row.querySelector('.episode-status').textContent,
@@ -1306,8 +2861,10 @@ async function verifyEpisodeActions(browser: Browser) {
       }
       return {
         overflow: list.scrollWidth > list.clientWidth ||
-          port.scrollWidth > port.clientWidth,
-        outside,
+          port.scrollWidth > port.clientWidth ||
+          document.documentElement.scrollWidth > innerWidth,
+        outside, failures, metrics, scrollbar,
+        available: list.querySelector('.collection-actions').getBoundingClientRect().width,
         ...(port.scrollWidth > port.clientWidth ? {
           overflowSources: [...port.querySelectorAll('*')].filter(el => {
             const box = el.getBoundingClientRect();
@@ -1319,11 +2876,18 @@ async function verifyEpisodeActions(browser: Browser) {
         } : {}),
       };
     })()`);
-    assertEquals(
-      geometry,
-      { overflow: false, outside: [] },
-      `Episode actions at ${width}px: ${JSON.stringify(geometry)}`,
-    );
+    console.log('Episode action geometry', width, JSON.stringify(geometry));
+    assertEquals(geometry.overflow, false, `Episode overflow at ${width}px`);
+    assertEquals(geometry.outside, [], `Episode bounds at ${width}px`);
+    assertEquals(geometry.failures, [], `Episode alignment at ${width}px`);
+    if (width === 1440) desktopMetrics = geometry.metrics;
+    else {
+      assertEquals(
+        geometry.metrics,
+        desktopMetrics,
+        `Episode heights, fonts, block padding and icon size at ${width}px`,
+      );
+    }
   }
   await resize(browser, 1440, 900);
 }

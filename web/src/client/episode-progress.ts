@@ -1,0 +1,450 @@
+import type { Episode, PodcastProgress } from '../protocol/types.ts';
+import type { ApiClient } from './api.ts';
+import type { Clock, EventBus } from './events.ts';
+
+export type EpisodeProgressBody = { positionMs: number } | {
+  isPlayed: boolean;
+};
+type Body = EpisodeProgressBody;
+interface Fact {
+  readonly id: string;
+  readonly body: Body;
+  readonly generation: number;
+  readonly lifetime: AbortController;
+  readonly keepalive: boolean;
+  floor: number;
+  failed: boolean;
+  observedAt: number;
+  place: Pick<PodcastProgress, 'positionMs' | 'isPlayed'>;
+  receipt?: {
+    resolve(progress: PodcastProgress): void;
+    reject(error: unknown): void;
+  };
+}
+
+export interface EpisodeProgressRun {
+  playing(): void;
+  pause(): void;
+  seek(positionMs: number): void;
+  takeover(): void;
+  end(): void;
+}
+
+function snapshotMilliseconds(value: number) {
+  return Math.max(0, Math.trunc(value));
+}
+
+/** Private place and its write lane. Playback supplies facts, not save policy. */
+export function createEpisodeProgress(ports: {
+  api: ApiClient;
+  clock: Clock;
+  events: Pick<EventBus, 'onReconnect' | 'onChanged'>;
+  enabled(): boolean;
+  active(): boolean;
+  clockOffsetMs(): number;
+  read(id: string, signal: AbortSignal): Promise<Episode>;
+  revalidate(id: string, signal: AbortSignal): Promise<Episode>;
+  publish?(id: string, progress: PodcastProgress): void;
+}) {
+  let lifetime = new AbortController();
+  let generation = ports.api.generation;
+  const latest = new Map<string, Fact>();
+  const waiting = new Map<string, Fact>();
+  const submitted = new Set<Fact>();
+  const floors = new Map<string, number>();
+  const validations = new Map<
+    string,
+    { fact: Fact; controller: AbortController }
+  >();
+  let closed = false;
+  let inflight: Fact | undefined;
+  let current:
+    | {
+      checkpoint(keepalive?: boolean, defer?: boolean): void;
+      manual(id: string): void;
+    }
+    | undefined;
+  let cancelTimer: (() => void) | undefined;
+
+  function available() {
+    const value = ports.enabled() && ports.active();
+    if (!value || generation !== ports.api.generation) reset();
+    return value;
+  }
+  function settleReceipt(
+    fact: Fact,
+    outcome: { progress: PodcastProgress } | { error: unknown },
+  ) {
+    const receipt = fact.receipt;
+    fact.receipt = undefined;
+    if ('progress' in outcome) receipt?.resolve(outcome.progress);
+    else receipt?.reject(outcome.error);
+  }
+  function retire(fact: Fact, replacing = false) {
+    cancelValidation(fact);
+    settleReceipt(fact, {
+      error: new DOMException('Session changed', 'AbortError'),
+    });
+    fact.failed = false;
+    if (!replacing && waiting.get(fact.id) === fact) waiting.delete(fact.id);
+    if (latest.get(fact.id) === fact) latest.delete(fact.id);
+  }
+  function applies(fact: Fact) {
+    return available() && fact.lifetime === lifetime &&
+      fact.generation === ports.api.generation && !lifetime.signal.aborted;
+  }
+  function serverNow() {
+    return ports.clock.now() + ports.clockOffsetMs();
+  }
+  function cancelValidation(fact: Fact) {
+    const operation = validations.get(fact.id);
+    if (operation?.fact !== fact) return;
+    validations.delete(fact.id);
+    operation.controller.abort();
+  }
+  function observe(id: string, progress: PodcastProgress | null) {
+    if (!available() || !progress) return;
+    const changedAt = progress.changedAtMs;
+    floors.set(id, Math.max(floors.get(id) ?? -Infinity, changedAt));
+    for (const fact of submitted) {
+      if (fact.id === id) {
+        fact.observedAt = Math.max(fact.observedAt, changedAt);
+      }
+    }
+    const fact = latest.get(id);
+    if (fact && changedAt > fact.floor && !submitted.has(fact)) retire(fact);
+  }
+  function validate(fact: Fact) {
+    if (closed || !applies(fact) || validations.has(fact.id)) return;
+    const operation = {
+      fact,
+      controller: new AbortController(),
+    };
+    validations.set(fact.id, operation);
+    const signal = AbortSignal.any([
+      lifetime.signal,
+      operation.controller.signal,
+    ]);
+    function currentValidation() {
+      return !closed && !signal.aborted &&
+        validations.get(fact.id) === operation &&
+        latest.get(fact.id) === fact && applies(fact);
+    }
+    async function run() {
+      try {
+        // The shared point reader owns dirty invalidations, including leased
+        // IDs, so this joins its fresh follow-up rather than accepting an old
+        // response or issuing a duplicate visible/event GET.
+        const row = await ports.revalidate(fact.id, signal);
+        if (!currentValidation()) return;
+        observe(row.id, row.progress ?? null);
+        if (!currentValidation() || !fact.failed) return;
+        fact.failed = false;
+        waiting.set(fact.id, fact);
+        drain();
+      } catch {
+        // A failed read supplies no freshness knowledge and admits no retry.
+      } finally {
+        if (validations.get(fact.id) === operation) {
+          validations.delete(fact.id);
+        }
+      }
+    }
+    void run();
+  }
+  function revalidateRetained(
+    ids: readonly string[] | '*',
+    failedOnly = false,
+  ) {
+    if (closed || !available()) return;
+    for (const fact of latest.values()) {
+      if (
+        (fact.failed || (!failedOnly && waiting.get(fact.id) === fact)) &&
+        (ids === '*' || ids.includes(fact.id))
+      ) validate(fact);
+    }
+  }
+  ports.events.onReconnect(() => revalidateRetained('*', true));
+  ports.events.onChanged((changes) => {
+    const change = changes['podcast-progress'];
+    if (change) revalidateRetained(change.ids);
+  });
+  function localPosition(fact: Fact, durationMs: number | null) {
+    if (fact.place.isPlayed) return 0;
+    const position = fact.place.positionMs;
+    return durationMs &&
+        durationMs - position <= Math.min(60000, durationMs * 0.05)
+      ? 0
+      : position;
+  }
+  async function submit(fact: Fact, keepalive = fact.keepalive) {
+    if (!applies(fact)) {
+      retire(fact);
+      return;
+    }
+    submitted.add(fact);
+    try {
+      const { data } = await ports.api.request<{ progress: PodcastProgress }>(
+        `/podcast-episodes/${encodeURIComponent(fact.id)}/progress`,
+        {
+          method: 'PUT',
+          body: fact.body,
+          keepalive,
+          signal: fact.lifetime.signal,
+          priority: 'background',
+        },
+      );
+      if (!applies(fact)) {
+        retire(fact);
+        return;
+      }
+      // An older own write is not an authoritative competing place. Its
+      // receipt establishes a server-time floor for the newer local fact.
+      const newer = latest.get(fact.id);
+      if (newer) newer.floor = Math.max(newer.floor, data.progress.changedAtMs);
+      if (newer === fact) fact.place = data.progress;
+      ports.publish?.(fact.id, data.progress);
+      settleReceipt(fact, { progress: data.progress });
+    } catch (error) {
+      if (applies(fact)) {
+        if (fact.observedAt > fact.floor) retire(fact);
+        else fact.failed = true;
+      }
+      settleReceipt(fact, { error });
+      // Playback owns errors. Failed history needs server freshness knowledge
+      // before retry, never a timer or close promotion.
+    } finally {
+      submitted.delete(fact);
+    }
+  }
+  function drain() {
+    if (!available() || inflight) return;
+    const fact = waiting.values().next().value as Fact | undefined;
+    if (!fact) return;
+    waiting.delete(fact.id);
+    if (!applies(fact)) {
+      retire(fact);
+      return drain();
+    }
+    inflight = fact;
+    void submit(fact).finally(() => {
+      if (inflight !== fact) return;
+      inflight = undefined;
+      drain();
+    });
+  }
+  function capture(
+    id: string,
+    body: Body,
+    keepalive: boolean,
+    defer: boolean,
+    place?: Fact['place'],
+    receipt?: Fact['receipt'],
+  ) {
+    const previous = latest.get(id);
+    if (previous) cancelValidation(previous);
+    const fact: Fact = {
+      id,
+      body,
+      keepalive,
+      generation: ports.api.generation,
+      lifetime,
+      floor: Math.max(
+        serverNow(),
+        previous?.floor ?? -Infinity,
+        floors.get(id) ?? -Infinity,
+      ),
+      failed: false,
+      observedAt: -Infinity,
+      place: place ??
+        ('positionMs' in body
+          ? { positionMs: body.positionMs, isPlayed: false }
+          : {
+            positionMs: previous?.place.positionMs ?? 0,
+            isPlayed: body.isPlayed,
+          }),
+      receipt,
+    };
+    const replaced = waiting.get(id);
+    if (replaced) retire(replaced, true);
+    latest.set(id, fact);
+    // Map.set preserves the original insertion slot when coalescing an episode.
+    waiting.set(id, fact);
+    if (!defer) drain();
+    return fact;
+  }
+  function mutate(
+    episode: Episode,
+    body: EpisodeProgressBody,
+  ): Promise<PodcastProgress> {
+    if (!available()) {
+      return Promise.reject(new Error('Podcast management is unavailable.'));
+    }
+    // A manual intent supersedes older unsaved movement, without changing audio.
+    // Only actual movement after this admission can produce a later checkpoint.
+    current?.manual(episode.id);
+    const previous = latest.get(episode.id)?.place ?? episode.progress ??
+      { positionMs: 0, isPlayed: false };
+    const place = 'positionMs' in body
+      ? { positionMs: body.positionMs, isPlayed: false }
+      : { positionMs: previous.positionMs, isPlayed: body.isPlayed };
+    const receipt = Promise.withResolvers<PodcastProgress>();
+    capture(episode.id, body, false, false, place, receipt);
+    return receipt.promise;
+  }
+  async function prepare(
+    episode: Episode,
+    signal: AbortSignal,
+    fresh = false,
+  ) {
+    if (!available()) return { episode, positionMs: 0 };
+    const at = lifetime;
+    const generation = ports.api.generation;
+    const combined = AbortSignal.any([signal, at.signal]);
+    const row = fresh ? episode : await ports.read(episode.id, combined);
+    if (
+      combined.aborted || at !== lifetime ||
+      generation !== ports.api.generation || !available()
+    ) throw new DOMException('Session changed', 'AbortError');
+    observe(row.id, row.progress ?? null);
+    const fact = latest.get(row.id);
+    if (fact && applies(fact)) {
+      if ((row.progress?.changedAtMs ?? -Infinity) <= fact.floor) {
+        return {
+          episode: row,
+          positionMs: localPosition(fact, row.durationMs),
+        };
+      }
+    }
+    return {
+      episode: row,
+      positionMs: row.progress && !row.progress.isPlayed
+        ? row.progress.positionMs
+        : 0,
+    };
+  }
+  function start(
+    episode: Episode,
+    baseline: number,
+    position: () => number,
+  ): EpisodeProgressRun {
+    cancelTimer?.();
+    cancelTimer = undefined;
+    const at = lifetime;
+    const generation = ports.api.generation;
+    let saved = snapshotMilliseconds(baseline);
+    let sought = false;
+    let playing = false;
+    let retired = false;
+    function currentPosition() {
+      return snapshotMilliseconds(position());
+    }
+    function manual(id: string) {
+      if (id !== episode.id || !owns()) return;
+      saved = currentPosition();
+      sought = false;
+    }
+    const run = { checkpoint, manual };
+    current = run;
+    function owns() {
+      return available() && !retired && current === run &&
+        at === lifetime && generation === ports.api.generation;
+    }
+    function checkpoint(keepalive = false, defer = false) {
+      if (!owns()) return;
+      const value = currentPosition();
+      if (value === saved && !sought) return;
+      saved = value;
+      sought = false;
+      capture(episode.id, { positionMs: value }, keepalive, defer);
+    }
+    function schedule() {
+      cancelTimer?.();
+      cancelTimer = undefined;
+      if (!owns() || !playing) return;
+      cancelTimer = ports.clock.after(15000, () => {
+        checkpoint();
+        drain();
+        schedule();
+      });
+    }
+    function pause() {
+      if (!owns()) return;
+      playing = false;
+      cancelTimer?.();
+      cancelTimer = undefined;
+      checkpoint();
+    }
+    return {
+      playing() {
+        if (!owns()) return;
+        // Loading a paused transcode can round its offset. Restoration itself
+        // is not new movement; later audible progress or explicit seek is.
+        if (!playing) saved = currentPosition();
+        playing = true;
+        schedule();
+      },
+      pause,
+      seek(_value) {
+        if (!owns()) return;
+        sought = true;
+      },
+      takeover() {
+        if (!owns()) return;
+        pause();
+        retired = true;
+        current = undefined;
+      },
+      end() {
+        if (!owns()) return;
+        cancelTimer?.();
+        cancelTimer = undefined;
+        capture(episode.id, { isPlayed: true }, false, false);
+        retired = true;
+        current = undefined;
+      },
+    };
+  }
+  function reset() {
+    for (const fact of [...latest.values(), ...submitted]) retire(fact);
+    lifetime.abort();
+    lifetime = new AbortController();
+    generation = ports.api.generation;
+    cancelTimer?.();
+    cancelTimer = undefined;
+    current = undefined;
+    latest.clear();
+    waiting.clear();
+    floors.clear();
+    for (const operation of validations.values()) operation.controller.abort();
+    validations.clear();
+    closed = false;
+    inflight = undefined;
+  }
+  return {
+    prepare,
+    start,
+    mutate,
+    observe,
+    hidden() {
+      if (!available()) return;
+      current?.checkpoint(true);
+    },
+    close() {
+      if (!available()) return;
+      current?.checkpoint(true, true);
+      current = undefined;
+      closed = true;
+      for (const operation of validations.values()) {
+        operation.controller.abort();
+      }
+      validations.clear();
+      cancelTimer?.();
+      cancelTimer = undefined;
+      const batch = [...waiting.values()];
+      waiting.clear();
+      for (const fact of batch) void submit(fact, true);
+    },
+    reset,
+  };
+}

@@ -10,6 +10,7 @@ import {
   createPlaybackReporter,
 } from '../web/src/client/playback-reporter.ts';
 import { createSavedQueue } from '../web/src/client/saved-queue.ts';
+import { createEpisodeProgress } from '../web/src/client/episode-progress.ts';
 import { ApiError } from '../web/src/protocol/errors.ts';
 import type {
   Episode,
@@ -82,6 +83,9 @@ async function localQueueFixture(
   },
   readSong: Parameters<typeof createLocalPlayer>[0]['readSong'] = (id) =>
     Promise.resolve({ ...song, id }),
+  progressOptions?: {
+    read?: (id: string, signal: AbortSignal) => Promise<Episode>;
+  },
 ) {
   const fixture = playbackFixture();
   const clock = playbackClock();
@@ -102,15 +106,29 @@ async function localQueueFixture(
   const reports: unknown[] = [];
   const writes: unknown[] = [];
   const seeks: number[] = [];
+  const progressWrites: { body: unknown; keepalive: boolean }[] = [];
+  const progressReads: string[] = [];
+  let progressReply = podcastEpisode;
+  let holdProgress: ((request: Request) => void) | undefined;
   const api = {
     ...fixture.api,
+    get generation() {
+      return fixture.api.generation;
+    },
     request<T>(
       path: string,
       options?: Parameters<typeof fixture.api.request>[1],
     ) {
       const pending = fixture.api.request<T>(path, options);
       const request = fixture.take(path, options?.method ?? 'GET');
-      if (path === '/me/queue' && options?.method === 'PUT') {
+      if (path.endsWith('/progress') && options?.method === 'PUT') {
+        progressWrites.push({
+          body: options.body,
+          keepalive: !!options.keepalive,
+        });
+        if (holdProgress) holdProgress(request);
+        else request.reply({ progress: { changedAtMs: clock.now() } });
+      } else if (path === '/me/queue' && options?.method === 'PUT') {
         writes.push(options.body);
         const apply = () => {
           if (
@@ -142,11 +160,30 @@ async function localQueueFixture(
       return pending;
     },
   };
+  const progress = createEpisodeProgress({
+    api,
+    clock,
+    events: fixture.events,
+    enabled: () => !!progressOptions,
+    active: () => true,
+    clockOffsetMs: () => 0,
+    revalidate: (id, signal) =>
+      progressOptions?.read
+        ? progressOptions.read(id, signal)
+        : Promise.resolve({ ...progressReply, id }),
+    read(id, signal) {
+      progressReads.push(id);
+      return progressOptions?.read
+        ? progressOptions.read(id, signal)
+        : Promise.resolve({ ...progressReply, id });
+    },
+  });
   const saved = createSavedQueue({ ...fixture, api });
   const local = createLocalPlayer({
     api,
     clock,
     saved,
+    progress,
     reporter: createPlaybackReporter(api, clock),
     radioStream,
     supportsAudio: (mime) => mime === 'audio/mpeg',
@@ -199,6 +236,14 @@ async function localQueueFixture(
     reports,
     writes,
     seeks,
+    progressWrites,
+    progressReads,
+    progressReply(episode: Episode) {
+      progressReply = episode;
+    },
+    holdProgress(request: (request: Request) => void) {
+      holdProgress = request;
+    },
     get clears() {
       return clears;
     },
@@ -272,6 +317,272 @@ const podcastEpisode = {
   artwork: null,
 } as Episode;
 const show = { id: 'show', title: 'Signal Path' } as Podcast;
+
+async function startLocalEpisode(
+  f: Awaited<ReturnType<typeof localQueueFixture>>,
+  value = podcastEpisode,
+  fresh = false,
+) {
+  const play = f.local.playEpisode(value, show, undefined, fresh);
+  await settled();
+  await settled();
+  await settled();
+  f.clock.tick(150);
+  await play;
+}
+
+Deno.test('progress playback reads a downloaded new selection once and keeps same-current live pause/Play', async () => {
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {},
+  );
+  try {
+    f.progressReply({
+      ...podcastEpisode,
+      progress: { positionMs: 12000, isPlayed: false, changedAtMs: 1 },
+    });
+    await startLocalEpisode(f);
+    assertEquals(f.progressReads, ['episode']);
+    assertEquals(f.target.position(f.clock.now()), 12000);
+    f.samplePosition(15000);
+    await f.target.command('pause');
+    f.progressReply({
+      ...podcastEpisode,
+      progress: { positionMs: 40000, isPlayed: false, changedAtMs: 999999 },
+    });
+    f.clock.tick(30000);
+    assertEquals(f.progressWrites.map((w) => w.body), [{ positionMs: 15000 }]);
+    const resume = f.target.command('play');
+    f.clock.tick(150);
+    await resume;
+    assertEquals(f.target.position(f.clock.now()), 15000);
+    assertEquals(f.progressReads, ['episode']);
+    await f.target.command('pause');
+    await startLocalEpisode(f);
+    assertEquals(f.target.position(f.clock.now()), 15000);
+    assertEquals(f.progressReads, ['episode'], 'same-current row Play is live');
+  } finally {
+    f.dispose();
+  }
+});
+
+Deno.test('fresh-read failure preserves the existing source and never starts or writes zero', async () => {
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { read: () => Promise.reject(new Error('Fresh read failed')) },
+  );
+  try {
+    const play = f.target.command('play');
+    f.clock.tick(150);
+    await play;
+    await assertRejects(
+      () => f.local.playEpisode(podcastEpisode, show),
+      Error,
+      'Fresh read failed',
+    );
+    assertEquals(f.target.state.player?.current?.kind, 'song');
+    assertEquals(f.playing, true);
+    assertEquals(f.progressWrites, []);
+    f.samplePosition(5000);
+    f.clock.tick(15000);
+    await f.savedIdle();
+    assertEquals(
+      f.savedPosition,
+      5000,
+      'the preserved song keeps its save cadence',
+    );
+  } finally {
+    f.dispose();
+  }
+});
+
+Deno.test('Pause withdraws a held progress read without surfacing cancellation as a playback error', async () => {
+  const late = Promise.withResolvers<Episode>();
+  const reading = Promise.withResolvers<AbortSignal>();
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      read(_id, signal) {
+        reading.resolve(signal);
+        return late.promise;
+      },
+    },
+  );
+  try {
+    const playing = f.local.playEpisode(podcastEpisode, show);
+    const signal = await reading.promise;
+    await f.target.command('pause');
+    assertEquals(signal.aborted, true);
+    late.resolve(podcastEpisode);
+    await playing;
+    assertEquals(f.target.state.player?.current?.kind, 'song');
+    assertEquals(f.playing, false);
+    assertEquals(f.progressWrites, []);
+  } finally {
+    f.dispose();
+  }
+});
+
+Deno.test('a stream failure after a fresh progress read still rejects through the usual playback error path', async () => {
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {},
+  );
+  try {
+    const head = f.holdHead();
+    const playing = f.local.playEpisode(podcastEpisode, show, undefined, true);
+    const rejected = assertRejects(() => playing, Error, 'Stream failed');
+    await settled();
+    f.clock.tick(150);
+    (await head).reject(new Error('Stream failed'));
+    await rejected;
+    assertEquals(f.playing, false);
+    assertEquals(f.progressWrites, []);
+  } finally {
+    f.dispose();
+  }
+});
+
+Deno.test('download-ready selection reuses its fresh detail and saves cadence, hidden and close without duplicates', async () => {
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {},
+  );
+  try {
+    await startLocalEpisode(f, {
+      ...podcastEpisode,
+      progress: { positionMs: 5000, isPlayed: false, changedAtMs: 1 },
+    }, true);
+    assertEquals(f.progressReads, []);
+    assertEquals(f.target.position(f.clock.now()), 5000);
+    f.samplePosition(6000);
+    f.clock.tick(15000);
+    await settled();
+    f.samplePosition(7000);
+    f.local.pageHidden();
+    await settled();
+    await f.local.pageHide();
+    assertEquals(f.progressWrites, [
+      { body: { positionMs: 6000 }, keepalive: false },
+      { body: { positionMs: 7000 }, keepalive: true },
+    ]);
+    assertEquals(f.reports, []);
+  } finally {
+    f.dispose();
+  }
+});
+
+Deno.test('resuming a transcoded episode cannot save the rounded restore offset as new movement', async () => {
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {},
+  );
+  try {
+    const firstHead = f.holdHead();
+    const play = f.local.playEpisode(podcastEpisode, show, undefined, true);
+    await settled();
+    f.clock.tick(150);
+    (await firstHead).reply(undefined, { 'X-Content-Duration': '90' });
+    await play;
+    f.samplePosition(1500);
+    await f.target.command('pause');
+    const resumeHead = f.holdHead();
+    const resume = f.target.command('play');
+    f.clock.tick(150);
+    (await resumeHead).reply(undefined, { 'X-Content-Duration': '90' });
+    await resume;
+    await f.target.command('pause');
+    assertEquals(f.progressWrites.map((w) => w.body), [{ positionMs: 1500 }]);
+  } finally {
+    f.dispose();
+  }
+});
+
+Deno.test('episode transitions never wait on storage; takeover and unknown end preserve final facts', async () => {
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {},
+  );
+  try {
+    await startLocalEpisode(f);
+    f.holdProgress(() => {});
+    f.samplePosition(8000);
+    f.clock.tick(15000);
+    f.samplePosition(9000);
+    await f.local.playStation(station);
+    assertEquals(f.target.state.player?.current?.kind, 'station');
+    await startLocalEpisode(f, {
+      ...podcastEpisode,
+      id: 'unknown',
+      durationMs: null,
+    }, true);
+    f.audioEvent('ended');
+    assertEquals(f.target.state.player?.current?.kind, 'song');
+    await f.local.pageHide();
+    assertEquals(f.progressWrites.map((w) => w.body), [
+      { positionMs: 8000 },
+      { positionMs: 9000 },
+      { isPlayed: true },
+    ]);
+  } finally {
+    f.dispose();
+  }
+});
+
+for (const direct of [true, false]) {
+  Deno.test(`progress records actual successful ${direct ? 'original' : 'transcode'} seek and reset drops private facts`, async () => {
+    const f = await localQueueFixture(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {},
+    );
+    try {
+      const head = f.holdHead();
+      const play = f.local.playEpisode(podcastEpisode, show, undefined, true);
+      await settled();
+      f.clock.tick(150);
+      (await head).reply(
+        undefined,
+        direct ? { 'Accept-Ranges': 'bytes' } : { 'X-Content-Duration': '90' },
+      );
+      await play;
+      await f.target.command('pause');
+      await f.target.seek(12750);
+      assertEquals(f.progressWrites.at(-1)?.body, {
+        positionMs: direct ? 12750 : 12000,
+      });
+      const writes = f.progressWrites.length;
+      f.local.reset();
+      f.clock.tick(30000);
+      assertEquals(f.progressWrites.length, writes);
+    } finally {
+      f.dispose();
+    }
+  });
+}
 
 Deno.test('a browser autoplay refusal explains how to start the ready episode', () => {
   const error = new DOMException('Gesture required', 'NotAllowedError');
@@ -1303,6 +1614,17 @@ for (const direct of [true, false]) {
       api,
       clock,
       saved: queue,
+      progress: createEpisodeProgress({
+        api,
+        clock,
+        events: fixture.events,
+        enabled: () => false,
+        active: () => true,
+        clockOffsetMs: () => 0,
+        read: () => Promise.reject(new Error('Unexpected progress read')),
+        revalidate: () =>
+          Promise.reject(new Error('Unexpected progress revalidation')),
+      }),
       reporter: createPlaybackReporter(api, clock),
       channel: playbackChannels(),
       tabId: 'a',

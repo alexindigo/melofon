@@ -3,7 +3,7 @@ import { createEpisodePlayback } from '../web/src/client/episode-playback.ts';
 import type { Episode, Podcast } from '../web/src/protocol/types.ts';
 import { playbackFixture, settled } from './helpers/web-playback.ts';
 
-const podcast = { id: 'show', title: 'Show' } as Podcast;
+const podcast: Pick<Podcast, 'id' | 'title'> = { id: 'show', title: 'Show' };
 const episode = (id: string, status: Episode['status'] = 'new'): Episode => ({
   id,
   podcastId: 'show',
@@ -11,6 +11,33 @@ const episode = (id: string, status: Episode['status'] = 'new'): Episode => ({
   title: id,
   streamUrl: status === 'completed' ? `/api/v1/${id}/stream` : null,
 } as Episode);
+
+Deno.test('episode admission marks only freshly read download-ready details for resume reuse', async () => {
+  const f = playbackFixture();
+  const details: { id: string; fresh: boolean }[] = [];
+  const pending = createEpisodePlayback({
+    events: f.events,
+    capture: () => ({
+      id: 'local',
+      play(value, _podcast, _signal, fresh) {
+        details.push({ id: value.id, fresh: !!fresh });
+        return Promise.resolve();
+      },
+    }),
+    download: () => Promise.resolve(),
+    read: (id) => Promise.resolve(episode(id, 'completed')),
+    reportError(error) {
+      throw error;
+    },
+  });
+  await pending.play(episode('ready', 'completed'), podcast);
+  await pending.play(episode('download'), podcast);
+  assertEquals(details, [
+    { id: 'ready', fresh: false },
+    { id: 'download', fresh: true },
+  ]);
+  pending.dispose();
+});
 
 function fixture() {
   const f = playbackFixture();

@@ -1,0 +1,756 @@
+import { assertEquals, assertRejects } from '@std/assert';
+import { createEpisodeProgress } from '../web/src/client/episode-progress.ts';
+import type { Episode, PodcastProgress } from '../web/src/protocol/types.ts';
+import { playbackClock } from './helpers/local-playback.ts';
+import { playbackFixture, settled } from './helpers/web-playback.ts';
+
+const episode = (
+  id = 'a',
+  progress: PodcastProgress | null = null,
+) => ({ id, durationMs: 1_000_000, progress } as Episode);
+const place = (positionMs: number, changedAtMs = 0, isPlayed = false) => ({
+  positionMs,
+  changedAtMs,
+  isPlayed,
+});
+
+for (
+  const [body, expected] of [
+    [{ positionMs: 0 }, 0],
+    [{ isPlayed: true }, 0],
+    [{ isPlayed: false }, 9000],
+  ] as const
+) {
+  Deno.test(`manual progress ${JSON.stringify(body)} orders after a held save and supersedes old waiting place`, async () => {
+    const f = fixture();
+    const run = f.start();
+    run.playing();
+    f.setPosition(5000);
+    f.clock.tick(15000);
+    const old = f.save();
+    f.setPosition(9000);
+    f.clock.tick(15000);
+    const manual = f.owner.mutate(episode('a', place(1000)), body);
+    assertEquals(
+      f.calls,
+      [],
+      'manual writes share the canonical single request lane',
+    );
+    old.reply({ progress: place(5000, 31000) });
+    await settled();
+    const action = f.save();
+    assertEquals(action.options.body, body);
+    action.reply({
+      progress: place(
+        'positionMs' in body ? 0 : 9000,
+        32000,
+        'isPlayed' in body && body.isPlayed,
+      ),
+    });
+    await manual;
+    // No stale regular position can replay after the manual fact.
+    f.clock.tick(15000);
+    assertEquals(f.calls, []);
+    f.row(episode('a', place(5000, 31000)));
+    const prepared = await f.owner.prepare(
+      episode(),
+      new AbortController().signal,
+    );
+    assertEquals(prepared.positionMs, expected);
+    f.owner.reset();
+  });
+}
+
+Deno.test('manual progress failure rejects its receipt without interrupting or retrying in a loop', async () => {
+  const f = fixture();
+  const pending = f.owner.mutate(episode(), { positionMs: 0 });
+  const rejected = assertRejects(() => pending, Error, 'Offline');
+  f.save().reject(new Error('Offline'));
+  await rejected;
+  await settled();
+  assertEquals(f.calls, []);
+  f.owner.reset();
+});
+
+Deno.test('manual progress receipt/session and absence are fenced', async () => {
+  const f = fixture();
+  const pending = f.owner.mutate(episode(), { isPlayed: true });
+  const rejected = assertRejects(
+    () => pending,
+    DOMException,
+    'Session changed',
+  );
+  const held = f.save();
+  f.owner.reset();
+  held.reply({ progress: place(8000, 100000, true) });
+  await rejected;
+  f.active(false);
+  await assertRejects(
+    () => f.owner.mutate(episode(), { isPlayed: false }),
+    Error,
+    'unavailable',
+  );
+  f.active(true);
+  f.enabled(false);
+  await assertRejects(
+    () => f.owner.mutate(episode(), { positionMs: 0 }),
+    Error,
+    'unavailable',
+  );
+  assertEquals(f.calls, []);
+});
+
+function fixture() {
+  const f = playbackFixture();
+  const clock = playbackClock();
+  let enabled = true;
+  let active = true;
+  let offset = 0;
+  let position = 0;
+  let reads = 0;
+  let row = episode();
+  let read = () => Promise.resolve(row);
+  const owner = createEpisodeProgress({
+    api: f.api,
+    clock,
+    events: f.events,
+    enabled: () => enabled,
+    active: () => active,
+    clockOffsetMs: () => offset,
+    read: (_id, _signal) => {
+      reads++;
+      return read();
+    },
+    revalidate: (_id, _signal) => {
+      reads++;
+      return read();
+    },
+  });
+  function start(id = 'a', at = 0) {
+    position = at;
+    const run = owner.start(episode(id), at, () => position);
+    return {
+      ...run,
+      seek(value: number) {
+        position = value;
+        run.seek(value);
+      },
+    };
+  }
+  function save(id = 'a') {
+    return f.take(`/podcast-episodes/${id}/progress`, 'PUT');
+  }
+  return {
+    ...f,
+    clock,
+    owner,
+    start,
+    save,
+    get reads() {
+      return reads;
+    },
+    setPosition(value: number) {
+      position = value;
+    },
+    row(value: Episode) {
+      row = value;
+    },
+    read(value: typeof read) {
+      read = value;
+    },
+    enabled(value: boolean) {
+      enabled = value;
+    },
+    active(value: boolean) {
+      active = value;
+    },
+    offset(value: number) {
+      offset = value;
+    },
+  };
+}
+
+Deno.test('newer fresh progress retires a waiting manual receipt without replaying its write', async () => {
+  const f = fixture();
+  const busy = f.start('busy');
+  busy.seek(1);
+  busy.takeover();
+  const held = f.save('busy');
+  const outcomes: string[] = [];
+  const manual = f.owner.mutate(episode(), { positionMs: 0 }).then(
+    () => outcomes.push('written'),
+    (error) => outcomes.push(error.name),
+  );
+  f.row(episode('a', place(9000, 100000)));
+  const prepared = await f.owner.prepare(
+    episode(),
+    new AbortController().signal,
+  );
+  await settled();
+  assertEquals(prepared.positionMs, 9000);
+  assertEquals(
+    outcomes,
+    ['AbortError'],
+    'a superseded admitted action must settle',
+  );
+  held.reply({ progress: place(1) });
+  await settled();
+  assertEquals(f.calls, [], 'superseded manual zero must never replay');
+  f.owner.reset();
+  await manual;
+  assertEquals(outcomes, ['AbortError']);
+});
+
+for (const boundary of ['feature', 'session', 'generation'] as const) {
+  for (const route of ['drain', 'close'] as const) {
+    Deno.test(`manual receipts settle at ${boundary} loss through ${route}`, async () => {
+      const f = fixture();
+      const outcomes: string[] = [];
+      function track(promise: Promise<PodcastProgress>) {
+        return promise.then(
+          () => outcomes.push('written'),
+          (error) => outcomes.push(error.name),
+        );
+      }
+      const first = track(f.owner.mutate(episode('busy'), { isPlayed: true }));
+      const held = f.save('busy');
+      const waiting = track(f.owner.mutate(episode(), { positionMs: 0 }));
+      if (boundary === 'feature') f.enabled(false);
+      if (boundary === 'session') f.active(false);
+      if (boundary === 'generation') f.api.advanceGeneration();
+      if (route === 'close') f.owner.close();
+      held.reply({ progress: place(1) });
+      await settled();
+      await settled();
+      assertEquals(outcomes, ['AbortError', 'AbortError']);
+      assertEquals(f.calls, [], 'no old-account/feature write can be admitted');
+      f.owner.reset();
+      await Promise.all([first, waiting]);
+      assertEquals(outcomes, ['AbortError', 'AbortError']);
+    });
+  }
+}
+
+Deno.test('coalesced manual receipt rejects while the newest close receipt resolves', async () => {
+  const f = fixture();
+  const busy = f.start('busy');
+  busy.seek(1);
+  busy.takeover();
+  f.save('busy');
+  const first = f.owner.mutate(episode(), { positionMs: 0 });
+  const rejected = assertRejects(() => first, DOMException, 'Session changed');
+  const last = f.owner.mutate(episode(), { isPlayed: true });
+  await rejected;
+  f.owner.close();
+  const close = f.save();
+  assertEquals(close.options.body, { isPlayed: true });
+  assertEquals(close.options.keepalive, true);
+  close.reply({ progress: place(0, 100000, true) });
+  assertEquals(await last, place(0, 100000, true));
+  f.owner.reset();
+});
+
+Deno.test('new browser selection reads fresh once, resumes private place or zero for none/played', async () => {
+  const f = fixture();
+  for (
+    const [progress, expected] of [
+      [null, 0],
+      [place(1234), 1234],
+      [place(1234, 0, true), 0],
+    ] as const
+  ) {
+    f.row(episode('a', progress));
+    const result = await f.owner.prepare(
+      episode(),
+      new AbortController().signal,
+    );
+    assertEquals(result.positionMs, expected);
+    assertEquals(result.episode.progress, progress);
+  }
+  assertEquals(f.reads, 3);
+  const fresh = episode('a', place(4444));
+  assertEquals(
+    (await f.owner.prepare(fresh, new AbortController().signal, true))
+      .positionMs,
+    4444,
+  );
+  assertEquals(f.reads, 3, 'download readiness already read freshly');
+  f.owner.reset();
+});
+
+Deno.test('fresh read failure rejects Play without writing a fallback', async () => {
+  const f = fixture();
+  f.read(() => Promise.reject(new Error('Read failed')));
+  await assertRejects(
+    () => f.owner.prepare(episode(), new AbortController().signal),
+    Error,
+    'Read failed',
+  );
+  assertEquals(f.calls, []);
+});
+
+Deno.test('movement-only cadence, pause, resume and successful explicit seek', async () => {
+  const f = fixture();
+  const run = f.start('a', 4000);
+  run.playing();
+  f.clock.tick(15000);
+  assertEquals(f.calls, []);
+  f.setPosition(5000);
+  f.clock.tick(15000);
+  const first = f.save();
+  assertEquals(first.options.body, { positionMs: 5000 });
+  first.reply({ progress: place(5000, 31000) });
+  await settled();
+  run.pause();
+  assertEquals(f.calls, []);
+  f.row(episode('a', place(9000, 99000)));
+  run.playing();
+  assertEquals(f.reads, 0, 'same-current resume never rereads or relocates');
+  run.pause();
+  f.clock.tick(30000);
+  assertEquals(f.calls, [], 'paused tab cannot overwrite newer server place');
+  run.seek(0);
+  run.pause();
+  assertEquals(f.save().options.body, { positionMs: 0 });
+  f.owner.reset();
+});
+
+for (const boundary of ['cadence', 'pause', 'takeover', 'hidden', 'close']) {
+  Deno.test(`fractional snapshot is integer at ${boundary} and pending resume`, async () => {
+    const f = fixture();
+    const run = f.start('a', 1000.123);
+    run.playing();
+    f.setPosition(40123.456);
+    if (boundary === 'cadence') f.clock.tick(15000);
+    if (boundary === 'pause') run.pause();
+    if (boundary === 'takeover') run.takeover();
+    if (boundary === 'hidden') f.owner.hidden();
+    if (boundary === 'close') f.owner.close();
+    const save = f.save();
+    assertEquals(save.options.body, { positionMs: 40123 });
+    assertEquals(
+      save.options.keepalive,
+      boundary === 'hidden' || boundary === 'close',
+    );
+    assertEquals(
+      (await f.owner.prepare(episode(), new AbortController().signal))
+        .positionMs,
+      40123,
+    );
+    save.reply({ progress: place(40123, 16000) });
+    await settled();
+    f.owner.reset();
+  });
+}
+
+for (const baseline of ['initial', 'resumed', 'manual']) {
+  Deno.test(`fractional ${baseline} baseline ignores sub-ms drift but saves movement and same-ms seek`, async () => {
+    const f = fixture();
+    const run = f.start('a', 4000.123);
+    if (baseline === 'resumed') {
+      run.playing();
+      run.pause();
+      f.setPosition(4000.234);
+      run.playing();
+    }
+    if (baseline === 'manual') {
+      f.setPosition(4000.234);
+      const marking = f.owner.mutate(episode(), { isPlayed: false });
+      const mark = f.save();
+      assertEquals(mark.options.body, { isPlayed: false });
+      mark.reply({ progress: place(0, 1000) });
+      await marking;
+      await settled();
+    }
+    f.row(episode('a', place(9000, 99000)));
+    f.setPosition(4000.999);
+    run.pause();
+    f.owner.hidden();
+    assertEquals(f.calls, []);
+    f.owner.close();
+    assertEquals(f.calls, []);
+    // A fresh occurrence lets subsequent movement/seek use the same baseline.
+    const next = f.start('a', 4000.999);
+    f.setPosition(4001.123);
+    next.pause();
+    const moved = f.save();
+    assertEquals(moved.options.body, { positionMs: 4001 });
+    moved.reply({ progress: place(4001, 16000) });
+    await settled();
+    next.seek(4001.789);
+    next.pause();
+    assertEquals(f.save().options.body, { positionMs: 4001 });
+    f.owner.reset();
+  });
+}
+
+Deno.test('fractional negative browser snapshot is clamped to zero', () => {
+  const f = fixture();
+  const run = f.start('a', 1000);
+  f.setPosition(-0.456);
+  run.pause();
+  assertEquals(f.save().options.body, { positionMs: 0 });
+  f.owner.reset();
+});
+
+Deno.test('failed movement waits for freshness while moved current playback saves normally', async () => {
+  const f = fixture();
+  const run = f.start();
+  run.playing();
+  f.setPosition(1200);
+  f.clock.tick(15000);
+  f.save().reject(new Error('Offline'));
+  await settled();
+  assertEquals(f.calls, []);
+  f.clock.tick(15000);
+  assertEquals(f.calls, [], 'same-position failure is not fresh movement');
+  f.setPosition(2400);
+  f.clock.tick(15000);
+  assertEquals(f.save().options.body, { positionMs: 2400 });
+  f.owner.reset();
+});
+
+Deno.test('reconnect revalidates retained outgoing and terminal facts without a timer retry storm', async () => {
+  const f = fixture();
+  const a = f.start();
+  a.seek(2000);
+  a.takeover();
+  f.save().reject(new Error('Offline'));
+  await settled();
+  const b = f.start('b');
+  b.end();
+  f.save('b').reject(new Error('Offline'));
+  await settled();
+  assertEquals(f.calls, []);
+  const c = f.start('c');
+  c.playing();
+  f.clock.tick(15000);
+  assertEquals(f.calls, [], 'regular checkpoint never retries left episodes');
+  f.reconnect();
+  await settled();
+  assertEquals(f.reads, 2);
+  const retry = f.save();
+  assertEquals(retry.options.body, { positionMs: 2000 });
+  retry.reply({ progress: place(2000) });
+  await settled();
+  assertEquals(f.save('b').options.body, { isPlayed: true });
+  f.owner.reset();
+});
+
+Deno.test('a seek followed by playback saves actual later movement, not the seek target', () => {
+  const f = fixture();
+  const run = f.start();
+  run.seek(1000);
+  run.playing();
+  f.setPosition(8000);
+  f.clock.tick(15000);
+  assertEquals(f.save().options.body, { positionMs: 8000 });
+  f.owner.reset();
+});
+
+Deno.test('resume adopts its actual stream baseline without treating restoration rounding as movement', () => {
+  const f = fixture();
+  const run = f.start('a', 12350);
+  run.playing();
+  run.pause();
+  f.setPosition(12000);
+  run.playing();
+  run.pause();
+  assertEquals(f.calls, []);
+  f.setPosition(12500);
+  run.playing();
+  f.setPosition(13000);
+  run.pause();
+  assertEquals(f.save().options.body, { positionMs: 13000 });
+  f.owner.reset();
+});
+
+Deno.test('lane coalesces each episode, keeps oldest waiting order and outgoing final saves', async () => {
+  const f = fixture();
+  const a = f.start();
+  a.playing();
+  f.setPosition(1000);
+  f.clock.tick(15000);
+  const held = f.save();
+  f.setPosition(2000);
+  a.takeover();
+  const b = f.start('b');
+  f.setPosition(3000);
+  b.takeover();
+  const laterA = f.start('a', 2000);
+  f.setPosition(4000);
+  laterA.takeover();
+  assertEquals(f.calls, []);
+  held.reply({ progress: place(1000, 16000) });
+  await settled();
+  const next = f.save('a');
+  assertEquals(next.options.body, { positionMs: 4000 });
+  next.reply({ progress: place(4000, 16001) });
+  await settled();
+  assertEquals(f.save('b').options.body, { positionMs: 3000 });
+  f.owner.reset();
+});
+
+Deno.test('held saves keep only the latest waiting position and count captured movement immediately', async () => {
+  const f = fixture();
+  const run = f.start();
+  run.playing();
+  f.setPosition(1000);
+  f.clock.tick(15000);
+  const held = f.save();
+  for (const position of [2000, 3000, 4000]) {
+    f.setPosition(position);
+    f.clock.tick(15000);
+  }
+  run.pause();
+  assertEquals(f.calls, []);
+  held.reply({ progress: place(1000, 16000) });
+  await settled();
+  const final = f.save();
+  assertEquals(final.options.body, { positionMs: 4000 });
+  final.reply({ progress: place(4000, 61000) });
+  await settled();
+  run.pause();
+  f.clock.tick(30000);
+  assertEquals(f.calls, []);
+  f.owner.reset();
+});
+
+Deno.test('a held fresh read resolves against the latest captured browser fact, not its admission snapshot', async () => {
+  const f = fixture();
+  const late = Promise.withResolvers<Episode>();
+  f.read(() => late.promise);
+  const reading = f.owner.prepare(episode(), new AbortController().signal);
+  const run = f.start();
+  run.seek(1234);
+  run.takeover();
+  late.resolve(episode('a', place(100, 999)));
+  assertEquals((await reading).positionMs, 1234);
+  f.owner.reset();
+});
+
+Deno.test('pending near-end position resumes at zero just like its eventual played server receipt', async () => {
+  const f = fixture();
+  const run = f.start();
+  run.seek(990000);
+  run.takeover();
+  assertEquals(f.save().options.body, { positionMs: 990000 });
+  assertEquals(
+    (await f.owner.prepare(episode(), new AbortController().signal)).positionMs,
+    0,
+  );
+  f.owner.reset();
+});
+
+Deno.test('unknown natural end is protected from old callbacks but a later run supersedes it', async () => {
+  const f = fixture();
+  const busy = f.start('busy');
+  f.setPosition(1);
+  busy.takeover();
+  const held = f.save('busy');
+  const run = f.owner.start({ ...episode(), durationMs: null }, 0, () => 5000);
+  run.end();
+  run.pause();
+  run.seek(7000);
+  held.reply({ progress: place(1) });
+  await settled();
+  const end = f.save();
+  assertEquals(end.options.body, { isPlayed: true });
+  end.reply({ progress: place(0, 2000, true) });
+  await settled();
+  assertEquals(
+    (await f.owner.prepare(episode(), new AbortController().signal)).positionMs,
+    0,
+  );
+  const later = f.start();
+  later.seek(600);
+  later.pause();
+  assertEquals(f.save().options.body, { positionMs: 600 });
+  f.owner.reset();
+});
+
+Deno.test('new run can replace a waiting terminal fact before it is dispatched', async () => {
+  const f = fixture();
+  const busy = f.start('busy');
+  busy.seek(1);
+  busy.pause();
+  const held = f.save('busy');
+  f.start().end();
+  const later = f.start();
+  later.seek(42);
+  later.pause();
+  held.reply({ progress: place(1) });
+  await settled();
+  assertEquals(f.save().options.body, { positionMs: 42 });
+  f.owner.reset();
+});
+
+for (const state of ['inflight', 'waiting'] as const) {
+  Deno.test(`fresh older read cannot beat ${state} browser facts`, async () => {
+    const f = fixture();
+    if (state === 'waiting') {
+      const busy = f.start('busy');
+      busy.seek(1);
+      busy.takeover();
+      f.save('busy');
+    }
+    const run = f.start();
+    run.seek(6000);
+    run.takeover();
+    f.row(episode('a', place(1000, 999)));
+    assertEquals(
+      (await f.owner.prepare(episode(), new AbortController().signal))
+        .positionMs,
+      6000,
+    );
+    assertEquals(f.reads, 1);
+    f.owner.reset();
+  });
+}
+
+Deno.test('newer server read retires obsolete waiting facts in server clock time', async () => {
+  const f = fixture();
+  f.offset(100000);
+  const busy = f.start('busy');
+  busy.seek(1);
+  busy.takeover();
+  const held = f.save('busy');
+  const a = f.start();
+  a.seek(6000);
+  a.takeover();
+  f.row(episode('a', place(9000, 101001)));
+  assertEquals(
+    (await f.owner.prepare(episode(), new AbortController().signal)).positionMs,
+    9000,
+  );
+  held.reply({ progress: place(1) });
+  await settled();
+  assertEquals(f.calls, [], 'superseded waiting place must not replay');
+  f.owner.reset();
+});
+
+Deno.test('older own ack advances newer fact timestamp floor without replacing its place or run', async () => {
+  const f = fixture();
+  const old = f.start();
+  old.seek(1000);
+  old.takeover();
+  const held = f.save();
+  const current = f.start();
+  current.seek(9000);
+  current.pause();
+  held.reply({ progress: place(1000, 5000) });
+  await settled();
+  const latest = f.save();
+  assertEquals(latest.options.body, { positionMs: 9000 });
+  f.row(episode('a', place(1000, 5000)));
+  assertEquals(
+    (await f.owner.prepare(episode(), new AbortController().signal)).positionMs,
+    9000,
+  );
+  latest.reply({ progress: place(9000, 5001) });
+  await settled();
+  f.owner.reset();
+});
+
+Deno.test('hidden captures keepalive once; close concurrently flushes all waiting episodes', () => {
+  const f = fixture();
+  const a = f.start();
+  a.seek(1000);
+  a.takeover();
+  const held = f.save();
+  const b = f.start('b');
+  b.seek(2000);
+  b.takeover();
+  const c = f.start('c');
+  c.seek(3000);
+  f.owner.hidden();
+  f.owner.close();
+  const waitingB = f.save('b');
+  const waitingC = f.save('c');
+  assertEquals(waitingB.options.keepalive, true);
+  assertEquals(waitingC.options.keepalive, true);
+  assertEquals(waitingC.options.body, { positionMs: 3000 });
+  f.owner.hidden();
+  f.owner.close();
+  assertEquals(f.calls, [], 'captured pending movement is already saved');
+  assertEquals(held.options.signal?.aborted, false);
+  f.owner.reset();
+});
+
+Deno.test('hidden then page close without new movement does not duplicate a submitted fact', () => {
+  const f = fixture();
+  const run = f.start();
+  run.seek(2000);
+  f.owner.hidden();
+  assertEquals(f.save().options.keepalive, true);
+  f.owner.close();
+  assertEquals(f.calls, []);
+  f.owner.reset();
+});
+
+Deno.test('close retires the occurrence so a late takeover cannot enqueue behind the close flush', () => {
+  const f = fixture();
+  const run = f.start();
+  f.setPosition(2000);
+  f.owner.close();
+  assertEquals(f.save().options.body, { positionMs: 2000 });
+  f.setPosition(2001);
+  run.takeover();
+  assertEquals(f.calls, []);
+  f.owner.reset();
+});
+
+Deno.test('sign-out aborts reads and inflight saves and drops queued old-account facts', async () => {
+  const f = fixture();
+  const late = Promise.withResolvers<Episode>();
+  f.read(() => late.promise);
+  const reading = f.owner.prepare(episode(), new AbortController().signal);
+  const a = f.start();
+  a.seek(1);
+  a.takeover();
+  const held = f.save();
+  const b = f.start('b');
+  b.seek(2);
+  b.takeover();
+  f.api.advanceGeneration();
+  f.active(false);
+  f.owner.reset();
+  assertEquals(held.options.signal?.aborted, true);
+  held.reply({ progress: place(1) });
+  late.resolve(episode('a', place(7000)));
+  await assertRejects(() => reading, DOMException, 'Session changed');
+  await settled();
+  f.active(true);
+  const next = f.start('new');
+  next.seek(3);
+  next.takeover();
+  assertEquals(f.save('new').options.body, { positionMs: 3 });
+  assertEquals(f.calls, []);
+  f.owner.reset();
+});
+
+Deno.test('feature absence preserves part A with no reads, cadence or writes', async () => {
+  const f = fixture();
+  f.enabled(false);
+  assertEquals(
+    (await f.owner.prepare(
+      episode('a', place(5000)),
+      new AbortController().signal,
+    ))
+      .positionMs,
+    0,
+  );
+  const run = f.start();
+  run.playing();
+  f.setPosition(3000);
+  f.clock.tick(30000);
+  run.seek(4000);
+  run.pause();
+  run.takeover();
+  run.end();
+  f.owner.hidden();
+  f.owner.close();
+  assertEquals(f.reads, 0);
+  assertEquals(f.calls, []);
+  f.owner.reset();
+});

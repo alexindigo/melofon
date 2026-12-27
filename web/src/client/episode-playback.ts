@@ -4,7 +4,12 @@ import { createState, type StateFactory } from './state.ts';
 
 export interface EpisodeDestination {
   id: string;
-  play(episode: Episode, podcast: Podcast, signal: AbortSignal): Promise<void>;
+  play(
+    episode: Episode,
+    podcast: Pick<Podcast, 'id' | 'title'>,
+    signal: AbortSignal,
+    fresh?: boolean,
+  ): Promise<void>;
 }
 
 /** An intent belongs to a player and this page lifetime, never to a download.
@@ -19,7 +24,7 @@ export function createEpisodePlayback(ports: {
 }) {
   interface Pending {
     episode: Episode;
-    podcast: Podcast;
+    podcast: Pick<Podcast, 'id' | 'title'>;
     target: EpisodeDestination;
     controller: AbortController;
     waiting: boolean;
@@ -60,7 +65,7 @@ export function createEpisodePlayback(ports: {
   function reset() {
     for (const id of pending.keys()) cancelPlayer(id);
   }
-  async function start(operation: Pending, episode: Episode) {
+  async function start(operation: Pending, episode: Episode, fresh = false) {
     if (!owns(operation)) return;
     // Hand off before the player's own Play notification. That notification
     // withdraws older waiting intents, never the play which is being published.
@@ -71,6 +76,7 @@ export function createEpisodePlayback(ports: {
         episode,
         operation.podcast,
         operation.controller.signal,
+        fresh,
       );
     } catch (error) {
       if (!operation.controller.signal.aborted) ports.reportError(error);
@@ -92,7 +98,7 @@ export function createEpisodePlayback(ports: {
         );
         if (!owns(operation)) return;
         if (episode.streamUrl) {
-          await start(operation, episode);
+          await start(operation, episode, true);
           return;
         }
         if (episode.status !== 'downloading') {
@@ -112,7 +118,10 @@ export function createEpisodePlayback(ports: {
       operation.reading = false;
     }
   }
-  async function play(episode: Episode, podcast: Podcast) {
+  async function play(
+    episode: Episode,
+    podcast: Pick<Podcast, 'id' | 'title'>,
+  ) {
     const target = ports.capture();
     if (!target) {
       ports.reportError(new Error('Choose an available player first.'));

@@ -19,6 +19,10 @@ import type {
 } from '../protocol/types.ts';
 import type { ApiClient } from './api.ts';
 import type { Clock } from './events.ts';
+import type {
+  createEpisodeProgress,
+  EpisodeProgressRun,
+} from './episode-progress.ts';
 import {
   createPlaybackFocus,
   createPlaybackLeadership,
@@ -112,6 +116,7 @@ export function createLocalPlayer(ports: {
   api: ApiClient;
   saved: ReturnType<typeof createSavedQueue>;
   reporter: ReturnType<typeof createPlaybackReporter>;
+  progress: ReturnType<typeof createEpisodeProgress>;
   audio: AudioPort;
   radioStream: Radio['stream'];
   supportsAudio(mime: string): boolean;
@@ -155,13 +160,18 @@ export function createLocalPlayer(ports: {
   // Standalone media temporarily owns audio, never the saved song selection.
   type StandaloneSource =
     | { kind: 'station'; station: RadioStation }
-    | { kind: 'episode'; episode: Episode; podcast: Podcast };
+    | {
+      kind: 'episode';
+      episode: Episode;
+      podcast: Pick<Podcast, 'id' | 'title'>;
+    };
   let alone: { source: StandaloneSource } | undefined;
   let media: { url: string; direct: boolean; offset: number } | undefined;
   let operation: AbortController | undefined;
   let intent = 0;
   let reads = new Map<string, Promise<Song>>();
   let cancelSave: (() => void) | undefined;
+  let episodeRun: EpisodeProgressRun | undefined;
   let shuffle: ShuffleProgress = { history: [], visited: new Set() };
 
   function applies(at = lifetime) {
@@ -283,13 +293,20 @@ export function createLocalPlayer(ports: {
       void reporter.report(active.songId, state, position);
     }
   }
-  function cancelOperation() {
+  function cancelRead() {
     operation?.abort();
     operation = undefined;
+  }
+  function cancelOperation() {
+    cancelRead();
     cancelSave?.();
     cancelSave = undefined;
   }
-  function stop(keepalive = false) {
+  function stop(keepalive = false, preserveEpisode = false) {
+    if (!preserveEpisode) {
+      episodeRun?.takeover();
+      episodeRun = undefined;
+    }
     cancelOperation();
     const at = position();
     audio.clear();
@@ -336,6 +353,7 @@ export function createLocalPlayer(ports: {
   });
 
   function reset() {
+    ports.progress.reset();
     lifetime?.abort();
     lifetime = undefined;
     leadership?.close();
@@ -582,8 +600,9 @@ export function createLocalPlayer(ports: {
 
   async function playEpisode(
     episode: Episode,
-    podcast: Podcast,
+    podcast: Pick<Podcast, 'id' | 'title'>,
     positionMs = 0,
+    resume = false,
   ) {
     if (!episode.streamUrl) {
       throw new Error('The episode has no downloaded copy.');
@@ -599,7 +618,7 @@ export function createLocalPlayer(ports: {
           ports.reportError,
         );
       }
-      void stop();
+      void stop(false, resume);
       handoff.source = { kind: 'episode', episode, podcast };
       alone = handoff;
       audio.prepareGain(false);
@@ -649,7 +668,11 @@ export function createLocalPlayer(ports: {
         } catch (error) {
           throw episodePlaybackFailure(error);
         }
-        if (owns()) update({ state: 'playing' });
+        if (owns()) {
+          update({ state: 'playing' });
+          episodeRun ??= ports.progress.start(episode, position(), position);
+          episodeRun.playing();
+        }
       } catch (error) {
         if (owns()) {
           void stop();
@@ -675,6 +698,7 @@ export function createLocalPlayer(ports: {
     }
     if (alone?.source.kind === 'episode') {
       const at = position();
+      episodeRun?.pause();
       cancelOperation();
       audio.pause();
       update({ state: 'paused', positionMs: at });
@@ -816,8 +840,16 @@ export function createLocalPlayer(ports: {
       if (alone) {
         if (command === 'play' && store.state.player?.state !== 'playing') {
           const source = alone.source;
-          if (source.kind === 'station') await playLive(source.station);
-          else await playEpisode(source.episode, source.podcast, position());
+          if (source.kind === 'station') {
+            await playLive(source.station);
+          } else {
+            await playEpisode(
+              source.episode,
+              source.podcast,
+              position(),
+              true,
+            );
+          }
         }
         return;
       }
@@ -855,6 +887,10 @@ export function createLocalPlayer(ports: {
         return;
       }
       update({ positionMs: position() });
+      if (alone?.source.kind === 'episode') {
+        episodeRun?.seek(position());
+        if (store.state.player?.state !== 'playing') episodeRun?.pause();
+      }
       const state = store.state.player?.state;
       if (state === 'playing' || state === 'paused') report(state);
       if (state !== 'playing') await persist(true);
@@ -863,6 +899,7 @@ export function createLocalPlayer(ports: {
 
   function pageHide(keepalive = true) {
     intent++;
+    ports.progress.close();
     const persistence = election?.held ? persist(true, keepalive) : undefined;
     const stopping = stop(keepalive);
     releaseAudio();
@@ -889,6 +926,7 @@ export function createLocalPlayer(ports: {
     if (alone?.source.kind === 'episode') {
       if (operation) return;
       intent++;
+      if (event === 'ended') episodeRun?.end();
       void stop();
       releaseAudio();
       if (event === 'ended') {
@@ -1179,14 +1217,21 @@ export function createLocalPlayer(ports: {
     },
     async playEpisode(
       episode: Episode,
-      podcast: Podcast,
+      podcast: Pick<Podcast, 'id' | 'title'>,
       signal?: AbortSignal,
+      fresh = false,
     ) {
       const at = lifetime;
       if (!applies(at) || signal?.aborted) return;
+      if (
+        alone?.source.kind === 'episode' &&
+        alone.source.episode.id === episode.id
+      ) return command('play');
       const requested = ++intent;
       ports.onPlaybackIntent?.(localPlayerId);
-      cancelOperation();
+      // Admission may fail while the outgoing source keeps playing. Retire
+      // its probe, not its ongoing saved-song checkpoint timer.
+      cancelRead();
       const combined = signal
         ? AbortSignal.any([signal, at!.signal])
         : at!.signal;
@@ -1194,9 +1239,34 @@ export function createLocalPlayer(ports: {
       // Retire that operation, then claim its slot; never silently drop Play.
       await idle(combined);
       if (!isIntent(at, requested) || combined.aborted) return;
-      return run(() => playEpisode(episode, podcast));
+      return run(async () => {
+        const read = operation = new AbortController();
+        let selection: { episode: Episode; positionMs: number } | undefined;
+        try {
+          selection = await ports.progress.prepare(
+            episode,
+            AbortSignal.any([combined, read.signal]),
+            fresh,
+          );
+        } catch (error) {
+          if (
+            isIntent(at, requested) && !read.signal.aborted && !combined.aborted
+          ) {
+            throw error;
+          }
+        } finally {
+          if (operation === read) operation = undefined;
+        }
+        if (
+          selection && isIntent(at, requested) &&
+          !read.signal.aborted && !combined.aborted
+        ) {
+          await playEpisode(selection.episode, podcast, selection.positionMs);
+        }
+      });
     },
     pageHide,
+    pageHidden: () => ports.progress.hidden(),
     acquireVideo: (current: () => boolean) =>
       video?.acquire(current) ?? Promise.resolve(false),
     releaseVideo: () => video?.release(),
