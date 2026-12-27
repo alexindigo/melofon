@@ -30,11 +30,24 @@ export function createEpisodePlayback(ports: {
     waiting: boolean;
     reading: boolean;
     dirty: boolean;
-    admission: Promise<void>;
   }
   const pending = new Map<string, Pending>();
+  const admissions = new Map<string, Set<Promise<void>>>();
   const store = (ports.factory ?? createState)({ episodes: new Set<string>() });
 
+  function downloadAdmission(id: string) {
+    // Download lifetime is independent of the player's replaceable Play intent.
+    const request = ports.download(id, new AbortController().signal);
+    const requests = admissions.get(id) ?? new Set<Promise<void>>();
+    admissions.set(id, requests);
+    requests.add(request);
+    function retire() {
+      requests.delete(request);
+      if (requests.size === 0) admissions.delete(id);
+    }
+    void request.then(retire, retire);
+    return request;
+  }
   function publish() {
     store.update({
       episodes: new Set([...pending.values()].map(({ episode }) => episode.id)),
@@ -52,15 +65,13 @@ export function createEpisodePlayback(ports: {
     publish();
   }
   function cancelEpisode(id: string) {
-    const admissions: Promise<void>[] = [];
     for (const operation of pending.values()) {
       if (operation.episode.id === id) {
-        admissions.push(operation.admission);
         cancelPlayer(operation.target.id);
       }
     }
     // A DELETE must follow the POST's acknowledgement, not race its admission.
-    return Promise.allSettled(admissions).then(() => {});
+    return Promise.allSettled([...(admissions.get(id) ?? [])]).then(() => {});
   }
   function reset() {
     for (const id of pending.keys()) cancelPlayer(id);
@@ -136,7 +147,6 @@ export function createEpisodePlayback(ports: {
       waiting: false,
       reading: false,
       dirty: false,
-      admission: Promise.resolve(),
     };
     pending.set(target.id, operation);
     publish();
@@ -149,11 +159,7 @@ export function createEpisodePlayback(ports: {
       if (episode.status !== 'downloading') {
         // Withdrawing Play does not cancel the download. Its API/session owner
         // still owns this request until it is acknowledged.
-        operation.admission = ports.download(
-          episode.id,
-          new AbortController().signal,
-        );
-        await operation.admission;
+        await downloadAdmission(episode.id);
       }
       if (!owns(operation)) return;
       operation.waiting = true;

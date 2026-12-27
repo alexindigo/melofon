@@ -2,6 +2,7 @@ import { assertEquals } from '@std/assert';
 import {
   createEpisodeActions,
   episodeMenuPolicy,
+  episodePlayDisabled,
   episodeProgressText,
 } from '../web/src/client/episode-actions.ts';
 import type { PlaybackTarget } from '../web/src/protocol/playback.ts';
@@ -25,6 +26,23 @@ const episode: Episode = {
   streamUrl: '/copy',
   progress: { positionMs: 10000, isPlayed: false, changedAtMs: 1 },
 };
+
+for (const kind of ['local', 'household'] as const) {
+  Deno.test(`episode Play disabled policy combines row removal and ${kind} busy state`, () => {
+    const f = fixture();
+    for (const removing of [false, true]) {
+      for (const busy of [false, true]) {
+        assertEquals(
+          episodePlayDisabled(removing, {
+            kind,
+            state: { ...f.state, busy },
+          }),
+          removing || (kind === 'local' && busy),
+        );
+      }
+    }
+  });
+}
 
 for (
   const [name, row, text, startOver, mark] of [

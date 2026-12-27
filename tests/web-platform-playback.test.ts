@@ -11,6 +11,67 @@ async function loadAdapter<T>(file: string): Promise<T> {
   );
 }
 
+for (const next of ['song', 'station', 'unknown', 'same episode', 'empty']) {
+  Deno.test(`Web media session clears episode position for ${next}`, async () => {
+    const positions: unknown[][] = [];
+    const session = {
+      setActionHandler() {},
+      setPositionState(...values: unknown[]) {
+        positions.push(values);
+      },
+    };
+    const { createMediaSession } = await loadAdapter<{
+      createMediaSession(session: unknown, ports: unknown): (
+        player: PlaybackDetails | null,
+        art: Artwork | null,
+      ) => void;
+    }>('media-session');
+    const ports = { command() {}, seek() {}, position: () => 12000 };
+    const sync = createMediaSession(session, ports);
+    const episode = {
+      state: 'playing',
+      durationMs: 90000,
+      current: {
+        kind: 'episode',
+        episode: { id: 'one', title: 'Pilot' },
+      },
+    } as PlaybackDetails;
+    sync(episode, null);
+    assertEquals(positions, [[{
+      duration: 90,
+      position: 12,
+      playbackRate: 1,
+    }]]);
+    const replacement = next === 'empty' ? null : next === 'song'
+      ? {
+        ...episode,
+        current: { kind: 'song', song: { id: 'song', label: 'Song' } },
+      } as PlaybackDetails
+      : next === 'station'
+      ? {
+        ...episode,
+        current: { kind: 'station', media: { title: 'Station' } },
+      } as PlaybackDetails
+      : next === 'unknown'
+      ? {
+        ...episode,
+        durationMs: 0,
+        current: {
+          kind: 'episode',
+          episode: { id: 'two', title: 'Unknown length' },
+        },
+      } as PlaybackDetails
+      : Object.assign(episode, { durationMs: 0 });
+    sync(replacement, null);
+    assertEquals(positions[1], []);
+    // Position publication is optional, including the clearing transition.
+    const optional = createMediaSession({ setActionHandler() {} }, ports);
+    optional(episode, null);
+    optional(replacement, null);
+    optional(null, null);
+  });
+}
+
 Deno.test('Web audio restores user volume when disabling fallback ReplayGain', async () => {
   const element = { volume: 1, addEventListener() {} };
   const document = {

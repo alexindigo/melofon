@@ -1,6 +1,9 @@
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { durationText } from '../../client/library-display.ts';
-import { episodeProgressText } from '../../client/episode-actions.ts';
+import {
+  episodePlayDisabled,
+  episodeProgressText,
+} from '../../client/episode-actions.ts';
 import { episodeStatus } from '../../client/podcasts.ts';
 import type { Episode, Podcast } from '../../protocol/types.ts';
 import { CollectionDialog } from '../components/CollectionDialog.tsx';
@@ -88,8 +91,7 @@ function EpisodeRow(props: { episode: Episode; podcast: Podcast }) {
           <Button
             class='station-play'
             aria-label={`Play ${title()}`}
-            disabled={app.playback().kind === 'local' &&
-              app.playback().state.busy}
+            disabled={episodePlayDisabled(busy(), app.playback())}
             onClick={() =>
               void app.episodePlayback.play(props.episode, props.podcast)}
           >

@@ -1522,6 +1522,86 @@ async function progressPlay(page: Browser, episode: Episode, offset: number) {
   })()`);
 }
 
+for (const mount of ['', prefix]) {
+  Deno.test(
+    {
+      name:
+        `WebUI browser: C3 held episode removal disables row Play at ${mount}/`,
+      ignore,
+    },
+    () =>
+      progressBrowserFixture(
+        mount,
+        async ({ page, api, podcast, episodes }) => {
+          await progressDetail(page, podcast);
+          for (const [index, target] of ['household', 'local'].entries()) {
+            const episode = episodes[index];
+            const row = `.episode-row:has(button[aria-label=${
+              q(`Play ${episode.title}`)
+            }])`;
+            const play = `${row} button[aria-label=${
+              q(`Play ${episode.title}`)
+            }]`;
+            const other = `button[aria-label=${
+              q(`Play ${episodes[2].title}`)
+            }]`;
+            const path = `${api}/podcast-episodes/${episode.id}`;
+            await page.evaluate(`{
+          const nativeFetch=window.fetch;
+          window.removalHeld=false;
+          window.fetch=async function heldEpisodeRemoval(input,options) {
+            const path=new URL(typeof input==='string'?input:input.url,location.href).pathname;
+            if (path===${q(`${path}/download`)} && options?.method==='DELETE') {
+              window.removalHeld=true;
+              await new Promise(resolve=>window.releaseRemoval=resolve);
+            }
+            return nativeFetch(input,options);
+          };
+        }`);
+            try {
+              await button(page, row, 'Remove download');
+              await page.poll('window.removalHeld');
+              assertEquals(
+                await page.evaluate(`({
+              play:document.querySelector(${q(play)})?.disabled,
+              remove:[...document.querySelectorAll(${q(`${row} button`)})]
+                .find(b=>b.textContent.trim()==='Remove download')?.disabled,
+              other:document.querySelector(${q(other)})?.disabled
+            })`),
+                { play: true, remove: true, other: false },
+                `${target} held DELETE gates only its row`,
+              );
+            } finally {
+              await page.evaluate('window.releaseRemoval?.()');
+            }
+            await page.poll(
+              `fetch(${
+                q(path)
+              }).then(r=>r.json()).then(d=>d.episode.status==='deleted')`,
+            );
+            await page.poll(
+              `document.querySelector(${q(play)})?.disabled===false &&
+          [...document.querySelectorAll(${q(`${row} button`)})]
+            .some(b=>b.textContent.trim()==='Download' && !b.disabled)`,
+            );
+            if (target === 'household') await progressLocal(page);
+            await progressPlay(page, episode, 0);
+            await page.poll(
+              `fetch(${
+                q(path)
+              }).then(r=>r.json()).then(d=>d.episode.status==='completed')`,
+            );
+            await progressPause(page);
+          }
+          console.log(
+            'C3 consumer: held DELETE disables own Play/removal for both targets, unrelated row stays enabled, real download-first audio resumes',
+            mount || '/',
+          );
+        },
+      ),
+  );
+}
+
 async function progressPause(page: Browser) {
   await click(page, '.playback-bar button[aria-label="Pause"]');
   await page.poll(`document.querySelector('audio')?.paused`);

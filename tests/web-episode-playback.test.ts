@@ -134,6 +134,115 @@ Deno.test('pending Play is player-bound and cancellation waits for download admi
   pending.dispose();
 });
 
+function admissionFixture() {
+  const f = playbackFixture();
+  let player = 'local';
+  const admissions: {
+    id: string;
+    signal: AbortSignal;
+    hold: ReturnType<typeof Promise.withResolvers<void>>;
+  }[] = [];
+  const played: string[] = [];
+  const errors: unknown[] = [];
+  const pending = createEpisodePlayback({
+    events: f.events,
+    capture: () => ({
+      id: player,
+      play(value) {
+        played.push(value.id);
+        return Promise.resolve();
+      },
+    }),
+    download(id, signal) {
+      const hold = Promise.withResolvers<void>();
+      admissions.push({ id, signal, hold });
+      return hold.promise;
+    },
+    read: (id) => Promise.resolve(episode(id, 'completed')),
+    reportError: (error) => errors.push(error),
+  });
+  return {
+    pending,
+    admissions,
+    played,
+    errors,
+    player(id: string) {
+      player = id;
+    },
+  };
+}
+
+Deno.test('episode admission barrier waits for withdrawn A/B/A requests before DELETE', async () => {
+  const f = admissionFixture();
+  const requests = [
+    f.pending.play(episode('A'), podcast),
+    f.pending.play(episode('B'), podcast),
+    f.pending.play(episode('A'), podcast),
+  ];
+  let deleted = false;
+  const cancel = f.pending.cancelEpisode('A').then(() => deleted = true);
+  try {
+    f.admissions[2].hold.resolve();
+    await requests[2];
+    await settled();
+    assertEquals(deleted, false);
+    assertEquals(f.played, []);
+    assertEquals(f.admissions.map(({ signal }) => signal.aborted), [
+      false,
+      false,
+      false,
+    ]);
+    f.admissions[0].hold.resolve();
+    await cancel;
+    assertEquals(deleted, true);
+    assertEquals(f.played, []);
+    // B is unrelated and can remain unsettled after A's DELETE barrier.
+    f.pending.reset();
+  } finally {
+    f.pending.dispose();
+    for (const { hold } of f.admissions) hold.resolve();
+    await Promise.all([...requests, cancel]);
+  }
+});
+
+for (const withdrawal of ['replacement', 'cancelPlayer', 'reset'] as const) {
+  Deno.test(`episode admission barrier retains rejected old requests after ${withdrawal}`, async () => {
+    const f = admissionFixture();
+    const first = f.pending.play(episode('A'), podcast);
+    if (withdrawal === 'replacement') {
+      await f.pending.play(episode('ready', 'completed'), podcast);
+    } else if (withdrawal === 'cancelPlayer') f.pending.cancelPlayer('local');
+    else f.pending.reset();
+    f.player('household');
+    const second = f.pending.play(episode('A'), podcast);
+    f.player('other');
+    const unrelated = f.pending.play(episode('B'), podcast);
+    // No current A intent may remain, but both A admissions still belong to A.
+    f.pending.cancelPlayer('household');
+    let deleted = false;
+    const cancel = f.pending.cancelEpisode('A').then(() => deleted = true);
+    try {
+      f.admissions[1].hold.resolve();
+      await second;
+      await settled();
+      assertEquals(deleted, false);
+      f.admissions[0].hold.reject(new Error('old admission rejected'));
+      await Promise.all([first, cancel]);
+      assertEquals(deleted, true);
+      assertEquals(f.errors, []);
+      assertEquals(f.played, withdrawal === 'replacement' ? ['ready'] : []);
+      // No current A intent and no unsettled A request remains.
+      await f.pending.cancelEpisode('A');
+      f.pending.reset();
+      assertEquals(f.admissions.every(({ signal }) => !signal.aborted), true);
+    } finally {
+      f.pending.dispose();
+      for (const { hold } of f.admissions) hold.resolve();
+      await Promise.all([first, second, unrelated, cancel]);
+    }
+  });
+}
+
 Deno.test('episode Play uses a downloaded copy immediately or joins an existing download', async () => {
   const f = fixture();
   await f.pending.play(episode('ready', 'completed'), podcast);

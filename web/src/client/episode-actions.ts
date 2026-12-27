@@ -10,6 +10,13 @@ export interface EpisodeMenuOptions {
   row: boolean;
 }
 
+export function episodePlayDisabled(
+  removing: boolean,
+  target: Pick<PlaybackTarget, 'kind' | 'state'>,
+): boolean {
+  return removing || (target.kind === 'local' && target.state.busy);
+}
+
 export function episodeProgressText(episode: Episode): string {
   if (episode.progress?.isPlayed) return 'Played';
   if (
