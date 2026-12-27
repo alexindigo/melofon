@@ -2275,7 +2275,8 @@ from server player control and from fetching media. Send JSON:
 | `recordListen` | boolean                                                        | Default true. Set false on stop to prevent recording that listen.   |
 
 200 `{"accepted":true}`. Emits `now-playing` to all signed-in users.
-Unknown song returns `not_found`. An older run, duplicate or out-of-order
+Unknown song returns `not_found`; a previously scanned song hidden from the catalog is accepted when this login/run retains its length or the reported position is at least 240 seconds, otherwise it still returns 404 `not_found`.
+An older run, duplicate or out-of-order
 sequence, song change within a run, or report for a stopped or expired
 run returns `playback_conflict`. Stop requires a matching active run;
 use a larger `run` to resume reporting after expiry or to change songs.

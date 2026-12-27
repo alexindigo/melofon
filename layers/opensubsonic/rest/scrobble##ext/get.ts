@@ -3,7 +3,8 @@
 // `true`, `on` or `1` in any case (Navidrome's req.Bool); every other value
 // is a now-playing notification.
 // A submission is append-only: one listens row per known id (never a
-// play_count update; never from stream); ids outside the catalog are skipped
+// play_count update; never from stream); ids neither current nor retained in
+// a configured library are skipped
 // and the answer is still ok. When `time` values are sent, there must be one
 // per id (Navidrome: code 0 otherwise).
 // A now-playing notification is one core command — playback.reportPlayback

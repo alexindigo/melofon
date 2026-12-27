@@ -53,7 +53,7 @@ Deno.test('reading effective shuffle method does not change the player', async (
 function emptyReports(): NowPlaying {
   return {
     set: () => Promise.resolve(),
-    report: () => Promise.resolve(),
+    report: () => Promise.resolve(true),
     reportSession: () => Promise.resolve(false),
     clearByStreamId: () => Promise.resolve(false),
     list: () => Promise.resolve([]),
@@ -227,7 +227,7 @@ Deno.test('household close joins a held song lookup and fences every report entr
       ...emptyReports(),
       report: () => {
         writes++;
-        return Promise.resolve();
+        return Promise.resolve(true);
       },
     },
     library: {

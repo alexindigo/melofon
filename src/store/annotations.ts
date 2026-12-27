@@ -1,6 +1,7 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { requireUserId } from './users.ts';
 import { folderMembership } from './catalog-sql.ts';
+import { knownSongPredicate } from './known-song.ts';
 
 export type TargetType = 'song' | 'album' | 'artist';
 
@@ -170,7 +171,9 @@ export function createAnnotationsStore(engine: Engine) {
     ): Promise<CurrentAnnotation | null> {
       return atomic(engine, async (q) => {
         const target = await q.all(
-          `SELECT 1 FROM ${targetTables[type]} WHERE id = ${esc(targetId)}`,
+          type === 'song' && 'isStarred' in change
+            ? `SELECT 1 WHERE ${knownSongPredicate(esc(targetId))}`
+            : `SELECT 1 FROM ${targetTables[type]} WHERE id = ${esc(targetId)}`,
         );
         if (target.length === 0) return null;
         if ('isStarred' in change) {
@@ -188,7 +191,11 @@ export function createAnnotationsStore(engine: Engine) {
           { starredAtMs: null, rating: null };
       });
     },
-    classify(username: string, targetId: string): Promise<TargetType | null> {
+    classify(
+      username: string,
+      targetId: string,
+      includeHiddenSong = false,
+    ): Promise<TargetType | null> {
       return atomic(engine, async (q) => {
         await requireUserId(q, username);
         const id = esc(targetId);
@@ -196,7 +203,11 @@ export function createAnnotationsStore(engine: Engine) {
           `SELECT CASE
          WHEN EXISTS (SELECT 1 FROM artists WHERE id = ${id}) THEN 'artist'
          WHEN EXISTS (SELECT 1 FROM albums WHERE id = ${id}) THEN 'album'
-         WHEN EXISTS (SELECT 1 FROM files WHERE id = ${id}) THEN 'song'
+          WHEN ${
+            includeHiddenSong
+              ? knownSongPredicate(id)
+              : `EXISTS (SELECT 1 FROM files WHERE id = ${id})`
+          } THEN 'song'
        END AS kind`,
         );
         return rows[0]?.kind ?? null;

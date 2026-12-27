@@ -56,7 +56,7 @@ for (const phase of phases) {
     const outputs = createOutputs({ notify });
     const nowPlaying: NowPlaying = {
       set: () => Promise.resolve(),
-      report: () => Promise.resolve(),
+      report: () => Promise.resolve(true),
       reportSession: () => Promise.resolve(false),
       clearByStreamId: () => Promise.resolve(false),
       list: () => Promise.resolve([]),

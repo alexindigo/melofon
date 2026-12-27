@@ -2,6 +2,7 @@
 import type { Store } from './store/index.ts';
 import type { NativeReport, NowPlayingRow } from './store/nowplaying.ts';
 import { createState, type State } from './state.ts';
+import { LibraryError } from './library-errors.ts';
 export type { NowPlayingRow } from './store/nowplaying.ts';
 
 export interface PlaybackReport {
@@ -23,15 +24,18 @@ export interface SessionPlaybackReport extends NativeReport {
   ignoreScrobble: boolean;
 }
 
-function eligibleListen(
+export function eligibleListen(
   report: { ignoreScrobble: boolean; positionMs: number },
   durationMs: number | null,
   source: PlaybackReport['source'],
   playedAtMs: number,
+  hidden = false,
 ) {
-  return !report.ignoreScrobble && durationMs !== null && durationMs > 0 &&
-      report.positionMs >= Math.min(durationMs / 2, 240000)
-    ? { source, durationMs, playedAtMs }
+  return !report.ignoreScrobble &&
+      (durationMs === null ? hidden : durationMs > 0) &&
+      report.positionMs >=
+        (durationMs === null ? 240000 : Math.min(durationMs / 2, 240000))
+    ? { source, ...(durationMs === null ? {} : { durationMs }), playedAtMs }
     : undefined;
 }
 
@@ -44,10 +48,14 @@ export interface NowPlaying {
     positionMs?: number,
     durationMs?: number | null,
   ): Promise<void>;
-  report(report: PlaybackReport, durationMs: number | null): Promise<void>;
+  /** False refuses an unknown song without recording or announcing it. */
+  report(
+    report: PlaybackReport,
+    durationMs: number | null | undefined,
+  ): Promise<boolean>;
   reportSession(
     report: SessionPlaybackReport,
-    durationMs: number | null,
+    durationMs: number | null | undefined,
   ): Promise<boolean>;
   clearByStreamId(streamId: string): Promise<boolean>;
   list(): Promise<(NowPlayingRow & { positionAtMs: number })[]>;
@@ -75,6 +83,29 @@ export function createNowPlaying(store: Store, options: {
     pausedBeforeMs: at -
       (await state.getTyped('playback.pausedSessionMinutes') as number) * 60000,
   });
+  async function reportLength(
+    report: PlaybackReport | SessionPlaybackReport,
+    durationMs: number | null | undefined,
+    at: number,
+  ): Promise<{ durationMs: number | null; hidden: boolean } | null> {
+    // undefined means no catalog row; null is a current song with unknown length.
+    if (durationMs !== undefined) return { durationMs, hidden: false };
+    const facts = await store.nowPlaying.reportFacts(report, await expiry(at));
+    if (!facts) return null;
+    if (
+      facts.durationMs === null &&
+      !eligibleListen(
+        { ...report, ignoreScrobble: false },
+        null,
+        'melofon',
+        at,
+        true,
+      )
+    ) {
+      return null;
+    }
+    return { ...facts, hidden: true };
+  }
   return {
     set(username, client, trackId, streamId, positionMs, durationMs) {
       return store.nowPlaying.set(
@@ -97,15 +128,18 @@ export function createNowPlaying(store: Store, options: {
         throw new Error('Invalid playback report source');
       }
       const at = now();
+      const facts = await reportLength(report, durationMs, at);
+      if (!facts) return false;
+      durationMs = facts.durationMs;
       if (report.state === 'stopped') {
         await store.nowPlaying.finish(
           report.username,
           report.client,
           report.trackId,
           await expiry(at),
-          eligibleListen(report, durationMs, report.source, at),
+          eligibleListen(report, durationMs, report.source, at, facts.hidden),
         );
-        return;
+        return true;
       }
       await store.nowPlaying.set(
         report.username,
@@ -122,6 +156,7 @@ export function createNowPlaying(store: Store, options: {
         },
         await expiry(at),
       );
+      return true;
     },
     async reportSession(report, durationMs) {
       if (
@@ -135,6 +170,9 @@ export function createNowPlaying(store: Store, options: {
         typeof report.sessionId !== 'string'
       ) throw new Error('Invalid session playback report');
       const at = now();
+      const facts = await reportLength(report, durationMs, at);
+      if (!facts) throw new LibraryError('not_found', 'Song not found');
+      durationMs = facts.durationMs;
       return store.nowPlaying.reportSession(
         report,
         {
@@ -144,7 +182,7 @@ export function createNowPlaying(store: Store, options: {
         },
         await expiry(at),
         report.state === 'stopped'
-          ? eligibleListen(report, durationMs, 'melofon', at)
+          ? eligibleListen(report, durationMs, 'melofon', at, facts.hidden)
           : undefined,
       );
     },

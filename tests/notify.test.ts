@@ -117,7 +117,7 @@ Deno.test('playback commands emit: engine → player/options/volume/queue', () =
     player,
     nowPlaying: {
       set: () => Promise.resolve(),
-      report: () => Promise.resolve(),
+      report: () => Promise.resolve(true),
       clearByStreamId: () => Promise.resolve(true),
       list: () => Promise.resolve([]),
       expire: () => Promise.resolve(false),
@@ -207,7 +207,7 @@ Deno.test('household invalidations follow selected speaker facts and commander i
     outputs,
     nowPlaying: {
       set: () => Promise.resolve(),
-      report: () => Promise.resolve(),
+      report: () => Promise.resolve(true),
       clearByStreamId: () => Promise.resolve(false),
       list: () => Promise.resolve([]),
       expire: () => Promise.resolve(false),
@@ -281,7 +281,7 @@ Deno.test('playback expiry emits only after success, shares in-flight work and c
     notify,
     nowPlaying: {
       set: () => Promise.resolve(),
-      report: () => Promise.resolve(),
+      report: () => Promise.resolve(true),
       clearByStreamId: () => Promise.resolve(false),
       list: () => Promise.resolve([]),
       reportSession: () => Promise.resolve(false),

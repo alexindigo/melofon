@@ -29,8 +29,8 @@ export interface Annotation {
     targetId: string,
     change: AnnotationChange,
   ): Promise<{ annotation: CurrentAnnotation; play: Play } | null>;
-  /** Appends a star (a like) for a catalog id, even if already starred.
-   * false (nothing written) when the id is no artist, album or song. */
+  /** Appends a star (a like), even if already starred. Songs also qualify by
+   * retained identity in a configured library; albums/artists must be current. */
   star(username: string, targetId: string): Promise<boolean>;
   /** Appends an unstar. An id that left the catalog keeps the type of the
    * user's latest event for it; false (nothing written) when it has none. */
@@ -89,13 +89,13 @@ export function createAnnotation(store: Store, notify?: Notify): Annotation {
       return { annotation, play: plays[key][targetId] };
     },
     async star(username, targetId) {
-      const type = await store.annotations.classify(username, targetId);
+      const type = await store.annotations.classify(username, targetId, true);
       if (type === null) return false;
       await store.annotations.appendStarEvent(username, targetId, type, 'star');
       return true;
     },
     async unstar(username, targetId) {
-      let type = await store.annotations.classify(username, targetId);
+      let type = await store.annotations.classify(username, targetId, true);
       if (type === null) {
         type = await store.annotations.latestTargetType(username, targetId);
         if (type === null) return false;
