@@ -1933,9 +1933,13 @@ queue item. An empty queue does not start playback. Emits `players` (`state`).
 
 With `queue-play-entry` advertised, JSON `{entryId: string}` plays that queue
 entry from its beginning, whether the player was playing, paused or stopped,
-also if the entry is already current. With `podcast-progress`, an episode that
-is not current yet starts at the caller's saved place instead. The queue order
-does not change. With
+also if the entry is already current. With `podcast-progress`, a new episode
+selection starts at the caller's saved place instead (0 for no place or a played
+episode). This includes a known caller explicitly choosing the current episode
+when they are not its owner: ownership transfers, and the previous owner's place
+is saved only if playback moved. Choosing one's own current entry or choosing it
+as an unknown caller still restarts at 0. Ordinary controls do not take over
+another person's occurrence. The queue order does not change. With
 `melofon` and `random` shuffle, `previous` returns to the entry that was
 current; otherwise it follows the queue order as always. With `random` the entry
 is also taken out of the picks already drawn, unless the queue has fewer than

@@ -949,6 +949,7 @@ export function createPlayback(deps: {
       positionMs?: number;
       restore?: boolean;
       movement?: boolean;
+      explicitChoice?: boolean;
     },
   ): T | Promise<T> =>
     operations.runImmediate((operation) => {
@@ -966,15 +967,24 @@ export function createPlayback(deps: {
       const destinationOwner = selection && !selection.restore
         ? selectionOwner(selection.source)
         : ownerUserId;
-      function isNewOccurrence(item: PlannedOccurrence | undefined) {
+      function isNewOccurrence(
+        item: PlannedOccurrence | undefined,
+        currentEntryId = player.status().current?.id,
+      ) {
         return item && (item.kind === 'new' ||
-          item.entryId !== player.status().current?.id);
+          item.entryId !== currentEntryId ||
+          selection?.explicitChoice && destinationOwner !== null &&
+            destinationOwner !== ownerUserId &&
+            item.media.reference.kind === 'episode');
       }
-      const needsResume = activation && !selection?.restore &&
-        selection?.positionMs === undefined && !!deps.podcastProgress &&
+      const canResume = activation && !selection?.restore &&
+        selection?.positionMs === undefined && !!deps.podcastProgress;
+      const needsResume = () =>
+        canResume &&
         activationCandidates(player, activation).some((item) =>
           isNewOccurrence(item) && item.media.reference.kind === 'episode'
         );
+      const resumeAtAdmission = needsResume();
       let initialPosition: number | undefined;
       const originalCommit = commit;
       commit = (activate, prepareNew, fallbackId) => {
@@ -986,9 +996,15 @@ export function createPlayback(deps: {
           (added) => {
             const result = activate(added);
             const current = player.status();
+            const selected = current.current && {
+              kind: 'existing' as const,
+              entryId: current.current.id,
+              media: current.current,
+            };
             const changed = previous.current?.id !== current.current?.id ||
-              activation?.successor &&
-                current.generation !== previous.generation;
+              current.generation !== previous.generation &&
+                (activation?.successor ||
+                  isNewOccurrence(selected ?? undefined, previous.current?.id));
             if (changed) {
               captureProgress(outgoing);
               ownerUserId = current.current ? destinationOwner : null;
@@ -1006,7 +1022,7 @@ export function createPlayback(deps: {
             if (
               current.current &&
               (selection?.movement ||
-                (activation?.traversal === 'previous' ||
+                !changed && (activation?.traversal === 'previous' ||
                     activation?.traversal === 'entry') &&
                   current.current.id === previous.current?.id &&
                   current.generation !== previous.generation)
@@ -1119,7 +1135,7 @@ export function createPlayback(deps: {
         }
       }
       if (
-        (!starts || !deps.targets) && !needsResolution && !needsResume &&
+        (!starts || !deps.targets) && !needsResolution && !resumeAtAdmission &&
         !pendingBookmark
       ) {
         const reservation = reserveStart(starts);
@@ -1144,6 +1160,14 @@ export function createPlayback(deps: {
       command.signal.addEventListener('abort', abort, { once: true });
       pendingStart = command;
       if (activation?.traversal === 'entry') pendingEntryStart = command;
+      let preparedSelection:
+        | { entryId: number | undefined; ownerUserId: string | null }
+        | undefined;
+      function selectionIsPrepared() {
+        return !selection?.explicitChoice || preparedSelection &&
+            preparedSelection.entryId === player.status().current?.id &&
+            preparedSelection.ownerUserId === ownerUserId;
+      }
       const prepare = async () => {
         await pendingBookmark;
         if (!current() || controller.signal.aborted) throw cancelled();
@@ -1170,30 +1194,47 @@ export function createPlayback(deps: {
           }
         }
         const destination = selected?.media ?? candidate?.media;
-        if (
-          needsResume && selected !== null &&
-          isNewOccurrence(selected?.occurrence ?? candidate) &&
-          destination?.reference.kind === 'episode'
-        ) {
-          const outgoing = progressFacts();
-          initialPosition = outgoing?.userId === destinationOwner &&
-              outgoing.episodeId === destination.reference.id &&
-              await outgoing.movement.moved
-            ? await capturedResumePosition(outgoing)
-            : await deps.podcastProgress!.resumePosition(
-              destinationOwner,
-              destination.reference.id,
-            );
+        // Admitted native successors can promote while target preparation waits
+        // without superseding this command. Only occurrence/owner identity, not
+        // ordinary position movement, invalidates its personal resume decision.
+        while (true) {
+          if (!current() || controller.signal.aborted) throw cancelled();
+          preparedSelection = {
+            entryId: player.status().current?.id,
+            ownerUserId,
+          };
+          initialPosition = undefined;
+          if (
+            (selection?.explicitChoice ? canResume : resumeAtAdmission) &&
+            selected !== null &&
+            isNewOccurrence(selected?.occurrence ?? candidate) &&
+            destination?.reference.kind === 'episode'
+          ) {
+            const outgoing = progressFacts();
+            initialPosition = outgoing?.userId === destinationOwner &&
+                outgoing.episodeId === destination.reference.id &&
+                await outgoing.movement.moved
+              ? await capturedResumePosition(outgoing)
+              : await deps.podcastProgress!.resumePosition(
+                destinationOwner,
+                destination.reference.id,
+              );
+          }
+          if (!current() || controller.signal.aborted) throw cancelled();
+          if (starts && selected !== null) {
+            await deps.targets?.preparePlayback(controller.signal);
+          }
+          if (!current() || controller.signal.aborted) throw cancelled();
+          if (selectionIsPrepared()) return selected;
         }
-        if (starts && selected !== null) {
-          await deps.targets?.preparePlayback(controller.signal);
-        }
-        return selected;
       };
-      return prepare().then((selected) => {
+      const publish = (
+        selected: Awaited<ReturnType<typeof prepare>>,
+      ): T | Promise<T> => {
         if (
           controller.signal.aborted || !current()
         ) throw cancelled();
+        if (!selectionIsPrepared()) return prepare().then(publish);
         // A preparation plan refers to occurrences, not reusable ordinals. Queue
         // additions may publish during this await without cancelling the start.
         // Validate the original anchor before the command mutates anything; future
@@ -1249,7 +1290,8 @@ export function createPlayback(deps: {
           emit(['queue']);
         }
         return result;
-      }).catch((error) => {
+      };
+      return prepare().then(publish).catch((error) => {
         // Cancellation is an authority outcome, including aborts rejected by an
         // asynchronous source owner, never a failed restore to publish afterward.
         if (controller.signal.aborted || !current()) throw cancelled();
@@ -1869,7 +1911,7 @@ export function createPlayback(deps: {
         ? additionActivation(addition, opts)
         : undefined,
       submitted,
-      { source },
+      { source, explicitChoice: opts.playbackFromPosition !== undefined },
     );
     return result instanceof Promise
       ? result.then(afterMutation)
@@ -2663,7 +2705,7 @@ export function createPlayback(deps: {
           traversal: 'entry',
         }),
         undefined,
-        { source },
+        { source, explicitChoice: true },
       );
     },
     pause(source) {

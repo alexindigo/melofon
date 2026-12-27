@@ -274,6 +274,103 @@ test('Bob controls Alice 600000 without taking her entry or his 1500000', async 
   }
 });
 
+for (const moved of [false, true]) {
+  for (const row of ['place', 'none', 'played'] as const) {
+    test(`explicit current HTTP Bob ${row}, Alice moved=${moved}`, async () => {
+      const t = await controlFixture();
+      try {
+        const { alice, bob, f, aliceId, bobId } = t.graph, [id] = t.ids;
+        await alice(progressPath(id), 'PUT', { positionMs: 600000 });
+        if (row !== 'none') {
+          await bob(progressPath(id), 'PUT', {
+            positionMs: 900000,
+          });
+          if (row === 'played') {
+            await bob(progressPath(id), 'PUT', { isPlayed: true });
+          }
+        }
+        const bobBefore = await position(bob, id);
+        const { items } = await add(alice, [id]);
+        if (moved) t.advance(1234);
+        else await alice('/players/1/pause', 'POST', {});
+        await f.podcastProgress.drain();
+        await alice(progressPath(id), 'PUT', { positionMs: 2400000 });
+        const aliceBefore = await position(alice, id);
+        await bob('/players/1/play', 'POST', { entryId: items[0].entryId });
+        const playback = t.players.get(1), view = playback.playerView();
+        assertEquals(
+          playback.openSource(view.current!.id, view.generation)?.startMs,
+          row === 'place' ? 900000 : 0,
+        );
+        await t.drain();
+        assertEquals(
+          (await f.store.playback.loadPlayerState(1))?.ownerUserId,
+          bobId,
+        );
+        const aliceAfter = await position(alice, id);
+        if (moved) assertEquals(aliceAfter.positionMs, 601234);
+        else assertEquals(aliceAfter, aliceBefore);
+        assertEquals(await position(bob, id), bobBefore);
+        await bob(progressPath(id), 'PUT', { positionMs: 1800000 });
+        const newerBob = await position(bob, id);
+        await alice('/players/1/pause', 'POST', {});
+        await f.podcastProgress.drain();
+        assertEquals(await f.podcastProgress.get(bobId, id), newerBob);
+        assertEquals(await f.podcastProgress.get(aliceId, id), aliceAfter);
+      } finally {
+        await t.close();
+      }
+    });
+  }
+}
+
+test('native explicit current HTTP Bob selection reaches reader and receiver at his place', async () => {
+  const t = await episodeFixture([4410, 4410], [44100 * 3 + 77]);
+  try {
+    const { alice, bob, aliceId, bobId } = await people(t.f.server.f);
+    const [episode] = t.episodes;
+    const { podcastProgress, store } = t.f.server.f;
+    await alice(progressPath(episode.id), 'PUT', { positionMs: 500 });
+    await bob(progressPath(episode.id), 'PUT', { positionMs: 1500 });
+    // Keep the real queue current without allowing Alice's reader to start.
+    const { items } = await add(alice, [episode.id], 1, false);
+    const playback = t.f.players.get(1);
+    await playback.restore({
+      queue: playback.queueView().items,
+      version: playback.queueView().version,
+      currentIndex: 0,
+      positionMs: 500,
+      state: 'pause',
+      ownerUserId: aliceId,
+      repeat: 'off',
+      shuffle: false,
+      consume: false,
+    });
+    const starts: number[] = [];
+    const open = playback.openSource;
+    playback.openSource = function observePersonalStart(entryId, generation) {
+      const source = open(entryId, generation);
+      if (source) starts.push(source.startMs);
+      return source;
+    };
+    await bob('/players/1/play', 'POST', { entryId: items[0].entryId });
+    await t.stopped();
+    assert(starts.includes(1500), JSON.stringify(starts));
+    exact(t.played(), pcm(t.audio[0], 1500));
+    await podcastProgress.drain();
+    assertEquals((await position(alice, episode.id)).positionMs, 500);
+    assertEquals((await position(bob, episode.id)).isPlayed, true);
+    // Natural exhaustion clears owner; the last live snapshot was Bob's.
+    assertEquals(
+      (await store.podcastProgress.getMany(bobId, [episode.id]))[episode.id]
+        .isPlayed,
+      true,
+    );
+  } finally {
+    await t.close();
+  }
+});
+
 for (const sameUser of [false, true]) {
   test(`two live players retain independent positions (same user=${sameUser})`, async () => {
     const t = await controlFixture();

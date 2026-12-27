@@ -1122,7 +1122,7 @@ Deno.test("podcast playback: a chosen queue entry starts at the chooser's place,
     assertEquals(f.player.status().itemProgressMs, 1500000);
     assertEquals(f.saved().ownerUserId, f.b.userId);
     f.playback.pause(f.b);
-    await f.playback.playEntry(entries[1].id, f.a);
+    await f.playback.playEntry(entries[1].id, f.b);
     assertEquals(f.player.status().itemProgressMs, 0);
     assertEquals(f.saved().ownerUserId, f.b.userId, 'the same entry');
     await f.playback.close();
@@ -1130,6 +1130,487 @@ Deno.test("podcast playback: a chosen queue entry starts at the chooser's place,
     assertEquals((await f.progress.get(f.b.userId!, id))?.positionMs, 0);
     assertEquals((await f.progress.get(f.a.userId!, id))?.positionMs, 600000);
   } finally {
+    await f.close();
+  }
+});
+
+type ExplicitChoice = 'entry' | 'addition';
+function firstEpisode(f: Awaited<ReturnType<typeof fixture>>) {
+  const reference = f.media[0].reference;
+  assert(reference.kind === 'episode');
+  return reference.id;
+}
+function chooseCurrent(
+  f: Awaited<ReturnType<typeof fixture>>,
+  path: ExplicitChoice,
+  source?: CommandSource,
+) {
+  return path === 'entry'
+    ? f.playback.playEntry(f.player.status().current!.id, source)
+    : f.playback.queueAddSources([], {
+      play: true,
+      playbackFromPosition: 0,
+    }, source);
+}
+
+for (const moved of [false, true]) {
+  Deno.test(`podcast explicit current: nonempty addition selects Bob place, Alice moved=${moved}`, async () => {
+    const f = await fixture();
+    const id = firstEpisode(f);
+    try {
+      await f.progress.patch(f.a.userId!, id, { positionMs: 600000 });
+      await f.progress.patch(f.b.userId!, id, { positionMs: 900000 });
+      const bobBefore = await f.progress.get(f.b.userId!, id);
+      const [entry] = await f.playback.queueAddSources(
+        [f.media[0]],
+        { play: true },
+        f.a,
+      );
+      if (moved) f.advance(1234);
+      else {
+        f.playback.pause(f.a);
+        await f.progress.drain();
+      }
+      await f.progress.patch(f.a.userId!, id, { positionMs: 2400000 });
+      const aliceBefore = await f.progress.get(f.a.userId!, id);
+      const added = await f.playback.queueAddSources(
+        [f.media[1]],
+        { play: true, playbackFromPosition: 0 },
+        f.b,
+      );
+      assertEquals(added.length, 1);
+      assert(added[0].id !== entry.id);
+      assertEquals(added[0].reference, f.media[1].reference);
+      assertEquals(f.playback.queueView().items, [entry, added[0]]);
+      const view = f.player.status();
+      assertEquals(view.current?.id, entry.id);
+      assertEquals(f.saved().ownerUserId, f.b.userId);
+      assertEquals(
+        f.playback.openSource(entry.id, view.generation)?.startMs,
+        900000,
+      );
+      await f.progress.drain();
+      const aliceAfter = await f.progress.get(f.a.userId!, id);
+      if (moved) assertEquals(aliceAfter?.positionMs, 601234);
+      else assertEquals(aliceAfter, aliceBefore);
+      assertEquals(await f.progress.get(f.b.userId!, id), bobBefore);
+      await f.progress.patch(f.b.userId!, id, { positionMs: 1800000 });
+      const newerBob = await f.progress.get(f.b.userId!, id);
+      f.playback.pause(f.a);
+      await f.progress.drain();
+      assertEquals(await f.progress.get(f.b.userId!, id), newerBob);
+      assertEquals(await f.progress.get(f.a.userId!, id), aliceAfter);
+      // After real movement this occurrence belongs to Bob, not Alice.
+      await f.playback.play(f.a);
+      f.advance(1000);
+      f.playback.pause(f.a);
+      await f.progress.drain();
+      assertEquals((await f.progress.get(f.b.userId!, id))?.positionMs, 901000);
+      assertEquals(await f.progress.get(f.a.userId!, id), aliceAfter);
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+for (const path of ['entry', 'addition'] as const) {
+  Deno.test(`podcast explicit current: ${path} held native bookmark saves outgoing only once`, async () => {
+    const f = await fixture();
+    const release = Promise.withResolvers<void>();
+    const detach = f.playback.attachSink({
+      cutoff(mapping, _intent, commit) {
+        return release.promise.then(() =>
+          commit({
+            ...mapping,
+            nextEpoch: 2n,
+            admittedNs: 99n,
+            progress: {
+              ...mapping,
+              sourceFrames: 44100n,
+              capturedNs: 99n,
+              status: 'scheduled',
+              error: 'none',
+            },
+          })
+        );
+      },
+    });
+    let selecting: Promise<unknown> | undefined;
+    let newer: Promise<unknown> | undefined;
+    const id = firstEpisode(f);
+    try {
+      await f.progress.patch(f.a.userId!, id, { positionMs: 600000 });
+      await f.progress.patch(f.b.userId!, id, { positionMs: 900000 });
+      const [entry] = await f.playback.queueAddSources(
+        [f.media[0]],
+        { play: true },
+        f.a,
+      );
+      const source = f.playback.openSource(
+        entry.id,
+        f.player.status().generation,
+      )!;
+      assert(f.playback.bindSource(source, 1n, 1n));
+      f.playback.pause(f.a);
+      newer = f.progress.patch(f.a.userId!, id, { positionMs: 2400000 });
+      selecting = Promise.resolve(chooseCurrent(f, path, f.b));
+      release.resolve();
+      const expected = await newer;
+      await selecting;
+      await f.progress.drain();
+      assertEquals(await f.progress.get(f.a.userId!, id), expected);
+      assertEquals(f.saved().ownerUserId, f.b.userId);
+      assertEquals(
+        f.playback.openSource(entry.id, f.player.status().generation)?.startMs,
+        900000,
+      );
+    } finally {
+      release.resolve();
+      await newer;
+      await selecting?.catch(() => {});
+      detach();
+      await f.close();
+    }
+  });
+  for (const originallyCurrent of [false, true]) {
+    Deno.test(`podcast explicit current: ${path} live natural promotion reclassifies originallyCurrent=${originallyCurrent}`, async () => {
+      let hold = false;
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const f = await fixture({
+        hasPlaybackTarget: () => true,
+        async preparePlayback() {
+          if (hold) {
+            entered.resolve();
+            await release.promise;
+          }
+        },
+      });
+      let selecting: Promise<unknown> | undefined;
+      try {
+        const index = originallyCurrent ? 0 : 1;
+        const reference = f.media[index].reference;
+        assert(reference.kind === 'episode');
+        await f.progress.patch(f.a.userId!, reference.id, {
+          positionMs: 900000,
+        });
+        const entries = await f.playback.queueAddSources(
+          f.media,
+          { play: true },
+          f.a,
+        );
+        const first = f.playback.openSource(
+          entries[0].id,
+          f.player.status().generation,
+        )!;
+        const next = await f.playback.prepareNextSource(first);
+        assert(next.status === 'read');
+        assert(f.playback.admitSource(next.read));
+        hold = true;
+        selecting = Promise.resolve(
+          path === 'entry'
+            ? f.playback.playEntry(entries[index].id, f.a)
+            : f.playback.queueAddSources([], {
+              play: true,
+              playbackFromPosition: index,
+            }, f.a),
+        );
+        const cancelled = path === 'addition'
+          ? assertRejects(() => selecting!, Error, 'cancelled')
+          : undefined;
+        void cancelled?.catch(() => {});
+        await entered.promise;
+        assert(f.playback.reportSourceOutcome(first, 'eof'));
+        await f.playback.advanceEnded();
+        assertEquals(f.player.status().current?.id, entries[1].id);
+        if (originallyCurrent) {
+          // Completed Alice/one now has a fresh personal place from elsewhere.
+          await f.progress.drain();
+          await f.progress.patch(f.a.userId!, reference.id, {
+            positionMs: 1200000,
+          });
+        }
+        hold = false;
+        release.resolve();
+        if (cancelled) {
+          await cancelled;
+          assertEquals(f.player.status().current?.id, entries[1].id);
+          assertEquals(f.saved().ownerUserId, f.a.userId);
+          return;
+        }
+        await selecting;
+        assertEquals(f.player.status().current?.id, entries[index].id);
+        assertEquals(f.saved().ownerUserId, f.a.userId);
+        assertEquals(
+          f.playback.openSource(entries[index].id, f.player.status().generation)
+            ?.startMs,
+          originallyCurrent ? 1200000 : 0,
+        );
+      } finally {
+        release.resolve();
+        await selecting?.catch(() => {});
+        await f.close();
+      }
+    });
+  }
+  for (const moved of [false, true]) {
+    for (const row of ['place', 'none', 'played'] as const) {
+      Deno.test(`podcast explicit current: ${path} Bob ${row}, Alice moved=${moved}`, async () => {
+        const f = await fixture();
+        const id = firstEpisode(f);
+        try {
+          await f.progress.patch(f.a.userId!, id, { positionMs: 600000 });
+          if (row !== 'none') {
+            await f.progress.patch(f.b.userId!, id, {
+              positionMs: 900000,
+            });
+            if (row === 'played') {
+              await f.progress.patch(f.b.userId!, id, { isPlayed: true });
+            }
+          }
+          const bobBefore = await f.progress.get(f.b.userId!, id);
+          const [entry] = await f.playback.queueAddSources(
+            [f.media[0]],
+            { play: true },
+            f.a,
+          );
+          if (moved) f.advance(1234);
+          else {
+            f.playback.pause(f.a);
+            await f.progress.drain();
+          }
+          await f.progress.patch(f.a.userId!, id, { positionMs: 2400000 });
+          const aliceBefore = await f.progress.get(f.a.userId!, id);
+          await chooseCurrent(f, path, f.b);
+          const view = f.player.status();
+          assertEquals(view.current?.id, entry.id);
+          assertEquals(f.saved().ownerUserId, f.b.userId);
+          assertEquals(
+            f.playback.openSource(entry.id, view.generation)?.startMs,
+            row === 'place' ? 900000 : 0,
+          );
+          await f.progress.drain();
+          const aliceAfter = await f.progress.get(f.a.userId!, id);
+          if (moved) assertEquals(aliceAfter?.positionMs, 601234);
+          else assertEquals(aliceAfter, aliceBefore);
+          assertEquals(await f.progress.get(f.b.userId!, id), bobBefore);
+          // A personal selection is a baseline, not a same-entry restart.
+          await f.progress.patch(f.b.userId!, id, { positionMs: 1800000 });
+          const newerBob = await f.progress.get(f.b.userId!, id);
+          f.playback.pause(f.a);
+          await f.progress.drain();
+          assertEquals(await f.progress.get(f.b.userId!, id), newerBob);
+          assert(
+            !JSON.stringify(f.playback.queueView()).includes('ownerUserId'),
+          );
+        } finally {
+          await f.close();
+        }
+      });
+    }
+  }
+  for (const chooser of ['owner', 'unknown'] as const) {
+    Deno.test(`podcast explicit current: ${path} ${chooser} retains restart and owner`, async () => {
+      const f = await fixture();
+      const id = firstEpisode(f);
+      try {
+        await f.progress.patch(f.a.userId!, id, { positionMs: 600000 });
+        const [entry] = await f.playback.queueAddSources(
+          [f.media[0]],
+          { play: true },
+          f.a,
+        );
+        f.progress.resumePosition = () => {
+          throw new Error('same-owner/unknown restart must bypass lookup');
+        };
+        await chooseCurrent(f, path, chooser === 'owner' ? f.a : undefined);
+        assertEquals(f.saved().ownerUserId, f.a.userId);
+        assertEquals(
+          f.playback.openSource(entry.id, f.player.status().generation)
+            ?.startMs,
+          0,
+        );
+        f.playback.pause(f.b);
+        await f.progress.drain();
+        assertEquals((await f.progress.get(f.a.userId!, id))?.positionMs, 0);
+        assertEquals(await f.progress.get(f.b.userId!, id), null);
+      } finally {
+        await f.close();
+      }
+    });
+  }
+  Deno.test(`podcast explicit current: ${path} known chooser resumes unowned current`, async () => {
+    const f = await fixture();
+    const id = firstEpisode(f);
+    try {
+      await f.progress.patch(f.b.userId!, id, { positionMs: 900000 });
+      const [entry] = await f.playback.queueAddSources(
+        [f.media[0]],
+        { play: true },
+      );
+      f.advance(600000);
+      await chooseCurrent(f, path, f.b);
+      assertEquals(f.saved().ownerUserId, f.b.userId);
+      assertEquals(
+        f.playback.openSource(entry.id, f.player.status().generation)?.startMs,
+        900000,
+      );
+      await f.progress.drain();
+      assertEquals(await f.progress.get(f.a.userId!, id), null);
+    } finally {
+      await f.close();
+    }
+  });
+  for (const barrier of ['resume', 'targets'] as const) {
+    Deno.test(`podcast explicit current: ${path} held ${barrier} loses to live owner choice without late capture`, async () => {
+      let hold = false;
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const f = await fixture({
+        hasPlaybackTarget: () => true,
+        async preparePlayback() {
+          if (hold && barrier === 'targets') {
+            entered.resolve();
+            await release.promise;
+          }
+        },
+      });
+      const id = firstEpisode(f);
+      const resume = f.progress.resumePosition;
+      f.progress.resumePosition = async (...args) => {
+        if (hold && barrier === 'resume') {
+          entered.resolve();
+          await release.promise;
+        }
+        return await resume(...args);
+      };
+      let selecting: Promise<unknown> | undefined;
+      try {
+        await f.progress.patch(f.a.userId!, id, { positionMs: 600000 });
+        await f.progress.patch(f.b.userId!, id, { positionMs: 900000 });
+        await f.playback.queueAddSources([f.media[0]], { play: true }, f.a);
+        f.advance(1234);
+        hold = true;
+        selecting = Promise.resolve(chooseCurrent(f, path, f.b));
+        const rejected = assertRejects(() => selecting!, Error, 'cancelled');
+        void rejected.catch(() => {});
+        // Original entry path never reaches resume; use target admission there
+        // for the pre-correction red rather than waiting on an absent call.
+        if (barrier === 'resume') {
+          await Promise.race([
+            entered.promise,
+            selecting.then(() => {
+              throw new Error('Bob current selection bypassed personal resume');
+            }),
+          ]);
+        } else await entered.promise;
+        hold = false;
+        await f.playback.playEntry(f.player.status().current!.id, f.a);
+        const winner = f.player.status();
+        const source = f.playback.openSource(
+          winner.current!.id,
+          winner.generation,
+        )!;
+        release.resolve();
+        await rejected;
+        await f.progress.drain();
+        assertEquals(f.saved().ownerUserId, f.a.userId);
+        assertEquals(f.player.status().generation, winner.generation);
+        assert(!source.signal.aborted);
+        assertEquals(source.startMs, 0);
+        assertEquals(
+          (await f.progress.get(f.b.userId!, id))?.positionMs,
+          900000,
+        );
+        assertEquals(
+          (await f.progress.get(f.a.userId!, id))?.positionMs,
+          600000,
+        );
+      } finally {
+        release.resolve();
+        await selecting?.catch(() => {});
+        await f.close();
+      }
+    });
+  }
+  Deno.test(`podcast explicit current: ${path} resume failure preserves owner/source/private rows`, async () => {
+    const f = await fixture();
+    const id = firstEpisode(f);
+    try {
+      await f.progress.patch(f.a.userId!, id, { positionMs: 600000 });
+      await f.playback.queueAddSources([f.media[0]], { play: true }, f.a);
+      const view = f.player.status();
+      const source = f.playback.openSource(view.current!.id, view.generation)!;
+      const expected = await f.progress.get(f.a.userId!, id);
+      f.progress.resumePosition = () =>
+        Promise.reject(new Error('read failed'));
+      await assertRejects(
+        () => Promise.resolve(chooseCurrent(f, path, f.b)),
+        Error,
+        'read failed',
+      );
+      assertEquals(f.saved().ownerUserId, f.a.userId);
+      assertEquals(f.player.status().generation, view.generation);
+      assert(!source.signal.aborted);
+      await f.progress.drain();
+      assertEquals(await f.progress.get(f.a.userId!, id), expected);
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+Deno.test('podcast explicit current: entry revalidates after preparation resolves before publication', async () => {
+  let hold = false;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const f = await fixture({
+    hasPlaybackTarget: () => true,
+    preparePlayback() {
+      if (!hold) return Promise.resolve();
+      entered.resolve();
+      return release.promise;
+    },
+  });
+  let selecting: Promise<unknown> | undefined;
+  try {
+    const entries = await f.playback.queueAddSources(
+      f.media,
+      { play: true },
+      f.a,
+    );
+    const first = f.playback.openSource(
+      entries[0].id,
+      f.player.status().generation,
+    )!;
+    const next = await f.playback.prepareNextSource(first);
+    assert(next.status === 'read');
+    assert(f.playback.admitSource(next.read));
+    hold = true;
+    selecting = Promise.resolve(f.playback.playEntry(entries[0].id, f.a));
+    const rejected = assertRejects(
+      () => selecting!,
+      Error,
+      'late lookup failed',
+    );
+    void rejected.catch(() => {});
+    await entered.promise;
+    f.progress.resumePosition = () =>
+      Promise.reject(new Error('late lookup failed'));
+    // This continuation runs after prepare's await, before its publication
+    // callback. The admitted source may naturally promote under the same lane.
+    const promoting = release.promise.then(async () => {
+      assert(f.playback.reportSourceOutcome(first, 'eof'));
+      await f.playback.advanceEnded();
+    });
+    release.resolve();
+    await promoting;
+    await rejected;
+    assertEquals(f.player.status().current?.id, entries[1].id);
+    assertEquals(f.saved().ownerUserId, f.a.userId);
+  } finally {
+    release.resolve();
+    await selecting?.catch(() => {});
     await f.close();
   }
 });

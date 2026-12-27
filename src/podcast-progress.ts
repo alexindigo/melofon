@@ -60,7 +60,7 @@ export function progressPatch(input: unknown): ProgressPatch {
   throw new TypeError('Invalid progress field');
 }
 
-/** One household acceptance order, independent of transport and storage latency. */
+/** Per-person/episode acceptance order, independent of unrelated native receipts. */
 export function createPodcastProgress(
   store: Pick<Store, 'podcastProgress'>,
   notify: Notify,
@@ -69,7 +69,7 @@ export function createPodcastProgress(
   const scope = createOperationScope('Podcast progress');
   // Facts depend only on earlier captures for the same person/episode. Native
   // receipts for unrelated keys cannot hold up their pending resume positions.
-  let writes: Promise<unknown> = Promise.resolve();
+  const writeLanes = new Map<string, Promise<unknown>>();
   const pending = new Map<string, Promise<PendingProgress>>();
   const subscribers = new Set<(identity: ProgressIdentity) => void>();
   function subscribe(listener: (identity: ProgressIdentity) => void) {
@@ -86,7 +86,7 @@ export function createPodcastProgress(
       try {
         listener(identity);
       } catch (error) {
-        // Acceptance and the one writer survive a broken private consumer.
+        // Acceptance and persistence survive a broken private consumer.
         log.event('podcast_failed', { error });
       }
     }
@@ -99,6 +99,20 @@ export function createPodcastProgress(
     return (await store.podcastProgress.getMany(userId, [episodeId]))[
       episodeId
     ] ?? null;
+  }
+  function pendingOrDurableProgress(
+    userId: string,
+    episodeId: string,
+    accepted: Promise<PendingProgress> | undefined,
+  ): Promise<PodcastProgressRow | null> {
+    // A failed native receipt supplies no row. Recover only that failure;
+    // a failed durable read must still reject the admitted operation.
+    return accepted
+      ? accepted.then(
+        (facts) => facts.row,
+        () => readProgress(userId, episodeId),
+      )
+      : readProgress(userId, episodeId);
   }
   function get(userId: string, episodeId: string) {
     return scope.run(() => readProgress(userId, episodeId));
@@ -124,14 +138,11 @@ export function createPodcastProgress(
     const facts = Promise.resolve().then(async () => {
       const target = await store.podcastProgress.target(userId, episodeId);
       if (!target) return { row: null, write: false };
-      // A failed native receipt supplies no position. Later accepted writes
-      // still proceed, and manual flags retain the last durable position.
-      const before = previous
-        ? (await previous.catch(async () => ({
-          row: await readProgress(userId, episodeId),
-          write: false,
-        }))).row
-        : await readProgress(userId, episodeId);
+      const before = await pendingOrDurableProgress(
+        userId,
+        episodeId,
+        previous,
+      );
       const update = await compute(before, target.durationMs);
       // A skipped conditional slot carries the preceding logical row forward,
       // but has no write, timestamp or committed event of its own.
@@ -142,10 +153,10 @@ export function createPodcastProgress(
         write: true,
       };
     });
-    // An independent receipt may reject before its turn on the shared writer.
+    // A receipt may reject before its turn on this key's writer.
     void facts.catch(() => {});
     pending.set(id, facts);
-    const saved = writes.then(async () => {
+    const saved = (writeLanes.get(id) ?? Promise.resolve()).then(async () => {
       const { row, write } = await facts;
       if (!write || !row) return row;
       const committed = await store.podcastProgress.set(userId, episodeId, row);
@@ -158,7 +169,10 @@ export function createPodcastProgress(
     }).finally(() => {
       if (pending.get(id) === facts) pending.delete(id);
     });
-    writes = saved.catch((error) => failed?.(error));
+    const tail = saved.catch((error) => failed?.(error)).finally(() => {
+      if (writeLanes.get(id) === tail) writeLanes.delete(id);
+    });
+    writeLanes.set(id, tail);
     // Pending facts and writer order exist before a synchronous dependency
     // consumer can resolve the new place or accept another fact.
     if (!deferredChange) logicalChange(userId, episodeId);
@@ -221,14 +235,12 @@ export function createPodcastProgress(
         return 0;
       }
       const accepted = pending.get(key(userId, episodeId));
-      const row = accepted
-        ? (await accepted).row
-        : await readProgress(userId, episodeId);
+      const row = await pendingOrDurableProgress(userId, episodeId, accepted);
       return row && !row.isPlayed ? row.positionMs : 0;
     });
   }
   async function drain() {
-    await writes;
+    while (writeLanes.size) await Promise.all([...writeLanes.values()]);
   }
   return {
     get,
@@ -240,7 +252,7 @@ export function createPodcastProgress(
     drain,
     close() {
       subscribers.clear();
-      return scope.close();
+      return scope.close().then(drain);
     },
   };
 }

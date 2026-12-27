@@ -1,4 +1,10 @@
-import { assert, assertEquals, assertRejects, assertThrows } from '@std/assert';
+import {
+  assert,
+  assertEquals,
+  assertObjectMatch,
+  assertRejects,
+  assertThrows,
+} from '@std/assert';
 import {
   capturedResumePosition,
   createPodcastProgress,
@@ -9,6 +15,9 @@ import {
 import { createNotify } from '../src/notify.ts';
 import { authFixture } from './helpers/authentication.ts';
 import { rawSql } from '../src/store/testing.ts';
+import { createPlayback } from '../src/playback.ts';
+import { createPlayer } from '../src/player.ts';
+import type { NowPlaying } from '../src/nowplaying.ts';
 
 type LogicalChanges = {
   subscribe(
@@ -586,6 +595,512 @@ function readLifetimeFixture(method: 'get' | 'getMany' | 'resumePosition') {
   };
 }
 
+async function progressTaskBoundary() {
+  // Settle immediate fake-store jobs without releasing a held native receipt.
+  // This is an event-order checkpoint, not an elapsed-time assertion.
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
+
+function keyedProgressFixture() {
+  const rows = new Map<string, PodcastProgressRow>();
+  const writes: string[] = [];
+  const events: unknown[] = [];
+  const failures: unknown[] = [];
+  const notify = createNotify();
+  const store = {
+    target: () => Promise.resolve({ durationMs: 3600000 }),
+    getMany(userId: string, episodeIds: string[]) {
+      return Promise.resolve(Object.fromEntries(
+        episodeIds.flatMap((episodeId) => {
+          const row = rows.get(`${userId}/${episodeId}`);
+          return row ? [[episodeId, row]] : [];
+        }),
+      ));
+    },
+    set(userId: string, episodeId: string, row: PodcastProgressRow) {
+      writes.push(`${userId}/${episodeId}/${row.positionMs}/${row.isPlayed}`);
+      rows.set(`${userId}/${episodeId}`, row);
+      return Promise.resolve(row);
+    },
+  };
+  notify.subscribe((types, keys, audience) => {
+    assert(keys);
+    assert(audience && typeof audience === 'object');
+    const episodeId = keys['podcast-progress']![0];
+    events.push({
+      types,
+      keys,
+      audience,
+      row: rows.get(`${audience?.userId}/${episodeId}`),
+    });
+  });
+  const progress = createPodcastProgress({ podcastProgress: store }, notify, {
+    event: (_name, facts) => failures.push(facts),
+  });
+  return { progress, store, rows, writes, events, failures };
+}
+
+for (const durable of ['unplayed', 'played', 'missing'] as const) {
+  Deno.test(`progress pending fallback: rejected cutoff resumes durable ${durable} row and preserves later manual flags`, async () => {
+    const f = keyedProgressFixture();
+    const cutoff = Promise.withResolvers<number>();
+    const positionMs = durable === 'missing' ? 0 : 900000;
+    if (durable !== 'missing') {
+      f.rows.set('alice/one', {
+        positionMs,
+        isPlayed: durable === 'played',
+        changedAtMs: 7,
+      });
+    }
+    f.progress.capture({
+      userId: 'alice',
+      episodeId: 'one',
+      positionMs: cutoff.promise,
+      durationMs: null,
+    });
+    const resume = f.progress.resumePosition('alice', 'one').then(
+      (position) => ({ position }),
+      (error: unknown) => ({ error }),
+    );
+    await progressTaskBoundary();
+    const later = f.progress.patch('alice', 'one', { isPlayed: false });
+    try {
+      // Both consumers must already be waiting on the native facts.
+      await progressTaskBoundary();
+      cutoff.reject(new Error('native cutoff failed'));
+      assertEquals(await resume, {
+        position: durable === 'unplayed' ? 900000 : 0,
+      });
+      assertEquals((await later)?.positionMs, positionMs);
+      await f.progress.drain();
+      assertEquals(f.failures.length, 1);
+      assertEquals(
+        f.events.length,
+        1,
+        'failed captures emit no committed event',
+      );
+      await f.progress.patch('alice', 'one', { isPlayed: true });
+      assertEquals(f.rows.get('alice/one')?.positionMs, positionMs);
+      assertEquals(await f.progress.resumePosition('alice', 'one'), 0);
+    } finally {
+      cutoff.resolve(0);
+      await resume;
+      await later;
+      await f.progress.close();
+    }
+  });
+}
+
+for (const readFails of [false, true]) {
+  Deno.test(`progress pending fallback: Play uses durable source offset or rejects durable read failure (${readFails})`, async () => {
+    const f = keyedProgressFixture();
+    const cutoff = Promise.withResolvers<number>();
+    const durable = { positionMs: 900000, isPlayed: false, changedAtMs: 7 };
+    f.rows.set('alice/one', durable);
+    const player = createPlayer({ now: () => 0, monotonicNow: () => 0 });
+    const playback = createPlayback({
+      player,
+      cfg: {},
+      nowPlaying: {} as NowPlaying,
+      library: { getSong: () => Promise.resolve(null) },
+      podcastProgress: f.progress,
+    });
+    let play: Promise<{ ok: boolean } | { error: unknown }> | undefined;
+    try {
+      const [entry] = await playback.queueAddSources([{
+        reference: { kind: 'episode', id: 'one' },
+        facts: {
+          kind: 'episode',
+          channelId: 'show',
+          title: 'one',
+          artistName: 'Show',
+          durationMs: 3600000,
+        },
+      }]);
+      f.progress.capture({
+        userId: 'alice',
+        episodeId: 'one',
+        positionMs: cutoff.promise,
+        durationMs: null,
+      });
+      await progressTaskBoundary();
+      if (readFails) {
+        f.store.getMany = () =>
+          Promise.reject(new Error('durable read failed'));
+      }
+      let finished = false;
+      const started = Promise.resolve(playback.play({
+        kind: 'http',
+        userId: 'alice',
+        user: 'alice',
+      })).then(
+        () => ({ ok: true }),
+        (error: unknown) => ({ error }),
+      ).finally(() => {
+        finished = true;
+      });
+      play = started;
+      await progressTaskBoundary();
+      assertEquals(finished, false, 'Play awaits the accepted native cutoff');
+      cutoff.reject(new Error('native cutoff failed'));
+      const outcome = await started;
+      if (readFails) {
+        assert('error' in outcome && outcome.error instanceof Error);
+        assertEquals(outcome.error.message, 'durable read failed');
+        assertEquals(
+          playback.openSource(entry.id, player.status().generation),
+          null,
+          'failed lookup must not publish a zero-offset source',
+        );
+      } else {
+        assertEquals(outcome, { ok: true });
+        assertEquals(
+          playback.openSource(entry.id, player.status().generation)?.startMs,
+          900000,
+        );
+        assertEquals(player.status().itemProgressMs, 900000);
+      }
+      await f.progress.drain();
+      assertEquals(f.rows.get('alice/one'), durable);
+      assertEquals(f.events, []);
+      assertEquals(f.failures.length, 1);
+    } finally {
+      cutoff.resolve(0);
+      await play;
+      await playback.close();
+      await f.progress.close();
+    }
+  });
+}
+
+Deno.test('progress pending fallback: close joins the admitted resume durable read after cutoff rejection', async () => {
+  const f = keyedProgressFixture();
+  const cutoff = Promise.withResolvers<number>();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const durable = { positionMs: 900000, isPlayed: false, changedAtMs: 7 };
+  f.rows.set('alice/one', durable);
+  f.progress.capture({
+    userId: 'alice',
+    episodeId: 'one',
+    positionMs: cutoff.promise,
+    durationMs: null,
+  });
+  // Let capture's initial durable read finish before holding the fallback.
+  await progressTaskBoundary();
+  const readMany = f.store.getMany;
+  f.store.getMany = async (...args) => {
+    entered.resolve();
+    await release.promise;
+    return await readMany(...args);
+  };
+  const resume = f.progress.resumePosition('alice', 'one').then(
+    (position) => ({ position }),
+    (error: unknown) => ({ error }),
+  );
+  let closed = false;
+  let close: Promise<void> | undefined;
+  try {
+    await progressTaskBoundary();
+    close = f.progress.close().then(() => {
+      closed = true;
+    });
+    cutoff.reject(new Error('native cutoff failed'));
+    await progressTaskBoundary();
+    assertEquals(closed, false, 'fallback read stays in the accepted lifetime');
+    // Check entry without waiting on a barrier that the old code never enters.
+    let reading = false;
+    void entered.promise.then(() => {
+      reading = true;
+    });
+    await Promise.resolve();
+    assertEquals(reading, true, 'resume must enter durable fallback');
+    release.resolve();
+    assertEquals(await resume, { position: 900000 });
+    await close;
+    assertEquals(f.rows.get('alice/one'), durable);
+    assertEquals(f.events, []);
+  } finally {
+    cutoff.resolve(0);
+    release.resolve();
+    await resume;
+    await close;
+    await f.progress.close();
+  }
+});
+
+Deno.test('progress pending fallback: durable read rejection propagates to resume and acceptance instead of zero', async () => {
+  const f = keyedProgressFixture();
+  const cutoff = Promise.withResolvers<number>();
+  f.rows.set('alice/one', {
+    positionMs: 900000,
+    isPlayed: false,
+    changedAtMs: 7,
+  });
+  f.progress.capture({
+    userId: 'alice',
+    episodeId: 'one',
+    positionMs: cutoff.promise,
+    durationMs: null,
+  });
+  await progressTaskBoundary();
+  f.store.getMany = () => Promise.reject(new Error('durable read failed'));
+  const resume = assertRejects(
+    () => f.progress.resumePosition('alice', 'one'),
+    Error,
+    'durable read failed',
+  );
+  // Attach a rejection observer immediately even while cutoff is held.
+  const resumeOutcome = resume.then(
+    () => null,
+    (error: unknown) => error,
+  );
+  await progressTaskBoundary();
+  const later = assertRejects(
+    () => f.progress.patch('alice', 'one', { isPlayed: false }),
+    Error,
+    'durable read failed',
+  );
+  try {
+    await progressTaskBoundary();
+    cutoff.reject(new Error('native cutoff failed'));
+    assertEquals(await resumeOutcome, null);
+    await later;
+    await f.progress.drain();
+    assertEquals(f.rows.get('alice/one')?.positionMs, 900000);
+    assertEquals(f.events, []);
+    await assertRejects(
+      () => f.progress.resumePosition('alice', 'one'),
+      Error,
+      'durable read failed',
+    );
+  } finally {
+    cutoff.resolve(0);
+    await resumeOutcome;
+    await later;
+    await f.progress.close();
+  }
+});
+
+for (const join of ['drain', 'close'] as const) {
+  Deno.test(`progress keyed writes: ${join} joins held Alice1 while independent keys commit private events`, async () => {
+    const f = keyedProgressFixture();
+    const cutoff = Promise.withResolvers<number>();
+    const settled: string[] = [];
+    const receipts: Promise<unknown>[] = [];
+    f.progress.capture({
+      userId: 'alice',
+      episodeId: 'one',
+      positionMs: cutoff.promise,
+      durationMs: 3600000,
+    });
+    receipts.push(
+      f.progress.patch('alice', 'one', { isPlayed: true }).then((row) => {
+        settled.push('alice/one');
+        return row;
+      }),
+    );
+    const independent = [['bob', 'one'], ['bob', 'two'], ['alice', 'two']];
+    for (const [userId, episodeId] of independent) {
+      receipts.push(
+        f.progress.patch(userId, episodeId, { positionMs: 900000 }).then(
+          (row) => {
+            settled.push(`${userId}/${episodeId}`);
+            return row;
+          },
+        ),
+      );
+    }
+    const joined = f.progress[join]().then(() => settled.push(join));
+    try {
+      await progressTaskBoundary();
+      assertEquals(settled, ['bob/one', 'bob/two', 'alice/two']);
+      assertEquals(f.rows.has('alice/one'), false);
+      assertEquals(
+        f.events,
+        independent.map(([userId, episodeId]) => ({
+          types: ['podcast-progress'],
+          keys: { 'podcast-progress': [episodeId] },
+          audience: { userId },
+          row: f.rows.get(`${userId}/${episodeId}`),
+        })),
+      );
+      cutoff.resolve(600000);
+      await Promise.all(receipts);
+      await joined;
+      assertEquals(f.writes, [
+        'bob/one/900000/false',
+        'bob/two/900000/false',
+        'alice/two/900000/false',
+        'alice/one/600000/false',
+        'alice/one/600000/true',
+      ]);
+      assertEquals(f.events.length, 5);
+      for (const [index, isPlayed] of [false, true].entries()) {
+        assertObjectMatch(f.events[3 + index] as Record<string, unknown>, {
+          types: ['podcast-progress'],
+          keys: { 'podcast-progress': ['one'] },
+          audience: { userId: 'alice' },
+          row: { positionMs: 600000, isPlayed },
+        });
+      }
+      assertEquals(settled.at(-1), join);
+      if (join === 'drain') {
+        // Reuse every emptied lane: completed entries cannot retain old facts.
+        for (const [userId, episodeId] of [...independent, ['alice', 'one']]) {
+          await f.progress.patch(userId, episodeId, { positionMs: 123 });
+        }
+        await f.progress.drain();
+        assertEquals([...f.rows.values()].map((row) => row.positionMs), [
+          123,
+          123,
+          123,
+          123,
+        ]);
+      }
+    } finally {
+      cutoff.resolve(600000);
+      await Promise.all(receipts);
+      await joined;
+      await f.progress.close();
+    }
+  });
+}
+
+Deno.test('progress keyed writes: drain joins lanes admitted while it awaits an earlier lane', async () => {
+  const f = keyedProgressFixture();
+  const first = Promise.withResolvers<number>();
+  const later = Promise.withResolvers<number>();
+  let drained = false;
+  f.progress.capture({
+    userId: 'alice',
+    episodeId: 'one',
+    positionMs: first.promise,
+    durationMs: null,
+  });
+  const drain = f.progress.drain().then(() => {
+    drained = true;
+  });
+  try {
+    f.progress.capture({
+      userId: 'bob',
+      episodeId: 'two',
+      positionMs: later.promise,
+      durationMs: null,
+    });
+    first.resolve(123);
+    await progressTaskBoundary();
+    assertEquals(f.rows.get('alice/one')?.positionMs, 123);
+    assertEquals(drained, false, 'later admitted lane is still owned by drain');
+    later.resolve(456);
+    await drain;
+    assertEquals(f.rows.get('bob/two')?.positionMs, 456);
+  } finally {
+    first.resolve(123);
+    later.resolve(456);
+    await drain;
+    await f.progress.close();
+  }
+});
+
+Deno.test('progress keyed writes: old completion preserves a reentrant same-key lane and pending facts', async () => {
+  const f = keyedProgressFixture();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const cutoff = Promise.withResolvers<number>();
+  const realSet = f.store.set;
+  f.store.set = async (...args) => {
+    if (args[2].positionMs === 123) {
+      entered.resolve();
+      await release.promise;
+    }
+    return await realSet(...args);
+  };
+  let reentered = false;
+  f.progress.subscribe(() => {
+    if (reentered) return;
+    reentered = true;
+    f.progress.capture({
+      userId: 'alice',
+      episodeId: 'one',
+      positionMs: cutoff.promise,
+      durationMs: null,
+    });
+  });
+  const first = f.progress.patch('alice', 'one', { positionMs: 123 });
+  let drained = false;
+  const drain = f.progress.drain().then(() => {
+    drained = true;
+  });
+  let resume: Promise<number> | undefined;
+  let resumed: number | undefined;
+  try {
+    await entered.promise;
+    assertEquals(reentered, true);
+    release.resolve();
+    await first;
+    await progressTaskBoundary();
+    resume = f.progress.resumePosition('alice', 'one').then((position) => {
+      resumed = position;
+      return position;
+    });
+    await progressTaskBoundary();
+    assertEquals(drained, false, 'older tail must not remove newer held lane');
+    assertEquals(resumed, undefined, 'older save must not remove newer facts');
+    cutoff.resolve(456);
+    assertEquals(await resume, 456);
+    await drain;
+    assertEquals(f.writes, ['alice/one/123/false', 'alice/one/456/false']);
+    assertEquals(f.rows.get('alice/one')?.positionMs, 456);
+  } finally {
+    release.resolve();
+    cutoff.resolve(456);
+    await first;
+    await resume;
+    await drain;
+    await f.progress.close();
+  }
+});
+
+Deno.test('progress keyed writes: rejected patch preserves its receipt and does not poison any lane', async () => {
+  const f = keyedProgressFixture();
+  const cutoff = Promise.withResolvers<number>();
+  const realSet = f.store.set;
+  f.store.set = (userId, episodeId, row) =>
+    row.positionMs === 13
+      ? Promise.reject(new Error('patch storage failed'))
+      : realSet(userId, episodeId, row);
+  f.progress.capture({
+    userId: 'alice',
+    episodeId: 'one',
+    positionMs: cutoff.promise,
+    durationMs: null,
+  });
+  const rejected = assertRejects(
+    () => f.progress.patch('bob', 'one', { positionMs: 13 }),
+    Error,
+    'patch storage failed',
+  );
+  const peer = f.progress.patch('bob', 'two', { positionMs: 900000 });
+  const recovered = f.progress.patch('bob', 'one', { positionMs: 800000 });
+  let complete = false;
+  const independent = Promise.all([rejected, peer, recovered]).then(() => {
+    complete = true;
+  });
+  try {
+    await progressTaskBoundary();
+    assertEquals(complete, true);
+    assertEquals(f.rows.get('bob/one')?.positionMs, 800000);
+    assertEquals(f.rows.get('bob/two')?.positionMs, 900000);
+    assertEquals(f.events.length, 2);
+    assertEquals(f.failures, [], 'only captures report background failures');
+  } finally {
+    cutoff.resolve(600000);
+    await independent;
+    await f.progress.close();
+  }
+});
+
 for (const independent of ['other user', 'other episode'] as const) {
   Deno.test(`progress core: held cutoff does not block pending resume for ${independent}`, async () => {
     const cutoff = Promise.withResolvers<number>();
@@ -628,15 +1143,15 @@ for (const independent of ['other user', 'other episode'] as const) {
       assertEquals(resumed, 1500000);
       assertEquals(
         writes,
-        [],
-        'persistence retains household acceptance order',
+        [`${userId}/${episodeId}/1500000`],
+        'independent key persists before the held native cutoff',
       );
       cutoff.resolve(600000);
       await resume;
       await progress.drain();
       assertEquals(writes, [
-        'alice/one/600000',
         `${userId}/${episodeId}/1500000`,
+        'alice/one/600000',
       ]);
     } finally {
       cutoff.resolve(600000);
