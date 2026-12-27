@@ -14,6 +14,7 @@ import { createBookmarks } from './client/bookmarks.ts';
 import { createCatalog, type LibraryScope } from './client/catalog.ts';
 import { createLyrics } from './client/lyrics.ts';
 import { createLocalPlayer } from './client/local-player.ts';
+import { createEpisodePlayback } from './client/episode-playback.ts';
 import { createDownloads } from './client/downloads.ts';
 import { createShares } from './client/shares.ts';
 import { localQueueReferences } from './client/local-queue-references.ts';
@@ -195,6 +196,7 @@ function mountApp(): void {
       catalog.reset();
       playlists.reset();
       podcasts.reset();
+      episodePlayback.reset();
       radio.reset();
       shares.reset();
       players.reset();
@@ -239,6 +241,7 @@ function mountApp(): void {
     remembered: () => preferences.state.selectedPlayerId,
     remember: preferences.selectPlayer,
     reportError,
+    onPlaybackIntent: (id) => episodePlayback.cancelPlayer(id),
   });
   const playlists = createPlaylists({
     api,
@@ -345,6 +348,36 @@ function mountApp(): void {
     },
     random: Math.random,
     reportError: (error, retry) => setNotice(playerMessage(error), retry),
+    onPlaybackIntent: (id) => episodePlayback.cancelPlayer(id),
+  });
+  const episodePlayback = createEpisodePlayback({
+    events,
+    factory: solidState,
+    reportError,
+    read: podcasts.episode,
+    download: (id, signal) => podcasts.download(id, true, signal),
+    capture() {
+      const target = playback();
+      if (!target.state.selectedId) return null;
+      if (target.kind === 'local') {
+        return {
+          id: target.state.selectedId,
+          play: (episode, podcast, signal) =>
+            local.playEpisode(episode, podcast, signal),
+        };
+      }
+      const enqueue = target.captureQueueTarget();
+      return enqueue
+        ? {
+          id: target.state.selectedId,
+          play: (episode, _podcast, signal) =>
+            enqueue([{ kind: 'episode', id: episode.id }], {
+              where: 'next',
+              startPlaying: true,
+            }, signal),
+        }
+        : null;
+    },
   });
   const mediaSession = createMediaSession(navigator.mediaSession, {
     command: (command) => void local.target.command(command).catch(reportError),
@@ -353,6 +386,7 @@ function mountApp(): void {
   });
   local.subscribe(({ player }) => mediaSession(player, local.artwork()));
   addEventListener('pagehide', () => {
+    episodePlayback.reset();
     videoPlayer.suspend(true);
     void local.pageHide();
   });
@@ -453,6 +487,7 @@ function mountApp(): void {
       catalog,
       playlists,
       podcasts,
+      episodePlayback,
       radio,
       downloads,
       shares,

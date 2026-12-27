@@ -17,6 +17,7 @@ import type { createPlayers } from '../client/players.ts';
 import type { Playlists } from '../client/playlists.ts';
 import type { createPreferences } from '../client/preferences.ts';
 import type { Podcasts } from '../client/podcasts.ts';
+import type { createEpisodePlayback } from '../client/episode-playback.ts';
 import type { Queue } from '../client/queue.ts';
 import type { Radio } from '../client/radio.ts';
 import type { Overlay } from '../client/router.ts';
@@ -75,6 +76,7 @@ export interface AppBindings {
   catalog: Catalog;
   playlists: Playlists;
   podcasts: Podcasts;
+  episodePlayback: ReturnType<typeof createEpisodePlayback>;
   radio: Radio;
   downloads: Downloads;
   shares: Shares;

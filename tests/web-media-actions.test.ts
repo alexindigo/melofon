@@ -56,6 +56,22 @@ function fixture() {
 
 const signal = new AbortController().signal;
 
+Deno.test('episode queue actions reuse next and end placement without catalog expansion', async () => {
+  const ports = fixture();
+  const episode = { kind: 'episode', id: 'one' } as const;
+  await runMediaAction(ports, 'next', episode, [], signal);
+  await runMediaAction(ports, 'end', episode, [], signal);
+  assertEquals(ports.writes, [
+    { references: [episode], options: { where: 'next' } },
+    { references: [episode], options: { where: 'end' } },
+  ]);
+  assertEquals(ports.reads, []);
+  await assertRejects(
+    () => runMediaAction(ports, 'instant', episode, [], signal),
+    Error,
+    'not available',
+  );
+});
 Deno.test('queue placements send only the corresponding intent; folder stays recursive', async () => {
   const ports = fixture();
   const folder = { kind: 'folder', libraryId: 'home', path: '' } as const;

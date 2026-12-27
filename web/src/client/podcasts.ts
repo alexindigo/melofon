@@ -1,7 +1,7 @@
 import { hasFeature } from '../protocol/capabilities.ts';
 import type { ApiResponse } from '../protocol/responses.ts';
 import type { Episode, Me, Podcast, Server } from '../protocol/types.ts';
-import { absoluteHttpUrl } from '../protocol/urls.ts';
+import { absoluteHttpUrl, resolveMediaUrl } from '../protocol/urls.ts';
 import { resolveArtwork } from './catalog-query.ts';
 import {
   collectionPage,
@@ -11,6 +11,13 @@ import {
 
 const path = '/podcasts';
 const channel = (id: string) => `${path}/${encodeURIComponent(id)}`;
+
+export function resolveEpisode(episode: Episode, url: string): Episode {
+  const resolved = resolveArtwork(episode, url);
+  return resolved.streamUrl
+    ? { ...resolved, streamUrl: resolveMediaUrl(url, resolved.streamUrl).href }
+    : resolved;
+}
 
 export function podcastFeedUrl(value: string): string {
   const url = absoluteHttpUrl(value);
@@ -35,6 +42,13 @@ export function createPodcasts(
   );
   const canWrite = () =>
     !!ports.account() && hasFeature(ports.server(), 'podcasts-write');
+  function canPlay() {
+    return hasFeature(ports.server(), 'podcast-episode-stream') &&
+      hasFeature(ports.server(), 'queue-episodes');
+  }
+  function canPlayEpisode(episode: Pick<Episode, 'streamUrl'>) {
+    return canPlay() && (!!episode.streamUrl || canWrite());
+  }
 
   function open() {
     const list = reads.resource<Podcast[]>();
@@ -66,7 +80,7 @@ export function createPodcasts(
       api,
       `${endpoint}/episodes`,
       'episodes',
-      resolveArtwork,
+      resolveEpisode,
     ));
     return {
       detail,
@@ -135,6 +149,14 @@ export function createPodcasts(
     open,
     openChannel,
     canWrite,
+    canPlay,
+    canPlayEpisode,
+    async episode(id: string, signal: AbortSignal) {
+      const { data, url } = await api.request<
+        ApiResponse<'GET /podcast-episodes/{id}'>
+      >(`/podcast-episodes/${encodeURIComponent(id)}`, { signal });
+      return resolveEpisode(data.episode, url);
+    },
     subscribe,
     refresh,
     reset: reads.reset,
@@ -150,6 +172,15 @@ export function createPodcasts(
 }
 
 export type Podcasts = ReturnType<typeof createPodcasts>;
+
+export function episodePlaybackStatus(
+  status: Episode['status'],
+  pending = false,
+) {
+  return pending
+    ? { label: 'Downloading, then playing', action: 'Cancel download' }
+    : episodeStatus(status);
+}
 
 export function episodeStatus(status: Episode['status']) {
   switch (status) {

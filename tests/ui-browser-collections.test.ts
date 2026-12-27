@@ -24,7 +24,7 @@ import {
   cleanupBrowserFixture,
 } from './helpers/browser.ts';
 import { waitForBrowser } from './helpers/browser-wait.ts';
-import { wave } from './helpers/concurrent-playback.ts';
+import { until, wave } from './helpers/concurrent-playback.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import { airplayAnswer } from './mdns-builder.ts';
@@ -1258,6 +1258,7 @@ async function radioReceiver() {
   }
   return {
     port: receiver.port,
+    sessions: receiver.sessions,
     close() {
       receiver.close();
       dns.close();
@@ -1270,6 +1271,685 @@ async function ffmpegFixture(root: string, args: string[]) {
     root,
   });
   assert(result.success, new TextDecoder().decode(result.stderr));
+}
+
+/** Working proof captures, deliberately not selected final user screenshots. */
+async function verifyEpisodeActions(browser: Browser) {
+  const list = 'ul[aria-label="Podcast episodes"]';
+  for (const width of [1440, 390, 320]) {
+    await resize(browser, width, width === 1440 ? 900 : 844);
+    const geometry = await browser.evaluate<{
+      overflow: boolean;
+      outside: unknown[];
+    }>(`(() => {
+      const list = document.querySelector(${q(list)});
+      const port = list.closest('.catalog-scroll');
+      port.scrollLeft = 0;
+      const outside = [];
+      for (const row of list.querySelectorAll('.episode-row')) {
+        row.scrollIntoView({block:'center', inline:'nearest'});
+        const areas = [row, list, port].map(el => el.getBoundingClientRect());
+        for (const button of row.querySelectorAll('.collection-actions > button')) {
+          const box = button.getBoundingClientRect();
+          const [rowBox] = areas;
+          if (areas.some(area => box.left < area.left - 0.5 ||
+              box.right > area.right + 0.5) ||
+              box.top < rowBox.top - 0.5 || box.bottom > rowBox.bottom + 0.5) {
+            outside.push({
+              episode: row.querySelector('strong').textContent,
+              status: row.querySelector('.episode-status').textContent,
+              button: button.textContent || button.getAttribute('aria-label'),
+              box: box.toJSON(), areas: areas.map(area => area.toJSON()),
+            });
+          }
+        }
+      }
+      return {
+        overflow: list.scrollWidth > list.clientWidth ||
+          port.scrollWidth > port.clientWidth,
+        outside,
+        ...(port.scrollWidth > port.clientWidth ? {
+          overflowSources: [...port.querySelectorAll('*')].filter(el => {
+            const box = el.getBoundingClientRect();
+            return box.width && box.right > port.getBoundingClientRect().right + 0.5;
+          }).map(el => ({
+            tag: el.tagName, class: el.className,
+            width: el.clientWidth, scrollWidth: el.scrollWidth,
+          })),
+        } : {}),
+      };
+    })()`);
+    assertEquals(
+      geometry,
+      { overflow: false, outside: [] },
+      `Episode actions at ${width}px: ${JSON.stringify(geometry)}`,
+    );
+  }
+  await resize(browser, 1440, 900);
+}
+
+async function settledEpisodeList(browser: Browser) {
+  await browser.poll(
+    `!!document.querySelector('ul[aria-label="Podcast episodes"]') &&
+    ![...document.querySelectorAll('.detail-body .results-status')]
+      .some(status => /Loading (episodes|podcast)\\.\\.\\./.test(status.textContent))`,
+  );
+}
+
+async function captureEpisodeStates(
+  browser: Browser,
+  state: string,
+  mount: string,
+) {
+  const output = Deno.env.get('MELOFON_EPISODE_CAPTURES');
+  if (!output) return;
+  await Deno.mkdir(output, { recursive: true });
+  const openMenu = await browser.evaluate<string | null>(`(() => {
+    const id = document.querySelector(${q(menu)})?.id;
+    return id ? document.querySelector('button[aria-controls="' + id + '"]')?.getAttribute('aria-label') : null;
+  })()`);
+  for (
+    const [size, width, height] of [
+      ['desktop', 1440, 900],
+      ['phone', 390, 844],
+      ...(state === 'list' && !mount ? [['narrow', 320, 844] as const] : []),
+    ] as const
+  ) {
+    await resize(browser, width, height);
+    await browser.evaluate(`new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(null))))`);
+    await settledEpisodeList(browser);
+    const row = size === 'narrow'
+      ? 2
+      : state === 'list'
+      ? 1
+      : state === 'list-downloaded'
+      ? 2
+      : state === 'list-new'
+      ? 3
+      : state === 'list-error' || state === 'failed'
+      ? 4
+      : null;
+    if (row) {
+      await browser.evaluate(
+        `document.querySelector('.episode-row:nth-child(${row})')?.scrollIntoView({block:'start'})`,
+      );
+    }
+    if (size === 'phone' && state === 'queued-expanded') {
+      await browser.evaluate(`(() => {
+        const episode = [...document.querySelectorAll('.now-playing-expanded .queue-row')]
+          .find(row => row.textContent.includes('Listening after Dark'));
+        episode?.scrollIntoView({block:'center'});
+      })()`);
+    }
+    if (openMenu) {
+      await browser.send('Input.dispatchKeyEvent', {
+        type: 'rawKeyDown',
+        key: 'Escape',
+        code: 'Escape',
+        windowsVirtualKeyCode: 27,
+      });
+      await click(browser, `button[aria-label=${q(openMenu)}]`);
+      await browser.poll(`!!document.querySelector(${q(menu)})`);
+    }
+    await browser.evaluate(`new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(null))))`);
+    const png = await browser.send<{ data: string }>('Page.captureScreenshot', {
+      format: 'png',
+      captureBeyondViewport: false,
+    });
+    await Deno.writeFile(
+      `${output}/${mount ? 'music' : 'root'}-${state}-${size}.png`,
+      decodeBase64(png.data),
+    );
+  }
+  await resize(browser, 1440, 900);
+  await browser.evaluate(`new Promise(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve(null))))`);
+  if (
+    openMenu && !await browser.evaluate(`!!document.querySelector(${q(menu)})`)
+  ) {
+    await click(browser, `button[aria-label=${q(openMenu)}]`);
+  }
+}
+
+for (const mount of ['', prefix]) {
+  Deno.test({
+    name:
+      `WebUI browser: episode Play downloads, cancels and plays locally and on speakers at ${mount}/`,
+    ignore,
+  }, async () => {
+    const root = await Deno.makeTempDir({
+      prefix: 'melofon-browser-episode-play-',
+    });
+    const native = `${mount}/api/v1`;
+    const audio = wave(44100 * 90, 1000);
+    const cover = await Deno.readFile(
+      'tests/fixtures/library/Fixture Artist/Fixture Album/cover.jpg',
+    );
+    const titles = [
+      'The Room Tone of Empty Stations',
+      'Listening after Dark',
+      'How to Mic a River',
+      'The Last Tape Doctor',
+      'Foghorns, Ranked',
+    ];
+    const gates = new Map<
+      number,
+      ReturnType<typeof Promise.withResolvers<void>>
+    >();
+    function hold(id: number) {
+      const gate = Promise.withResolvers<void>();
+      gates.set(id, gate);
+      return gate;
+    }
+    let fail = true;
+    const feed = Deno.serve(
+      { hostname: '0.0.0.0', port: 0, onListen() {} },
+      async (request) => {
+        const url = new URL(request.url);
+        if (url.pathname.endsWith('.wav')) {
+          const id = Number(url.pathname.slice(1, -4));
+          const gate = gates.get(id);
+          if (gate) {
+            await waitForBrowser(
+              'release episode download',
+              gate.promise,
+              120_000,
+            );
+          }
+          return id === 3 && fail
+            ? new Response(null, { status: 404 })
+            : new Response(audio, { headers: { 'Content-Type': 'audio/wav' } });
+        }
+        if (url.pathname === '/cover.jpg') {
+          return new Response(cover, {
+            headers: { 'Content-Type': 'image/jpeg' },
+          });
+        }
+        return new Response(
+          `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+          <title>Signal Path</title><description>Field recordings and conversations about sound. New episode every Saturday.</description>
+          <itunes:image href="${url.origin}/cover.jpg"/>${
+            titles.map((title, id) =>
+              `<item><guid isPermaLink="false">${id}</guid>
+              <title>${title}</title><description>Conversations about listening and recording.</description>
+              <pubDate>Sat, ${19 - id} Dec 2026 08:00:00 GMT</pubDate>
+              <itunes:duration>1:30</itunes:duration>
+              <enclosure url="${url.origin}/${id}.wav" type="audio/wav"/></item>`
+            ).join('')
+          }</channel></rss>`,
+          { headers: { 'Content-Type': 'application/rss+xml' } },
+        );
+      },
+    );
+    let server: Awaited<ReturnType<typeof startServer>> | undefined;
+    let ingress: BrowserIngress | undefined;
+    let browser: Browser | undefined;
+    let receiver: Awaited<ReturnType<typeof radioReceiver>> | undefined;
+    using ports = reservePorts(3);
+    const [port, own, ws] = ports.ports;
+    try {
+      const media = `${root}/media`;
+      await Deno.mkdir(media);
+      await Deno.writeFile(`${media}/Queue fixture.wav`, audio);
+      receiver = await radioReceiver();
+      ports.release();
+      server = await startServer({
+        exit: (code) => assertEquals(code, 0),
+        env: {
+          MELOFON_DATA: `${root}/data`,
+          MELOFON_SECRET: 'browser-episode-play-disposable-secret',
+          MELOFON_USER: 'collections-admin',
+          MELOFON_PASSWORD: 'browser-collections-password',
+          MELOFON_LISTEN: `0.0.0.0:${port}`,
+          MELOFON_LISTEN_owntone: `${own},${ws}`,
+          MELOFON_BASE_URL: `${origin}${mount}`,
+          MELOFON_AIRPLAY_MDNS: 'off',
+        },
+      });
+      const proxy = ingress = browserIngress(`http://127.0.0.1:${port}`, root);
+      await proxy.start();
+      const page = browser = await chromium();
+      await page.send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-color-scheme', value: 'light' }],
+      });
+      await page.send('Page.navigate', { url: `${origin}${mount}/#/podcasts` });
+      await resize(page, 1440, 900);
+      await fill(page, '.sign-in', 'username', 'collections-admin');
+      await fill(page, '.sign-in', 'password', 'browser-collections-password');
+      await click(page, '.sign-in button[type=submit]');
+      await heading(page, 'Podcasts');
+      assertEquals(await page.evaluate('isSecureContext'), false);
+      const send = <T>(path: string, method: string, data?: unknown) =>
+        write<T>(page, path, method, data, native);
+      await send('/admin/settings', 'PATCH', {
+        changes: [
+          { key: 'podcasts.autoDownloadNewest', value: 0 },
+          { key: 'podcasts.requestsPerMinute', value: 600000 },
+        ],
+      });
+      await send('/admin/libraries', 'POST', { name: 'Fixture', path: media });
+      await page.poll(
+        `fetch(${
+          q(`${native}/songs`)
+        }).then(r => r.json()).then(d => d.songs?.length === 1)`,
+      );
+      const { songs: [song] } = await read<{ songs: Song[] }>(
+        page,
+        '/songs',
+        native,
+      );
+      await send('/me/queue', 'PUT', {
+        songIds: [song.id, song.id],
+        currentIndex: 0,
+        positionMs: 5000,
+      });
+      const savedQueue = await read(page, '/me/queue', native);
+      const { podcast } = await send<{ podcast: Podcast }>(
+        '/podcasts',
+        'POST',
+        {
+          feedUrl: `${origin}:${feed.addr.port}/feed.xml`,
+        },
+      );
+      await page.poll(
+        `fetch(${
+          q(`${native}/podcasts/${podcast.id}/episodes`)
+        }).then(r => r.json()).then(d => d.episodes?.length === 5)`,
+      );
+      const { episodes } = await read<{ episodes: Episode[] }>(
+        page,
+        `/podcasts/${podcast.id}/episodes`,
+        native,
+      );
+      const episode = (i: number) =>
+        episodes.find((row) => row.title === titles[i])!;
+      const path = (i: number) =>
+        `/podcast-episodes/${encodeURIComponent(episode(i).id)}`;
+      const status = (i: number, value: string) =>
+        page.poll(
+          `fetch(${
+            q(`${native}${path(i)}`)
+          }).then(r => r.json()).then(d => d.episode.status === ${q(value)})`,
+        );
+      for (const i of [1, 4, 3]) {
+        await send(`${path(i)}/download`, 'POST');
+        await status(i, i === 3 ? 'error' : 'completed');
+      }
+      await click(page, `a[href="#/podcasts/${podcast.id}"]`);
+      await heading(page, 'Signal Path');
+      const list = 'ul[aria-label="Podcast episodes"]';
+      const row = (i: number) => `${list} > li:nth-child(${i + 1})`;
+      const play = (i: number) => `button[aria-label="Play ${titles[i]}"]`;
+      const pending = (i: number, yes: boolean) =>
+        page.poll(
+          `document.querySelector(${
+            q(row(i))
+          })?.textContent.includes('Downloading, then playing') === ${yes}`,
+        );
+      const picker = '.playback-bar .player-picker';
+      await settledEpisodeList(page);
+      await verifyEpisodeActions(page);
+      await click(page, picker);
+      await click(page, `${menu} .picker-local button`);
+      assertEquals(
+        await page.evaluate(
+          `!!document.querySelector(${
+            q(`${list} button[aria-label^="Actions for"]`)
+          })`,
+        ),
+        false,
+      );
+
+      // All four list states, including download-first. No progress UI in A.
+      let first = hold(0);
+      await click(page, play(0));
+      await pending(0, true);
+      await settledEpisodeList(page);
+      await verifyEpisodeActions(page);
+      await captureEpisodeStates(page, 'list', mount);
+      for (
+        const [state, i] of [['downloaded', 1], ['new', 2], [
+          'error',
+          3,
+        ]] as const
+      ) {
+        await page.evaluate(
+          `document.querySelector(${
+            q(row(i))
+          })?.scrollIntoView({block:'center'})`,
+        );
+        await captureEpisodeStates(page, `list-${state}`, mount);
+      }
+      assertEquals(
+        await page.evaluate(
+          `document.querySelector(${
+            q(list)
+          }).textContent.includes('31:07 left')`,
+        ),
+        false,
+      );
+      await button(page, row(0), 'Cancel download');
+      first.resolve();
+      await status(0, 'deleted');
+      await page.poll(
+        `document.querySelector(${
+          q(row(0))
+        })?.textContent.includes('Download removed')`,
+      );
+      await settledEpisodeList(page);
+      await verifyEpisodeActions(page);
+      assertEquals(
+        await page.evaluate(`document.querySelector('audio')?.paused ?? true`),
+        true,
+      );
+
+      // Last Play wins, while the superseded download continues normally.
+      first = hold(0);
+      const second = hold(2);
+      await click(page, play(0));
+      await pending(0, true);
+      await click(page, play(2));
+      await pending(2, true);
+      await pending(0, false);
+      await settledEpisodeList(page);
+      await verifyEpisodeActions(page);
+      first.resolve();
+      await status(0, 'completed');
+      assertEquals(
+        await page.evaluate(`document.querySelector('audio')?.paused ?? true`),
+        true,
+      );
+      second.resolve();
+      const audioElement = 'document.querySelector("audio")';
+      const playing = (i: number) =>
+        page.poll(
+          `${audioElement}?.currentTime > 0 && !${audioElement}.paused && document.querySelector('.playback-title')?.textContent.includes(${
+            q(titles[i])
+          })`,
+        );
+      await playing(2);
+      await send(`${path(0)}/download`, 'DELETE');
+      await page.poll(
+        `document.querySelector(${
+          q(row(0))
+        })?.textContent.includes('Download removed')`,
+      );
+      const pausedDownload = hold(0);
+      await click(page, play(0));
+      await pending(0, true);
+      await click(page, '.playback-bar button[aria-label="Pause"]');
+      await pending(0, false);
+      pausedDownload.resolve();
+      await status(0, 'completed');
+      assertEquals(await page.evaluate(`${audioElement}.paused`), true);
+
+      // Model a phone revoking the tap's activation while downloading.
+      // Use a separate episode from the cancellation/requeue scenarios above.
+      await send(`${path(4)}/download`, 'DELETE');
+      await page.poll(
+        `document.querySelector(${
+          q(row(4))
+        })?.textContent.includes('Download removed')`,
+      );
+      const blockedDownload = hold(4);
+      await click(page, play(4));
+      try {
+        await pending(4, true);
+      } catch (error) {
+        console.log(
+          'blocked Play admission',
+          await read(page, path(4), native),
+        );
+        console.log(
+          'blocked Play row',
+          await page.evaluate(
+            `document.querySelector(${q(row(4))})?.textContent`,
+          ),
+        );
+        console.log(
+          'blocked Play notice',
+          await page.evaluate(
+            `document.querySelector('.toast-host')?.textContent`,
+          ),
+        );
+        throw error;
+      }
+      await page.evaluate(`(() => {
+        const original = HTMLMediaElement.prototype.play;
+        HTMLMediaElement.prototype.play = function() {
+          HTMLMediaElement.prototype.play = original;
+          return Promise.reject(new DOMException('Gesture required', 'NotAllowedError'));
+        };
+      })()`);
+      blockedDownload.resolve();
+      await page.poll(
+        `document.querySelector('.toast-host')?.textContent.includes('The episode is ready. Press Play to start it in this browser.')`,
+      );
+      await pending(4, false);
+      await status(4, 'completed');
+      await click(page, 'button[aria-label="Dismiss notice"]');
+      await click(page, play(4));
+      await playing(4);
+      await click(page, '.playback-bar button[aria-label="Pause"]');
+
+      // A failed Play leaves retry controls, never an autoplay intent.
+      await click(page, play(3));
+      await status(3, 'error');
+      await pending(3, false);
+      await page.poll(
+        `document.querySelector('.toast-host')?.textContent.includes('The episode download failed.')`,
+      );
+      await click(page, 'button[aria-label="Dismiss notice"]');
+      await captureEpisodeStates(page, 'failed', mount);
+
+      // Downloaded Play, pause/resume, both local layouts and real seeking.
+      await click(page, play(1));
+      await playing(1);
+      await click(page, '.playback-bar [aria-label="Now playing and queue"]');
+      await page.poll(
+        `document.querySelector('.now-playing-compact .playback-queue')?.textContent.includes('Nothing queued.')`,
+      );
+      await captureEpisodeStates(page, 'browser-compact', mount);
+      await click(page, 'button[aria-label="Expand now playing"]');
+      await page.poll(`!!document.querySelector('.now-playing-expanded')`);
+      assertEquals(
+        await page.evaluate(
+          `['Shuffle', 'Previous', 'Next', 'Repeat: off'].every(label =>
+        document.querySelector('.now-playing-expanded button[aria-label="' + label + '"]')?.disabled)`,
+        ),
+        true,
+      );
+      await click(
+        page,
+        '.now-playing-expanded [role="slider"][aria-label="Track progress"]',
+      );
+      await page.poll(`${audioElement}.currentTime >= 40`);
+      await captureEpisodeStates(page, 'browser-expanded', mount);
+      await click(page, '.now-playing-expanded button[aria-label="Pause"]');
+      await page.poll(`${audioElement}.paused`);
+      const paused = await page.evaluate<number>(`${audioElement}.currentTime`);
+      await click(page, '.now-playing-expanded button[aria-label="Play"]');
+      await page.poll(
+        `${audioElement}.currentTime > ${paused} && !${audioElement}.paused`,
+      );
+      await page.evaluate(
+        `${audioElement}.currentTime = ${audioElement}.duration - 0.1`,
+      );
+      await page.poll(
+        `document.querySelector('.now-playing-expanded .playback-queue')?.textContent.includes(${
+          q(song.label)
+        })`,
+      );
+      assertEquals(await read(page, '/me/queue', native), savedQueue);
+      await click(page, 'button[aria-label="Collapse now playing"]');
+      await page.send('Input.dispatchKeyEvent', {
+        type: 'rawKeyDown',
+        key: 'Escape',
+        code: 'Escape',
+        windowsVirtualKeyCode: 27,
+      });
+
+      // Reload drops pending intent even if the download succeeds afterwards.
+      await send(`${path(0)}/download`, 'DELETE');
+      await page.poll(
+        `document.querySelector(${
+          q(row(0))
+        })?.textContent.includes('Download removed')`,
+      );
+      const reload = hold(0);
+      await click(page, play(0));
+      await pending(0, true);
+      await page.send('Page.reload');
+      await heading(page, 'Signal Path');
+      await pending(0, false);
+      reload.resolve();
+      await status(0, 'completed');
+      assertEquals(
+        await page.evaluate(`document.querySelector('audio')?.paused ?? true`),
+        true,
+      );
+
+      // Household Play uses station placement; menu actions don't clear/start.
+      const { players } = await read<{ players: PlayerSummary[] }>(
+        page,
+        '/players',
+        native,
+      );
+      const target = players.find((row) => row.isDefault)!;
+      const player = `/players/${encodeURIComponent(target.id)}`;
+      const { speaker } = await send<{ speaker: { id: string } }>(
+        '/speakers',
+        'POST',
+        {
+          protocol: 'airplay',
+          address: '127.0.0.1',
+          port: receiver.port,
+          name: 'Study',
+        },
+      );
+      await send(
+        `${player}/speakers/${encodeURIComponent(speaker.id)}`,
+        'PUT',
+        {},
+      );
+      const undownloaded = hold(3);
+      fail = false;
+      await click(page, picker);
+      await click(page, `${menu} [aria-label="Household players"] button`);
+      assertEquals(
+        await page.evaluate(
+          `!!document.querySelector('button[aria-label="Actions for ${
+            titles[3]
+          }"]')`,
+        ),
+        false,
+      );
+      await click(page, play(3));
+      await pending(3, true);
+      undownloaded.resolve();
+      await page.poll(
+        `fetch(${
+          q(`${native}${player}`)
+        }).then(r => r.json()).then(d => d.player.state === 'playing' && d.player.current?.episode?.id === ${
+          q(episode(3).id)
+        })`,
+      );
+      await until(() =>
+        receiver!.sessions.some((session) => session.audioPackets > 0)
+      );
+      await send(`${player}/pause`, 'POST');
+      const beforeClear = await read<QueuePage>(
+        page,
+        `${player}/queue`,
+        native,
+      );
+      await send(
+        `${player}/queue?expectedVersion=${beforeClear.version}`,
+        'DELETE',
+      );
+      await send(`${player}/queue/items`, 'POST', {
+        references: [{ kind: 'song', id: song.id }, {
+          kind: 'song',
+          id: song.id,
+        }],
+      });
+      await click(page, `button[aria-label="Actions for ${titles[1]}"]`);
+      await page.poll(`!!document.querySelector(${q(menu)})`);
+      await captureEpisodeStates(page, 'list-menu', mount);
+      await button(page, menu, 'Add to queue');
+      await page.poll(
+        `fetch(${
+          q(`${native}${player}/queue?view=all&limit=100`)
+        }).then(r => r.json()).then(d => d.items.length === 3)`,
+      );
+      await click(page, play(1));
+      try {
+        await page.poll(
+          `fetch(${
+            q(`${native}${player}`)
+          }).then(r => r.json()).then(d => d.player.state === 'playing' && d.player.current?.episode?.id === ${
+            q(episode(1).id)
+          })`,
+        );
+      } catch (error) {
+        console.log(
+          'episode playback consumer',
+          await read(page, player, native),
+        );
+        console.log(
+          'episode playback notice',
+          await page.evaluate(
+            `document.querySelector('.toast-host')?.textContent`,
+          ),
+        );
+        throw error;
+      }
+      const queue = await read<QueuePage>(
+        page,
+        `${player}/queue?view=all&limit=100`,
+        native,
+      );
+      assertEquals(
+        queue.items.filter((item) => item.kind === 'song').length,
+        2,
+      );
+      assertEquals(
+        queue.items.filter((item) => item.kind === 'episode').length,
+        2,
+      );
+      await click(page, '.playback-bar [aria-label="Now playing and queue"]');
+      await captureEpisodeStates(page, 'queued-compact', mount);
+      await click(page, 'button[aria-label="Expand now playing"]');
+      await captureEpisodeStates(page, 'speaker', mount);
+      await send(`${player}/next`, 'POST');
+      await page.poll(
+        `document.querySelector('.now-playing-expanded .expanded-track')?.textContent.includes(${
+          q(song.label)
+        })`,
+      );
+      await captureEpisodeStates(page, 'queued-expanded', mount);
+      await click(page, 'button[aria-label="Collapse now playing"]');
+      await captureEpisodeStates(page, 'queued-compact', mount);
+      const requests = await Deno.readTextFile(`${root}/requests.log`);
+      assert(
+        !requests.includes(`POST ${native}/me/playback `),
+        'Episodes never report as songs',
+      );
+      assertEquals(page.exceptions, []);
+    } finally {
+      for (const gate of gates.values()) gate.resolve();
+      await cleanupBrowserFixture(
+        root,
+        ingress,
+        () => browser?.close(),
+        () => server?.shutdown(),
+        () => receiver?.close(),
+        () => feed.shutdown(),
+      );
+    }
+  });
 }
 
 Deno.test({
@@ -1936,9 +2616,7 @@ Deno.test({
     );
     assertEquals(
       await page.evaluate(
-        `document.querySelector(${
-          q(main)
-        }).textContent.includes('Episode playback needs a server stream route')`,
+        `!!document.querySelector('button[aria-label="Play Listening after dark"]')`,
       ),
       true,
     );
