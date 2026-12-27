@@ -2117,6 +2117,24 @@ Deno.test('play HTTP follows its entry through edits another client makes before
     await error(removed.response, 404, 'missing_entry');
     assertEquals(home.playerView(), removed.before);
     assertEquals(order(), [e.id, b.id]);
+
+    // A station that is gone is skipped, but only while its entry is there.
+    const station = await t.f.store.radio.create({
+      name: 'Gone station',
+      streamUrl: 'http://melofon.home:1234/gone',
+      homePageUrl: null,
+    });
+    const added = await t.command(`${path}/queue/items`, 'POST', two, {
+      references: [
+        { kind: 'station', id: station.id },
+        { kind: 'song', id: t.songs[0].id },
+      ],
+    }, 201);
+    const gone = Number(added.items[0].entryId);
+    await t.f.store.radio.delete(station.id);
+    const skipped = await during(gone, () => remove(gone));
+    await error(skipped.response, 404, 'missing_entry');
+    assertEquals(home.playerView(), skipped.before);
   } finally {
     hold?.resolve();
     await t.close();

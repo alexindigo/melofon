@@ -2363,7 +2363,10 @@ export function createPlayback(deps: {
         true,
         (activate, _prepareNew, fallbackId) => {
           // Another client may have removed it while the speakers got ready.
-          requireEntry(fallbackId ?? entryId);
+          requireEntry(entryId);
+          if (fallbackId !== undefined && fallbackId !== null) {
+            requireEntry(fallbackId);
+          }
           if (fallbackId !== null) player.playEntry(fallbackId ?? entryId);
           activate();
           record(
