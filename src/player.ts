@@ -368,7 +368,10 @@ export async function planRestore(opts: {
     ...(saved?.randomUpcoming ? { randomUpcoming: saved.randomUpcoming } : {}),
     ...shuffleHistoryForRestore(
       saved,
-      currentTrackPresent || saved?.state === 'stop' ? undefined : current?.id,
+      currentTrackPresent || saved?.state === 'stop' ||
+        savedCurrent && unknown.has(savedCurrent.id)
+        ? undefined
+        : current?.id,
     ),
   };
 }
@@ -750,7 +753,14 @@ export function createPlayer(options: {
     playbackRate: number;
   };
   let source: SourceRecord | null = null;
-  let withheld: { queue: WithheldQueue; generation: number } | null = null;
+  let withheld: {
+    queue: WithheldQueue;
+    generation: number;
+    history?: Pick<
+      PlayerStateSnapshot,
+      'shuffleHistory' | 'shuffleHistoryCursor'
+    >;
+  } | null = null;
   const preparedSources = new Map<PlaybackSource, SourceRecord>();
   const makeSource = (entryId: number, startMs: number): SourceRecord => {
     const controller = new AbortController();
@@ -830,6 +840,7 @@ export function createPlayer(options: {
   }
 
   function clearHistory() {
+    if (withheld) withheld.history = undefined;
     roundHistory = [];
     historyCursor = -1;
   }
@@ -861,6 +872,7 @@ export function createPlayer(options: {
   }
 
   function forgetHistory(ids: ReadonlySet<number>) {
+    if (withheld && ids.size) withheld.history = undefined;
     let cursor = -1;
     roundHistory = roundHistory.filter(function keepVisit(visit, index) {
       if (ids.has(visit)) return false;
@@ -958,6 +970,28 @@ export function createPlayer(options: {
 
   function applyShuffleChange(on: boolean, order: readonly QueueEntry[]) {
     if (shuffle === on) return;
+    if (!on && shuffleSettings.method === 'melofon' && withheld) {
+      // Apply the same transition to the whole saved round, including a current
+      // occurrence which the catalog has not found yet. Project it onto the
+      // visible queue only after deciding both orders.
+      const whole = savedQueue();
+      if (whole.originalPos.size) {
+        const current = withheldPlace()?.entryId ?? currentEntry()?.id;
+        const index = whole.items.findIndex(({ id }) => id === current);
+        const unshuffled = orderAfterShuffleOff(
+          whole.items,
+          index < 0 ? null : index,
+          whole.originalPos,
+          shuffleSnapshot().shuffleHistory,
+        );
+        withheld.queue = {
+          ...withheld.queue,
+          order: unshuffled.map(({ id }) => id),
+        };
+        const visible = new Map(items.map((entry) => [entry.id, entry]));
+        order = unshuffled.flatMap(({ id }) => visible.get(id) ?? []);
+      }
+    }
     shuffle = on;
     roundPreviews = new WeakMap();
     const method = shuffleSettings.method;
@@ -1316,7 +1350,7 @@ export function createPlayer(options: {
   } {
     return withheld
       ? withWithheld<QueueSnapshot['items'][number]>(
-        { items, originalPos, shuffle },
+        { items, originalPos },
         withheld.queue.entries,
         withheld.queue,
       )
@@ -1337,12 +1371,16 @@ export function createPlayer(options: {
       entries,
       ...(place && kept.has(place.entryId) ? { place } : {}),
     };
+    withheld.history = undefined;
     return true;
   }
 
   function returnWithheld(found: readonly QueueEntry[]): boolean {
     if (!withheld) return false;
     const place = withheldPlace();
+    const history = withheld.generation === generation
+      ? withheld.history
+      : undefined;
     const { queue } = withheld;
     withheld = null;
     const waiting = new Set(queue.entries.map(({ id }) => id));
@@ -1350,11 +1388,17 @@ export function createPlayer(options: {
     if (!returning.length) return true;
     const currentId = currentEntry()?.id;
     const whole = withWithheld(
-      { items, originalPos, shuffle },
+      { items, originalPos },
       returning,
       queue,
     );
     items = whole.items;
+    if (history) {
+      restoreShuffleHistory(
+        history,
+        new Set(items.map(({ id }) => id)),
+      );
+    }
     originalPos.clear();
     for (const [id, position] of whole.originalPos) {
       originalPos.set(id, position);
@@ -1369,6 +1413,40 @@ export function createPlayer(options: {
     }
     reconcileRandomPool();
     return true;
+  }
+
+  function restoreShuffleHistory(
+    snapshot: Pick<
+      PlayerStateSnapshot,
+      'shuffleHistory' | 'shuffleHistoryCursor'
+    >,
+    ids: ReadonlySet<number>,
+  ) {
+    roundHistory = [];
+    historyCursor = -1;
+    const savedHistory = snapshot.shuffleHistory ?? [];
+    const savedCursor = snapshot.shuffleHistoryCursor ??
+      savedHistory.length - 1;
+    for (const [index, id] of savedHistory.entries()) {
+      if (!ids.has(id)) continue;
+      roundHistory.push(id);
+      if (index <= savedCursor) historyCursor++;
+    }
+  }
+
+  function shuffleSnapshot(): ReturnType<Player['shuffleSnapshot']> {
+    const history = withheld?.generation === generation
+      ? withheld.history
+      : undefined;
+    return {
+      ...(randomUpcoming.length ? { randomUpcoming: [...randomUpcoming] } : {}),
+      ...(history ?? (roundHistory.length
+        ? {
+          shuffleHistory: [...roundHistory],
+          shuffleHistoryCursor: historyCursor,
+        }
+        : {})),
+    };
   }
 
   /** At a saved place. Only the position is known, not when it started. */
@@ -1927,19 +2005,7 @@ export function createPlayer(options: {
         }),
       };
     },
-    shuffleSnapshot() {
-      return {
-        ...(randomUpcoming.length
-          ? { randomUpcoming: [...randomUpcoming] }
-          : {}),
-        ...(roundHistory.length
-          ? {
-            shuffleHistory: [...roundHistory],
-            shuffleHistoryCursor: historyCursor,
-          }
-          : {}),
-      };
-    },
+    shuffleSnapshot,
     replaceOccurrence,
     playOccurrence(entryId) {
       const at = items.findIndex((entry) => entry.id === entryId);
@@ -2085,13 +2151,12 @@ export function createPlayer(options: {
         randomUpcoming = snapshot.randomUpcoming?.filter((id) => ids.has(id)) ??
           [];
       }
-      const savedHistory = snapshot.shuffleHistory ?? [];
-      const savedCursor = snapshot.shuffleHistoryCursor ??
-        savedHistory.length - 1;
-      for (const [index, id] of savedHistory.entries()) {
-        if (!ids.has(id)) continue;
-        roundHistory.push(id);
-        if (index <= savedCursor) historyCursor++;
+      restoreShuffleHistory(snapshot, ids);
+      if (withheld) {
+        withheld.history = {
+          shuffleHistory: snapshot.shuffleHistory,
+          shuffleHistoryCursor: snapshot.shuffleHistoryCursor,
+        };
       }
       const index = snapshot.currentIndex;
       stoppedAtBookmark = false;

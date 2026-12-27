@@ -1,4 +1,4 @@
-import { assert, assertEquals } from '@std/assert';
+import { assert, assertEquals, assertRejects } from '@std/assert';
 import { startServer } from '../../src/server.ts';
 import { scanLibrary } from '../../src/scan.ts';
 import { openStore, type Store } from '../../src/store/index.ts';
@@ -256,6 +256,62 @@ Deno.test('a new install shows its setup page while the empty scan is held', asy
   }
 });
 
+async function finishSignalTest(
+  server: Pick<
+    Awaited<ReturnType<typeof start>>,
+    'release' | 'exited' | 'stop'
+  >,
+) {
+  await server.stop();
+}
+
+Deno.test('signal-test cleanup requests shutdown even when the test failed before SIGTERM', async () => {
+  const calls: string[] = [];
+  await finishSignalTest({
+    release: () => calls.push('release'),
+    stop() {
+      calls.push('stop');
+      return Promise.resolve();
+    },
+    get exited() {
+      calls.push('wait for exit');
+      return Promise.resolve(0);
+    },
+  });
+  assertEquals(calls, ['stop']);
+});
+
+for (const step of ['reading', 'publishing'] as const) {
+  Deno.test(`an early signal-test failure releases the real ${step} scan and its listener`, async () => {
+    const dir = await household(true);
+    const server = await start(dir, { step });
+    try {
+      await server.scanning;
+      await assertRejects(
+        async () => {
+          try {
+            throw new Error('forced failure before SIGTERM');
+          } finally {
+            await finishSignalTest(server);
+          }
+        },
+        Error,
+        'forced failure before SIGTERM',
+      );
+      await assertRejects(() => server.get('/api/v1/server'));
+      const store = await openStore(`${dir}/data`);
+      try {
+        assertEquals((await store.catalog.scanFilesSnapshot()).length, 3);
+      } finally {
+        await store.close();
+      }
+    } finally {
+      await server.stop();
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+}
+
 for (const step of ['reading', 'publishing'] as const) {
   Deno.test(`SIGTERM cancels a scan which is ${step}, of a server which already answers`, async () => {
     const dir = await household(true);
@@ -283,8 +339,7 @@ for (const step of ['reading', 'publishing'] as const) {
         'Two',
       ]);
     } finally {
-      server.release();
-      await server.exited;
+      await finishSignalTest(server);
       Deno.removeSignalListener('SIGTERM', onSignal);
       await Deno.remove(dir, { recursive: true });
     }

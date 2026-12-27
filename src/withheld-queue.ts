@@ -59,14 +59,14 @@ export function withWithheld<T extends { id: number }>(
   queue: {
     items: readonly T[];
     originalPos: ReadonlyMap<number, number>;
-    shuffle: boolean;
   },
   held: readonly T[],
-  { order, originalOrder }: WithheldQueue,
+  { order, originalOrder, entries }: WithheldQueue,
 ): { items: T[]; originalPos: Map<number, number> } {
-  const { items, originalPos, shuffle } = queue;
+  const { items, originalPos } = queue;
   const last = Number.MAX_SAFE_INTEGER;
-  const unshuffled = originalPos.size
+  const unshuffled = originalPos.size ||
+      entries.some((entry) => entry.originalPos !== undefined)
     ? placeWithheld(
       items.toSorted((a, b) =>
         (originalPos.get(a.id) ?? last) - (originalPos.get(b.id) ?? last)
@@ -76,7 +76,9 @@ export function withWithheld<T extends { id: number }>(
     )
     : [];
   return {
-    items: placeWithheld(items, held, shuffle ? order : originalOrder),
+    // The saved round can differ from the original order even with shuffle off.
+    // Only an actual shuffle transition changes this order.
+    items: placeWithheld(items, held, order),
     originalPos: new Map(unshuffled.map(({ id }, position) => [id, position])),
   };
 }

@@ -39,21 +39,20 @@ Deno.test('a shuffled queue takes held entries back in both of its orders', () =
     order: [3, 1, 4, 2],
     originalOrder: [1, 2, 3, 4],
   });
-  const whole = (shuffle: boolean, items: number[], original: number[]) => {
+  const whole = (items: number[], original: number[]) => {
     const result = withWithheld(
       {
         items: rows(...items),
         originalPos: new Map(original.map((id, position) => [id, position])),
-        shuffle,
       },
       rows(1, 2),
       withheld,
     );
     return [ids(result.items), [...result.originalPos.keys()]];
   };
-  assertEquals(whole(true, [3, 4], [3, 4]), [[3, 1, 4, 2], [1, 2, 3, 4]]);
-  // Shuffle was turned off meanwhile.
-  assertEquals(whole(false, [3, 4], []), [[1, 2, 3, 4], []]);
+  assertEquals(whole([3, 4], [3, 4]), [[3, 1, 4, 2], [1, 2, 3, 4]]);
+  // No visible original positions does not mean there was no pre-shuffle order.
+  assertEquals(whole([], []), [[1, 2], [1, 2]]);
 });
 
 Deno.test('the place is kept only when its own entry is held', () => {

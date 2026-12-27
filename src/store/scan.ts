@@ -148,7 +148,9 @@ export function createScanStore(engine: Engine) {
       return engine.exclusive(async (q) => {
         const rows = await q.all<{ stats: string }>(
           `SELECT r.stats::VARCHAR AS stats
-          FROM scan_libraries s JOIN scan_runs r ON r.run_id = s.run_id AND r.library_id = s.library_id`,
+          FROM libraries l
+          JOIN scan_libraries s ON s.library_id = l.id
+          JOIN scan_runs r ON r.run_id = s.run_id AND r.library_id = s.library_id`,
         );
         return lastScan(rows.map((row) => JSON.parse(row.stats)));
       });

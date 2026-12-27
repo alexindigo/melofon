@@ -198,6 +198,8 @@ export async function scanLibrary(
     mode?: ScanMode;
     startedAt?: string;
     progress?: (progress: ScanProgress) => void;
+    /** Catalog and its scan record committed, before candidate acquisition. */
+    published?: () => void;
     notify?: Notify;
     signal?: AbortSignal;
   } = {},
@@ -807,6 +809,7 @@ export async function scanLibrary(
     events,
     retainedIds: [...byId.keys()],
   }, options.signal);
+  options.published?.();
   // This invalidates only committed catalog facts, even if later candidate
   // acquisition fails or is cancelled. Revocation cannot undo the committed write.
   // Progress and legacy database/update events stay separate.
@@ -1183,13 +1186,15 @@ export function createScan(
               progress: (value) => {
                 progress = value;
               },
+              published: function catalogPublished() {
+                catalogScanStartedMs = lastScanStartedMs;
+              },
               notify: opts?.notify,
               signal,
             });
             signal.throwIfAborted();
             count = counts.files;
             lastScanMs = Date.now();
-            catalogScanStartedMs = lastScanStartedMs;
             // Core emits after successful completion; hats just consume the event.
             opts?.notify?.emit(['database'], undefined, 'all');
             if (!Object.keys(request.scope).length) scanned.resolve(counts);
