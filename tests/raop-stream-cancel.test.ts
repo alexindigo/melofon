@@ -3,7 +3,7 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import { createFfiStream, raopFfiInternals } from '../src/boots/raop-ffi.ts';
 import { profileFromService } from '../src/boots/airplay-profile.ts';
-import { startFakeRaop } from './helpers/fake-raop.ts';
+import { type RaopWireEvent, startFakeRaop } from './helpers/fake-raop.ts';
 import { decodeReceiverAudio } from './helpers/raop-audio-consumer.ts';
 import { renderScheduledAudio } from './helpers/raop-scheduled-consumer.ts';
 
@@ -101,6 +101,23 @@ async function rendered(receiver: Receiver, expected: Uint8Array) {
     1,
   ]);
 }
+/** The replay takes its clock from this exchange too. */
+function quickestExchange(wire: RaopWireEvent[]) {
+  const exchanges = wire.flatMap((reply) => {
+    if (reply.kind !== 'timing-reply') return [];
+    const request = wire.find((event) =>
+      event.kind === 'timing-request' && event.data[2] === reply.data[2]
+    );
+    return request ? [{ request, reply }] : [];
+  });
+  assert(exchanges.length > 0, 'the receiver measured its clock');
+  return exchanges.reduce((best, next) =>
+    next.reply.atMs - next.request.atMs < best.reply.atMs - best.request.atMs
+      ? next
+      : best
+  );
+}
+
 function test(name: string, fn: () => Promise<void>) {
   Deno.test({
     name: `RAOP admission: ${name}`,
@@ -1115,13 +1132,9 @@ cancelTest(
         partial.cutoffFrames !== null && partial.cutoffFrames > 0n &&
           partial.cutoffFrames < BigInt(next.length / 4),
       );
-      // Map native admission time through the independent receiver timing exchange,
-      // not performance.now or the sender's own presentation implementation.
-      const reply = session.wire.find((event) => event.kind === 'timing-reply');
-      const request = session.wire.find((event) =>
-        event.kind === 'timing-request'
-      );
-      assert(reply && 'data' in reply && request && 'data' in request);
+      // Map native admission time through the independent receiver's quickest
+      // timing exchange, not performance.now or the sender's own presentation.
+      const { request, reply } = quickestExchange(session.wire);
       const ns = (offset: number) => {
         const view = new DataView(reply.data.buffer, reply.data.byteOffset);
         return (BigInt(view.getUint32(offset)) - 2208988800n) * 1000000000n +

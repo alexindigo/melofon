@@ -1,6 +1,10 @@
 import { assert, assertEquals } from '@std/assert';
 import { setTimeout as delay } from 'node:timers/promises';
 
+/** How long a test may wait for an outcome before it counts as hanging. A disk
+ * that does not answer has held every process on a busy host for 28 s. */
+export const HANG_GUARD_MS = 120_000;
+
 /** Do `work` with a hang guard like AbortSignal.timeout, but in time that this
  * process has run. While the host stands still, a wall clock runs out before the
  * answer can come. */
@@ -31,7 +35,7 @@ export function createTestHttp(
   origin: string,
   options: { client?: Deno.HttpClient; safetyMs?: number } = {},
 ) {
-  const safetyMs = options.safetyMs ?? 120_000;
+  const safetyMs = options.safetyMs ?? HANG_GUARD_MS;
   const request = async (path: string, init: RequestInit = {}) => {
     const url = new URL(path, origin);
     const bound = AbortSignal.timeout(safetyMs);

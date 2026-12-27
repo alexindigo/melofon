@@ -2,7 +2,7 @@
 import { assert, assertEquals } from '@std/assert';
 import { fixturePcm, stageDecodedPcm } from './decoded-pcm.ts';
 import { apiFixture } from './api.ts';
-import { withinRunningTime } from './http.ts';
+import { HANG_GUARD_MS, withinRunningTime } from './http.ts';
 import { createMedia } from '../../src/media.ts';
 import { createLibrary } from '../../src/library.ts';
 import { createLibraries } from '../../src/libraries.ts';
@@ -626,7 +626,7 @@ export async function nativeHttpFixture(options: {
   });
   const own = async (path: string, method = 'GET', payload?: unknown) => {
     const { response, body } = await withinRunningTime(
-      10000,
+      HANG_GUARD_MS,
       async (signal) => {
         const response = await fetch(
           `http://melofon.home:${f.extraPorts[0]}/api${path}`,
