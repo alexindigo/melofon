@@ -139,6 +139,7 @@ Deno.test('stopping cancels an HLS request that waits for the video timing', asy
   try {
     ports.release();
     await listens.ensure([ports.ports[0]]);
+    // Not the test host's name: /_/ answers only callers on loopback.
     dropped(fetch(`http://127.0.0.1:${ports.ports[0]}/_/`));
     await reading.promise;
     releases.cancel();
