@@ -29,6 +29,7 @@ import { createPlayback } from '../src/playback.ts';
 import { createPlayer } from '../src/player.ts';
 import { imageHash } from '../src/images.ts';
 import { tagged } from './helpers/tagged.ts';
+import { engineForTesting } from '../src/store/engine.ts';
 
 async function setup(
   beforePrepare?: () => Promise<void>,
@@ -197,6 +198,102 @@ function assertUnchangedStoppedPlayer(
   assert(actual.positionAtMs >= before.positionAtMs);
   assertEquals(actual, { ...before, positionAtMs: actual.positionAtMs });
 }
+
+async function whileCommitHeld<T>(result: Promise<T>): Promise<T> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      result,
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(
+          () => reject(new Error('No outcome while COMMIT remains held')),
+          5000,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+Deno.test('HTTP controls and memory payloads finish before a held COMMIT releases', async () => {
+  const t = await setup();
+  const engine = engineForTesting(t.f.store), original = engine.exclusive;
+  const held = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  let write: Promise<unknown> = Promise.resolve();
+  try {
+    const { credential } = await t.f.login('bearer');
+    await t.addSpeaker('held-room');
+    await t.players.join(1, 'held-room');
+    const player = t.players.get(1);
+    await player.queueAddReferences(
+      t.songs.map((song) => ({ kind: 'song', id: song.id })),
+    );
+    await player.play();
+    await t.persistence.drain();
+    await t.read('/api/v1/me', credential);
+    await original(async () => {});
+    engine.exclusive = (fn) =>
+      original((q) =>
+        fn({
+          ...q,
+          async run(sql) {
+            if (sql === 'COMMIT') {
+              held.resolve();
+              await release.promise;
+            }
+            await q.run(sql);
+          },
+        })
+      );
+    write = t.f.store.state.set('held.control', 'saved');
+    await held.promise;
+    const players = await whileCommitHeld(
+      t.f.get('/api/v1/players', credential),
+    );
+    assertEquals(players.status, 200);
+    await players.body?.cancel();
+    const me = await whileCommitHeld(t.f.get('/api/v1/me', credential));
+    assertEquals(me.status, 200);
+    assertEquals((await me.json()).me.id, t.f.admin.id);
+    for (const name of ['pause', 'play', 'next', 'seek'] as const) {
+      let entered = false;
+      const command = player[name];
+      // Observe the real owner, preserving its operation and state transition.
+      Object.defineProperty(player, name, {
+        value: function observeCommand(...args: unknown[]) {
+          entered = true;
+          return Reflect.apply(command, player, args);
+        },
+        configurable: true,
+        writable: true,
+      });
+      try {
+        await whileCommitHeld(
+          t.command(
+            `/api/v1/players/1/${name}`,
+            'POST',
+            credential,
+            name === 'seek' ? { positionMs: 100 } : {},
+          ),
+        );
+        assert(entered, `${name} never reached playback`);
+      } finally {
+        Object.defineProperty(player, name, { value: command });
+      }
+    }
+    assertEquals(await t.f.store.state.get('held.control'), null);
+    release.resolve();
+    await write;
+    assertEquals(await t.f.store.state.get('held.control'), 'saved');
+  } finally {
+    release.resolve();
+    await write;
+    engine.exclusive = original;
+    await t.close();
+  }
+});
 
 Deno.test('speaker transfer checks the observed owner atomically', async () => {
   const t = await setup();

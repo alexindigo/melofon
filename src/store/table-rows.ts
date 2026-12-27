@@ -22,6 +22,20 @@ export function createTableRows<Row>(key: (row: Row) => string) {
 }
 
 type LoadRows = (q: Queries) => Promise<() => void>;
+const publications = new WeakMap<Queries, (() => void)[]>();
+
+/** Cross-table mutations publish synchronously in one slot announcement. */
+export function publishTableRows(q: Queries, publish: () => void): void {
+  let batch = publications.get(q);
+  if (!batch) {
+    batch = [];
+    publications.set(q, batch);
+    q.afterCommit(function publishCommittedTables() {
+      for (const update of batch!) update();
+    });
+  }
+  batch.push(publish);
+}
 const tables = new WeakMap<
   Engine,
   { load: LoadRows; ready: Promise<void> }[]

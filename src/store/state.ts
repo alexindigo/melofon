@@ -1,6 +1,12 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { Buffer } from 'node:buffer';
-import { firstAdminId, readUser, requireCaller } from './users.ts';
+import {
+  committedUser,
+  createUsersStore,
+  firstAdminId,
+  readUser,
+  requireCaller,
+} from './users.ts';
 import { SettingsError } from '../settings-errors.ts';
 import {
   type SettingsSchema,
@@ -10,6 +16,7 @@ import {
   createTableRows,
   registerTableRows,
   requireTableRows,
+  tableRowsReady,
 } from './table-rows.ts';
 
 type ReferenceSchema = Pick<SettingsSchema, 'reference' | 'seed'>;
@@ -79,6 +86,7 @@ async function read(q: Queries, key: string): Promise<StateValue> {
 }
 
 export function createStateStore(engine: Engine) {
+  createUsersStore(engine);
   const rows = createTableRows<SettingRow>((row) => row.key);
   async function readRows(q: Queries, keys?: string[]): Promise<SettingRow[]> {
     const where = keys
@@ -185,12 +193,11 @@ export function createStateStore(engine: Engine) {
       key: string,
     ): Promise<{ id: string; username: string } | null> {
       await readyToRead();
+      await tableRowsReady(engine);
       const selected = value(key).value;
       if (selected === null) return null;
-      return engine.exclusive(async (q) => {
-        const user = await readUser(q, selected);
-        return user === null ? null : { id: user.id, username: user.username };
-      });
+      const user = committedUser(engine, selected);
+      return user === null ? null : { id: user.id, username: user.username };
     },
     markDeclared: (
       key: string,
