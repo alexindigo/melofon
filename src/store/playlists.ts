@@ -4,6 +4,7 @@ import { sortKeySql } from './catalog-sql.ts';
 import { catalogSongRows } from './catalog.ts';
 import { type PageWindow, pageWindowSql } from './paging.ts';
 import { PlaylistConflictError } from '../playlist-errors.ts';
+import { replaceVisibleTracks, type StoredEntry } from '../playlist-order.ts';
 import { bumpPlaylistVersion } from './playlist-versions.ts';
 
 export interface PlaylistPageOptions {
@@ -146,6 +147,15 @@ async function trackIdsOf(q: Queries, playlistId: string): Promise<string[]> {
        WHERE pt.playlist_id = ${esc(playlistId)} ORDER BY pt.position`,
   );
   return rows.map((r) => r.track_id);
+}
+
+/** Every entry in its order, also those whose song is not in the catalog. */
+function storedEntries(q: Queries, playlistId: string) {
+  return q.all<StoredEntry & Record<string, unknown>>(
+    `SELECT pt.track_id AS "trackId", f.id IS NOT NULL AS visible
+       FROM playlist_tracks pt LEFT JOIN files f ON f.id = pt.track_id
+       WHERE pt.playlist_id = ${esc(playlistId)} ORDER BY pt.position`,
+  );
 }
 
 async function rewriteTracks(
@@ -344,7 +354,11 @@ export function createPlaylistsStore(engine: Engine) {
         const userId_ = await requireUserId(q, username);
         const before = await playlistForWrite(q, userId_, id, expectedVersion);
         if (before === null) return null;
-        await rewriteTracks(q, id, trackIds);
+        await rewriteTracks(
+          q,
+          id,
+          replaceVisibleTracks(await storedEntries(q, id), trackIds),
+        );
         if (public_ !== undefined) {
           await q.run(
             `UPDATE playlists SET public = ${public_} WHERE id = ${esc(id)}`,
@@ -392,20 +406,14 @@ export function createPlaylistsStore(engine: Engine) {
         }
         // Resolve visible indices and edit the stored occurrences in this one
         // exclusive transaction. Orphans stay at their original relative place.
-        const occurrences = await q.all<
-          { track_id: string; visible: boolean }
-        >(
-          `SELECT pt.track_id, f.id IS NOT NULL AS visible FROM playlist_tracks pt
-             LEFT JOIN files f ON f.id = pt.track_id
-             WHERE pt.playlist_id = ${esc(id)} ORDER BY pt.position`,
-        );
-        let trackIds = occurrences.map((r) => r.track_id);
+        const occurrences = await storedEntries(q, id);
+        let trackIds = occurrences.map((r) => r.trackId);
         if (opts.removeAtPositions !== undefined) {
           const drop = new Set(opts.removeAtPositions);
           let visibleIndex = 0;
           trackIds = occurrences.filter((row) =>
             !row.visible || !drop.has(visibleIndex++)
-          ).map((row) => row.track_id);
+          ).map((row) => row.trackId);
         }
         if (opts.addTrackIds !== undefined) {
           trackIds = [...trackIds, ...opts.addTrackIds];

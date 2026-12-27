@@ -78,6 +78,16 @@ async function start(
     scanning: scanning.promise,
     release: release.resolve,
     exited: exited.promise,
+    async send(method: string, path: string, body: unknown) {
+      const response = await fetch(`${origin}/api/v1${path}`, {
+        method,
+        headers,
+        body: JSON.stringify(body),
+      });
+      const text = await response.text();
+      assert(response.ok, `${method} ${path}: ${response.status} ${text}`);
+      return JSON.parse(text);
+    },
     async signIn() {
       const response = await fetch(`${origin}/api/v1/session`, {
         method: 'POST',
@@ -281,27 +291,83 @@ for (const step of ['reading', 'publishing'] as const) {
   });
 }
 
-Deno.test('a saved queue keeps a song which only the held scan can find again', async () => {
+/** Four songs, of which the catalog knows three: Four was away for one scan, as
+ * when its folder is not mounted, and is back before the next start. */
+async function awayForOneScan() {
   const dir = await household(true);
   const four = `${dir}/music/Album/Four.mp3`;
   await song(four, 'Four');
   const store = await openStore(`${dir}/data`);
   await scanLibrary(store);
-  const byTitle = new Map(
+  const songs = new Map(
     (await store.catalog.scanFilesSnapshot()).map((file) => [
-      file.title,
+      file.title!,
       file.id,
     ]),
   );
-  // Four is away for one scan, as when its folder is not mounted, and back
-  // before the next start.
   await Deno.rename(four, `${dir}/Four.mp3`);
   await scanLibrary(store);
   await Deno.rename(`${dir}/Four.mp3`, four);
+  return { dir, store, songs };
+}
+
+Deno.test('a playlist which is edited during the held scan keeps the song it does not show', async () => {
+  const { dir, store, songs } = await awayForOneScan();
+  await store.close();
+  const server = await start(dir, { step: 'publishing' });
+  try {
+    await server.scanning;
+    await server.signIn();
+    const ids = (...titles: string[]) => titles.map((t) => songs.get(t)!);
+    const named = new Map([...songs].map(([title, id]) => [id, title]));
+    const create = async (name: string) =>
+      (await server.send('POST', '/playlists', {
+        name,
+        songIds: ids('One', 'Four', 'Two', 'Three'),
+      })).playlist.id;
+    const shown = async (id: string) =>
+      (await server.json(`/api/v1/playlists/${id}/songs`)).songs
+        .map((song: { id: string }) => named.get(song.id));
+    const reversed = ids('Three', 'Two', 'One');
+    const edits: Record<string, (id: string) => Promise<unknown>> = {
+      reorder: (id) =>
+        server.send('PATCH', `/playlists/${id}/songs`, { songIds: reversed }),
+      replace: (id) =>
+        server.send('POST', `/playlists/${id}/songs`, {
+          songIds: reversed,
+          replace: true,
+        }),
+      openSubsonic: (id) =>
+        server.json(
+          `/rest/createPlaylist?${AUTH}&playlistId=${id}` +
+            reversed.map((song) => `&songId=${song}`).join(''),
+        ),
+    };
+    const lists = new Map<string, string>();
+    for (const [name, edit] of Object.entries(edits)) {
+      const id = await create(name);
+      lists.set(name, id);
+      assertEquals(await shown(id), ['One', 'Two', 'Three'], name);
+      await edit(id);
+      assertEquals(await shown(id), ['Three', 'Two', 'One'], name);
+    }
+    server.release();
+    await until(async () => !(await server.scan()).isScanning);
+    for (const [name, id] of lists) {
+      assertEquals(await shown(id), ['Three', 'Two', 'One', 'Four'], name);
+    }
+  } finally {
+    await server.stop();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('a saved queue keeps a song which only the held scan can find again', async () => {
+  const { dir, store, songs } = await awayForOneScan();
   await store.playback.saveQueue(1, {
     items: ['One', 'Four', 'Two'].map((title, index) => ({
       id: index + 1,
-      reference: { kind: 'song', id: byTitle.get(title)! },
+      reference: { kind: 'song', id: songs.get(title)! },
     })),
     nextId: 4,
     version: 7,

@@ -1211,14 +1211,16 @@ Emits `playlists` and `libraries` (`catalog`).
 #### `POST /api/v1/playlists/{id}/songs`
 
 **Owner or admin.** Send `{songIds: string[], replace?: boolean, expectedVersion?: number}`. Appends
-by default; `replace: true` replaces the entire order. Duplicates are kept.
+by default; `replace: true` replaces the entire order, as PATCH below does.
+Duplicates are kept.
 200 `{playlist: Playlist}`. Same ownership and visibility errors as playlist
 PATCH. Emits `playlists` and `libraries` (`catalog`).
 
 #### `PATCH /api/v1/playlists/{id}/songs`
 
 **Owner or admin.** Send `{songIds: string[], expectedVersion?: number}` to replace the entire order.
-An empty array clears the playlist. 200 `{playlist: Playlist}`.
+Missing catalog occurrences are kept behind the entry they followed.
+An empty array clears the playlist, including those. 200 `{playlist: Playlist}`.
 Same ownership and visibility errors as playlist PATCH.
 Emits `playlists` and `libraries` (`catalog`).
 
