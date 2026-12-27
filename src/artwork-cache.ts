@@ -25,7 +25,11 @@ export function createArtworkCache(directory?: string) {
     index!.set(name, size);
     total += size;
     const now = new Date(clock = Math.max(Date.now(), clock + 1));
-    await Deno.utime(`${directory}/${name}`, now, now);
+    try {
+      await Deno.utime(`${directory}/${name}`, now, now);
+    } catch {
+      // Some storage refuses dates. The order counts here until the next start.
+    }
   }
   async function list() {
     const entries = [];
