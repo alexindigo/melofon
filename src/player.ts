@@ -20,6 +20,7 @@ import type { PublishedCommandPort } from './save-receipt.ts';
 import { crossfadeFrames } from './playback-mix.ts';
 import {
   catalogMedia,
+  isWebReference,
   queueCapabilities,
   queueDuration,
   type QueueEntry,
@@ -337,7 +338,7 @@ export async function planRestore(opts: {
     selectedOutputPresent: opts.selectedOutputPresent,
   });
   const current = currentIndex === null ? undefined : queue[currentIndex];
-  const seekable = current?.facts.kind === 'song' || current?.facts.seekable;
+  const { seekable } = queueCapabilities(current ?? null);
   return {
     queue,
     nextId: opts.queue.nextId,
@@ -785,7 +786,7 @@ export function createPlayer(options: {
     playbackRate = 0;
     const entry = old && items.find(({ id }) => id === old.token.entryId);
     if (
-      entry?.facts.kind === 'web' && entry.reference.kind !== 'song' &&
+      entry?.facts.kind === 'web' && isWebReference(entry.reference) &&
       (entry.facts.streamTitle !== null || entry.facts.streamUrl !== null)
     ) {
       replaceOccurrence(entry.id, {
@@ -1577,7 +1578,7 @@ export function createPlayer(options: {
         monotonicNow() < source.legacyDrainAt)
     ) return false;
     const length = queueDuration(entry) ?? 0;
-    if (entry.facts.kind === 'web' && source) {
+    if (entry.facts.kind !== 'song' && source) {
       return source.outcome === 'eof';
     }
     // Preserve library duration-clock behavior, including unknown lengths.
@@ -1818,7 +1819,7 @@ export function createPlayer(options: {
         source?.token !== token || token.signal.aborted ||
         source.outcome && !scheduled || state !== 'play' ||
         entry?.id !== token.entryId || entry.facts.kind !== 'web' ||
-        entry.reference.kind === 'song'
+        !isWebReference(entry.reference)
       ) return false;
       const facts = { ...entry.facts };
       // Only direct URLs learn their station name from the stream header.

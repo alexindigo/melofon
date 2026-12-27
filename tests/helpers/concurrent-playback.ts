@@ -23,6 +23,9 @@ import { createAirplayBoot } from '../../src/boots/airplay.ts';
 import { createFfiStream } from '../../src/boots/raop-ffi.ts';
 import { createMedia } from '../../src/media.ts';
 import type { InputPcm, Media, PcmOptions } from '../../src/media.ts';
+import type { Notify } from '../../src/notify.ts';
+import type { PlaybackSources } from '../../src/playback-source.ts';
+import type { State } from '../../src/state.ts';
 import type { CrossfadeRecord } from '../../src/playback-mix.ts';
 import type {
   AirplayCompletionKey,
@@ -130,6 +133,16 @@ export async function concurrentFixture(
     beforeRecordReply?(): Promise<void>;
     /** Hold a source's completion from the players: their cursor stays on it. */
     completionPublication?(): Promise<void>;
+    /** More real services for this graph, e.g. podcasts with their sources. */
+    services?(
+      fixture: { store: Store; state: State; notify: Notify },
+      media: Media,
+    ): Promise<{
+      app: Record<string, unknown>;
+      playback: Partial<Parameters<typeof createPlayers>[0]['playback']>;
+      sources: PlaybackSources;
+      close(): Promise<void>;
+    }>;
   } = {},
 ) {
   const dir = await Deno.makeTempDir({ prefix: 'concurrent-http-' });
@@ -181,6 +194,9 @@ export async function concurrentFixture(
   let songs!: Awaited<
     ReturnType<ReturnType<typeof createLibrary>['listSongs']>
   >;
+  let extra:
+    | Awaited<ReturnType<NonNullable<typeof hooks.services>>>
+    | undefined;
   const boots = new Map<number, ReturnType<typeof createAirplayBoot>>();
   const failSources = new Set<string>();
   const start = async () => {
@@ -298,6 +314,10 @@ export async function concurrentFixture(
             };
           },
         });
+        extra = await hooks.services?.(
+          { store: f.store, state: f.state, notify: f.notify },
+          createMedia(),
+        );
         const speakers = createSpeakers({
           outputs,
           adapterView: devices.describe,
@@ -325,6 +345,7 @@ export async function concurrentFixture(
               getSong: library.getSong,
               getStation: () => Promise.resolve(null),
             }),
+            ...extra?.playback,
           },
           targets: (id) => ({
             hasPlaybackTarget: () => speakers.hasPlaybackTarget(id),
@@ -338,6 +359,7 @@ export async function concurrentFixture(
               capacity,
               devices,
               notify: f.notify!,
+              ...(extra ? { sources: extra.sources } : {}),
               media: {
                 ...createMedia(),
                 decodePcm(path, options) {
@@ -364,6 +386,7 @@ export async function concurrentFixture(
           outputs,
           library,
           speakers,
+          ...extra?.app,
         };
       },
     });
@@ -372,6 +395,7 @@ export async function concurrentFixture(
     owned.add('reports', reports.close, 1);
     owned.add('devices', devices.close, 1);
     owned.add('persistence', persistence.close, 2);
+    if (extra) owned.add('extra services', extra.close, 2);
     owned.add('http/store', f.close, 3);
     const { credential } = await f.login('bearer');
     const call = async (path: string, method = 'GET', body?: unknown) => {

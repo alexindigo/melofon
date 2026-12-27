@@ -1,4 +1,5 @@
 import type {
+  Artwork,
   Invalidation,
   PlaybackMedia,
   PlayerDetails,
@@ -107,11 +108,40 @@ export function playbackTitle(
 ): string {
   if (!current) return 'Nothing playing';
   if (current.kind === 'song') return current.song.label;
+  if (current.kind === 'episode') {
+    return current.episode.title || current.episode.podcastTitle ||
+      'Untitled episode';
+  }
   return current.media.streamTitle || current.media.title || 'Now playing';
 }
 
 export function playbackArtist(item: PlaybackMedia | null | undefined) {
-  return item?.kind === 'song' ? item.song.artistLabel : item?.media.artistName;
+  if (!item) return;
+  if (item.kind === 'song') return item.song.artistLabel;
+  if (item.kind === 'episode') return item.episode.podcastTitle;
+  return item.media.artistName;
+}
+
+export function playbackDuration(item: PlaybackMedia): number | null {
+  if (item.kind === 'song') return item.song.durationMs;
+  if (item.kind === 'episode') return item.episode.durationMs;
+  return item.media.durationMs;
+}
+
+/** The media whose cover an item shows, with the cover it already carries. */
+export function playbackCover(item: PlaybackMedia | null | undefined): {
+  media: { kind: 'song' | 'episode'; id: string };
+  artwork: Artwork | null | undefined;
+} | null {
+  if (item?.kind === 'song') {
+    const { id, artwork } = item.song;
+    return { media: { kind: 'song', id }, artwork };
+  }
+  if (item?.kind === 'episode') {
+    const { id, artwork } = item.episode;
+    return { media: { kind: 'episode', id }, artwork };
+  }
+  return null;
 }
 
 export function nextRepeat(

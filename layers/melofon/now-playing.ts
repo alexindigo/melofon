@@ -1,4 +1,5 @@
 import type {
+  ArtworkRef,
   HatContext,
   NowPlayingViewRow,
   PlayerQueueEntry,
@@ -22,10 +23,17 @@ export async function playbackMediaOptions(
   rows: readonly (PlayerQueueEntry | NowPlayingViewRow)[],
 ): Promise<PlaybackMediaOptions> {
   const prefix = await context.app.publicAddress.prefix();
-  const songs = rows.flatMap(({ facts }) =>
-    facts.kind === 'song' ? [{ kind: 'song' as const, id: facts.song.id }] : []
-  );
-  return { prefix, artwork: artworkFacts(context, prefix, songs) };
+  const covers = rows.flatMap<ArtworkRef>(({ facts }) => {
+    switch (facts.kind) {
+      case 'song':
+        return [{ kind: 'song' as const, id: facts.song.id }];
+      case 'episode':
+        return [{ kind: 'podcast' as const, id: facts.channelId }];
+      case 'web':
+        return [];
+    }
+  });
+  return { prefix, artwork: artworkFacts(context, prefix, covers) };
 }
 
 /** Reuse catalog labels, explicitly selecting household-safe display facts. */
@@ -112,7 +120,26 @@ export async function queueMediaPayload(
       },
     };
   }
-  if (!('reference' in row) || row.reference.kind === 'song') {
+  if (row.facts.kind === 'episode') {
+    if (!('reference' in row) || row.reference.kind !== 'episode') {
+      throw new Error('Missing episode reference');
+    }
+    return {
+      kind: 'episode',
+      episode: {
+        id: row.reference.id,
+        title: row.facts.title,
+        podcastId: row.facts.channelId,
+        podcastTitle: row.facts.artistName,
+        durationMs: row.facts.durationMs,
+        artwork: await artwork({ kind: 'podcast', id: row.facts.channelId }),
+      },
+    };
+  }
+  if (
+    !('reference' in row) || row.reference.kind === 'song' ||
+    row.reference.kind === 'episode'
+  ) {
     throw new Error('Missing web media reference');
   }
   return {

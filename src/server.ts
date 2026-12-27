@@ -263,12 +263,6 @@ async function startServerRuntime(
     network,
     onStationChanged: radioRelay.stationChanged,
   });
-  const playbackSources = createPlaybackSource({
-    media,
-    radio: radioSource,
-    artwork: radio,
-    state,
-  });
   const podcasts = await createPodcasts({
     store,
     state,
@@ -279,6 +273,13 @@ async function startServerRuntime(
     stopping: releases.stopping,
   });
   own('podcasts', () => podcasts.close(), 10, begin(podcasts.close));
+  const playbackSources = createPlaybackSource({
+    media,
+    radio: radioSource,
+    artwork: radio,
+    state,
+    acquireEpisode: podcasts.acquireEpisode,
+  });
   const lookups = await createLookupRunner({
     store,
     state,
@@ -331,6 +332,7 @@ async function startServerRuntime(
   const resolveQueueReference = createQueueResolver({
     getSong: (id) => library.getSong(id),
     getStation: (id) => radio.get(id),
+    getEpisode: podcasts.queueFacts,
   });
   const nowPlaying = createNowPlaying(store, { state });
   const speakers = createSpeakers({
@@ -456,6 +458,7 @@ async function startServerRuntime(
       library,
       cfg,
       resolveQueueReference,
+      hasEpisodeCopy: podcasts.hasEpisodeCopy,
       expandQueueReference: createQueueExpansion({
         library,
         playlists: createPlaylists(store),

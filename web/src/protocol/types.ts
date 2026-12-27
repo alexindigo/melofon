@@ -66,7 +66,8 @@ export type ApiFeature =
   | 'library-upload'
   | 'podcast-episode-stream'
   | 'cleanup-files'
-  | 'queue-play-entry';
+  | 'queue-play-entry'
+  | 'queue-episodes';
 
 /** Names this contract defines. Received lists stay open: ignore the rest. */
 export type ApiRight =
@@ -466,7 +467,21 @@ export interface WebMedia {
   media: WebMediaFacts;
 }
 
-export type PlaybackMedia = SongMedia | WebMedia;
+export interface PlaybackEpisode {
+  id: string;
+  title: string | null;
+  podcastId: string;
+  podcastTitle: string | null;
+  durationMs: number | null;
+  artwork: Artwork | null;
+}
+
+export interface EpisodeMedia {
+  kind: 'episode';
+  episode: PlaybackEpisode;
+}
+
+export type PlaybackMedia = SongMedia | EpisodeMedia | WebMedia;
 
 export interface PlaybackClock {
   positionMs: number | null;
@@ -541,7 +556,7 @@ export interface PlayerDetails extends PlayerSummary {
 }
 
 export interface CatalogReference {
-  kind: 'song' | 'station';
+  kind: 'song' | 'station' | 'episode';
   id: string;
 }
 

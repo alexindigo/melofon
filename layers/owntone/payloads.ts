@@ -470,6 +470,30 @@ export async function queueItemsPayload(
   );
 }
 
+/** An episode has no catalog track and its path is private, so the item names
+ * neither. OwnTone lists a podcast's name as both artist and album. */
+function episodeItemPayload(
+  id: number,
+  position: number,
+  facts: Extract<QueueEntryRow['facts'], { kind: 'episode' }>,
+) {
+  const podcast = facts.artistName;
+  return {
+    id,
+    position,
+    title: facts.title ?? podcast ?? '',
+    ...(podcast === null ? {} : {
+      artist: podcast,
+      artist_sort: podcast,
+      album: podcast,
+      album_sort: podcast,
+    }),
+    length_ms: facts.durationMs ?? 0,
+    media_kind: 'podcast',
+    data_kind: 'file',
+  };
+}
+
 export async function queueItemPayload(
   app: HatContext['app'],
   entry: QueueEntryRow,
@@ -519,6 +543,9 @@ export async function queueItemPayload(
       path: facts.url,
       uri,
     };
+  }
+  if (entry.facts.kind === 'episode') {
+    return episodeItemPayload(entry.id, position, entry.facts);
   }
   const song = entry.facts.song;
   const track = await trackPayload(app, song, albumArtist, ids);

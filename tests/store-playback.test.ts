@@ -3,6 +3,7 @@ import { createPlaybackStore } from '../src/store/playback.ts';
 import { domainFixture } from './helpers/store.ts';
 import { songQueue } from './helpers/queue.ts';
 import { stopped } from './helpers/queue.ts';
+import type { QueueSnapshot } from '../src/queue-source.ts';
 import { openStore } from '../src/store/index.ts';
 import { rawSql } from '../src/store/testing.ts';
 
@@ -226,7 +227,7 @@ Deno.test('store.playback upgrades a song-only queue once, preserving order, dup
   let store = await openStore(dir);
   try {
     await rawSql(store).run(
-      "DELETE FROM migrations WHERE id IN ('server-queue-001', 'players-001', 'players-shuffle-001')",
+      "DELETE FROM migrations WHERE id IN ('server-queue-001', 'players-001', 'players-shuffle-001', 'server-queue-episodes-001')",
     );
     await rawSql(store).run('DROP TABLE server_queue');
     await rawSql(store).run('DROP TABLE server_queue_state');
@@ -292,5 +293,76 @@ Deno.test('store.playback rolls back queue, allocator, revision and bookmark tog
     assertEquals(await t.domain.loadPlayerState(1), state);
   } finally {
     await t.close();
+  }
+});
+
+Deno.test('store.playback upgrades a v0.5.5 queue unchanged and then accepts episodes', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'melofon-queue-episodes-' });
+  let store = await openStore(dir);
+  try {
+    const other = await store.players.create('Kitchen');
+    const q = rawSql(store);
+    await q.run(
+      "DELETE FROM migrations WHERE id = 'server-queue-episodes-001'",
+    );
+    await q.run('DROP TABLE server_queue');
+    // The exact table v0.5.5 leaves behind (duckdb_tables().sql).
+    await q.run(
+      `CREATE TABLE server_queue(player_id INTEGER, pos INTEGER, entry_id BIGINT NOT NULL UNIQUE, reference_kind VARCHAR NOT NULL, reference_value VARCHAR NOT NULL, original_pos INTEGER, CHECK((reference_kind IN ('song', 'station', 'url'))), PRIMARY KEY(player_id, pos))`,
+    );
+    const queue: QueueSnapshot = {
+      items: [
+        { id: 4, reference: { kind: 'song', id: 'dup' }, originalPos: 1 },
+        { id: 9, reference: { kind: 'station', id: 'fm' }, originalPos: 0 },
+        { id: 12, reference: { kind: 'url', url: 'http://melofon.home/x#y' } },
+        { id: 13, reference: { kind: 'song', id: 'dup' } },
+      ],
+      nextId: 81,
+      version: 29,
+    };
+    const second: QueueSnapshot = {
+      items: [{ id: 70, reference: { kind: 'song', id: 'other' } }],
+      nextId: 81,
+      version: 3,
+    };
+    await store.playback.saveQueue(1, queue, {
+      ...stopped,
+      state: 'pause',
+      currentIndex: 1,
+      positionMs: 4321,
+    });
+    await store.playback.saveQueue(other.id, second);
+    const saved = await store.playback.loadPlayerState(1);
+    const episodes: QueueSnapshot = {
+      ...queue,
+      items: [{ id: 80, reference: { kind: 'episode', id: 'episode-1' } }],
+    };
+    await assertRejects(
+      () => store.playback.saveQueue(1, episodes),
+      Error,
+      'CHECK',
+    );
+    for (let open = 0; open < 2; open++) {
+      await store.close();
+      store = await openStore(dir);
+      assertEquals(await store.playback.loadQueue(1), queue);
+      assertEquals(await store.playback.loadQueue(other.id), second);
+      assertEquals(await store.playback.loadPlayerState(1), saved);
+    }
+    await store.playback.saveQueue(1, episodes);
+    assertEquals(await store.playback.loadQueue(1), episodes);
+    await assertRejects(
+      () =>
+        store.playback.saveQueue(other.id, {
+          ...second,
+          items: [{ id: 80, reference: { kind: 'song', id: 'x' } }],
+        }),
+      Error,
+      'Constraint',
+      'occurrence ids stay unique across players',
+    );
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
   }
 });

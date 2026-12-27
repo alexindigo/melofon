@@ -7,6 +7,7 @@ export class PlaybackError extends Error {
       | 'playback_cancelled'
       | 'invalid_reference'
       | 'missing_reference'
+      | 'episode_not_downloaded'
       | 'queue_limit'
       | 'queue_conflict'
       | 'missing_add_anchor'

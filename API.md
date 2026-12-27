@@ -122,7 +122,7 @@ embedded status diagnostics are not always API error envelopes.
 | `no_target`, `target_unavailable`, `playback_cancelled`, `playback_conflict`                                                                                  | 409         | No usable speaker target, cancelled playback, or stale client playback report.                                              |
 | `not_adopted`, `already_adopted`, `speaker_in_use`, `speaker_busy`, `pairing_required`                                                                        | 409         | Speaker state prevents the requested operation.                                                                             |
 | `speaker_owner_conflict`                                                                                                                                      | 409         | The speaker's owner differs from `expectedOwner`; `details.owner` is its current player ID or null.                         |
-| `episode_not_downloaded`                                                                                                                                      | 409         | The podcast episode has no downloaded copy to stream.                                                                       |
+| `episode_not_downloaded`                                                                                                                                      | 409         | The podcast episode has no downloaded copy.                                                                                 |
 | `pairing_completed`                                                                                                                                           | 409         | The credential committed before pairing could be cancelled; `details.state` is `"complete"`.                                |
 | `hat_failed`, `hat_reserved`, `hat_self`, `activation_failed`                                                                                                 | 409         | Hat in failed state, reserved setup hat, self-deactivation, or listener activation failure.                                 |
 | `too_large`                                                                                                                                                   | 413         | Per-user preference quota or request, capability, artwork or upload size limit exceeded.                                    |
@@ -204,6 +204,7 @@ those routes are available at runtime.
 `podcast-episode-stream` advertises `Episode.streamUrl` and the episode stream
 route.
 `cleanup-files` advertises tag cleanup for songs outside a library.
+`queue-episodes` advertises downloaded podcast episodes in player queues.
 
 `"admin-users-delete"` advertises account deletion.
 `"proposals"` advertises lookup proposal review.
@@ -2031,6 +2032,17 @@ type PlaybackMedia =
     };
   }
   | {
+    kind: 'episode'; // requires queue-episodes
+    episode: {
+      id: string;
+      title: string | null;
+      podcastId: string;
+      podcastTitle: string | null;
+      durationMs: number | null;
+      artwork: Artwork | null;
+    };
+  }
+  | {
     kind: 'station' | 'url';
     media: {
       title: string | null;
@@ -2044,7 +2056,7 @@ type PlaybackMedia =
 type QueueItem = PlaybackMedia & {
   entryId: string;
   position: number;
-  reference: { kind: 'song' | 'station'; id: string } | {
+  reference: { kind: 'song' | 'station' | 'episode'; id: string } | {
     kind: 'url';
     url: string;
   };
@@ -2124,7 +2136,7 @@ If the entry is not in the destination queue (including with `clear: true`),
 | `{kind: "folder", libraryId: string, path: string}` | Recursively expand a canonical library-relative folder path (`""` for the root); songs before subfolders at each level. |
 | `{kind: "station", id: string}`                     | One radio station.                                                                                                      |
 | `{kind: "url", url: string}`                        | One absolute HTTP(S) URL without user info.                                                                             |
-| `{kind: "episode", id: string}`                     | Reserved, not accepted yet. Returns 400 `invalid_field` (`details.field: "references"`).                                |
+| `{kind: "episode", id: string}`                     | One downloaded podcast episode. Requires the `queue-episodes` feature.                                                  |
 
 201 `{version: number, count: number, items: QueueItem[]}` with
 `Cache-Control: private, no-store`; only the added occurrences are returned, in
@@ -2132,7 +2144,8 @@ expansion order. Use each item's `position` for its index in the queue.
 An invalid `where` or `expectedVersion` gives `invalid_field`.
 Extra fields in a reference give `unknown_field`; unavailable media or
 invisible playlists give `missing_reference`, malformed or unsupported
-URLs `invalid_reference`.
+URLs `invalid_reference`. An episode without a downloaded copy gives 409
+`episode_not_downloaded`, and nothing is added.
 Capacity errors give `queue_limit` (checked against the replacement
 size for `clear`). A requested start can fail with `no_target`,
 `target_unavailable` or `playback_cancelled`. A refused `startPlaying`

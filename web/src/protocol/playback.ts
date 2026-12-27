@@ -9,7 +9,10 @@ import type {
 export type TransportCommand = 'play' | 'pause' | 'previous' | 'next';
 
 export type MediaReference =
-  | { kind: 'song' | 'album' | 'artist' | 'playlist' | 'station'; id: string }
+  | {
+    kind: 'song' | 'album' | 'artist' | 'playlist' | 'station' | 'episode';
+    id: string;
+  }
   | { kind: 'folder'; libraryId: string; path: string }
   | { kind: 'url'; url: string };
 

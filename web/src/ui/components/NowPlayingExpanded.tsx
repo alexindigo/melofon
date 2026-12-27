@@ -1,5 +1,9 @@
 import { createEffect, createSignal, Show } from 'solid-js';
-import { playbackArtist, playbackTitle } from '../../client/players.ts';
+import {
+  playbackArtist,
+  playbackCover,
+  playbackTitle,
+} from '../../client/players.ts';
 import { useApp } from '../context.ts';
 import { IconButton } from '../primitives/Button.tsx';
 import {
@@ -73,6 +77,7 @@ export function NowPlayingExpanded(
     const track = current();
     return track?.kind === 'song' ? track.song : null;
   };
+  const cover = () => playbackCover(current());
   const artist = () => playbackArtist(current());
   const album = () => song()?.albumLabel ?? song()?.albumName;
   const subtitle = () => [artist(), album()].filter(Boolean).join(' · ');
@@ -133,8 +138,8 @@ export function NowPlayingExpanded(
               fallback={
                 <PlaybackArtwork
                   size={768}
-                  media={song() ? { kind: 'song', id: song()!.id } : undefined}
-                  artwork={song()?.artwork}
+                  media={cover()?.media}
+                  artwork={cover()?.artwork}
                 />
               }
             >

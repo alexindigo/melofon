@@ -13,10 +13,12 @@ import {
 } from './playback-source-plan.ts';
 import type { PlaybackSource } from './player.ts';
 import type { PlaybackSources } from './playback-source.ts';
-import type { QueueEntry } from './queue-source.ts';
 import {
+  crossfades,
+  endsNaturally,
   queueDisplay,
   queueDuration,
+  type QueueEntry,
   type QueueMedia,
   type SourceMetadata,
 } from './queue-source.ts';
@@ -293,7 +295,9 @@ export function createPlaybackReader(deps: {
         if (!mapping) return { status: 'unavailable', reason: 'superseded' };
         try {
           const input = await acquire(read);
-          if (input && finite(read.entry)) prefetch(input, requestedFrames());
+          if (input && crossfades(read.entry)) {
+            prefetch(input, requestedFrames());
+          }
           return { status: 'read', read, mapping, input };
         } catch {
           if (owns(read.source)) {
@@ -616,10 +620,6 @@ export function createPlaybackReader(deps: {
     }
     return input.prefetch;
   };
-  const natural = (entry: QueueEntry) =>
-    entry.facts.kind === 'song'
-      ? (queueDuration(entry) ?? 0) > 0
-      : entry.facts.mode === 'finite';
   const endStream = async (source: PlaybackSource, target: bigint) => {
     const result = await transport(() => sink.endStream(epoch, target));
     if (result.status !== 'accepted') {
@@ -630,9 +630,10 @@ export function createPlaybackReader(deps: {
     drained = true;
     publications.get(source)?.resolve();
   };
-  const finite = (entry: QueueEntry) =>
-    entry.facts.kind === 'song' || entry.facts.mode === 'finite';
   const requestedFrames = () => deps.crossfadeFrames?.() ?? 0n;
+  /** The overlap this outgoing entry may offer its successor. */
+  const outgoingFrames = (entry: QueueEntry) =>
+    crossfades(entry) ? requestedFrames() : 0n;
   const work = operations.run(async () => {
     let read = deps.initial, mapping = bind(read);
     if (!mapping) return;
@@ -663,7 +664,7 @@ export function createPlaybackReader(deps: {
         // decoder, while the core keeps public current at the playing cursor.
         let pendingReady = false;
         let successor: Successor | undefined;
-        const pending = natural(read.entry)
+        const pending = endsNaturally(read.entry)
           ? future(read.source).then((next) => {
             pendingReady = true;
             return successor = next;
@@ -673,27 +674,27 @@ export function createPlaybackReader(deps: {
         if (!body) {
           input ??= await acquire(read);
           if (!input) return;
-          const writing = input;
+          const writing = input, { entry } = read;
           input = null;
           try {
             body = await writeBody(
               read,
               mapping,
               writing,
-              () => pending ? requestedFrames() : 0n,
+              () => pending ? outgoingFrames(entry) : 0n,
               (outgoing) => {
                 const requested = requestedFrames();
                 const tail = outgoing.hold.frames;
                 const overlap = requested < tail ? requested : tail;
                 if (
-                  overlap < 2n || !finite(outgoing.read.entry) ||
+                  overlap < 2n || !crossfades(outgoing.read.entry) ||
                   needsCompatibility(outgoing)
                 ) return false;
                 if (!pendingReady && pending) return pending;
                 if (
                   successor?.status !== 'read' ||
                   successor.read.source.signal.aborted ||
-                  !finite(successor.read.entry)
+                  !crossfades(successor.read.entry)
                 ) return false;
                 const head = successor.input?.prefetch;
                 if (!head) return false;
@@ -723,7 +724,7 @@ export function createPlaybackReader(deps: {
         }
         if (!body || !live()) return;
         const outgoing = body;
-        let requested = requestedFrames();
+        let requested = outgoingFrames(outgoing.read.entry);
         let skippedReason: CrossfadeRecord['reason'] = 'compatibility';
         let inputDeadline: number | undefined;
         const withinInputWindow = async (
@@ -802,7 +803,7 @@ export function createPlaybackReader(deps: {
             // EOF may follow an earlier exhausted prefetch and a later ordinary
             // append. Recheck that relationship before committing input end.
             if (
-              natural(read.entry) &&
+              endsNaturally(read.entry) &&
               (continuous
                 ? !playback.finishSources(read.source)
                 : mayPrepareAfter(read.source))
@@ -833,11 +834,11 @@ export function createPlaybackReader(deps: {
             await endInput();
             return;
           }
-          requested = requestedFrames();
-          if (finite(next.read.entry)) prefetch(next.input, requested);
+          requested = outgoingFrames(outgoing.read.entry);
+          if (crossfades(next.read.entry)) prefetch(next.input, requested);
           const headInput = next.input.prefetch;
           const wanted = () => {
-            const frames = requestedFrames();
+            const frames = outgoingFrames(outgoing.read.entry);
             return (frames < outgoing.hold.frames
               ? frames
               : outgoing.hold.frames) + 1n;
@@ -864,7 +865,7 @@ export function createPlaybackReader(deps: {
         }
         // No overlap has been bound or submitted while the head was pending.
         // Capture its setting only now; accepted overlap PCM stays immutable.
-        requested = requestedFrames();
+        requested = outgoingFrames(outgoing.read.entry);
         const ready = next.input.prefetch?.freeze();
         if (ready) next.input.ready = ready.bytes;
         if (ready?.failed) {
@@ -893,7 +894,7 @@ export function createPlaybackReader(deps: {
             appliedFrames: 0n,
             reason: 'ineligible',
           };
-          if (finite(next.read.entry) && ready) {
+          if (crossfades(next.read.entry) && ready) {
             plan = crossfadePlan({
               requestedFrames: requested,
               outgoingFrames: body.hold.frames,

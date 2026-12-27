@@ -3,7 +3,7 @@ import type { ApiClient } from './api.ts';
 import type { EventBus } from './events.ts';
 import { createState, type StateFactory } from './state.ts';
 
-type Reference = { kind: 'song' | 'station'; id: string };
+type Reference = { kind: 'song' | 'station' | 'episode'; id: string };
 
 export function createArtworkCache(ports: {
   api: Pick<ApiClient, 'generation'>;
@@ -86,7 +86,9 @@ export function createArtworkCache(ports: {
 
   ports.events.onChanged((changes) => {
     const catalog = changes.libraries?.aspects.includes('catalog') ?? false;
-    if (catalog || changes['radio-stations']) invalidate(catalog);
+    if (
+      catalog || changes['radio-stations'] || changes.podcasts
+    ) invalidate(catalog);
   });
   return { reset, invalidateSongs, revision, catalogSong, known, capture };
 }

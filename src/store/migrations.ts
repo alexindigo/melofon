@@ -4,7 +4,12 @@ import { migrateUserNames } from './users.ts';
 import { migrateSettings } from './state.ts';
 import { migrateAdoptedSpeakers } from './speakers.ts';
 import { migrateQueueReferences } from './playback.ts';
-import { migrateCrossfade, migratePlayers, migrateShuffle } from './players.ts';
+import {
+  migrateCrossfade,
+  migrateEpisodeReferences,
+  migratePlayers,
+  migrateShuffle,
+} from './players.ts';
 import { retireArtworkFacts } from './hat-data.ts';
 import { migratePlaylistVersion } from './playlists.ts';
 import { migrateProposalPublication } from './candidates.ts';
@@ -48,6 +53,9 @@ export async function migrate(q: Queries): Promise<string[]> {
   }, {
     id: 'proposal-publication-001',
     apply: migrateProposalPublication,
+  }, {
+    id: 'server-queue-episodes-001',
+    apply: migrateEpisodeReferences,
   }];
   for (const migration of migrations) {
     await q.run('BEGIN TRANSACTION');

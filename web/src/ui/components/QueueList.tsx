@@ -1,6 +1,11 @@
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { durationText } from '../../client/library-display.ts';
-import { playbackArtist, playbackTitle } from '../../client/players.ts';
+import {
+  playbackArtist,
+  playbackCover,
+  playbackDuration,
+  playbackTitle,
+} from '../../client/players.ts';
 import {
   queueLabel,
   queueMovePosition,
@@ -34,10 +39,7 @@ function QueueRow(
   const queue = props.queue;
   const title = () => playbackTitle(props.item);
   const artist = () => playbackArtist(props.item);
-  const duration = () =>
-    props.item.kind === 'song'
-      ? props.item.song.durationMs
-      : props.item.media.durationMs;
+  const duration = () => playbackDuration(props.item);
   const positionFor = (to: 'up' | 'down' | 'next') =>
     queueMovePosition(props.rows, props.index, to);
   const drag = queueDragPointer(() =>
@@ -130,9 +132,7 @@ function QueueRow(
       <PlaybackArtwork
         size={128}
         media={props.item.reference}
-        artwork={props.item.kind === 'song'
-          ? props.item.song.artwork
-          : undefined}
+        artwork={playbackCover(props.item)?.artwork}
       />
       <div class='now-playing-track-labels'>
         <span class='line-label' title={title()}>{title()}</span>

@@ -1,5 +1,9 @@
 import { createEffect, Show } from 'solid-js';
-import { playbackArtist, playbackTitle } from '../../client/players.ts';
+import {
+  playbackArtist,
+  playbackCover,
+  playbackTitle,
+} from '../../client/players.ts';
 import { useApp } from '../context.ts';
 import { IconButton } from '../primitives/Button.tsx';
 import { BookmarksControl } from './BookmarksControl.tsx';
@@ -36,6 +40,7 @@ export function NowPlayingCompact(props: {
     const current = track();
     return current?.kind === 'song' ? current.song : null;
   };
+  const cover = () => playbackCover(track());
   let expand!: HTMLButtonElement;
   createEffect(() => props.focusExpand, (focus) => {
     if (focus) expand.focus({ preventScroll: true });
@@ -63,12 +68,12 @@ export function NowPlayingCompact(props: {
       </header>
       <div class='now-playing-body'>
         <div class='now-playing-track'>
-          <Show when={song()?.id} keyed>
-            {(id) => (
+          <Show when={cover()?.media.id} keyed>
+            {(_id) => (
               <PlaybackArtwork
                 size={128}
-                media={{ kind: 'song', id }}
-                artwork={song()?.artwork}
+                media={cover()?.media}
+                artwork={cover()?.artwork}
               />
             )}
           </Show>

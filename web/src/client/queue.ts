@@ -415,6 +415,16 @@ export function createQueue(ports: {
         throw error;
       }
     }
+    if (reference.kind === 'episode') {
+      const { data, url } = await api.request<
+        ApiResponse<'GET /podcast-episodes/{id}'>
+      >(
+        `/podcast-episodes/${encodeURIComponent(reference.id)}`,
+        { signal, priority: 'normal' },
+      );
+      const art = resolveArtwork(data.episode, url).artwork;
+      return admission.detail(reference, art);
+    }
     const { data, url } = await api.request<
       ApiResponse<'GET /radio-stations/{id}'>
     >(
