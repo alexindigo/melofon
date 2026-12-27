@@ -1,5 +1,62 @@
 # Changelog
 
+## [0.5.8] - 2026-12-27
+
+**Upgrade if Melofon is slow to come back after a restart, or stops answering during a library scan.** Coming from v0.3.0 to v0.5.5, also read the [0.5.6 notes](https://github.com/alexindigo/melofon/releases/tag/v0.5.6) first.
+
+All times below were measured with 6,000 songs on a busy machine.
+
+### Answers right after a start (#135, #138, #141)
+
+- Melofon answers 3 to 6 seconds after a restart, instead of 3 to 5 minutes. It shows the library of the last run and scans in the background. In one of the test runs it took 27 seconds.
+- Songs that disappear for one scan, for example because a drive was missing, keep their places in saved queues and playlists. Melofon gives up a song in a queue only after a scan that could read every library. Plays and favorites that apps send for such songs are kept too.
+- When several devices use "This browser", the one that saved last decides what plays.
+- A failed scan at startup no longer stops the server. Admins see it in the app.
+
+### Fast during scans (#129, #130)
+
+- While a scan runs, the longest wait for an answer is 0.5 to 2.6 seconds, instead of up to 2 minutes. A scan now writes only what has changed.
+- An unreadable cover, lyrics file or artist picture is skipped and logged. Before, it could end the scan or lose the choices you had made for it.
+
+### Faster lists and covers (#131, #133, #134)
+
+- With 5,000 cached images, a list of 24 songs opens in 0.2 seconds instead of 6.9, and a screen of 20 covers in under 2 seconds instead of 11.
+- Creating a playlist no longer makes the server check every cover: 1 second of CPU time instead of 15 minutes.
+
+### Podcasts (#122, #137, #140)
+
+- Podcast episodes play in the web app, in the browser and on speakers. Melofon doesn't remember your place in an episode yet. Play downloads the episode first if needed. "Play next" and "Add to queue" are offered for downloaded episodes.
+- Speakers and OwnTone apps show the podcast's name and cover.
+- For apps: `GET /api/v1/podcast-episodes/{id}/stream` streams a downloaded episode, and `Episode.streamUrl` says when. Advertised as `podcast-episode-stream`. Player queues take episodes, advertised as `queue-episodes`.
+
+### Queue (#132)
+
+- For apps: play a certain queue entry (`POST /api/v1/players/{id}/play` with `entryId`) and clear only what comes next (`DELETE /api/v1/players/{id}/queue?after=current`). Advertised as `queue-play-entry`.
+
+### Less work when idle (#139)
+
+- An idle server no longer queries its database at all. Before, it made about 360 queries a minute. CPU time fell from 0.86 to 0.17 seconds a minute.
+
+### Uploads and tag cleanup (#127, #130)
+
+- An upload whose device goes silent, such as a laptop put to sleep, ends after 10 seconds without data. Before, it kept its place until the server restarted.
+- A song file that was replaced by a link or a folder is refused with that reason, and a dismissed fix that failed twice can be dismissed again.
+
+### Going back to an older version
+
+- v0.5.7 and older can't read a saved queue that contains podcast episodes. Remove the episodes from all queues before you go back.
+
+### Known limits
+
+- While a slow or sleeping disk holds a write, the app and its buttons don't answer until the disk is done, usually 5 to 30 seconds. Music plays on. Earlier versions do the same.
+- Memory grows with use, in a library below Melofon. A test household with constant activity went from 380 MB to 1 GB in 3 hours. A restart frees it.
+- Changing what plays next in the last 4 to 6 seconds of a song can cause about 2.5 seconds of silence, because the next song was already sent to the speakers.
+- An app that loaded a playlist while a song was missing, and replaces it after the song is back, still removes that song. This affects OpenSubsonic apps.
+- After a library change, the collage of a playlist can lack its blurred preview until the next scan. The cover itself is always shown.
+- MP3 files with APEv2 or ID3v2.2 tags can't be changed yet. Suggested fixes for them are refused and the files stay as they are.
+- If a speaker change or queue edit cancels a Next that is still loading, playback stops after the tracks already prepared. Play continues from the next track.
+- A podcast host that keeps sending very small amounts of data can hold up other episode downloads until the size limit is reached or the episode is deleted.
+
 ## [0.5.7] - 2026-12-26
 
 **Upgrade if music stops by itself, or if an idle server keeps a CPU core busy.** Coming from v0.3.0 to v0.5.5, also read the [0.5.6 notes](https://github.com/alexindigo/melofon/releases/tag/v0.5.6) first.

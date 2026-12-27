@@ -271,8 +271,8 @@ export function logRestoreMissing(
 /** Build the boot-time RestoreSnapshot from the persisted rows: rehydrate
  * the queue via the library (missing tracks drop with a warn), map the
  * persisted current index onto the kept songs, and decide play-vs-pause
- * per shouldAutoResume. Before the first scan a missing song is withheld
- * instead: the scan can still find it. Null when there is nothing to restore. */
+ * per shouldAutoResume. Without complete scan coverage a missing song is
+ * withheld instead: a scan can still find it. Null when nothing can restore. */
 export async function planRestore(opts: {
   queue: QueueSnapshot;
   saved: (PlayerStateSnapshot & { updatedAtMs: number }) | null;
@@ -280,7 +280,7 @@ export async function planRestore(opts: {
   nowMs: number;
   maxAgeMs: number;
   selectedOutputPresent: boolean;
-  /** False while the first scan of this process has not finished. */
+  /** False unless scan coverage already accounts for unknown saved songs. */
   scanned?: boolean;
   log?: Log;
 }): Promise<RestoreSnapshot | null> {
@@ -482,11 +482,11 @@ export interface Player {
     PlayerStateSnapshot,
     'state' | 'currentIndex' | 'positionMs'
   >;
-  /** Saved entries which wait for the first scan. */
+  /** Saved entries which wait for a scan that can account for them. */
   withheldEntries(): QueueSnapshot['items'];
-  /** The first scan has finished: queue the withheld entries it has found and
-   * forget the others. False when nothing was withheld any more. */
-  returnWithheld(found: readonly QueueEntry[]): boolean;
+  /** Queue the entries found; only a complete scan can forget the others.
+   * False when no saved entry changed. */
+  returnWithheld(found: readonly QueueEntry[], complete?: boolean): boolean;
   shuffleSnapshot(): Pick<
     PlayerStateSnapshot,
     'randomUpcoming' | 'shuffleHistory' | 'shuffleHistoryCursor'
@@ -1387,16 +1387,36 @@ export function createPlayer(options: {
     return true;
   }
 
-  function returnWithheld(found: readonly QueueEntry[]): boolean {
+  function returnWithheld(
+    found: readonly QueueEntry[],
+    complete = true,
+  ): boolean {
     if (!withheld) return false;
     const place = withheldPlace();
     const history = withheld.generation === generation
       ? withheld.history
       : undefined;
     const { queue } = withheld;
-    withheld = null;
     const waiting = new Set(queue.entries.map(({ id }) => id));
     const returning = found.filter(({ id }) => waiting.has(id));
+    const returned = new Set(returning.map(({ id }) => id));
+    const remaining = complete
+      ? []
+      : queue.entries.filter(({ id }) => !returned.has(id));
+    const { place: savedPlace, ...rest } = queue;
+    withheld = remaining.length
+      ? {
+        ...withheld,
+        queue: {
+          ...rest,
+          entries: remaining,
+          ...(savedPlace && !returned.has(savedPlace.entryId)
+            ? { place: savedPlace }
+            : {}),
+        },
+      }
+      : null;
+    if (!returning.length && !complete) return false;
     if (!returning.length) return true;
     const currentId = currentEntry()?.id;
     const whole = withWithheld(
@@ -1420,6 +1440,9 @@ export function createPlayer(options: {
     if (place && index !== -1) {
       discontinuity();
       pauseAt(index, place.positionMs);
+      // Restoring the saved bookmark is not a user command. Remaining entries
+      // still own their saved shuffle history across this internal transition.
+      if (withheld && history) withheld.generation = generation;
     } else if (currentId !== undefined) {
       currentIndex = items.findIndex(({ id }) => id === currentId);
     }

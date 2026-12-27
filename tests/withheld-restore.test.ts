@@ -188,7 +188,7 @@ export async function startWhileReturningWithheld(
     hasPlaybackTarget: () => true,
   });
   const starting = t.playback.play();
-  let returning: Promise<void> | undefined;
+  let returning: Promise<boolean> | undefined;
   try {
     await preparing.promise;
     t.catalog.add('b').add('c');

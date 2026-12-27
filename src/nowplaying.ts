@@ -61,6 +61,8 @@ export interface NowPlaying {
   list(): Promise<(NowPlayingRow & { positionAtMs: number })[]>;
   /** Remove expired reports without recording listens; true only after a removal commits. */
   expire(): Promise<boolean>;
+  /** Earliest durable report deadline, using the store's expiry expression. */
+  nextExpiry(): Promise<number | null>;
 }
 
 export function createNowPlaying(store: Store, options: {
@@ -189,6 +191,10 @@ export function createNowPlaying(store: Store, options: {
     clearByStreamId: store.nowPlaying.clearByStreamId,
     async expire() {
       return (await store.nowPlaying.expire(await expiry(now()))) > 0;
+    },
+    async nextExpiry() {
+      const at = now();
+      return await store.nowPlaying.nextExpiry(await expiry(at), at);
     },
     async list() {
       const rows = await store.nowPlaying.list(await expiry(now()));

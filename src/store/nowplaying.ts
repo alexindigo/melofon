@@ -82,18 +82,25 @@ export async function upgradeNowPlaying(q: Queries): Promise<void> {
   }
 }
 
-function expiredKeys(expiry: SessionExpiry): string {
+function reportDeadlines(expiry: SessionExpiry): string {
   // Core supplies the policy cutoffs. Legacy rows use their original timestamp
   // and catalog duration, so a restart cannot give an old session a new lease.
-  return `SELECT n.user_id, n.client FROM now_playing n
-    LEFT JOIN files f ON f.id = n.track_id
-    LEFT JOIN client_players p ON p.user_id = n.user_id AND p.client = n.client
-    LEFT JOIN sessions s ON s.id = p.auth_session_id AND s.user_id = n.user_id
-    WHERE (n.protocol = 'melofon' AND s.id IS NULL) OR CASE WHEN n.state = 'paused' THEN
-      epoch_ms(coalesce(n.reported_at, n.started_at)) <= ${expiry.pausedBeforeMs}
+  return `SELECT n.user_id, n.client,
+    CASE WHEN n.protocol = 'melofon' AND s.id IS NULL THEN 0
+    WHEN n.state = 'paused' THEN
+      epoch_ms(coalesce(n.reported_at, n.started_at)) - ${expiry.pausedBeforeMs}
     ELSE epoch_ms(coalesce(n.reported_at, n.started_at)) +
       greatest(0, coalesce(n.duration_ms, f.duration_ms, 0) - coalesce(n.position_ms, 0)) /
-      n.playback_rate <= ${expiry.plannedBeforeMs} END`;
+      n.playback_rate - ${expiry.plannedBeforeMs} END AS remaining_ms
+    FROM now_playing n
+    LEFT JOIN files f ON f.id = n.track_id
+    LEFT JOIN client_players p ON p.user_id = n.user_id AND p.client = n.client
+    LEFT JOIN sessions s ON s.id = p.auth_session_id AND s.user_id = n.user_id`;
+}
+
+function expiredKeys(expiry: SessionExpiry): string {
+  return `SELECT user_id, client FROM (${reportDeadlines(expiry)})
+    WHERE remaining_ms <= 0`;
 }
 
 async function rows(
@@ -360,6 +367,17 @@ export function createNowPlayingStore(engine: Engine) {
     },
     list(expiry?: SessionExpiry): Promise<NowPlayingRow[]> {
       return engine.exclusive((q) => rows(q, expiry));
+    },
+    /** Same expression as reads and deletion; null means no report can expire. */
+    nextExpiry(expiry: SessionExpiry, atMs: number): Promise<number | null> {
+      return engine.exclusive(async (q) => {
+        const [row] = await q.all<{ at_ms: number | null }>(
+          `SELECT min(remaining_ms) + ${atMs} AS at_ms FROM (${
+            reportDeadlines(expiry)
+          })`,
+        );
+        return row.at_ms === null ? null : Number(row.at_ms);
+      });
     },
     /** Only the lifecycle owner removes expired reports, then announces the result. */
     expire(expiry: SessionExpiry): Promise<number> {

@@ -1,6 +1,6 @@
-// Saved queue entries whose song the catalog does not know yet. The first scan
-// of a process can still find it, so until then the player keeps the entry
-// without showing it, and saves it in its place.
+// Saved queue entries whose song the catalog does not know yet. Until a scan
+// can account for every library, the player keeps each unknown entry without
+// showing it, and saves it in its place.
 import type { QueueSnapshot } from './queue-source.ts';
 
 type SavedEntry = QueueSnapshot['items'][number];

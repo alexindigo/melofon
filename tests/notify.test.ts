@@ -121,6 +121,7 @@ Deno.test('playback commands emit: engine → player/options/volume/queue', () =
       clearByStreamId: () => Promise.resolve(true),
       list: () => Promise.resolve([]),
       expire: () => Promise.resolve(false),
+      nextExpiry: () => Promise.resolve(null),
       reportSession: () => Promise.resolve(false),
     },
     library: {} as never, // views under test here don't touch the library
@@ -211,6 +212,7 @@ Deno.test('household invalidations follow selected speaker facts and commander i
       clearByStreamId: () => Promise.resolve(false),
       list: () => Promise.resolve([]),
       expire: () => Promise.resolve(false),
+      nextExpiry: () => Promise.resolve(null),
       reportSession: () => Promise.resolve(false),
     },
     library: {} as never,
@@ -294,6 +296,7 @@ Deno.test('playback expiry emits only after success, shares in-flight work and c
           release = resolve;
         });
       },
+      nextExpiry: () => Promise.resolve(null),
     },
   });
   await assertRejects(() => playback.expireReports(), Error, 'injected');

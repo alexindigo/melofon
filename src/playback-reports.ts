@@ -12,6 +12,7 @@ import type { State } from './state.ts';
 import { type Log, scopedLog } from './logging.ts';
 import { catalogMedia, type QueueMedia } from './queue-source.ts';
 import { createOperationScope } from './operations.ts';
+import { type QueueClock, systemClock } from './lookups/queue.ts';
 
 export interface ReportPlaying {
   username: string;
@@ -80,13 +81,15 @@ export function createPlaybackReports(deps: {
   sessions?: Pick<Sessions, 'onSessionsEnded'>;
   notify?: Notify;
   log?: Log;
+  clock?: QueueClock;
 }): PlaybackReports {
   const { nowPlaying, library } = deps;
+  const clock = deps.clock ?? systemClock;
   const log = deps.log ?? scopedLog('playback');
   const invalidate = () => deps.notify?.emit(['nowPlaying'], undefined, 'all');
   const operations = createOperationScope('Playback reports');
   let expiryStarted = false;
-  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  let cancelExpiry: (() => void) | undefined;
   let expiryWork: Promise<boolean> | undefined;
   // Queued session cleanup and timer cycles already have an admitted parent.
   // They may finish their sweep during close without reopening public intake.
@@ -96,7 +99,13 @@ export function createPlaybackReports(deps: {
       try {
         const changed = await nowPlaying.expire();
         if (changed) invalidate();
+        await rearm();
         return changed;
+      } catch (error) {
+        // Session cleanup and explicit sweeps no longer have a polling tick
+        // behind them. Retain a retry even when the old deadline is far away.
+        if (expiryStarted) arm(1000);
+        throw error;
       } finally {
         expiryWork = undefined;
       }
@@ -120,37 +129,97 @@ export function createPlaybackReports(deps: {
       }
     });
   });
-  let intervalMs = 1000;
-  const cycle = (state: State) =>
-    operations.run(async () => {
-      try {
-        intervalMs =
-          (await state.getTyped('playback.sessionSweepSeconds') as number) *
-          1000;
-        if (!operations.closed) await sweep(false);
-      } catch (error) {
+  const hourMs = 3600000;
+  let expiryState: State | undefined;
+  let unsubscribeSettings: (() => void) | undefined;
+  let planning: Promise<void> | undefined;
+  let invalidated = false;
+  function arm(delayMs: number) {
+    if (operations.closed) return;
+    cancelExpiry?.();
+    cancelExpiry = clock.schedule(() => {
+      cancelExpiry = undefined;
+      void expireReports().catch((error) => {
         log.event('playback_expiry_failed', { error });
-      } finally {
-        if (!operations.closed) {
-          expiryTimer = setTimeout(() => {
-            void cycle(state);
-          }, intervalMs);
+        if (!operations.closed) arm(1000);
+      });
+    }, delayMs);
+  }
+  async function planExpiry() {
+    try {
+      do {
+        invalidated = false;
+        const intervalMs =
+          Number(await expiryState!.getTyped('playback.sessionSweepSeconds')) *
+          1000;
+        if (operations.closed) return;
+        const due = await nowPlaying.nextExpiry();
+        if (operations.closed) return;
+        if (!invalidated) {
+          // Round the SQL deadline up by less than the allowed lateness.
+          // An absolute boundary cannot drift later on repeated invalidations.
+          arm(
+            due === null ? hourMs : Math.min(
+              hourMs,
+              Math.max(
+                1,
+                Math.ceil(due / intervalMs) * intervalMs - clock.now(),
+              ),
+            ),
+          );
         }
-      }
-    });
+      } while (invalidated && !operations.closed);
+    } catch (error) {
+      log.event('playback_expiry_failed', { error });
+      arm(1000);
+    } finally {
+      planning = undefined;
+    }
+  }
+  function rearm(): Promise<void> {
+    if (!expiryStarted || operations.closed) return Promise.resolve();
+    invalidated = true;
+    cancelExpiry?.();
+    cancelExpiry = undefined;
+    return planning ??= operations.run(planExpiry);
+  }
+  const unsubscribeCatalog = deps.notify?.subscribe((types) => {
+    // Account deletion already removed its rows and emitted nowPlaying.
+    // Catalog publication can change a legacy row's duration-based deadline.
+    if (types.some((type) => ['library', 'database', 'users'].includes(type))) {
+      void rearm();
+    }
+  });
   return {
     expireReports,
     startReportExpiry: (state) =>
       operations.run(async () => {
         if (expiryStarted) return;
         expiryStarted = true;
+        expiryState = state;
         state.declare('playback.sessionSweepSeconds', {
           type: 'number',
           minimum: 0.01,
           maximum: 3600,
           default: 1,
+          description:
+            'Maximum seconds late to remove an expired client playback report',
         });
-        await cycle(state);
+        unsubscribeSettings = state.onChange?.((key) => {
+          if (
+            [
+              'playback.sessionGraceMinutes',
+              'playback.pausedSessionMinutes',
+              'playback.sessionSweepSeconds',
+            ].includes(key)
+          ) void rearm();
+        });
+        try {
+          await sweep(false);
+        } catch (error) {
+          log.event('playback_expiry_failed', { error });
+          arm(1000);
+        }
       }),
     reportPlaying: (report) =>
       operations.run(async () => {
@@ -163,10 +232,12 @@ export function createPlaybackReports(deps: {
           report.positionMs,
         );
         invalidate();
+        await rearm();
       }),
     reportStopped: ({ streamId }) =>
       operations.run(async () => {
         if (await nowPlaying.clearByStreamId(streamId)) invalidate();
+        await rearm();
       }),
     reportPlayback: (report) =>
       operations.run(async ({ signal }) => {
@@ -174,6 +245,7 @@ export function createPlaybackReports(deps: {
         signal.throwIfAborted();
         const changed = await nowPlaying.report(report, song?.durationMs);
         if (changed) invalidate();
+        if (changed) await rearm();
         return changed;
       }),
     reportSessionPlayback: (report) =>
@@ -185,6 +257,7 @@ export function createPlaybackReports(deps: {
           song?.durationMs,
         );
         if (changed) invalidate();
+        if (changed) await rearm();
         return changed;
       }),
     nowPlayingView: () =>
@@ -219,7 +292,9 @@ export function createPlaybackReports(deps: {
       // including queued session cleanup and settings reads, is in the scope.
       if (!alreadyClosed) {
         unsubscribeSessions?.();
-        clearTimeout(expiryTimer);
+        unsubscribeSettings?.();
+        unsubscribeCatalog?.();
+        cancelExpiry?.();
       }
       return settled;
     },

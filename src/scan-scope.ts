@@ -73,6 +73,15 @@ export function covered(coverage: ScanCoverage, library: string, path: string) {
     );
 }
 
+/** Only a complete observation of every root can prove an unknown song absent. */
+export function completeScanCoverage(
+  coverage: ScanCoverage,
+  libraries: readonly { id: string }[],
+): boolean {
+  return coverage.excluded.length === 0 &&
+    libraries.every(({ id }) => covered(coverage, id, ''));
+}
+
 /** Scopes of a queued union whose library or folder still exists. One that went
  * away before its turn must not stop the others. */
 export async function currentScanScopes(
