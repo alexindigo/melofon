@@ -51,6 +51,8 @@ for (const failure of ['publication', 'after publication'] as const) {
           throw new Error('artist acquisition failed after publication');
         };
       }
+      let catalogued = false;
+      void scan.catalogued.then(() => catalogued = true);
       const rejected = assertRejects(() => scan.run());
       if (failure === 'after publication') {
         await entered.promise;
@@ -80,6 +82,11 @@ for (const failure of ['publication', 'after publication'] as const) {
         released.resolve();
       }
       await rejected;
+      assertEquals(
+        catalogued,
+        failure === 'after publication',
+        'saved songs are looked up as soon as the catalog holds the scan',
+      );
       const persisted = await f.store.scan.last();
       assertEquals(
         (await scan.status()).catalogScanStartedMs,

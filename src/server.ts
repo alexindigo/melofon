@@ -448,7 +448,7 @@ async function startServerRuntime(
     reports,
     notify,
     maxResumeAgeMs: (cfg.resumeMaxAgeSec ?? 300) * 1000,
-    scanned: scan.scanned,
+    scanned: scan.catalogued,
     stopping: releases.stopping,
     capacity: airplay.capacity,
     playback: {

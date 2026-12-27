@@ -382,6 +382,31 @@ Deno.test('a visibility-only conflict leaves the pending correction eligible for
   }
 });
 
+Deno.test('a conflict which only the catalog caused does not stop position saves', async () => {
+  const f = await localQueueFixture();
+  try {
+    const play = f.target.command('play');
+    f.clock.tick(150);
+    await play;
+    f.writeOnce((request) => {
+      f.publishQueue(['a', 'b', 'c', 'returned'], 0);
+      request.reject(new ApiError(409, { code: 'queue_conflict' }));
+    });
+    f.samplePosition(1234);
+    f.clock.tick(15000);
+    await f.savedIdle();
+    assertEquals(f.writes.length, 1);
+    f.samplePosition(2345);
+    f.clock.tick(15000);
+    await f.savedIdle();
+    assertEquals(f.writes.length, 2, 'the next regular save is sent');
+    assertEquals(f.serverQueue.positionMs, 2345);
+    assertEquals(f.playing, true);
+  } finally {
+    f.dispose();
+  }
+});
+
 for (const change of ['before', 'behind', 'remove', 'duplicate'] as const) {
   Deno.test(`local playback survives a saved-queue visibility change ${change}`, async () => {
     const f = await localQueueFixture();
