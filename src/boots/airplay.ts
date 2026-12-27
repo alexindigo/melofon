@@ -156,6 +156,7 @@ export function createAirplayBoot(
   hasPairing(id: string): boolean;
   cancelPairing(id: string): Promise<void>;
   submitPin(id: string, pin: string): Promise<SpeakerPairingView>;
+  cancel(): void;
   close(): Promise<void>;
 } {
   const { outputs, playback, media, notify } = deps;
@@ -403,6 +404,7 @@ export function createAirplayBoot(
       return finishPairing(id, work, 'cancelled');
     }
   };
+  const cancelPairings = () => [...pairings.keys()].map(cancelPairing);
   // Reservation, receipt flags and timeout have one lifetime. Identity guards
   // keep a stale async exit from releasing a later challenge's attempt.
   const releasePin = (runtime: Runtime, work = runtime.pin) => {
@@ -1846,12 +1848,16 @@ export function createAirplayBoot(
             outputs.revision(id) === revision,
         });
       }),
+    /** Close still joins the retirement of every attempt ended here. */
+    cancel() {
+      cancelPairings();
+    },
     close() {
       if (closeWork) return closeWork;
       const completion = Promise.withResolvers<void>();
       closeWork = completion.promise;
       closed = true;
-      const pairingCleanup = [...pairings.keys()].map(cancelPairing);
+      const pairingCleanup = cancelPairings();
       for (const id of resuming.keys()) cancelResume(id);
       unsubscribe();
       if (typeof unsubscribeCommands === 'function') unsubscribeCommands();

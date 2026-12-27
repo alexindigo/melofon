@@ -79,6 +79,8 @@ export async function createPodcasts(
     network?: LookupNetwork;
     clock?: PodcastClock;
     notify?: Notify;
+    /** Cancels the refreshes that creation waits for. */
+    stopping?: AbortSignal;
   },
 ) {
   const { store, state } = options;
@@ -472,20 +474,26 @@ export async function createPodcasts(
       }).catch(scheduledError);
     }
   });
-  async function close() {
-    closed = true;
-    clock.clearTimeout(timer);
-    unsubscribe();
-    shutdown.abort(new Error('Podcasts closed'));
-    try {
-      await tail;
-      await worker;
-    } finally {
-      // In-flight work can finish scheduling after the first timer clear.
+  let closing: Promise<void> | undefined;
+  function close() {
+    return closing ??= (async () => {
+      closed = true;
       clock.clearTimeout(timer);
-    }
+      unsubscribe();
+      shutdown.abort(new Error('Podcasts closed'));
+      try {
+        await tail;
+        await worker;
+      } finally {
+        // In-flight work can finish scheduling after the first timer clear.
+        clock.clearTimeout(timer);
+      }
+    })();
   }
+  const cancelStart = () => void close().catch(() => {});
+  options.stopping?.addEventListener('abort', cancelStart, { once: true });
   try {
+    options.stopping?.throwIfAborted();
     await serial(async () => {
       await reconcileAll();
       await refreshDue();
@@ -500,6 +508,8 @@ export async function createPodcasts(
       );
     }
     throw error;
+  } finally {
+    options.stopping?.removeEventListener('abort', cancelStart);
   }
   kick();
   return {

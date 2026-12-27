@@ -245,32 +245,29 @@ for (
 
 Deno.test('scan: database errors and cancellation in the picture and lyrics steps still end it', async () => {
   const f = await setup();
-  const replaceLocal = f.store.candidates.replaceLocal;
+  const reconcileLocal = f.store.candidates.reconcileLocal;
   try {
     for (const target of ['album', 'song', 'artist']) {
-      const isTarget = (args: Parameters<typeof replaceLocal>) =>
-        (args[3] ?? (args[2] === 'lyrics' ? 'song' : 'album')) === target;
-      f.store.candidates.replaceLocal = (...args) =>
-        isTarget(args)
+      f.store.candidates.reconcileLocal = (...args) =>
+        args[1] === target
           ? Promise.reject(new Error(`database failed: ${target}`))
-          : replaceLocal(...args);
+          : reconcileLocal(...args);
       await assertRejects(() => f.scan(), Error, `database failed: ${target}`);
       const abort = new AbortController();
-      f.store.candidates.replaceLocal = (...args) => {
-        if (isTarget(args)) abort.abort(new Error(`cancelled: ${target}`));
-        return replaceLocal(...args);
+      f.store.candidates.reconcileLocal = (...args) => {
+        if (args[1] === target) abort.abort(new Error(`cancelled: ${target}`));
+        return reconcileLocal(...args);
       };
       await assertRejects(
         () =>
-          f.scan('full', abort.signal).then(() =>
-            abort.signal.throwIfAborted()
-          ),
+          f.scan('full', abort.signal)
+            .then(() => abort.signal.throwIfAborted()),
         Error,
         `cancelled: ${target}`,
       );
     }
   } finally {
-    f.store.candidates.replaceLocal = replaceLocal;
+    f.store.candidates.reconcileLocal = reconcileLocal;
     await f.close();
   }
 });

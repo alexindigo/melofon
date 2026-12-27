@@ -8,6 +8,7 @@ import {
   unspecifiedAddress,
 } from '../net-address.ts';
 import { pinnedRequest, type Representation } from '../net-transport.ts';
+import { createBodyIdle, createDeadline } from '../body-idle.ts';
 import { createReleaseSet, releaseOrThrow } from '../releases.ts';
 
 export function matchesHost(pattern: string, host: string): boolean {
@@ -59,22 +60,6 @@ export function delay(ms: number, signal: AbortSignal): Promise<void> {
     signal.addEventListener('abort', abort, { once: true });
     if (signal.aborted) abort();
   });
-}
-/**
- * One wait of `ms`. Starting it while it runs keeps the original expiry, so
- * everything done before stop() shares the same wait.
- */
-export function createDeadline(ms: number, expire: () => void) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return {
-    start() {
-      timer ??= setTimeout(expire, ms);
-    },
-    stop() {
-      clearTimeout(timer);
-      timer = undefined;
-    },
-  };
 }
 /** Connect errors raised before any server was reached. */
 const PRE_CONNECT_CODES = new Set([
@@ -401,12 +386,6 @@ export function createLookupNetwork(options: {
       minimum: 0.001,
       maximum: 600,
     },
-    bodyIdleSeconds: {
-      type: 'number',
-      default: 10,
-      minimum: 0.001,
-      maximum: 600,
-    },
     requestAttempts: {
       type: 'integer',
       default: 2,
@@ -417,6 +396,7 @@ export function createLookupNetwork(options: {
   for (const [key, schema] of Object.entries(declarations)) {
     options.state?.declare(`lookups.${key}`, schema);
   }
+  const bodyIdle = createBodyIdle(options.state);
   const settings = async () => {
     const read = async (key: keyof typeof declarations) =>
       Number(
@@ -425,7 +405,7 @@ export function createLookupNetwork(options: {
       );
     return {
       responseMs: await read('requestTimeoutSeconds') * 1000,
-      idleMs: await read('bodyIdleSeconds') * 1000,
+      idleMs: await bodyIdle.ms(),
       attempts: await read('requestAttempts'),
     };
   };

@@ -3,6 +3,7 @@ import {
   ownResponseBody,
   ResponseBodyCleanupError,
 } from '../src/response-body.ts';
+import { idleClock } from './helpers/idle-clock.ts';
 
 for (const outcome of ['eof', 'error', 'cancel', 'abort', 'close'] as const) {
   Deno.test(`response body joins delayed cleanup on ${outcome}`, async () => {
@@ -58,6 +59,59 @@ for (const outcome of ['eof', 'error', 'cancel', 'abort', 'close'] as const) {
     assertEquals(source.locked, false);
   });
 }
+
+Deno.test('response body ends once nobody takes the next piece, and every piece waits afresh', async () => {
+  const clock = idleClock();
+  const waitingWhileProducing: number[] = [];
+  let cancellation: unknown;
+  let cleanups = 0;
+  const body = ownResponseBody(
+    new ReadableStream<number>({
+      pull(controller) {
+        waitingWhileProducing.push(clock.running());
+        controller.enqueue(waitingWhileProducing.length);
+      },
+      cancel(reason) {
+        cancellation = reason;
+      },
+    }, { highWaterMark: 0 }),
+    () => {
+      cleanups++;
+    },
+    undefined,
+    clock.deadline.bind(undefined, 1),
+  );
+  // An answer which was never read at all counts too.
+  assertEquals([clock.started(), clock.running()], [1, 1]);
+  const reader = body.stream.getReader();
+  for (let piece = 1; piece <= 50; piece++) {
+    assertEquals((await reader.read()).value, piece);
+    assertEquals([clock.started(), clock.running()], [piece + 1, 1]);
+  }
+  // Producing the next piece is our own time, not the client's.
+  assertEquals(waitingWhileProducing, Array(50).fill(0));
+  clock.expire();
+  await body.settled;
+  await assertRejects(() => reader.read(), DOMException, 'stopped being read');
+  assertEquals((cancellation as DOMException).name, 'TimeoutError');
+  assertEquals([cleanups, clock.running()], [1, 0]);
+});
+
+Deno.test('response body stops waiting when it ends by itself or is cancelled', async () => {
+  for (const cancel of [false, true]) {
+    const clock = idleClock();
+    const body = ownResponseBody(
+      new Blob(['piece']).stream(),
+      undefined,
+      undefined,
+      clock.deadline.bind(undefined, 1),
+    );
+    if (cancel) await body.stream.cancel();
+    else assertEquals(await new Response(body.stream).text(), 'piece');
+    await body.settled;
+    assertEquals(clock.running(), 0);
+  }
+});
 
 Deno.test('response body retains producer and independent cleanup failures', async () => {
   const producer = new Error('producer');

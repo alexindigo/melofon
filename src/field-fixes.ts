@@ -124,11 +124,27 @@ export function fieldTargetError(path: string, error: unknown): Error {
   ) return new SongFileRefusedError();
   return ['ENOENT', 'ENOTDIR'].includes(code)
     ? new SongFileMissingError()
-    : new FieldPublicationUnreadableError(
-      path,
-      error,
-      'The song file cannot be read now. It was left alone.',
-    );
+    : unreadableSong(path, error);
+}
+
+/** Nothing has been written at this point. */
+function unreadableSong(path: string, error: unknown) {
+  return new FieldPublicationUnreadableError(
+    path,
+    error,
+    'The song file cannot be read now. It was left alone.',
+  );
+}
+
+/** Every look at the song before a job is queued: the file can be damaged or
+ * unreadable although its folder and its write permission are fine. */
+async function readSong<T>(path: string, read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (error instanceof ProposalChangedError) throw error;
+    throw unreadableSong(path, error);
+  }
 }
 
 export async function fieldTarget(store: Store, candidate: Candidate) {
@@ -163,6 +179,28 @@ export async function assertFieldValues(
   ) throw new ProposalChangedError();
 }
 
+/** What Undo needs, taken from a file that still has the expected values. */
+async function originalValues(path: string, expected: Partial<TextTags>) {
+  const before = tagFileSignature(await Deno.lstat(path));
+  const original = await snapshotTextTags(
+    path,
+    Object.keys(expected) as TextField[],
+  );
+  if (
+    !isDeepStrictEqual(original.values, expected) ||
+    !isDeepStrictEqual(before, tagFileSignature(await Deno.lstat(path)))
+  ) {
+    throw new ProposalChangedError();
+  }
+  if (
+    !canRestoreEmptyTextTag(await readTextTagFormat(path)) &&
+    Object.values(original.values).some((values) => values?.includes(''))
+  ) {
+    throw new ProposalChangedError();
+  }
+  return original;
+}
+
 export async function prepareFieldPublication(
   store: Store,
   candidate: Candidate,
@@ -177,13 +215,19 @@ export async function prepareFieldPublication(
       throw new ProposalChangedError();
     }
     if (previous.direction === 'revert' && !previous.completed) {
-      await assertPublicationInput(song.path, previous);
+      await readSong(
+        song.path,
+        () => assertPublicationInput(song.path, previous),
+      );
       return previous;
     }
     if (previous.direction !== 'accept' || !previous.completed) {
       throw new ProposalChangedError();
     }
-    await assertFieldValues(song.path, previous.after);
+    await readSong(
+      song.path,
+      () => assertFieldValues(song.path, previous.after),
+    );
     return {
       ...previous,
       token: crypto.randomUUID(),
@@ -206,29 +250,19 @@ export async function prepareFieldPublication(
     if (!isDeepStrictEqual(previous.after, after)) {
       throw new TagFixSelectionError();
     }
-    await assertPublicationInput(song.path, previous);
+    await readSong(
+      song.path,
+      () => assertPublicationInput(song.path, previous),
+    );
     return previous;
   }
   const expected = Object.fromEntries(
     Object.entries(chosen).map(([key, fix]) => [key, fix!.before]),
   );
-  const before = tagFileSignature(await Deno.lstat(song.path));
-  const original = await snapshotTextTags(
+  const original = await readSong(
     song.path,
-    Object.keys(chosen) as TextField[],
+    () => originalValues(song.path, expected),
   );
-  if (
-    !isDeepStrictEqual(original.values, expected) ||
-    !isDeepStrictEqual(before, tagFileSignature(await Deno.lstat(song.path)))
-  ) {
-    throw new ProposalChangedError();
-  }
-  if (
-    !canRestoreEmptyTextTag(await readTextTagFormat(song.path)) &&
-    Object.values(original.values).some((values) => values?.includes(''))
-  ) {
-    throw new ProposalChangedError();
-  }
   return { token: crypto.randomUUID(), direction, original, after };
 }
 

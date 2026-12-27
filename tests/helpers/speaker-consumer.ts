@@ -101,6 +101,8 @@ export async function speakerConsumer(
     stream?: () => AirplayExactStream;
     secrets?: Secrets;
     pairingSeconds?: number;
+    /** Replaces the lookup of a receiver's address. */
+    resolve?: (signal: AbortSignal) => Promise<MdnsService>;
   } = {},
 ) {
   let outputs!: Outputs;
@@ -148,7 +150,8 @@ export async function speakerConsumer(
         stream: options.stream,
         changed: () => f.notify!.emit(['outputs'], undefined, 'all'),
         resolver: {
-          resolve: (_host, port) => {
+          resolve: (_host, port, signal) => {
+            if (options.resolve) return options.resolve(signal!);
             const service = services.find((s) => s.port === port);
             return service
               ? Promise.resolve(service)
@@ -270,6 +273,7 @@ export async function speakerConsumer(
     pair: (id: string) => boot.pair(id),
     retry: (id: string) => boot.retry(id),
     cancelPairing: (id: string) => boot.cancelPairing(id),
+    cancelBoot: () => boot.cancel(),
     changeCredentials: (id: string, save: () => Promise<void>) =>
       boot.changeCredentials(id, save),
     credentials,

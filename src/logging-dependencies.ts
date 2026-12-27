@@ -1,6 +1,7 @@
 // Supported dependency ingress only. This module owns the console adapter, never descriptors.
 import { createRequire } from 'node:module';
 import type { Logger } from './logging.ts';
+import { publicDiagnostic } from './private-diagnostics.ts';
 
 export function installDependencyLogging(logger: Logger): () => void {
   const original = new Map<string, unknown>();
@@ -41,7 +42,10 @@ export function installDependencyLogging(logger: Logger): () => void {
   };
   const priorDebug = debug.log;
   debug.log = function (...args: unknown[]) {
-    logger.event('dependency_debug', { namespace: this.namespace, args });
+    logger.event('dependency_debug', {
+      namespace: this.namespace,
+      args: args.map(publicDiagnostic),
+    });
   };
   return () => {
     for (const [method, value] of original) target[method] = value;

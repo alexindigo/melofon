@@ -11,6 +11,7 @@ import { createScan } from './scan.ts';
 import { createAuthentication } from './authentication.ts';
 import { createLibraries } from './libraries.ts';
 import { createLibraryUpload } from './library-upload.ts';
+import { createCleanupFiles } from './cleanup-session.ts';
 import { createLibrary } from './library.ts';
 import { createFolders } from './folders.ts';
 import { createLyrics } from './lyrics.ts';
@@ -92,16 +93,20 @@ interface ServerOptions {
 
 export async function startServer(options: ServerOptions = {}) {
   const heartbeat = acquireHeartbeat();
+  let stopped = false;
   const releases = createReleaseSet();
   releases.add('heartbeat', () => heartbeat[Symbol.dispose](), 100);
-  // Startup can still acquire resources. Join it before releasing the set;
-  // if it fails, its rollback already owns the release of everything acquired.
+  // Startup can still acquire resources. Cancel it, and join it before
+  // releasing the set.
   const termination = createTermination({
     exit: options.exit,
     pendingReleases: releases.pending,
     scheduleFatalTimeout: options.scheduleFatalTimeout,
     async close() {
-      if (!await starting.then(() => true, () => false)) return;
+      stopped = true;
+      releases.cancel();
+      // After a failed startup, only what its rollback could not release is left.
+      await starting.catch(() => {});
       await releaseOrThrow(releases, 'Server shutdown failed');
     },
   });
@@ -112,6 +117,7 @@ export async function startServer(options: ServerOptions = {}) {
       options.acquired?.('process watcher');
       return await startServerRuntime(options, releases, termination);
     } catch (error) {
+      releases.cancel();
       try {
         await releaseOrThrow(releases, 'Server startup rollback failed', {
           error,
@@ -123,7 +129,13 @@ export async function startServer(options: ServerOptions = {}) {
     }
   }
   const starting = start();
-  return await starting;
+  try {
+    return await starting;
+  } catch (error) {
+    // Interrupted, not failed: the stop reports the outcome and exits.
+    if (stopped) await termination.shutdown();
+    throw error;
+  }
 }
 
 async function startServerRuntime(
@@ -132,14 +144,28 @@ async function startServerRuntime(
   termination: ReturnType<typeof createTermination>,
 ) {
   const log = scopedLog('server');
+  // Every owner says how its work is cancelled, or that it must finish. A stop
+  // cancels all of them first: a request, or another owner, may be waiting for
+  // work whose own release comes later.
   const own = (
     name: string,
     release: () => void | Promise<void>,
     phase: number,
+    cancel: (() => void) | 'finishes',
   ) => {
-    releases.add(name, release, phase);
+    releases.add(
+      name,
+      release,
+      phase,
+      cancel === 'finishes' ? undefined : cancel,
+    );
     options.acquired?.(name);
+    releases.stopping.throwIfAborted();
   };
+  // Start a close that nothing accepted still depends on. Its release waits for
+  // the same close, and reports a failure.
+  const begin = (close: () => Promise<void>) => () =>
+    void close().catch(() => {});
   // Intake ends before producers; all producers settle before persistence/store.
   const env = options.env ?? Deno.env.toObject();
   const cfg = loadConfig((name) => env[name]);
@@ -147,7 +173,7 @@ async function startServerRuntime(
   const store = await (options.openStore ?? openStore)(cfg.dataDir, {
     debugLogQueries: cfg.debugLogRequests,
   });
-  own('store', () => store.close(), 90);
+  own('store', () => store.close(), 90, 'finishes');
   const credentials = createSpeakerCredentials({
     store: store.speakers,
     secrets: createSecrets(cfg.secret),
@@ -165,13 +191,13 @@ async function startServerRuntime(
   const notify = createNotify();
   const state = createState(store, undefined, notify);
   const persistence = createPersistence(store, undefined, credentials, state);
-  own('persistence', () => persistence.close(), 70);
+  own('persistence', () => persistence.close(), 70, 'finishes');
   const publicAddress = createPublicAddress(state);
   if (env.MELOFON_BASE_URL !== undefined) {
     await state.seedIfUnset('server.baseUrl', env.MELOFON_BASE_URL);
   }
   const stopLoggingSettings = await configureLogging(state);
-  own('logging settings', stopLoggingSettings, 80);
+  own('logging settings', stopLoggingSettings, 80, 'finishes');
   const { bind: hatData, retireUserImages } = createHatDataService(
     store,
     cfg,
@@ -186,7 +212,7 @@ async function startServerRuntime(
     retireUserImages,
   );
   const media = createMedia(undefined, state);
-  own('media', () => media.close(), 40);
+  own('media', () => media.close(), 40, begin(media.close));
   const lyrics = createLyrics(store, state);
   const outputs: Outputs = createOutputs({
     notify,
@@ -196,7 +222,7 @@ async function startServerRuntime(
   });
   await outputs.ready();
   const scan = createScan(store, media, { notify, lyrics, state });
-  own('scan', () => scan.close(), 10);
+  own('scan', () => scan.close(), 10, scan.cancel);
   const libraries = createLibraries(store, {
     dataDir: cfg.dataDir,
     scan,
@@ -209,7 +235,13 @@ async function startServerRuntime(
     scan,
   });
   // Upload publication/cleanup settles while scan and media are still available.
-  own('library uploads', () => libraryUpload.close(), 5);
+  own('library uploads', () => libraryUpload.close(), 5, libraryUpload.cancel);
+  const cleanupFiles = await createCleanupFiles({
+    dataDir: cfg.dataDir,
+    state,
+    media,
+  });
+  own('cleanup files', () => cleanupFiles.close(), 5, cleanupFiles.cancel);
   const network = createNetwork({ state });
   const radioSource = createRadioSource({ network, state });
   const radioRelay = createRadioRelay({
@@ -218,7 +250,7 @@ async function startServerRuntime(
     sessions: authentication.sessions,
     sources: radioSource,
   });
-  own('radio relays', () => radioRelay.close(), 10);
+  own('radio relays', () => radioRelay.close(), 10, begin(radioRelay.close));
   const radio = createRadio(store, {
     dataDir: cfg.dataDir,
     state,
@@ -239,8 +271,9 @@ async function startServerRuntime(
     media,
     dataDir: cfg.dataDir,
     notify,
+    stopping: releases.stopping,
   });
-  own('podcasts', () => podcasts.close(), 10);
+  own('podcasts', () => podcasts.close(), 10, begin(podcasts.close));
   const lookups = await createLookupRunner({
     store,
     state,
@@ -249,7 +282,7 @@ async function startServerRuntime(
     network,
     scan,
   });
-  own('lookups', () => lookups.close(), 5);
+  own('lookups', () => lookups.close(), 5, begin(lookups.close));
   const counts = await scan.run();
   log.event('scan_complete', counts);
   const mapping = createPortMapping(env);
@@ -277,15 +310,15 @@ async function startServerRuntime(
     },
     changed: () => notify.emit(['outputs'], undefined, 'all'),
   });
-  own('output admission', () => outputAdmission.close(), 30);
+  own('output admission', () => outputAdmission.close(), 30, 'finishes');
   const airplay = createAirplayDevices({
     outputs,
     credentials,
     admission: outputAdmission,
     changed: () => notify.emit(['outputs'], undefined, 'all'),
   });
-  own('airplay devices', () => airplay.close(), 30);
-  own('native logging', shutdownNativeLogging, 50);
+  own('airplay devices', () => airplay.close(), 30, airplay.cancel);
+  own('native logging', shutdownNativeLogging, 50, 'finishes');
   const library = createLibrary(store, lyrics, {
     dataDir: cfg.dataDir,
     media,
@@ -327,7 +360,7 @@ async function startServerRuntime(
     notify,
     serverRows: () => players.serverRows(),
   });
-  own('reports', () => reports.close(), 20);
+  own('reports', () => reports.close(), 20, 'finishes');
 
   // Restart transparency (plan restart-transparency): restore the engine —
   // the persisted queue rehydrated via the library (missing tracks drop with
@@ -395,7 +428,7 @@ async function startServerRuntime(
     devices: airplay,
     savedOutput: (id) => persistence.savedOutput(id),
   });
-  own('discovery', () => discovery.close(), 10);
+  own('discovery', () => discovery.close(), 10, begin(discovery.close));
   const playlists = createPlaylists(store, notify);
   const artwork = createArtwork(library, {
     facts: store.artwork,
@@ -412,6 +445,7 @@ async function startServerRuntime(
     reports,
     notify,
     maxResumeAgeMs: (cfg.resumeMaxAgeSec ?? 300) * 1000,
+    stopping: releases.stopping,
     capacity: airplay.capacity,
     playback: {
       nowPlaying,
@@ -444,7 +478,7 @@ async function startServerRuntime(
         artwork,
       }),
   });
-  own('players', () => players.close(), 10);
+  own('players', () => players.close(), 10, players.cancel);
   const playback = players.playback;
   const app = {
     store,
@@ -469,7 +503,12 @@ async function startServerRuntime(
     state,
     notify,
   });
-  own('artwork background', () => artworkBackground.close(), 10);
+  own(
+    'artwork background',
+    () => artworkBackground.close(),
+    10,
+    begin(artworkBackground.close),
+  );
   const settings = createSettings(store, state);
   let hats: Hats | undefined = undefined;
   const bag = {
@@ -509,6 +548,7 @@ async function startServerRuntime(
     libraries,
     scan,
     libraryUpload,
+    cleanupFiles,
     media,
     ...authentication,
     library,
@@ -559,7 +599,7 @@ async function startServerRuntime(
     setupMode,
     publicAddress,
   });
-  own('listeners', () => listens.shutdown(), 0);
+  own('listeners', () => listens.shutdown(), 0, listens.cancel);
   hats = await createHats({
     store,
     app: bag,

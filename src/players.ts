@@ -56,6 +56,8 @@ export interface PlayerBoot {
   hasPairing?(id: string): boolean;
   cancelPairing?(id: string): Promise<void>;
   submitPin(id: string, pin: string): Promise<SpeakerPairingView>;
+  /** Cancel what a request can wait for, without closing speaker sessions. */
+  cancel?(): void;
   close(): Promise<void>;
 }
 
@@ -100,6 +102,8 @@ export async function createPlayers(deps: {
   clock?: Parameters<typeof createPlayer>[0];
   now?: () => number;
   maxResumeAgeMs: number;
+  /** Cancels the restored playback that creation waits for. */
+  stopping?: AbortSignal;
 }) {
   type Engine = {
     row: StoredPlayer;
@@ -121,6 +125,15 @@ export async function createPlayers(deps: {
   const requireOpen = () => {
     if (closed) throw new PlayerError('closed', 'Player registry is closed');
   };
+  /** Disposal waits for the closes started here, and reports their failures. */
+  function cancel() {
+    closed = true;
+    for (const engine of engines.values()) {
+      clearInterval(engine.clock);
+      void engine.playback.close().catch(() => {});
+      engine.boot?.cancel?.();
+    }
+  }
   const requireEngine = (id: number) => {
     requireOpen();
     const engine = engines.get(id);
@@ -300,11 +313,14 @@ export async function createPlayers(deps: {
     engine.disposing = true;
     await releaseOrThrow(engine.releases, 'Player disposal failed');
   };
+  deps.stopping?.addEventListener('abort', cancel, { once: true });
   try {
+    deps.stopping?.throwIfAborted();
     for (const row of await deps.store.players.list()) await add(row);
     // Each fixed player restores independently. Eligibility still depends on
     // its own freshness, media and selected/reachable speakers, not a winner.
     for (const engine of engines.values()) {
+      deps.stopping?.throwIfAborted();
       const snapshot = await planRestore({
         queue: await engine.persistence.loadQueue(),
         saved: await engine.persistence.loadPlayerState(),
@@ -328,6 +344,8 @@ export async function createPlayers(deps: {
     for (const engine of engines.values()) start(engine);
   } catch (error) {
     await releaseOrThrow(releases, 'Player startup rollback failed', { error });
+  } finally {
+    deps.stopping?.removeEventListener('abort', cancel);
   }
   // These functions are captured by hats at load time. Resolve the engine at
   // invocation, not when constructing the service bag. Reports never retarget.
@@ -671,11 +689,11 @@ export async function createPlayers(deps: {
           log.event('persistence_failed', { error })
         );
       }),
+    cancel,
     close(): Promise<void> {
       if (closeWork) return closeWork;
-      closed = true;
-      // End scheduled intake before joining accepted registry operations.
-      for (const engine of engines.values()) clearInterval(engine.clock);
+      // Accepted registry operations can wait for an engine's work.
+      cancel();
       closeWork = (async () => {
         await tail;
         await releaseOrThrow(releases, 'Player registry close failed');

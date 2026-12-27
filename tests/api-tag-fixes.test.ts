@@ -1362,3 +1362,38 @@ Deno.test('API tag fixes: an applied fix keeps its record when Undo failed and t
     await late.close();
   }
 });
+
+for (
+  const [name, spoil] of [
+    ['cannot be opened', (path: string) => Deno.chmod(path, 0o200)],
+    [
+      'is not music any more',
+      (path: string) => Deno.writeTextFile(path, 'not music'),
+    ],
+  ] as const
+) {
+  Deno.test(`API tag fixes: a file that ${name} is left alone, whether applying, trying again or undoing`, async () => {
+    const late = await lateFailure('before_swap');
+    const copy = `${late.f.dir}/copy.mp3`;
+    const refused = async (route: string) => {
+      const before = await late.read();
+      await Deno.copyFile(late.path, copy);
+      await spoil(late.path);
+      await error(await late.post(route), 409, 'library_unavailable');
+      assertEquals(await late.read(), before);
+      await Deno.chmod(late.path, 0o600);
+      await Deno.copyFile(copy, late.path);
+    };
+    try {
+      await refused('accept'); // The failed attempt left a receipt.
+      await late.scan.run();
+      await refused('accept'); // The scan settled it: a first attempt again.
+      await json(await late.post('accept'));
+      assertEquals((await settled(late.f, late.fix.id)).state, 'accepted');
+      await refused('revert');
+      await late.undo();
+    } finally {
+      await late.close();
+    }
+  });
+}

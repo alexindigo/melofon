@@ -128,6 +128,7 @@ struct raop_player
   struct timeline *timeline;     /* pcm_lock; allocated before first admission */
   struct raop_progress_snapshot failure; /* pcm_lock; first failure is retained */
   uint64_t presented_frames; /* pcm_lock; furthest media position this epoch */
+  uint64_t presented_origin_ns; /* pcm_lock; schedule which presented it */
   struct metadata_marker *metadata_head, *metadata_tail;
   size_t metadata_count;
   uint64_t metadata_source, metadata_origin, metadata_position;
@@ -992,6 +993,17 @@ monotonic_ns(void)
   return (uint64_t)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
 }
 
+/* How much of the furthest known position had been presented at this time. A
+ * cancel asks for its admission time after later reads may have moved on. */
+static uint64_t
+presented_at(const struct raop_player *p, uint64_t now_ns)
+{
+  uint64_t elapsed = now_ns > p->presented_origin_ns ? now_ns - p->presented_origin_ns : 0;
+  uint64_t frames = elapsed / 1000000000ULL * 44100 +
+                    elapsed % 1000000000ULL * 44100 / 1000000000ULL;
+  return frames < p->presented_frames ? frames : p->presented_frames;
+}
+
 /* The stream's media position. Sessions come and go; what was presented stays
  * presented until the next epoch. */
 static void
@@ -999,9 +1011,11 @@ stream_position_locked(struct raop_player *p, uint64_t now_ns,
                        struct raop_progress_snapshot *out)
 {
   raop_transport_position(p->stream_id, now_ns, out);
-  if (out->scheduled_frames > p->presented_frames)
+  if (out->scheduled_frames > p->presented_frames) {
     p->presented_frames = out->scheduled_frames;
-  out->scheduled_frames = p->presented_frames;
+    p->presented_origin_ns = out->schedule_origin_ns;
+  }
+  out->scheduled_frames = presented_at(p, now_ns);
   if (out->submitted_frames < out->scheduled_frames)
     out->submitted_frames = out->scheduled_frames;
 }
@@ -1036,13 +1050,8 @@ raop_player_progress_at(struct raop_player *p, uint64_t source, uint64_t attachm
     *result = p->failure;
     /* A dependency may fail after cancel admission but before its loop callback.
      * Keep failure explicit, but never credit presentation after that cutoff. */
-    if (captured_ns < result->captured_ns) {
-      uint64_t elapsed = captured_ns > result->schedule_origin_ns && result->schedule_origin_ns
-        ? captured_ns - result->schedule_origin_ns : 0;
-      uint64_t frames = elapsed / 1000000000ULL * 44100 +
-                        elapsed % 1000000000ULL * 44100 / 1000000000ULL;
-      if (frames < result->scheduled_frames) result->scheduled_frames = frames;
-    }
+    if (captured_ns < result->captured_ns)
+      result->scheduled_frames = presented_at(p, captured_ns);
   }
   else if (attachment) raop_transport_progress(p->stream_id, attachment, captured_ns, result);
   else stream_position_locked(p, captured_ns, result);
@@ -1181,6 +1190,7 @@ raop_player_flush(struct raop_player *p)
   }
   p->pts_samples = 0;
   p->presented_frames = 0;
+  p->presented_origin_ns = 0;
   p->clock_started = false;
   pthread_mutex_unlock(&p->pcm_lock);
 }

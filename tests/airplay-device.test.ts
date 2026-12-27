@@ -137,3 +137,31 @@ Deno.test('AirPlay POST-shaped preparation and explicit-id restore share validat
     devices.close();
   }
 });
+
+Deno.test('cancelling the devices ends an address lookup and keeps admission open', async () => {
+  const outputs = createOutputs();
+  const asked = Promise.withResolvers<void>();
+  const lookup = Promise.withResolvers<MdnsService>();
+  const devices = createAirplayDevices({
+    outputs,
+    resolver: {
+      resolve() {
+        asked.resolve();
+        return lookup.promise;
+      },
+      close: () =>
+        lookup.reject(new PreparationError('cancelled', 'lookup cancelled')),
+    },
+  });
+  try {
+    const added = devices.registerAddress({ host: '127.0.0.1' });
+    await asked.promise;
+    devices.cancel();
+    assertEquals(await added, null);
+    assertEquals(outputs.list({ includeIgnored: true }), []);
+    // A closed admission refuses every adapter with an error.
+    devices.admission.register('still open', {} as never);
+  } finally {
+    devices.close();
+  }
+});
