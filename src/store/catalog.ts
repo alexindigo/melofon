@@ -1,5 +1,6 @@
 // Catalog data access. Every public operation owns one exclusive engine slot.
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
+import { idSet, type Row, rowSets } from './row-sets.ts';
 import { userIdForName } from './users.ts';
 import {
   artistAlbumFolderFilter,
@@ -28,9 +29,9 @@ import { trackPlaylistVisibility } from './playlist-versions.ts';
 import { type PersonalFilter, personalPredicates } from './annotations.ts';
 import {
   albumMetadataColumns,
+  metadataRow,
   metadataSelect,
   songMetadataColumns,
-  writeMetadata,
 } from './catalog-metadata.ts';
 import type {
   Album,
@@ -417,6 +418,8 @@ export interface CatalogReads {
   albumCoverDirectories(id: string): Promise<string[]>;
   /** Exclusive parent of every album directory, within exactly one library. */
   artistFolder(id: string): Promise<ArtistFolder | null>;
+  /** The same for every artist who has one. */
+  dedicatedArtistFolders(): Promise<Map<string, ArtistFolder>>;
   /** Dedicated artist directory first, then shared album directories. */
   artistFolders(id: string): Promise<ArtistPhotoFolder[]>;
 }
@@ -923,7 +926,10 @@ async function readArtistFolders(q: Queries) {
 
 function catalogReads(
   q: Queries,
-): Omit<CatalogReads, 'artistFolder' | 'artistFolders'> {
+): Omit<
+  CatalogReads,
+  'artistFolder' | 'artistFolders' | 'dedicatedArtistFolders'
+> {
   async function searchPage<T>(
     select: string,
     order: string,
@@ -2026,6 +2032,14 @@ function createCatalogReadStore(engine: Engine): CatalogReads {
           ? { directory: folder.directory, libraryId: folder.libraryId }
           : null;
       }),
+    dedicatedArtistFolders: () =>
+      engine.exclusive(async (q) =>
+        new Map(
+          [...(await foldersAtRevision(q)).dedicated].map((
+            [id, { directory, libraryId }],
+          ) => [id, { directory, libraryId }]),
+        )
+      ),
     artistFolders: (id) =>
       engine.exclusive(async (q) => {
         const folders = (await foldersAtRevision(q)).photoFolders.get(id);
@@ -2133,16 +2147,101 @@ export interface CatalogSnapshot {
   retainedIds: string[];
 }
 
-// The scan's nullable literals use the same escaping owner as every domain.
-const nullable = (value: string | null | undefined) =>
-  value == null ? 'NULL' : esc(value);
+/** Songs staged by one statement. A larger library is staged in several slots,
+ * so that other requests are answered in between. */
+const STAGED_SONGS = 2000;
+/** The temporary tables of one publication. */
+interface Staged {
+  files: string;
+  identities: string;
+}
 
-async function replaceCatalog(
+/** Every fact of a song's row. The columns left out are NULL or their default,
+ * as for a new song. */
+function fileRow(file: CatalogFile): Row {
+  const json = (value: unknown) => value ? JSON.stringify(value) : null;
+  return {
+    id: file.id,
+    path: file.path,
+    library_id: file.libraryId,
+    mtime: file.stat.mtime_ms,
+    size: file.stat.size,
+    title: file.title,
+    album_id: file.albumId,
+    artist_id: file.artistId,
+    track: file.track,
+    disc: file.disc,
+    duration_ms: file.durationMs,
+    genre: file.genre,
+    year: file.year,
+    is_video: file.isVideo,
+    has_lyrics: file.hasLyrics ?? false,
+    picture_hash: file.pictureHash,
+    album_input: json(file.albumInput),
+    scan_facts: json(file.scanFacts),
+    video_details: json(file.video),
+    ...metadataRow('files', file.metadata),
+  };
+}
+
+/** What an identity remembers of its file. When it was seen is not part of it. */
+function identityRow(file: CatalogFile): Row & { id: string } {
+  return {
+    id: file.id,
+    library_id: file.libraryId,
+    rel_path: file.rel,
+    size: file.stat.size,
+    mtime_ms: file.stat.mtime_ms,
+    dev: file.stat.dev,
+    ino: file.stat.ino,
+    fingerprint: file.fingerprint,
+    fingerprint_scanned: file.fingerprintScanned,
+    pcm_md5: file.pcmMd5,
+    album_id: file.albumId,
+  };
+}
+const identityColumns = Object.keys(
+  identityRow({ stat: {} } as unknown as CatalogFile),
+);
+
+/** Put songs where the publication can compare them with the catalog. */
+async function stageSongs(
   q: Queries,
+  staged: Staged,
+  files: readonly CatalogFile[],
+  first: boolean,
+) {
+  const sets = await rowSets(q, ['files', 'file_identity']);
+  if (first) {
+    await sets.stage(staged.files, 'files');
+    await sets.stage(staged.identities, 'file_identity', identityColumns);
+  }
+  await sets.fill(staged.files, 'files', files.map(fileRow));
+  await sets.fill(staged.identities, 'file_identity', files.map(identityRow));
+}
+
+async function dropStagedSongs(q: Queries, staged: Staged) {
+  for (const name of Object.values(staged)) {
+    await q.run(`DROP TABLE IF EXISTS ${name}`);
+  }
+}
+
+/** Publish the staged songs and everything grouped from them. Only rows which
+ * differ are written; an unchanged song is confirmed together with the rest. */
+async function publishCatalog(
+  q: Queries,
+  staged: Staged,
   snapshot: CatalogSnapshot,
 ): Promise<void> {
-  const { artists, albums, files, events } = snapshot;
-  const byId = new Set(snapshot.retainedIds);
+  const { events } = snapshot;
+  const sets = await rowSets(q, [
+    'files',
+    'file_events',
+    'album_identity',
+    'album_events',
+    'artists',
+    'albums',
+  ]);
   const affected = snapshot.coverage
     ? (await q.all<{ id: string; library_id: string; rel_path: string }>(
       `SELECT id, library_id, rel_path FROM file_identity
@@ -2155,201 +2254,126 @@ async function replaceCatalog(
         (r) => r.id,
       )
     : null;
-  const ids = (values: string[]) =>
-    values.length ? values.map(esc).join(', ') : "''";
+  const inScope = affected ? `id IN (${idSet(affected)})` : 'true';
   await q.run(
-    `UPDATE file_identity SET present = false${
-      affected ? ` WHERE id IN (${ids(affected)})` : ''
-    }`,
+    `UPDATE file_identity SET present = false WHERE present AND ${inScope}
+      AND id NOT IN (SELECT id FROM ${staged.identities})`,
   );
-  for (const file of files) {
-    const values = `${esc(file.libraryId)}, ${esc(file.rel)}, true, now(), ${
-      file.stat.size ?? 'NULL'
-    }, ${file.stat.mtime_ms ?? 'NULL'}, ${file.stat.dev ?? 'NULL'}, ${
-      file.stat.ino ?? 'NULL'
-    }, ${nullable(file.fingerprint)}, ${file.fingerprintScanned}, ${
-      nullable(file.pcmMd5)
-    }, ${nullable(file.albumId)}`;
-    if (byId.has(file.id)) {
-      await q.run(`UPDATE file_identity SET
-          library_id = ${esc(file.libraryId)}, rel_path = ${esc(file.rel)},
-          present = true, last_seen_at = now(), size = ${
-        file.stat.size ?? 'NULL'
-      },
-          mtime_ms = ${file.stat.mtime_ms ?? 'NULL'}, dev = ${
-        file.stat.dev ?? 'NULL'
-      },
-          ino = ${file.stat.ino ?? 'NULL'}, fingerprint = ${
-        nullable(file.fingerprint)
-      },
-          fingerprint_scanned = ${file.fingerprintScanned},
-          pcm_md5 = ${nullable(file.pcmMd5)}, album_id = ${
-        nullable(file.albumId)
-      } WHERE id = ${esc(file.id)}`);
-    } else {
-      await q.run(`INSERT INTO file_identity
-          (id, first_seen_at, library_id, rel_path, present, last_seen_at, size, mtime_ms, dev, ino, fingerprint, fingerprint_scanned, pcm_md5, album_id)
-          VALUES (${esc(file.id)}, now(), ${values})`);
-    }
-  }
-  for (const event of events) {
-    await q.run(`INSERT INTO file_events
-        (occurred_at, kind, file_id, fingerprint, from_library_id, from_path, to_library_id, to_path, candidates)
-        VALUES (now(), ${esc(event.kind)}, ${esc(event.file.id)}, ${
-      nullable(event.file.fingerprint)
-    },
-          ${nullable(event.from?.library_id)}, ${
-      nullable(event.from?.rel_path)
-    },
-          ${esc(event.file.libraryId)}, ${esc(event.file.rel)},
-          [${(event.candidates ?? []).map(esc).join(', ')}]::VARCHAR[])`);
-  }
+  await sets.update(
+    staged.identities,
+    'file_identity',
+    identityColumns.filter((column) => column !== 'id'),
+  );
+  await q.run(`UPDATE file_identity SET present = true, last_seen_at = now()
+    WHERE id IN (SELECT id FROM ${staged.identities})`);
+  // An identity which the scan did not know of is refused, not taken over.
+  await q.run(
+    `INSERT INTO file_identity
+    BY NAME SELECT *, true AS present, now() AS first_seen_at,
+      now() AS last_seen_at FROM ${staged.identities}
+    WHERE id NOT IN (${idSet(snapshot.retainedIds)})`,
+  );
+  await sets.append(
+    'file_events',
+    events.map((event) => ({
+      kind: event.kind,
+      file_id: event.file.id,
+      fingerprint: event.file.fingerprint,
+      from_library_id: event.from?.library_id,
+      from_path: event.from?.rel_path,
+      to_library_id: event.file.libraryId,
+      to_path: event.file.rel,
+      candidates: event.candidates ?? [],
+    })),
+    { occurred_at: 'now()' },
+  );
 
-  // Rebuild catalog tables as before, using the resolved song ids.
   // Grouping includes retained songs, so only absent albums lose presence.
   await q.run(
-    `UPDATE album_identity SET present = false WHERE id NOT IN (${
-      ids(snapshot.albumIdentities.map((a) => a.id))
+    `UPDATE album_identity SET present = false
+    WHERE present AND id NOT IN (${
+      idSet(snapshot.albumIdentities.map((row) => row.id))
     })`,
   );
-  for (const identity of snapshot.albumIdentities) {
-    await q.run(`INSERT INTO album_identity (id, library_id, root_dir, present)
-      VALUES (${esc(identity.id)}, ${esc(identity.libraryId)}, ${
-      esc(identity.rootDir)
-    }, true)
-      ON CONFLICT (id) DO UPDATE SET library_id = excluded.library_id,
-        root_dir = excluded.root_dir, present = true`);
-  }
-  for (const event of snapshot.albumEvents) {
-    await q.run(`INSERT INTO album_events
-      ("at", kind, album_id, from_library_id, from_root, to_library_id, to_root, candidates)
-      VALUES (now(), ${esc(event.kind)}, ${esc(event.albumId)},
-        ${nullable(event.from?.libraryId)}, ${nullable(event.from?.rootDir)},
-        ${nullable(event.to?.libraryId)}, ${nullable(event.to?.rootDir)},
-        [${(event.candidates ?? []).map(esc).join(', ')}]::VARCHAR[])`);
-  }
+  await sets.upsert(
+    'album_identity',
+    lastById(snapshot.albumIdentities).map((row) => ({
+      id: row.id,
+      library_id: row.libraryId,
+      root_dir: row.rootDir,
+      present: true,
+    })),
+  );
+  await sets.append(
+    'album_events',
+    snapshot.albumEvents.map((event) => ({
+      kind: event.kind,
+      album_id: event.albumId,
+      from_library_id: event.from?.libraryId,
+      from_root: event.from?.rootDir,
+      to_library_id: event.to?.libraryId,
+      to_root: event.to?.rootDir,
+      candidates: event.candidates ?? [],
+    })),
+    { at: 'now()' },
+  );
+  // A changed song is taken out and put back, since two songs may have changed
+  // places. Whole rows are compared, so no column can be left out.
   await q.run(
-    `DELETE FROM files${affected ? ` WHERE id IN (${ids(affected)})` : ''}`,
+    `DELETE FROM files
+    WHERE (${inScope} OR id IN (SELECT id FROM ${staged.files}))
+      AND NOT EXISTS (SELECT 1 FROM ${staged.files} staged
+        WHERE staged.id = files.id AND staged IS NOT DISTINCT FROM files)`,
   );
   await q.run(
-    `DELETE FROM albums WHERE id NOT IN (${ids(albums.map((a) => a.id))})`,
+    `DELETE FROM albums WHERE id NOT IN (${
+      idSet(snapshot.albums.map((album) => album.id))
+    })`,
   );
-
-  const artistStmt = await q.prepare(
-    'INSERT INTO artists (id, name, musicbrainz_id, sort_name) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name, musicbrainz_id = excluded.musicbrainz_id, sort_name = excluded.sort_name',
+  await sets.upsert(
+    'artists',
+    lastById(snapshot.artists).map((artist) => ({
+      id: artist.id,
+      name: artist.name,
+      musicbrainz_id: artist.musicBrainzId,
+      sort_name: artist.sortName,
+    })),
   );
-  try {
-    for (const artist of artists) {
-      artistStmt.bindVarchar(1, artist.id);
-      artistStmt.bindVarchar(2, artist.name);
-      if (artist.musicBrainzId == null) artistStmt.bindNull(3);
-      else artistStmt.bindVarchar(3, artist.musicBrainzId);
-      if (artist.sortName == null) artistStmt.bindNull(4);
-      else artistStmt.bindVarchar(4, artist.sortName);
-      await artistStmt.run();
-    }
-  } finally {
-    artistStmt.destroySync();
-  }
-
-  const albumStmt = await q.prepare(
-    'INSERT INTO albums (id, name, album_artist_id, artist_kind, library_id, root_dir, folder_name) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name, album_artist_id = excluded.album_artist_id, artist_kind = excluded.artist_kind, library_id = excluded.library_id, root_dir = excluded.root_dir, folder_name = excluded.folder_name',
+  await sets.upsert(
+    'albums',
+    lastById(snapshot.albums).map((album) => ({
+      id: album.id,
+      name: album.name,
+      album_artist_id: album.albumArtistId,
+      artist_kind: album.artistKind,
+      library_id: album.libraryId,
+      root_dir: album.rootDir,
+      folder_name: album.folderName,
+      ...(album.metadata ? metadataRow('albums', album.metadata) : {}),
+    })),
   );
-  try {
-    for (const album of albums) {
-      albumStmt.bindVarchar(1, album.id);
-      if (album.name === null) albumStmt.bindNull(2);
-      else albumStmt.bindVarchar(2, album.name);
-      if (album.albumArtistId === null) albumStmt.bindNull(3);
-      else albumStmt.bindVarchar(3, album.albumArtistId);
-      albumStmt.bindVarchar(4, album.artistKind);
-      albumStmt.bindVarchar(5, album.libraryId);
-      albumStmt.bindVarchar(6, album.rootDir);
-      albumStmt.bindVarchar(7, album.folderName);
-      await albumStmt.run();
-      await writeMetadata(q, 'albums', album.id, album.metadata);
-    }
-  } finally {
-    albumStmt.destroySync();
-  }
-
-  const fileStmt = await q.prepare(
-    `INSERT INTO files (id, path, library_id, mtime, size, title, album_id,
-        artist_id, track, disc, duration_ms, genre, year, is_video, has_lyrics, picture_hash)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
-  try {
-    for (const file of files) {
-      fileStmt.bindVarchar(1, file.id);
-      fileStmt.bindVarchar(2, file.path);
-      fileStmt.bindVarchar(3, file.libraryId);
-      if (file.stat.mtime_ms === null) fileStmt.bindNull(4);
-      else fileStmt.bindBigInt(4, BigInt(file.stat.mtime_ms));
-      if (file.stat.size === null) fileStmt.bindNull(5);
-      else fileStmt.bindBigInt(5, BigInt(file.stat.size));
-      if (file.title === null) fileStmt.bindNull(6);
-      else fileStmt.bindVarchar(6, file.title);
-      if (file.albumId === null) fileStmt.bindNull(7);
-      else fileStmt.bindVarchar(7, file.albumId);
-      if (file.artistId === null) fileStmt.bindNull(8);
-      else fileStmt.bindVarchar(8, file.artistId);
-      if (file.track === null) fileStmt.bindNull(9);
-      else fileStmt.bindInteger(9, file.track);
-      if (file.disc === null) fileStmt.bindNull(10);
-      else fileStmt.bindInteger(10, file.disc);
-      if (file.durationMs === null) fileStmt.bindNull(11);
-      else fileStmt.bindInteger(11, file.durationMs);
-      if (file.genre === null) fileStmt.bindNull(12);
-      else fileStmt.bindVarchar(12, file.genre);
-      if (file.year === null) fileStmt.bindNull(13);
-      else fileStmt.bindInteger(13, file.year);
-      fileStmt.bindBoolean(14, file.isVideo);
-      fileStmt.bindBoolean(15, file.hasLyrics ?? false);
-      if (file.pictureHash == null) fileStmt.bindNull(16);
-      else fileStmt.bindVarchar(16, file.pictureHash);
-      await fileStmt.run();
-      await writeMetadata(q, 'files', file.id, file.metadata);
-      if (file.albumInput) {
-        await q.run(
-          `UPDATE files SET album_input = ${
-            esc(JSON.stringify(file.albumInput))
-          }::JSON WHERE id = ${esc(file.id)}`,
-        );
-      }
-      if (file.scanFacts) {
-        await q.run(
-          `UPDATE files SET scan_facts = ${
-            esc(JSON.stringify(file.scanFacts))
-          }::JSON WHERE id = ${esc(file.id)}`,
-        );
-      }
-      if (file.video) {
-        await q.run(
-          `UPDATE files SET video_details = ${
-            esc(JSON.stringify(file.video))
-          }::JSON WHERE id = ${esc(file.id)}`,
-        );
-      }
-    }
-  } finally {
-    fileStmt.destroySync();
-  }
-  for (const file of snapshot.preserved ?? []) {
-    await q.run(
-      `UPDATE files SET album_id = ${nullable(file.albumId)} WHERE id = ${
-        esc(file.id)
-      } AND album_id IS DISTINCT FROM ${nullable(file.albumId)}`,
+  await q.run(`INSERT INTO files SELECT * FROM ${staged.files}
+    WHERE id NOT IN (SELECT id FROM files)`);
+  if (snapshot.preserved?.length) {
+    const columns = ['id', 'album_id'];
+    await sets.stage('preserved_albums', 'files', columns);
+    await sets.fill(
+      'preserved_albums',
+      'files',
+      snapshot.preserved.map(({ id, albumId }) => ({ id, album_id: albumId })),
     );
-    await q.run(
-      `UPDATE file_identity SET album_id = ${
-        nullable(file.albumId)
-      } WHERE id = ${esc(file.id)} AND album_id IS DISTINCT FROM ${
-        nullable(file.albumId)
-      }`,
-    );
+    for (const table of ['files', 'file_identity']) {
+      await sets.update('preserved_albums', table, ['album_id']);
+    }
+    await q.run('DROP TABLE preserved_albums');
   }
   await pruneArtists(q);
 }
+
+/** A later entry replaces an earlier one with the same id. */
+const lastById = <T extends { id: string }>(rows: readonly T[]): T[] => [
+  ...new Map(rows.map((row) => [row.id, row])).values(),
+];
 
 async function pruneArtists(q: Queries): Promise<void> {
   await q.run(`DELETE FROM artists ar WHERE NOT EXISTS (
@@ -2383,6 +2407,7 @@ function libraries(q: Queries): Promise<LibraryRow[]> {
 }
 
 export function createCatalogStore(engine: Engine) {
+  let publications = 0;
   return {
     ...createCatalogReadStore(engine),
     scanFilesSnapshot(): Promise<CatalogFile[]> {
@@ -2480,26 +2505,65 @@ export function createCatalogStore(engine: Engine) {
         FROM album_identity ORDER BY id`)
       );
     },
-    replaceCatalog(snapshot: CatalogSnapshot): Promise<string[]> {
-      return atomic(engine, async (q) => {
-        if (snapshot.sources) {
-          const current = await q.all<{ id: string; path: string }>(
-            'SELECT id, path FROM libraries ORDER BY id',
-          );
-          const expected = [...snapshot.sources].sort((a, b) =>
-            a.id.localeCompare(b.id)
-          );
-          if (JSON.stringify(current) !== JSON.stringify(expected)) {
-            throw new LibrarySourcesChanged();
+    /** Readers see the old catalog until the one slot which changes all of it.
+     * Songs beyond the last part are staged before, in temporary tables which
+     * nobody reads and which end with the process. `signal` ends the staging;
+     * a publication which has begun is finished. */
+    async replaceCatalog(
+      snapshot: CatalogSnapshot,
+      signal?: AbortSignal,
+    ): Promise<string[]> {
+      // The last songs are staged in the slot which publishes them all.
+      const { files } = snapshot;
+      const number = ++publications;
+      const staged = {
+        files: `staged_files_${number}`,
+        identities: `staged_identities_${number}`,
+      };
+      const rest = Math.max(0, files.length - STAGED_SONGS);
+      const publish = () =>
+        atomic(engine, async (q) => {
+          await stageSongs(q, staged, files.slice(rest), rest === 0);
+          if (snapshot.sources) {
+            const current = await q.all<{ id: string; path: string }>(
+              'SELECT id, path FROM libraries ORDER BY id',
+            );
+            const expected = [...snapshot.sources].sort((a, b) =>
+              a.id.localeCompare(b.id)
+            );
+            if (JSON.stringify(current) !== JSON.stringify(expected)) {
+              throw new LibrarySourcesChanged();
+            }
           }
+          await trackPlaylistVisibility(q, () =>
+            publishCatalog(q, staged, snapshot));
+          await dropStagedSongs(q, staged);
+          const changed = snapshot.scanResult
+            ? await writeScanResult(q, snapshot.scanResult)
+            : [];
+          await advanceCatalogRevision(q);
+          return changed;
+        });
+      if (rest === 0) return await publish();
+      try {
+        for (let at = 0; at < rest; at += STAGED_SONGS) {
+          await engine.exclusive((q) =>
+            stageSongs(
+              q,
+              staged,
+              files.slice(at, Math.min(at + STAGED_SONGS, rest)),
+              at === 0,
+            )
+          );
+          signal?.throwIfAborted();
         }
-        await trackPlaylistVisibility(q, () => replaceCatalog(q, snapshot));
-        const changed = snapshot.scanResult
-          ? await writeScanResult(q, snapshot.scanResult)
-          : [];
-        await advanceCatalogRevision(q);
-        return changed;
-      });
+        return await publish();
+      } catch (error) {
+        // This fails only when the store is closed, which removes them as well.
+        await engine.exclusive((q) => dropStagedSongs(q, staged))
+          .catch(() => {});
+        throw error;
+      }
     },
     libraryCount(): Promise<number> {
       return engine.exclusive(async (q) =>

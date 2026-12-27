@@ -26,7 +26,8 @@ import {
   songChanges,
   wavBytes,
 } from './helpers/cleanup-files.ts';
-import { captureLogs } from './helpers/logging.ts';
+import { idleClock } from './helpers/idle-clock.ts';
+import { captureLogs, parseLogfmt } from './helpers/logging.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { textFixture } from './helpers/text-tags.ts';
 
@@ -69,6 +70,17 @@ async function rawSend(
   return connection;
 }
 
+/** Repeated audio makes a response that no socket buffer holds. */
+function largeSong(song: Uint8Array) {
+  const audio = song.subarray(song.length - 20000);
+  const large = new Uint8Array(song.length + 1600 * audio.length);
+  large.set(song);
+  for (let at = song.length; at < large.length; at += audio.length) {
+    large.set(audio, at);
+  }
+  return large;
+}
+
 type Service = Awaited<ReturnType<typeof createCleanupFiles>>;
 type FileInput = Parameters<Service['file']>[0];
 async function fixture(
@@ -80,6 +92,7 @@ async function fixture(
 ) {
   let service!: Service;
   let observe = (_input: FileInput) => {};
+  const clock = idleClock();
   const settled: Promise<unknown>[] = [];
   const f = await apiFixture({
     traceRequests: options.traceRequests,
@@ -90,6 +103,7 @@ async function fixture(
         media: createMedia(),
         writeTags: options.writeTags,
         availableBytes: options.availableBytes,
+        deadline: clock.deadline,
       });
       return {
         cleanupFiles: {
@@ -142,6 +156,7 @@ async function fixture(
   return {
     ...f,
     service,
+    clock,
     settled,
     admin,
     reader,
@@ -614,6 +629,99 @@ Deno.test('cleanup files API: a client that disconnects leaves nothing and frees
   }
 });
 
+Deno.test('cleanup files API: a silent client gets an answer and gives its place back', async () => {
+  const f = await fixture();
+  const song = await songBytes();
+  let connection: Deno.TcpConn | undefined;
+  try {
+    await f.state.set('cleanup.maxConcurrent', '1');
+    connection = await rawSend(f.origin, `${route}?name=a.mp3`, {
+      Authorization: `Bearer ${f.reader}`,
+      'Melofon-Cleanup': encoded(songChanges),
+      'Content-Length': String(song.length),
+    }, song.subarray(0, 1000));
+    await f.clock.waits(2);
+    await error(await f.send(song), 429, 'too_many_cleanup_files');
+    f.clock.expire();
+    const buffer = new Uint8Array(4096);
+    let answer = '';
+    // One read can return only a part; the JSON body ends the answer.
+    while (!/\r\n\r\n.*\}/s.test(answer)) {
+      const read = await connection.read(buffer);
+      if (read === null) break;
+      answer += new TextDecoder().decode(buffer.subarray(0, read));
+    }
+    assert(answer.startsWith('HTTP/1.1 400'), answer);
+    assert(answer.includes('"code":"upload_incomplete"'), answer);
+    assertEquals(await f.left(), []);
+    const next = await f.send(song);
+    assertEquals(next.status, 200);
+    await next.arrayBuffer();
+  } finally {
+    connection?.close();
+    await f.close();
+  }
+});
+
+Deno.test('cleanup files API: a client that stops reading gives its place back and finds its answer cut short', async () => {
+  const capture = captureLogs();
+  const previous = appLogger();
+  installLogger(capture.log);
+  const f = await fixture();
+  const song = await songBytes();
+  const large = largeSong(song);
+  let connection: Deno.TcpConn | undefined;
+  try {
+    await f.state.set('cleanup.maxConcurrent', '1');
+    connection = await rawSend(f.origin, `${route}?name=a.mp3`, {
+      Authorization: `Bearer ${f.reader}`,
+      'Melofon-Cleanup': encoded(songChanges),
+      'Content-Length': String(large.length),
+    }, large);
+    const buffer = new Uint8Array(1024);
+    const status = new TextDecoder().decode(
+      buffer.subarray(0, await connection.read(buffer) ?? 0),
+    );
+    assert(status.startsWith('HTTP/1.1 200'), status);
+    // The system takes what fits into its buffers, then nothing more.
+    for (let started = -1; started !== f.clock.started();) {
+      started = f.clock.started();
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    assertEquals(f.clock.running(), 1);
+    await error(await f.send(song), 429, 'too_many_cleanup_files');
+    f.clock.expire();
+    let next = await f.send(song);
+    while (next.status === 429) {
+      await next.body!.cancel();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      next = await f.send(song);
+    }
+    assertEquals(next.status, 200);
+    await next.arrayBuffer();
+    const log = capture.lines.map(parseLogfmt).filter((line) =>
+      line.event === 'cleanup_file_failed' && line.code === 'upload_incomplete'
+    );
+    assertEquals(log.length, 1);
+    // The client still has its connection, and reads what is left for it.
+    let size = 0;
+    const rest = new Uint8Array(64 * 1024);
+    try {
+      for (;;) {
+        const read = await connection.read(rest);
+        if (read === null) break;
+        size += read;
+      }
+    } catch { /* Also a way to learn that the answer was cut short. */ }
+    assert(size < large.length, `${size} of ${large.length}`);
+    assertEquals(await f.left(), []);
+  } finally {
+    connection?.close();
+    installLogger(previous);
+    await f.close();
+  }
+});
+
 Deno.test('cleanup files: the real server cleans a song and shuts down past a client that stopped reading', async () => {
   const root = await Deno.makeTempDir({ prefix: 'cleanup-server-' });
   // A data folder that was moved to another disk and linked from its old place.
@@ -663,13 +771,7 @@ Deno.test('cleanup files: the real server cleans a song and shuts down past a cl
     const cleaned = new Uint8Array(await response.arrayBuffer());
     assertEquals(response.headers.get('content-digest'), digestOf(cleaned));
 
-    // Repeated audio makes a response that no socket buffer holds.
-    const audio = song.subarray(song.length - 20000);
-    const large = new Uint8Array(song.length + 1600 * audio.length);
-    large.set(song);
-    for (let at = song.length; at < large.length; at += audio.length) {
-      large.set(audio, at);
-    }
+    const large = largeSong(song);
     connection = await rawSend(origin, `${route}?name=a.mp3`, {
       ...headers,
       'Content-Length': String(large.length),

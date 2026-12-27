@@ -8,6 +8,7 @@ import type { LibraryRow } from './store/catalog.ts';
 import type { State } from './state.ts';
 import type { ScanService } from './scan.ts';
 import { scannerSupportsMedia } from './scan.ts';
+import { createBodyIdle, type createDeadline } from './body-idle.ts';
 import { createOperationScope } from './operations.ts';
 import { type Log, scopedLog } from './logging.ts';
 import {
@@ -59,6 +60,7 @@ export interface LibraryUpload {
   put(
     input: LibraryUploadInput,
   ): Promise<{ created: boolean; file: UploadedFile }>;
+  cancel(): void;
   close(): Promise<void>;
 }
 
@@ -371,6 +373,7 @@ export async function createLibraryUpload(options: {
   media: { probe(path: string): Promise<{ hasAudio: boolean }> };
   scan: Pick<ScanService, 'request'>;
   link?: (source: string, destination: string) => Promise<void>;
+  deadline?: typeof createDeadline;
   log?: Log;
 }): Promise<LibraryUpload> {
   const { libraries, state, media, scan } = options;
@@ -385,6 +388,7 @@ export async function createLibraryUpload(options: {
     minimum: 1,
     default: 4,
   });
+  const bodyIdle = createBodyIdle(state, options.deadline);
   const roots = new Map<string, string>();
   const publication = createTurns();
   async function uploadLibrary(id: string) {
@@ -524,6 +528,7 @@ export async function createLibraryUpload(options: {
           await access(base, constants.W_OK | constants.X_OK);
           await access(parent, constants.W_OK | constants.X_OK);
         });
+        const idle = await bodyIdle.limit();
         const limit = Number(await state.getTyped('uploads.maxConcurrent'));
         signal.throwIfAborted();
         if (active >= limit) {
@@ -538,6 +543,7 @@ export async function createLibraryUpload(options: {
           received = await receiver.receive(
             input.body,
             signal,
+            idle,
             max,
             length,
             digest,
@@ -563,6 +569,7 @@ export async function createLibraryUpload(options: {
             received = await receiver.receive(
               input.body,
               signal,
+              idle,
               max,
               length,
               digest,
@@ -658,6 +665,10 @@ export async function createLibraryUpload(options: {
         );
       }
       return operations.run(({ signal }) => put(input, signal));
+    },
+    /** Abort receiving. A file that is already linked still finishes. */
+    cancel() {
+      void operations.close();
     },
     async close() {
       await operations.close();

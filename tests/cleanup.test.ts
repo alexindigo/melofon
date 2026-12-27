@@ -460,16 +460,16 @@ for (const failure of ['missing', 'unreadable', 'parser'] as const) {
       };
       const reconciled: string[] = [];
       const lyrics = createLyrics(store);
-      const local = store.candidates.replaceLocal;
-      store.candidates.replaceLocal = (...args) => {
-        if (args[3] === 'artist') reconciled.push('artist');
+      const local = store.candidates.reconcileLocal;
+      store.candidates.reconcileLocal = (...args) => {
+        if (args[1] === 'artist') reconciled.push('artist');
         return local(...args);
       };
       const result = await scanLibrary(store, undefined, log, {
         ...lyrics,
-        reconcile(...args) {
+        localVersions(...args) {
           reconciled.push(args[0]);
-          return lyrics.reconcile(...args);
+          return lyrics.localVersions(...args);
         },
       });
       assertEquals(result.files, 2);

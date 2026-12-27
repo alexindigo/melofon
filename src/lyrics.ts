@@ -11,7 +11,7 @@ import {
   parseLyricsEntries,
   parseLyricsEntry,
 } from './lookups/lyrics-values.ts';
-import type { Candidate } from './store/candidates.ts';
+import type { Candidate, LocalVersion } from './store/candidates.ts';
 
 export interface LyricsCue {
   start: number;
@@ -636,8 +636,9 @@ export function createLyrics(
     path: string,
     cachedEmbedded?: LyricsSource[],
     vocalLayers = false,
+    maximum?: number,
   ): Promise<LyricsSource[]> => {
-    const limit = await maxBytes();
+    const limit = maximum ?? await maxBytes();
     let embedded: LyricsSource[] = cachedEmbedded ?? [];
     try {
       if (cachedEmbedded === undefined) {
@@ -724,16 +725,18 @@ export function createLyrics(
       }
       return null;
     },
-    async reconcile(
+    /** The texts between which someone has to choose, if there are several. */
+    async localVersions(
       songId: string,
       library: { id: string; path: string },
       all: LyricsSource[],
-    ) {
+    ): Promise<LocalVersion[]> {
+      if (all.length < 2) return [];
       const versions = new Map<string, LyricsSource>();
       for (const source of all) {
         versions.set(await lyricsHash(source.entry), source);
       }
-      const local = versions.size > 1 && await libraryImagesWritable(library)
+      return versions.size > 1 && await libraryImagesWritable(library)
         ? [...versions].map(([imageHash, source]) => ({
           imageHash,
           imageExt: 'lyrics',
@@ -744,7 +747,6 @@ export function createLyrics(
           details: { lyrics: source },
         }))
         : [];
-      await store.candidates.replaceLocal(songId, local, 'lyrics');
     },
   };
 }

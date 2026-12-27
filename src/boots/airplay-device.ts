@@ -907,6 +907,10 @@ export function createAirplayDevices(deps: {
       configureAddress();
       return await outputs.adopt(id);
     },
+    /** End address lookups. Admission stays open: sessions close through it. */
+    cancel() {
+      resolver.close();
+    },
     close() {
       resolver.close();
       admission.close();

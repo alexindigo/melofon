@@ -1,6 +1,7 @@
 // SQL representation of catalog metadata. The scanner supplies facts; only the
 // store knows columns, literals and read projections.
-import { esc, type Queries } from './engine.ts';
+import { esc } from './engine.ts';
+import type { Row, RowValue } from './row-sets.ts';
 import type { AlbumMetadata, SongMetadata } from '../metadata.ts';
 
 export const songMetadataColumns: Record<keyof SongMetadata, string> = {
@@ -84,32 +85,23 @@ export function metadataSelect(
   })::VARCHAR ELSE NULL END AS metadata_json`;
 }
 
-export async function writeMetadata(
-  q: Queries,
+/** The metadata columns of a row. Without metadata all of them are NULL. */
+export function metadataRow(
   table: 'files' | 'albums',
-  id: string,
   metadata: SongMetadata | AlbumMetadata | undefined,
-): Promise<void> {
-  if (!metadata) return;
+): Row {
   const columns = table === 'files'
     ? songMetadataColumns
     : albumMetadataColumns;
-  const assignments = Object.entries(columns).map(([key, column]) => {
-    const value = (metadata as unknown as Record<string, unknown>)[key];
-    const literal = value == null
-      ? 'NULL'
-      : typeof value === 'string'
-      ? esc(value)
-      : typeof value === 'number'
-      ? String(value)
-      : typeof value === 'boolean'
-      ? String(value)
-      : jsonFields.includes(key)
-      ? `${esc(JSON.stringify(value))}::JSON`
-      : `[${(value as string[]).map(esc).join(', ')}]::VARCHAR[]`;
-    return `${column} = ${literal}`;
-  });
-  await q.run(
-    `UPDATE ${table} SET ${assignments.join(', ')} WHERE id = ${esc(id)}`,
+  return Object.fromEntries(
+    Object.entries(columns).map(([key, column]) => {
+      const value = (metadata as unknown as Record<string, unknown>)?.[key];
+      return [
+        column,
+        value != null && jsonFields.includes(key)
+          ? JSON.stringify(value)
+          : value as RowValue | undefined,
+      ];
+    }),
   );
 }

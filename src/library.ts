@@ -87,6 +87,7 @@ export interface Library extends
     | 'albumSongPath'
     | 'albumCoverDirectories'
     | 'artistFolders'
+    | 'dedicatedArtistFolders'
   > {
   /** Shared browse policy, with a revision for conditional representations. */
   order(): Promise<CatalogOrder>;

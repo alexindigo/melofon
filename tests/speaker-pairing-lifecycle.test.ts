@@ -7,6 +7,8 @@ import { createFfiSpawn, createFfiStream } from '../src/boots/raop-ffi.ts';
 import { mapStream } from './helpers/airplay-devices.ts';
 import type { AirplaySpawn } from '../src/boots/airplay-profile.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
+import { withinRunningTime } from './helpers/http.ts';
+import { abortable } from '../src/net-address.ts';
 import {
   receiver,
   sleep,
@@ -456,6 +458,47 @@ Deno.test({
     } finally {
       await t?.close();
       fake.close();
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name: 'cancelling the boot ends pairing that waits for the receiver',
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    const dir = await Deno.makeTempDir({ prefix: 'pairing-stop-' });
+    await speakerMedia(dir);
+    const service = receiver(1, 7000, { sf: '200' });
+    const asked = Promise.withResolvers<void>();
+    let hold = false;
+    const t = await speakerConsumer(dir, [service], {
+      // Only cancellation ends the held lookup.
+      resolve: (signal) =>
+        hold
+          ? new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason));
+            asked.resolve();
+          })
+          : Promise.resolve(service),
+    });
+    try {
+      t.discover(service);
+      const [{ id }] = t.outputs.list();
+      assertEquals((await t.write(id, 'adopt')).status, 200);
+      hold = true;
+      t.devices.admission.invalidate(id);
+      const pairing = t.pair(id);
+      await asked.promise;
+      t.cancelBoot();
+      const view = await withinRunningTime(
+        20_000,
+        (signal) => abortable(pairing, signal),
+      );
+      assertEquals(view, { state: 'cancelled', saved: false });
+    } finally {
+      await t.close();
       await Deno.remove(dir, { recursive: true });
     }
   },
