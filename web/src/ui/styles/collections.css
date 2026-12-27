@@ -128,6 +128,10 @@
   .episode-row > .collection-row-facts {
     flex: 1 1 15rem;
   }
+  .episode-row > .collection-actions {
+    min-inline-size: 0;
+    flex-wrap: wrap;
+  }
   .episode-status {
     padding: var(--space-1) var(--space-2);
     border-radius: var(--radius-control);

@@ -1,8 +1,10 @@
 import { assert, assertEquals, assertRejects, assertThrows } from '@std/assert';
 import {
   createPodcasts,
+  episodePlaybackStatus,
   episodeStatus,
   podcastFeedUrl,
+  resolveEpisode,
 } from '../web/src/client/podcasts.ts';
 import type {
   Episode,
@@ -37,6 +39,60 @@ const episode: Episode = {
 const detailPath = `/podcasts/${encodeURIComponent(podcast.id)}`;
 const episodes = (offset: number) => `${detailPath}/episodes?offset=${offset}`;
 const download = `/podcast-episodes/${encodeURIComponent(episode.id)}/download`;
+
+Deno.test('episode playback copy follows pending intent and resolves the server stream URL', () => {
+  assertEquals(
+    episodePlaybackStatus('downloading', true).label,
+    'Downloading, then playing',
+  );
+  assertEquals(episodePlaybackStatus('downloading').label, 'Downloading');
+  assertEquals(
+    resolveEpisode({
+      ...episode,
+      streamUrl: '/music/api/v1/podcast-episodes/one/stream',
+    }, 'http://melofon.home/music/api/v1/podcasts/show/episodes').streamUrl,
+    'http://melofon.home/music/api/v1/podcast-episodes/one/stream',
+  );
+});
+
+Deno.test('episode playback stays unavailable without either server feature', () => {
+  const f = playbackFixture();
+  let features: string[] = [];
+  const owner = createPodcasts({
+    ...f,
+    account: () => null,
+    server: () => ({ api: { version: 1, features } }) as Server,
+  });
+  assertEquals(owner.canPlay(), false);
+  features = ['podcast-episode-stream'];
+  assertEquals(owner.canPlay(), false);
+  features.push('queue-episodes');
+  assertEquals(owner.canPlay(), true);
+});
+
+Deno.test('episode Play without a copy requires download permission', () => {
+  const f = playbackFixture();
+  let account: Me | null = null;
+  const features = [
+    'podcast-episode-stream',
+    'queue-episodes',
+    'podcasts-write',
+  ];
+  const owner = createPodcasts({
+    ...f,
+    account: () => account,
+    server: () => ({ api: { version: 1, features } }) as Server,
+  });
+  assertEquals(owner.canPlayEpisode(episode), false);
+  assertEquals(owner.canPlayEpisode({ ...episode, streamUrl: '/copy' }), true);
+  account = { id: 'member' } as Me;
+  assertEquals(owner.canPlayEpisode(episode), true);
+  features.splice(features.indexOf('podcasts-write'), 1);
+  assertEquals(owner.canPlayEpisode(episode), false);
+  assertEquals(owner.canPlayEpisode({ ...episode, streamUrl: '/copy' }), true);
+  features.splice(features.indexOf('queue-episodes'), 1);
+  assertEquals(owner.canPlayEpisode({ ...episode, streamUrl: '/copy' }), false);
+});
 
 Deno.test('Web podcasts validates feed URLs and defines all download status labels and actions', () => {
   assertEquals(podcastFeedUrl(` ${feedUrl}#latest `), feedUrl);
@@ -99,6 +155,7 @@ Deno.test('Web podcasts pages episodes, reconciles event changes and fences sign
   f.take(episodes(1)).reply({ episodes: [second], offset: 1, total: 2 });
   await settled();
   assertEquals(channel.episodes.state.data?.items, [next, second]);
+  assertEquals(channel.episodes.state.busy, false);
 
   f.change({ podcasts: { ids: '*', aspects: [] } });
   f.take('/podcasts').reply({ podcasts: [podcast] });
@@ -112,6 +169,40 @@ Deno.test('Web podcasts pages episodes, reconciles event changes and fences sign
   assertEquals(channel.episodes.state.data, null);
   channel.dispose();
   list.dispose();
+});
+
+Deno.test('a complete episode list is busy only until its event refresh settles', async () => {
+  const f = playbackFixture();
+  const owner = createPodcasts({
+    ...f,
+    account: () => null,
+    server: () => null,
+  });
+  const channel = owner.openChannel(podcast.id);
+  const rows = Array.from(
+    { length: 5 },
+    (_, i) => ({ ...episode, id: String(i) }),
+  );
+  f.take(detailPath).reply({ podcast });
+  f.take(episodes(0)).reply({ episodes: rows, offset: 0, total: 5 });
+  await settled();
+  assertEquals(channel.episodes.state.busy, false);
+  f.change({ 'podcast-episodes': { ids: '*', aspects: [] } });
+  f.take(detailPath).reply({ podcast });
+  const earlier = f.take(episodes(0));
+  assertEquals(channel.episodes.state.busy, true);
+  assertEquals(channel.episodes.state.data?.items.length, 5);
+  f.change({ 'podcast-episodes': { ids: '*', aspects: [] } });
+  f.take(detailPath).reply({ podcast });
+  const latest = f.take(episodes(0));
+  earlier.reply({ episodes: rows, offset: 0, total: 5 });
+  await settled();
+  assertEquals(channel.episodes.state.busy, true);
+  latest.reply({ episodes: rows, offset: 0, total: 5 });
+  await settled();
+  assertEquals(channel.episodes.state.busy, false);
+  assertEquals(channel.episodes.state.data?.items.length, 5);
+  channel.dispose();
 });
 
 Deno.test('Web podcasts sends only feature-enabled writes with episode IDs and treats refresh as asynchronous', async () => {

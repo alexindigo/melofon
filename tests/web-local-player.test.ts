@@ -2,6 +2,7 @@ import { assertEquals, assertExists, assertRejects } from '@std/assert';
 import { createCapabilities } from '../web/src/client/capabilities.ts';
 import {
   createLocalPlayer,
+  episodePlaybackFailure,
   replayGain,
 } from '../web/src/client/local-player.ts';
 import {
@@ -10,7 +11,12 @@ import {
 } from '../web/src/client/playback-reporter.ts';
 import { createSavedQueue } from '../web/src/client/saved-queue.ts';
 import { ApiError } from '../web/src/protocol/errors.ts';
-import type { RadioStation, Song } from '../web/src/protocol/types.ts';
+import type {
+  Episode,
+  Podcast,
+  RadioStation,
+  Song,
+} from '../web/src/protocol/types.ts';
 import { playbackChannels, playbackClock } from './helpers/local-playback.ts';
 import { playbackFixture, settled } from './helpers/web-playback.ts';
 
@@ -95,6 +101,7 @@ async function localQueueFixture(
   let sample = 0;
   const reports: unknown[] = [];
   const writes: unknown[] = [];
+  const seeks: number[] = [];
   const api = {
     ...fixture.api,
     request<T>(
@@ -157,7 +164,10 @@ async function localQueueFixture(
         audioUrl = url;
         sample = position;
       },
-      seek() {},
+      seek(value) {
+        seeks.push(value);
+        sample = value;
+      },
       play() {
         playing = true;
         return Promise.resolve();
@@ -188,6 +198,7 @@ async function localQueueFixture(
     channel,
     reports,
     writes,
+    seeks,
     get clears() {
       return clears;
     },
@@ -250,6 +261,172 @@ async function localQueueFixture(
     },
   };
 }
+
+const podcastEpisode = {
+  id: 'episode',
+  podcastId: 'show',
+  title: 'A finite episode',
+  durationMs: 90000,
+  status: 'completed',
+  streamUrl: '/podcast-episodes/episode/stream',
+  artwork: null,
+} as Episode;
+const show = { id: 'show', title: 'Signal Path' } as Podcast;
+
+Deno.test('a browser autoplay refusal explains how to start the ready episode', () => {
+  const error = new DOMException('Gesture required', 'NotAllowedError');
+  const shown = episodePlaybackFailure(error) as Error;
+  assertEquals(
+    shown.message,
+    'The episode is ready. Press Play to start it in this browser.',
+  );
+  assertEquals(shown.cause, error);
+  const network = new Error('Network failed');
+  assertEquals(episodePlaybackFailure(network), network);
+});
+
+Deno.test('a ready episode waits for an older startup to retire instead of losing Play', async () => {
+  const f = await localQueueFixture();
+  try {
+    const song = f.target.command('play');
+    f.clock.tick(150);
+    await song;
+    const head = f.holdHead();
+    const first = f.local.playEpisode(podcastEpisode, show);
+    const request = await head;
+    const second = f.local.playEpisode(
+      { ...podcastEpisode, id: 'newer' },
+      show,
+    );
+    request.reply(undefined, { 'Accept-Ranges': 'bytes' });
+    await Promise.all([first, second]);
+    assertEquals(f.target.state.player?.current?.kind, 'episode');
+    const current = f.target.state.player?.current;
+    assertEquals(current?.kind === 'episode' && current.episode.id, 'newer');
+  } finally {
+    f.dispose();
+  }
+});
+
+for (const cancel of ['pause', 'reset', 'signal'] as const) {
+  Deno.test(`waiting standalone Play is withdrawn by ${cancel}`, async () => {
+    const f = await localQueueFixture();
+    try {
+      const song = f.target.command('play');
+      f.clock.tick(150);
+      await song;
+      const head = f.holdHead();
+      const first = f.local.playEpisode(podcastEpisode, show);
+      const request = await head;
+      const controller = new AbortController();
+      const second = f.local.playEpisode(
+        { ...podcastEpisode, id: 'newer' },
+        show,
+        controller.signal,
+      );
+      if (cancel === 'pause') await f.target.command('pause');
+      else if (cancel === 'reset') f.local.reset();
+      else controller.abort();
+      request.reply(undefined, { 'Accept-Ranges': 'bytes' });
+      await Promise.all([first, second]);
+      assertEquals(f.playing, false);
+      const current = f.target.state.player?.current;
+      assertEquals(
+        current?.kind === 'episode' && current.episode.id === 'newer',
+        false,
+      );
+    } finally {
+      f.dispose();
+    }
+  });
+}
+
+for (const direct of [true, false]) {
+  Deno.test(`local episode plays alone, seeks ${direct ? 'original' : 'transcoded'} audio, and returns the untouched queue`, async () => {
+    const f = await localQueueFixture();
+    try {
+      const song = f.target.command('play');
+      f.clock.tick(150);
+      await song;
+      f.samplePosition(4230);
+      const head = f.holdHead();
+      const play = f.local.playEpisode(podcastEpisode, show);
+      (await head).reply(
+        undefined,
+        direct ? { 'Accept-Ranges': 'bytes' } : { 'X-Content-Duration': '90' },
+      );
+      await play;
+      await f.savedIdle();
+      assertEquals(f.savedPosition, 4230);
+      assertEquals(f.target.state.player?.current?.kind, 'episode');
+      assertEquals(f.target.state.player?.capabilities, {
+        isLive: false,
+        isSeekable: true,
+      });
+      assertEquals(f.target.queue.state.page?.items, []);
+      assertEquals(f.target.state.hasQueueItems, false);
+      const writes = f.writes.length;
+      await f.target.seek(12750);
+      if (direct) assertEquals(f.seeks.at(-1), 12750);
+      else {assertEquals(
+          new URL(f.audioUrl!).searchParams.get('startMs'),
+          '12000',
+        );}
+      const saved = f.serverQueue;
+      f.clock.tick(30000);
+      await f.target.command('pause');
+      assertEquals(f.serverQueue, saved);
+      assertEquals(f.writes.length, writes);
+      const resumeHead = f.holdHead();
+      const resume = f.target.command('play');
+      f.clock.tick(150);
+      (await resumeHead).reply(undefined, { 'Accept-Ranges': 'bytes' });
+      await resume;
+      await f.target.command('next');
+      await f.target.command('previous');
+      assertEquals(f.target.state.player?.current?.kind, 'episode');
+      f.audioEvent('ended');
+      await settled();
+      assertEquals(f.target.state.player?.current?.kind, 'song');
+      assertEquals(f.target.state.player?.positionMs, 4230);
+      assertEquals(f.target.queue.state.page?.items.length, 2);
+      assertEquals(f.writes.length, writes);
+      assertEquals(
+        f.reports.every((row) => (row as { songId: string }).songId === 'a'),
+        true,
+      );
+    } finally {
+      f.dispose();
+    }
+  });
+}
+
+Deno.test('a queue saved by another device waits until the local episode has ended', async () => {
+  const f = await localQueueFixture();
+  try {
+    const head = f.holdHead();
+    const play = f.local.playEpisode(podcastEpisode, show);
+    await settled();
+    f.clock.tick(150);
+    (await head).reply(undefined, { 'Accept-Ranges': 'bytes' });
+    await play;
+    f.publishQueue(['x', 'a'], 0, 7000, true);
+    await f.savedIdle();
+    f.clock.tick(15000);
+    await f.savedIdle();
+    assertEquals(f.target.state.player?.current?.kind, 'episode');
+    assertEquals(f.playing, true);
+    assertEquals(f.writes, []);
+    f.audioEvent('ended');
+    await settled();
+    const current = f.target.state.player?.current;
+    assertEquals(current?.kind === 'song' && current.song.id, 'x');
+    assertEquals(f.target.state.player?.positionMs, 7000);
+    assertEquals(f.writes, []);
+  } finally {
+    f.dispose();
+  }
+});
 
 Deno.test('another device inserting and selecting a new song overrides local playback but preserves shared keys', async () => {
   const f = await localQueueFixture();
@@ -809,6 +986,33 @@ Deno.test('pausing radio cannot cancel the outgoing song position save', async (
     f.dispose();
   }
 });
+
+for (const first of ['station', 'episode'] as const) {
+  Deno.test(`switching standalone sources after ${first} preserves the outgoing song save`, async () => {
+    const f = await localQueueFixture();
+    try {
+      const playing = f.target.command('play');
+      f.clock.tick(150);
+      await playing;
+      const olderSave = f.holdWrite();
+      f.samplePosition(3000);
+      f.clock.tick(15000);
+      const { apply } = await olderSave;
+      f.samplePosition(4700);
+      if (first === 'station') await f.local.playStation(station);
+      else await f.local.playEpisode(podcastEpisode, show);
+      if (first === 'station') await f.local.playEpisode(podcastEpisode, show);
+      else await f.local.playStation(station);
+      apply();
+      await f.savedIdle();
+      await settled();
+      await f.savedIdle();
+      assertEquals(f.savedPosition, 4700);
+    } finally {
+      f.dispose();
+    }
+  });
+}
 
 async function shuffleThroughQueue(
   fixture: Awaited<ReturnType<typeof localQueueFixture>>,
