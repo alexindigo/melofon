@@ -42,7 +42,10 @@ function test(name: string, fn: () => Promise<void>) {
 
 for (const restore of [false, true]) {
   test(`${restore ? 'cold restore' : 'simultaneous start'} A(two speakers) and B render independent complete scheduled PCM and metadata`, async () => {
-    const f = await concurrentFixture();
+    const read = Promise.withResolvers<void>();
+    const f = await concurrentFixture(undefined, {
+      completionPublication: () => read.promise,
+    });
     try {
       await f.initialize();
       if (restore) {
@@ -79,6 +82,7 @@ for (const restore of [false, true]) {
         assert(player.positionMs >= 0);
         assert(player.positionMs <= player.durationMs);
       }
+      read.resolve();
       await until(() =>
         [1, 2].every((id) => f.players.get(id).playerView().state === 'stop')
       );
@@ -115,6 +119,7 @@ for (const restore of [false, true]) {
       assert(f.traces[0].ports.size !== f.traces[1].ports.size);
       await f.libraryProof();
     } finally {
+      read.resolve();
       await f.close();
     }
   });
