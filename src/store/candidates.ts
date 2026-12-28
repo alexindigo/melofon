@@ -228,9 +228,10 @@ function candidateWhere(filters: CandidateFilters) {
 // Private helpers share the caller's transaction, never nest public operations.
 async function artistPhotoClaims(
   q: Queries,
-  imageHash: string,
+  imageHashes: readonly string[],
 ): Promise<ArtistPhotoClaim[]> {
-  const hash = esc(imageHash);
+  if (imageHashes.length === 0) return [];
+  const hashes = imageHashes.map(esc).join(', ');
   // Match the per-artist display order before comparing hashes. A superseded
   // decision or open proposal cannot claim its old hash. Resolve ties in
   // pre-guard open data by artist ID, so refreshing a proposal cannot flip it.
@@ -242,23 +243,63 @@ async function artistPhotoClaims(
       SELECT entity_id, image_hash
       FROM photos WHERE ${accepted}
       QUALIFY row_number() OVER (PARTITION BY entity_id ORDER BY ${acceptedOrder}) = 1
-        AND image_hash = ${hash}
-    ), open_owner AS (
+        AND image_hash IN (${hashes})
+    ), open_owners AS (
       SELECT entity_id, image_hash FROM photos
       WHERE ${strongOpen}
-        AND NOT EXISTS (SELECT 1 FROM accepted_owners)
-        AND entity_id IN (SELECT entity_id FROM photos WHERE image_hash = ${hash})
+        AND entity_id IN (SELECT entity_id FROM photos WHERE image_hash IN (${hashes}))
         AND entity_id NOT IN (SELECT entity_id FROM photos WHERE ${accepted})
       QUALIFY row_number() OVER (PARTITION BY entity_id ORDER BY ${strongestOrder}) = 1
-        AND image_hash = ${hash}
-      ORDER BY entity_id LIMIT 1
+        AND image_hash IN (${hashes})
     )
     SELECT entity_id AS entityId, image_hash AS imageHash
     FROM accepted_owners
     UNION
-    SELECT entity_id, image_hash FROM open_owner
+    SELECT min(entity_id), image_hash FROM open_owners
+    WHERE image_hash NOT IN (SELECT image_hash FROM accepted_owners)
+    GROUP BY image_hash
     ORDER BY entityId
   `);
+}
+
+/** The first cover of each entity which has one, in the given state and order. */
+async function firstCovers(
+  q: Queries,
+  entityType: 'album' | 'artist',
+  ids: readonly string[],
+  state: string,
+  order: string,
+): Promise<Map<string, Candidate>> {
+  if (ids.length === 0) return new Map();
+  return new Map(
+    (await read(
+      q,
+      `WHERE entity_type = ${esc(entityType)} AND kind = 'cover' AND ${state}
+      AND entity_id IN (${ids.map(esc).join(', ')})
+      QUALIFY row_number() OVER (PARTITION BY entity_id ORDER BY ${order}) = 1`,
+    )).map((candidate) => [candidate.entityId, candidate]),
+  );
+}
+
+const acceptedPhotos = (q: Queries, ids: readonly string[]) =>
+  firstCovers(q, 'artist', ids, accepted, acceptedOrder);
+
+/** An open photo is not shown while another artist claims the same picture. */
+async function strongestOpenPhotos(q: Queries, ids: readonly string[]) {
+  const photos = await firstCovers(
+    q,
+    'artist',
+    ids,
+    strongOpen,
+    strongestOrder,
+  );
+  const claims = await artistPhotoClaims(q, [
+    ...new Set([...photos.values()].map((photo) => photo.imageHash)),
+  ]);
+  for (const [id, { imageHash }] of photos) {
+    if (artistPhotoCollision(id, imageHash, claims)) photos.delete(id);
+  }
+  return photos;
 }
 
 async function add(q: Queries, list: CandidateInput[]): Promise<Candidate[]> {
@@ -279,7 +320,7 @@ async function add(q: Queries, list: CandidateInput[]): Promise<Candidate[]> {
       ? artistPhotoCollision(
         input.entityId,
         input.imageHash,
-        await artistPhotoClaims(q, input.imageHash),
+        await artistPhotoClaims(q, [input.imageHash]),
       )
       : undefined;
     // Keep the bytes and proposal available for an explicit decision.
@@ -654,14 +695,23 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
     },
     acceptedArtistPhoto(id: string): Promise<Candidate | null> {
       return engine.exclusive(async (q) =>
-        (await read(
-          q,
-          `WHERE entity_type = 'artist' AND entity_id = ${
-            esc(id)
-          } AND kind = 'cover'
-          AND ${accepted} ORDER BY ${acceptedOrder} LIMIT 1`,
-        ))[0] ?? null
+        (await acceptedPhotos(q, [id])).get(id) ?? null
       );
+    },
+    /** The photo which each artist shows unless a folder has one: the accepted
+     * one, else the strongest open proposal. Artists without one have no entry. */
+    shownArtistPhotos(
+      ids: readonly string[],
+    ): Promise<Map<string, Candidate>> {
+      if (ids.length === 0) return Promise.resolve(new Map());
+      return engine.exclusive(async (q) => {
+        const decided = await acceptedPhotos(q, ids);
+        const open = await strongestOpenPhotos(
+          q,
+          ids.filter((id) => !decided.has(id)),
+        );
+        return new Map([...decided, ...open]);
+      });
     },
     addCandidates(list: CandidateInput[]): Promise<Candidate[]> {
       return atomic(engine, (q) => add(q, list));
@@ -749,7 +799,11 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
       kind: CandidateInput['kind'],
     ): Promise<Candidate | null> {
       return engine.exclusive(async (q) => {
-        const winner = (await read(
+        if (entityType === 'artist' && kind === 'cover') {
+          return (await strongestOpenPhotos(q, [entityId])).get(entityId) ??
+            null;
+        }
+        return (await read(
           q,
           `WHERE entity_type = ${esc(entityType)} AND entity_id = ${
             esc(entityId)
@@ -757,15 +811,6 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
           AND kind = ${esc(kind)} AND ${strongOpen}
           ORDER BY ${strongestOrder} LIMIT 1`,
         ))[0] ?? null;
-        if (
-          winner && entityType === 'artist' && kind === 'cover' &&
-          artistPhotoCollision(
-            entityId,
-            winner.imageHash,
-            await artistPhotoClaims(q, winner.imageHash),
-          )
-        ) return null;
-        return winner;
       });
     },
     /** The strongest open cover proposal of each album which has one. */
@@ -773,16 +818,8 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
       albumIds: readonly string[],
     ): Promise<Map<string, Candidate>> {
       if (albumIds.length === 0) return Promise.resolve(new Map());
-      return engine.exclusive(async (q) =>
-        new Map(
-          (await read(
-            q,
-            `WHERE entity_type = 'album' AND kind = 'cover' AND ${strongOpen}
-            AND entity_id IN (${albumIds.map(esc).join(', ')})
-            QUALIFY row_number() OVER (PARTITION BY entity_id
-              ORDER BY ${strongestOrder}) = 1`,
-          )).map((candidate) => [candidate.entityId, candidate]),
-        )
+      return engine.exclusive((q) =>
+        firstCovers(q, 'album', albumIds, strongOpen, strongestOrder)
       );
     },
     setState(id: string, state: CandidateState): Promise<Candidate | null> {

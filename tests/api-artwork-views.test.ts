@@ -110,7 +110,7 @@ async function fixture(withPodcast = false) {
       library = createLibrary(f.store);
       const pageCovers = library.pageCovers;
       library.pageCovers = async (refs) => {
-        descriptions.push([...refs.songs]);
+        descriptions.push([...(refs.songs ?? [])]);
         onDescription?.();
         onDescription = undefined;
         descriptionGate?.entered();

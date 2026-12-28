@@ -7,7 +7,7 @@ import { type Log, scopedLog } from '../logging.ts';
 import { createArtworkFactsHost } from './facts-host.ts';
 
 const NAMED = ['playlists', 'radioStations', 'podcasts', 'proposals'] as const;
-/** Songs and albums described together. Pictures which were never read are read
+/** Songs, albums and artists described together. Pictures which were never read are read
  * at the same time, so this also bounds how many of them are in memory. */
 const PAGE = 25;
 
@@ -31,14 +31,17 @@ export function changedArtwork(
   return names.length ? Object.fromEntries(names) : null;
 }
 
-/** Only songs and albums can be read in sets. Everything else may have to draw
+/** Songs, albums and artists are read in sets. Everything else may have to draw
  * its picture first, so it is taken one at a time. */
 export function artworkPages(
   refs: readonly ArtworkReference[],
 ): ArtworkReference[][] {
   const { covers = [], others = [] } = Object.groupBy(
     refs,
-    ({ kind }) => kind === 'song' || kind === 'album' ? 'covers' : 'others',
+    ({ kind }) =>
+      kind === 'song' || kind === 'album' || kind === 'artist'
+        ? 'covers'
+        : 'others',
   );
   const pages: ArtworkReference[][] = [];
   for (let at = 0; at < covers.length; at += PAGE) {
