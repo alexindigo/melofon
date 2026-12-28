@@ -106,10 +106,11 @@ export interface HatContext {
        * it never merges stores, never emits. playerView is ENGINE ONLY
        * (stop ⇒ no current). Mutations take a provenance source. */
       playerView(): PlayerViewRow;
+      playerSnapshot(): Promise<PlayerViewRow>;
       queueView(): { version: number; items: QueueEntryRow[] };
       play(source?: CommandSourceRow): void | Promise<void>;
-      pause(source?: CommandSourceRow): void;
-      stop(source?: CommandSourceRow): void;
+      pause(source?: CommandSourceRow): void | Promise<void>;
+      stop(source?: CommandSourceRow): void | Promise<void>;
       toggle(source?: CommandSourceRow): void | Promise<void>;
       next(source?: CommandSourceRow): void | Promise<void>;
       previous(source?: CommandSourceRow): void | Promise<void>;

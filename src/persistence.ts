@@ -391,7 +391,7 @@ export function createPersistence(
         } speakers:${outputs.map((row) => row.id).join(',')}`,
         receipt,
       );
-      return { command: save.attempted.then(() => value), saved: save.saved };
+      return { command: Promise.resolve(value), saved: save.saved };
     },
   };
   const home = forPlayer(1);

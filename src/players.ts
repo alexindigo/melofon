@@ -389,6 +389,7 @@ export async function createPlayers(deps: {
     deps.outputs.list().filter((row) => outputPlayerId(row) === id);
   const changeMembers = (id: number, ids: string[], source?: CommandSource) => {
     const engine = requireEngine(id);
+    const positions: Promise<unknown>[] = [];
     // Admission and the transaction's capture are synchronous. Playback takes
     // its own active demand from the outputs notification; this temporary ticket
     // never becomes a second persistent writer of the engine's demand.
@@ -400,7 +401,7 @@ export async function createPlayers(deps: {
       ? engine.capacity.reserve()
       : undefined;
     try {
-      return deps.persistence.publishedCommands.publish(() => {
+      const receipt = deps.persistence.publishedCommands.publish(() => {
         const previous = new Set(
           deps.outputs.list().filter((row) =>
             outputPlayerId(row) === id || ids.includes(row.id)
@@ -419,10 +420,17 @@ export async function createPlayers(deps: {
               via: 'playback-target-loss',
             });
           }
-          if (engine && !engine.disposing) engine.playback.checkpoint();
+          if (engine && !engine.disposing) {
+            engine.playback.checkpoint();
+            positions.push(engine.playback.playerSnapshot());
+          }
         }
         return true;
-      }).command;
+      });
+      return receipt.command.then(async (value) => {
+        await Promise.all(positions);
+        return value;
+      });
     } finally {
       reservation?.release();
     }
@@ -530,6 +538,7 @@ export async function createPlayers(deps: {
     restore: (...args) => current().restore(...args),
     returnWithheld: (complete) => current().returnWithheld(complete),
     playerView: () => current().playerView(),
+    playerSnapshot: () => current().playerSnapshot(),
     queueView: () => current().queueView(),
     queuePageView: (options) => current().queuePageView(options),
     serverNowPlayingView: () => current().serverNowPlayingView(),

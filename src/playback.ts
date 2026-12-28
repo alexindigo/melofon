@@ -278,8 +278,8 @@ export interface Playback {
   ): void | Promise<void>;
   /** Start one queue entry from its beginning without reordering the queue. */
   playEntry(entryId: number, source?: CommandSource): void | Promise<void>;
-  pause(source?: CommandSource): void;
-  stop(source?: CommandSource): void;
+  pause(source?: CommandSource): void | Promise<void>;
+  stop(source?: CommandSource): void | Promise<void>;
   toggle(source?: CommandSource): void | Promise<void>;
   next(source?: CommandSource): void | Promise<void>;
   previous(source?: CommandSource): void | Promise<void>;
@@ -428,6 +428,9 @@ export interface Playback {
   returnWithheld(complete?: boolean): Promise<boolean>;
 
   playerView(): PlayerStatus;
+  /** Public observation after this generation's native position is adopted.
+   * Never joins storage or remote cancellation readiness. */
+  playerSnapshot(): Promise<PlayerStatus>;
   shuffleMethod(): Promise<ShuffleSettings['method']>;
   queueView(): { version: number; items: QueueEntry[] };
   /** One synchronous snapshot; offsets are relative to the selected view. */
@@ -1391,6 +1394,21 @@ export function createPlayback(deps: {
     bookmark?.generation === player.status().generation
       ? bookmark.position
       : undefined;
+  function pauseCompletion(): void | Promise<void> {
+    return bookmarkPosition()?.then(() => {});
+  }
+  async function playerSnapshot(): Promise<PlayerStatus> {
+    // A newer command may have replaced the generation while this receipt was
+    // pending. Read that generation, never return the old command's snapshot.
+    let position = bookmarkPosition();
+    while (position) {
+      await position;
+      const next = bookmarkPosition();
+      if (next === position) break;
+      position = next;
+    }
+    return player.status();
+  }
   function flushQueue() {
     reconcileFuture();
     const queue = player.queueSnapshot();
@@ -1419,8 +1437,9 @@ export function createPlayback(deps: {
             throw new Error('Native source cutoff did not match its bookmark');
           }
           positionMs = timeline.position(mapping)!.positionMs;
-          player.freezePosition(generation, positionMs);
+          const adopted = player.freezePosition(generation, positionMs);
           timeline.retire(mapping);
+          if (adopted) emit(['player']);
         });
         if (cutoff) break;
       }
@@ -2715,6 +2734,7 @@ export function createPlayback(deps: {
       record('pause', undefined, source, 'pause');
       flushState();
       emit(['player']);
+      return pauseCompletion();
     },
     stop(source) {
       requireOpen();
@@ -2725,6 +2745,7 @@ export function createPlayback(deps: {
       record('stop', undefined, source, 'stop');
       flushState();
       emit(['player']);
+      return pauseCompletion();
     },
     toggle(source) {
       const view = player.status();
@@ -2735,7 +2756,7 @@ export function createPlayback(deps: {
         record('toggle', undefined, source, 'pause');
         flushState();
         emit(['player']);
-        return;
+        return pauseCompletion();
       }
       const index = view.current
         ? player.queue().items.findIndex((e) => e.id === view.current!.id)
@@ -3432,6 +3453,7 @@ export function createPlayback(deps: {
 
     checkpoint: flushState,
     playerView: () => player.status(),
+    playerSnapshot,
     shuffleMethod,
     queueView: () => player.queue(),
     queuePageView: ({ view, offset, limit }) => {

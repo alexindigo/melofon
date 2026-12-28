@@ -1057,8 +1057,8 @@ export interface PlayerPlayback {
   };
   play(source?: Source): void | Promise<void>;
   playEntry(entryId: number, source?: Source): void | Promise<void>;
-  pause(source?: Source): void;
-  stop(source?: Source): void;
+  pause(source?: Source): void | Promise<void>;
+  stop(source?: Source): void | Promise<void>;
   next(source?: Source): void | Promise<void>;
   previous(source?: Source): void | Promise<void>;
   restart(source?: Source): void | Promise<void>;
@@ -1090,6 +1090,7 @@ export interface PlayerPlayback {
     playbackRate: number;
     capabilities: { live: boolean; seekable: boolean };
   };
+  playerSnapshot(): Promise<ReturnType<PlayerPlayback['playerView']>>;
   serverNowPlayingView():
     | (Extract<NowPlayingViewRow, { kind: 'server' }> & {
       entryId: number;
