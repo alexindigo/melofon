@@ -13,11 +13,12 @@ export default async function (request: HatRequest, context: HatContext) {
     2,
     request.params.id,
     query,
+    context.state.user.id,
   ], {
     episodes: await Promise.all(
-      page.rows.map(browseArtwork(context).episode),
+      page.rows.map(browseArtwork(context, { episodes: page.rows }).episode),
     ),
     ...query,
     total: page.total,
-  });
+  }, context);
 }

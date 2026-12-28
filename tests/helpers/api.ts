@@ -8,6 +8,7 @@ import { createHatServices } from '../../src/hat-service.ts';
 import { createArtwork } from '../../src/artwork.ts';
 import { createAnnotation } from '../../src/annotation.ts';
 import { createBookmarks } from '../../src/bookmarks.ts';
+import { createPodcastProgress } from '../../src/podcast-progress.ts';
 import { createLibrary } from '../../src/library.ts';
 import { createPlaylists } from '../../src/playlists.ts';
 import { createRadio } from '../../src/radio.ts';
@@ -42,7 +43,9 @@ export async function apiFixture(
       env: (ports: number[]) => Record<string, string>;
     };
     services?: (
-      fixture: Awaited<ReturnType<typeof authFixture>>,
+      fixture: Awaited<ReturnType<typeof authFixture>> & {
+        podcastProgress: ReturnType<typeof createPodcastProgress>;
+      },
     ) => Promise<Record<string, unknown>>;
     allLayers?: boolean;
     status?: Logger;
@@ -80,6 +83,7 @@ export async function apiFixture(
   });
   const library = createLibrary(f.store);
   const playlists = createPlaylists(f.store, notify);
+  const podcastProgress = createPodcastProgress(f.store, notify);
   const bag = {
     ...f.auth,
     notify,
@@ -91,6 +95,7 @@ export async function apiFixture(
     preferences: createPreferences(f.store, f.state, notify),
     annotation: createAnnotation(f.store, notify),
     bookmarks: createBookmarks(f.store, notify),
+    podcastProgress,
     hats: createHatServices(f.store, () => hats!),
     hatData: f.hatData,
     radio,
@@ -126,7 +131,7 @@ export async function apiFixture(
       });
       f.cfg.password = adminPassword;
     }
-    Object.assign(bag, await options.services?.(f));
+    Object.assign(bag, await options.services?.({ ...f, podcastProgress }));
     if (options.status) {
       f.cfg.version = loadConfig().version!;
       stopLoggingSettings = await configureLogging(f.state, options.status);
@@ -325,6 +330,7 @@ export async function apiFixture(
     await f.state.describe();
     settingNotifications.length = 0;
     return {
+      podcastProgress,
       ...f,
       notify,
       origin,
@@ -337,6 +343,7 @@ export async function apiFixture(
       login,
       get,
       async close() {
+        await podcastProgress.close();
         await radioRelay.close();
         await shutdown();
         stopLoggingSettings?.();
@@ -345,6 +352,7 @@ export async function apiFixture(
       },
     };
   } catch (error) {
+    await podcastProgress.close();
     await radioRelay.close();
     stopLoggingSettings?.();
     await f.close();

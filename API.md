@@ -205,6 +205,7 @@ those routes are available at runtime.
 route.
 `cleanup-files` advertises tag cleanup for songs outside a library.
 `queue-episodes` advertises downloaded podcast episodes in player queues.
+`podcast-progress` advertises per-person episode progress and its PUT endpoint.
 
 `"admin-users-delete"` advertises account deletion.
 `"proposals"` advertises lookup proposal review.
@@ -268,6 +269,7 @@ resume tokens: reconnect and refetch, even if the new `bootId` matches.
 | `radio-stations`   | None            | All                 | Station IDs on creation, edits, deletion or artwork changes.                                                                  |
 | `podcasts`         | None            | All                 | Channel IDs on subscription, refresh completion or failure, download status or artwork changes, and removal.                  |
 | `podcast-episodes` | None            | All                 | Episode IDs for download or deletion changes; broad invalidation for channel-wide changes.                                    |
+| `podcast-progress` | None            | Owner only          | Episode IDs whose personal progress was committed.                                                                            |
 | `shares`           | None            | Owner and admins    | Share IDs on creation, update or deletion.                                                                                    |
 | `libraries`        | `configuration` | Admins              | Source IDs when library configuration or scan availability changes.                                                           |
 | `scans`            | None            | Admins              | Broad scan start, progress and finish invalidations.                                                                          |
@@ -1341,6 +1343,11 @@ type Episode = {
   status: 'new' | 'downloading' | 'completed' | 'error' | 'deleted' | 'skipped';
   artwork: Artwork | null;
   streamUrl: string | null;
+  progress: {
+    positionMs: number;
+    isPlayed: boolean;
+    changedAtMs: number;
+  } | null;
 };
 ```
 
@@ -1351,6 +1358,12 @@ is downloading or has failed; explicit deletion removes that copy.
 `status`, to decide whether an episode can be played. Like song media URLs, it
 is on the same origin and includes the configured path prefix. Every change to
 it issues `podcast-episodes`.
+
+`progress` is private to the authenticated caller, null before their first
+save, and absent on older servers without `podcast-progress`. Detail and episode
+page responses use private conditional caching and vary by Cookie and
+Authorization, including when progress is null. Feed refresh and download removal
+retain progress; deleting its user or channel removes it.
 
 #### `POST /api/v1/podcasts`
 
@@ -1394,6 +1407,26 @@ events as for refreshing all channels.
 
 **Signed in.** Read an episode by episode ID (not channel ID). 200
 `{episode: Episode}`; unknown episode gives `not_found`. Catalog cache.
+
+#### `PUT /api/v1/podcast-episodes/{id}/progress`
+
+**Signed in.** Save the caller's place with exactly one of
+`{positionMs: number}` or `{isPlayed: boolean}`. Position must be a safe,
+nonnegative integer in milliseconds. Empty, mixed and extra fields are rejected.
+200 `{progress: {positionMs, isPlayed, changedAtMs}}`; unknown episode gives
+`not_found`. Normal origin checks apply. The body cannot select another user.
+
+A position at or beyond `durationMs - min(60000, durationMs * 0.05)` counts as
+played, inclusively. Saving an earlier position clears that flag. With unknown
+duration only natural completion or a manual mark counts as played. Manual
+true/false marks retain the position (0 on a new row). A played episode resumes
+at 0; its stored position is retained. The last accepted write wins across
+devices. Writes issue `podcast-progress` only to that person's sessions, after
+commit. This endpoint never seeks a currently playing player; use its seek
+command to start that current entry over.
+Players save only after audible progress or a successful explicit seek/restart
+since that occurrence owner's last capture or takeover, except natural completion
+always saves played.
 
 #### `POST /api/v1/podcast-episodes/{id}/download`
 
@@ -1900,7 +1933,13 @@ queue item. An empty queue does not start playback. Emits `players` (`state`).
 
 With `queue-play-entry` advertised, JSON `{entryId: string}` plays that queue
 entry from its beginning, whether the player was playing, paused or stopped,
-also if the entry is already current. The queue order does not change. With
+also if the entry is already current. With `podcast-progress`, a new episode
+selection starts at the caller's saved place instead (0 for no place or a played
+episode). This includes a known caller explicitly choosing the current episode
+when they are not its owner: ownership transfers, and the previous owner's place
+is saved only if playback moved. Choosing one's own current entry or choosing it
+as an unknown caller still restarts at 0. Ordinary controls do not take over
+another person's occurrence. The queue order does not change. With
 `melofon` and `random` shuffle, `previous` returns to the entry that was
 current; otherwise it follows the queue order as always. With `random` the entry
 is also taken out of the picks already drawn, unless the queue has fewer than

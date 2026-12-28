@@ -169,6 +169,8 @@ export interface PlayerStateSnapshot {
   /** Queue position of the current entry; null when none. */
   currentIndex: number | null;
   positionMs: number;
+  /** Internal occurrence starter; playback, not the transport engine, owns it. */
+  ownerUserId?: string | null;
   repeat: RepeatMode;
   shuffle: boolean;
   consume: boolean;
@@ -362,6 +364,9 @@ export async function planRestore(opts: {
       : 'pause',
     currentIndex,
     positionMs: currentTrackPresent && seekable ? saved?.positionMs ?? 0 : 0,
+    ...(saved?.ownerUserId === undefined
+      ? {}
+      : { ownerUserId: saved.ownerUserId }),
     repeat: saved?.repeat ?? 'off',
     shuffle: saved?.shuffle ?? false,
     consume: saved?.consume ?? false,
@@ -402,7 +407,13 @@ export interface Player {
   attachSink(): () => void;
   openSource(entryId: number, generation: number): PlaybackSource | null;
   /** Reserve a future read incarnation without changing current or its gate. */
-  prepareSource(entryId: number, generation: number): PlaybackSource | null;
+  prepareSource(
+    entryId: number,
+    generation: number,
+    startMs?: number,
+  ): PlaybackSource | null;
+  /** Initial offset before the new run's reader is opened. No transport intent change. */
+  initialPosition(positionMs: number): void;
   /** Claim a reserved future reader without publishing it as current. */
   admitSource(source: PlaybackSource): boolean;
   hasSource(source: PlaybackSource): boolean;
@@ -1658,7 +1669,13 @@ export function createPlayer(options: {
       previous?.controller.abort();
     } else if (entryId === null) doStop();
     else startAt(items.findIndex((item) => item.id === entryId));
-    if (reading) source = reading;
+    if (reading) {
+      source = reading;
+      if (!continuous) {
+        baseProgressMs = reading.positionMs;
+        scheduledProgressMs = reading.positionMs;
+      }
+    }
     if (plan.removedEntryId !== null) {
       forgetOccurrences(new Set([plan.removedEntryId]));
     }
@@ -1726,14 +1743,25 @@ export function createPlayer(options: {
       source.claimed = true;
       return source.token;
     },
-    prepareSource(entryId, expectedGeneration) {
+    prepareSource(entryId, expectedGeneration, startMs = 0) {
       if (
         state !== 'play' || generation !== expectedGeneration ||
         !items.some((item) => item.id === entryId)
       ) return null;
-      const record = makeSource(entryId, 0);
+      const record = makeSource(entryId, startMs);
       preparedSources.set(record.token, record);
       return record.token;
+    },
+    initialPosition(positionMs) {
+      if (
+        source?.claimed || !Number.isSafeInteger(positionMs) || positionMs < 0
+      ) {
+        throw new RangeError('Invalid initial source position');
+      }
+      baseProgressMs = positionMs;
+      scheduledProgressMs = positionMs;
+      startedAt = monotonicNow();
+      anchor();
     },
     admitSource(token) {
       const record = preparedSources.get(token);
@@ -1990,7 +2018,10 @@ export function createPlayer(options: {
       currentIndex = index;
       if (restart) rememberSelection(undefined, entry.id);
       if (restart && activeShuffle() === 'random') resetRandomUpcoming();
-      baseProgressMs = Math.min(Math.max(0, Math.round(target)), length);
+      baseProgressMs = Math.min(
+        Math.max(0, Math.round(target)),
+        length > 0 ? length : Infinity,
+      );
       startedAt = monotonicNow();
       state = 'play'; // OwnTone starts playback after a seek
       stoppedAtBookmark = false;

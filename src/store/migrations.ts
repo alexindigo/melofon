@@ -3,7 +3,7 @@ import { seedMelofonHat, seedShippedHats, seedUiHat } from './hats.ts';
 import { migrateUserNames } from './users.ts';
 import { migrateSettings } from './state.ts';
 import { migrateAdoptedSpeakers } from './speakers.ts';
-import { migrateQueueReferences } from './playback.ts';
+import { migrateProgressOwner, migrateQueueReferences } from './playback.ts';
 import {
   migrateCrossfade,
   migrateEpisodeReferences,
@@ -56,6 +56,9 @@ export async function migrate(q: Queries): Promise<string[]> {
   }, {
     id: 'server-queue-episodes-001',
     apply: migrateEpisodeReferences,
+  }, {
+    id: 'players-progress-owner-001',
+    apply: migrateProgressOwner,
   }];
   for (const migration of migrations) {
     await q.run('BEGIN TRANSACTION');

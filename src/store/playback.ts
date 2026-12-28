@@ -8,6 +8,8 @@ export interface PlayerSnapshot {
   state: 'play' | 'pause' | 'stop';
   currentIndex: number | null;
   positionMs: number;
+  /** Starter of this occurrence, independent of mutable command attribution. */
+  ownerUserId?: string | null;
   repeat: 'off' | 'all' | 'single';
   shuffle: boolean;
   consume: boolean;
@@ -57,6 +59,13 @@ export async function migrateQueueReferences(q: Queries): Promise<void> {
   }
 }
 
+/** Keep the existing state table, rows, position and freshness unchanged. */
+export async function migrateProgressOwner(q: Queries): Promise<void> {
+  await q.run(
+    'ALTER TABLE player_state ADD COLUMN IF NOT EXISTS owner_user_id VARCHAR',
+  );
+}
+
 export async function savePlayerState(
   q: Queries,
   playerId: number,
@@ -72,7 +81,7 @@ export async function savePlayerState(
   }
   await q.run(
     `INSERT INTO player_state (player_id, state, current_index, position_ms,
-       repeat, shuffle, consume, random_upcoming, shuffle_history, shuffle_history_cursor, updated_at)
+       repeat, shuffle, consume, random_upcoming, shuffle_history, shuffle_history_cursor, owner_user_id, updated_at)
      VALUES (${playerId}, ${esc(snapshot.state)},
        ${
       snapshot.currentIndex === null
@@ -83,14 +92,17 @@ export async function savePlayerState(
         ${snapshot.shuffle}, ${snapshot.consume},
         ${encodePicks(snapshot.randomUpcoming)}, ${
       encodePicks(snapshot.shuffleHistory)
-    }, ${cursor ?? 'NULL'}, now())
+    }, ${cursor ?? 'NULL'}, ${
+      snapshot.ownerUserId == null ? 'NULL' : esc(snapshot.ownerUserId)
+    }, now())
      ON CONFLICT (player_id) DO UPDATE SET
        state = excluded.state, current_index = excluded.current_index,
        position_ms = excluded.position_ms, repeat = excluded.repeat,
         shuffle = excluded.shuffle, consume = excluded.consume,
         random_upcoming = excluded.random_upcoming,
         shuffle_history = excluded.shuffle_history,
-        shuffle_history_cursor = excluded.shuffle_history_cursor,
+         shuffle_history_cursor = excluded.shuffle_history_cursor,
+         owner_user_id = excluded.owner_user_id,
        updated_at = excluded.updated_at`,
   );
 }
@@ -256,9 +268,10 @@ export function createPlaybackStore(
           random_upcoming: string | null;
           shuffle_history: string | null;
           shuffle_history_cursor: number | null;
+          owner_user_id: string | null;
           updated_ms: number | null;
         }>(
-          `SELECT state, current_index, position_ms, repeat, shuffle, consume, random_upcoming, shuffle_history, shuffle_history_cursor,
+          `SELECT state, current_index, position_ms, repeat, shuffle, consume, random_upcoming, shuffle_history, shuffle_history_cursor, owner_user_id,
                 epoch_ms(updated_at)::BIGINT AS updated_ms
          FROM player_state WHERE player_id = ${playerId}`,
         );
@@ -270,6 +283,9 @@ export function createPlaybackStore(
           state: row.state as PlayerSnapshot['state'],
           currentIndex: row.current_index,
           positionMs: row.position_ms === null ? 0 : Number(row.position_ms),
+          ...(row.owner_user_id === null
+            ? {}
+            : { ownerUserId: row.owner_user_id }),
           repeat: (row.repeat ?? 'off') as PlayerSnapshot['repeat'],
           shuffle: row.shuffle ?? false,
           consume: row.consume ?? false,
