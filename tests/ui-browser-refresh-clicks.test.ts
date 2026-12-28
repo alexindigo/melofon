@@ -42,12 +42,47 @@ for (
     { scenario: 'answer', height: 500, prefix: '/music' },
     { scenario: 'queue', height: 1200, prefix: '' },
     { scenario: 'speaker', height: 1200, prefix: '/music' },
+    {
+      scenario: 'speaker',
+      height: 1200,
+      prefix: '/music',
+      inventory: 'before',
+      expanded: false,
+    },
+    {
+      scenario: 'speaker',
+      height: 1200,
+      prefix: '/music',
+      inventory: 'after',
+      expanded: false,
+    },
+    {
+      scenario: 'speaker',
+      height: 1200,
+      prefix: '/music',
+      inventory: 'before',
+      expanded: true,
+    },
+    {
+      scenario: 'speaker',
+      height: 1200,
+      prefix: '/music',
+      inventory: 'after',
+      expanded: true,
+    },
   ] as const
 ) {
   const { scenario, height, prefix } = testCase;
+  const inventory = 'inventory' in testCase ? testCase.inventory : undefined;
+  const expanded = 'expanded' in testCase && testCase.expanded;
+  const suffix = inventory
+    ? ` [inventory ${inventory} edge press, ${
+      expanded ? 'expanded' : 'compact'
+    }]`
+    : '';
   Deno.test({
     name:
-      `WebUI refresh click: pressed ${scenario} survives refresh at ${prefix}/ (${height})`,
+      `WebUI refresh click: pressed ${scenario} survives refresh at ${prefix}/ (${height})${suffix}`,
     ignore: await browserTestsIgnored(),
   }, async () => {
     const root = await Deno.makeTempDir({ prefix: 'melofon-picker-click-' });
@@ -127,13 +162,18 @@ for (
         source: `(() => {
         const original = window.fetch.bind(window);
         window.refreshClickReads = [];
+        let inventoryHeld = false;
         let held = false;
         window.fetch = async function(input, init) {
-          const response = await original(input, init);
           const path = new URL(input instanceof Request ? input.url : input, location.href).pathname;
+          const response = await original(input, init);
           const json = response.json.bind(response);
           response.json = async function() {
             const value = await json();
+            if (${!!inventory} && !inventoryHeld && path.endsWith('/speakers')) {
+              inventoryHeld = true;
+              await new Promise(resolve => { window.releaseSpeakerInventory = resolve; });
+            }
             window.refreshClickReads.push(path);
             return value;
           };
@@ -168,6 +208,28 @@ for (
         !!document.querySelector('.speaker-room .room-link')`,
         );
       }
+      if (expanded) {
+        await browser.click('button[aria-label="Expand now playing"]');
+        await browser.poll(
+          `!!document.querySelector('.now-playing-expanded .speaker-room .room-link')`,
+        );
+      }
+      if (inventory) {
+        await browser.poll('!!window.releaseSpeakerInventory');
+        assertEquals(
+          await browser.evaluate(
+            `!!document.querySelector('.speaker-room .speaker-level')`,
+          ),
+          false,
+          'the first inventory must still be held',
+        );
+        if (inventory === 'before') {
+          await browser.evaluate('window.releaseSpeakerInventory()');
+          await browser.poll(
+            `document.querySelector('.speaker-room .speaker-level')?.textContent.trim() === '42'`,
+          );
+        }
+      }
       if (scenario === 'players') {
         await browser.evaluate('window.releasePickerAnswer()');
         await browser.poll(
@@ -181,6 +243,8 @@ for (
         ? '.player-picker-panel:popover-open [aria-label="Household players"] button:nth-of-type(2)'
         : scenario === 'queue'
         ? '.queue-row button[aria-label^="Queue actions"]'
+        : expanded
+        ? '.now-playing-expanded .speaker-room .room-link'
         : '.speaker-room .room-link';
       const readsBefore = await browser.evaluate<number>(
         'window.refreshClickReads.length',
@@ -188,12 +252,12 @@ for (
       const at = await browser.evaluate<{ x: number; y: number }>(`(() => {
       const node = window.pressedChoice = document.querySelector(${q(choice)});
       const r = window.beforeChoice = node.getBoundingClientRect();
-      const x = r.x+r.width/2, y = r.y+r.height/2;
+      const x = r.x+(${!!inventory} ? 2 : r.width/2), y = r.y+r.height/2;
       if (!node.contains(document.elementFromPoint(x,y))) throw Error('choice not hit-testable');
       window.choiceEvents = [];
       for (const type of ['pointerdown','pointerup','click']) {
         window.addEventListener(type, e => window.choiceEvents.push({type,
-          target: e.target.closest('button')?.textContent.trim(), trusted: e.isTrusted}), true);
+          trusted: e.isTrusted, pressedChoice: window.pressedChoice.contains(e.target)}), true);
       }
       return {x,y};
     })()`);
@@ -207,6 +271,26 @@ for (
       await browser.poll(
         'window.choiceEvents.some(e => e.type === "pointerdown")',
       );
+      if (inventory === 'after') {
+        await browser.evaluate('window.releaseSpeakerInventory()');
+        await browser.poll(
+          `document.querySelector('.speaker-room .speaker-level')?.textContent.trim() === '42'`,
+        );
+        const inventoryGeometry = await browser.evaluate<{
+          before: Record<string, number>;
+          after: Record<string, number>;
+        }>(`({
+          before: window.beforeChoice.toJSON(),
+          after: document.querySelector(${
+          q(choice)
+        }).getBoundingClientRect().toJSON()
+        })`);
+        assertEquals(
+          inventoryGeometry.after,
+          inventoryGeometry.before,
+          'inventory cannot move the held link before setLinked',
+        );
+      }
       if (scenario === 'answer') {
         await browser.evaluate('window.releasePickerAnswer()');
         await browser.poll(
@@ -258,10 +342,17 @@ for (
       await browser.poll(
         'window.choiceEvents.some(e => e.type === "pointerup")',
       );
-      const outcome = await browser.evaluate(`({events: window.choiceEvents,
-      selected: document.querySelector(${q(picker)}).textContent.trim(),
-      stillOpen: !!document.querySelector(${q(local)})})`);
-      console.log('picker order evidence', { geometry, outcome });
+      if (inventory) {
+        assertEquals(
+          await browser.evaluate('window.choiceEvents'),
+          ['pointerdown', 'pointerup', 'click'].map((type) => ({
+            type,
+            trusted: true,
+            pressedChoice: true,
+          })),
+          'trusted down/up/click must all target the held link',
+        );
+      }
       if (scenario === 'answer' || scenario === 'players') {
         const selected = scenario === 'answer'
           ? 'This browser'
@@ -306,6 +397,9 @@ for (
       assertEquals(browser.exceptions, []);
     } finally {
       await browser?.evaluate('window.releasePickerAnswer?.()').catch(() => {});
+      await browser?.evaluate('window.releaseSpeakerInventory?.()').catch(
+        () => {},
+      );
       await cleanupBrowserFixture(
         root,
         ingress,

@@ -65,10 +65,12 @@ function SpeakerRoom(props: {
   return (
     <li class='speaker-room'>
       <Icon name='volume' />
-      <span class='line-label' title={name()}>{name()}</span>
+      <span class='line-label speaker-name' title={name()}>{name()}</span>
       <Show
         when={props.room.speaker}
-        fallback={<span class='line-label'>Unavailable</span>}
+        fallback={
+          <span class='line-label speaker-unavailable'>Unavailable</span>
+        }
       >
         {(speaker) => (
           <>
