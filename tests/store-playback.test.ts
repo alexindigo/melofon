@@ -5,7 +5,14 @@ import { songQueue } from './helpers/queue.ts';
 import { stopped } from './helpers/queue.ts';
 import type { QueueSnapshot } from '../src/queue-source.ts';
 import { openStore } from '../src/store/index.ts';
-import { rawSql } from '../src/store/testing.ts';
+import { rawSql, rawSqlThenClose } from '../src/store/testing.ts';
+import { atomic, engineForTesting } from '../src/store/engine.ts';
+import { createPlayer, planRestore } from '../src/player.ts';
+import {
+  oldReserveQueueIds,
+  oldSaveQueue,
+  oldSaveState,
+} from './helpers/owner-entry-v058.ts';
 
 Deno.test('store.playback.saveQueue replaces zero-based positions, preserves duplicates and orphan ids, and clears', async () => {
   const t = await domainFixture(createPlaybackStore);
@@ -226,6 +233,13 @@ Deno.test('store.playback upgrades a song-only queue once, preserving order, dup
   const dir = await Deno.makeTempDir({ prefix: 'melofon-queue-upgrade-' });
   let store = await openStore(dir);
   try {
+    await store.playback.saveState(1, {
+      ...stopped,
+      state: 'pause',
+      currentIndex: 1,
+      positionMs: 4321,
+    });
+    const saved = await store.playback.loadPlayerState(1);
     await rawSql(store).run(
       "DELETE FROM migrations WHERE id IN ('server-queue-001', 'players-001', 'players-shuffle-001', 'server-queue-episodes-001')",
     );
@@ -241,13 +255,6 @@ Deno.test('store.playback upgrades a song-only queue once, preserving order, dup
     await rawSql(store).run(
       "INSERT INTO server_queue VALUES (2, 'duplicate'), (0, 'duplicate'), (1, 'middle')",
     );
-    await store.playback.saveState(1, {
-      ...stopped,
-      state: 'pause',
-      currentIndex: 1,
-      positionMs: 4321,
-    });
-    const saved = await store.playback.loadPlayerState(1);
     await store.close();
     store = await openStore(dir);
     const queue = await store.playback.loadQueue(1);
@@ -361,6 +368,300 @@ Deno.test('store.playback upgrades a v0.5.5 queue unchanged and then accepts epi
       'Constraint',
       'occurrence ids stay unique across players',
     );
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+const ownedState = {
+  ...stopped,
+  state: 'pause' as const,
+  currentIndex: 0,
+  positionMs: 9000,
+  ownerUserId: 'alice',
+};
+
+Deno.test('store.playback owner binding rejects old-writer index changes and fresh occurrences', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'owner-entry-store-' });
+  let store = await openStore(dir);
+  try {
+    for (const change of ['index', 'same-reference', 'different-reference']) {
+      const first = await store.players.reserveQueueIds(3);
+      const queue: QueueSnapshot = {
+        items: [first, first + 1].map((id) => ({
+          id,
+          reference: { kind: 'song', id: 'one' },
+        })),
+        nextId: first + 3,
+        version: 1,
+      };
+      await store.playback.saveQueue(1, queue, ownedState);
+      if (change !== 'index') {
+        queue.items[0] = {
+          id: first + 2,
+          reference: {
+            kind: 'song',
+            id: change === 'same-reference' ? 'one' : 'two',
+          },
+        };
+        await oldSaveQueue(rawSql(store), 1, queue);
+      }
+      await oldSaveState(rawSql(store), 1, {
+        ...ownedState,
+        currentIndex: change === 'index' ? 1 : 0,
+        positionMs: 60000,
+      });
+      await store.close();
+      store = await openStore(dir);
+      const saved = await store.playback.loadPlayerState(1);
+      assertEquals(saved?.positionMs, 60000);
+      assertEquals(saved?.ownerUserId ?? null, null, change);
+    }
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('store.playback owner binding preserves same occurrence and old-writer position and freshness', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'owner-entry-same-' });
+  let store = await openStore(dir);
+  try {
+    const queue = songQueue(['one']);
+    await store.playback.saveQueue(1, queue, ownedState);
+    for (const positionMs of [1000, 60000]) {
+      await oldSaveQueue(rawSql(store), 1, queue);
+      await oldSaveState(rawSql(store), 1, { ...ownedState, positionMs });
+      const expected = await store.playback.loadPlayerState(1);
+      assertEquals(expected?.ownerUserId, 'alice');
+      assertEquals(expected?.positionMs, positionMs);
+      await store.close();
+      store = await openStore(dir);
+      assertEquals(await store.playback.loadPlayerState(1), expected);
+    }
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('store.playback owner binding initializes missing developer column without backfill or receipt', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'owner-entry-initialize-' });
+  let store = await openStore(dir);
+  try {
+    await store.playback.saveQueue(1, songQueue(['one']), ownedState);
+    const saved = (await store.playback.loadPlayerState(1))!;
+    const receipts = await rawSql(store).all(
+      'SELECT * FROM migrations ORDER BY id',
+    );
+    await rawSqlThenClose(store, async (q) => {
+      // Model the unreleased owner schema with its existing migration receipt.
+      // IF EXISTS lets the same regression reach the old product before RED.
+      await q.run(
+        'ALTER TABLE player_state DROP COLUMN IF EXISTS owner_entry_id',
+      );
+    });
+    for (let reopen = 0; reopen < 2; reopen++) {
+      store = await openStore(dir);
+      const { ownerUserId: _owner, ...unowned } = saved;
+      assertEquals(await store.playback.loadPlayerState(1), unowned);
+      assertEquals(
+        await rawSql(store).all(
+          'SELECT owner_user_id, owner_entry_id FROM player_state',
+        ),
+        [{ owner_user_id: 'alice', owner_entry_id: null }],
+      );
+      assertEquals(
+        await rawSql(store).all('SELECT * FROM migrations ORDER BY id'),
+        receipts,
+      );
+      await store.close();
+    }
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('store.playback owner binding handles null and missing current, clearing and player scoping', async () => {
+  const t = await domainFixture(createPlaybackStore);
+  try {
+    await t.domain.saveQueue(1, songQueue(['one']), ownedState);
+    assertEquals(await t.all('SELECT owner_entry_id FROM player_state'), [{
+      owner_entry_id: 1,
+    }]);
+    await t.domain.saveState(1, { ...ownedState, ownerUserId: null });
+    assertEquals(
+      await t.all('SELECT owner_user_id, owner_entry_id FROM player_state'),
+      [
+        { owner_user_id: null, owner_entry_id: null },
+      ],
+    );
+    for (const currentIndex of [null, 5]) {
+      await t.domain.saveState(1, { ...ownedState, currentIndex });
+      assertEquals(
+        (await t.domain.loadPlayerState(1))?.ownerUserId ?? null,
+        null,
+      );
+      assertEquals(await t.all('SELECT owner_entry_id FROM player_state'), [{
+        owner_entry_id: null,
+      }]);
+    }
+    await t.domain.saveState(1, ownedState);
+    await t.run('DELETE FROM server_queue');
+    assertEquals(
+      (await t.domain.loadPlayerState(1))?.ownerUserId ?? null,
+      null,
+    );
+    await t.run(
+      "INSERT INTO players (id, name, name_key, volume, is_default) VALUES (2, 'Other', 'other', 50, false)",
+    );
+    await t.run(
+      `INSERT INTO server_queue (player_id, pos, entry_id, reference_kind, reference_value)
+      VALUES (2, 0, 1, 'song', 'one')`,
+    );
+    assertEquals(
+      (await t.domain.loadPlayerState(1))?.ownerUserId ?? null,
+      null,
+    );
+    await t.domain.saveState(1, ownedState);
+    assertEquals(await t.all('SELECT owner_entry_id FROM player_state'), [{
+      owner_entry_id: null,
+    }]);
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('store.playback owner binding compares BIGINT identities in SQL without rounding', async () => {
+  const t = await domainFixture(createPlaybackStore);
+  try {
+    await t.run(
+      `INSERT INTO server_queue (player_id, pos, entry_id, reference_kind, reference_value)
+      VALUES (1, 0, 9007199254740992, 'song', 'one')`,
+    );
+    await t.domain.saveState(1, ownedState);
+    assertEquals((await t.domain.loadPlayerState(1))?.ownerUserId, 'alice');
+    await t.run('UPDATE server_queue SET entry_id = 9007199254740993');
+    assertEquals(
+      (await t.domain.loadPlayerState(1))?.ownerUserId ?? null,
+      null,
+    );
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('store.playback owner binding rolls back binding with queue and state and serializes state saves', async () => {
+  const t = await domainFixture(createPlaybackStore);
+  try {
+    const queue = songQueue(['one']);
+    await t.domain.saveQueue(1, queue, ownedState);
+    const before = await t.domain.loadPlayerState(1);
+    t.failCommit();
+    await assertRejects(
+      () =>
+        t.domain.saveQueue(1, {
+          items: [{ id: 2, reference: { kind: 'song', id: 'one' } }],
+          nextId: 3,
+          version: 2,
+        }, { ...ownedState, ownerUserId: 'bob' }),
+      Error,
+      'injected commit failure',
+    );
+    assertEquals(await t.domain.loadQueue(1), queue);
+    assertEquals(await t.domain.loadPlayerState(1), before);
+    assertEquals(await t.all('SELECT owner_entry_id FROM player_state'), [{
+      owner_entry_id: 1,
+    }]);
+    await Promise.all([
+      t.domain.saveState(1, { ...ownedState, ownerUserId: 'bob' }),
+      t.domain.saveState(1, { ...ownedState, positionMs: 1234 }),
+    ]);
+    assertEquals((await t.domain.loadPlayerState(1))?.ownerUserId, 'alice');
+    assertEquals((await t.domain.loadPlayerState(1))?.positionMs, 1234);
+    assertEquals(await t.all('SELECT owner_entry_id FROM player_state'), [{
+      owner_entry_id: 1,
+    }]);
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('store.playback queue IDs survive current and v0.5.8 clear, reopen, restore and new additions', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'owner-entry-ids-' });
+  let store = await openStore(dir);
+  try {
+    const media = {
+      reference: { kind: 'episode' as const, id: 'one' },
+      facts: {
+        kind: 'episode' as const,
+        channelId: 'show',
+        title: 'One',
+        artistName: 'Show',
+        durationMs: 3600000,
+      },
+    };
+    let player = createPlayer();
+    let lastId = 0;
+    for (const writer of ['current', 'v0.5.8']) {
+      const save = async function save() {
+        if (writer === 'current') {
+          await store.playback.saveQueue(1, player.queueSnapshot(), stopped);
+        } else {
+          await atomic(engineForTesting(store), async (q) => {
+            await oldSaveQueue(q, 1, player.queueSnapshot());
+            await oldSaveState(q, 1, stopped);
+          });
+        }
+      };
+      const add = async function add() {
+        const firstId = writer === 'current'
+          ? await store.players.reserveQueueIds(1)
+          : await atomic(
+            engineForTesting(store),
+            (q) => oldReserveQueueIds(q, 1),
+          );
+        const addition = player.planQueueAddition([media], { firstId });
+        const entries = addition.commit([media]);
+        assert(entries);
+        assert(entries[0].id > lastId, `${writer} reused ${lastId}`);
+        lastId = entries[0].id;
+        await save();
+      };
+      const reopenRestore = async function reopenRestore() {
+        const before = await store.playback.loadQueue(1);
+        await store.close();
+        store = await openStore(dir);
+        const queue = await store.playback.loadQueue(1);
+        assertEquals(queue, before);
+        const restored = await planRestore({
+          queue,
+          saved: await store.playback.loadPlayerState(1),
+          resolve: () => Promise.resolve(media),
+          nowMs: Date.now(),
+          maxAgeMs: 1000,
+          selectedOutputPresent: true,
+        });
+        assert(restored);
+        player = createPlayer();
+        player.restore(restored);
+        assertEquals(player.queueSnapshot(), queue);
+      };
+      await add();
+      await reopenRestore();
+      player.queueClear();
+      await save();
+      const nextId = player.queueSnapshot().nextId;
+      assert(nextId > lastId);
+      await reopenRestore();
+      assertEquals(player.queueSnapshot().nextId, nextId);
+      await add();
+      await reopenRestore();
+    }
+    assertEquals(lastId, 4, 'four additions across current and old writers');
+    assertEquals((await store.playback.loadQueue(1)).nextId, 5);
   } finally {
     await store.close();
     await Deno.remove(dir, { recursive: true });
