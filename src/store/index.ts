@@ -17,6 +17,7 @@ import { createPlayersStore } from './players.ts';
 import { createSpeakersStore } from './speakers.ts';
 import { createCatalogStore } from './catalog.ts';
 import { createCandidatesStore } from './candidates.ts';
+import { createSavesStore } from './saves.ts';
 import { createLookupsStore } from './lookups.ts';
 import { createReferenceStore } from './reference.ts';
 import { createReferenceMatcherStore } from './reference-matcher.ts';
@@ -54,6 +55,7 @@ export interface Store {
   speakers: ReturnType<typeof createSpeakersStore>;
   catalog: ReturnType<typeof createCatalogStore>;
   candidates: ReturnType<typeof createCandidatesStore>;
+  saves: ReturnType<typeof createSavesStore>;
   lookups: ReturnType<typeof createLookupsStore>;
   reference: ReturnType<typeof createReferenceStore>;
   referenceMatcher: ReturnType<typeof createReferenceMatcherStore>;
@@ -95,6 +97,7 @@ export async function openStore(
     speakers,
     catalog: createCatalogStore(engine, clientQueue),
     candidates: createCandidatesStore(engine, lookups),
+    saves: createSavesStore(engine),
     lookups,
     reference: createReferenceStore(engine),
     referenceMatcher: createReferenceMatcherStore(engine),

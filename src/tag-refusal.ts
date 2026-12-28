@@ -10,6 +10,7 @@ const refusals = {
   unrelated_tag: 'Saving would alter an unrelated tag.',
   empty_tag: 'One of its tags is empty, and Undo could not bring that back.',
   audio: 'Saving would alter its audio data.',
+  unreadable_tags: 'Melofon cannot read its tags or audio reliably.',
   not_a_file: 'It is a link or a folder now.',
 } as const;
 export type TagRefusal = keyof typeof refusals;
@@ -17,8 +18,8 @@ export type TagRefusal = keyof typeof refusals;
 /** Saving this file would damage it. Trying again gives the same answer. */
 export class TagWriteRefusedError extends Error {
   override name = 'TagWriteRefusedError';
-  constructor(message: string, readonly reason: TagRefusal) {
-    super(message);
+  constructor(message: string, readonly reason: TagRefusal, cause?: unknown) {
+    super(message, { cause });
   }
 }
 

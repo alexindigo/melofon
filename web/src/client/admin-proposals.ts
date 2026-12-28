@@ -1,5 +1,6 @@
 import type {
   Proposal as WireProposal,
+  ProposalFiles,
   PublicationStatus,
   TagField,
 } from '../protocol/admin.ts';
@@ -56,6 +57,17 @@ export function proposalLyrics(proposal: Pick<Proposal, 'kind' | 'details'>) {
         : '',
     };
   });
+}
+
+/** What became of an accepted cover in the songs themselves. */
+export function coverFilesText(files: ProposalFiles): string {
+  const songs = files.songCount === 1 ? 'song has' : 'songs have';
+  const refused = files.refused.length;
+  return [
+    `${files.changedCount} of ${files.songCount} ${songs} this cover`,
+    ...(refused ? [`${refused} can't be changed`] : []),
+    ...(files.waitingCount ? [`${files.waitingCount} not saved yet`] : []),
+  ].join(', ') + '.';
 }
 
 /** Servers that lack the proposals right gate proposals on plugins. */

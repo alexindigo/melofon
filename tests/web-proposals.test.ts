@@ -1,5 +1,6 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import {
+  coverFilesText,
   createAdminProposals,
   type Proposal,
 } from '../web/src/client/admin-proposals.ts';
@@ -865,4 +866,31 @@ Deno.test('Fresh suggestions at a nonzero offset navigate to the first page, nev
   } finally {
     review.dispose();
   }
+});
+
+Deno.test('proposals: a cover says how many songs have it and how many cannot', () => {
+  const song = { songId: 's', title: 'Song', code: 'ape_tag', message: 'No' };
+  const files = {
+    songCount: 12,
+    changedCount: 10,
+    refused: [song, { ...song, songId: 't' }],
+    waitingCount: 0,
+  };
+  assertEquals(
+    coverFilesText(files),
+    "10 of 12 songs have this cover, 2 can't be changed.",
+  );
+  assertEquals(
+    coverFilesText({ ...files, refused: [], waitingCount: 2 }),
+    '10 of 12 songs have this cover, 2 not saved yet.',
+  );
+  assertEquals(
+    coverFilesText({
+      songCount: 1,
+      changedCount: 1,
+      refused: [],
+      waitingCount: 0,
+    }),
+    '1 of 1 song has this cover.',
+  );
 });

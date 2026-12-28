@@ -106,5 +106,6 @@ export async function proposalPayload(
     foundAtMs: proposal.foundAtMs,
     decidedAtMs: proposal.decidedAtMs,
     publication: proposal.publication,
+    files: proposal.files,
   };
 }

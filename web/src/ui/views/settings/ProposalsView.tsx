@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import {
+  coverFilesText,
   type Proposal,
   proposalKind,
   proposalLyrics,
@@ -15,6 +16,7 @@ import {
   proposalFilters,
   type ProposalQuery,
 } from '../../../client/proposal-query.ts';
+import type { ProposalFiles } from '../../../protocol/admin.ts';
 import { absoluteHttpUrl } from '../../../protocol/urls.ts';
 import { RouteLink } from '../../components/LibraryParts.tsx';
 import { useApp } from '../../context.ts';
@@ -405,6 +407,26 @@ function LoadingProposalImage(props: { url: string; alt: string }) {
   );
 }
 
+function CoverFiles(props: { files: ProposalFiles }) {
+  return (
+    <div class='proposal-files'>
+      <p role='status'>{coverFilesText(props.files)}</p>
+      <Show when={props.files.refused.length}>
+        <ul class='settings-list'>
+          <For each={props.files.refused}>
+            {(song) => (
+              <li>
+                <strong>{song.title}</strong>
+                <p class='settings-secondary'>{song.message}</p>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+    </div>
+  );
+}
+
 function ProposalPreview(props: { proposal: Proposal }) {
   return (
     <div class='proposal-preview'>
@@ -510,6 +532,9 @@ function ProposalDetail(
                 <SettingsError
                   message={proposal().publication?.error?.message}
                 />
+                <Show when={proposal().files}>
+                  {(files) => <CoverFiles files={files()} />}
+                </Show>
                 <dl class='settings-metrics'>
                   <div>
                     <dt>Source</dt>

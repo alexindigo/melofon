@@ -1,5 +1,6 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { idSet, rowSets } from './row-sets.ts';
+import { coverFiles, type ProposalFiles } from './saves.ts';
 import { completeFailedLookup, type createLookupsStore } from './lookups.ts';
 import { type PageWindow, pageWindowSql } from './paging.ts';
 import { isDeepStrictEqual } from 'node:util';
@@ -38,6 +39,8 @@ export interface PublicationStatus {
 }
 export type CandidateWithPublication = Candidate & {
   publication: PublicationStatus;
+  /** How far saving into the album's songs got; null before any of it. */
+  files: ProposalFiles | null;
 };
 type CandidateFilters = Partial<
   Pick<Candidate, 'state' | 'kind' | 'entityType' | 'entityId'>
@@ -153,7 +156,14 @@ async function byId(q: Queries, id: string): Promise<Candidate | null> {
 }
 
 /** Job diagnostics can contain internal paths; only these texts are public. */
-function publicationFailure(candidate: Candidate, error?: string | null) {
+function publicationFailure(
+  candidate: Candidate,
+  error?: string | null,
+  files?: ProposalFiles,
+) {
+  if (files?.waitingCount) {
+    return `${files.changedCount} of ${files.songCount} songs have this cover. ${files.waitingCount} could not be read or saved. Try again later.`;
+  }
   const refusal = markedTagRefusal(error);
   if (refusal) return tagRefusalText(refusal);
   if (candidate.kind === 'fields') {
@@ -195,6 +205,7 @@ async function withPublication(
     ids,
   );
   const byCandidate = new Map(jobs.map((job) => [job.id, job]));
+  const files = await coverFiles(q, ids);
   return candidates.map((candidate) => {
     const job = byCandidate.get(candidate.id);
     const failed = job?.state === 'failed';
@@ -205,12 +216,17 @@ async function withPublication(
         error: failed
           ? {
             code: 'publication_failed',
-            message: publicationFailure(candidate, job?.lastError),
+            message: publicationFailure(
+              candidate,
+              job?.lastError,
+              files.get(candidate.id),
+            ),
           }
           : null,
         attempts: job?.attempts ?? 0,
         updatedAtMs: job?.updatedAtMs ?? null,
       },
+      files: files.get(candidate.id) ?? null,
     };
   });
 }

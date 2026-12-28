@@ -14,7 +14,7 @@ import {
   SongFileMissingError,
 } from './store/candidates.ts';
 import type { LookupJob } from './store/lookups.ts';
-import { inLibrary } from './libraries.ts';
+import { inLibrary, PathOutsideLibraryError } from './libraries.ts';
 import {
   artistImagePaths,
   candidateImagePath,
@@ -26,12 +26,22 @@ import {
   readCandidateImage,
   writeCandidateImage,
 } from './images.ts';
-import { createMedia } from './media.ts';
+import { createMedia, type Media } from './media.ts';
 import { scopedLog } from './logging.ts';
 import { createReleaseSet, releaseOrThrow } from './releases.ts';
 import { imageHeader } from './image-header.ts';
-import { unchangedFileTags, writeTags } from './tags.ts';
-import { markTagRefusal, TagWriteRefusedError } from './tag-refusal.ts';
+import type { CoverResult } from './store/saves.ts';
+import {
+  readOrRefuse,
+  tagWriterVersion,
+  unchangedFileTags,
+  writeTags,
+} from './tags.ts';
+import {
+  markTagRefusal,
+  type TagRefusal,
+  TagWriteRefusedError,
+} from './tag-refusal.ts';
 import {
   createLyrics,
   embeddedLyrics,
@@ -118,9 +128,12 @@ export async function materializeCandidate(store: Store, candidate: Candidate) {
     }
     if (bytes === null) {
       for (const song of target.album.songs) {
-        for (
-          const picture of embeddedPictures(await parseFile(song.path))
-        ) {
+        // One unreadable song must not hide the picture of another.
+        const pictures = await parseFile(song.path).then(
+          embeddedPictures,
+          () => [],
+        );
+        for (const picture of pictures) {
           if (await imageHash(picture.data) === candidate.imageHash) {
             bytes = picture.data;
             break;
@@ -358,18 +371,27 @@ async function unifyLyrics(
 ) {
   const { song, library, entries } = await materializeLyrics(store, candidate);
   const beforeStat = signature(await Deno.stat(song.path));
-  const beforeMeta = await parseFile(song.path);
-  const beforeTags = await unchangedFileTags(
+  const { beforeMeta, beforeTags } = await readOrRefuse(
     song.path,
-    { lyrics: true },
-    beforeMeta,
+    async () => {
+      const beforeMeta = await parseFile(song.path);
+      const beforeTags = await unchangedFileTags(
+        song.path,
+        { lyrics: true },
+        beforeMeta,
+      );
+      return { beforeMeta, beforeTags };
+    },
   );
   const lyrics = createLyrics(store);
   const limit = await lyrics.maxBytes();
   const texts = entries.map(serializeLyrics);
   const media = createMedia();
-  const before = await media.fingerprint(song.path);
-  if (!before.fingerprint) throw new Error('No afp/1 fingerprint');
+  const before = await readOrRefuse(song.path, async () => {
+    const found = await media.fingerprint(song.path);
+    if (!found.fingerprint) throw new Error('No afp/1 fingerprint');
+    return found;
+  });
   const backup = async (source: LyricsSource | Omit<LyricsSource, 'entry'>) => {
     const hash = 'entry' in source
       ? await lyricsHash(source.entry)
@@ -644,6 +666,296 @@ function refusedPublication(error: unknown): never {
   throw error;
 }
 
+/** Why this file will never take the change, or undefined for anything that
+ * another attempt can get past. */
+function finalRefusal(error: unknown): TagRefusal | undefined {
+  if (error instanceof TagWriteRefusedError) return error.reason;
+  if (error instanceof PathOutsideLibraryError) return 'not_a_file';
+}
+
+async function savedFile(path: string) {
+  const { size, mtime } = await Deno.stat(path);
+  return { size, mtimeMs: mtime?.getTime() ?? 0 };
+}
+
+/** What an attempt that was killed left beside the songs. The name holds the
+ * proposal's ID, and one proposal is published by one job at a time. */
+async function removeInterrupted(directories: Set<string>, prefix: string) {
+  for (const directory of directories) {
+    try {
+      for await (const entry of Deno.readDir(directory)) {
+        if (entry.isFile && entry.name.startsWith(prefix)) {
+          await Deno.remove(`${directory}/${entry.name}`);
+        }
+      }
+    } catch { /* The song or folder that needs it reports the problem. */ }
+  }
+}
+
+/** One accepted cover for a whole album. Every song is copied, saved, compared
+ * and put in place on its own: one that can't take the cover, or can't be read
+ * now, never stops the others or the folder's picture. */
+async function unifyAlbumCover(
+  store: Store,
+  candidate: Candidate,
+  signal: AbortSignal,
+  write: typeof writeTags,
+  media: Pick<Media, 'fingerprint'>,
+) {
+  const { album, library, dirs, directory, bytes } = await materializeCandidate(
+    store,
+    candidate,
+  );
+  const prefix = `.unify-${candidate.id}.`;
+  await removeInterrupted(
+    new Set([directory, ...album.songs.map((song) => dirname(song.path))]),
+    prefix,
+  );
+  const versions = new Map<string, LocalVersion>();
+  const pending = new Map<string, LocalVersion>();
+  async function backup(data: Uint8Array, ext: string, origin: string) {
+    const hash = await imageHash(data);
+    if (hash === candidate.imageHash || versions.has(hash)) return;
+    const reference = await writeCandidateImage(library, data, ext);
+    if (!reference) {
+      throw new Error('Cannot back up picture in read-only library');
+    }
+    versions.set(hash, {
+      imageHash: hash,
+      imageExt: reference.ext,
+      libraryId: library.id,
+      origin,
+    });
+    pending.set(hash, versions.get(hash)!);
+  }
+  async function persistBackups() {
+    if (!pending.size) return;
+    await store.candidates.preserveLocal(album.album.id, [...pending.values()]);
+    pending.clear();
+  }
+  async function backUpSong(song: { id: string; path: string }) {
+    await inLibrary(song.path, library.path);
+    const { meta, pictures } = await readOrRefuse(song.path, async () => {
+      const meta = await parseFile(song.path);
+      return { meta, pictures: embeddedPictures(meta) };
+    });
+    for (const picture of pictures) {
+      await backup(picture.data, imageExtension(picture.format), song.id);
+    }
+    return { meta, pictures };
+  }
+  async function backUpCover(path: string) {
+    await inLibrary(path, library.path);
+    await backup(
+      await Deno.readFile(path),
+      path.slice(path.lastIndexOf('.') + 1),
+      path.slice(library.path.length + 1),
+    );
+  }
+
+  const result: CoverResult = { changed: [], refused: [], waiting: [] };
+  const failures: Error[] = [];
+  function setAside(songId: string, path: string, error: unknown) {
+    signal.throwIfAborted();
+    const reason = finalRefusal(error);
+    if (reason) result.refused.push({ songId, reason });
+    else {
+      result.waiting.push(songId);
+      failures.push(new Error(`${path}: ${error}`, { cause: error }));
+    }
+    return reason;
+  }
+
+  async function saveSong(song: { id: string; path: string }) {
+    const known = await store.saves.answer(song.id, 'cover');
+    const before = await savedFile(song.path);
+    if (
+      known?.reason && known.writer === tagWriterVersion &&
+      known.size === before.size && known.mtimeMs === before.mtimeMs
+    ) throw new TagWriteRefusedError('Known refusal', known.reason);
+    // A long job can encounter a new local picture since its initial
+    // snapshot. Save the current version too before replacing this track.
+    const { meta: beforeMeta, pictures } = await backUpSong(song);
+    if (
+      pictures.length === 1 &&
+      await imageHash(pictures[0].data) === candidate.imageHash
+    ) return;
+    await persistBackups();
+    const temporary = `${dirname(song.path)}/${prefix}${song.id}`;
+    try {
+      const beforeTags = await readOrRefuse(
+        song.path,
+        () => unchangedFileTags(song.path, { picture: true }, beforeMeta),
+      );
+      // Atomic rename is directory-authorized; explicitly honor an unwritable
+      // original as well, rather than silently bypassing its permissions.
+      await access(song.path, constants.W_OK);
+      const beforeStat = await Deno.stat(song.path);
+      const fingerprint = await readOrRefuse(song.path, async () => {
+        const found = await media.fingerprint(song.path);
+        if (!found.fingerprint) throw new Error('No afp/1 fingerprint');
+        return found;
+      });
+      // Reserve a private same-folder file; no recognized media suffix, so a
+      // concurrent scan cannot index an incomplete tag write.
+      (await Deno.open(temporary, {
+        createNew: true,
+        write: true,
+        mode: 0o600,
+      })).close();
+      await Deno.copyFile(song.path, temporary);
+      const ext = imageExtension(candidate.imageExt);
+      await write(temporary, {
+        picture: { bytes, mime: `image/${ext === 'jpg' ? 'jpeg' : ext}` },
+      }, signal);
+      if (
+        !isDeepStrictEqual(await media.fingerprint(temporary), fingerprint)
+      ) throw new Error('Tag write changed afp/1 fingerprint');
+      const afterMeta = await parseFile(temporary);
+      if (
+        !isDeepStrictEqual(
+          await unchangedFileTags(temporary, { picture: true }, afterMeta),
+          beforeTags,
+        )
+      ) throw new Error('Tag write changed a non-picture tag');
+      if (
+        afterMeta.common.picture?.length !== 1 ||
+        await imageHash(afterMeta.common.picture[0].data) !==
+          candidate.imageHash
+      ) throw new Error('Tag write did not embed the exact chosen picture');
+      signal.throwIfAborted();
+      await inLibrary(song.path, library.path);
+      if (
+        !isDeepStrictEqual(
+          signature(await Deno.stat(song.path)),
+          signature(beforeStat),
+        )
+      ) throw new Error('Track changed during tag write');
+      await Deno.chmod(temporary, beforeStat.mode! & 0o777);
+      await syncFile(temporary);
+      await access(library.path, constants.W_OK);
+      await Deno.rename(temporary, song.path);
+    } catch (error) {
+      if (error instanceof TagWriteRefusedError) {
+        await store.saves.remember(song.id, 'cover', {
+          ...before,
+          writer: tagWriterVersion,
+          reason: error.reason,
+        });
+      }
+      throw error;
+    } finally {
+      await Deno.remove(temporary).catch((error) => {
+        if (!(error instanceof Deno.errors.NotFound)) throw error;
+      });
+    }
+  }
+
+  async function saveFolderPicture() {
+    signal.throwIfAborted();
+    await inLibrary(directory, library.path);
+    // Refresh at the publication boundary: covers may have been edited or
+    // added while the tracks were being written. Nothing current is discarded.
+    const current = await covers(dirs);
+    const stats = new Map<string, ReturnType<typeof signature>>();
+    for (const path of current) {
+      const observed = signature(await Deno.stat(path));
+      await backUpCover(path);
+      if (!isDeepStrictEqual(signature(await Deno.stat(path)), observed)) {
+        throw new Error(`Cover changed during backup: ${path}`);
+      }
+      stats.set(path, observed);
+    }
+    await persistBackups();
+    const extension = imageExtension(candidate.imageExt);
+    const destination = `${directory}/cover.${extension}`;
+    const temporary = `${directory}/${prefix}cover`;
+    async function unchanged(path: string) {
+      const now = await Deno.stat(path).then(signature, (error) => {
+        if (error instanceof Deno.errors.NotFound) return undefined;
+        throw error;
+      });
+      if (!isDeepStrictEqual(now, stats.get(path))) {
+        throw new Error(`Cover changed before replacement: ${path}`);
+      }
+    }
+    try {
+      await Deno.writeFile(temporary, bytes, { createNew: true, mode: 0o644 });
+      await syncFile(temporary);
+      signal.throwIfAborted();
+      await access(library.path, constants.W_OK);
+      await unchanged(destination);
+      await Deno.rename(temporary, destination);
+      for (const path of current) {
+        if (path !== destination) {
+          await unchanged(path);
+          await Deno.remove(path);
+        }
+      }
+    } finally {
+      await Deno.remove(temporary).catch((error) => {
+        if (!(error instanceof Deno.errors.NotFound)) throw error;
+      });
+    }
+  }
+
+  // Complete every backup before replacing the first picture. Retried jobs also
+  // keep these archived candidates when scans reconcile the live conflict away.
+  const readable: typeof album.songs = [];
+  for (const song of album.songs) {
+    signal.throwIfAborted();
+    try {
+      await backUpSong(song);
+      readable.push(song);
+    } catch (error) {
+      setAside(song.id, song.path, error);
+    }
+  }
+  try {
+    for (const path of await covers(dirs)) await backUpCover(path);
+  } catch {
+    // Only the folder's own step replaces them, and it needs its own backup.
+    signal.throwIfAborted();
+  }
+  await persistBackups();
+  try {
+    for (const song of readable) {
+      signal.throwIfAborted();
+      try {
+        await saveSong(song);
+        result.changed.push(song.id);
+      } catch (error) {
+        setAside(song.id, song.path, error);
+      }
+    }
+  } finally {
+    // Also when the server stops here: what is done can always be told. Songs
+    // it did not get to are waiting.
+    const seen = new Set([
+      ...result.changed,
+      ...result.waiting,
+      ...result.refused.map(({ songId }) => songId),
+    ]);
+    await store.saves.recordCover(candidate.id, {
+      ...result,
+      waiting: album.songs.map(({ id }) => id).filter((id) =>
+        !seen.has(id) || result.waiting.includes(id)
+      ),
+    });
+  }
+  try {
+    await saveFolderPicture();
+  } catch (error) {
+    signal.throwIfAborted();
+    failures.push(new Error(`${directory}: ${error}`, { cause: error }));
+  }
+  if (failures.length) {
+    throw new Error(failures.map((error) => error.message).join('; '), {
+      cause: failures.length === 1 ? failures[0] : new AggregateError(failures),
+    });
+  }
+}
+
 export function createUnify(
   store: Store,
   options: {
@@ -729,195 +1041,6 @@ export function createUnify(
       await unifyArtistPhoto(store, candidate, signal, options.dataDir);
       return;
     }
-    const { album, library, dirs, directory, bytes } =
-      await materializeCandidate(store, candidate);
-    const coverPaths = await covers(dirs);
-    const versions = new Map<string, LocalVersion>();
-    const pending = new Map<string, LocalVersion>();
-    const backup = async (data: Uint8Array, ext: string, origin: string) => {
-      const hash = await imageHash(data);
-      if (hash === candidate.imageHash || versions.has(hash)) return;
-      const reference = await writeCandidateImage(library, data, ext);
-      if (!reference) {
-        throw new Error('Cannot back up picture in read-only library');
-      }
-      versions.set(hash, {
-        imageHash: hash,
-        imageExt: reference.ext,
-        libraryId: library.id,
-        origin,
-      });
-      pending.set(hash, versions.get(hash)!);
-    };
-    const persistBackups = async () => {
-      if (!pending.size) return;
-      await store.candidates.preserveLocal(album.album.id, [
-        ...pending.values(),
-      ]);
-      pending.clear();
-    };
-    // Complete every backup before replacing the first picture. Retried jobs also
-    // keep these archived candidates when scans reconcile the live conflict away.
-    for (const song of album.songs) {
-      try {
-        signal.throwIfAborted();
-        await inLibrary(song.path, library.path);
-        for (
-          const picture of embeddedPictures(await parseFile(song.path))
-        ) {
-          await backup(picture.data, imageExtension(picture.format), song.id);
-        }
-      } catch (error) {
-        throw new Error(`${song.path}: ${error}`, { cause: error });
-      }
-    }
-    for (const path of coverPaths) {
-      await inLibrary(path, library.path);
-      await backup(
-        await Deno.readFile(path),
-        path.slice(path.lastIndexOf('.') + 1),
-        path.slice(library.path.length + 1),
-      );
-    }
-    await persistBackups();
-    for (const song of album.songs) {
-      const temporary = `${dirname(song.path)}/.unify-${crypto.randomUUID()}`;
-      try {
-        signal.throwIfAborted();
-        const beforeMeta = await parseFile(song.path);
-        const pictures = embeddedPictures(beforeMeta);
-        if (
-          pictures.length === 1 &&
-          await imageHash(pictures[0].data) === candidate.imageHash
-        ) continue;
-        const beforeTags = await unchangedFileTags(
-          song.path,
-          { picture: true },
-          beforeMeta,
-        );
-        // A long job can encounter a new local picture since its initial
-        // snapshot. Save the current version too before replacing this track.
-        for (const picture of pictures) {
-          await backup(picture.data, imageExtension(picture.format), song.id);
-        }
-        await persistBackups();
-        // Atomic rename is directory-authorized; explicitly honor an unwritable
-        // original as well, rather than silently bypassing its permissions.
-        await access(song.path, constants.W_OK);
-        const beforeStat = await Deno.stat(song.path);
-        const before = await media.fingerprint(song.path);
-        if (!before.fingerprint) throw new Error('No afp/1 fingerprint');
-        // Reserve a private same-folder file; no recognized media suffix, so a
-        // concurrent scan cannot index an incomplete tag write.
-        (await Deno.open(temporary, {
-          createNew: true,
-          write: true,
-          mode: 0o600,
-        })).close();
-        await Deno.copyFile(song.path, temporary);
-        const ext = imageExtension(candidate.imageExt);
-        await write(temporary, {
-          picture: { bytes, mime: `image/${ext === 'jpg' ? 'jpeg' : ext}` },
-        }, signal);
-        const after = await media.fingerprint(temporary);
-        if (!isDeepStrictEqual(after, before)) {
-          throw new Error('Tag write changed afp/1 fingerprint');
-        }
-        const afterMeta = await parseFile(temporary);
-        if (
-          !isDeepStrictEqual(
-            await unchangedFileTags(temporary, { picture: true }, afterMeta),
-            beforeTags,
-          )
-        ) {
-          throw new Error('Tag write changed a non-picture tag');
-        }
-        if (
-          afterMeta.common.picture?.length !== 1 ||
-          await imageHash(afterMeta.common.picture[0].data) !==
-            candidate.imageHash
-        ) {
-          throw new Error('Tag write did not embed the exact chosen picture');
-        }
-        signal.throwIfAborted();
-        await inLibrary(song.path, library.path);
-        if (
-          !isDeepStrictEqual(
-            signature(await Deno.stat(song.path)),
-            signature(beforeStat),
-          )
-        ) {
-          throw new Error('Track changed during tag write');
-        }
-        await Deno.chmod(temporary, beforeStat.mode! & 0o777);
-        await syncFile(temporary);
-        await access(library.path, constants.W_OK);
-        await Deno.rename(temporary, song.path);
-      } catch (error) {
-        const message = `${song.path}: ${error}`;
-        if (error instanceof TagWriteRefusedError) {
-          throw new PublicationRefusedError(
-            markTagRefusal(message, error.reason),
-            { cause: error },
-          );
-        }
-        throw new Error(message, { cause: error });
-      } finally {
-        await Deno.remove(temporary).catch((error) => {
-          if (!(error instanceof Deno.errors.NotFound)) throw error;
-        });
-      }
-    }
-    signal.throwIfAborted();
-    await inLibrary(directory, library.path);
-    // Refresh at the publication boundary: covers may have been edited or
-    // added while the tracks were being written. Nothing current is discarded.
-    const currentCovers = await covers(dirs);
-    const coverStats = new Map<string, ReturnType<typeof signature>>();
-    for (const path of currentCovers) {
-      await inLibrary(path, library.path);
-      const observed = signature(await Deno.stat(path));
-      await backup(
-        await Deno.readFile(path),
-        path.slice(path.lastIndexOf('.') + 1),
-        path.slice(library.path.length + 1),
-      );
-      if (!isDeepStrictEqual(signature(await Deno.stat(path)), observed)) {
-        throw new Error(`Cover changed during backup: ${path}`);
-      }
-      coverStats.set(path, observed);
-    }
-    await persistBackups();
-    const destination = `${directory}/cover.${
-      imageExtension(candidate.imageExt)
-    }`;
-    const temporary = `${directory}/.unify-${crypto.randomUUID()}`;
-    try {
-      await Deno.writeFile(temporary, bytes, { createNew: true, mode: 0o644 });
-      await syncFile(temporary);
-      signal.throwIfAborted();
-      await access(library.path, constants.W_OK);
-      const unchanged = async (path: string) => {
-        const current = await Deno.stat(path).then(signature, (error) => {
-          if (error instanceof Deno.errors.NotFound) return undefined;
-          throw error;
-        });
-        if (!isDeepStrictEqual(current, coverStats.get(path))) {
-          throw new Error(`Cover changed before replacement: ${path}`);
-        }
-      };
-      await unchanged(destination);
-      await Deno.rename(temporary, destination);
-      for (const path of currentCovers) {
-        if (path !== destination) {
-          await unchanged(path);
-          await Deno.remove(path);
-        }
-      }
-    } finally {
-      await Deno.remove(temporary).catch((error) => {
-        if (!(error instanceof Deno.errors.NotFound)) throw error;
-      });
-    }
+    await unifyAlbumCover(store, candidate, signal, write, media);
   };
 }

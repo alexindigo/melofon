@@ -71,6 +71,7 @@ import {
   FieldPublicationUnreadableError,
   settleFieldPublication,
 } from './field-fixes.ts';
+import { tagWriterVersion } from './tags.ts';
 import {
   createTagReader,
   declareTagSettings,
@@ -828,10 +829,14 @@ export async function scanLibrary(
   // Catalog owns album/root eligibility. Hashes are already prepared outside its
   // exclusive slot; candidates own the separate atomic reconciliation.
   const picturesByAlbum = new Map<string, Map<string, LocalVersion>>();
+  // The album's cover is decided, and these files can't take it. Their own
+  // picture is no new choice.
+  const withoutCover = await store.saves.songsWithoutCover(tagWriterVersion);
   for (const file of files) {
     const versions = picturesByAlbum.get(file.albumId!) ??
       new Map<string, LocalVersion>();
-    for (const picture of embeddedPictures.get(file) ?? []) {
+    const own = withoutCover.has(file.id) ? [] : embeddedPictures.get(file);
+    for (const picture of own ?? []) {
       if (!versions.has(picture.imageHash)) {
         versions.set(picture.imageHash, { ...picture, origin: file.id });
       }

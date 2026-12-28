@@ -3198,6 +3198,12 @@ type Proposal = {
     attempts: number;
     updatedAtMs: number | null;
   };
+  files: {
+    songCount: number;
+    changedCount: number;
+    refused: { songId: string; title: string; code: string; message: string }[];
+    waitingCount: number;
+  } | null;
 };
 ```
 
@@ -3304,6 +3310,15 @@ or the selected subset is still publishing returns 409 `publication_pending`.
 After terminal failure, a new accept can queue another job. Terminal failure
 emits an admin `proposals` invalidation for the accepted proposal ID (the
 returned ID when accepting a subset).
+
+An accepted album cover is saved song by song and as `cover.<extension>` in the
+album's folder. A song that can't take it without losing other tags is left as
+it was and never stops the others. `files` tells how far this got, `null` before
+the first attempt: `changedCount` songs have the cover, `refused` ones keep their
+own picture for the reason in `message`, and `waitingCount` could not be read or
+saved this time. Only the last are tried again. When all other songs are done the
+proposal is finished, with `refused` still listed. The own picture of a refused
+song is not offered as another version of the decided cover.
 
 Tag fixes keep their proposal ID and record `details.selectedFields`. They stay
 `open` until the verified file write succeeds, then become `accepted`. Each

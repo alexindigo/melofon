@@ -49,6 +49,12 @@ export interface Proposal {
     attempts: number;
     updatedAtMs: number | null;
   };
+  files: {
+    songCount: number;
+    changedCount: number;
+    refused: { songId: string; title: string; code: string; message: string }[];
+    waitingCount: number;
+  } | null;
 }
 export type ProposalFilters = Partial<
   Pick<Proposal, 'state' | 'kind' | 'entityType' | 'entityId'>

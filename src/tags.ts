@@ -5,7 +5,7 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   type IAudioMetadata,
@@ -22,6 +22,7 @@ import {
   storedId3Structure,
   storedId3Text,
 } from './id3-text.ts';
+import { isCancelled, isReadFailure } from './acquisition.ts';
 import { lostTagReason, TagWriteRefusedError } from './tag-refusal.ts';
 
 export interface TagLyrics {
@@ -654,6 +655,39 @@ function verifyRequested(
   }
 }
 
+/** A file whose bytes can all be read, but not understood, is the same at the
+ * next attempt. A disk or share that fails is not. */
+export async function readOrRefuse<T>(
+  path: string,
+  read: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (
+      error instanceof TagWriteRefusedError || isCancelled(error) ||
+      isReadFailure(error)
+    ) throw error;
+    // TagLib can hide why it could not read. Then this says it.
+    await textTagFileHash(path);
+    throw new TagWriteRefusedError(
+      `Tags or audio cannot be read: ${error}`,
+      'unreadable_tags',
+      error,
+    );
+  }
+}
+
+/** Raised whenever the writer can save files which it refused before. */
+export const tagWriterVersion = 1;
+
+/** A copy of a private copy keeps its name in front, so whoever made the first
+ * one finds both after a kill. */
+export function privateCopyPrefix(path: string): string {
+  const name = basename(path);
+  return name.startsWith('.unify-') ? `${name}.` : '.tags-';
+}
+
 /** A replaceable copy editor permits failure injection without bypassing the
  * writer's verification/publication owner. Production always uses TagLib. */
 export function createTagWriter(options: { editCopy?: typeof editCopy } = {}) {
@@ -673,15 +707,21 @@ export function createTagWriter(options: { editCopy?: typeof editCopy } = {}) {
       );
     }
     await access(path, constants.W_OK);
-    const beforeMeta = await parseFile(path);
-    await assertTextValues(path, change.expectedText);
-    const beforeProperties = await properties(path, change, beforeMeta);
-    const beforeFacts = await unchangedFileTags(
+    const { beforeMeta, beforeProperties, beforeFacts } = await readOrRefuse(
       path,
-      change,
-      beforeMeta,
-      beforeProperties.format,
+      async () => {
+        const beforeMeta = await parseFile(path);
+        const beforeProperties = await properties(path, change, beforeMeta);
+        const beforeFacts = await unchangedFileTags(
+          path,
+          change,
+          beforeMeta,
+          beforeProperties.format,
+        );
+        return { beforeMeta, beforeProperties, beforeFacts };
+      },
     );
+    await assertTextValues(path, change.expectedText);
     if (change.text && !canRestoreEmptyTextTag(beforeProperties.format)) {
       const text = await readTextTags(path);
       if (
@@ -703,13 +743,16 @@ export function createTagWriter(options: { editCopy?: typeof editCopy } = {}) {
       throw new Error('Text restoration differs from original values');
     }
     const media = createMedia();
-    const beforeFingerprint = await media.fingerprint(path);
-    if (!beforeFingerprint.fingerprint) throw new Error('No afp/1 fingerprint');
+    const beforeFingerprint = await readOrRefuse(path, async () => {
+      const found = await media.fingerprint(path);
+      if (!found.fingerprint) throw new Error('No afp/1 fingerprint');
+      return found;
+    });
     const mp3 = beforeProperties.format === 'MP3';
     const trailer = mp3 ? await id3v1(path) : undefined;
     const temporary = await Deno.makeTempFile({
       dir: dirname(path),
-      prefix: '.tags-',
+      prefix: privateCopyPrefix(path),
     });
     try {
       await Deno.copyFile(path, temporary);
