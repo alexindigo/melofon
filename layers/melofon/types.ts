@@ -359,6 +359,7 @@ export interface HatContext {
         refs: readonly ArtworkRef[],
         options?: { username?: string },
       ): Promise<ArtworkDescription[]>;
+      lastKnown(refs: readonly ArtworkRef[]): Promise<ArtworkDescription[]>;
       snapshot(
         ref: ArtworkRef,
         options?: { username?: string },

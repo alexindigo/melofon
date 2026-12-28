@@ -443,6 +443,7 @@ async function startServerRuntime(
     podcasts,
     radio,
   });
+  own('artwork views', () => artwork.close(), 10, begin(artwork.close));
   const players = await createPlayers({
     store,
     persistence,
@@ -486,6 +487,15 @@ async function startServerRuntime(
       }),
   });
   own('players', () => players.close(), 10, players.cancel);
+  artwork.followQueues(
+    () =>
+      players.list().map(({ id }) => ({
+        playerId: id,
+        currentEntryId: players.get(id).playerView().current?.id ?? null,
+        items: players.get(id).queueView().items,
+      })),
+    notify,
+  );
   const playback = players.playback;
   const app = {
     store,

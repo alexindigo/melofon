@@ -37,6 +37,7 @@ export function artworkFacts(
   context: HatContext,
   prefix?: string,
   page: readonly ArtworkRef[] = [],
+  playback = false,
 ) {
   const user = { username: context.state.user.username };
   const key = (ref: ArtworkRef) => `${ref.kind}:${ref.id}`;
@@ -44,7 +45,9 @@ export function artworkFacts(
   let address = prefix === undefined ? undefined : Promise.resolve(prefix);
   let described: Promise<Map<string, ArtworkDescription>> | undefined;
   async function describePage() {
-    const descriptions = await context.app.artwork.describePage(page, user);
+    const descriptions = playback
+      ? await context.app.artwork.lastKnown(page)
+      : await context.app.artwork.describePage(page, user);
     return new Map(page.map((ref, i) => [key(ref), descriptions[i]]));
   }
   return async (ref: ArtworkRef): Promise<Sent<wire.Artwork> | null> => {
