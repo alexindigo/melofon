@@ -401,6 +401,8 @@ function reader(db: Sql) {
       );
       const result: Record<string, string[]> = {};
       for (const { name } of tables) {
+        // Written since the reference was, and tested on its own.
+        if (name === 'catalog_pictures') continue;
         result[name] = (await db.all<Row>(`SELECT * FROM "${name}"`))
           .map((row) => JSON.stringify(plain(row))).sort();
       }

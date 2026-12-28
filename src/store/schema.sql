@@ -230,6 +230,14 @@ CREATE OR REPLACE VIEW catalog_artist_roles AS
   SELECT json_extract_string(credit, '$.artist.id'), json_extract_string(credit, '$.role')
   FROM files, UNNEST(json_extract(tag_details, '$.credits[*]')) AS c(credit);
 
+-- Cover and artist picture files as the scan last saw them. No other row tells
+-- that one was added, replaced or removed.
+CREATE TABLE IF NOT EXISTS catalog_pictures (
+  library_id VARCHAR NOT NULL,
+  rel_path VARCHAR NOT NULL,
+  signature VARCHAR NOT NULL
+);
+
 -- M2 user state (keep-on-rescan: scan never deletes from these).
 CREATE TABLE IF NOT EXISTS listens (
   user_id VARCHAR NOT NULL,

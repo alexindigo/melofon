@@ -26,6 +26,16 @@ import { covered, type ScanCoverage } from '../scan-scope.ts';
 import { type ScanResult, writeScanResult } from './scan.ts';
 import { advanceCatalogRevision, catalogRevision } from './catalog-revision.ts';
 import { trackPlaylistVisibility } from './playlist-versions.ts';
+import {
+  type CatalogChanges,
+  type PictureFile,
+  pictureFolders,
+  pictureKeys,
+  type PictureSources,
+  trackCatalogChanges,
+  writePictures,
+} from './catalog-changes.ts';
+import { isArtistFile, isCoverFile } from '../images.ts';
 import type { createClientQueueStore } from './clientqueue.ts';
 import { type PersonalFilter, personalPredicates } from './annotations.ts';
 import {
@@ -1915,8 +1925,19 @@ async function coverDirectories(
   q: Queries,
   albumIds: readonly string[],
 ): Promise<Map<string, string[]>> {
+  return albumIds.length === 0 ? new Map() : await findCoverDirectories(
+    q,
+    `WHERE al.id IN (${albumIds.map(esc).join(', ')})`,
+  );
+}
+
+/** `eligible` spares the search of root directories which don't matter. */
+async function findCoverDirectories(
+  q: Queries,
+  where = '',
+  eligible: (directory: string) => boolean = () => true,
+): Promise<Map<string, string[]>> {
   const result = new Map<string, string[]>();
-  if (albumIds.length === 0) return result;
   const rows = await q.all<{
     id: string;
     dir: string;
@@ -1926,7 +1947,7 @@ async function coverDirectories(
              l.path AS library_path, al.root_dir
       FROM albums al JOIN files f ON f.album_id = al.id
       JOIN libraries l ON l.id = al.library_id
-      WHERE al.id IN (${albumIds.map(esc).join(', ')}) ORDER BY al.id, dir`);
+      ${where} ORDER BY al.id, dir`);
   const roots = new Map<string, string>();
   for (const [id, album] of Map.groupBy(rows, (row) => row.id)) {
     const dirs = album.map((row) => row.dir);
@@ -1946,7 +1967,7 @@ async function coverDirectories(
     // root or an artist folder containing any other album's media.
     if (
       candidate === libraryPath || !candidate.startsWith(`${libraryPath}/`) ||
-      dirs.includes(candidate)
+      dirs.includes(candidate) || !eligible(candidate)
     ) continue;
     roots.set(id, candidate);
   }
@@ -1965,6 +1986,30 @@ async function coverDirectories(
     if (!shared.has(id)) result.get(id)!.push(dir);
   }
   return result;
+}
+
+/** The picture files behind every album and artist. */
+async function readPictureSources(q: Queries): Promise<PictureSources> {
+  const covers = await pictureFolders(q, isCoverFile);
+  const photos = await pictureFolders(q, isArtistFile);
+  return {
+    albums: covers.size
+      ? pictureKeys(
+        await findCoverDirectories(q, '', (dir) => covers.has(dir)),
+        covers,
+      )
+      : new Map(),
+    artists: photos.size
+      ? pictureKeys(
+        new Map(
+          [...(await readArtistFolders(q)).photoFolders].map((
+            [id, folders],
+          ) => [id, folders.map(({ directory }) => directory)]),
+        ),
+        photos,
+      )
+      : new Map(),
+  };
 }
 
 function createCatalogReadStore(engine: Engine): CatalogReads {
@@ -2176,6 +2221,8 @@ export interface CatalogEvent {
 
 export interface CatalogSnapshot {
   coverage?: ScanCoverage;
+  /** Cover and artist picture files which the scan saw. */
+  pictures?: PictureFile[];
   scanResult?: ScanResult;
   /** Retained rows participate in album grouping but are never re-indexed. */
   preserved?: { id: string; albumId: string | null }[];
@@ -2192,6 +2239,13 @@ export interface CatalogSnapshot {
   files: CatalogFile[];
   events: CatalogEvent[];
   retainedIds: string[];
+}
+
+/** What was published. */
+export interface CatalogReceipt {
+  /** Libraries whose availability changed. */
+  libraries: string[];
+  changes: CatalogChanges;
 }
 
 /** Songs staged by one statement. A larger library is staged in several slots,
@@ -2467,6 +2521,23 @@ export function createCatalogStore(
       : playlists();
   }
   let publications = 0;
+  /** The pictures after the last write, while the catalog is still the same. */
+  let pictures: { revision: string; sources: PictureSources } | undefined;
+  /** Runs a catalog write and tells what it changed. */
+  async function trackChanges(q: Queries, change: () => Promise<void>) {
+    let latest: PictureSources | undefined;
+    const known = pictures?.revision === await catalogRevision(q)
+      ? pictures.sources
+      : undefined;
+    const changes = await trackCatalogChanges(q, async () => {
+      latest = latest === undefined && known || await readPictureSources(q);
+      return latest;
+    }, change);
+    await advanceCatalogRevision(q);
+    const revision = await catalogRevision(q);
+    q.afterCommit(() => pictures = { revision, sources: latest! });
+    return changes;
+  }
   return {
     ...createCatalogReadStore(engine),
     scanFilesSnapshot(): Promise<CatalogFile[]> {
@@ -2571,7 +2642,7 @@ export function createCatalogStore(
     async replaceCatalog(
       snapshot: CatalogSnapshot,
       signal?: AbortSignal,
-    ): Promise<string[]> {
+    ): Promise<CatalogReceipt> {
       // The last songs are staged in the slot which publishes them all.
       const { files } = snapshot;
       const number = ++publications;
@@ -2595,13 +2666,19 @@ export function createCatalogStore(
               throw new LibrarySourcesChanged();
             }
           }
-          await trackVisibility(q, () => publishCatalog(q, staged, snapshot));
+          const changes = await trackChanges(q, async () => {
+            await trackVisibility(q, () => publishCatalog(q, staged, snapshot));
+            if (snapshot.pictures && snapshot.coverage) {
+              await writePictures(q, snapshot.pictures, snapshot.coverage);
+            }
+          });
           await dropStagedSongs(q, staged);
-          const changed = snapshot.scanResult
-            ? await writeScanResult(q, snapshot.scanResult)
-            : [];
-          await advanceCatalogRevision(q);
-          return changed;
+          return {
+            libraries: snapshot.scanResult
+              ? await writeScanResult(q, snapshot.scanResult)
+              : [],
+            changes,
+          };
         });
       if (rest === 0) return await publish();
       try {
@@ -2775,17 +2852,21 @@ export function createCatalogStore(
           `SELECT id FROM libraries WHERE id = ${esc(id)}`,
         );
         if (existing.length === 0) return false;
-        await q.run(`DELETE FROM libraries WHERE id = ${esc(id)}`);
-        await trackVisibility(
-          q,
-          () => q.run(`DELETE FROM files WHERE library_id = ${esc(id)}`),
-        );
-        await q.run(
-          `DELETE FROM albums WHERE id NOT IN
-             (SELECT DISTINCT album_id FROM files WHERE album_id IS NOT NULL)`,
-        );
-        await pruneArtists(q);
-        await advanceCatalogRevision(q);
+        await trackChanges(q, async () => {
+          await q.run(`DELETE FROM libraries WHERE id = ${esc(id)}`);
+          await q.run(
+            `DELETE FROM catalog_pictures WHERE library_id = ${esc(id)}`,
+          );
+          await trackVisibility(
+            q,
+            () => q.run(`DELETE FROM files WHERE library_id = ${esc(id)}`),
+          );
+          await q.run(
+            `DELETE FROM albums WHERE id NOT IN
+               (SELECT DISTINCT album_id FROM files WHERE album_id IS NOT NULL)`,
+          );
+          await pruneArtists(q);
+        });
         return true;
       });
     },

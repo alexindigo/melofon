@@ -73,6 +73,18 @@ export function covered(coverage: ScanCoverage, library: string, path: string) {
     );
 }
 
+/** Whether the scan was meant for everything, whatever it could then read. */
+export function coversLibraries(
+  coverage: Pick<ScanCoverage, 'libraries' | 'targets'>,
+  libraries: readonly { id: string }[],
+): boolean {
+  return libraries.every(({ id }) =>
+    coverage.libraries.includes(id) &&
+    (!coverage.targets ||
+      coverage.targets.some((t) => t.library === id && t.path === ''))
+  );
+}
+
 /** Only a complete observation of every root can prove an unknown song absent. */
 export function completeScanCoverage(
   coverage: ScanCoverage,
