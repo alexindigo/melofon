@@ -18,6 +18,9 @@ import { facade } from '../src/facade.ts';
 import { loadLayers } from '../src/layers.ts';
 import { tagged } from './helpers/tagged.ts';
 import { createTagReader } from '../src/scan-tags.ts';
+import { containedWorkerTests } from './helpers/contained-worker.ts';
+
+const containedTest = containedWorkerTests(import.meta.url);
 
 const MP3 =
   'tests/fixtures/library/Fixture Artist/Fixture Album/01 - First Song.mp3';
@@ -874,67 +877,70 @@ Deno.test('H7 slow tag-worker startup does not count against the per-file parse 
   }
 });
 
-Deno.test('H7 parser timeout terminates synchronous work, skips that file and completes the scan', async () => {
-  const s = await setup(async (root) => {
-    await mp3(`${root}/slow.mp3`);
-    await mp3(`${root}/fast.mp3`);
-  });
-  try {
-    const before = await s.songs();
-    const retained = before.find((song) => song.path.endsWith('/slow.mp3'))!;
-    const state = createState(s.store());
-    const workerPath = `${s.dir}/slow-worker.ts`;
-    const production =
-      new URL('../src/scan-tags-worker.ts', import.meta.url).href;
-    await Deno.writeTextFile(
-      workerPath,
-      `import ${JSON.stringify(production)};
+containedTest(
+  'H7 parser timeout refuses synchronous work, skips that file and completes the scan',
+  async () => {
+    const s = await setup(async (root) => {
+      await mp3(`${root}/slow.mp3`);
+      await mp3(`${root}/fast.mp3`);
+    });
+    try {
+      const before = await s.songs();
+      const retained = before.find((song) => song.path.endsWith('/slow.mp3'))!;
+      const state = createState(s.store());
+      const workerPath = `${s.dir}/slow-worker.ts`;
+      const production =
+        new URL('../src/scan-tags-worker.ts', import.meta.url).href;
+      await Deno.writeTextFile(
+        workerPath,
+        `import ${JSON.stringify(production)};
       addEventListener('message', (event) => {
         if (event.data.path.endsWith('/slow.mp3')) { while (true) {} }
       });`,
-    );
-    const reader = createTagReader(state, new URL(`file://${workerPath}`));
-    assertEquals(await state.getTyped('scan.tagParseTimeoutSeconds'), 30);
-    await state.set('scan.tagParseTimeoutSeconds', '0.5');
-    const events: { kind: string; error: string }[] = [];
-    const counts = await scanLibrary(
-      s.store(),
-      undefined,
-      {
-        event(kind, facts) {
-          events.push({
-            kind,
-            error: String('error' in facts ? facts.error : ''),
-          });
+      );
+      const reader = createTagReader(state, new URL(`file://${workerPath}`));
+      assertEquals(await state.getTyped('scan.tagParseTimeoutSeconds'), 30);
+      await state.set('scan.tagParseTimeoutSeconds', '0.5');
+      const events: { kind: string; error: string }[] = [];
+      const counts = await scanLibrary(
+        s.store(),
+        undefined,
+        {
+          event(kind, facts) {
+            events.push({
+              kind,
+              error: String('error' in facts ? facts.error : ''),
+            });
+          },
         },
-      },
-      undefined,
-      { state, tagReader: reader },
-    );
-    assertEquals(
-      [counts.files, counts.skipped],
-      [2, 1],
-      JSON.stringify(events),
-    );
-    assertEquals(counts.skippedByKind.tags_unreadable, 1);
-    assert(
-      events.some((event) =>
-        event.kind === 'scan_tags_failed' &&
-        event.error.includes('exceeded 0.5 seconds')
-      ),
-    );
-    const songs = await s.songs();
-    assertEquals(songs.find((song) => song.id === retained.id), retained);
-    const song = songs.find((song) => song.path.endsWith('/fast.mp3'))!;
-    assert(song);
-    assertEquals(
-      (await s.get('getSong', { id: song.id })).song.musicBrainzId,
-      recording,
-    );
-  } finally {
-    await s.close();
-  }
-});
+        undefined,
+        { state, tagReader: reader },
+      );
+      assertEquals(
+        [counts.files, counts.skipped],
+        [2, 1],
+        JSON.stringify(events),
+      );
+      assertEquals(counts.skippedByKind.tags_unreadable, 1);
+      assert(
+        events.some((event) =>
+          event.kind === 'scan_tags_failed' &&
+          event.error.includes('exceeded 0.5 seconds')
+        ),
+      );
+      const songs = await s.songs();
+      assertEquals(songs.find((song) => song.id === retained.id), retained);
+      const song = songs.find((song) => song.path.endsWith('/fast.mp3'))!;
+      assert(song);
+      assertEquals(
+        (await s.get('getSong', { id: song.id })).song.musicBrainzId,
+        recording,
+      );
+    } finally {
+      await s.close();
+    }
+  },
+);
 
 Deno.test('H7 byte budget rejects oversized tags before payload read and continues to valid media', async () => {
   const s = await setup(async (root) => {

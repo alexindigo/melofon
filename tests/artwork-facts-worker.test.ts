@@ -4,6 +4,7 @@ import { createArtworkFactsHost } from '../src/artwork/facts-host.ts';
 import { openStore } from '../src/store/index.ts';
 import { rawSql } from '../src/store/testing.ts';
 import { authFixture } from './helpers/authentication.ts';
+import { containedWorkerTests } from './helpers/contained-worker.ts';
 import {
   artworkStateFixture as stateFixture,
   waitForWorkerSignal,
@@ -12,6 +13,7 @@ import reference from './fixtures/thumbhash-reference.json' with {
   type: 'json',
 };
 
+const containedTest = containedWorkerTests(import.meta.url);
 const source = { width: 1, height: 1, rgba: new Uint8Array([255, 0, 0, 255]) };
 const worker = (code: string) =>
   new URL(`data:application/javascript,${encodeURIComponent(code)}`);
@@ -123,74 +125,80 @@ Deno.test('Artwork Worker: failed settings acquisition releases call ownership',
   }
 });
 
-Deno.test('Artwork Worker: startup and active-call timeouts settle and terminate their Worker', async () => {
-  for (
-    const [setting, code, error] of [
-      [
-        'startupSeconds',
-        'setInterval(() => {}, 1000);',
-        'Artwork Worker startup timed out',
-      ],
-      [
-        'computeSeconds',
-        'setTimeout(() => postMessage({ready:true}), 150); onmessage = () => { while(true) {} };',
-        'Artwork computation timed out',
-      ],
-    ]
-  ) {
-    const state = stateFixture();
-    const host = createArtworkFactsHost(state, worker(code));
-    try {
-      await state.set(`artwork.facts.${setting}`, '0.05');
-      await assertRejects(() => host.compute(source), Error, error);
-    } finally {
-      host.close();
-    }
-  }
-});
-
-Deno.test('Artwork Worker: shutdown interrupts startup and active computation without a dangling promise', async () => {
-  const starting = Promise.withResolvers<void>();
-  const server = Deno.serve(
-    { hostname: '0.0.0.0', port: 0, onListen() {} },
-    () => {
-      starting.resolve();
-      return new Response('started');
-    },
-  );
-  try {
-    for (const active of [false, true]) {
-      const computing = Promise.withResolvers<void>();
-      const code = active
-        ? 'postMessage({ready:true}); onmessage = ({data}) => { postMessage({started:true,call:data.call}); while(true) {} };'
-        : `await fetch('http://melofon.home:${server.addr.port}/starting'); setInterval(() => {}, 1000);`;
-      const host = createArtworkFactsHost(
-        stateFixture(),
-        worker(code),
-        () => computing.resolve(),
-      );
-      const pending = assertRejects(
-        () => host.compute(source),
-        Error,
-        'closed',
-      );
+containedTest(
+  'Artwork Worker: startup and active-call timeouts refuse their calls',
+  async () => {
+    for (
+      const [setting, code, error] of [
+        [
+          'startupSeconds',
+          'setInterval(() => {}, 1000);',
+          'Artwork Worker startup timed out',
+        ],
+        [
+          'computeSeconds',
+          'setTimeout(() => postMessage({ready:true}), 150); onmessage = () => { while(true) {} };',
+          'Artwork computation timed out',
+        ],
+      ]
+    ) {
+      const state = stateFixture();
+      const host = createArtworkFactsHost(state, worker(code));
       try {
-        await waitForWorkerSignal(
-          active ? computing.promise : starting.promise,
-          active ? 'computation start' : 'startup entry',
-        );
-        host.close();
-        await pending;
-        await assertRejects(() => host.compute(source), Error, 'closed');
+        await state.set(`artwork.facts.${setting}`, '0.05');
+        await assertRejects(() => host.compute(source), Error, error);
       } finally {
         host.close();
-        await pending;
       }
     }
-  } finally {
-    await server.shutdown();
-  }
-});
+  },
+);
+
+containedTest(
+  'Artwork Worker: shutdown refuses startup and active calls without a dangling promise',
+  async () => {
+    const starting = Promise.withResolvers<void>();
+    const server = Deno.serve(
+      { hostname: '0.0.0.0', port: 0, onListen() {} },
+      () => {
+        starting.resolve();
+        return new Response('started');
+      },
+    );
+    try {
+      for (const active of [false, true]) {
+        const computing = Promise.withResolvers<void>();
+        const code = active
+          ? 'postMessage({ready:true}); onmessage = ({data}) => { postMessage({started:true,call:data.call}); while(true) {} };'
+          : `await fetch('http://melofon.home:${server.addr.port}/starting'); setInterval(() => {}, 1000);`;
+        const host = createArtworkFactsHost(
+          stateFixture(),
+          worker(code),
+          () => computing.resolve(),
+        );
+        const pending = assertRejects(
+          () => host.compute(source),
+          Error,
+          'closed',
+        );
+        try {
+          await waitForWorkerSignal(
+            active ? computing.promise : starting.promise,
+            active ? 'computation start' : 'startup entry',
+          );
+          host.close();
+          await pending;
+          await assertRejects(() => host.compute(source), Error, 'closed');
+        } finally {
+          host.close();
+          await pending;
+        }
+      }
+    } finally {
+      await server.shutdown();
+    }
+  },
+);
 
 Deno.test('Artwork Worker: transition waits fail on a missing signal and clear their timer on success', async () => {
   await assertRejects(
