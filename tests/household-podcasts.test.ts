@@ -138,6 +138,14 @@ Deno.test('household podcasts: pause ledger waits for acknowledged position, not
   assertEquals(pauseSaved(before, before, 6), false);
   assertEquals(pauseSaved(before, { ...before, version: 10 }, 6), false);
   assertEquals(pauseSaved(before, acknowledged, 6.1), true);
+  // Natural advance between the first reading and Pause is not lost state.
+  assertEquals(
+    pauseSaved(before, {
+      ...acknowledged,
+      queue: { ...acknowledged.queue, currentIndex: 1 },
+    }, 6),
+    true,
+  );
   assertEquals(
     pauseSaved(before, {
       ...acknowledged,

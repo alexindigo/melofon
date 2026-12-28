@@ -1,0 +1,190 @@
+// External observations only. Unknown ownership is a skipped comparison.
+export type Place = { positionMs: number; isPlayed: boolean };
+export type PlacePlayer = {
+  id: string;
+  episode: string | null;
+  positionMs: number;
+  state: string;
+};
+export type PlaceReading = {
+  places: Record<string, Record<string, Place>>;
+  players: PlacePlayer[];
+};
+export type PlaceAction = {
+  person: string;
+  player?: string;
+  episode?: string;
+  kind: 'start' | 'resume' | 'reset' | 'pause' | 'browser' | 'unknown';
+};
+export function createPlaceWatch() {
+  const counts = Object.fromEntries(
+    ['nobody', 'restart', 'pause'].map((
+      rule,
+    ) => [rule, { comparisons: 0, skipped: 0, alarms: 0 }]),
+  );
+  const owners = new Map<string, string>();
+  const touched = new Set<string>();
+  const resets = new Set<string>();
+  const pauses = new Set<string>();
+  let browserPerson = '';
+  const actions: PlaceAction[] = [];
+  let previous: PlaceReading | undefined;
+  let restart: 'SIGTERM' | 'SIGKILL' | undefined;
+  const key = (person: string, episode: string) => `${person}/${episode}`;
+  function action(a: PlaceAction) {
+    if (a.kind === 'browser') browserPerson = a.person;
+    if (a.kind === 'unknown' && !a.player) browserPerson = '';
+    actions.push(a);
+    if (a.episode) touched.add(key(a.person, a.episode));
+    if (a.player) {
+      const owner = owners.get(a.player);
+      if (['start', 'reset', 'unknown'].includes(a.kind)) {
+        resets.add(owner ?? a.person);
+        resets.add(a.person);
+      }
+      if (a.kind === 'start' || (a.kind === 'resume' && !owner)) {
+        owners.set(a.player, a.person);
+      }
+      if (a.kind === 'pause') pauses.add(a.player);
+    }
+  }
+  function read(now: PlaceReading, ambiguous = false) {
+    const findings: {
+      rule: string;
+      person: string;
+      episode: string;
+      before: Place;
+      after: Place;
+      actions: PlaceAction[];
+    }[] = [];
+    const active = new Set<string>();
+    for (const player of now.players) {
+      const owner = owners.get(player.id);
+      if (owner && player.episode) {
+        touched.add(key(owner, player.episode));
+        if (player.state === 'playing') active.add(key(owner, player.episode));
+      }
+    }
+    function compare(
+      rule: string,
+      person: string,
+      episode: string,
+      before: Place,
+      after: Place,
+      bad: boolean,
+      skip = ambiguous,
+    ) {
+      if (skip) {
+        counts[rule].skipped++;
+        return;
+      }
+      counts[rule].comparisons++;
+      if (bad) {
+        counts[rule].alarms++;
+        findings.push({
+          rule,
+          person,
+          episode,
+          before,
+          after,
+          actions: [...actions],
+        });
+      }
+    }
+    for (const [person, episodes] of Object.entries(now.places)) {
+      for (const [episode, after] of Object.entries(episodes)) {
+        const before = previous?.places[person]?.[episode];
+        if (!before) continue;
+        const changed = before.positionMs !== after.positionMs ||
+          before.isPlayed !== after.isPlayed;
+        const unknown = now.players.some((p) =>
+          p.episode === episode && !owners.has(p.id)
+        );
+        compare(
+          'nobody',
+          person,
+          episode,
+          before,
+          after,
+          !touched.has(key(person, episode)) && changed,
+          ambiguous || unknown || resets.has(person),
+        );
+        if (restart) {
+          const tolerance = restart === 'SIGKILL' ? 15000 : 0;
+          const playing = active.has(key(person, episode)) ||
+            previous?.players.some((p) =>
+              p.episode === episode &&
+              p.state === 'playing' && owners.get(p.id) === person
+            );
+          compare(
+            'restart',
+            person,
+            episode,
+            before,
+            after,
+            after.positionMs < before.positionMs - tolerance ||
+              (!playing &&
+                (after.positionMs > before.positionMs ||
+                  after.isPlayed !== before.isPlayed)),
+            ambiguous || resets.has(person),
+          );
+        }
+      }
+    }
+    for (const player of now.players) {
+      if (!player.episode || player.state === 'playing') continue;
+      const owner = owners.get(player.id);
+      if (!owner) {
+        counts.pause.skipped++;
+        continue;
+      }
+      const after = now.places[owner]?.[player.episode];
+      const old = previous?.players.find((p) => p.id === player.id);
+      // An unmoved paused player must not overwrite a newer private place.
+      const moved = pauses.has(player.id) && old?.episode === player.episode &&
+        (old.state === 'playing' || old.positionMs !== player.positionMs);
+      const stable = old?.episode === player.episode &&
+        old.state !== 'playing' &&
+        old.positionMs === player.positionMs && !actions.length;
+      if (after && (moved || stable)) {
+        const before = previous?.places[owner]?.[player.episode] ?? after;
+        compare(
+          'pause',
+          owner,
+          player.episode,
+          before,
+          after,
+          moved
+            ? after.positionMs !== player.positionMs
+            : after.positionMs !== before.positionMs ||
+              after.isPlayed !== before.isPlayed,
+          ambiguous || browserPerson === owner ||
+            active.has(key(owner, player.episode)) ||
+            now.players.some((other) =>
+              other.id !== player.id &&
+              other.episode === player.episode && owners.get(other.id) === owner
+            ),
+        );
+      } else counts.pause.skipped++;
+    }
+    if (ambiguous) return findings;
+    previous = now;
+    actions.length = 0;
+    resets.clear();
+    pauses.clear();
+    restart = undefined;
+    return findings;
+  }
+  return {
+    action,
+    read,
+    counts,
+    disabled: {
+      backwards:
+        'withdrawn after two false alarms: natural replay and delayed Previous save',
+    },
+    restarting(signal: 'SIGTERM' | 'SIGKILL') {
+      restart = signal;
+    },
+  };
+}

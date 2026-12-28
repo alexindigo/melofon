@@ -1,6 +1,7 @@
 // The household session's checking logic; the session itself is run by hand.
 import { assertEquals } from '@std/assert';
 import {
+  consumedEntriesSurvive,
   createHolds,
   createRandom,
   diskExplains,
@@ -10,6 +11,7 @@ import {
   persistentLosses,
   playerConditions,
   type PlayerFacts,
+  processGrowth,
   readMark,
   restartLosses,
   type Saved,
@@ -332,6 +334,68 @@ Deno.test('household: growth ignores one odd sample', () => {
   assertEquals(growthPerHour([at(0, 5)]), 0);
 });
 
+Deno.test('household: consume retains a suffix, or an ordered shuffled part containing current', () => {
+  const old = { ...saved, isConsumeEnabled: true };
+  assertEquals(
+    consumedEntriesSurvive({ ...old, entries: [], current: null }, {
+      ...old,
+      entries: [],
+      current: null,
+    }),
+    true,
+  );
+  const now = (entries: string[], current: string | null = '2') => ({
+    ...old,
+    entries,
+    current,
+  });
+  assertEquals(consumedEntriesSurvive(old, now(['2', '3'])), true);
+  assertEquals(consumedEntriesSurvive(old, now(['3'], '3')), true);
+  for (
+    const changed of [now([]), now(['2']), now(['3', '2']), now(['2', '4'])]
+  ) {
+    assertEquals(
+      restartLosses([old], [changed], 9000, 3000).some((s) =>
+        s.includes('consumed entries')
+      ),
+      true,
+    );
+  }
+  const shuffled = { ...old, isShuffleEnabled: true };
+  assertEquals(consumedEntriesSurvive(shuffled, now(['1', '3'], '3')), true);
+  assertEquals(consumedEntriesSurvive(shuffled, now(['3', '1'], '3')), false);
+  assertEquals(consumedEntriesSurvive(shuffled, now(['1'], '2')), false);
+  assertEquals(consumedEntriesSurvive(shuffled, now([], null)), false);
+});
+
+Deno.test('household: growth uses at least three samples of one actual server process', () => {
+  const sample = (run: number, pid: number, hour: number, rssKiB: number) => ({
+    run,
+    pid,
+    atMs: hour * 3600000,
+    rssKiB,
+  });
+  const rows = [
+    sample(1, 10, 0, 100),
+    sample(1, 10, 1, 110),
+    sample(1, 10, 2, 120),
+    sample(2, 20, 3, 50),
+    sample(2, 20, 4, 50),
+    sample(3, 30, 5, 100),
+    sample(3, 31, 6, 100),
+    sample(3, 31, 7, 100),
+  ];
+  assertEquals(processGrowth(rows), [
+    { run: 1, pid: 10, samples: 3, growthPerHour: { rssKiB: 10 } },
+    { run: 2, pid: 20, samples: 2, growthPerHour: 'not measured' },
+    { run: 3, pid: 30, samples: 3, growthPerHour: 'not measured' },
+  ]);
+  assertEquals(processGrowth([]), []);
+  assertEquals(
+    processGrowth([rows[0], rows[0], rows[0]])[0].growthPerHour,
+    'not measured',
+  );
+});
 Deno.test('household: only a healthy host can accuse the server', () => {
   const sample = { serverSilentMs: 30_000, controlSilentMs: 10, lateMs: 5 };
   assertEquals(judgeProbe(sample, 20_000), 'frozen');

@@ -27,6 +27,7 @@ export function createHouseholdPodcasts(ports: {
   touch(id: string, intent?: 'play' | 'quiet' | 'unknown'): void;
   browsers(): Browsers;
   write(kind: string, facts: Record<string, unknown>): void;
+  qualifyPlace?(): Promise<void>;
 }) {
   const { api, playerId, world } = ports;
   const rowPath = (id: string) => `/podcast-episodes/${id}`;
@@ -143,8 +144,8 @@ export function createHouseholdPodcasts(ports: {
     if (!rows.length) return;
     const chosen = rows[0];
     const references = [
-      { kind: 'song', id: ports.songs[5] },
       { kind: 'episode', id: chosen.id },
+      { kind: 'song', id: ports.songs[5] },
       { kind: 'song', id: ports.songs[0] },
       { kind: 'episode', id: chosen.id },
     ];
@@ -215,6 +216,7 @@ export function createHouseholdPodcasts(ports: {
     });
     ports.touch(playerId, 'play');
     ports.write('podcast-speaker-heard', await heard(1));
+    await ports.qualifyPlace?.();
     await ports.restart('SIGKILL');
     ports.write('podcast-speaker-after-restart', await heard(1));
     const beforeDelete = await player();
@@ -243,6 +245,7 @@ export function createHouseholdPodcasts(ports: {
       'GET',
       `/podcasts/${ports.channelId}`,
     );
+    ports.write('podcast-browser-start', { episode: second.id });
     const browser = await Promise.all([
       ports.browsers().episodeAlone(podcast, await episode(second.id)),
       ports.wait(16000),

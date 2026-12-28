@@ -222,6 +222,27 @@ export function queueReferenceLosses(before: Saved, after: Saved): string[] {
   );
 }
 
+export function consumedEntriesSurvive(old: Saved, now: Saved) {
+  if (
+    old.current === now.current &&
+    JSON.stringify(old.entries) === JSON.stringify(now.entries)
+  ) return true;
+  if (!now.current || !now.entries.includes(now.current)) return false;
+  if (!old.isShuffleEnabled) {
+    const expected = old.entries.slice(
+      Math.max(0, old.entries.indexOf(old.current ?? '')),
+    );
+    const kept = expected.length - now.entries.length;
+    return kept >= 0 &&
+      JSON.stringify(expected.slice(kept)) === JSON.stringify(now.entries);
+  }
+  let index = -1;
+  return now.entries.every((entry) => {
+    index = old.entries.indexOf(entry, index + 1);
+    return index >= 0;
+  });
+}
+
 export function restartLosses(
   before: Saved[],
   after: Saved[],
@@ -254,8 +275,8 @@ export function restartLosses(
     const from = old.entries.indexOf(old.current ?? '');
     const moved = old.entries.indexOf(now.current ?? '');
     if (!old.isConsumeEnabled) same('entries');
-    else if (now.entries.some((entry) => !old.entries.includes(entry))) {
-      same('entries');
+    else if (!consumedEntriesSurvive(old, now)) {
+      lost.push(`player ${old.id} consumed entries lost or reordered`);
     }
     if (old.current === now.current) {
       if ((now.positionMs ?? 0) < (old.positionMs ?? 0) - toleranceMs) {
@@ -292,6 +313,43 @@ export function growthPerHour(samples: { atMs: number; value: number }[]) {
     : (slopes[middle - 1] + slopes[middle]) / 2;
 }
 
+export type ResourceSample = {
+  atMs: number;
+  run: number;
+  pid: number;
+  [name: string]: number;
+};
+/** Never interpolate across a process boundary or invent a missing estimate. */
+export function processGrowth(samples: ResourceSample[]) {
+  const runs = [...new Set(samples.map((s) => s.run))];
+  return runs.map((run) => {
+    const rows = samples.filter((s) => s.run === run);
+    const pid = rows[0].pid;
+    const comparable = new Set(rows.map((s) => s.atMs)).size >= 3 &&
+      rows.every((s) => s.pid === pid);
+    return {
+      run,
+      pid,
+      samples: rows.length,
+      growthPerHour: comparable
+        ? Object.fromEntries(
+          Object.keys(rows[0])
+            .filter((key) => !['atMs', 'run', 'pid'].includes(key))
+            .map((
+              key,
+            ) => [
+              key,
+              Math.round(
+                growthPerHour(
+                  rows.map((s) => ({ atMs: s.atMs, value: s[key] })),
+                ),
+              ),
+            ]),
+        )
+        : 'not measured',
+    };
+  });
+}
 export type ProbeSample = {
   /** Time since the server last answered. */
   serverSilentMs: number;

@@ -8,6 +8,7 @@ import type {
   Song,
 } from '../../web/src/protocol/types.ts';
 import { browserQueueFacts, waitForSavedPause } from './podcast-checks.ts';
+import { closeHousehold } from './lifecycle.ts';
 
 type Browser = Awaited<ReturnType<typeof chromium>>;
 const q = JSON.stringify;
@@ -50,33 +51,35 @@ async function json<T>(
 export async function createHouseholdBrowsers(root: string, songs: string[]) {
   await Deno.mkdir(root, { recursive: true });
   const ingress = browserIngress('http://127.0.0.1:8000', root);
-  await ingress.start();
   const pages: Browser[] = [];
+  const lists: string[] = [];
   try {
+    await ingress.start();
     for (const username of ['admin', 'friend']) {
       const page = await chromium();
       pages.push(page);
       await signIn(page, username);
     }
+    for (let i = 0; i < pages.length; i++) {
+      const { playlist } = await json<{ playlist: { id: string } }>(
+        pages[i],
+        '/playlists',
+        'POST',
+        {
+          name: `Browser ${i + 1} retained order`,
+          songIds: [songs[i], songs[i + 2], songs[i]],
+        },
+      );
+      lists.push(playlist.id);
+      await json(pages[i], `/songs/${songs[i]}/star`, 'PUT');
+    }
   } catch (error) {
-    for (const page of pages) await page.close();
-    await ingress.stop();
-    await ingress.waitForExit();
+    try {
+      await closeHousehold(pages, ingress);
+    } catch (cleanup) {
+      throw new AggregateError([error, cleanup], 'Browser setup failed');
+    }
     throw error;
-  }
-  const lists: string[] = [];
-  for (let i = 0; i < pages.length; i++) {
-    const { playlist } = await json<{ playlist: { id: string } }>(
-      pages[i],
-      '/playlists',
-      'POST',
-      {
-        name: `Browser ${i + 1} retained order`,
-        songIds: [songs[i], songs[i + 2], songs[i]],
-      },
-    );
-    lists.push(playlist.id);
-    await json(pages[i], `/songs/${songs[i]}/star`, 'PUT');
   }
   async function play(index: number) {
     const page = pages[index];
@@ -131,7 +134,14 @@ export async function createHouseholdBrowsers(root: string, songs: string[]) {
   }
   async function episodeAlone(podcast: Podcast, episode: Episode) {
     const page = pages[0];
-    await play(0);
+    // Reuse running audio; only start a queue if the earlier exercise has ended.
+    if (
+      await page.evaluate<boolean>(
+        `document.querySelector('audio')?.paused !== false`,
+      )
+    ) {
+      await play(0);
+    }
     const beforePause = await json<SavedQueueSnapshot>(page, '/me/queue');
     await page.click('.playback-bar button[aria-label="Pause"]');
     await page.poll(`document.querySelector('audio')?.paused`);
@@ -210,9 +220,7 @@ export async function createHouseholdBrowsers(root: string, songs: string[]) {
       );
     },
     async close() {
-      for (const page of pages) await page.close();
-      await ingress.stop();
-      await ingress.waitForExit();
+      await closeHousehold(pages, ingress);
     },
   };
 }

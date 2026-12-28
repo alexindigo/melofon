@@ -21,6 +21,26 @@ try {
   await startServer({
     async openStore(...args: unknown[]) {
       const store = await openStore(...args);
+      const save = store.podcastProgress.set;
+      store.podcastProgress.set = async (
+        user: string,
+        episode: string,
+        row: { positionMs: number },
+      ) => {
+        const path = Deno.env.get('HOUSEHOLD_PLACE_FAULT')!;
+        const fault = await Deno.readTextFile(path).then(
+          JSON.parse,
+          () => null,
+        );
+        if (fault) {
+          await Deno.remove(path);
+          console.log(`PLACE FAULT ${fault.mode}`);
+          if (fault.mode === 'drop') return row;
+          if (fault.mode === 'other') user = fault.other;
+          if (fault.mode === 'old') row = { ...row, positionMs: 0 };
+        }
+        return await save(user, episode, row);
+      };
       const read = store.catalog.identitySnapshot;
       store.catalog.identitySnapshot = async () => {
         while (

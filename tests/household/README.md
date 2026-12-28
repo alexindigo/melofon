@@ -65,6 +65,18 @@ plain Play is still resume, not a queue jump. Resource observations count
 the timers that actually exist; they assume no fixed idle polling cadence.
 HTTP readiness is distinct from startup scan completion.
 
+Defaults keep each scheduled server process for 20 minutes and take quiet
+resource samples every 5 minutes (first due at 2 minutes, plus a final sample).
+Existing quiet measurements use Pause, not Stop, before their unchanged
+settling/quiet windows, so saved-place comparisons observe actual pause saves.
+The documented 30-minute run can collect at least three samples in one process.
+`growthPerHour` reports one result per sampled process, with its PID and sample
+count; fewer than three samples, or changed PID, prints `"not measured"`.
+Recovery restarts can prevent a result; short runs or overriding
+`--restart-minutes` / `--quiet-minutes` can too. Processes are never mixed.
+Unexpected action checks and unknown API refusals are session problems;
+known moving-queue/unavailable-output refusals remain recorded attempts only.
+
 Receivers use sampled decoded presentation on measured wire clocks, not
 packet arrival. Browsers are separate headless Chromium processes and have
 muted physical output. Persistent-silence checks cannot rule out every short
@@ -84,5 +96,18 @@ In a real browser, an episode plays alone while the saved song queue remains
 unchanged. Natural episode end must restore that queue's song and paused
 position; Play must then resume it. Seeded actions also mix, download, delete
 and refresh episodes during the remaining session. No per-person podcast
-progress API is assumed: that coverage is deferred until the progress work
-lands.
+progress API is assumed by the original scenarios.
+
+Add `--place` to observe both people's saved episode places once a second.
+Its active rules and skipped comparisons are counted in `summary.json`;
+alarms retain the preceding actions in the trace and stop nothing.
+`--place-fault=drop`, `other` or `old` injects one server-side save fault
+at the existing speaker episode pause, for manual qualification only.
+Seeded mixed queues start with their downloaded episode so existing random
+pauses can exercise saved episode places; there are no extra pause scenes.
+The backwards-only rule was withdrawn after two false alarms (natural replay
+and a delayed Previous save), per the small-observer brief. Avoiding those
+would require tracking pending playback saves. `placeWatchDisabled` reports
+this explicitly; unrelated-person, restart and pause rules remain active.
+Pause comparisons skip players sharing one person's saved episode row: two
+different paused positions cannot both equal the last acknowledged save.
