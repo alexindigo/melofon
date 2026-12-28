@@ -687,7 +687,7 @@ export function createArtwork(library: Library, options: {
     changed(ids) {
       const players = ids.map(String);
       viewNotify?.emit(
-        ['queue', 'player'],
+        ['queue', 'player', 'nowPlaying'],
         { queue: players, player: players },
         'all',
       );

@@ -20,6 +20,7 @@ import { heldDiskServer } from './helpers/browser-held-disk-server.ts';
 import { wave } from './helpers/concurrent-playback.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import { reservePorts } from './helpers/ports.ts';
+import { writeBrowserProof } from './helpers/browser-proof.ts';
 
 type Page = Awaited<ReturnType<typeof chromium>> extends infer B
   ? B extends { openTab(): Promise<infer P> } ? P : never
@@ -214,10 +215,9 @@ Deno.test({
   let heldReads = false;
   const stops: (() => unknown)[] = [];
   const proof: Record<string, unknown>[] = [];
-  const receipt = Deno.env.get('PROOF8_RECEIPT') ??
-    `${Deno.env.get('TMPDIR') ?? root}/browser-proof8.json`;
+  const receipt = Deno.env.get('PROOF8_RECEIPT');
   function saveProof() {
-    Deno.writeTextFileSync(receipt, JSON.stringify(proof, null, 2) + '\n');
+    writeBrowserProof(receipt, proof);
   }
   function observeUnhandled(event: PromiseRejectionEvent | ErrorEvent) {
     const error = 'reason' in event ? event.reason : event.error;
@@ -729,10 +729,12 @@ Deno.test({
     saveProof();
     removeEventListener('unhandledrejection', observeUnhandled);
     removeEventListener('error', observeUnhandled);
-    console.log(`HELD-DISK RECEIPT ${receipt}`);
-    await Deno.copyFile(`${root}/server.log`, `${receipt}.server.log`).catch(
-      () => {},
-    );
+    if (receipt) {
+      console.log(`HELD-DISK RECEIPT ${receipt}`);
+      await Deno.copyFile(`${root}/server.log`, `${receipt}.server.log`).catch(
+        () => {},
+      );
+    }
     await cleanupBrowserFixture(
       root,
       ingress,

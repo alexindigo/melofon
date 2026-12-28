@@ -440,7 +440,7 @@ for (
       assertEquals((await t.read()).player.current.song.artwork, before);
       await t.artwork.idle?.();
       assertEquals(t.events, [{
-        types: ['queue', 'player'],
+        types: ['queue', 'player', 'nowPlaying'],
         keys: { queue: ['1'], player: ['1'] },
         audience: 'all',
       }]);
@@ -736,6 +736,98 @@ function observations() {
     },
   };
 }
+
+Deno.test('a remembered cover change refreshes the open household owner once in the same announcement', async () => {
+  const t = await fixture();
+  const changed = new Set<(changes: Invalidations) => void>();
+  const messages: string[][] = [];
+  let observing = false;
+  const events: Pick<EventBus, 'onChanged' | 'onReconnect'> = {
+    onChanged(fn) {
+      changed.add(fn);
+      return () => changed.delete(fn);
+    },
+    onReconnect: () => () => {},
+  };
+  const off = t.f.notify.subscribe((types, keys) => {
+    if (
+      observing &&
+      types.some((type) => ['queue', 'player', 'nowPlaying'].includes(type))
+    ) messages.push([...types]);
+    const projected = Object.fromEntries(
+      projectEvents(types, keys).map(
+        ({ collection, change }) => [collection, change],
+      ),
+    );
+    changed.forEach((listener) => listener(projected));
+  });
+  let reads = 0;
+  const api = createApiClient({
+    baseUri: `${t.f.origin}/`,
+    onUnauthorized() {
+      throw new Error('unexpected sign-out');
+    },
+    fetch(url, init) {
+      const target = new URL(url);
+      if (target.pathname.endsWith('/now-playing')) reads++;
+      const headers = new Headers(init.headers);
+      headers.set('Authorization', `Bearer ${t.credential}`);
+      headers.set('Origin', t.f.origin);
+      return t.f.request(target.pathname + target.search, { ...init, headers });
+    },
+  });
+  const observed = observations();
+  const household = createHousehold({ api, events, factory: observed.factory });
+  try {
+    await t.playback.queueAdd(t.songs);
+    await t.playback.play();
+    await t.warm();
+    await household.show(true);
+    await t.artwork.idle();
+    const before = household.state.entries[0];
+    assert(before.kind === 'song' && before.song.artwork);
+    t.events.length = 0;
+    observing = true;
+    await Deno.writeFile(t.cover, green);
+    await t.read();
+    await t.artwork.idle();
+    await outcome(observed.until(() => !household.state.loading));
+    assertEquals(
+      reads,
+      2,
+      'the open household view must refetch after the cover changes',
+    );
+    const after = household.state.entries[0];
+    assert(after.kind === 'song' && after.song.artwork);
+    assertNotEquals(after.song.artwork.version, before.song.artwork.version);
+    assertEquals(t.events.length, 1, 'one changed page makes one announcement');
+    assertEquals(messages, [['queue', 'player', 'nowPlaying']]);
+    assertEquals(
+      projectEvents(t.events[0].types, t.events[0].keys).map((row) =>
+        row.collection
+      ),
+      [
+        'queue',
+        'players',
+        'now-playing',
+      ],
+    );
+    await t.read();
+    await t.artwork.idle();
+    assertEquals(
+      reads,
+      2,
+      'the freshness check cannot create another refresh round',
+    );
+    assertEquals(t.events.length, 1);
+    assertEquals(messages.length, 1);
+  } finally {
+    off();
+    household.dispose();
+    api.advanceGeneration();
+    await t.close();
+  }
+});
 
 Deno.test('real web API/player/queue owners finish reads, volume and Next with covers while real aggregate and COMMIT stay open', async () => {
   const t = await fixture();
