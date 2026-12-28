@@ -253,6 +253,32 @@ Deno.test('a page of songs, albums or queue entries takes as many queries as a s
   }
 });
 
+Deno.test('24 artists read their pictures together', async () => {
+  const t = await setup();
+  try {
+    for (let n = 0; n < 24; n++) {
+      const artist = `Artist ${String(n).padStart(2, '0')}`;
+      await pictured(`${t.root}/${artist}/Album/song.mp3`, image(n), {
+        TPE1: artist,
+        TPE2: artist,
+        TALB: 'Album',
+      });
+    }
+    await scanLibrary(t.f.store);
+    await t.read('/artists?limit=100');
+    const short = await t.read('/artists?limit=8');
+    const long = await t.read('/artists?limit=24');
+    assertEquals([short.body.artists.length, long.body.artists.length], [
+      8,
+      24,
+    ]);
+    console.log(`artist statements: 8=${short.queries}, 24=${long.queries}`);
+    assertEquals(long.queries, short.queries);
+  } finally {
+    await t.close();
+  }
+});
+
 Deno.test('an authenticated request opens no transaction to read its session', async () => {
   const t = await setup();
   try {

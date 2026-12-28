@@ -202,6 +202,91 @@ Deno.test('replacing an accepted artist photo releases its previous hash claim',
   });
 });
 
+Deno.test('an accepted photo keeps its claim when its owner receives another proposal', async () => {
+  await setup(async (store) => {
+    const [owner, duplicate] = await store.candidates.addCandidates([
+      input({ entityType: 'artist', entityId: 'owner', imageHash: 'shared' }),
+      input({ entityType: 'artist', entityId: 'other', imageHash: 'shared' }),
+    ]);
+    await store.candidates.setState(owner.id, 'accepted');
+    // Before collision guarding, this duplicate could already be strong.
+    await rawSql(store).run(
+      `UPDATE candidates SET confidence = 'strong' WHERE id = '${duplicate.id}'`,
+    );
+    const [again] = await store.candidates.addCandidates([
+      input({
+        entityType: 'artist',
+        entityId: 'owner',
+        imageHash: 'shared',
+        source: 'another source',
+      }),
+    ]);
+    assertEquals(again.confidence, 'strong');
+    assertEquals(again.details.artistPhotoCollision, undefined);
+    assertEquals(
+      (await store.candidates.shownArtistPhotos(['owner', 'other']))
+        .get('owner')?.id,
+      owner.id,
+    );
+    assertEquals(
+      (await store.candidates.shownArtistPhotos(['other'])).size,
+      0,
+    );
+  });
+});
+
+Deno.test('shownArtistPhotos: accepted before suggested, and no picture suggested for two artists', async () => {
+  await setup(async (store) => {
+    const photo = async (
+      entityId: string,
+      imageHash: string,
+      foundAtMs: number,
+      state: 'open' | 'accepted' | 'rejected' = 'open',
+    ) => {
+      const [{ id }] = await store.candidates.addCandidates([
+        input({ entityType: 'artist', entityId, imageHash, foundAtMs }),
+      ]);
+      if (state !== 'open') await store.candidates.setState(id, state);
+      return id;
+    };
+    // Each of the two pictures belongs to one artist and is suggested to others.
+    const expected = {
+      accepted: await photo('accepted', 'one', 1, 'accepted'),
+      first: await photo('first', 'two', 1),
+      own: await photo('own', 'three', 1),
+    };
+    await photo('accepted', 'four', 9);
+    await photo('blocked by a decision', 'one', 2);
+    await photo('second', 'two', 0);
+    await photo('rejected', 'five', 1, 'rejected');
+    await rawSql(store).run(`UPDATE candidates SET confidence = 'strong'`);
+    await store.candidates.addCandidates([
+      input({ entityId: 'album', imageHash: 'three' }),
+    ]);
+
+    const ids = [
+      ...Object.keys(expected),
+      'blocked by a decision',
+      'second',
+      'rejected',
+      'album',
+      'unknown',
+    ];
+    const shown = await store.candidates.shownArtistPhotos(ids);
+    assertEquals(
+      Object.fromEntries([...shown].map(([id, photo]) => [id, photo.id])),
+      expected,
+    );
+    for (const id of ids) {
+      assertEquals(
+        (await store.candidates.shownArtistPhotos([id])).get(id),
+        shown.get(id),
+      );
+    }
+    assertEquals((await store.candidates.shownArtistPhotos([])).size, 0);
+  });
+});
+
 Deno.test('setState records decisions and clearing to open removes decision time', async () => {
   await setup(async (store) => {
     const [candidate] = await store.candidates.addCandidates([input()]);
