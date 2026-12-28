@@ -373,6 +373,7 @@ function mountApp(): void {
     reportError,
     read: podcasts.episode,
     download: (id, signal) => podcasts.download(id, true, signal),
+    remove: (id, signal) => podcasts.download(id, false, signal),
     capture() {
       const target = playback();
       if (!target.state.selectedId) return null;
@@ -381,12 +382,20 @@ function mountApp(): void {
           id: target.state.selectedId,
           play: (episode, podcast, signal, fresh) =>
             local.playEpisode(episode, podcast, signal, fresh),
+          startOver: local.startOverEpisode,
         };
       }
       const enqueue = target.captureQueueTarget();
+      const restart = players.captureEpisodeTarget((episode) =>
+        episodeProgress.mutate(episode, { positionMs: 0 })
+      );
       return enqueue
         ? {
           id: target.state.selectedId,
+          startOver: restart
+            ? (episode, _podcast, signal, ready) =>
+              restart(episode, signal, ready)
+            : undefined,
           play: (episode, _podcast, signal) =>
             enqueue([{ kind: 'episode', id: episode.id }], {
               where: 'next',
@@ -397,11 +406,9 @@ function mountApp(): void {
     },
   });
   const episodeActions = createEpisodeActions({
-    api,
     available: () => podcasts.canProgress() && !session.state.isSigningOut,
-    target: () => playback(),
     write: episodeProgress.mutate,
-    play: episodePlayback.play,
+    startOver: episodePlayback.startOver,
     reportError,
   });
   const mediaSession = createMediaSession(navigator.mediaSession, {

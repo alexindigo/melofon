@@ -1315,6 +1315,15 @@ async function progressBrowserFixture(
         window.progressTrace = [];
         window.progressSockets = [];
         window.progressClockSamples = [];
+        window.progressAudioStarts = [];
+        document.addEventListener('playing', event => {
+          if (event.target instanceof HTMLAudioElement) {
+            window.progressAudioStarts.push({
+              sequence:++window.progressSequence, source:event.target.currentSrc,
+              position:event.target.currentTime
+            });
+          }
+        }, true);
         let discoverySentLower = Date.now();
         const NativeSocket = window.WebSocket;
         window.WebSocket = class extends NativeSocket {
@@ -2374,9 +2383,33 @@ for (const mount of ['', prefix]) {
             body: null,
           }],
         );
-        await progressPause(page);
+        // A held zero followed by a newer Pause must not start the older episode.
+        await page.evaluate(
+          `window.holdProgressPath=${
+            q(`${api}/podcast-episodes/${episode.id}/progress`)
+          }; window.releaseProgressSave=null; window.progressAudioStarts=[]; window.progressRequests=[]`,
+        );
+        await click(
+          page,
+          '.episode-row:first-child button[aria-label^="Actions for"]',
+        );
+        await button(page, menu, 'Start over');
+        await page.poll(`typeof window.releaseProgressSave==='function'`);
+        await click(page, '.playback-bar button[aria-label="Pause"]');
+        await page.evaluate('window.releaseProgressSave()');
+        await page.poll(`window.progressRequests.some(r=>r.method==='PUT' &&
+          r.path===${q(`${api}/podcast-episodes/${episode.id}/progress`)} &&
+          r.body==='{"positionMs":0}' && r.consumed)`);
+        assertEquals(
+          await page.evaluate(`({
+          paused:document.querySelector('audio').paused,
+          title:document.querySelector('.playback-title').textContent,
+          starts:window.progressAudioStarts.length
+        })`),
+          { paused: true, title: other.title, starts: 0 },
+        );
         console.log(
-          'C2 consumer: current Start over seeks and plays from zero; noncurrent PUT0 precedes fresh Play and real audio near zero',
+          'C2 consumer: current Start over preserves occurrence; noncurrent zero precedes real audio; newer Pause withdraws held zero',
           mount || '/',
         );
       },
@@ -2435,7 +2468,11 @@ for (const mount of ['', prefix]) {
         await progressPlay(page, a, 22.123);
         await progressFrame(page, 24.123456);
         await progressPlay(page, b, 33.123);
-        await page.evaluate('window.progressRequests=[]');
+        await page.evaluate(
+          `window.progressRequests=[]; window.progressAudioStarts=[];
+          window.olderStartOverRead=fetch(${q(path)}).then(r=>r.json())`,
+        );
+        await page.evaluate('window.olderStartOverRead');
         await click(
           page,
           '.episode-row:first-child button[aria-label^="Actions for"]',
@@ -2443,31 +2480,62 @@ for (const mount of ['', prefix]) {
         await button(page, menu, 'Start over');
         assertEquals(
           await page.evaluate(
-            `window.progressRequests.filter(r=>r.path===${
-              q(path)
-            } || r.path===${q(path + '/progress')})`,
+            `window.progressRequests.filter(r=>r.method==='PUT' &&
+              r.path===${q(path + '/progress')})`,
           ),
           [],
           'manual zero waits behind the held write; Play cannot race its receipt',
+        );
+        assertEquals(
+          await page.evaluate(`({
+            source:new URL(document.querySelector('audio').currentSrc).pathname,
+            probed:window.progressRequests.some(r=>r.method==='HEAD' &&
+              r.path===${q(path + '/stream')})
+          })`),
+          { source: `${api}/podcast-episodes/${b.id}/stream`, probed: false },
+          'the held zero has not handed the older episode to actual audio',
         );
         await page.evaluate('window.releaseProgressSave()');
         await progressPlayResult(page, a, 0);
         assert(
           await page.evaluate(`document.querySelector('audio').currentTime<2`),
         );
-        assertEquals(
-          await page.evaluate(
-            `window.progressRequests.filter(r=>r.path===${
-              q(path)
-            } || r.path===${
-              q(path + '/progress')
-            }).map(r=>({method:r.method,body:r.body??null,status:r.status})).slice(0,2)`,
-          ),
-          [
-            { method: 'PUT', body: '{"positionMs":0}', status: 200 },
-            { method: 'GET', body: null, status: 200 },
-          ],
+        const causal = await page.evaluate<{
+          zero: { consumed: number; progress: { changedAtMs: number } };
+          read: {
+            sequence: number;
+            consumed: number;
+            progress: { changedAtMs: number; positionMs: number };
+          };
+          head: { sequence: number };
+          audio: { sequence: number; position: number };
+          older: { sequence: number };
+        }>(`(() => {
+          const requests=window.progressRequests;
+          const zero=requests.find(r=>r.path===${q(path + '/progress')} &&
+            r.method==='PUT' && r.body==='{"positionMs":0}' && r.status===200 && r.consumed);
+          const audio=window.progressAudioStarts.find(r=>new URL(r.source).pathname===${
+          q(path + '/stream')
+        });
+          const head=requests.find(r=>r.path===${q(path + '/stream')} &&
+            r.method==='HEAD' && r.sequence>zero.consumed && r.sequence<audio.sequence);
+          const read=requests.filter(r=>r.path===${
+          q(path)
+        } && r.method==='GET' &&
+            r.consumed<head.sequence).at(-1);
+          return {zero, read, head, audio, older:requests.find(r=>r.path===${
+          q(path)
+        } && r.method==='GET')};
+        })()`);
+        assert(causal.older.sequence < causal.zero.consumed);
+        assert(causal.zero.consumed < causal.read.sequence);
+        assert(causal.read.consumed < causal.head.sequence);
+        assert(causal.head.sequence < causal.audio.sequence);
+        assert(
+          causal.read.progress.changedAtMs >= causal.zero.progress.changedAtMs,
         );
+        assertEquals(causal.read.progress.positionMs, 0);
+        assert(causal.audio.position < 2);
         await progressPause(page);
         console.log(
           'C2 pending Start over consumer: old held and waiting browser places superseded by acknowledged PUT0 before fresh Play and real audio zero',

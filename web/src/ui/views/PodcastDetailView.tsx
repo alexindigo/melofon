@@ -41,12 +41,11 @@ function EpisodeRow(props: { episode: Episode; podcast: Podcast }) {
     const queue = status() !== 'downloading' && status() !== 'completed';
     setBusy(true);
     try {
-      await app.episodePlayback.cancelEpisode(props.episode.id);
-      await app.podcasts.download(
-        props.episode.id,
-        queue,
-        request.signal,
-      );
+      if (queue) {
+        await app.podcasts.download(props.episode.id, true, request.signal);
+      } else {
+        await app.episodePlayback.remove(props.episode.id, request.signal);
+      }
     } catch (error) {
       if (!request.signal.aborted) app.reportError(error);
     } finally {

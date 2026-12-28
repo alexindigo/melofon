@@ -11,11 +11,16 @@ import {
 } from '../web/src/client/playback-reporter.ts';
 import { createSavedQueue } from '../web/src/client/saved-queue.ts';
 import { createEpisodeProgress } from '../web/src/client/episode-progress.ts';
+import { createEpisodeActions } from '../web/src/client/episode-actions.ts';
+import { createEpisodePlayback } from '../web/src/client/episode-playback.ts';
+import { createPodcasts } from '../web/src/client/podcasts.ts';
 import { ApiError } from '../web/src/protocol/errors.ts';
 import type {
   Episode,
+  Me,
   Podcast,
   RadioStation,
+  Server,
   Song,
 } from '../web/src/protocol/types.ts';
 import { playbackChannels, playbackClock } from './helpers/local-playback.ts';
@@ -85,6 +90,7 @@ async function localQueueFixture(
     Promise.resolve({ ...song, id }),
   progressOptions?: {
     read?: (id: string, signal: AbortSignal) => Promise<Episode>;
+    publish?: Parameters<typeof createEpisodeProgress>[0]['publish'];
   },
 ) {
   const fixture = playbackFixture();
@@ -110,6 +116,7 @@ async function localQueueFixture(
   const progressReads: string[] = [];
   let progressReply = podcastEpisode;
   let holdProgress: ((request: Request) => void) | undefined;
+  let intentListener: ((id: string) => void) | undefined;
   const api = {
     ...fixture.api,
     get generation() {
@@ -167,6 +174,7 @@ async function localQueueFixture(
     enabled: () => !!progressOptions,
     active: () => true,
     clockOffsetMs: () => 0,
+    publish: progressOptions?.publish,
     revalidate: (id, signal) =>
       progressOptions?.read
         ? progressOptions.read(id, signal)
@@ -195,6 +203,7 @@ async function localQueueFixture(
     gainMode: () => 'off',
     random: () => 0,
     reportError,
+    onPlaybackIntent: (id) => intentListener?.(id),
     audio: {
       position: () => sample,
       load(url, position) {
@@ -230,6 +239,13 @@ async function localQueueFixture(
   await saved.start();
   return {
     local,
+    api,
+    progress,
+    events: fixture.events,
+    change: fixture.change,
+    onIntent(listener: (id: string) => void) {
+      intentListener = listener;
+    },
     target: local.target,
     clock,
     channel,
@@ -276,6 +292,9 @@ async function localQueueFixture(
     samplePosition(value: number) {
       sample = value;
     },
+    nativePause() {
+      playing = false;
+    },
     writeOnce(intercept: NonNullable<typeof interceptWrite>) {
       interceptWrite = intercept;
     },
@@ -307,6 +326,752 @@ async function localQueueFixture(
   };
 }
 
+function restartActions(f: Awaited<ReturnType<typeof localQueueFixture>>) {
+  return createEpisodeActions({
+    available: () => true,
+    write: f.progress.mutate,
+    startOver: f.local.startOverEpisode,
+    reportError(error) {
+      throw error;
+    },
+  });
+}
+
+for (const boundary of ['removal', 'download', 'zero', 'progress'] as const) {
+  for (const command of ['pause', 'next'] as const) {
+    Deno.test(`reduction local Start over ${boundary} leaves current music free for ${command}`, async () => {
+      const held = Promise.withResolvers<void>();
+      const deleted = Promise.withResolvers<void>();
+      let waiting = false;
+      let downloading = false;
+      let downloaded = false;
+      const f = await localQueueFixture(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          read: async (id) => {
+            if (boundary === 'progress') {
+              waiting = true;
+              await held.promise;
+            }
+            return { ...podcastEpisode, id };
+          },
+        },
+      );
+      const owner = createEpisodePlayback({
+        events: f.events,
+        capture: () => ({
+          id: 'this-browser',
+          play: f.local.playEpisode,
+          startOver: f.local.startOverEpisode,
+        }),
+        remove: () => {
+          waiting = true;
+          return boundary === 'download' ? deleted.promise : held.promise;
+        },
+        download: async () => {
+          waiting = true;
+          downloading = true;
+          await held.promise;
+          downloaded = true;
+        },
+        read: () =>
+          Promise.resolve(
+            downloaded ? podcastEpisode : {
+              ...podcastEpisode,
+              status: 'deleted',
+              streamUrl: null,
+            },
+          ),
+        reportError(error) {
+          throw error;
+        },
+      });
+      f.onIntent(owner.cancelPlayer);
+      const music = f.target.command('play');
+      f.clock.tick(150);
+      await music;
+      const original = f.audioUrl;
+      const removal = boundary === 'removal' || boundary === 'download'
+        ? owner.remove(podcastEpisode.id, new AbortController().signal)
+        : Promise.resolve();
+      if (boundary === 'zero') {
+        f.holdProgress((request) => {
+          waiting = true;
+          void held.promise.then(() =>
+            request.reply({
+              progress: { positionMs: 0, isPlayed: false, changedAtMs: 100 },
+            })
+          );
+        });
+      }
+      const starting = owner.startOver(
+        podcastEpisode,
+        show,
+        new AbortController().signal,
+      );
+      for (let i = 0; i < 16; i++) await settled();
+      assertEquals(waiting, true);
+      assertEquals(f.target.state.busy, false);
+      assertEquals(f.playing, true);
+      if (boundary === 'download') {
+        assertEquals(downloading, false, 'replacement waits for removal');
+        assertEquals(f.audioUrl, original);
+        deleted.resolve();
+        await removal;
+        for (let i = 0; i < 16; i++) await settled();
+        assertEquals(downloading, true);
+        assertEquals(downloaded, false);
+        assertEquals(f.target.state.busy, false);
+        assertEquals(f.playing, true);
+        assertEquals(f.audioUrl, original);
+      }
+      await f.target.command(command);
+      assertEquals(
+        f.target.state.player?.state,
+        command === 'pause' ? 'paused' : 'playing',
+      );
+      assertEquals(f.currentIndex, command === 'pause' ? 0 : 1);
+      held.resolve();
+      await finishEpisodeCommand(
+        f,
+        Promise.all([removal, starting]).then(() => {}),
+      );
+      assertEquals(f.target.state.player?.current?.kind, 'song');
+      assertEquals(f.seeks, []);
+      assertEquals(f.audioUrl === original, command === 'pause');
+      owner.dispose();
+      f.dispose();
+    });
+  }
+}
+
+async function finishEpisodeCommand(
+  f: Awaited<ReturnType<typeof localQueueFixture>>,
+  command: Promise<void>,
+) {
+  // Flush promise continuations, then settle the existing audio election.
+  for (let i = 0; i < 12; i++) await settled();
+  f.clock.tick(150);
+  await command;
+}
+
+for (const command of ['next', 'previous', 'seek'] as const) {
+  Deno.test(`reduction local ordered ${command} waits for an occupied transport`, async () => {
+    const f = await localQueueFixture();
+    f.publishQueue(['a', 'b', 'c'], 1);
+    for (let i = 0; i < 8; i++) await settled();
+    const head = f.holdHead();
+    const first = f.target.command('play');
+    f.clock.tick(150);
+    const held = await head;
+    assertEquals(f.target.state.busy, true);
+    const second = command === 'seek'
+      ? f.target.seek(5000)
+      : f.target.command(command);
+    await settled();
+    assertEquals(f.currentIndex, 1);
+    assertEquals(f.target.position(f.clock.now()), 0);
+    held.reply(undefined, { 'Accept-Ranges': 'bytes' });
+    await finishEpisodeCommand(f, Promise.all([first, second]).then(() => {}));
+    assertEquals(
+      f.currentIndex,
+      command === 'next' ? 2 : command === 'previous' ? 0 : 1,
+    );
+    if (command === 'seek') {
+      assertEquals(f.target.position(f.clock.now()), 5000);
+    }
+    f.dispose();
+  });
+}
+
+for (const current of [false, true]) {
+  Deno.test(`reduction local ${current ? 'live' : 'new'} episode readiness yields to Pause without later audio`, async () => {
+    const f = await localQueueFixture(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {},
+    );
+    await startLocalEpisode(
+      f,
+      current ? podcastEpisode : { ...podcastEpisode, id: 'outgoing' },
+    );
+    f.samplePosition(12000);
+    const original = f.audioUrl;
+    const ready = Promise.withResolvers<{ episode: Episode; fresh: boolean }>();
+    const starting = f.local.startOverEpisode(
+      podcastEpisode,
+      show,
+      undefined,
+      () => ready.promise,
+    );
+    for (let i = 0; i < 12; i++) await settled();
+    assertEquals(f.target.state.busy, false);
+    await f.target.command('pause');
+    ready.resolve({ episode: podcastEpisode, fresh: true });
+    await starting;
+    assertEquals(f.playing, false);
+    assertEquals(f.target.state.player?.state, 'paused');
+    assertEquals(f.audioUrl, original);
+    assertEquals(f.seeks, []);
+    assertEquals(f.target.position(f.clock.now()), 12000);
+    f.dispose();
+  });
+}
+
+for (const event of ['ended', 'error'] as const) {
+  Deno.test(`short read lifetime preserves existing ${event} during held readiness`, async () => {
+    const errors: unknown[] = [];
+    const f = await localQueueFixture(
+      undefined,
+      undefined,
+      (error) => errors.push(error),
+      undefined,
+      {},
+    );
+    await startLocalEpisode(f, { ...podcastEpisode, id: 'outgoing' });
+    f.samplePosition(12000);
+    const ready = Promise.withResolvers<{ episode: Episode; fresh: boolean }>();
+    let waiting = false;
+    const starting = f.local.startOverEpisode(
+      podcastEpisode,
+      show,
+      undefined,
+      () => {
+        waiting = true;
+        return ready.promise;
+      },
+    );
+    for (let i = 0; i < 12; i++) await settled();
+    assertEquals(waiting, true);
+    assertEquals(f.target.state.busy, false);
+    f.audioEvent(event);
+    await settled();
+    assertEquals(f.target.state.player?.state, 'stopped');
+    assertEquals(f.playing, false);
+    assertEquals(errors.length, event === 'error' ? 1 : 0);
+    const expected = [
+      { positionMs: 0 },
+      event === 'ended' ? { isPlayed: true } : { positionMs: 12000 },
+    ];
+    assertEquals(f.progressWrites.map((write) => write.body), expected);
+    ready.resolve({ episode: podcastEpisode, fresh: true });
+    await finishEpisodeCommand(f, starting);
+    assertEquals(f.audioUrl, undefined);
+    assertEquals(f.target.state.player?.state, 'stopped');
+    assertEquals(f.seeks, []);
+    assertEquals(f.progressWrites.map((write) => write.body), expected);
+    f.dispose();
+  });
+}
+
+Deno.test('Start over replaces preparation instead of dropping the current episode restart', async () => {
+  const held = Promise.withResolvers<Episode>();
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      read: (id) =>
+        id === 'busy-B' ? held.promise : Promise.resolve(podcastEpisode),
+    },
+  );
+  const actions = restartActions(f);
+  await startLocalEpisode(f);
+  f.samplePosition(12000);
+  const older = f.local.playEpisode({ ...podcastEpisode, id: 'busy-B' }, show);
+  await settled();
+  assertEquals(f.target.state.busy, false);
+  const restart = actions.startOver(podcastEpisode, show);
+  await settled();
+  held.resolve({ ...podcastEpisode, id: 'busy-B' });
+  await settled();
+  f.clock.tick(150);
+  await Promise.all([older, restart]);
+  assertEquals(f.target.state.player?.current?.kind, 'episode');
+  assertEquals(
+    f.target.state.player?.current?.entryId,
+    `episode-${podcastEpisode.id}`,
+  );
+  assertEquals(f.target.position(f.clock.now()), 0);
+  f.local.reset();
+});
+
+for (const newer of ['pause', 'play'] as const) {
+  Deno.test(`Start over held zero cannot override newer ${newer}`, async () => {
+    const f = await localQueueFixture(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {},
+    );
+    const actions = restartActions(f);
+    await startLocalEpisode(f, { ...podcastEpisode, id: 'current-C' });
+    const held = Promise.withResolvers<void>();
+    f.holdProgress((request) => {
+      void held.promise.then(() =>
+        request.reply({
+          progress: { positionMs: 0, isPlayed: false, changedAtMs: 100 },
+        })
+      );
+    });
+    const restart = actions.startOver(podcastEpisode, show);
+    await settled();
+    const replacement = newer === 'pause'
+      ? f.target.command('pause')
+      : f.local.playEpisode({ ...podcastEpisode, id: 'newer-D' }, show);
+    held.resolve();
+    await finishEpisodeCommand(
+      f,
+      Promise.all([restart, replacement]).then(() => {}),
+    );
+    assertEquals(
+      f.target.state.player?.current?.entryId,
+      newer === 'pause' ? 'episode-current-C' : 'episode-newer-D',
+    );
+    assertEquals(
+      f.target.state.player?.state,
+      newer === 'pause' ? 'paused' : 'playing',
+    );
+    f.local.reset();
+  });
+}
+
+Deno.test('Start over stopped retained episode prepares zero rather than resuming its failed position', async () => {
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    () => {},
+    undefined,
+    {},
+  );
+  const actions = restartActions(f);
+  await startLocalEpisode(f);
+  f.samplePosition(12000);
+  f.audioEvent('error');
+  assertEquals(f.target.state.player?.state, 'stopped');
+  const restarting = actions.startOver(podcastEpisode, show);
+  await finishEpisodeCommand(f, restarting);
+  assertEquals(f.target.position(f.clock.now()), 0);
+  assertEquals(f.target.state.player?.state, 'playing');
+  f.local.reset();
+});
+
+Deno.test('Start over fresh preparation cannot be decided by an older held progress read', async () => {
+  const older = Promise.withResolvers<Episode>();
+  let reads = 0;
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      read: () =>
+        ++reads === 1 ? older.promise : Promise.resolve({
+          ...podcastEpisode,
+          progress: { positionMs: 0, isPlayed: false, changedAtMs: 100 },
+        }),
+    },
+  );
+  const stale = f.progress.prepare(
+    podcastEpisode,
+    new AbortController().signal,
+  );
+  const restarting = restartActions(f).startOver(podcastEpisode, show);
+  await finishEpisodeCommand(f, restarting);
+  assertEquals(reads, 2);
+  assertEquals(f.target.position(f.clock.now()), 0);
+  older.resolve({
+    ...podcastEpisode,
+    progress: { positionMs: 44000, isPlayed: false, changedAtMs: 1 },
+  });
+  await stale;
+  assertEquals(f.target.position(f.clock.now()), 0);
+  f.local.reset();
+});
+
+Deno.test('Start over real podcast shared refresh cannot supply Play preparation after zero receipt', async () => {
+  const io = playbackFixture();
+  const podcasts = createPodcasts({
+    ...io,
+    account: () => ({ id: 'person' }) as Me,
+    server: () => ({ api: { features: ['podcast-progress'] } }) as Server,
+  });
+  const path = `/podcast-episodes/${podcastEpisode.id}`;
+  const visible = podcasts.openEpisode(podcastEpisode.id);
+  const older = io.take(path);
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      read: podcasts.episode,
+      publish: podcasts.publishProgress,
+    },
+  );
+  f.holdProgress((request) =>
+    request.reply({
+      progress: { positionMs: 0, isPlayed: false, changedAtMs: f.clock.now() },
+    })
+  );
+  const selecting = restartActions(f).startOver(podcastEpisode, show);
+  for (let i = 0; i < 10; i++) await settled();
+  assertEquals(f.progressWrites[0].body, { positionMs: 0 });
+  const fresh = io.take(path);
+  assertEquals(older.options.signal?.aborted, false);
+  assertEquals(
+    io.calls,
+    [],
+    'Play owns a new direct point read, not the older shared read',
+  );
+  fresh.reply({
+    episode: {
+      ...podcastEpisode,
+      progress: { positionMs: 0, isPlayed: false, changedAtMs: f.clock.now() },
+    },
+  });
+  await finishEpisodeCommand(f, selecting);
+  assertEquals(f.target.position(f.clock.now()), 0);
+  assertEquals(f.playing, true);
+  const published = Promise.withResolvers<void>();
+  const unwatch = visible.subscribeData((data) => {
+    if (data) published.resolve();
+  });
+  older.reply({
+    episode: {
+      ...podcastEpisode,
+      progress: { positionMs: 44000, isPlayed: false, changedAtMs: 1 },
+    },
+  });
+  await published.promise;
+  unwatch();
+  assertEquals(f.target.position(f.clock.now()), 0);
+  assertEquals(visible.state.data?.progress?.positionMs, 0);
+  visible.dispose();
+  f.local.reset();
+});
+
+for (const state of ['playing', 'paused'] as const) {
+  Deno.test(`Start over preserves the ${state} occurrence and checkpoints its actual zero seek`, async () => {
+    const f = await localQueueFixture(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {},
+    );
+    await startLocalEpisode(f);
+    f.samplePosition(12000);
+    if (state === 'paused') await f.target.command('pause');
+    const entry = f.target.state.player?.current?.entryId;
+    const reads = f.progressReads.length;
+    await finishEpisodeCommand(
+      f,
+      restartActions(f).startOver(podcastEpisode, show),
+    );
+    assertEquals(f.target.state.player?.current?.entryId, entry);
+    assertEquals(f.target.state.player?.state, 'playing');
+    assertEquals(f.target.position(f.clock.now()), 0);
+    assertEquals(f.progressReads.length, reads);
+    assertEquals(f.progressWrites.at(-1)?.body, { positionMs: 0 });
+    f.local.reset();
+  });
+}
+
+Deno.test('Start over zero lifetime is withdrawn by a newer download-first Play without self-cancelling admission', async () => {
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {},
+  );
+  const zero = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  const owner = createEpisodePlayback({
+    events: f.events,
+    capture: () => ({
+      id: 'this-browser',
+      play: f.local.playEpisode,
+      startOver: f.local.startOverEpisode,
+    }),
+    download: () => ready.promise,
+    read: (id) => Promise.resolve({ ...podcastEpisode, id }),
+    reportError(error) {
+      throw error;
+    },
+  });
+  f.onIntent(owner.cancelPlayer);
+  await startLocalEpisode(f, { ...podcastEpisode, id: 'outgoing' });
+  f.holdProgress((request) => {
+    void zero.promise.then(() =>
+      request.reply({
+        progress: { changedAtMs: 100, positionMs: 0, isPlayed: false },
+      })
+    );
+  });
+  const restarting = owner.startOver(
+    podcastEpisode,
+    show,
+    new AbortController().signal,
+  );
+  const newer = owner.play({
+    ...podcastEpisode,
+    id: 'download',
+    streamUrl: null,
+    status: 'new',
+  }, show);
+  zero.resolve();
+  await restarting;
+  assertEquals(f.target.state.player?.current?.entryId, 'episode-outgoing');
+  ready.resolve();
+  await finishEpisodeCommand(f, newer);
+  assertEquals(f.target.state.player?.current?.entryId, 'episode-download');
+  // Its own notification on both handoffs must not cancel the admitted command.
+  await finishEpisodeCommand(
+    f,
+    owner.startOver(podcastEpisode, show, new AbortController().signal),
+  );
+  assertEquals(f.target.state.player?.current?.entryId, 'episode-episode');
+  assertEquals(f.target.position(f.clock.now()), 0);
+  owner.dispose();
+  f.local.reset();
+});
+
+for (const current of [false, true]) {
+  Deno.test(`Start over removal readiness reaches fresh actual audio for ${current ? 'current' : 'noncurrent'} episode`, async () => {
+    let replaced = false;
+    let downloaded = false;
+    const fresh = () => ({ ...podcastEpisode, streamUrl: '/replacement-copy' });
+    const f = await localQueueFixture(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        read: () => Promise.resolve(replaced ? fresh() : podcastEpisode),
+      },
+    );
+    const deleted = Promise.withResolvers<void>();
+    const owner = createEpisodePlayback({
+      events: f.events,
+      capture: () => ({
+        id: 'this-browser',
+        play: f.local.playEpisode,
+        startOver: f.local.startOverEpisode,
+      }),
+      remove: () => deleted.promise,
+      download() {
+        downloaded = true;
+        return Promise.resolve();
+      },
+      read: () =>
+        Promise.resolve(
+          downloaded ? fresh() : {
+            ...podcastEpisode,
+            streamUrl: null,
+            status: 'deleted',
+          },
+        ),
+      reportError(error) {
+        throw error;
+      },
+    });
+    f.onIntent(owner.cancelPlayer);
+    if (current) {
+      await startLocalEpisode(f);
+      await f.target.command('pause');
+    }
+    const removal = owner.remove(
+      podcastEpisode.id,
+      new AbortController().signal,
+    );
+    const starting = owner.startOver(
+      podcastEpisode,
+      show,
+      new AbortController().signal,
+    );
+    for (let i = 0; i < 8; i++) await settled();
+    assertEquals(f.target.state.player?.state, current ? 'paused' : 'stopped');
+    assertEquals(f.target.state.busy, false);
+    replaced = true;
+    deleted.resolve();
+    await finishEpisodeCommand(
+      f,
+      Promise.all([removal, starting]).then(() => {}),
+    );
+    assertEquals(downloaded, true);
+    assertEquals(
+      new URL(f.audioUrl!).pathname,
+      '/music/api/v1/replacement-copy',
+    );
+    assertEquals(f.target.position(f.clock.now()), 0);
+    owner.dispose();
+    f.local.reset();
+  });
+}
+
+for (const command of ['play', 'startOver'] as const) {
+  Deno.test(`episode removal withdraws ${command} even after handoff into held player preparation`, async () => {
+    const held = Promise.withResolvers<Episode>();
+    let reads = 0;
+    const f = await localQueueFixture(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        read: () => {
+          reads++;
+          return held.promise;
+        },
+      },
+    );
+    let removed = false;
+    const owner = createEpisodePlayback({
+      events: f.events,
+      capture: () => ({
+        id: 'this-browser',
+        play: f.local.playEpisode,
+        startOver: f.local.startOverEpisode,
+      }),
+      download: () => Promise.resolve(),
+      remove: () => {
+        removed = true;
+        return Promise.resolve();
+      },
+      read: () => Promise.resolve(podcastEpisode),
+      reportError(error) {
+        throw error;
+      },
+    });
+    f.onIntent(owner.cancelPlayer);
+    const selecting = command === 'play'
+      ? owner.play(podcastEpisode, show)
+      : owner.startOver(podcastEpisode, show, new AbortController().signal);
+    for (let i = 0; i < 10; i++) await settled();
+    assertEquals(reads, 1);
+    await owner.remove(podcastEpisode.id, new AbortController().signal);
+    assertEquals(removed, true);
+    held.resolve(podcastEpisode);
+    await finishEpisodeCommand(f, selecting);
+    assertEquals(f.audioUrl, undefined);
+    assertEquals(f.target.state.player?.state, 'stopped');
+    owner.dispose();
+    f.local.reset();
+  });
+}
+
+Deno.test('Start over target-mode abort cancels its stream probe and releases starting audio without resetting the player', async () => {
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {},
+  );
+  const actions = restartActions(f);
+  const head = f.holdHead();
+  const starting = actions.startOver(podcastEpisode, show);
+  for (let i = 0; i < 12; i++) await settled();
+  f.clock.tick(150);
+  const request = await head;
+  assertEquals(f.target.state.player?.state, 'starting');
+  actions.reset();
+  assertEquals(request.options.signal?.aborted, true);
+  assertEquals(f.playing, false);
+  assertEquals(f.target.state.player?.state, 'stopped');
+  request.reply(undefined, { 'Accept-Ranges': 'bytes' });
+  await starting;
+  assertEquals(f.audioUrl, undefined);
+  await startLocalEpisode(f);
+  assertEquals(f.playing, true, 'a subsequent selection can acquire audio');
+  f.local.reset();
+});
+
+for (const boundary of ['zero', 'read'] as const) {
+  for (
+    const change of [
+      'pause',
+      'play',
+      'seek',
+      'session',
+      'target-mode',
+      'pagehide',
+    ] as const
+  ) {
+    Deno.test(`Start over held ${boundary} cannot continue after ${change}`, async () => {
+      const held = Promise.withResolvers<Episode>();
+      let blocked = false;
+      const f = await localQueueFixture(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          read: (id) =>
+            blocked && id === podcastEpisode.id
+              ? held.promise
+              : Promise.resolve({ ...podcastEpisode, id }),
+        },
+      );
+      await startLocalEpisode(f, { ...podcastEpisode, id: 'outgoing' });
+      const actions = restartActions(f);
+      const zero = Promise.withResolvers<void>();
+      if (boundary === 'zero') {
+        f.holdProgress((request) => {
+          void zero.promise.then(() =>
+            request.reply({
+              progress: { changedAtMs: 100, positionMs: 0, isPlayed: false },
+            })
+          );
+        });
+      } else blocked = true;
+      const restarting = actions.startOver(podcastEpisode, show);
+      for (let i = 0; i < 8; i++) await settled();
+      let replacement: Promise<unknown> = Promise.resolve();
+      if (change === 'pause') replacement = f.target.command('pause');
+      if (change === 'seek') replacement = f.target.seek(5000);
+      if (change === 'play') {
+        replacement = f.local.playEpisode(
+          { ...podcastEpisode, id: 'newer' },
+          show,
+        );
+      }
+      if (change === 'session') f.api.advanceGeneration();
+      if (change === 'target-mode') actions.reset();
+      if (change === 'pagehide') {
+        actions.reset();
+        replacement = f.local.pageHide();
+      }
+      zero.resolve();
+      held.resolve({
+        ...podcastEpisode,
+        progress: { changedAtMs: 100, positionMs: 0, isPlayed: false },
+      });
+      await finishEpisodeCommand(
+        f,
+        Promise.all([restarting, replacement]).then(() => {}),
+      );
+      assertEquals(
+        f.target.state.player?.current?.entryId,
+        change === 'play' ? 'episode-newer' : 'episode-outgoing',
+      );
+      if (change === 'pause') {
+        assertEquals(f.target.state.player?.state, 'paused');
+      }
+      f.local.reset();
+    });
+  }
+}
+
 const podcastEpisode = {
   id: 'episode',
   podcastId: 'show',
@@ -330,6 +1095,118 @@ async function startLocalEpisode(
   f.clock.tick(150);
   await play;
 }
+
+for (const moved of [false, true]) {
+  Deno.test(`reduction idle system pause without observation saves ${moved ? 'one real movement' : 'no unchanged sample'}`, async () => {
+    const f = await localQueueFixture(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {},
+    );
+    try {
+      await startLocalEpisode(f);
+      f.samplePosition(5000);
+      f.local.pageHidden();
+      await settled();
+      assertEquals(f.progressWrites.map((w) => w.body), [{ positionMs: 5000 }]);
+      if (moved) f.samplePosition(6056);
+      f.nativePause();
+      f.progress.observe('episode', {
+        positionMs: 62000,
+        changedAtMs: 2000,
+        isPlayed: false,
+      });
+      assertEquals(f.playing, false);
+      assertEquals(f.target.state.player?.state, 'playing');
+      f.clock.tick(15000);
+      await settled();
+      const expected = moved
+        ? [{ positionMs: 5000 }, { positionMs: 6056 }]
+        : [{ positionMs: 5000 }];
+      assertEquals(f.progressWrites.map((w) => w.body), expected);
+      f.local.pageHidden();
+      await settled();
+      assertEquals(f.progressWrites.map((w) => w.body), expected);
+      assertEquals(f.target.state.player?.state, 'playing');
+      await f.local.pageHide();
+      assertEquals(f.progressWrites.map((w) => w.body), expected);
+    } finally {
+      f.dispose();
+    }
+  });
+}
+
+for (
+  const boundary of ['end', 'error', 'focus', 'source', 'reset', 'generation']
+) {
+  Deno.test(`idle ${boundary} retires movement before hidden and close`, async () => {
+    const failures: unknown[] = [];
+    const f = await localQueueFixture(
+      undefined,
+      undefined,
+      (error) => failures.push(error),
+      undefined,
+      {},
+    );
+    try {
+      await startLocalEpisode(f);
+      f.samplePosition(6056);
+      if (boundary === 'end') {
+        f.audioEvent('ended');
+      } else if (boundary === 'error') {
+        f.audioEvent('error');
+      } else if (boundary === 'focus') {
+        const peer = f.channel();
+        peer.post({ kind: 'held', id: '0' });
+        await settled();
+        peer.close();
+      } else if (boundary === 'source') {
+        await f.local.playStation(station);
+      } else if (boundary === 'reset') f.local.reset();
+      else f.api.advanceGeneration();
+      await settled();
+      const expected = boundary === 'end'
+        ? [{ isPlayed: true }]
+        : boundary === 'reset' || boundary === 'generation'
+        ? []
+        : [{ positionMs: 6056 }];
+      assertEquals(f.progressWrites.map((w) => w.body), expected);
+      f.samplePosition(6106);
+      f.local.pageHidden();
+      await f.local.pageHide();
+      assertEquals(f.progressWrites.map((w) => w.body), expected);
+      assertEquals(failures.length, boundary === 'error' ? 1 : 0);
+    } finally {
+      f.dispose();
+    }
+  });
+}
+
+Deno.test('idle Start over zero survives later paused native clock drift', async () => {
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {},
+  );
+  try {
+    await startLocalEpisode(f);
+    await f.target.command('pause');
+    const restarting = f.local.startOverEpisode(podcastEpisode, show);
+    await finishEpisodeCommand(f, restarting);
+    await f.target.command('pause');
+    await settled();
+    f.samplePosition(50);
+    f.local.pageHidden();
+    await f.local.pageHide();
+    assertEquals(f.progressWrites.map((w) => w.body), [{ positionMs: 0 }]);
+  } finally {
+    f.dispose();
+  }
+});
 
 Deno.test('progress playback reads a downloaded new selection once and keeps same-current live pause/Play', async () => {
   const f = await localQueueFixture(

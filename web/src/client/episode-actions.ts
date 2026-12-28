@@ -1,6 +1,5 @@
 import type { PlaybackTarget } from '../protocol/playback.ts';
 import type { Episode, Podcast } from '../protocol/types.ts';
-import type { ApiClient } from './api.ts';
 import { durationText } from './library-display.ts';
 
 export interface EpisodeMenuOptions {
@@ -51,17 +50,19 @@ export function episodeMenuPolicy(
 }
 
 export function createEpisodeActions(ports: {
-  api: Pick<ApiClient, 'generation'>;
   available(): boolean;
-  target(): Pick<PlaybackTarget, 'kind' | 'state' | 'seek' | 'command'>;
   write(
     episode: Episode,
     body: { positionMs: number } | { isPlayed: boolean },
   ): Promise<unknown>;
-  play(episode: Episode, podcast: Pick<Podcast, 'id' | 'title'>): Promise<void>;
+  startOver(
+    episode: Episode,
+    podcast: Pick<Podcast, 'id' | 'title'>,
+    signal: AbortSignal,
+  ): Promise<void>;
   reportError(error: unknown): void;
 }) {
-  let lifetime = 0;
+  let lifetime = new AbortController();
   function admitted() {
     if (!ports.available()) {
       throw new Error('Podcast management is unavailable.');
@@ -69,39 +70,14 @@ export function createEpisodeActions(ports: {
   }
   function context() {
     admitted();
-    const at = lifetime;
-    const generation = ports.api.generation;
-    return () =>
-      at === lifetime && generation === ports.api.generation &&
-      ports.available();
+    return lifetime.signal;
   }
   async function startOver(
     episode: Episode,
     podcast: Pick<Podcast, 'id' | 'title'>,
   ) {
     try {
-      const active = context();
-      const target = ports.target();
-      const id = target.state.selectedId;
-      if (!id) throw new Error('Choose an available player first.');
-      const applies = () =>
-        active() && ports.target() === target &&
-        target.state.selectedId === id;
-      const current = target.state.player?.current;
-      const state = target.state.player?.state;
-      if (
-        current?.kind === 'episode' && current.episode.id === episode.id &&
-        (state === 'playing' || state === 'paused')
-      ) {
-        const entryId = current.entryId;
-        await target.seek(0);
-        if (applies() && target.state.player?.current?.entryId === entryId) {
-          await target.command('play');
-        }
-      } else {
-        await ports.write(episode, { positionMs: 0 });
-        if (applies()) await ports.play(episode, podcast);
-      }
+      await ports.startOver(episode, podcast, context());
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'AbortError')) {
         ports.reportError(error);
@@ -122,7 +98,8 @@ export function createEpisodeActions(ports: {
     startOver,
     mark,
     reset() {
-      lifetime++;
+      lifetime.abort();
+      lifetime = new AbortController();
     },
   };
 }

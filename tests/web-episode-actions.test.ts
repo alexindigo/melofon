@@ -5,7 +5,6 @@ import {
   episodePlayDisabled,
   episodeProgressText,
 } from '../web/src/client/episode-actions.ts';
-import type { PlaybackTarget } from '../web/src/protocol/playback.ts';
 import type { Episode, Podcast } from '../web/src/protocol/types.ts';
 import {
   playbackFixture,
@@ -146,8 +145,9 @@ function fixture() {
   const writes: unknown[] = [];
   const errors: unknown[] = [];
   let available = true;
-  let seekHold: Promise<void> | undefined;
   let writeHold: Promise<void> | undefined;
+  let commandHold: Promise<void> | undefined;
+  const signals: AbortSignal[] = [];
   const state = {
     selectedId: 'browser',
     player: testPlayer({
@@ -168,31 +168,16 @@ function fixture() {
     hasQueueItems: false,
     volumeIntent: null,
   };
-  const target = {
-    kind: 'local',
-    state,
-    async seek(value: number) {
-      transport.push(['seek', value]);
-      await seekHold;
-    },
-    command(value: string) {
-      transport.push(['command', value]);
-      return Promise.resolve();
-    },
-  } satisfies Pick<PlaybackTarget, 'kind' | 'state' | 'seek' | 'command'>;
-  let selected: Pick<PlaybackTarget, 'kind' | 'state' | 'seek' | 'command'> =
-    target;
   const owner = createEpisodeActions({
-    api: f.api,
     available: () => available,
-    target: () => selected,
+    async startOver(row, show, signal) {
+      plays.push([row.id, show.id]);
+      signals.push(signal);
+      await commandHold;
+    },
     async write(row, body) {
       writes.push([row.id, body]);
       await writeHold;
-    },
-    play(row, show) {
-      plays.push([row.id, show.id]);
-      return Promise.resolve();
     },
     reportError: (error) => errors.push(error),
   });
@@ -200,7 +185,6 @@ function fixture() {
     ...f,
     owner,
     state,
-    target,
     transport,
     plays,
     writes,
@@ -208,11 +192,9 @@ function fixture() {
     available(value: boolean) {
       available = value;
     },
-    select(value: typeof selected) {
-      selected = value;
-    },
-    holdSeek(value: Promise<void>) {
-      seekHold = value;
+    signals,
+    holdCommand(value: Promise<void>) {
+      commandHold = value;
     },
     holdWrite(value: Promise<void>) {
       writeHold = value;
@@ -220,76 +202,44 @@ function fixture() {
   };
 }
 
-for (const state of ['playing', 'paused'] as const) {
-  Deno.test(`Start over seeks then plays the captured ${state} occurrence`, async () => {
+for (const state of ['playing', 'paused', 'stopped'] as const) {
+  Deno.test(`Start over delegates one player-owned command for ${state}`, async () => {
     const f = fixture();
     f.state.player.state = state;
     await f.owner.startOver(episode, podcast);
-    assertEquals(f.transport, [['seek', 0], ['command', 'play']]);
+    assertEquals(f.transport, []);
     assertEquals(f.writes, []);
-    assertEquals(f.plays, []);
+    assertEquals(f.plays, [[episode.id, podcast.id]]);
   });
 }
 
-Deno.test('Start over otherwise writes only zero then uses download-first Play', async () => {
+Deno.test('Start over delegates noncurrent selection without an action-layer zero write', async () => {
   const f = fixture();
   f.state.player.current = null;
   const hold = Promise.withResolvers<void>();
-  f.holdWrite(hold.promise);
+  f.holdCommand(hold.promise);
   const done = f.owner.startOver(episode, podcast);
-  assertEquals(f.writes, [[episode.id, { positionMs: 0 }]]);
-  assertEquals(f.plays, []);
+  assertEquals(f.writes, []);
+  assertEquals(f.plays, [[episode.id, podcast.id]]);
   hold.resolve();
   await done;
   assertEquals(f.plays, [[episode.id, podcast.id]]);
   assertEquals(f.transport, []);
 });
 
-for (
-  const change of [
-    'target',
-    'selection',
-    'successor',
-    'session',
-    'reset',
-  ] as const
-) {
-  Deno.test(`held Start over seek cannot play after ${change} changes`, async () => {
-    const f = fixture();
-    const hold = Promise.withResolvers<void>();
-    f.holdSeek(hold.promise);
-    const done = f.owner.startOver(episode, podcast);
-    if (change === 'target') f.select({ ...f.target, kind: 'household' });
-    if (change === 'selection') f.state.selectedId = 'other';
-    if (change === 'successor') {
-      f.state.player.current!.entryId = 'occurrence-2';
-    }
-    if (change === 'session') f.api.advanceGeneration();
-    if (change === 'reset') f.owner.reset();
-    hold.resolve();
-    await done;
-    assertEquals(f.transport, [['seek', 0]]);
-    assertEquals(f.plays, []);
-  });
-}
-
-for (const change of ['target', 'selection', 'session', 'reset'] as const) {
-  Deno.test(`held Start over write cannot start after ${change} changes`, async () => {
-    const f = fixture();
-    f.state.player.current = null;
-    const hold = Promise.withResolvers<void>();
-    f.holdWrite(hold.promise);
-    const done = f.owner.startOver(episode, podcast);
-    if (change === 'target') f.select({ ...f.target, kind: 'household' });
-    if (change === 'selection') f.state.selectedId = 'other';
-    if (change === 'session') f.api.advanceGeneration();
-    if (change === 'reset') f.owner.reset();
-    hold.resolve();
-    await done;
-    assertEquals(f.plays, []);
-    assertEquals(f.transport, []);
-  });
-}
+Deno.test('action reset aborts the player command external lifetime and renews it', async () => {
+  const f = fixture();
+  const hold = Promise.withResolvers<void>();
+  f.holdCommand(hold.promise);
+  const done = f.owner.startOver(episode, podcast);
+  assertEquals(f.signals[0].aborted, false);
+  f.owner.reset();
+  assertEquals(f.signals[0].aborted, true);
+  hold.resolve();
+  await done;
+  await f.owner.startOver(episode, podcast);
+  assertEquals(f.signals[1].aborted, false);
+});
 
 Deno.test('mark both ways only writes its flag, without transport or Play', async () => {
   const f = fixture();
@@ -312,9 +262,9 @@ Deno.test('episode actions reject unavailable/signed-out writes and report norma
   assertEquals(f.errors.length, 2);
   f.available(true);
   f.state.player.current = null;
-  f.holdWrite(Promise.reject(new Error('failed')));
+  f.holdCommand(Promise.reject(new Error('failed')));
   await f.owner.startOver(episode, podcast);
   await settled();
   assertEquals(f.errors.length, 3);
-  assertEquals(f.plays, []);
+  assertEquals(f.plays, [[episode.id, podcast.id]]);
 });

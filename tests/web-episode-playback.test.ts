@@ -370,3 +370,104 @@ for (const failing of ['download', 'read', 'play'] as const) {
     pending.dispose();
   });
 }
+
+for (const command of ['play', 'startOver'] as const) {
+  for (const copy of ['fresh', 'removed'] as const) {
+    Deno.test(`episode ${command} waits for removal and uses ${copy} copy state`, async () => {
+      const f = playbackFixture();
+      const deleted = Promise.withResolvers<void>();
+      const played: string[] = [];
+      const order: string[] = [];
+      let downloaded = false;
+      const owner = createEpisodePlayback({
+        events: f.events,
+        capture: () => ({
+          id: 'local',
+          play(row) {
+            played.push(row.streamUrl!);
+            return Promise.resolve();
+          },
+          async startOver(_row, _podcast, signal, ready) {
+            const selected = await ready(signal);
+            if (selected) played.push(selected.episode.streamUrl!);
+          },
+        }),
+        remove() {
+          order.push('DELETE');
+          return deleted.promise;
+        },
+        download() {
+          order.push('POST');
+          downloaded = true;
+          return Promise.resolve();
+        },
+        read(id) {
+          order.push('GET');
+          return Promise.resolve(
+            copy === 'removed' && !downloaded
+              ? episode(id, 'deleted')
+              : { ...episode(id, 'completed'), streamUrl: '/fresh-copy' },
+          );
+        },
+        reportError(error) {
+          throw error;
+        },
+      });
+      const removal = owner.remove('one', new AbortController().signal);
+      await settled();
+      const selected = command === 'play'
+        ? owner.play(episode('one', 'completed'), podcast)
+        : owner.startOver(
+          episode('one', 'completed'),
+          podcast,
+          new AbortController().signal,
+        );
+      await settled();
+      assertEquals(order, ['DELETE']);
+      assertEquals(played, []);
+      deleted.resolve();
+      await Promise.all([removal, selected]);
+      assertEquals(
+        order,
+        copy === 'removed'
+          ? ['DELETE', 'GET', 'POST', 'GET']
+          : ['DELETE', 'GET'],
+      );
+      assertEquals(played, ['/fresh-copy']);
+      owner.dispose();
+    });
+  }
+}
+
+Deno.test('episode removal owns the POST acknowledgement barrier and cancels withdrawn readiness', async () => {
+  const f = playbackFixture();
+  const accepted = Promise.withResolvers<void>();
+  const order: string[] = [];
+  const owner = createEpisodePlayback({
+    events: f.events,
+    capture: () => ({
+      id: 'local',
+      play() {
+        order.push('PLAY');
+        return Promise.resolve();
+      },
+    }),
+    download: () => accepted.promise,
+    remove() {
+      order.push('DELETE');
+      return Promise.resolve();
+    },
+    read: (id) => Promise.resolve(episode(id, 'completed')),
+    reportError(error) {
+      throw error;
+    },
+  });
+  const play = owner.play(episode('one'), podcast);
+  const removal = owner.remove('one', new AbortController().signal);
+  await settled();
+  assertEquals(order, []);
+  accepted.resolve();
+  await Promise.all([play, removal]);
+  assertEquals(order, ['DELETE']);
+  owner.dispose();
+});
