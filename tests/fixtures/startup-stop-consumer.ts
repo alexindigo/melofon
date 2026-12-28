@@ -114,7 +114,7 @@ Deno.test('SIGTERM ends a startup that waits for its restored playback', async (
     assertEquals(await exited.promise, 0);
     assertEquals(await ended, 'interrupted');
     // Nothing more was acquired after the owner that was waiting.
-    assertEquals(acquired.at(-1), 'discovery');
+    assertEquals(acquired.at(-1), 'artwork views');
     const reopened = await openStore(dir);
     try {
       assertEquals(await playback(reopened), saved);

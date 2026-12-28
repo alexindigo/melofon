@@ -33,7 +33,7 @@ export async function playbackMediaOptions(
         return [];
     }
   });
-  return { prefix, artwork: artworkFacts(context, prefix, covers) };
+  return { prefix, artwork: artworkFacts(context, prefix, covers, true) };
 }
 
 /** Reuse catalog labels, explicitly selecting household-safe display facts. */

@@ -17,6 +17,7 @@ const acquisitions = [
   'native logging',
   'reports',
   'discovery',
+  'artwork views',
   'players',
   'artwork background',
   'listeners',
