@@ -1,0 +1,88 @@
+# Manual household driver
+
+This session is a manual tool, never a CI or commit-hook job.
+`session.ts`, `server.ts`, `world.ts` and the other process entries do not
+declare tests and must not be imported by a test.
+Only the top-level `tests/household-*.test.ts` files are tests: pure,
+quick checking/replay logic, with no server, browser or endurance loop.
+The normal test runner discovers top-level files, not this directory.
+
+From a prepared checkout on the approved project container host:
+
+```sh
+tests/household/run --qualify --minutes=2 --seed=2810
+tests/household/run --minutes=30 --seed=2811
+tests/household/run --podcasts --minutes=30 --seed=2811
+```
+
+The independent probe records process CPU throughout the session. A
+`busy-loop` alarm means at least 30 seconds near one core (>=90 percent)
+during an explicit no-media/scan/download-demand window. Existing quiet
+measurements keep their 25-second settling period, then observe a 31-second
+window when no scan, local playback or queued/downloading episode is active.
+Health and event observers continue. Active decoding is not labeled idle.
+
+`unanswered-without-write-hold` means the server stays silent through the
+existing five-second health request guard while the neighboring control
+still answers and no entered write hold or intentional restart explains it.
+Hold detection requires both `SLOW_FLAG` and the native `SLOW_HELD` marker;
+arming a hold alone is not proof that a native write entered it. Both alarms
+are serious session findings. Sampling gaps, host stalls and PID changes
+reset the consecutive-condition trackers rather than becoming idle CPU time.
+
+From the same approved container, qualify these alarms with real process
+faults before relying on a session result:
+
+```sh
+deno run --allow-all tests/household/qualify-busy.ts \
+  --out=/app/.test-tmp/household-busy-qualification
+```
+
+The worker fault burns CPU while health still answers; the main-thread fault
+stops HTTP progress. The unchanged monitor thresholds must detect their
+respective alarms. Qualification is manual, not CI or a hook. Its parent
+owns deadlines and terminates/joins every fixture process afterward.
+
+The wrapper builds the native helper and web assets in a container, then
+runs one session in an isolated internal network. It defaults to the project
+browser image, 1 CPU, 2 GiB memory with no extra swap, and 512 PIDs.
+`HOUSEHOLD_CPUS`, `HOUSEHOLD_MEMORY`, `MELOFON_TEST_IMAGE`, `HOUSEHOLD_NAME`
+and `HOUSEHOLD_WORK` override these task-local settings. `HOUSEHOLD_WORK`
+is mounted at `/household`; pass `--out=/household/<run>` to save evidence there.
+Run only one session at a time.
+
+Qualification injects missing receiver observations, a held API position
+and a ten-second API position jump. These are intentional observation faults,
+not product corruption. It must emit `calibration-passed` with all three.
+It uses a long marked song, takes approximately two minutes after setup,
+and does not start the random household session.
+
+Normal sessions supplement seeded actions with deterministic scenarios.
+Queue comparisons retain occurrence IDs and typed references, including
+downloaded episodes. Named-entry playback uses the advertised
+`POST /players/{id}/play {entryId}` contract, which calls core `playEntry`;
+plain Play is still resume, not a queue jump. Resource observations count
+the timers that actually exist; they assume no fixed idle polling cadence.
+HTTP readiness is distinct from startup scan completion.
+
+Receivers use sampled decoded presentation on measured wire clocks, not
+packet arrival. Browsers are separate headless Chromium processes and have
+muted physical output. Persistent-silence checks cannot rule out every short
+glitch. Trace and summary files retain alarms and intentional faults;
+never describe a nonzero run as a silent pass.
+
+`--podcasts` adds four offline, marked FLAC enclosures to the local RSS host.
+The deterministic pass subscribes and deletes a temporary subscription while
+songs play, downloads two episodes, and refreshes the feed to discover two
+more. It explicitly plays an episode occurrence in a mixed queue, kills and
+restarts the server, removes the playing copy without interrupting its lease,
+and observes natural advancement before a graceful restart. Each restart
+compares subscriptions, episode IDs, copy availability and mixed queue
+occurrence/reference identities, as well as the existing song ledgers.
+
+In a real browser, an episode plays alone while the saved song queue remains
+unchanged. Natural episode end must restore that queue's song and paused
+position; Play must then resume it. Seeded actions also mix, download, delete
+and refresh episodes during the remaining session. No per-person podcast
+progress API is assumed: that coverage is deferred until the progress work
+lands.
