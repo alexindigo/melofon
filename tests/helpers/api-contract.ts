@@ -67,22 +67,106 @@ const answerNodes = new Set([
   'TSSatisfiesExpression',
 ]);
 
+function parentOf(node: Deno.lint.Node): Deno.lint.Node {
+  return (node as Deno.lint.Node & { parent: Deno.lint.Node }).parent;
+}
+
+function scopeKey(node: Deno.lint.Node): string {
+  // Lint nodes are views: retrieving a parent need not return the same object.
+  return `${node.type}:${node.range[0]}:${node.range[1]}`;
+}
+
+/** A var belongs to the function; other bindings belong to their block. */
+function bindingScope(
+  node: Deno.lint.Node,
+  functionOnly = false,
+): Deno.lint.Node {
+  let owner = parentOf(node);
+  while (
+    owner.type !== 'Program' &&
+    owner.type !== 'StaticBlock' &&
+    owner.type !== 'TSModuleBlock' &&
+    !/Function(Declaration|Expression)$/.test(owner.type) &&
+    (functionOnly ||
+      ![
+        'BlockStatement',
+        'SwitchStatement',
+        'ForStatement',
+        'ForInStatement',
+        'ForOfStatement',
+        'CatchClause',
+      ].includes(owner.type))
+  ) owner = parentOf(owner);
+  return owner;
+}
+
+/** Destructured and defaulted parameters can shadow a checked outer name too. */
+function bindingNames(node: Deno.lint.Node): string[] {
+  switch (node.type) {
+    case 'Identifier':
+      return [node.name];
+    case 'RestElement':
+      return bindingNames(node.argument);
+    case 'AssignmentPattern':
+      return bindingNames(node.left);
+    case 'ObjectPattern':
+      return node.properties.flatMap((property) =>
+        bindingNames(
+          property.type === 'RestElement' ? property : property.value,
+        )
+      );
+    case 'ArrayPattern':
+      return node.elements.flatMap((element) =>
+        element ? bindingNames(element) : []
+      );
+    default:
+      return [];
+  }
+}
+
 /** JSON answers in a handler's code which no contract type constrains, such as
  * a second branch beside a checked one. */
 export function uncheckedAnswers(source: string): string[] {
   const unchecked: string[] = [];
-  const checkedNames = new Set<string>();
-  // A name also declared without the type is not trusted anywhere.
-  const uncheckedNames = new Set<string>();
+  const bindings = new Map<string, Map<string, boolean>>();
+  const pending: { answer: Deno.lint.Node; code: string }[] = [];
+  function bind(scope: Deno.lint.Node, node: Deno.lint.Node, checked = false) {
+    const key = scopeKey(scope);
+    const names = bindings.get(key) ?? new Map<string, boolean>();
+    for (const name of bindingNames(node)) names.set(name, checked);
+    bindings.set(key, names);
+  }
+  function parameters(
+    node:
+      | Deno.lint.FunctionDeclaration
+      | Deno.lint.FunctionExpression
+      | Deno.lint.ArrowFunctionExpression,
+  ) {
+    for (const parameter of node.params) {
+      bind(
+        node,
+        parameter.type === 'TSParameterProperty'
+          ? parameter.parameter
+          : parameter,
+      );
+    }
+  }
+  function checkedBinding(answer: Deno.lint.Identifier) {
+    let owner: Deno.lint.Node = answer;
+    while (true) {
+      const names = bindings.get(scopeKey(owner));
+      if (names?.has(answer.name)) return names.get(answer.name);
+      if (owner.type === 'Program') return false;
+      owner = parentOf(owner);
+    }
+  }
   function check(answer: Deno.lint.Node | null | undefined, code: string) {
     if (
       !answer ||
       (answer.type === 'TSSatisfiesExpression' &&
-        isSentResponse(answer.typeAnnotation)) ||
-      (answer.type === 'Identifier' && checkedNames.has(answer.name) &&
-        !uncheckedNames.has(answer.name))
+        isSentResponse(answer.typeAnnotation))
     ) return;
-    unchecked.push(code);
+    pending.push({ answer, code });
   }
   const plugin: Deno.lint.Plugin = {
     name: 'api-contract',
@@ -90,10 +174,36 @@ export function uncheckedAnswers(source: string): string[] {
       answers: {
         create: (context) => ({
           VariableDeclarator(node) {
-            if (node.id.type !== 'Identifier') return;
-            (isSentResponse(node.id.typeAnnotation?.typeAnnotation)
-              ? checkedNames
-              : uncheckedNames).add(node.id.name);
+            bind(
+              bindingScope(
+                node,
+                node.parent.type === 'VariableDeclaration' &&
+                  node.parent.kind === 'var',
+              ),
+              node.id,
+              node.id.type === 'Identifier' &&
+                isSentResponse(node.id.typeAnnotation?.typeAnnotation),
+            );
+          },
+          FunctionDeclaration(node) {
+            parameters(node);
+            if (node.id) bind(bindingScope(node), node.id);
+          },
+          FunctionExpression(node) {
+            parameters(node);
+            if (node.id) bind(node, node.id);
+          },
+          CatchClause(node) {
+            if (node.param) bind(node, node.param);
+          },
+          ClassDeclaration(node) {
+            if (node.id) bind(bindingScope(node), node.id);
+          },
+          ClassExpression(node) {
+            if (node.id) bind(node, node.id);
+          },
+          TSEnumDeclaration(node) {
+            bind(bindingScope(node), node.id);
           },
           CallExpression(node) {
             if (
@@ -105,6 +215,7 @@ export function uncheckedAnswers(source: string): string[] {
             ) check(node.arguments[0], context.sourceCode.getText(node));
           },
           ArrowFunctionExpression(node) {
+            parameters(node);
             if (
               answerNodes.has(node.body.type) && answers(node) &&
               !returnsSentResponse(node)
@@ -131,6 +242,13 @@ export function uncheckedAnswers(source: string): string[] {
     },
   };
   Deno.lint.runPlugin(plugin, 'handler.ts', source);
+  // Resolve only after every declaration is known, including module bindings
+  // declared after a handler which will execute after module initialization.
+  for (const { answer, code } of pending) {
+    if (answer.type !== 'Identifier' || !checkedBinding(answer)) {
+      unchecked.push(code);
+    }
+  }
   return unchecked;
 }
 

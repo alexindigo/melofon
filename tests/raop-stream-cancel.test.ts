@@ -5,7 +5,10 @@ import { createFfiStream, raopFfiInternals } from '../src/boots/raop-ffi.ts';
 import { profileFromService } from '../src/boots/airplay-profile.ts';
 import { type RaopWireEvent, startFakeRaop } from './helpers/fake-raop.ts';
 import { decodeReceiverAudio } from './helpers/raop-audio-consumer.ts';
-import { renderScheduledAudio } from './helpers/raop-scheduled-consumer.ts';
+import {
+  renderScheduledAudio,
+  replayClockExchange,
+} from './helpers/raop-scheduled-consumer.ts';
 
 const cap = 2 * 44100;
 const highSegment = 0xfedcba9876543210n;
@@ -102,21 +105,71 @@ async function rendered(receiver: Receiver, expected: Uint8Array) {
   ]);
 }
 /** The replay takes its clock from this exchange too. */
-function quickestExchange(wire: RaopWireEvent[]) {
-  const exchanges = wire.flatMap((reply) => {
-    if (reply.kind !== 'timing-reply') return [];
-    const request = wire.find((event) =>
-      event.kind === 'timing-request' && event.data[2] === reply.data[2]
-    );
-    return request ? [{ request, reply }] : [];
-  });
-  assert(exchanges.length > 0, 'the receiver measured its clock');
-  return exchanges.reduce((best, next) =>
-    next.reply.atMs - next.request.atMs < best.reply.atMs - best.request.atMs
-      ? next
-      : best
-  );
+function quickestExchange(
+  session: Parameters<typeof renderScheduledAudio>[0],
+  throughMs: number,
+) {
+  const exchange = replayClockExchange(session, throughMs);
+  assert(exchange, 'the receiver measured its clock');
+  return exchange;
 }
+
+Deno.test('RAOP admission clock uses replay processing adjustment, validity and ties', () => {
+  const peer = { address: '127.0.0.1', port: 5002 };
+  const local = { address: '127.0.0.1', port: 4002 };
+  const stamp = (ms: number) =>
+    (2208988800n << 32n) + BigInt(ms) * (1n << 32n) / 1000n;
+  function exchange(
+    seq: number,
+    at: number,
+    roundTrip: number,
+    processing: number,
+  ): RaopWireEvent[] {
+    const request = new Uint8Array(32), reply = new Uint8Array(32);
+    request.set([0x80, 0xd2, seq, 0]);
+    new DataView(request.buffer).setBigUint64(24, stamp(at));
+    reply.set([0x80, 0xd3, seq, 0]);
+    reply.set(request.subarray(24), 8);
+    new DataView(reply.buffer).setBigUint64(16, stamp(20000));
+    new DataView(reply.buffer).setBigUint64(24, stamp(20000 + processing));
+    return [
+      { kind: 'timing-request', atMs: at, data: request, peer, local },
+      { kind: 'timing-reply', atMs: at + roundTrip, data: reply, peer, local },
+    ];
+  }
+  const session = (wire: RaopWireEvent[]) => ({
+    sdp: '',
+    endpoints: {
+      audio: local,
+      control: local,
+      timing: local,
+      senderTiming: peer,
+    },
+    wire,
+  });
+  const first = exchange(1, 0, 10, 0);
+  const better = exchange(2, 20, 20, 19);
+  assertEquals(
+    quickestExchange(session([...first, ...better]), 200).reply.data[2],
+    2,
+  );
+  assertEquals(
+    quickestExchange(session([...first, ...exchange(3, 50, 10, 0)]), 200).reply
+      .data[2],
+    1,
+  );
+  const invalid = [
+    ...exchange(4, 70, 5, 10),
+    ...exchange(5, 90, 5, -1),
+  ];
+  assertEquals(
+    quickestExchange(
+      session([...first, ...better, ...invalid, ...exchange(6, 110, 20, 19)]),
+      200,
+    ).reply.data[2],
+    2,
+  );
+});
 
 function test(name: string, fn: () => Promise<void>) {
   Deno.test({
@@ -1134,7 +1187,7 @@ cancelTest(
       );
       // Map native admission time through the independent receiver's quickest
       // timing exchange, not performance.now or the sender's own presentation.
-      const { request, reply } = quickestExchange(session.wire);
+      const { request, reply } = quickestExchange(session, receiver.nowMs());
       const ns = (offset: number) => {
         const view = new DataView(reply.data.buffer, reply.data.byteOffset);
         return (BigInt(view.getUint32(offset)) - 2208988800n) * 1000000000n +

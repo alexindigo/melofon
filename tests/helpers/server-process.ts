@@ -3,10 +3,37 @@ import { assert, assertEquals } from '@std/assert';
 import { abortable } from '../../src/net-address.ts';
 import { withinRunningTime } from './http.ts';
 import { reservePorts } from './ports.ts';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const USER = 'admin';
 const PASSWORD = 'process-password';
 const INHERITED = ['HOME', 'PATH', 'DENO_DIR', 'TMPDIR', 'MELOFON_RAOP_LIB'];
+
+async function waitForStartup(
+  healthy: (signal: AbortSignal) => Promise<boolean>,
+  status: Promise<Deno.CommandStatus>,
+  guardMs: number,
+) {
+  await withinRunningTime(guardMs, async (guard) => {
+    const done = new AbortController();
+    const signal = AbortSignal.any([guard, done.signal]);
+    const poll = async () => {
+      while (!await healthy(signal)) await delay(50, undefined, { signal });
+    };
+    const pending = poll();
+    try {
+      await Promise.race([
+        pending,
+        status.then(({ code }) => {
+          throw new Error(`the server exited with ${code} at startup`);
+        }),
+      ]);
+    } finally {
+      done.abort();
+      await pending.catch(() => {});
+    }
+  });
+}
 
 export function serverProcess(dir: string) {
   using reserved = reservePorts(3);
@@ -40,8 +67,6 @@ export function serverProcess(dir: string) {
     stdout: 'piped',
     stderr: 'piped',
   }).spawn();
-  let exited: Deno.CommandStatus | undefined;
-  void child.status.then((status) => exited = status);
   // Drain both pipes so the child never blocks on a full buffer.
   const output = Promise.all([
     new Response(child.stdout).text(),
@@ -58,11 +83,12 @@ export function serverProcess(dir: string) {
       headers,
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-  async function healthy() {
+  async function healthy(signal?: AbortSignal) {
     try {
-      const response = await fetch(`${origin}/_/health`);
+      const response = await fetch(`${origin}/_/health`, { signal });
       return (await response.json()).ok === true;
     } catch {
+      signal?.throwIfAborted();
       return false;
     }
   }
@@ -71,14 +97,20 @@ export function serverProcess(dir: string) {
     own: `http://melofon.home:${own}`,
     api,
     healthy,
-    async signIn() {
-      while (!await healthy()) {
-        if (exited) {
-          throw new Error(
-            `the server exited with ${exited.code} at startup\n${await output}`,
-          );
-        }
-        await new Promise((resolve) => setTimeout(resolve, 50));
+    async signIn(guardMs = 120_000) {
+      try {
+        await waitForStartup(healthy, child.status, guardMs);
+      } catch (cause) {
+        try {
+          child.kill('SIGKILL');
+        } catch { /* The exit raced the readiness check. */ }
+        await child.status;
+        throw new Error(
+          `server startup failed: ${
+            cause instanceof Error ? cause.message : cause
+          }\n${await output}`,
+          { cause },
+        );
       }
       const response = await api('/session', 'POST', {
         username: USER,

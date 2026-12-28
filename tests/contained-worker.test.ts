@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url';
 import { assert, assertRejects } from '@std/assert';
 import {
   ContainedWorkerTestError,
@@ -5,7 +6,7 @@ import {
 } from './helpers/contained-worker.ts';
 
 async function fixture(run: (module: string) => Promise<void>) {
-  const directory = await Deno.makeTempDir({ prefix: 'contained-worker-' });
+  const directory = await Deno.makeTempDir({ prefix: 'contained worker #' });
   const path = `${directory}/fixture.test.ts`;
   await Deno.writeTextFile(
     path,
@@ -41,7 +42,7 @@ containedTest('hang', async () => {
 `,
   );
   try {
-    await run(new URL(`file://${path}`).href);
+    await run(pathToFileURL(path).href);
   } finally {
     await Deno.remove(directory, { recursive: true });
   }

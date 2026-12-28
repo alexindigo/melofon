@@ -152,6 +152,19 @@ export function renderScheduledAudio(
   return replayAudio(session, throughMs).replay;
 }
 
+/** The exact clock exchange selected by the replay, including its validation,
+ * processing-time adjustment and first-sample tie handling. */
+export function replayClockExchange(
+  session: Parameters<typeof renderScheduledAudio>[0],
+  throughMs: number,
+): { request: Datagram; reply: Datagram } | null {
+  let selected: { request: Datagram; reply: Datagram } | null = null;
+  replayAudio(session, throughMs, undefined, (request, reply) => {
+    selected = { request, reply };
+  });
+  return selected;
+}
+
 /** The replay once a receiver has presented all it was sent, `frames` at least.
  * Packets sent before a native completion can still be on their way to this
  * thread then, so an earlier snapshot cannot tell when the last one is due. */
@@ -191,6 +204,7 @@ function replayAudio(
   session: Parameters<typeof renderScheduledAudio>[0],
   throughMs: number,
   transportEnds?: ReadonlyMap<number, number>,
+  clockSelected?: (request: Datagram, reply: Datagram) => void,
 ) {
   if (!Number.isFinite(throughMs) || throughMs < 0) {
     throw new Error('invalid receiver snapshot time');
@@ -408,6 +422,7 @@ function replayAudio(
       if (
         !clock || networkMs / 2 < clockUncertainty
       ) {
+        clockSelected?.(request, event);
         clock = {
           sender: (receive + transmit) / 2n,
           localMs: (request.atMs + event.atMs) / 2,
