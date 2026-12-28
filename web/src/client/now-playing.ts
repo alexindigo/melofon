@@ -7,6 +7,17 @@ import { createState, type StateFactory } from './state.ts';
 
 export type HouseholdPlayback = ServerNowPlaying | AppNowPlaying;
 
+/** A household row follows a player, not the detached response object. */
+export function householdPlaybackKey(entry: HouseholdPlayback): string {
+  return entry.playbackSource === 'server'
+    ? JSON.stringify(['server', entry.playerId])
+    : JSON.stringify(['app', entry.user.id, entry.appPlayerId]);
+}
+
+export function householdPlaybackLabel(entry: HouseholdPlayback): string {
+  return entry.playbackSource === 'server' ? entry.playerName : entry.client;
+}
+
 interface HouseholdState {
   entries: HouseholdPlayback[];
   loading: boolean;

@@ -25,11 +25,16 @@ type Watcher = (
   reset: () => void,
 ) => () => void;
 
+interface ReadOptions<T> {
+  keepErrorOnInvalidation?: boolean;
+  reconcile?(data: T): T;
+}
+
 export function createRead<T>(
   factory: StateFactory,
   api: ApiClient,
   watch: Watcher,
-  options: { keepErrorOnInvalidation?: boolean } = {},
+  options: ReadOptions<T> = {},
 ) {
   const empty = { data: null as T | null, busy: false, error: null as unknown };
   const store = factory(empty);
@@ -56,7 +61,9 @@ export function createRead<T>(
     store.update(keepError ? { busy: true } : { error: null, busy: true });
     try {
       const data = await read(request.signal);
-      if (current()) store.update({ data, error: null });
+      if (current()) {
+        store.update({ data: options.reconcile?.(data) ?? data, error: null });
+      }
     } catch (error) {
       if (current()) store.update({ error });
     } finally {
@@ -100,6 +107,11 @@ export function createRead<T>(
     clear();
   }
 
+  function updateData(update: (data: T) => T): void {
+    const data = store.state.data;
+    if (data !== null) store.update({ data: update(data) });
+  }
+
   return {
     get state() {
       return store.state;
@@ -109,6 +121,9 @@ export function createRead<T>(
     refresh,
     clear,
     dispose,
+    updateData,
+    subscribeData: (listener: (data: T | null) => void) =>
+      store.subscribeKey('data', listener),
   };
 }
 
@@ -116,8 +131,9 @@ export function createPager<T>(
   factory: StateFactory,
   api: ApiClient,
   watch: Watcher,
+  options: ReadOptions<CatalogPage<T>> = {},
 ) {
-  const read = createRead<CatalogPage<T>>(factory, api, watch);
+  const read = createRead<CatalogPage<T>>(factory, api, watch, options);
   let source: PageReader<T> | undefined;
   let startOffset = 0;
   let loaded = 0;
@@ -179,6 +195,8 @@ export function createPager<T>(
     more,
     refresh: read.refresh,
     dispose: read.dispose,
+    updateData: read.updateData,
+    subscribeData: read.subscribeData,
   };
 }
 
@@ -208,8 +226,10 @@ export function createCollectionReads(
     for (const clear of watchers.values()) clear();
   }
   return {
-    page: <T>() => createPager<T>(factory, api, watch),
-    resource: <T>() => createRead<T>(factory, api, watch),
+    page: <T>(options?: ReadOptions<CatalogPage<T>>) =>
+      createPager<T>(factory, api, watch, options),
+    resource: <T>(options?: ReadOptions<T>) =>
+      createRead<T>(factory, api, watch, options),
     refresh,
     reset,
     dispose() {

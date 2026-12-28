@@ -35,6 +35,17 @@ export function createMediaSession(session: MediaSession | undefined, ports: {
   let current: PlaybackSong | PlaybackEpisode | string | null = null;
   let artworkUrl: string | undefined;
   let kind: string | undefined;
+  function syncPosition(player: PlaybackDetails | null) {
+    if (!session?.setPositionState) return;
+    if (player?.current?.kind === 'episode' && player.durationMs > 0) {
+      session.setPositionState({
+        duration: player.durationMs / 1000,
+        position: Math.min(player.durationMs, Math.max(0, ports.position())) /
+          1000,
+        playbackRate: 1,
+      });
+    } else session.setPositionState();
+  }
   return (player: PlaybackDetails | null, art: Artwork | null) => {
     if (!session) return;
     const song = player?.current?.kind === 'song' ? player.current.song : null;
@@ -82,15 +93,6 @@ export function createMediaSession(session: MediaSession | undefined, ports: {
       : next
       ? 'paused'
       : 'none';
-    if (
-      episode && player && player.durationMs > 0 && session.setPositionState
-    ) {
-      session.setPositionState({
-        duration: player.durationMs / 1000,
-        position: Math.min(player.durationMs, Math.max(0, ports.position())) /
-          1000,
-        playbackRate: 1,
-      });
-    }
+    syncPosition(player);
   };
 }

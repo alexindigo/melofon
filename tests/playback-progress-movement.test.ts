@@ -74,6 +74,33 @@ for (const positionMs of [600000, 601000]) {
   });
 }
 
+for (const refinementMs of [1, 2, 50]) {
+  Deno.test(`speaker pause refinement: reserved promise stays baseline after +${refinementMs}ms resolution and external observation`, async () => {
+    const tracker = createProgressMovement();
+    tracker.begin(1, 'alice', 6000);
+    const receipt = Promise.withResolvers<number>();
+    const exactMs = 6050 + refinementMs;
+    const accepted = tracker.snapshot(receipt.promise)!.capture();
+    assertEquals(tracker.snapshot(receipt.promise)!.moved, false);
+    assertEquals(tracker.snapshot(receipt.promise)!.capture(), false);
+    receipt.resolve(exactMs);
+    assertEquals(await accepted, true);
+    assertEquals(await receipt.promise, exactMs);
+    // Private-row observations belong to the progress store, not this tracker.
+    const external = { positionMs: 62000, isPlayed: false, changedAtMs: 123 };
+    assertEquals(external.positionMs, 62000);
+    assertEquals(tracker.snapshot(receipt.promise)!.moved, false);
+    assertEquals(tracker.snapshot(receipt.promise)!.capture(), false);
+    // Successful explicit same-offset seek is still a new occurrence of intent.
+    tracker.explicit();
+    assertEquals(tracker.snapshot(exactMs)!.capture(), true);
+    assertEquals(tracker.snapshot(exactMs)!.capture(), false);
+    // Actual playback after resume can capture movement normally.
+    assertEquals(tracker.snapshot(exactMs + 1000)!.capture(), true);
+    assertEquals(tracker.snapshot(exactMs + 1000)!.capture(), false);
+  });
+}
+
 for (const explicit of [false, true]) {
   Deno.test(`createProgressMovement: rejected native receipt restores baseline for later valid movement (explicit=${explicit})`, async () => {
     const tracker = createProgressMovement();

@@ -3,6 +3,7 @@ import { IconButton } from './Button.tsx';
 import type { IconName } from './Icon.tsx';
 import type { JSX } from '@solidjs/web';
 import { useOverlays } from './Surface.tsx';
+import { createPressLayout } from './press-layout.ts';
 
 export function Menu(
   props: {
@@ -26,6 +27,54 @@ export function Menu(
   const [open, setOpen] = createSignal(false);
   let panel!: HTMLDivElement;
   let trigger!: HTMLButtonElement;
+  const press = createPressLayout({
+    hold: holdSize,
+    afterPointerUp(callback) {
+      const timer = setTimeout(callback, 0);
+      return () => clearTimeout(timer);
+    },
+  });
+  function holdSize(): () => void {
+    const box = panel.getBoundingClientRect();
+    const { blockSize, inlineSize, overflowX, overflowY } = panel.style;
+    const horizontal = panel.scrollWidth > panel.clientWidth;
+    const vertical = panel.scrollHeight > panel.clientHeight;
+    panel.style.blockSize = `${box.height}px`;
+    panel.style.inlineSize = `${box.width}px`;
+    // Keep existing scrollbar gutters too: a newly appearing scrollbar can
+    // wrap a heading above the pressed row even when the outer box is fixed.
+    panel.style.overflowX = horizontal ? 'scroll' : 'hidden';
+    panel.style.overflowY = vertical ? 'scroll' : 'hidden';
+    addEventListener('pointerup', pointerUp, true);
+    addEventListener('pointercancel', pointerCancel, true);
+    addEventListener('click', finishClick);
+    addEventListener('blur', cancelPress);
+    return function restoreSize() {
+      panel.style.blockSize = blockSize;
+      panel.style.inlineSize = inlineSize;
+      panel.style.overflowX = overflowX;
+      panel.style.overflowY = overflowY;
+      removeEventListener('pointerup', pointerUp, true);
+      removeEventListener('pointercancel', pointerCancel, true);
+      removeEventListener('click', finishClick);
+      removeEventListener('blur', cancelPress);
+    };
+  }
+  function pointerDown(event: PointerEvent): void {
+    if (event.isPrimary && event.button === 0) press.begin(event.pointerId);
+  }
+  function pointerUp(event: PointerEvent): void {
+    press.pointerUp(event.pointerId);
+  }
+  function pointerCancel(event: PointerEvent): void {
+    press.cancel(event.pointerId);
+  }
+  function finishClick(): void {
+    press.click();
+  }
+  function cancelPress(): void {
+    press.cancel();
+  }
   function close(): void {
     overlays.close(panel);
   }
@@ -37,14 +86,20 @@ export function Menu(
   }
   function beforeToggle(event: ToggleEvent): void {
     // Native toggle events may coalesce a close and immediate reopen.
-    if (event.newState === 'closed') props.onClose?.();
+    if (event.newState === 'closed') {
+      press.cancel();
+      props.onClose?.();
+    }
   }
   function toggle(
     event: MouseEvent & { currentTarget: HTMLButtonElement },
   ): void {
     overlays.toggle(panel, 'popover', event.currentTarget);
   }
-  onCleanup(close);
+  onCleanup(() => {
+    press.cancel();
+    close();
+  });
 
   return (
     <>
@@ -80,6 +135,7 @@ export function Menu(
         id={id}
         onBeforeToggle={beforeToggle}
         onToggle={syncOpen}
+        onPointerDown={pointerDown}
         role='region'
         aria-labelledby={`${id}-title`}
       >

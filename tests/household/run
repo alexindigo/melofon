@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# A household session in the dev container, offline: the network is internal and
+# every speaker, station and feed is a fixture. By hand only; not in CI.
+#   tests/household/run --minutes=240 --seed=7
+# Uses the prepared project browser image. Never invoked by CI or a hook.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+export CONTAINER_ENGINE=${CONTAINER_ENGINE:-podman}
+image=${MELOFON_TEST_IMAGE:-localhost/melofon-browser:local}
+memory=${HOUSEHOLD_MEMORY:-2g}
+cpus=${HOUSEHOLD_CPUS:-1}
+name=${HOUSEHOLD_NAME:-melofon-household-$$}
+work=${HOUSEHOLD_WORK:-$PWD/.test-tmp/household}
+mkdir -p "$work"
+work=$(realpath "$work")
+mounts=(-v "$work:/household")
+if [[ -n ${HOUSEHOLD_BASELINE:-} ]]; then mounts+=(-v "$(realpath "$HOUSEHOLD_BASELINE"):/baseline:ro"); fi
+mkdir -p "$work/tmp"
+.devcontainer/engine run --rm --network=none --memory=2g --memory-swap=2g --pids-limit=512 --cpus="$cpus" \
+  --user="$(id -u):$(id -g)" -v "$PWD:/app" -w /app \
+  --entrypoint bash "$image" -c 'make -s -C helper/raop && deno task build:web'
+.devcontainer/engine network create --internal "$name" >/dev/null
+trap '.devcontainer/engine network rm "$name" >/dev/null' EXIT
+.devcontainer/engine run --rm --init --name="$name" \
+  --memory="$memory" --memory-swap="$memory" --pids-limit=512 --cpus="$cpus" \
+  --user="$(id -u):$(id -g)" --network="$name" --network-alias=melofon.home \
+  -v "$PWD:/app" -w /app -e TMPDIR=/household/tmp \
+  "${mounts[@]}" --shm-size=256m \
+  --entrypoint deno "$image" run --frozen --cached-only --allow-all \
+  tests/household/session.ts "$@"

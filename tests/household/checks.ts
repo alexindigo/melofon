@@ -1,0 +1,354 @@
+// What the household session concludes from its observations. Pure logic: no
+// clock, network or process access, so tests/household-checks.test.ts covers it.
+import type { QueueItem, Song } from '../../web/src/protocol/types.ts';
+
+/** Left sample of the radio station; songs use `songCode`. */
+export const RADIO_CODE = 200;
+export const songCode = (song: number) => 1000 + song * 100;
+
+export type Mark = { code: number; second: number };
+export type Heard = Mark & { atMs: number };
+
+/** The first stereo sample of decoded audio. Every test song holds its own
+ * number on the left and the elapsed second on the right. */
+export function readMark(pcm: Uint8Array): Mark | null {
+  if (pcm.length < 4) return null;
+  const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+  return { code: view.getInt16(0, true), second: view.getInt16(2, true) };
+}
+
+/** Reproducible choices: one printed seed gives one sequence. */
+export function createRandom(seed: number) {
+  let state = seed >>> 0;
+  const next = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  return {
+    next,
+    below: (limit: number) => Math.floor(next() * limit),
+    chance: (probability: number) => next() < probability,
+    pick: <T>(values: readonly T[]): T =>
+      values[Math.floor(next() * values.length)],
+    weighted<T extends string>(weights: Record<T, number>): T {
+      const entries = Object.entries(weights) as [T, number][];
+      let at = next() * entries.reduce((sum, [, weight]) => sum + weight, 0);
+      for (const [name, weight] of entries) if ((at -= weight) < 0) return name;
+      return entries[entries.length - 1][0];
+    },
+  };
+}
+
+/** Reports a condition once it has held for its whole limit. Time during which
+ * the host itself stalled does not count towards any limit, and neither does
+ * most of a long gap between observations: nobody saw what happened in it. */
+export function createHolds(maxGapMs = 5_000) {
+  const held = new Map<
+    string,
+    { ms: number; reported: boolean; seen: number }
+  >();
+  let last: number | undefined;
+  let round = 0;
+  return {
+    /** One observation: `active` maps each condition to its limit in ms. */
+    observe(atMs: number, active: Map<string, number>, stalledMs = 0) {
+      const passed = last === undefined
+        ? 0
+        : Math.min(maxGapMs, Math.max(0, atMs - last - stalledMs));
+      last = atMs;
+      round++;
+      const due: string[] = [];
+      for (const [name, limit] of active) {
+        const entry = held.get(name);
+        if (!entry) {
+          held.set(name, { ms: 0, reported: limit <= 0, seen: round });
+          if (limit <= 0) due.push(name);
+          continue;
+        }
+        entry.ms += passed;
+        entry.seen = round;
+        if (entry.ms >= limit && !entry.reported) {
+          entry.reported = true;
+          due.push(name);
+        }
+      }
+      for (const [name, entry] of held) {
+        if (entry.seen !== round) held.delete(name);
+      }
+      return due;
+    },
+  };
+}
+
+export type PlayerFacts = {
+  state: 'starting' | 'playing' | 'paused' | 'stopped';
+  positionMs: number;
+  durationMs?: number;
+  loopsCurrent?: boolean;
+  observedAtMs?: number;
+  current: { entryId: string; code: number } | null;
+  speakers: string[];
+};
+export type SpeakerFacts = {
+  /** Reachable long enough that the server had time to reconnect. */
+  healthy: boolean;
+  heard: Heard | null;
+  uncertaintyMs?: number | null;
+};
+export type Intent = 'play' | 'quiet' | 'unknown';
+
+export function entryCanRepeat(
+  repeat: string,
+  isShuffleEnabled: boolean,
+  entries: number,
+): boolean {
+  return repeat === 'single' ||
+    repeat === 'all' && (isShuffleEnabled || entries === 1);
+}
+
+/** Repeating the same occurrence keeps its entry ID but wraps the media clock.
+ * Require the observed elapsed time to explain that wrap, not just a low value. */
+export function isNaturalRepeat(
+  before: PlayerFacts,
+  now: PlayerFacts,
+): boolean {
+  const duration = now.durationMs ?? 0;
+  if (
+    !now.loopsCurrent || duration <= 0 ||
+    before.current?.entryId !== now.current?.entryId ||
+    before.observedAtMs === undefined || now.observedAtMs === undefined
+  ) return false;
+  const elapsed = now.observedAtMs - before.observedAtMs;
+  const continued = before.positionMs + elapsed;
+  return elapsed >= 0 && continued >= duration - 1500 &&
+    Math.abs(continued % duration - now.positionMs) <= 1500;
+}
+
+/** Conditions which are wrong if they last, with how long they may last. */
+export function playerConditions(input: {
+  atMs: number;
+  intent: Intent;
+  /** Nothing was changed on this player for this long. */
+  settledMs: number;
+  before: PlayerFacts | null;
+  now: PlayerFacts;
+  speakers: Map<string, SpeakerFacts>;
+  crossfading: boolean;
+}): Map<string, number> {
+  const { atMs, now, before } = input;
+  const found = new Map<string, number>();
+  const members = now.speakers.flatMap((id) => {
+    const speaker = input.speakers.get(id);
+    return speaker?.healthy ? [{ id, heard: speaker.heard }] : [];
+  });
+  if (!members.length) return found;
+  const running = now.state === 'playing' || now.state === 'starting';
+  if (
+    before && now.current && before.current?.entryId === now.current.entryId &&
+    input.settledMs >= 5000 && before.positionMs - now.positionMs > 3000 &&
+    !isNaturalRepeat(before, now)
+  ) {
+    found.set('position-jump', 0);
+  }
+  if (input.intent === 'play' && !running) found.set('not-playing', 45_000);
+  if (!running || !now.current) return found;
+  if (
+    before?.current?.entryId === now.current.entryId &&
+    before.positionMs === now.positionMs
+  ) found.set('position-stuck', 45_000);
+  for (const { id, heard } of members) {
+    if (!heard || atMs - heard.atMs > 5_000) {
+      found.set(`silent:${id}`, 60_000);
+      continue;
+    }
+    if (input.settledMs < 5_000 || heard.code === 0) continue;
+    if (heard.code !== now.current.code) {
+      if (!input.crossfading) found.set(`wrong-song:${id}`, 15_000);
+      else found.set(`wrong-song:${id}`, 30_000);
+    } else if (heard.code !== RADIO_CODE) {
+      // The mark has already rendered on the receiver's measured clock.
+      const ahead = heard.second * 1000 - now.positionMs;
+      const tolerance = 3000 + (input.speakers.get(id)?.uncertaintyMs ?? 0);
+      if (Math.abs(ahead) > tolerance) {
+        found.set(`wrong-position:${id}`, 15_000);
+      }
+    }
+  }
+  return found;
+}
+
+/** What a restart may not lose. */
+export type Saved = {
+  id: string;
+  entries: string[];
+  current: string | null;
+  /** A live station has no position to return to. */
+  positionMs: number | null;
+  repeat: string;
+  isShuffleEnabled: boolean;
+  isConsumeEnabled: boolean;
+  crossfadeMs: number;
+  volume: number;
+  speakers: string[];
+  references?: Pick<QueueItem, 'entryId' | 'reference'>[];
+};
+
+/** Occurrence identity and media identity are independent, including episodes. */
+export function savedEntries(
+  items: Pick<QueueItem, 'entryId' | 'reference'>[],
+) {
+  return {
+    entries: items.map((item) => item.entryId),
+    references: items.map(({ entryId, reference }) => ({ entryId, reference })),
+  };
+}
+
+export function queueReferenceLosses(before: Saved, after: Saved): string[] {
+  if (!before.references) return [];
+  if (!after.references) {
+    return [`player ${before.id} queue references missing after restart`];
+  }
+  const originals = new Map(
+    before.references.map((item) => [item.entryId, item.reference]),
+  );
+  return (after.references ?? []).flatMap((item) =>
+    JSON.stringify(originals.get(item.entryId)) ===
+        JSON.stringify(item.reference)
+      ? []
+      : [`player ${before.id} reference changed for entry ${item.entryId}`]
+  );
+}
+
+export function restartLosses(
+  before: Saved[],
+  after: Saved[],
+  elapsedMs: number,
+  toleranceMs: number,
+): string[] {
+  const lost: string[] = [];
+  for (const old of before) {
+    const now = after.find(({ id }) => id === old.id);
+    if (!now) {
+      lost.push(`player ${old.id} is gone`);
+      continue;
+    }
+    lost.push(...queueReferenceLosses(old, now));
+    const same = (name: keyof Saved) => {
+      const [a, b] = [old, now].map((row) => JSON.stringify(row[name]));
+      if (a !== b) lost.push(`player ${old.id} ${name}: ${a} -> ${b}`);
+    };
+    for (
+      const name of [
+        'repeat',
+        'isShuffleEnabled',
+        'isConsumeEnabled',
+        'crossfadeMs',
+        'volume',
+        'speakers',
+      ] as const
+    ) same(name);
+    // Playback continues around the restart, so songs may have finished.
+    const from = old.entries.indexOf(old.current ?? '');
+    const moved = old.entries.indexOf(now.current ?? '');
+    if (!old.isConsumeEnabled) same('entries');
+    else if (now.entries.some((entry) => !old.entries.includes(entry))) {
+      same('entries');
+    }
+    if (old.current === now.current) {
+      if ((now.positionMs ?? 0) < (old.positionMs ?? 0) - toleranceMs) {
+        lost.push(
+          `player ${old.id} position: ${old.positionMs} -> ${now.positionMs}`,
+        );
+      }
+    } else if (
+      moved < 0 || moved < from && old.repeat === 'off' &&
+        !old.isShuffleEnabled ||
+      elapsedMs < 1000
+    ) same('current');
+  }
+  return lost;
+}
+
+/** Growth per hour from samples taken at quiet points: the median of all
+ * pairwise slopes, which one odd sample cannot move. */
+export function growthPerHour(samples: { atMs: number; value: number }[]) {
+  const slopes: number[] = [];
+  for (let i = 0; i < samples.length; i++) {
+    for (let j = i + 1; j < samples.length; j++) {
+      const hours = (samples[j].atMs - samples[i].atMs) / 3_600_000;
+      if (hours > 0) {
+        slopes.push((samples[j].value - samples[i].value) / hours);
+      }
+    }
+  }
+  if (!slopes.length) return 0;
+  slopes.sort((a, b) => a - b);
+  const middle = slopes.length >> 1;
+  return slopes.length % 2
+    ? slopes[middle]
+    : (slopes[middle - 1] + slopes[middle]) / 2;
+}
+
+export type ProbeSample = {
+  /** Time since the server last answered. */
+  serverSilentMs: number;
+  /** The same for a plain HTTP server beside it, on the same host. */
+  controlSilentMs: number;
+  /** How late the probe's own timer ran. */
+  lateMs: number;
+};
+
+/** The server is frozen only while an equal, idle neighbor keeps answering. */
+export function judgeProbe(
+  sample: ProbeSample,
+  limitMs: number,
+): 'ok' | 'host-stall' | 'frozen' {
+  if (sample.lateMs > 1_000 || sample.controlSilentMs > 2_000) {
+    return 'host-stall';
+  }
+  return sample.serverSilentMs > limitMs ? 'frozen' : 'ok';
+}
+
+/** Whether a silence of the server is explained by the disk below it: a small
+ * flush beside it took most of the same time. */
+export function diskExplains(lastedMs: number, flushMs: number): boolean {
+  return flushMs >= 2_000 && flushMs >= lastedMs / 2;
+}
+
+export interface PersonalFacts {
+  playlists: { id: string; name: string; songs: string[] }[];
+  favorites: string[];
+  plays: Record<string, number>;
+}
+
+export function songPersonalFacts(songs: Pick<Song, 'id' | 'personal'>[]) {
+  return {
+    favorites: songs.filter((song) => song.personal.isStarred).map((song) =>
+      song.id
+    ).sort(),
+    plays: Object.fromEntries(
+      songs.map((song) => [song.id, song.personal.playCount]),
+    ),
+  };
+}
+
+export function persistentLosses(
+  before: PersonalFacts,
+  after: PersonalFacts,
+): string[] {
+  const lost: string[] = [];
+  for (const key of ['playlists', 'favorites'] as const) {
+    if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) {
+      lost.push(`${key} changed across restart`);
+    }
+  }
+  for (const [id, count] of Object.entries(before.plays)) {
+    if ((after.plays[id] ?? -1) < count) {
+      lost.push(`plays for ${id}: ${count} -> ${after.plays[id]}`);
+    }
+  }
+  return lost;
+}

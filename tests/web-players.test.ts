@@ -6,7 +6,8 @@ import {
   nextRepeat,
 } from '../web/src/client/players.ts';
 import { ApiError } from '../web/src/protocol/errors.ts';
-import type { PlayerDetails } from '../web/src/protocol/types.ts';
+import type { Episode, PlayerDetails } from '../web/src/protocol/types.ts';
+import { createEpisodePlayback } from '../web/src/client/episode-playback.ts';
 import {
   playbackFixture,
   settled,
@@ -14,6 +15,198 @@ import {
 } from './helpers/web-playback.ts';
 
 const detail = '/players/home';
+
+Deno.test('short read lifetime rejects already-aborted household preparation before zero', async () => {
+  const f = await setup();
+  const controller = new AbortController();
+  controller.abort();
+  let zeros = 0;
+  let readiness = 0;
+  const restart = f.players.captureEpisodeTarget(() => {
+    zeros++;
+    return Promise.resolve();
+  })!;
+  await restart(
+    { id: 'other' } as Episode,
+    controller.signal,
+    () => {
+      readiness++;
+      return Promise.resolve({
+        episode: { id: 'other' } as Episode,
+        fresh: true,
+      });
+    },
+  );
+  assertEquals(zeros, 0);
+  assertEquals(readiness, 0);
+  assertEquals(f.calls, []);
+  assertEquals(f.players.state.busy, false);
+  f.players.dispose();
+});
+
+for (const boundary of ['removal', 'download', 'zero'] as const) {
+  for (const command of ['pause', 'next'] as const) {
+    Deno.test(`reduction household Start over ${boundary} leaves current music free for ${command}`, async () => {
+      const player = testPlayer({ state: 'playing' });
+      const f = await setup(player, (id) => owner?.cancelPlayer(id));
+      const held = Promise.withResolvers<void>();
+      let waiting = false;
+      let downloaded = false;
+      const episode = {
+        id: 'other',
+        streamUrl: '/copy',
+        status: 'completed',
+      } as Episode;
+      const restart = f.players.captureEpisodeTarget(() => {
+        if (boundary !== 'zero') return Promise.resolve();
+        waiting = true;
+        return held.promise;
+      })!;
+      const owner = createEpisodePlayback({
+        events: f.events,
+        capture: () => ({
+          id: 'home',
+          play: () => Promise.resolve(),
+          startOver: (value, _podcast, signal, ready) =>
+            restart(value, signal, ready),
+        }),
+        remove: () => {
+          waiting = true;
+          return held.promise;
+        },
+        download: async () => {
+          waiting = true;
+          await held.promise;
+          downloaded = true;
+        },
+        read: () =>
+          Promise.resolve(
+            downloaded
+              ? episode
+              : { ...episode, streamUrl: null, status: 'deleted' },
+          ),
+        reportError(error) {
+          throw error;
+        },
+      });
+      const removal = boundary === 'removal'
+        ? owner.remove(episode.id, new AbortController().signal)
+        : Promise.resolve();
+      const starting = owner.startOver(
+        boundary === 'download'
+          ? { ...episode, streamUrl: null, status: 'new' }
+          : episode,
+        { id: 'show', title: 'Show' },
+        new AbortController().signal,
+      );
+      for (let i = 0; i < 16; i++) await settled();
+      assertEquals(waiting, true);
+      assertEquals(f.players.state.busy, false);
+      const replacement = f.players.command(command);
+      f.take(`${detail}/${command}`, 'POST').reply({});
+      await settled();
+      await f.reply(player);
+      await replacement;
+      held.resolve();
+      await Promise.all([removal, starting]);
+      assertEquals(f.calls, []);
+      owner.dispose();
+      f.players.dispose();
+    });
+  }
+}
+
+for (
+  const edit of ['shuffle', 'repeat', 'enqueue', 'captured enqueue'] as const
+) {
+  Deno.test(`reduction household busy write drops ${edit} without deferred request`, async () => {
+    const f = await setup();
+    const first = f.players.setRepeat('all');
+    const held = f.take(detail, 'PATCH');
+    const second = edit === 'shuffle'
+      ? f.players.setShuffle(true)
+      : edit === 'repeat'
+      ? f.players.setRepeat('single')
+      : edit === 'enqueue'
+      ? f.players.enqueue([{ kind: 'song', id: 'a' }])
+      : f.players.captureQueueTarget()!([{ kind: 'song', id: 'a' }], {
+        where: 'next',
+      });
+    await settled();
+    held.reply({});
+    await settled();
+    await f.reply(testPlayer());
+    await first;
+    await settled();
+    assertEquals(f.calls, []);
+    await second;
+    f.players.dispose();
+  });
+}
+
+for (const command of ['next', 'previous', 'seek'] as const) {
+  Deno.test(`reduction household ordered ${command} waits for an occupied transport`, async () => {
+    const player = testPlayer({
+      capabilities: { isLive: false, isSeekable: true },
+      durationMs: 90000,
+    });
+    const f = await setup(player);
+    const first = f.players.command('play');
+    const held = f.take(`${detail}/play`, 'POST');
+    const second = command === 'seek'
+      ? f.players.seek(5000)
+      : f.players.command(command);
+    await settled();
+    assertEquals(f.calls, []);
+    held.reply({});
+    await settled();
+    await f.reply(player);
+    await first;
+    await settled();
+    const next = f.take(`${detail}/${command}`, 'POST');
+    if (command === 'seek') {
+      assertEquals(next.options.body, { positionMs: 5000 });
+    }
+    next.reply({});
+    await settled();
+    await f.reply(player);
+    await second;
+    assertEquals(f.calls, []);
+    f.players.dispose();
+  });
+}
+
+for (const current of [false, true]) {
+  Deno.test(`reduction household ${current ? 'live' : 'new'} episode readiness yields to Pause without later transport`, async () => {
+    const player = episodePlayer('old');
+    const f = await setup(player);
+    const ready = Promise.withResolvers<{ episode: Episode; fresh: boolean }>();
+    let zeros = 0;
+    const starting = f.players.captureEpisodeTarget(() => {
+      zeros++;
+      return Promise.resolve();
+    })!(
+      { id: current ? 'episode-1' : 'other' } as Episode,
+      new AbortController().signal,
+      () => ready.promise,
+    );
+    for (let i = 0; i < 12; i++) await settled();
+    assertEquals(f.players.state.busy, false);
+    assertEquals(zeros, current ? 0 : 1);
+    const pause = f.players.command('pause');
+    f.take(`${detail}/pause`, 'POST').reply({});
+    await settled();
+    await f.reply(player);
+    await pause;
+    ready.resolve({
+      episode: { id: current ? 'episode-1' : 'other' } as Episode,
+      fresh: true,
+    });
+    await starting;
+    assertEquals(f.calls, []);
+    f.players.dispose();
+  });
+}
 
 Deno.test('Web player repeat advances through off, all and single', () => {
   assertEquals(nextRepeat('off'), 'all');
@@ -85,6 +278,207 @@ Deno.test('household Play and Pause cancel waiting episode intents on that playe
   await settled();
   await f.reply(testPlayer());
   await sending;
+});
+
+for (
+  const newer of ['pause', 'play', 'seek', 'reset', 'session', 'abort'] as const
+) {
+  for (const boundary of ['zero', 'read'] as const) {
+    Deno.test(`household Start over held ${boundary} yields to newer ${newer}`, async () => {
+      const f = await setup(episodePlayer('old'));
+      const zero = Promise.withResolvers<void>();
+      const signal = new AbortController();
+      const read = Promise.withResolvers<{ episode: never; fresh: boolean }>();
+      let reading = false;
+      const restart = f.players.captureEpisodeTarget(() =>
+        boundary === 'zero' ? zero.promise : Promise.resolve()
+      )!;
+      const starting = restart(
+        { id: 'other' } as never,
+        signal.signal,
+        () => {
+          reading = true;
+          return boundary === 'read' ? read.promise : Promise.resolve({
+            episode: { id: 'other' } as never,
+            fresh: true,
+          });
+        },
+      );
+      if (boundary === 'read') {
+        await settled();
+        assertEquals(reading, true);
+      }
+      let replacement: Promise<void> | undefined;
+      if (newer === 'pause' || newer === 'play') {
+        replacement = f.players.command(newer);
+      }
+      if (newer === 'seek') replacement = f.players.seek(10);
+      if (newer === 'reset') f.players.reset();
+      if (newer === 'session') f.api.advanceGeneration();
+      if (newer === 'abort') signal.abort();
+      zero.resolve();
+      read.resolve({ episode: { id: 'other' } as never, fresh: true });
+      await starting;
+      await settled();
+      if (replacement) {
+        if (newer !== 'seek') f.take(`${detail}/${newer}`, 'POST').reply({});
+        // The fixture episode is not seekable; admission still supersedes zero.
+        await settled();
+        await f.reply(episodePlayer('old'));
+        await replacement;
+      }
+      assertEquals(f.calls, []);
+      f.players.dispose();
+    });
+  }
+}
+
+Deno.test('household Start over waits for occupied write then preserves the live occurrence', async () => {
+  const player = episodePlayer('old');
+  player.state = 'paused';
+  const f = await setup(player);
+  const older = f.players.command('pause');
+  const held = f.take(`${detail}/pause`, 'POST');
+  let zeros = 0;
+  const restart = f.players.captureEpisodeTarget(() => {
+    zeros++;
+    return Promise.resolve();
+  })!;
+  const starting = restart(
+    { id: 'episode-1' } as never,
+    new AbortController().signal,
+    () =>
+      Promise.resolve({ episode: { id: 'episode-1' } as never, fresh: false }),
+  );
+  assertEquals(f.calls, []);
+  held.reply({});
+  await settled();
+  await f.reply(player);
+  await older;
+  await settled();
+  f.take(`${detail}/seek`, 'POST').reply({});
+  await settled();
+  f.take(`${detail}/play`, 'POST').reply({});
+  await settled();
+  await f.reply(player);
+  await starting;
+  assertEquals(zeros, 0);
+  assertEquals(f.players.state.player?.current?.entryId, 'entry-1');
+  assertEquals(f.calls, []);
+  f.players.dispose();
+});
+
+Deno.test('household stopped Start over waits for zero receipt before fresh readiness and ordered enqueue', async () => {
+  const player = { ...episodePlayer('old'), state: 'stopped' as const };
+  const f = await setup(player);
+  const zero = Promise.withResolvers<void>();
+  let reads = 0;
+  const restart = f.players.captureEpisodeTarget(() => zero.promise)!;
+  const command = restart(
+    { id: 'episode-1' } as never,
+    new AbortController().signal,
+    () => {
+      reads++;
+      return Promise.resolve({
+        episode: { id: 'episode-1' } as never,
+        fresh: true,
+      });
+    },
+  );
+  assertEquals(reads, 0);
+  assertEquals(f.calls, []);
+  zero.resolve();
+  await settled();
+  await settled();
+  const enqueue = f.take(`${detail}/queue/items`, 'POST');
+  assertEquals(reads, 1);
+  assertEquals(enqueue.options.body, {
+    references: [{ kind: 'episode', id: 'episode-1' }],
+    where: 'next',
+    startPlaying: true,
+  });
+  enqueue.reply({});
+  await settled();
+  await f.reply(player);
+  await command;
+  f.players.dispose();
+});
+
+Deno.test('household Start over does not start after failed zero or a changed live occurrence', async () => {
+  const f = await setup(episodePlayer('old'));
+  const failed = f.players.captureEpisodeTarget(() =>
+    Promise.reject(new Error('zero failed'))
+  )!;
+  const failure = failed(
+    { id: 'other' } as never,
+    new AbortController().signal,
+    () => {
+      throw new Error('Must not prepare after failed zero');
+    },
+  ).catch((error) => error.message);
+  assertEquals(await failure, 'zero failed');
+  const restart = f.players.captureEpisodeTarget(() => Promise.resolve())!;
+  const live = restart(
+    { id: 'episode-1' } as never,
+    new AbortController().signal,
+    () =>
+      Promise.resolve({ episode: { id: 'episode-1' } as never, fresh: false }),
+  );
+  await settled();
+  const seek = f.take(`${detail}/seek`, 'POST');
+  const refresh = f.players.refreshDetail();
+  const next = episodePlayer('next');
+  next.current!.entryId = 'next-occurrence';
+  f.take(detail).reply({ player: next });
+  await refresh;
+  seek.reply({});
+  await settled();
+  await f.reply(next);
+  await live;
+  assertEquals(f.calls, []);
+  f.players.dispose();
+});
+
+Deno.test('household occupied write admits only the newest transport and drops ordinary edits', async () => {
+  const f = await setup(episodePlayer('old'));
+  const first = f.players.command('play');
+  const play = f.take(`${detail}/play`, 'POST');
+  const obsolete = f.players.command('play');
+  const pause = f.players.command('pause');
+  const shuffle = f.players.setShuffle(true);
+  const repeat = f.players.setRepeat('all');
+  play.reply({});
+  await settled();
+  await f.reply(episodePlayer('old'));
+  await first;
+  await obsolete;
+  f.take(`${detail}/pause`, 'POST').reply({});
+  assertEquals(f.calls, []);
+  await settled();
+  await f.reply(episodePlayer('old'));
+  await pause;
+  await Promise.all([shuffle, repeat]);
+  assertEquals(f.calls, []);
+  f.players.dispose();
+});
+
+Deno.test('household captured episode Play remains cancellable while waiting for the write owner', async () => {
+  const f = await setup(episodePlayer('old'));
+  const first = f.players.command('pause');
+  const pause = f.take(`${detail}/pause`, 'POST');
+  const signal = new AbortController();
+  const queued = f.players.captureQueueTarget()!(
+    [{ kind: 'episode', id: 'other' }],
+    { where: 'next', startPlaying: true },
+    signal.signal,
+  );
+  signal.abort();
+  pause.reply({});
+  await settled();
+  await f.reply(episodePlayer('old'));
+  await Promise.all([first, queued]);
+  assertEquals(f.calls, []);
+  f.players.dispose();
 });
 
 Deno.test('Web editing a player fences stale details without changing the playback target', async () => {
