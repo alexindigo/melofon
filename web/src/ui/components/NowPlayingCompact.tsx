@@ -7,6 +7,7 @@ import {
 import { useApp } from '../context.ts';
 import { IconButton } from '../primitives/Button.tsx';
 import { BookmarksControl } from './BookmarksControl.tsx';
+import { CurrentEpisodeMenu } from './CurrentEpisodeMenu.tsx';
 import { PlaybackArtwork } from './PlaybackArtwork.tsx';
 import { QueueList } from './QueueList.tsx';
 import { SpeakerControls } from './SpeakerControls.tsx';
@@ -90,6 +91,7 @@ export function NowPlayingCompact(props: {
           <Show when={bookmarksAvailable() && song()?.id} keyed>
             {(id) => <BookmarksControl songId={id} />}
           </Show>
+          <CurrentEpisodeMenu current={track()} />
         </div>
         <QueueList />
         <Show when={playback().kind === 'household'}>

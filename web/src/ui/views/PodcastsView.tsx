@@ -34,22 +34,22 @@ export function PodcastsView() {
           class='collection-list collection-grid'
           aria-label='Podcast channels'
         >
-          <For each={list.state.data}>
+          <For each={list.state.data} keyed={(podcast) => podcast.id}>
             {(podcast) => {
-              const title = podcast.title || podcast.feedUrl;
+              const title = () => podcast().title || podcast().feedUrl;
               return (
                 <li class='podcast-card'>
                   <RouteLink
                     class='podcast-card-link'
-                    route={{ section: 'podcasts', id: podcast.id }}
-                    title={title}
+                    route={{ section: 'podcasts', id: podcast().id }}
+                    title={title()}
                   >
-                    <ArtworkImage artwork={podcast.artwork} size={320} />
-                    <strong class='line-label'>{title}</strong>
+                    <ArtworkImage artwork={podcast().artwork} size={320} />
+                    <strong class='line-label'>{title()}</strong>
                   </RouteLink>
-                  <Show when={podcast.status !== 'completed'}>
+                  <Show when={podcast().status !== 'completed'}>
                     <p>
-                      {podcast.status === 'error'
+                      {podcast().status === 'error'
                         ? 'Feed unavailable'
                         : 'Waiting for refresh'}
                     </p>

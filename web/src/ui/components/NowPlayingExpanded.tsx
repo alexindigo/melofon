@@ -13,6 +13,7 @@ import {
 import { Icon } from '../primitives/Icon.tsx';
 import { AppNotice } from './AppNotice.tsx';
 import { BookmarksControl } from './BookmarksControl.tsx';
+import { CurrentEpisodeMenu } from './CurrentEpisodeMenu.tsx';
 import { MediaItemActions } from './LibraryParts.tsx';
 import { LyricsView } from './LyricsView.tsx';
 import { PlaybackArtwork } from './PlaybackArtwork.tsx';
@@ -170,6 +171,7 @@ export function NowPlayingExpanded(
                   />
                 )}
               </Show>
+              <CurrentEpisodeMenu current={current()} />
             </div>
           </div>
           <Show when={player()?.id} keyed>

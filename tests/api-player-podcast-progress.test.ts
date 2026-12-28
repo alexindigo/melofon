@@ -274,6 +274,47 @@ test('Bob controls Alice 600000 without taking her entry or his 1500000', async 
   }
 });
 
+test('podcast same-entry Next authenticated Bob starts at his place and saves only his movement', async () => {
+  const t = await controlFixture();
+  try {
+    const { alice, bob, f, aliceId, bobId } = t.graph, [id] = t.ids;
+    await alice(progressPath(id), 'PUT', { positionMs: 600000 });
+    await bob(progressPath(id), 'PUT', { positionMs: 900000 });
+    const { items } = await add(alice, [id]);
+    const playback = t.players.get(1);
+    await playback.setShuffle(true);
+    await playback.setRepeat('all');
+    t.advance(1234);
+    const bobBefore = await position(bob, id);
+    await bob('/players/1/next', 'POST', {});
+    const view = playback.playerView();
+    assertEquals(view.current?.id, Number(items[0].entryId));
+    assertEquals(
+      playback.openSource(view.current!.id, view.generation)?.startMs,
+      900000,
+    );
+    await t.drain();
+    assertEquals(
+      (await f.store.playback.loadPlayerState(1))?.ownerUserId,
+      bobId,
+    );
+    const aliceAfter = await position(alice, id);
+    assertEquals(aliceAfter.positionMs, 601234);
+    assertEquals(await position(bob, id), bobBefore);
+    await alice('/players/1/pause', 'POST', {});
+    await t.drain();
+    assertEquals(await position(bob, id), bobBefore);
+    await alice('/players/1/play', 'POST', {});
+    t.advance(1000);
+    await alice('/players/1/pause', 'POST', {});
+    await t.drain();
+    assertEquals((await position(bob, id)).positionMs, 901000);
+    assertEquals(await f.podcastProgress.get(aliceId, id), aliceAfter);
+  } finally {
+    await t.close();
+  }
+});
+
 for (const moved of [false, true]) {
   for (const row of ['place', 'none', 'played'] as const) {
     test(`explicit current HTTP Bob ${row}, Alice moved=${moved}`, async () => {
@@ -367,6 +408,71 @@ test('native explicit current HTTP Bob selection reaches reader and receiver at 
       true,
     );
   } finally {
+    await t.close();
+  }
+});
+
+test('podcast same-entry Next native authenticated Bob reaches decoder and receiver at his own suffix', async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const t = await episodeFixture([4410, 4410], [44100 * 3 + 77]);
+  try {
+    const { alice, bob, aliceId, bobId } = await people(t.f.server.f);
+    const [episode] = t.episodes;
+    const { podcastProgress, store } = t.f.server.f;
+    await alice(progressPath(episode.id), 'PUT', { positionMs: 500 });
+    await bob(progressPath(episode.id), 'PUT', { positionMs: 1500 });
+    const { items } = await add(alice, [episode.id], 1, false);
+    const playback = t.f.players.get(1);
+    await playback.restore({
+      queue: playback.queueView().items,
+      version: playback.queueView().version,
+      currentIndex: 0,
+      positionMs: 500,
+      state: 'pause',
+      ownerUserId: aliceId,
+      repeat: 'off',
+      shuffle: false,
+      consume: false,
+    });
+    await playback.setShuffle(true);
+    await playback.setRepeat('all');
+    const starts: number[] = [];
+    const open = playback.openSource;
+    playback.openSource = function observeNextPersonalStart(
+      entryId,
+      generation,
+    ) {
+      const source = open(entryId, generation);
+      if (source) starts.push(source.startMs);
+      return source;
+    };
+    const prepare = playback.prepareNextSource;
+    playback.prepareNextSource = async function holdNextRead(...args) {
+      entered.resolve();
+      await release.promise;
+      return await prepare(...args);
+    };
+    await bob('/players/1/next', 'POST', {});
+    await until(() => starts.length > 0);
+    assertEquals(starts[0], 1500);
+    assertEquals(playback.playerView().current?.id, Number(items[0].entryId));
+    await entered.promise;
+    await podcastProgress.drain();
+    assertEquals((await store.playback.loadPlayerState(1))?.ownerUserId, bobId);
+    assertEquals((await position(alice, episode.id)).positionMs, 500);
+    assertEquals((await position(bob, episode.id)).positionMs, 1500);
+    // Bound the proof to this occurrence before the reader can prepare a repeat.
+    await playback.setRepeat('off');
+    await playback.setShuffle(false);
+    release.resolve();
+    await t.stopped();
+    exact(t.played(), pcm(t.audio[0], 1500));
+    await podcastProgress.drain();
+    assertEquals((await position(alice, episode.id)).positionMs, 500);
+    assertEquals((await position(bob, episode.id)).isPlayed, true);
+  } finally {
+    release.resolve();
     await t.close();
   }
 });
