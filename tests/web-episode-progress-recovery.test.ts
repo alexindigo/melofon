@@ -974,6 +974,179 @@ Deno.test('dirty named and wildcard events revalidate leased retained IDs away f
   f.reset();
 });
 
+for (const pending of ['failed', 'waiting'] as const) {
+  for (const newer of [false, true]) {
+    Deno.test(`page return cancelled ${pending} validation is checked afresh newer=${newer}`, async () => {
+      const f = fixture();
+      let busy: ReturnType<typeof f.save> | undefined;
+      let marking: Promise<unknown> | undefined;
+      if (pending === 'failed') await f.fail();
+      else {
+        f.capture('busy', 10);
+        busy = f.save('busy');
+        marking = f.owner.mutate(row(), { isPlayed: true }).catch((error) =>
+          error.name
+        );
+      }
+      f.change();
+      const old = f.take(point());
+      const closing = f.owner.close();
+      const finalBusy = busy ? f.save('busy') : undefined;
+      assertEquals(old.options.signal?.aborted, true);
+      assertEquals(
+        f.calls,
+        [],
+        'cancelling validation is not permission to send',
+      );
+      // A reconnect while closed is deliberately missed; no second event is needed.
+      f.reconnect();
+      assertEquals(f.calls, []);
+      f.owner.start(row('idle'), 0, () => 0);
+      const fresh = f.take(point());
+      assertEquals(f.calls, [], 'one retained owner, one fresh validation');
+      old.reply({ episode: row('a', place(2400000, 9000)) });
+      busy?.reply({ progress: place(10, 1000) });
+      finalBusy?.reply({ progress: place(10, 1000) });
+      await closing;
+      await settle();
+      assertEquals(
+        f.calls,
+        [],
+        'old abort callback cannot clear or publish over fresh validation',
+      );
+      assertEquals(
+        f.observations.some(([, p]) => p?.changedAtMs === 9000),
+        false,
+      );
+      fresh.reply({ episode: row('a', newer ? place(2400000, 2000) : null) });
+      await settle();
+      if (!newer) {
+        const retry = f.save();
+        assertEquals(
+          retry.options.body,
+          pending === 'failed' ? { positionMs: 600000 } : { isPlayed: true },
+        );
+        retry.reply({ progress: place(600000, 2001, pending === 'waiting') });
+        await settle();
+      } else {
+        assertEquals(
+          f.calls,
+          [],
+          'newer server place wins instead of replaying retained history',
+        );
+        assertEquals(
+          (await f.owner.prepare(
+            row('a', place(2400000, 2000)),
+            new AbortController().signal,
+            true,
+          )).positionMs,
+          2400000,
+        );
+      }
+      if (marking) {
+        assertEquals(
+          await marking,
+          'AbortError',
+          'closed receipt stays settled',
+        );
+      }
+      await f.owner.close();
+      assertEquals(f.calls, []);
+      f.reset();
+    });
+  }
+}
+
+for (const admission of ['start', 'mutate'] as const) {
+  Deno.test(`page return ${admission} recovers missed reconnect and keeps live subscriptions`, async () => {
+    const f = fixture();
+    await f.fail();
+    await f.owner.close();
+    f.reconnect();
+    f.change();
+    assertEquals(f.calls, [], 'idle restored owner stays closed');
+    let manual: Promise<PodcastProgress> | undefined;
+    if (admission === 'start') f.owner.start(row('idle'), 0, () => 0);
+    else manual = f.owner.mutate(row('manual'), { isPlayed: true });
+    const manualWrite = manual ? f.save('manual') : undefined;
+    const reopening = f.take(point());
+    assertEquals(f.calls, []);
+    manualWrite?.reply({ progress: place(0, 1001, true) });
+    await manual;
+    reopening.reject(new Error('Still offline'));
+    await settle();
+    f.reconnect();
+    const reconnect = f.take(point());
+    assertEquals(
+      f.calls,
+      [],
+      'reopening does not duplicate reconnect subscriptions',
+    );
+    reconnect.reject(new Error('Read failed'));
+    await settle();
+    f.change();
+    const changed = f.take(point());
+    assertEquals(f.calls, [], 'one private event read');
+    changed.reply({ episode: row('a', place(2400000, 2000)) });
+    await settle();
+    assertEquals(f.calls, [], 'newer private place retires stale intent');
+    await f.owner.close();
+    f.reset();
+  });
+}
+
+Deno.test('page return preserves acknowledged own rows and the original server-time floor', async () => {
+  const f = fixture();
+  f.offset(100000);
+  f.capture('a', 600000);
+  const old = f.save();
+  f.capture('a', 700000);
+  old.reply({ progress: place(600000, 105000) });
+  await settle();
+  f.save().reject(new Error('Offline'));
+  await settle();
+  await f.owner.close();
+  f.clock.tick(60000);
+  f.owner.start(row('idle'), 0, () => 0);
+  const checking = f.take(point());
+  // The exact older own receipt remains ours, not a competing server edit.
+  checking.reply({ episode: row('a', place(600000, 105000)) });
+  await settle();
+  const retry = f.save();
+  assertEquals(retry.options.body, { positionMs: 700000 });
+  retry.reject(new Error('Offline again'));
+  await settle();
+  f.reconnect();
+  // Reopen must not relabel the old fact at today's larger serverNow().
+  f.take(point()).reply({ episode: row('a', place(2400000, 105001)) });
+  await settle();
+  assertEquals(f.calls, [], 'a later-than-original server row wins');
+  await f.owner.close();
+  f.reset();
+});
+
+Deno.test('page return manual intent supersedes its failed fact without clearing other retained history', async () => {
+  const f = fixture();
+  await f.fail();
+  await f.fail('b', 700000);
+  await f.owner.close();
+  const manual = f.owner.mutate(row(), { positionMs: 0 });
+  const write = f.save();
+  const recovering = f.take(point('b'));
+  assertEquals(
+    f.calls,
+    [],
+    'superseded own history does not need a recovery read',
+  );
+  write.reply({ progress: place(0, 2000) });
+  await manual;
+  recovering.reply({ episode: row('b', place(2400000, 2001)) });
+  await settle();
+  await f.owner.close();
+  assertEquals(f.calls, []);
+  f.reset();
+});
+
 for (
   const boundary of [
     'new-fact',

@@ -2689,7 +2689,7 @@ Deno.test('podcast playback: cancelled selector cannot transfer owner or publish
 for (const sameUser of [false, true]) {
   Deno.test(`podcast playback: two players keep independent positions and last accepted owner save (same user=${sameUser})`, async () => {
     const f = await fixture();
-    const otherPlayer = createPlayer();
+    const otherPlayer = createPlayer({ now: () => 0, monotonicNow: () => 0 });
     const other = createPlayback({
       player: otherPlayer,
       cfg: {},

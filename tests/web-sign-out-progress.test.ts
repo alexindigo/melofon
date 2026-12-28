@@ -58,6 +58,7 @@ async function signOutFixture(finalize?: () => Promise<void>) {
     () => ({ id: 'episode', durationMs: 90000, progress: row } as Episode);
   const calls: { method: string; path: string; init: RequestInit }[] = [];
   const held = Promise.withResolvers<Response>();
+  const deliveries: typeof held[] = [];
   const deleted = Promise.withResolvers<Response>();
   const published: PodcastProgress[] = [];
   const order: string[] = [];
@@ -71,7 +72,11 @@ async function signOutFixture(finalize?: () => Promise<void>) {
       calls.push({ method: init.method!, path, init });
       if (path.endsWith('/progress')) {
         order.push('PUT');
-        return held.promise;
+        const delivery = deliveries.length
+          ? Promise.withResolvers<Response>()
+          : held;
+        deliveries.push(delivery);
+        return delivery.promise;
       }
       if (init.method === 'DELETE') {
         order.push('DELETE');
@@ -137,9 +142,15 @@ async function signOutFixture(finalize?: () => Promise<void>) {
     clock,
     calls,
     held,
+    deliveries,
     deleted,
     published,
     order,
+    resume(value: number) {
+      const run = progress.start(episode(), position, () => position);
+      run.playing();
+      position = value;
+    },
     get row() {
       return row;
     },
@@ -155,6 +166,64 @@ async function signOutFixture(finalize?: () => Promise<void>) {
     },
   };
 }
+
+Deno.test('page return sign-out joins the third cycle receipt, not a pending or completed old close', async () => {
+  const f = await signOutFixture();
+  const generation = f.api.generation;
+  const first = f.progress.close();
+  f.resume(29000);
+  const second = f.progress.close();
+  assertEquals(f.deliveries.length, 2);
+  f.deliveries[0].resolve(Response.json({
+    progress: { positionMs: 28000, isPlayed: false, changedAtMs: 2000 },
+  }));
+  await first;
+  f.resume(30000);
+  const signingOut = f.session.signOut();
+  assertEquals(f.deliveries.length, 3);
+  assertEquals(
+    f.calls.filter((call) => call.path.endsWith('/progress')).map((call) => ({
+      body: JSON.parse(String(call.init.body)),
+      keepalive: call.init.keepalive,
+    })),
+    [
+      { body: { positionMs: 28000 }, keepalive: true },
+      { body: { positionMs: 29000 }, keepalive: true },
+      { body: { positionMs: 30000 }, keepalive: true },
+    ],
+  );
+  f.deliveries[1].resolve(Response.json({
+    progress: { positionMs: 29000, isPlayed: false, changedAtMs: 2001 },
+  }));
+  await second;
+  await flush();
+  assertEquals(f.api.generation, generation);
+  assertEquals(f.order.includes('DELETE'), false);
+  assertEquals(
+    f.clock.timers,
+    [2000],
+    'existing deadline still bounds the current receipt',
+  );
+  const canonical = { positionMs: 30000, isPlayed: false, changedAtMs: 2002 };
+  f.deliveries[2].resolve(Response.json({ progress: canonical }));
+  await flush();
+  assertEquals(f.row, canonical);
+  assertEquals(f.order, [
+    'PUT',
+    'PUT',
+    'publish',
+    'PUT',
+    'publish',
+    'publish',
+    'DELETE',
+  ]);
+  assert(f.api.generation > generation);
+  assertEquals(f.clock.timers, []);
+  f.deleted.resolve(new Response(null, { status: 204 }));
+  await signingOut;
+  assertEquals(f.session.state.status, 'signed-out');
+  f.session.dispose();
+});
 
 Deno.test('sign-out progress: final canonical receipt publishes before generation and DELETE; busy excludes concurrent cookie writes', async () => {
   const f = await signOutFixture();
