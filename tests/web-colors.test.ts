@@ -47,7 +47,7 @@ const literal =
 // A color name only counts as the value of a property or attribute that takes
 // a color: words such as "red" or "tan" are ordinary text elsewhere.
 const painted =
-  /(?:^|[\s;{,'"])(?:--[\w-]+|(?:[\w-]*-)?color|[\w]*Color|background(?:-image)?|border(?:-[\w-]+)?|outline|fill|stroke|box-shadow|text-shadow)['"]?\s*[:=]\s*([^;}\n]*)/
+  /(?:^|[\s;{,'"])(?:--[\w-]+|(?:[\w-]*-)?color|[\w]*Color|background(?:-image)?|border(?:-[\w-]+)?|outline|fill|stroke|box-shadow|text-shadow|text-decoration|column-rule)['"]?\s*[:=]\s*([^;}\n]*)/
     .source;
 
 function rawColors(source: string): string[] {
@@ -97,6 +97,21 @@ Deno.test('Web colors: raw values are found in styles and components', () => {
       ['const shade = color(pair.foreground);', []],
     ] as const
   ) assertEquals(rawColors(source), [...expected], source);
+});
+
+Deno.test('Web colors: named colors in decoration and column shorthands are found', () => {
+  assertEquals(
+    rawColors(
+      'a { text-decoration: underline red; column-rule: 1px solid blue; }',
+    ),
+    ['red', 'blue'],
+  );
+  assertEquals(
+    rawColors(
+      'a { text-decoration: underline var(--red); column-rule: 1px solid var(--blue); }',
+    ),
+    [],
+  );
 });
 
 Deno.test('Web colors: only tokens.css and listed exceptions hold raw colors', async () => {
