@@ -1,5 +1,9 @@
 import { For, Show } from 'solid-js';
 import { playbackTitle } from '../../client/players.ts';
+import {
+  householdPlaybackKey,
+  householdPlaybackLabel,
+} from '../../client/now-playing.ts';
 import { useApp } from '../context.ts';
 import { Icon } from '../primitives/Icon.tsx';
 import { Menu } from '../primitives/Menu.tsx';
@@ -77,15 +81,19 @@ export function PlayerPicker() {
         <>
           <section class='picker-group' aria-label='Household players'>
             <h3>Household players</h3>
-            <For each={players.state.players} fallback={<p>No players</p>}>
+            <For
+              each={players.state.players}
+              keyed={(player) => player.id}
+              fallback={<p>No players</p>}
+            >
               {(player) => (
                 <PickerChoice
-                  name={player.name}
+                  name={player().name}
                   kind='household'
                   selected={!isLocal() &&
-                    players.state.selectedId === player.id}
+                    players.state.selectedId === player().id}
                   select={() => {
-                    app.selectPlayback('household', player.id);
+                    app.selectPlayback('household', player().id);
                     close();
                   }}
                 />
@@ -129,6 +137,7 @@ export function PlayerPicker() {
             >
               <For
                 each={household.state.entries}
+                keyed={householdPlaybackKey}
                 fallback={
                   <p>
                     {household.state.loading ? 'Loading...' : 'Nothing playing'}
@@ -138,11 +147,9 @@ export function PlayerPicker() {
                 {(item) => (
                   <p class='household-track'>
                     <strong class='line-label'>
-                      {item.playbackSource === 'server'
-                        ? item.playerName
-                        : item.client}
+                      {householdPlaybackLabel(item())}
                     </strong>
-                    <span class='line-label'>{playbackTitle(item)}</span>
+                    <span class='line-label'>{playbackTitle(item())}</span>
                   </p>
                 )}
               </For>
