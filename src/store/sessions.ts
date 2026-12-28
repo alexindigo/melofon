@@ -1,6 +1,23 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
-import { noteLogin, readUser, requireCaller } from './users.ts';
+import {
+  committedUser,
+  createUsersStore,
+  noteLogin,
+  readUser,
+  requireCaller,
+  requireCommittedCaller,
+} from './users.ts';
 import { UserError } from '../user-errors.ts';
+import { Buffer } from 'node:buffer';
+import { scopedLog } from '../logging.ts';
+import {
+  createTableRows,
+  publishTableRows,
+  registerTableRows,
+  requireTableRows,
+  tableRowsReady,
+} from './table-rows.ts';
+import { createTouches } from './touches.ts';
 
 export interface SessionRecord {
   id: string;
@@ -17,6 +34,80 @@ type StoredSession = Omit<SessionRecord, 'createdAt' | 'lastUsedAt'> & {
   createdAt: number;
   lastUsedAt: number;
 };
+type SessionRow = StoredSession & { keyHash: string };
+const owners = new WeakMap<Engine, ReturnType<typeof sessionRows>>();
+
+function sessionRows(engine: Engine) {
+  const rows = createTableRows<SessionRow>((row) => row.id);
+  const keys = new Map<string, string>();
+  function put(row: SessionRow) {
+    const previous = rows.get(row.id);
+    if (previous) keys.delete(previous.keyHash);
+    rows.put(row);
+    keys.set(row.keyHash, row.id);
+  }
+  function remove(id: string) {
+    const row = rows.get(id);
+    if (row) keys.delete(row.keyHash);
+    rows.remove(id);
+  }
+  async function capture(q: Queries, ids?: string[]) {
+    return await q.all<SessionRow>(
+      `SELECT ${fields}, key_hash AS keyHash FROM sessions${
+        ids ? ` WHERE id IN (${ids.map(esc).join(', ') || 'NULL'})` : ''
+      }`,
+    );
+  }
+  async function load(q: Queries) {
+    const next = await capture(q);
+    return function loadSessions() {
+      rows.load([]);
+      keys.clear();
+      for (const row of next) put(row);
+    };
+  }
+  const ready = registerTableRows(engine, load);
+  async function publish(q: Queries, ids: string[]) {
+    const next = await capture(q, ids);
+    publishTableRows(q, function publishSessions() {
+      for (const id of ids) {
+        const row = next.find((row) => row.id === id);
+        if (!row) remove(id);
+        else {
+          const previous = rows.get(id);
+          put({
+            ...row,
+            lastUsedAt: Math.max(
+              row.lastUsedAt,
+              previous?.lastUsedAt ?? row.lastUsedAt,
+            ),
+          });
+        }
+      }
+    });
+  }
+  const touches = createTouches(
+    engine,
+    (q, id, now) =>
+      q.run(
+        `UPDATE sessions SET last_used_at = epoch_ms(greatest(epoch_ms(last_used_at), ${now})) WHERE id = ${
+          esc(id)
+        }`,
+      ),
+  );
+  return { rows, keys, put, remove, ready, publish, touches };
+}
+function owner(engine: Engine) {
+  let value = owners.get(engine);
+  if (!value) {
+    value = sessionRows(engine);
+    owners.set(engine, value);
+  }
+  return value;
+}
+export function ensureSessionRows(engine: Engine): void {
+  owner(engine);
+}
 function sessionRecord(row: StoredSession): SessionRecord {
   return {
     ...row,
@@ -27,16 +118,33 @@ function sessionRecord(row: StoredSession): SessionRecord {
 
 /** Shared transaction primitive: sessions.ts remains the sole sessions writer. */
 export async function endUserSessions(
+  engine: Engine,
   q: Queries,
   userId: string,
 ): Promise<string[]> {
   const rows = await q.all<{ id: string }>(
     `DELETE FROM sessions WHERE user_id = ${esc(userId)} RETURNING id`,
   );
-  return rows.map((r) => r.id);
+  const ids = rows.map((r) => r.id);
+  await owner(engine).publish(q, ids);
+  return ids;
 }
 
 export function createSessionsStore(engine: Engine) {
+  createUsersStore(engine);
+  const snapshot = owner(engine);
+  async function readyToRead() {
+    await tableRowsReady(engine);
+    requireTableRows(engine);
+  }
+  function expire(row: SessionRow) {
+    snapshot.remove(row.id);
+    void engine.exclusive((q) =>
+      q.run(`DELETE FROM sessions WHERE id = ${esc(row.id)}`)
+    ).catch(function expiryFailed(error) {
+      scopedLog('db').event('persistence_failed', { error });
+    });
+  }
   return {
     create(
       input: {
@@ -70,8 +178,9 @@ export function createSessionsStore(engine: Engine) {
         // Native sign-in alone passes the verified credential version. Session
         // creation and the login timestamp cannot get separated by a reset.
         if (passwordEnc !== undefined) {
-          await noteLogin(q, input.userId, input.now);
+          await noteLogin(engine, q, input.userId, input.now);
         }
+        await snapshot.publish(q, [input.id]);
         return sessionRecord(
           (await q.all<StoredSession>(
             `SELECT ${fields} FROM sessions WHERE id = ${esc(input.id)}`,
@@ -79,46 +188,41 @@ export function createSessionsStore(engine: Engine) {
         );
       });
     },
-    authenticate(
+    async authenticate(
       keyHash: string,
       now: number,
       idleMs: number,
       intervalMs: number,
       touch = true,
     ) {
-      // One slot, and at most one write: nothing for a transaction to join.
-      return engine.exclusive(async (q) => {
-        const row = (await q.all<StoredSession>(
-          `SELECT ${fields} FROM sessions WHERE key_hash = ${esc(keyHash)}`,
-        ))[0];
-        if (!row) return { auth: null, ended: null };
-        const user = await readUser(q, row.userId);
-        if (!user || (idleMs > 0 && now - row.lastUsedAt >= idleMs)) {
-          await q.run(`DELETE FROM sessions WHERE id = ${esc(row.id)}`);
-          return {
-            auth: null,
-            ended: { userId: row.userId, sessionIds: [row.id] },
-          };
-        }
-        if (touch && now - row.lastUsedAt >= intervalMs) {
-          await q.run(
-            `UPDATE sessions SET last_used_at = epoch_ms(${now}) WHERE id = ${
-              esc(row.id)
-            }`,
-          );
-        }
-        return { auth: { user, sessionId: row.id }, ended: null };
-      });
+      await readyToRead();
+      // No await between session, current user, expiry and activity admission.
+      const id = snapshot.keys.get(keyHash);
+      const row = id === undefined ? undefined : snapshot.rows.get(id);
+      if (!row) return { auth: null, ended: null };
+      const user = committedUser(engine, row.userId);
+      if (!user || (idleMs > 0 && now - row.lastUsedAt >= idleMs)) {
+        expire(row);
+        return {
+          auth: null,
+          ended: { userId: row.userId, sessionIds: [row.id] },
+        };
+      }
+      if (touch && now > row.lastUsedAt && now - row.lastUsedAt >= intervalMs) {
+        snapshot.put({ ...row, lastUsedAt: now });
+        snapshot.touches.accept(row.id, now);
+      }
+      return { auth: { user, sessionId: row.id }, ended: null };
     },
-    list(userId: string, caller?: string) {
-      return engine.exclusive(async (q) => {
-        if (caller !== undefined) await requireCaller(q, caller, userId);
-        return (await q.all<StoredSession>(
-          `SELECT ${fields} FROM sessions WHERE user_id = ${
-            esc(userId)
-          } ORDER BY created_at, id`,
-        )).map(sessionRecord);
-      });
+    async list(userId: string, caller?: string) {
+      await readyToRead();
+      if (caller !== undefined) requireCommittedCaller(engine, caller, userId);
+      return snapshot.rows.all().filter((row) => row.userId === userId)
+        .sort((a, b) =>
+          a.createdAt - b.createdAt ||
+          Buffer.compare(Buffer.from(a.id), Buffer.from(b.id))
+        )
+        .map(({ keyHash: _keyHash, ...row }) => sessionRecord(row));
     },
     playbackCapabilities(caller: string, id: string) {
       return engine.exclusive(async (q) => {
@@ -147,13 +251,14 @@ export function createSessionsStore(engine: Engine) {
         }
         await requireCaller(q, caller, row.userId);
         await q.run(`DELETE FROM sessions WHERE id = ${esc(id)}`);
+        await snapshot.publish(q, [id]);
         return { userId: row.userId, sessionIds: [id] };
       });
     },
     revokeAll(userId: string, caller?: string) {
       return atomic(engine, async (q) => {
         if (caller !== undefined) await requireCaller(q, caller, userId);
-        return endUserSessions(q, userId);
+        return endUserSessions(engine, q, userId);
       });
     },
     revokeOwn(caller: string, id: string) {
@@ -164,6 +269,7 @@ export function createSessionsStore(engine: Engine) {
           } RETURNING id`,
         );
         if (deleted.length === 0) throw new UserError('not_found');
+        await snapshot.publish(q, [id]);
         return { userId: caller, sessionIds: [id] };
       });
     },

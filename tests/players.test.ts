@@ -19,6 +19,7 @@ import { outputAuthority } from '../src/player-outputs.ts';
 import { until } from './helpers/speaker-consumer.ts';
 import { withinRunningTime } from './helpers/http.ts';
 import { abortable } from '../src/net-address.ts';
+import { engineForTesting } from '../src/store/engine.ts';
 
 async function dataDir() {
   return await restored('players', async (dir) => {
@@ -299,6 +300,7 @@ Deno.test('saved player sliders move only linked members by a capped delta and z
         volume,
       }));
     const before = preferences();
+    await f.persistence.drain();
     const commands = (await store.players.list()).map((row) =>
       row.commandedAtMs
     );
@@ -375,6 +377,7 @@ Deno.test('a published slider succeeds while its saved batch rolls back and retr
       await f.outputs.adopt(id);
     }
     await f.players.setSpeakers(1, ['11', '12']);
+    await f.persistence.drain();
     fail = true;
     await f.players.get(1).setVolume({ volume: 60 }, {
       kind: 'http',
@@ -404,6 +407,7 @@ Deno.test('a published slider succeeds while its saved batch rolls back and retr
     const first = f.players.get(1).setVolume({ step: -10 });
     const second = f.players.get(1).setVolume({ step: 20 });
     await Promise.all([first, second]);
+    await f.persistence.drain();
     assertEquals((await store.players.list())[0].volume, 70);
     assertEquals(
       (await store.speakers.loadAdopted()).map((row) => row.volume),
@@ -1042,6 +1046,7 @@ Deno.test('idle published membership and forget retry in order without another c
     registerSpeaker(f, '11');
     await f.outputs.adopt('11');
     await f.players.join(1, '11');
+    await f.persistence.drain();
     writes.length = 0;
     fail = true;
     await f.players.join(kitchen.id, '11');
@@ -1586,6 +1591,7 @@ Deno.test('membership join takes speakers, leave is owner-scoped and last-speake
     assertEquals(home.playerView().state, 'pause');
     assertEquals(home.playerView().itemProgressMs, 350);
     assertEquals(home.queueView(), queue);
+    await f.persistence.drain();
     assertEquals((await store.playback.loadPlayerState(1))?.state, 'pause');
     assertEquals((await store.playback.loadPlayerState(1))?.positionMs, 350);
     assertEquals(
@@ -1891,6 +1897,53 @@ async function ownToneVolumes() {
   };
 }
 
+Deno.test('OwnTone volume and output selection answer while COMMIT is held', async () => {
+  const t = await ownToneVolumes();
+  const { h, f, put } = t;
+  const engine = engineForTesting(f.store), original = engine.exclusive;
+  const held = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  let write: Promise<unknown> = Promise.resolve();
+  try {
+    await h.persistence.drain();
+    engine.exclusive = (fn) =>
+      original((q) =>
+        fn({
+          ...q,
+          async run(sql) {
+            if (sql === 'COMMIT') {
+              held.resolve();
+              await release.promise;
+            }
+            await q.run(sql);
+          },
+        })
+      );
+    write = f.store.state.set('held.owntone', 'saved');
+    await held.promise;
+    await put('/player/volume?volume=60');
+    assertEquals(h.outputs.get('11')!.volume, 60);
+    assertEquals(h.outputs.get('12')!.volume, 40);
+    await put('/outputs/set', { outputs: ['11', '13'] });
+    assertEquals(h.players.members(1).map((row) => row.id), ['11', '13']);
+    await put('/outputs/13/toggle', {});
+    assertEquals(h.outputs.get('13')!.playerId, null);
+    release.resolve();
+    await write;
+    await h.persistence.drain();
+    assertEquals((await f.store.speakers.loadAdopted())[0].volume, 60);
+    assertEquals(
+      (await f.store.speakers.loadMemberships()).map((row) => row.playerId),
+      [1, null, null, null],
+    );
+  } finally {
+    release.resolve();
+    await write;
+    engine.exclusive = original;
+    await t.close();
+  }
+});
+
 Deno.test('OwnTone HTTP volume translates the loudest default member and individual output edits', async () => {
   const t = await ownToneVolumes();
   const { h, read, put } = t;
@@ -2148,6 +2201,7 @@ Deno.test('OwnTone HTTP output set, toggle and update operate only on the live d
       false,
     ]);
     assertEquals(Object.keys(final[0]).sort(), Object.keys(initial[0]).sort());
+    await h.persistence.drain();
     assertEquals(
       (await f.store.speakers.loadMemberships()).map((row) => row.playerId),
       [1, 2, null],

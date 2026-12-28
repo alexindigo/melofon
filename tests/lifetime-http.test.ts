@@ -231,9 +231,6 @@ Deno.test('cold HTTP two-player command burst succeeds once and saves in publica
     await t.api(`/players/${kitchen.id}/queue/items`, 'POST', {
       references: [{ kind: 'song', id: songs[1].id }],
     });
-    await eventually(async () =>
-      (await (await t.request('/_/health')).json()).ok === true
-    );
     await t.mark('arm');
     await t.api('/players/1/queue/copy/add', 'POST', {
       targetPlayerId: kitchen.id,
@@ -261,6 +258,10 @@ Deno.test('cold HTTP two-player command burst succeeds once and saves in publica
       ),
       [songs[1].id, songs[0].id],
     );
+    // Six commands, six attempts, and each of them the oldest batch.
+    await eventually(async () =>
+      (await t.events()).filter((e) => e.name === 'save-attempt').length >= 6
+    );
     const unhealthy = await t.request('/_/health');
     assertEquals(unhealthy.status, 503);
     assertEquals(await unhealthy.json(), {
@@ -276,9 +277,12 @@ Deno.test('cold HTTP two-player command burst succeeds once and saves in publica
     );
     await t.mark('recover');
     await eventually(
-      async () => (await (await t.request('/_/health')).json()).ok === true,
+      // Health is ok again once the failed batch is saved; five still wait.
+      async () =>
+        (await t.events()).filter((e) => e.name === 'save-landed').length >= 6,
       60000,
     );
+    assertEquals((await t.request('/_/health')).status, 200);
     const landed = (await t.events()).filter((e) => e.name === 'save-landed');
     assertEquals(landed.length, 6);
     assertEquals(landed[0].changes, failed[0].changes);

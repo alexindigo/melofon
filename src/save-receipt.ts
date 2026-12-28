@@ -1,7 +1,7 @@
 /** A synchronous publication has succeeded independently of its durable save. */
 export interface PublishedCommandReceipt<T> {
-  /** Preserve command timing: acknowledge after the first ordered save attempt,
-   * even when storage failed and the household owner retained the batch. */
+  /** Acknowledge successful synchronous publication, without waiting for storage
+   * or a captured position. The household owner retains and saves the batch. */
   readonly command: Promise<T>;
   /** Resolves only when that captured batch is saved (or durably obsoleted).
    * Retryable failures do not reject it; health/close report unsaved intent. */

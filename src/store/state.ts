@@ -1,10 +1,23 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
-import { firstAdminId, readUser, requireCaller } from './users.ts';
+import { Buffer } from 'node:buffer';
+import {
+  committedUser,
+  createUsersStore,
+  firstAdminId,
+  readUser,
+  requireCaller,
+} from './users.ts';
 import { SettingsError } from '../settings-errors.ts';
 import {
   type SettingsSchema,
   SettingsValidationError,
 } from '../settings-schema.ts';
+import {
+  createTableRows,
+  registerTableRows,
+  requireTableRows,
+  tableRowsReady,
+} from './table-rows.ts';
 
 type ReferenceSchema = Pick<SettingsSchema, 'reference' | 'seed'>;
 
@@ -22,6 +35,12 @@ export interface StateChange {
   revision?: number;
   writeOnly: boolean;
   reference?: 'user';
+}
+interface SettingRow extends StoredSetting {
+  declared: boolean;
+}
+function compareSettingKeys(a: SettingRow, b: SettingRow): number {
+  return Buffer.compare(Buffer.from(a.key), Buffer.from(b.key));
 }
 
 /** A null value is a reset tombstone; keep revision and declaration metadata. */
@@ -67,20 +86,45 @@ async function read(q: Queries, key: string): Promise<StateValue> {
 }
 
 export function createStateStore(engine: Engine) {
+  createUsersStore(engine);
+  const rows = createTableRows<SettingRow>((row) => row.key);
+  async function readRows(q: Queries, keys?: string[]): Promise<SettingRow[]> {
+    const where = keys
+      ? ` WHERE key IN (${keys.map(esc).join(', ') || 'NULL'})`
+      : '';
+    return (await q.all<SettingRow>(
+      `SELECT key, value, revision, declared, write_only AS writeOnly FROM state${where} ORDER BY key`,
+    )).map((row) => ({ ...row, revision: Number(row.revision) }));
+  }
+  async function load(q: Queries): Promise<() => void> {
+    const next = await readRows(q);
+    return function publishLoadedSettings() {
+      rows.load(next);
+    };
+  }
+  const ready = registerTableRows(engine, load);
+  async function readyToRead(): Promise<void> {
+    await ready;
+    requireTableRows(engine);
+  }
+  async function publish(q: Queries, keys: string[]): Promise<void> {
+    const changed = await readRows(q, keys);
+    q.afterCommit(function publishSettings() {
+      for (const row of changed) rows.put(row);
+    });
+  }
+  function value(key: string): StateValue {
+    const row = rows.get(key);
+    return { value: row?.value ?? null, revision: row?.revision ?? 0 };
+  }
+  function orderedRows(): SettingRow[] {
+    return rows.all().sort(compareSettingKeys);
+  }
   return {
-    snapshot: (): Promise<StoredSetting[]> =>
-      engine.exclusive(async (q) =>
-        (await q.all<
-          {
-            key: string;
-            value: string | null;
-            revision: number;
-            writeOnly: boolean;
-          }
-        >(
-          'SELECT key, value, revision, write_only AS writeOnly FROM state ORDER BY key',
-        )).map((row) => ({ ...row, revision: Number(row.revision) }))
-      ),
+    async snapshot(): Promise<StoredSetting[]> {
+      await readyToRead();
+      return orderedRows().map(({ declared: _declared, ...row }) => row);
+    },
     change: (
       caller: string,
       changes: StateChange[],
@@ -134,19 +178,27 @@ export function createStateStore(engine: Engine) {
             writeOnly: row.writeOnly,
           });
         }
+        await publish(q, changes.map((change) => change.key));
         return result;
       }),
-    get: (key: string) =>
-      engine.exclusive(async (q) => (await read(q, key)).value),
-    getWithRevision: (key: string) => engine.exclusive((q) => read(q, key)),
-    userReference: (
+    async get(key: string): Promise<string | null> {
+      await readyToRead();
+      return value(key).value;
+    },
+    async getWithRevision(key: string): Promise<StateValue> {
+      await readyToRead();
+      return value(key);
+    },
+    async userReference(
       key: string,
-    ): Promise<{ id: string; username: string } | null> =>
-      engine.exclusive(async (q) => {
-        const { value } = await read(q, key);
-        const user = value === null ? null : await readUser(q, value);
-        return user === null ? null : { id: user.id, username: user.username };
-      }),
+    ): Promise<{ id: string; username: string } | null> {
+      await readyToRead();
+      await tableRowsReady(engine);
+      const selected = value(key).value;
+      if (selected === null) return null;
+      const user = committedUser(engine, selected);
+      return user === null ? null : { id: user.id, username: user.username };
+    },
     markDeclared: (
       key: string,
       writeOnly = false,
@@ -158,15 +210,24 @@ export function createStateStore(engine: Engine) {
             esc(key)
           }`,
         );
-        if (schema.reference !== 'user' || schema.seed !== 'firstAdmin') {
-          return null;
+        let seeded: StoredSetting | null = null;
+        if (schema.reference === 'user' && schema.seed === 'firstAdmin') {
+          const current = await read(q, key);
+          if (current.value === null && current.revision === 0) {
+            const value = await firstAdminId(q);
+            if (value !== null) {
+              await write(q, {
+                key,
+                value,
+                writeOnly,
+                reference: schema.reference,
+              });
+              seeded = { key, value, revision: 1, writeOnly };
+            }
+          }
         }
-        const current = await read(q, key);
-        if (current.value !== null || current.revision !== 0) return null;
-        const value = await firstAdminId(q);
-        if (value === null) return null;
-        await write(q, { key, value, writeOnly, reference: schema.reference });
-        return { key, value, revision: 1, writeOnly };
+        await publish(q, [key]);
+        return seeded;
       }),
     set(
       key: string,
@@ -206,6 +267,7 @@ export function createStateStore(engine: Engine) {
           },
           options.declared === true,
         );
+        await publish(q, [key]);
       });
     },
     seedIfUnset(
@@ -219,20 +281,21 @@ export function createStateStore(engine: Engine) {
         const current = await read(q, key);
         if (current.value !== null || current.revision !== 0) return false;
         await write(q, { key, value, writeOnly, reference }, declared);
+        await publish(q, [key]);
         return true;
       });
     },
-    list(activeDeclarations: string[] = []): Promise<Record<string, string>> {
-      return engine.exclusive(async (q) =>
-        Object.fromEntries(
-          (await q.all<{ key: string; value: string; declared: boolean }>(
-            'SELECT key, value, declared FROM state WHERE value IS NOT NULL AND NOT write_only ORDER BY key',
-          ))
-            .filter((row) =>
-              !row.declared || activeDeclarations.includes(row.key)
-            )
-            .map((row) => [row.key, row.value]),
-        )
+    async list(
+      activeDeclarations: string[] = [],
+    ): Promise<Record<string, string>> {
+      await readyToRead();
+      return Object.fromEntries(
+        orderedRows()
+          .filter((row) =>
+            row.value !== null && !row.writeOnly &&
+            (!row.declared || activeDeclarations.includes(row.key))
+          )
+          .map((row) => [row.key, row.value!]),
       );
     },
   };

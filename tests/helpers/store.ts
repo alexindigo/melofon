@@ -1,5 +1,6 @@
 import { type Engine, openEngine } from '../../src/store/engine.ts';
 import { restored } from './prepared.ts';
+import { reloadTableRows } from '../../src/store/table-rows.ts';
 
 async function build(dir: string) {
   const engine = await openEngine(dir);
@@ -43,7 +44,11 @@ export async function domainFixture<T>(factory: (engine: Engine) => T) {
   };
   const all = <R = Record<string, unknown>>(sql: string) =>
     engine.exclusive((q) => q.all<R>(sql));
-  const run = (sql: string) => engine.exclusive((q) => q.run(sql));
+  const run = (sql: string) =>
+    engine.exclusive(async (q) => {
+      await q.run(sql);
+      await reloadTableRows(observed, q);
+    });
   return {
     domain: factory(observed),
     all,

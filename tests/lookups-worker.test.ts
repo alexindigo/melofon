@@ -9,6 +9,9 @@ import { LookupHost, parseResult } from '../src/lookups/host.ts';
 import { discoverLookups } from '../src/lookups/manifest.ts';
 import { createLookupNetwork } from '../src/lookups/net.ts';
 import { eventually, lookupManifest, lookupPlugin } from './helpers/lookup.ts';
+import { containedWorkerTests } from './helpers/contained-worker.ts';
+
+const containedTest = containedWorkerTests(import.meta.url);
 
 Deno.test('lookup worker-options are enabled under the direct test gate', async () => {
   const dir = await Deno.makeTempDir();
@@ -247,23 +250,26 @@ Deno.test('lookup disable revokes intake and runs disposers in reverse even afte
     await Deno.remove(dir, { recursive: true });
   }
 });
-Deno.test('lookup missing heartbeats fail isolated CPU-bound Workers and bounded calls time out', async () => {
-  await withHost(
-    `export default { cover() { while(true) {} } };`,
-    async (host) => {
-      await host.start();
-      await assertRejects(() => call(host, {}, 2000), Error, 'heartbeat');
-      assertEquals(host.state, 'failed');
-    },
-  );
-  await withHost(
-    `export default { cover() { return new Promise(() => {}); } };`,
-    async (host) => {
-      await assertRejects(() => call(host, {}, 30), Error, 'timed out');
-      assertEquals(host.generation, undefined);
-    },
-  );
-});
+containedTest(
+  'lookup missing heartbeats refuse CPU-bound calls and bounded calls time out',
+  async () => {
+    await withHost(
+      `export default { cover() { while(true) {} } };`,
+      async (host) => {
+        await host.start();
+        await assertRejects(() => call(host, {}, 2000), Error, 'heartbeat');
+        assertEquals(host.state, 'failed');
+      },
+    );
+    await withHost(
+      `export default { cover() { return new Promise(() => {}); } };`,
+      async (host) => {
+        await assertRejects(() => call(host, {}, 30), Error, 'timed out');
+        assertEquals(host.generation, undefined);
+      },
+    );
+  },
+);
 Deno.test('lookup initialization failures are visible and do not prevent another Worker becoming ready', async () => {
   await withHost(`throw Error('broken initialization');`, async (host) => {
     await assertRejects(() => host.start(), Error, 'broken initialization');

@@ -1,6 +1,6 @@
 import { assertEquals, assertRejects, assertThrows } from '@std/assert';
 import { openStore, type Store } from '../src/store/index.ts';
-import { rawSql } from '../src/store/testing.ts';
+import { rawSql, rawSqlThenClose } from '../src/store/testing.ts';
 
 async function fixture() {
   const dir = await Deno.makeTempDir({ prefix: 'melofon-store-testing-' });
@@ -138,5 +138,45 @@ Deno.test('rawSql handles quoted delimiters, rejects malformed input and follows
     await assertRejects(() => t.sql.all('SELECT 1'), Error, 'closed');
   } finally {
     await t.close();
+  }
+});
+
+Deno.test('rawSql fails a fixture write when its committed rows cannot reload', async () => {
+  const t = await fixture();
+  try {
+    await assertRejects(() => t.sql.run('DROP TABLE state'));
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('rawSqlThenClose rewrites a legacy fixture in one lane and always closes it', async () => {
+  for (const throws of [false, true]) {
+    const t = await fixture();
+    try {
+      const rewrite = rawSqlThenClose(t.store, async (sql) => {
+        await sql.run('DROP TABLE state');
+        await sql.run(
+          'CREATE TABLE state (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL)',
+        );
+        await sql.run("INSERT INTO state VALUES ('legacy', 'kept')");
+        assertEquals(await sql.all('SELECT value FROM state'), [{
+          value: 'kept',
+        }]);
+        if (throws) throw new Error('fixture callback failed');
+        return 'rewritten';
+      });
+      if (throws) {
+        await assertRejects(() => rewrite, Error, 'fixture callback failed');
+      } else assertEquals(await rewrite, 'rewritten');
+      await assertRejects(() => t.store.ping(), Error, 'Store is closed');
+      await assertRejects(
+        () => t.store.state.get('legacy'),
+        Error,
+        'Store is closed',
+      );
+    } finally {
+      await t.close();
+    }
   }
 });

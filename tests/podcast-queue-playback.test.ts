@@ -134,6 +134,12 @@ test('pause keeps the exact position and play continues from it', async () => {
     await f.server.call('/players/1/play', 'POST', {});
     await until(() => t.state().itemProgressMs > 500);
     await f.server.call('/players/1/pause', 'POST', {});
+    // Pause answers at once; the sink reports the exact position after that.
+    const exactMs = () => {
+      const cutoff = f.traces[0].cutoffs[0]?.progress;
+      return cutoff && Math.floor(Number(cutoff.sourceFrames) * 1000 / 44100);
+    };
+    await until(() => t.state().itemProgressMs === exactMs());
     const { player } = await f.server.call('/players/1');
     assertEquals(player.state, 'paused');
     assertEquals([player.current.kind, player.current.episode.title], [
@@ -142,11 +148,7 @@ test('pause keeps the exact position and play continues from it', async () => {
     ]);
     assertEquals(player.durationMs, 6000);
     assertEquals(player.capabilities, { isLive: false, isSeekable: true });
-    const [cutoff] = f.traces[0].cutoffs;
-    assertEquals(
-      player.positionMs,
-      Math.floor(Number(cutoff.progress!.sourceFrames) * 1000 / 44100),
-    );
+    assertEquals(player.positionMs, exactMs());
     await f.server.call('/players/1/play', 'POST', {});
     await t.stopped();
     exact(t.played(), pcm(t.audio[0], player.positionMs));

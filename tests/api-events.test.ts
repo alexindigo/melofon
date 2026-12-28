@@ -17,6 +17,11 @@ import { createUserService } from '../src/user.ts';
 import { createPodcasts, type Podcasts } from '../src/podcasts.ts';
 import { createNetwork } from '../src/lookups/net.ts';
 import { apiIdentity } from '../layers/melofon/discovery.ts';
+import { engineForTesting } from '../src/store/engine.ts';
+import {
+  closingEventsProcess,
+  closingWait,
+} from './helpers/events-closing-server.ts';
 
 type Fixture = Awaited<ReturnType<typeof apiFixture>>;
 interface Frame {
@@ -29,6 +34,106 @@ interface Frame {
 }
 function invalidation(ids: Invalidation['ids'], ...aspects: string[]) {
   return { ids, aspects };
+}
+
+for (const scenario of ['peer', 'sign-out', 'stop'] as const) {
+  Deno.test(`events: closing lifecycle ${scenario} ends pending delivery without starving requests`, async () => {
+    const server = await closingEventsProcess();
+    const sockets: WebSocket[] = [];
+    const closes: Promise<CloseEvent>[] = [];
+    try {
+      const count = scenario === 'stop' ? 3 : 1;
+      for (let index = 0; index < count; index++) {
+        const socket = new WebSocket(
+          `${server.origin.replace('http:', 'ws:')}/api/v1/events`,
+          {
+            headers: {
+              Authorization: `Bearer ${server.credential}`,
+              Origin: server.origin,
+            },
+          },
+        );
+        sockets.push(socket);
+        const hello = Promise.withResolvers<unknown>();
+        socket.addEventListener('message', (event) => {
+          const frame = JSON.parse(String(event.data));
+          if (frame.type === 'hello') hello.resolve(frame);
+        });
+        closes.push(
+          new Promise((resolve) =>
+            socket.addEventListener('close', resolve, { once: true })
+          ),
+        );
+        await closingWait(hello.promise);
+      }
+      const armed = await server.control(`arm?count=${count}`);
+      assertEquals(armed.waiting, count, 'Actual send-time validation is held');
+      await server.control('more');
+      if (scenario === 'peer') {
+        sockets[0].close(1000, 'peer_done');
+      } else if (scenario === 'sign-out') {
+        const response = await fetch(`${server.origin}/api/v1/session`, {
+          method: 'DELETE',
+          headers: {
+            Authorization: `Bearer ${server.credential}`,
+            Origin: server.origin,
+          },
+          signal: AbortSignal.timeout(20_000),
+        });
+        assertEquals(response.status, 204);
+        await response.body?.cancel();
+      } else {
+        await server.control('stop');
+      }
+      const turn = await server.control('turn');
+      assertEquals(
+        turn.subscriptions,
+        0,
+        'Terminal socket cannot keep receiving changes',
+      );
+      assertEquals(turn.endings, 0);
+      const ended = await closingWait(Promise.all(closes));
+      assertEquals(
+        ended.map((event) => event.code),
+        Array(count).fill(
+          scenario === 'peer' ? 1000 : scenario === 'sign-out' ? 4401 : 1001,
+        ),
+      );
+      assert(ended.every((event) => event.wasClean));
+      const validations = turn.validations;
+      await server.control('more');
+      const after = await server.control('turn');
+      assertEquals(
+        after.validations,
+        validations,
+        'No validation is rescheduled after terminal cleanup',
+      );
+      assertEquals(after.nativeCloses, count);
+      assertEquals(
+        after.deliveredCloses,
+        count,
+        'The real close callback still runs after cleanup',
+      );
+      if (scenario !== 'stop') {
+        const response = await fetch(`${server.origin}/_/health`, {
+          signal: AbortSignal.timeout(20_000),
+        });
+        assertEquals(response.status, 200);
+        assert((await response.json()).ok);
+      }
+      await server.finish();
+    } finally {
+      await server.dispose();
+      await closingWait(Promise.all(sockets.map(async (socket) => {
+        if (socket.readyState < WebSocket.CLOSING) socket.close();
+        if (socket.readyState !== WebSocket.CLOSED) {
+          await new Promise<void>((resolve) =>
+            socket.addEventListener('close', () => resolve(), { once: true })
+          );
+        }
+      })));
+    }
+  });
 }
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitFor(condition: () => boolean, ms = 3000) {
@@ -1244,6 +1349,165 @@ Deno.test('events: current admin role, per-user profile/session audience and hou
   } finally {
     for (const socket of sockets) await socket.close();
     await f.close();
+  }
+});
+
+Deno.test('events: held demotion publishes fresh permissions before a waiting touch can finish', async () => {
+  const f = await apiFixture();
+  const sockets: ReturnType<typeof connect>[] = [];
+  const engine = engineForTesting(f.store), original = engine.exclusive;
+  const commitHeld = Promise.withResolvers<void>();
+  const commitRelease = Promise.withResolvers<void>();
+  const touchHeld = Promise.withResolvers<void>();
+  const touchRelease = Promise.withResolvers<void>();
+  let demotion: Promise<unknown> = Promise.resolve();
+  try {
+    const admin = await member(f, 'held-admin', 'admin');
+    const socket = connect(f, admin.credential);
+    sockets.push(socket);
+    await socket.hello();
+    engine.exclusive = (fn) =>
+      original((q) =>
+        fn({
+          ...q,
+          async run(sql) {
+            if (sql === 'COMMIT') {
+              commitHeld.resolve();
+              await commitRelease.promise;
+            }
+            if (sql.startsWith('UPDATE sessions SET last_used_at')) {
+              touchHeld.resolve();
+              await touchRelease.promise;
+            }
+            await q.run(sql);
+          },
+        })
+      );
+    demotion = f.auth.users.setRole(f.admin.id, admin.id, 'user');
+    await commitHeld.promise;
+    const duringHold = connect(f, admin.credential);
+    sockets.push(duringHold);
+    await duringHold.hello();
+    f.advance(60000);
+    assertEquals(
+      (await f.auth.sessions.authenticate(admin.credential))?.user.role,
+      'admin',
+    );
+    await f.auth.users.noteAccess(admin.id);
+    f.notify.emit(['users'], { users: ['before-commit'] }, 'admins');
+    await waitFor(() =>
+      socket.frames.some((frame) =>
+        frame.events?.users?.ids.includes('before-commit')
+      )
+    );
+    socket.frames.length = 0;
+    commitRelease.resolve();
+    await demotion;
+    await touchHeld.promise;
+    assertEquals(
+      (await f.auth.sessions.authenticate(admin.credential, { touch: false }))
+        ?.user.role,
+      'user',
+    );
+    f.notify.emit(['users'], { users: ['after-commit'] }, 'admins');
+    f.notify.emit(['players'], { players: ['held-touch-marker'] }, 'all');
+    await waitFor(() =>
+      socket.frames.some((frame) =>
+        frame.events?.players?.ids.includes('held-touch-marker')
+      )
+    );
+    assertEquals(socket.ended(), undefined);
+    assertEquals(
+      socket.frames.flatMap((frame) =>
+        frame.events?.users ? [frame.events.users] : []
+      ),
+      [],
+    );
+    touchRelease.resolve();
+    await original(async () => {});
+    assertEquals(
+      (await f.auth.sessions.authenticate(admin.credential, { touch: false }))
+        ?.user.role,
+      'user',
+    );
+  } finally {
+    commitRelease.resolve();
+    touchRelease.resolve();
+    await demotion;
+    engine.exclusive = original;
+    for (const socket of sockets) await socket.close();
+    await f.close();
+  }
+});
+
+Deno.test('events: committed security endings refuse the next request while touches still wait', async () => {
+  for (
+    const kind of ['sign-out', 'everywhere', 'password', 'delete'] as const
+  ) {
+    const f = await apiFixture();
+    const engine = engineForTesting(f.store), original = engine.exclusive;
+    const held = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    const touchHeld = Promise.withResolvers<void>(),
+      touchRelease = Promise.withResolvers<void>();
+    let socket: ReturnType<typeof connect> | undefined;
+    let change: Promise<unknown> = Promise.resolve();
+    try {
+      const user = await member(f, `ending-${kind}`);
+      socket = connect(f, user.credential);
+      await socket.hello();
+      const sessionId =
+        (await f.auth.sessions.authenticate(user.credential))!.sessionId;
+      engine.exclusive = (fn) =>
+        original((q) =>
+          fn({
+            ...q,
+            async run(sql) {
+              if (sql === 'COMMIT') {
+                held.resolve();
+                await release.promise;
+              }
+              if (sql.startsWith('UPDATE sessions SET last_used_at')) {
+                touchHeld.resolve();
+                await touchRelease.promise;
+              }
+              await q.run(sql);
+            },
+          })
+        );
+      change = kind === 'sign-out'
+        ? f.auth.sessions.revokeOwn(user.id, sessionId)
+        : kind === 'everywhere'
+        ? f.auth.sessions.revokeAll(user.id, user.id)
+        : kind === 'password'
+        ? f.auth.users.setPassword(f.admin.id, user.id, {
+          new: 'replacement-password',
+        })
+        : f.auth.users.delete(f.admin.id, user.id);
+      await held.promise;
+      f.advance(60000);
+      assert((await f.auth.sessions.authenticate(user.credential)) !== null);
+      await f.auth.users.noteAccess(user.id);
+      release.resolve();
+      await change;
+      await touchHeld.promise;
+      await waitFor(() => socket!.ended() !== undefined);
+      assertEquals(socket.ended()!.code, 4401);
+      assertEquals(await f.auth.sessions.authenticate(user.credential), null);
+      const response = await f.get('/api/v1/me', user.credential);
+      assertEquals(response.status, 401);
+      await response.body?.cancel();
+      touchRelease.resolve();
+      await original(async () => {});
+      assertEquals(await f.auth.sessions.authenticate(user.credential), null);
+    } finally {
+      release.resolve();
+      touchRelease.resolve();
+      await change;
+      engine.exclusive = original;
+      await socket?.close();
+      await f.close();
+    }
   }
 });
 

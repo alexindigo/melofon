@@ -68,6 +68,7 @@ export interface Queries {
 export interface Engine {
   exclusive<T>(fn: (q: Queries) => Promise<T>): Promise<T>;
   ping(): Promise<void>;
+  health(): { ok: boolean; waitingMs?: number };
   close(): Promise<void>;
 }
 
@@ -244,6 +245,7 @@ async function openNativeEngine(
   let pending = 0;
   let closing = false;
   let closed: Promise<void> | undefined;
+  let started: number | undefined;
   const slots = new AsyncLocalStorage<{ active: boolean }>();
 
   function exclusive<T>(fn: (q: Queries) => Promise<T>): Promise<T> {
@@ -255,6 +257,7 @@ async function openNativeEngine(
     if (closing) return Promise.reject(new Error('Store is closed'));
     pending++;
     const result = tail.then(() => {
+      started = performance.now();
       const slot = { active: true };
       const announcements: (() => void)[] = [];
       const check = () => {
@@ -296,7 +299,10 @@ async function openNativeEngine(
         for (const announce of announcements) announce();
         return result;
       });
-    }).finally(() => pending--);
+    }).finally(() => {
+      started = undefined;
+      pending--;
+    });
     tail = result.catch(() => {});
     return result;
   }
@@ -335,9 +341,19 @@ async function openNativeEngine(
     return closed;
   }
 
+  function health(): { ok: boolean; waitingMs?: number } {
+    return {
+      ok: !closing,
+      ...(started === undefined
+        ? {}
+        : { waitingMs: Math.max(0, Math.floor(performance.now() - started)) }),
+    };
+  }
+
   const engine: Engine = {
     exclusive,
     ping: () => exclusive((q) => q.run('SELECT 1')),
+    health,
     close,
   };
   try {

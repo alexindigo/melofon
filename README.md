@@ -366,7 +366,14 @@ moving keeps its id and song ids. Removal keeps stars, ratings and listens.
 one); `GET /api/v1/admin/scans/current` reads its status and last error.
 `getMusicFolders` on `/rest` is the OpenSubsonic view of the same list.
 
-`GET /_/health` returns `{"ok":true}` once the DuckDB index is open.
+`GET /_/health` reads memory only and never waits for the disk. An open store
+returns HTTP 200 `{"ok":true}`, including while ordinary saves are pending.
+After a database operation has been running for more than 10 seconds, the
+200 response adds `"database":{"waitingMs":...}`. A busy disk is not a reason
+to restart a server that is still playing music.
+A failed published save awaiting retry returns HTTP 503
+`{"ok":false,"persistence":{"pendingWrites":...}}` until recovered.
+A missing, closing, closed or failed store returns 503 `{"ok":false}`.
 All other core `/_/` admin routes (config, libraries, outputs, last-command)
 are loopback-only: call them from inside the server's container or VM. Requests
 carrying a forwarded header never count as loopback.

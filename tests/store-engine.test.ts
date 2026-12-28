@@ -90,7 +90,7 @@ Deno.test('store engine rejects a nested public operation with a clear error', a
   try {
     const state = createStateStore(engine);
     await assertRejects(
-      () => engine.exclusive(() => state.get('key')),
+      () => engine.exclusive(() => state.set('key', 'nested')),
       Error,
       'Nested store operation',
     );

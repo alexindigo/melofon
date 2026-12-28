@@ -3,7 +3,7 @@ import { pathfinder } from '@pathfinder/pathfinder';
 import { createState, StateRevisionError } from '../src/state.ts';
 import { SettingsValidationError } from '../src/settings-schema.ts';
 import { openStore } from '../src/store/index.ts';
-import { rawSql } from '../src/store/testing.ts';
+import { rawSql, rawSqlThenClose } from '../src/store/testing.ts';
 import { findHats, loadLayers } from '../src/layers.ts';
 import { captureLogs } from './helpers/logging.ts';
 
@@ -177,12 +177,13 @@ Deno.test('state declarations: removed declarations stay persisted and hidden ac
 Deno.test('state revisions: legacy table gains revision and declared columns without losing values', async () => {
   const s = await setup();
   try {
-    await rawSql(s.store).run('DROP TABLE state');
-    await rawSql(s.store).run(
-      'CREATE TABLE state (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL)',
-    );
-    await rawSql(s.store).run("INSERT INTO state VALUES ('legacy', 'kept')");
-    await s.store.close();
+    await rawSqlThenClose(s.store, async (sql) => {
+      await sql.run('DROP TABLE state');
+      await sql.run(
+        'CREATE TABLE state (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL)',
+      );
+      await sql.run("INSERT INTO state VALUES ('legacy', 'kept')");
+    });
     const reopened = await openStore(s.dir);
     try {
       const state = createState(reopened);

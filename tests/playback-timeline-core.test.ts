@@ -77,6 +77,7 @@ async function core(
     state?: Pick<State, 'declare' | 'getTyped'>;
     shuffle?: ShuffleSettings['method'];
     startAt?: number;
+    originMs?: number;
     log?: Parameters<typeof createPlayback>[0]['log'];
   } = {},
 ) {
@@ -109,6 +110,9 @@ async function core(
   if (options.shuffle) await playback.setShuffle(true);
   if (options.startAt !== undefined) player.play(options.startAt);
   await playback.play();
+  if (options.originMs !== undefined) {
+    player.seek({ positionMs: options.originMs });
+  }
   const primary = playback.openSource(
     player.status().current!.id,
     player.status().generation,
@@ -582,6 +586,136 @@ test('a refusal before any prepared input leaves the ordinary transition in char
     await f.close();
   }
 });
+for (const command of ['pause', 'stop', 'toggle'] as const) {
+  for (
+    const [shownFrames, cutoffFrames] of [[4410n, 2646000n], [2646000n, 4410n]]
+  ) {
+    test(`${command} completion and snapshots share cutoff ${shownFrames}/${cutoffFrames} after seek`, async () => {
+      const release = Promise.withResolvers<void>();
+      const positions: Promise<number>[] = [];
+      const item: QueueMedia = {
+        ...media,
+        facts: {
+          ...media.facts as Extract<QueueMedia['facts'], { kind: 'web' }>,
+          durationMs: 7200000,
+        },
+      };
+      const f = await core({
+        items: [item],
+        originMs: 3600000,
+        persistence: {
+          saveQueue() {},
+          saveState(_state, position) {
+            if (position) positions.push(position);
+          },
+        },
+        sink: {
+          async cutoff(mapping, _intent, capture) {
+            await release.promise;
+            capture({
+              ...mapping,
+              nextEpoch: mapping.epoch + 1n,
+              admittedNs: 100n,
+              progress: {
+                ...mapping,
+                capturedNs: 100n,
+                sourceFrames: cutoffFrames,
+                status: 'scheduled',
+                error: 'none',
+              },
+            });
+          },
+        },
+      });
+      try {
+        assertEquals(f.mapping.originMs, 3600000);
+        assert(f.playback.sourceProgress(f.primary, {
+          ...f.mapping,
+          // A late poll may be newer than cancellation's admission timestamp.
+          capturedNs: 200n,
+          sourceFrames: shownFrames,
+          status: 'scheduled',
+          error: 'none',
+        }));
+        let completed = false, observed = false;
+        const done = Promise.resolve(f.playback[command]()).then(() =>
+          completed = true
+        );
+        await Promise.resolve();
+        assertEquals(
+          completed,
+          false,
+          'command completion joins the held cutoff',
+        );
+        const snapshot = f.playback.playerSnapshot().then((view) => {
+          observed = true;
+          return view;
+        });
+        await Promise.resolve();
+        assertEquals(completed, false);
+        assertEquals(observed, false);
+        const expected = 3600000 + Number(cutoffFrames * 1000n / 44100n);
+        const events: number[] = [];
+        const off = f.notify.subscribe((types) => {
+          if (types.includes('player')) {
+            events.push(f.playback.playerView().itemProgressMs);
+          }
+        });
+        release.resolve();
+        await done;
+        assertEquals((await snapshot).itemProgressMs, expected);
+        assertEquals(await positions.at(-1), expected);
+        assertEquals(
+          events,
+          [expected],
+          'adopted position is published, not silently changed',
+        );
+        off();
+      } finally {
+        release.resolve();
+        await f.close();
+      }
+    });
+  }
+}
+
+test('public snapshot follows a superseding generation instead of an old held cutoff', async () => {
+  const release = Promise.withResolvers<void>();
+  const f = await core({
+    sink: {
+      async cutoff(mapping, _intent, capture) {
+        await release.promise;
+        capture({
+          ...mapping,
+          nextEpoch: mapping.epoch + 1n,
+          admittedNs: 100n,
+          progress: {
+            ...mapping,
+            capturedNs: 100n,
+            sourceFrames: 13230n,
+            status: 'scheduled',
+            error: 'none',
+          },
+        });
+      },
+    },
+  });
+  try {
+    const paused = f.playback.pause();
+    const snapshot = f.playback.playerSnapshot();
+    f.playback.queueClear();
+    release.resolve();
+    await paused;
+    const view = await snapshot;
+    assertEquals(view.state, 'stop');
+    assertEquals(view.itemProgressMs, 0);
+    assertEquals(view.current, null);
+  } finally {
+    release.resolve();
+    await f.close();
+  }
+});
+
 test('rejected cutoff retains the observed bookmark and allows later Play', async () => {
   const saves: { positionMs: number; position?: Promise<number> }[] = [];
   const f = await core({
@@ -601,7 +735,8 @@ test('rejected cutoff retains the observed bookmark and allows later Play', asyn
       status: 'scheduled',
       error: 'none',
     });
-    f.playback.pause();
+    await f.playback.pause();
+    assertEquals((await f.playback.playerSnapshot()).itemProgressMs, 300);
     assertEquals(await saves.at(-1)!.position, 300);
     await f.playback.play();
     assertEquals(f.playback.playerView().state, 'play');

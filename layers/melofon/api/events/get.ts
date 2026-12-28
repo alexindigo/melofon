@@ -45,6 +45,13 @@ export default async function (request: HatRequest, context: HatContext) {
     unsubscribe();
     unend();
   }
+  function sendOpen(ws: WebSocket | undefined): ws is WebSocket {
+    if (closed || ws?.readyState !== WebSocket.OPEN) {
+      cleanup();
+      return false;
+    }
+    return true;
+  }
   function signedOut() {
     cleanup();
     if (socket?.readyState === WebSocket.OPEN) {
@@ -75,7 +82,7 @@ export default async function (request: HatRequest, context: HatContext) {
     }, drainMs);
   }
   async function flush() {
-    if (closed || !socket || !hasPending()) return;
+    if (!sendOpen(socket) || !hasPending()) return;
     // One bounded accumulator, not a queue of frames/promises. Keep merging
     // while output drains or the single fresh-auth read is in flight.
     if (socket.bufferedAmount > 0) {
@@ -85,7 +92,7 @@ export default async function (request: HatRequest, context: HatContext) {
     sending = true;
     try {
       const auth = await current();
-      if (!auth || socket.readyState !== WebSocket.OPEN) return;
+      if (!sendOpen(socket) || !auth) return;
       if (auth.user.role === 'admin') {
         for (const [collection, change] of adminPending) {
           mergeEvent(pending, collection, change, maxIds);
@@ -134,7 +141,8 @@ export default async function (request: HatRequest, context: HatContext) {
             ws.close(4401, 'signed_out');
             return;
           }
-          if (!await current()) return;
+          const auth = await current();
+          if (!sendOpen(ws) || !auth) return;
           ws.send(JSON.stringify(
             {
               type: 'hello',
@@ -148,13 +156,11 @@ export default async function (request: HatRequest, context: HatContext) {
           schedule();
           let checking = false;
           heartbeat = setInterval(() => {
-            if (closed || checking) return;
+            if (!sendOpen(ws) || checking) return;
             checking = true;
             void current().then((auth) => {
-              if (
-                auth && ws.readyState === WebSocket.OPEN &&
-                ws.bufferedAmount === 0
-              ) {
+              if (!sendOpen(ws) || !auth) return;
+              if (ws.bufferedAmount === 0) {
                 ws.send(JSON.stringify({ type: 'ping' } satisfies EventFrame));
               }
             }).catch(signedOut).finally(() => {
