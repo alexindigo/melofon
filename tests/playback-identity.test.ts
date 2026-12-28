@@ -473,6 +473,388 @@ for (const mutation of ['insert', 'move'] as const) {
   });
 }
 
+for (const direction of ['next', 'previous'] as const) {
+  for (const phase of ['resolve', 'targets', 'bookmark'] as const) {
+    Deno.test(`navigation admission anchor: ${direction} cancels insertion during ${phase}`, async () => {
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let hold = false;
+      const resolved: string[] = [];
+      const f = fixture({
+        async resolveQueueReference(reference) {
+          assert(reference.kind === 'station');
+          resolved.push(reference.id);
+          if (hold && phase === 'resolve') {
+            entered.resolve();
+            await release.promise;
+          }
+          return media(`resolved-${reference.id}`);
+        },
+        targets: {
+          hasPlaybackTarget: () => true,
+          async preparePlayback() {
+            if (hold && phase === 'targets') {
+              entered.resolve();
+              await release.promise;
+            }
+          },
+        },
+      });
+      const detach = f.playback.attachSink({
+        cutoff(mapping, _intent, commit) {
+          entered.resolve();
+          return release.promise.then(() =>
+            commit({
+              ...mapping,
+              nextEpoch: 2n,
+              admittedNs: 99n,
+              progress: {
+                ...mapping,
+                sourceFrames: 0n,
+                capturedNs: 99n,
+                status: 'scheduled',
+                error: 'none',
+              },
+            })
+          );
+        },
+      });
+      let selecting: Promise<unknown> | undefined;
+      try {
+        // Stopped Previous and Next both admit the first occurrence. An
+        // insertion before their first pass must not become a new destination.
+        if (phase === 'bookmark') {
+          await f.playback.playEntry(
+            f.entries[direction === 'next' ? 0 : 1].id,
+          );
+          const view = f.player.status();
+          const source = f.playback.openSource(
+            view.current!.id,
+            view.generation,
+          )!;
+          assert(f.playback.bindSource(source, 1n, 1n));
+          f.playback.pause();
+          await entered.promise;
+        }
+        resolved.length = 0;
+        hold = true;
+        selecting = Promise.resolve(f.playback[direction]())
+          .then(() => null, (error) => error);
+        if (phase !== 'bookmark') await entered.promise;
+        await f.playback.queueAddSources([media('inserted')], { position: 0 });
+        const snapshot = f.playback.queueView();
+        const before = f.player.status();
+        hold = false;
+        release.resolve();
+        cancelled(await selecting);
+        assertEquals(f.playback.queueView(), snapshot);
+        assertEquals(f.player.status(), before);
+        assert(
+          !resolved.includes('inserted'),
+          'the original guard must run before preparing the new destination',
+        );
+      } finally {
+        release.resolve();
+        await selecting;
+        detach();
+        await f.playback.close();
+      }
+    });
+  }
+}
+
+for (const direction of ['next', 'previous'] as const) {
+  Deno.test(`navigation admission anchor: ${direction} guards prepared fallback, not moved unplayable candidate`, async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let hold = false;
+    const player = createPlayer();
+    const entries = player.queueAddSources(
+      (direction === 'next'
+        ? ['first', 'gap', 'second', 'other']
+        : ['other', 'second', 'gap', 'first', 'tail']).map(media),
+    );
+    const playback = createPlayback({
+      player,
+      cfg: {},
+      library: { getSong: () => Promise.resolve(null) },
+      nowPlaying: {} as NowPlaying,
+      resolveQueueReference(reference) {
+        assert(reference.kind === 'station');
+        return Promise.resolve(
+          reference.id === 'first' || reference.id === 'gap'
+            ? null
+            : media(`resolved-${reference.id}`),
+        );
+      },
+      targets: {
+        hasPlaybackTarget: () => true,
+        async preparePlayback() {
+          if (hold) {
+            entered.resolve();
+            await release.promise;
+          }
+        },
+      },
+    });
+    let selecting: Promise<unknown> | undefined;
+    try {
+      const original = entries[direction === 'next' ? 0 : 3];
+      const fallbackIndex = direction === 'next' ? 2 : 1;
+      const fallback = entries[fallbackIndex];
+      if (direction === 'previous') {
+        await playback.playEntry(entries[4].id);
+      }
+      hold = true;
+      selecting = Promise.resolve(playback[direction]());
+      await entered.promise;
+      // Moving within the unplayable prefix leaves the fallback's index intact.
+      // Exercise the shared positional guard independently of queueMove's
+      // command-authority cancellation, which has its own existing coverage.
+      player.queueMove(
+        original.id,
+        direction === 'next' ? 1 : 2,
+      );
+      assertEquals(player.queue().items[fallbackIndex].id, fallback.id);
+      release.resolve();
+      await selecting;
+      assertEquals(player.status().current?.id, fallback.id);
+      assertEquals(
+        player.status().current?.reference,
+        media('resolved-second').reference,
+      );
+    } finally {
+      release.resolve();
+      await selecting?.catch(() => {});
+      await playback.close();
+    }
+  });
+}
+
+for (const mutation of ['move', 'remove', 'remove-fallback'] as const) {
+  Deno.test(`live destination chosen entry: held preparation ${mutation} preserves named identity`, async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let hold = false;
+    const f = fixture({
+      resolveQueueReference: (reference) =>
+        Promise.resolve(
+          mutation === 'remove-fallback' &&
+            reference.kind === 'station' && reference.id === 'first'
+            ? null
+            : media('resolved-' + ('id' in reference ? reference.id : 'url')),
+        ),
+      targets: {
+        hasPlaybackTarget: () => true,
+        async preparePlayback() {
+          if (hold) {
+            entered.resolve();
+            await release.promise;
+          }
+        },
+      },
+    });
+    hold = true;
+    const selecting = Promise.resolve(f.playback.playEntry(f.entries[0].id))
+      .then(() => null, (error) => error);
+    try {
+      await entered.promise;
+      if (mutation === 'move') {
+        await f.playback.queueMove(f.entries[0].id, 1);
+      } else {
+        await f.playback.queueRemove(
+          f.entries[mutation === 'remove' ? 0 : 1].id,
+        );
+      }
+      const before = f.playback.queueView();
+      hold = false;
+      release.resolve();
+      const result = await selecting;
+      if (mutation === 'move') {
+        assertEquals(result, null);
+        assertEquals(f.player.status().current?.id, f.entries[0].id);
+        assertEquals(
+          f.player.status().current?.reference,
+          media('resolved-first').reference,
+        );
+      } else {
+        assert(result instanceof PlaybackError);
+        assertEquals(f.player.status().state, 'stop');
+        assertEquals(f.playback.queueView(), before);
+      }
+    } finally {
+      release.resolve();
+      await selecting;
+      await f.playback.close();
+    }
+  });
+}
+
+for (const moved of ['original', 'fallback'] as const) {
+  for (const revalidate of [false, true]) {
+    Deno.test(`named fallback move: ${moved} retains prepared source across revalidation=${revalidate}`, async () => {
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let revision = 'before';
+      const resolved: string[] = [];
+      function refreshed(id: string) {
+        const item = media(`resolved-${id}`);
+        assert(item.facts.kind === 'web');
+        item.facts.url = `http://melofon.home/${id}/${revision}`;
+        return item;
+      }
+      const f = fixture({
+        resolveQueueReference: (reference) => {
+          assert(reference.kind === 'station');
+          resolved.push(reference.id);
+          return Promise.resolve(
+            reference.id === 'first' ? null : refreshed(reference.id),
+          );
+        },
+        targets: {
+          hasPlaybackTarget: () => true,
+          async preparePlayback() {
+            entered.resolve();
+            await release.promise;
+          },
+        },
+      });
+      f.player.queueAddSources([media('other')]);
+      const selecting = Promise.resolve(
+        f.playback.playEntry(f.entries[0].id),
+      );
+      try {
+        await entered.promise;
+        assertEquals(resolved, ['first', 'second']);
+        await f.playback.queueMove(
+          f.entries[moved === 'original' ? 0 : 1].id,
+          moved === 'original' ? 2 : 0,
+        );
+        if (revalidate) {
+          revision = 'after';
+          // Changing consulted source facts, not the move itself, requires
+          // another pass. It must still resolve the same named fallback.
+          assert(f.player.replaceOccurrence(f.entries[1].id, media('second')));
+        }
+        release.resolve();
+        await selecting;
+        const view = f.player.status();
+        assertEquals(view.current?.id, f.entries[1].id);
+        assertEquals(view.current?.reference, refreshed('second').reference);
+        assertEquals(view.current?.facts, refreshed('second').facts);
+        assertEquals(
+          f.playback.openSource(f.entries[1].id, view.generation)?.startMs,
+          0,
+        );
+        assertEquals(
+          resolved,
+          revalidate
+            ? ['first', 'second', 'first', 'second']
+            : ['first', 'second'],
+        );
+      } finally {
+        release.resolve();
+        await selecting.catch(() => {});
+        await f.playback.close();
+      }
+    });
+  }
+}
+
+for (const direction of ['next', 'previous'] as const) {
+  for (const phase of ['resolve', 'media', 'targets'] as const) {
+    Deno.test(`live destination music: anonymous ${direction} promotion during ${phase} binds resolved source`, async () => {
+      let hold = false;
+      let commandPreparing = false;
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      async function barrier(at: typeof phase) {
+        if (hold && at === phase) {
+          entered.resolve();
+          await release.promise;
+        }
+      }
+      function finite(id: string, prepared = true): QueueMedia {
+        const item = media(id);
+        assert(item.facts.kind === 'web');
+        item.facts.mode = prepared ? 'finite' : 'unknown';
+        item.facts.durationMs = 1000;
+        if (prepared) {
+          item.facts.url = `http://melofon.home/resolved/${id}/${
+            commandPreparing ? 'manual' : 'natural'
+          }`;
+        }
+        return item;
+      }
+      const player = createPlayer();
+      const entries = player.queueAddSources(
+        ['one', 'two', 'three', 'four'].map((id) => finite(id)),
+      );
+      const playback = createPlayback({
+        player,
+        cfg: {},
+        library: {
+          getSong() {
+            throw new Error('station activation must not use song lookup');
+          },
+        },
+        nowPlaying: {} as NowPlaying,
+        resolveQueueReference: async (reference) => {
+          await barrier('resolve');
+          assert(reference.kind === 'station');
+          return finite(reference.id, phase !== 'media');
+        },
+        prepareQueueMedia: async (item) => {
+          await barrier('media');
+          assert(item.reference.kind === 'station');
+          return finite(item.reference.id);
+        },
+        targets: {
+          hasPlaybackTarget: () => true,
+          preparePlayback: () => barrier('targets'),
+        },
+      });
+      let selecting: Promise<unknown> | undefined;
+      try {
+        await playback.playEntry(entries[direction === 'next' ? 0 : 1].id);
+        const first = playback.openSource(
+          player.status().current!.id,
+          player.status().generation,
+        )!;
+        const next = await playback.prepareNextSource(first);
+        assert(next.status === 'read');
+        assert(playback.admitSource(next.read));
+        commandPreparing = true;
+        hold = true;
+        selecting = Promise.resolve(playback[direction]());
+        await entered.promise;
+        assert(playback.reportSourceOutcome(first, 'eof'));
+        await playback.advanceEnded();
+        hold = false;
+        release.resolve();
+        await selecting;
+        const destination = entries[direction === 'next' ? 2 : 1];
+        const view = player.status();
+        const source = playback.openSource(destination.id, view.generation)!;
+        assertEquals(view.current?.id, destination.id);
+        assertEquals(view.current?.reference, destination.reference);
+        assertEquals(
+          view.current?.facts,
+          finite(
+            direction === 'next' ? 'three' : 'two',
+          ).facts,
+        );
+        assertEquals(source.entryId, destination.id);
+        assertEquals(source.startMs, 0);
+      } finally {
+        release.resolve();
+        await selecting?.catch(() => {});
+        await playback.close();
+      }
+    });
+  }
+}
+
 for (const outcome of ['changed', 'missing'] as const) {
   Deno.test(`natural end resolves an appended ${outcome} station before advancing`, async () => {
     const entered = Promise.withResolvers<void>(),

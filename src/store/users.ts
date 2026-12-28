@@ -11,6 +11,7 @@ import {
   requireTableRows,
 } from './table-rows.ts';
 import { createTouches } from './touches.ts';
+import { compareEpochMicros } from './timestamp-order.ts';
 
 export interface UserProfile {
   username: string;
@@ -33,14 +34,15 @@ type StoredUser =
     lastLoginAt: number | null;
     lastAccessAt: number | null;
   };
-type UserRow = StoredUser & { passwordEnc: string };
+type UserRow = StoredUser & { passwordEnc: string; createdOrder: string };
 const owners = new WeakMap<Engine, ReturnType<typeof userRows>>();
 
 function userRows(engine: Engine) {
   const rows = createTableRows<UserRow>((row) => row.id);
   async function capture(q: Queries, ids?: string[]) {
     return await q.all<UserRow>(
-      `SELECT ${fields}, password_enc AS passwordEnc FROM users${
+      `SELECT ${fields}, password_enc AS passwordEnc,
+       epoch_us(created_at)::VARCHAR AS createdOrder FROM users${
         ids ? ` WHERE id IN (${ids.map(esc).join(', ') || 'NULL'})` : ''
       } ORDER BY created_at, id`,
     );
@@ -97,7 +99,8 @@ export function committedUser(engine: Engine, id: string): UserRecord | null {
   requireTableRows(engine);
   const row = owner(engine).rows.get(id);
   if (!row) return null;
-  const { passwordEnc: _passwordEnc, ...user } = row;
+  const { passwordEnc: _passwordEnc, createdOrder: _createdOrder, ...user } =
+    row;
   return userRecord(user);
 }
 
@@ -451,7 +454,7 @@ export function createUsersStore(engine: Engine) {
       // One identical projection for present/absent identities. Exact spelling
       // preserves access to each legacy case-colliding account.
       const ordered = rows.all().sort((a, b) =>
-        a.createdAt - b.createdAt ||
+        compareEpochMicros(a.createdOrder, b.createdOrder) ||
         Buffer.compare(Buffer.from(a.id), Buffer.from(b.id))
       );
       const row = 'id' in identity
@@ -461,7 +464,7 @@ export function createUsersStore(engine: Engine) {
             r.username.toLowerCase() === identity.username.toLowerCase()
           );
       if (!row) return null;
-      const { passwordEnc, ...user } = row;
+      const { passwordEnc, createdOrder: _createdOrder, ...user } = row;
       return { user: userRecord(user), passwordEnc };
     },
     setPassword(

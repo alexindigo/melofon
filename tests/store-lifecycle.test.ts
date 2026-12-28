@@ -192,6 +192,63 @@ Deno.test('Store drains queued writes before closing both owners and preserves t
   }
 });
 
+Deno.test('Store keeps native owners open for a held retained-only final close retry', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'store-retained-close-' });
+  try {
+    await observeOwners(async (owners) => {
+      const store = await openStore(dir);
+      const engine = engineForTesting(store);
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let attempts = 0;
+      try {
+        engine.retainWrite(async function persistRetainedState(q) {
+          attempts++;
+          if (attempts === 1) throw new Error('injected retained failure');
+          started.resolve();
+          await release.promise;
+          await q.run(
+            "INSERT INTO state (key, value) VALUES ('retained', 'committed')",
+          );
+        });
+        // A read barrier drains the first attempt without triggering a retry.
+        assertEquals(
+          await engine.exclusive((q) =>
+            q.all("SELECT value FROM state WHERE key = 'retained'")
+          ),
+          [],
+        );
+        assertEquals(attempts, 1);
+        assertEquals(store.health(), { ok: true });
+        const closing = store.close();
+        assertStrictEquals(store.close(), closing);
+        assertEquals(owners[0].closed, []);
+        await started.promise;
+        assertEquals(attempts, 2);
+        assertEquals(owners[0].closed, []);
+        assertEquals(store.health().ok, false);
+        await assertRejects(() => store.ping(), Error, 'Store is closed');
+        release.resolve();
+        await closing;
+        assertEquals(attempts, 2);
+        assertEquals(owners[0].closed, ['connection', 'instance']);
+        await assertNativeClosed(owners[0]);
+        const reopened = await openStore(dir);
+        try {
+          assertEquals(await reopened.state.get('retained'), 'committed');
+        } finally {
+          await reopened.close();
+        }
+      } finally {
+        release.resolve();
+        await store.close();
+      }
+    });
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test('Store failed opens release native owners at connection, schema and domain initialization', async () => {
   for (const phase of ['connection', 'schema', 'domain']) {
     const dir = await Deno.makeTempDir({ prefix: `store-open-${phase}-` });

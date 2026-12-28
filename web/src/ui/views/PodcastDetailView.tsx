@@ -1,17 +1,21 @@
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { durationText } from '../../client/library-display.ts';
+import {
+  episodePlayDisabled,
+  episodeProgressText,
+} from '../../client/episode-actions.ts';
 import { episodeStatus } from '../../client/podcasts.ts';
 import type { Episode, Podcast } from '../../protocol/types.ts';
 import { CollectionDialog } from '../components/CollectionDialog.tsx';
 import { DetailScreen } from '../components/DetailScreen.tsx';
 import { EpisodeStatusBadge } from '../components/EpisodeStatusBadge.tsx';
+import { EpisodeMenu } from '../components/EpisodeMenu.tsx';
 import { PageFooter, ResultsStatus } from '../components/LibraryParts.tsx';
 import { PodcastRefresh } from '../components/PodcastRefresh.tsx';
 import { useApp } from '../context.ts';
 import { ArtworkImage } from '../primitives/ArtworkImage.tsx';
 import { Button } from '../primitives/Button.tsx';
 import { Icon } from '../primitives/Icon.tsx';
-import { Menu } from '../primitives/Menu.tsx';
 
 const publicationDate = new Intl.DateTimeFormat(undefined, {
   dateStyle: 'medium',
@@ -37,12 +41,11 @@ function EpisodeRow(props: { episode: Episode; podcast: Podcast }) {
     const queue = status() !== 'downloading' && status() !== 'completed';
     setBusy(true);
     try {
-      await app.episodePlayback.cancelEpisode(props.episode.id);
-      await app.podcasts.download(
-        props.episode.id,
-        queue,
-        request.signal,
-      );
+      if (queue) {
+        await app.podcasts.download(props.episode.id, true, request.signal);
+      } else {
+        await app.episodePlayback.remove(props.episode.id, request.signal);
+      }
     } catch (error) {
       if (!request.signal.aborted) app.reportError(error);
     } finally {
@@ -65,6 +68,12 @@ function EpisodeRow(props: { episode: Episode; podcast: Podcast }) {
           <Show when={props.episode.durationMs !== null}>
             <span>{durationText(props.episode.durationMs)}</span>
           </Show>
+          <Show
+            when={app.podcasts.canProgress() &&
+              episodeProgressText(props.episode)}
+          >
+            {(text) => <span>{text()}</span>}
+          </Show>
         </div>
         <Show when={props.episode.description}>
           {(description) => (
@@ -81,8 +90,7 @@ function EpisodeRow(props: { episode: Episode; podcast: Podcast }) {
           <Button
             class='station-play'
             aria-label={`Play ${title()}`}
-            disabled={app.playback().kind === 'local' &&
-              app.playback().state.busy}
+            disabled={episodePlayDisabled(busy(), app.playback())}
             onClick={() =>
               void app.episodePlayback.play(props.episode, props.podcast)}
           >
@@ -95,43 +103,7 @@ function EpisodeRow(props: { episode: Episode; podcast: Podcast }) {
             {episodeStatus(status()).action}
           </Button>
         </Show>
-        <Show
-          when={app.podcasts.canPlay() && props.episode.streamUrl &&
-            app.playback().kind === 'household'}
-        >
-          <Menu icon='dots' label={`Actions for ${title()}`} title={title()}>
-            {(close) => (
-              <>
-                <button
-                  class='menu-action'
-                  type='button'
-                  onClick={() => {
-                    close();
-                    void app.runMediaAction('next', {
-                      kind: 'episode',
-                      id: props.episode.id,
-                    }, []);
-                  }}
-                >
-                  Play next
-                </button>
-                <button
-                  class='menu-action'
-                  type='button'
-                  onClick={() => {
-                    close();
-                    void app.runMediaAction('end', {
-                      kind: 'episode',
-                      id: props.episode.id,
-                    }, []);
-                  }}
-                >
-                  Add to queue
-                </button>
-              </>
-            )}
-          </Menu>
-        </Show>
+        <EpisodeMenu episode={props.episode} podcast={props.podcast} row />
       </div>
     </li>
   );

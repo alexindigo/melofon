@@ -1,5 +1,6 @@
 import type {
   Artwork,
+  Episode,
   Invalidation,
   PlaybackMedia,
   PlayerDetails,
@@ -15,6 +16,7 @@ import type {
 import type { ApiClient } from './api.ts';
 import { resolvePlaybackArtwork } from './catalog-query.ts';
 import type { EventBus } from './events.ts';
+import type { EpisodeReady } from './episode-playback.ts';
 import {
   enqueueBody,
   type EnqueueOptions,
@@ -195,6 +197,7 @@ export function createPlayers(ports: {
   let detailRead: AbortController | undefined;
   let managedRead: AbortController | undefined;
   let selection = 0;
+  let intent = 0;
   interface VolumeLane {
     intent: number | null;
     interaction: { lastWrite: number | null } | null;
@@ -368,18 +371,19 @@ export function createPlayers(ports: {
 
   async function write(
     run: (player: PlayerDetails) => Promise<unknown>,
+    current: () => boolean = () => true,
   ): Promise<void> {
-    const { player, busy } = store.state;
-    if (!isCurrent() || !player || busy) return;
     const at = selection;
     function applies(): boolean {
       return isCurrent() && at === selection;
     }
+    const { player } = store.state;
+    if (!applies() || !player || store.state.busy || !current()) return;
     store.update({ busy: true });
     try {
       await run(player);
     } catch (error) {
-      if (applies()) throw error;
+      if (applies() && current()) throw error;
     } finally {
       if (applies()) {
         // A conditional edit or transport may fail; read truth, never replay.
@@ -389,11 +393,49 @@ export function createPlayers(ports: {
     }
   }
 
-  function command(command: TransportCommand): Promise<void> {
+  function idle(signal?: AbortSignal): Promise<void> {
+    if (!store.state.busy || signal?.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      const unsubscribe = store.subscribeKey('busy', (busy) => {
+        if (!busy) finish();
+      });
+      function finish() {
+        unsubscribe();
+        signal?.removeEventListener('abort', finish);
+        resolve();
+      }
+      signal?.addEventListener('abort', finish, { once: true });
+    });
+  }
+
+  async function ordered(
+    run: (player: PlayerDetails, owns: () => boolean) => Promise<unknown>,
+    signal?: AbortSignal,
+    prepare?: (owns: () => boolean, signal?: AbortSignal) => Promise<void>,
+  ): Promise<void> {
+    const at = selection;
+    const requested = ++intent;
+    const owns = () =>
+      isCurrent() && at === selection &&
+      requested === intent && !signal?.aborted;
     if (store.state.selectedId) {
       ports.onPlaybackIntent?.(store.state.selectedId);
     }
-    return write(function send(player) {
+    if (!owns()) return;
+    if (prepare) {
+      try {
+        await prepare(owns, signal);
+      } catch (error) {
+        if (owns()) throw error;
+        return;
+      }
+    }
+    while (store.state.busy && owns()) await idle(signal);
+    if (owns()) await write((player) => run(player, owns), owns);
+  }
+
+  function command(command: TransportCommand): Promise<void> {
+    return ordered(function send(player) {
       return api.request(`${playerPath(player.id)}/${command}`, {
         method: 'POST',
         priority: 'interactive',
@@ -402,7 +444,7 @@ export function createPlayers(ports: {
   }
 
   function seek(value: number): Promise<void> {
-    return write(function send(player) {
+    return ordered(function send(player) {
       if (!player.capabilities.isSeekable || !Number.isFinite(value)) {
         return Promise.resolve();
       }
@@ -416,6 +458,65 @@ export function createPlayers(ports: {
         body: { positionMs },
       });
     });
+  }
+
+  function captureEpisodeTarget(
+    writeZero: (episode: Episode) => Promise<unknown>,
+  ) {
+    if (!isCurrent() || !store.state.player) return null;
+    const at = selection;
+    return (
+      episode: Episode,
+      signal: AbortSignal,
+      ready: EpisodeReady,
+    ) => {
+      if (at !== selection || !isCurrent()) return Promise.resolve();
+      const initial = store.state.player!;
+      const current = initial.current;
+      const live = current?.kind === 'episode' &&
+        current.episode.id === episode.id &&
+        (initial.state === 'playing' || initial.state === 'paused');
+      let selected: Awaited<ReturnType<EpisodeReady>>;
+      return ordered(
+        async (player, owns) => {
+          if (!owns() || !selected) return;
+          if (live) {
+            const sameOccurrence = () =>
+              owns() &&
+              store.state.player?.current?.entryId === current.entryId;
+            if (!sameOccurrence()) return;
+            await api.request(`${playerPath(player.id)}/seek`, {
+              method: 'POST',
+              priority: 'interactive',
+              body: { positionMs: 0 },
+            });
+            if (!sameOccurrence()) return;
+            await api.request(`${playerPath(player.id)}/play`, {
+              method: 'POST',
+              priority: 'interactive',
+            });
+          } else {
+            await api.request(`${playerPath(player.id)}/queue/items`, {
+              method: 'POST',
+              priority: 'interactive',
+              body: enqueueBody([{ kind: 'episode', id: episode.id }], {
+                where: 'next',
+                startPlaying: true,
+              }, store.state.player?.queueVersion ?? player.queueVersion),
+            });
+          }
+        },
+        signal,
+        async (owns) => {
+          if (!live) {
+            await writeZero(episode);
+            if (!owns()) return;
+          }
+          selected = await ready(signal);
+          if (!owns()) selected = undefined;
+        },
+      );
+    };
   }
 
   function sendPatch(id: string, options: PlayerOptions) {
@@ -578,15 +679,21 @@ export function createPlayers(ports: {
     return function enqueueIfSelected(
       references: readonly QueueReference[],
       options: EnqueueOptions,
+      signal?: AbortSignal,
     ): Promise<void> {
       if (!isCurrent() || at !== selection || !store.state.player) {
         throw new Error('The selected player changed. Try again.');
       }
-      if (store.state.busy) {
-        throw new Error('The player is busy. Try again.');
-      }
       if (options.startPlaying) {
-        ports.onPlaybackIntent?.(store.state.player.id);
+        return ordered(
+          (player) =>
+            api.request(`${playerPath(player.id)}/queue/items`, {
+              method: 'POST',
+              priority: 'interactive',
+              body: enqueueBody(references, options, player.queueVersion),
+            }),
+          signal,
+        );
       }
       return enqueue(references, options);
     };
@@ -657,6 +764,7 @@ export function createPlayers(ports: {
     refreshAffected,
     enqueue,
     captureQueueTarget,
+    captureEpisodeTarget,
     refresh: refreshList,
     dispose,
   };

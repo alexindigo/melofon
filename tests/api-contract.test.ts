@@ -196,6 +196,77 @@ Deno.test('API contract: every JSON answer of a handler needs its own check', ()
   }
 });
 
+Deno.test('API contract: returned bindings are resolved in their lexical scope', () => {
+  const type = `SentResponse<'GET /a'>`;
+  for (
+    const source of [
+      `function helper() { const body = { b: 1 }; }
+     export default function () {
+       const body: ${type} = { a: 1 }; return Response.json(body);
+     }`,
+      `export default function () {
+       const body: ${type} = { a: 1 };
+       if (x) { const body = { b: 1 }; }
+       return body;
+     }`,
+    ]
+  ) assertEquals(uncheckedAnswers(source), [], source);
+  for (
+    const source of [
+      `const body: ${type} = { a: 1 };
+     export default function (body) { return body; }`,
+      `const body: ${type} = { a: 1 };
+     export default function () { const { body } = input; return body; }`,
+      `const body: ${type} = { a: 1 };
+     export default function () { if (x) { var body = input; } return body; }`,
+      `const body: ${type} = { a: 1 };
+     export default function () { class body {} return body; }`,
+      `const body: ${type} = { a: 1 };
+     export default function () { enum body { value } return body; }`,
+    ]
+  ) assertEquals(uncheckedAnswers(source).length, 1, source);
+});
+
+Deno.test('API contract: class-static and namespace bindings do not authorize outer answers', () => {
+  for (const kind of ['const', 'var']) {
+    for (
+      const declaration of [
+        `class Helper { static { ${kind} body: SentResponse<'GET /a'> = { a: 1 }; } }`,
+        `namespace Helper { ${kind} body: SentResponse<'GET /a'> = { a: 1 }; }`,
+      ]
+    ) {
+      assertEquals(
+        uncheckedAnswers(`
+      const body = { b: 1 };
+      ${declaration}
+      export default () => body;
+    `).length,
+        1,
+      );
+    }
+  }
+});
+
+Deno.test('API contract: typed bindings after a handler are recognized', () => {
+  const type = `SentResponse<'GET /a'>`;
+  for (
+    const handler of [
+      'export default () => body;',
+      'export default () => { return body; };',
+      'export default () => Response.json(body);',
+    ]
+  ) {
+    assertEquals(
+      uncheckedAnswers(`${handler}\nconst body: ${type} = { a: 1 };`),
+      [],
+    );
+    assertEquals(
+      uncheckedAnswers(`${handler}\nconst body = { a: 1 };`).length,
+      1,
+    );
+  }
+});
+
 Deno.test('API contract: table keys are routes', () => {
   assertEquals(
     contractRoutes(`

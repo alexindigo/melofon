@@ -410,6 +410,8 @@ export interface CatalogReads {
     query: { artist?: string; title?: string },
   ): Promise<SongRow | null>;
   coverSongPath(id: string): Promise<string | null>;
+  /** A song's own source and album identity, without any album cover facts. */
+  songCoverSources(ids: readonly string[]): Promise<CoverSources['songs']>;
   /** What the covers of these songs, their albums and these albums need. */
   coverSources(
     ids: { songs: readonly string[]; albums: readonly string[] },
@@ -423,6 +425,18 @@ export interface CatalogReads {
   dedicatedArtistFolders(): Promise<Map<string, ArtistFolder>>;
   /** Dedicated artist directory first, then shared album directories. */
   artistFolders(id: string): Promise<ArtistPhotoFolder[]>;
+  /** What the pictures of these artists need. */
+  artistCoverSources(
+    ids: readonly string[],
+  ): Promise<Map<string, ArtistCoverSource>>;
+}
+
+/** Unknown artists have no entry. */
+export interface ArtistCoverSource {
+  /** In the order of `artistFolders`. */
+  folders: ArtistPhotoFolder[];
+  /** The first in the order of `albumsByArtist`. */
+  firstAlbumId: string | null;
 }
 
 /** Unknown songs and albums have no entry. */
@@ -929,7 +943,10 @@ function catalogReads(
   q: Queries,
 ): Omit<
   CatalogReads,
-  'artistFolder' | 'artistFolders' | 'dedicatedArtistFolders'
+  | 'artistFolder'
+  | 'artistFolders'
+  | 'artistCoverSources'
+  | 'dedicatedArtistFolders'
 > {
   async function searchPage<T>(
     select: string,
@@ -1817,15 +1834,19 @@ function catalogReads(
       return row?.path ?? null;
     },
 
-    async coverSources(ids) {
-      const songs: CoverSources['songs'] = new Map(
-        ids.songs.length === 0 ? [] : (await q.all<
+    async songCoverSources(ids) {
+      return new Map(
+        ids.length === 0 ? [] : (await q.all<
           { id: string; path: string; albumId: string | null }
         >(
           `SELECT id, path, album_id AS albumId FROM files
-           WHERE id IN (${ids.songs.map(esc).join(', ')})`,
+           WHERE id IN (${ids.map(esc).join(', ')})`,
         )).map(({ id, ...song }) => [id, song]),
       );
+    },
+
+    async coverSources(ids) {
+      const songs = await this.songCoverSources(ids.songs);
       const wanted = new Set(ids.albums);
       for (const { albumId } of songs.values()) {
         if (albumId !== null) wanted.add(albumId);
@@ -1876,6 +1897,17 @@ async function firstSongPaths(
        ORDER BY disc, track, path, id) = 1`,
   );
   return new Map(rows.map((row) => [row.id, row.path]));
+}
+
+/** Each known artist with the album which `albumsByArtist` lists first. */
+function firstAlbums(q: Queries, artistIds: readonly string[]) {
+  return q.all<{ id: string; albumId: string | null }>(
+    `SELECT ar.id, al.id AS albumId
+     FROM artists ar LEFT JOIN albums al ON al.album_artist_id = ar.id
+     WHERE ar.id IN (${artistIds.map(esc).join(', ')})
+     QUALIFY row_number() OVER (PARTITION BY ar.id
+       ORDER BY ${sortKeySql('COALESCE(al.name, al.folder_name)')}, al.id) = 1`,
+  );
 }
 
 /** Track directories first, then an eligible album-only root directory. */
@@ -2020,6 +2052,8 @@ function createCatalogReadStore(engine: Engine): CatalogReads {
       engine.exclusive((q) => catalogReads(q).songForLyrics(query)),
     coverSongPath: (id) =>
       engine.exclusive((q) => catalogReads(q).coverSongPath(id)),
+    songCoverSources: (ids) =>
+      engine.exclusive((q) => catalogReads(q).songCoverSources(ids)),
     coverSources: (ids) =>
       engine.exclusive((q) => catalogReads(q).coverSources(ids)),
     albumSongPath: (id) =>
@@ -2046,6 +2080,18 @@ function createCatalogReadStore(engine: Engine): CatalogReads {
         const folders = (await foldersAtRevision(q)).photoFolders.get(id);
         return folders?.map((folder) => ({ ...folder })) ?? [];
       }),
+    artistCoverSources: (ids) => {
+      if (ids.length === 0) return Promise.resolve(new Map());
+      return engine.exclusive(async (q) => {
+        const { photoFolders } = await foldersAtRevision(q);
+        return new Map(
+          (await firstAlbums(q, ids)).map(({ id, albumId }) => [id, {
+            folders: photoFolders.get(id)?.map((f) => ({ ...f })) ?? [],
+            firstAlbumId: albumId,
+          }]),
+        );
+      });
+    },
   };
 }
 
