@@ -47,10 +47,12 @@ for (const strategy of ['melofon', 'owntone', 'audiostation'] as const) {
       timelinePcm(351, 2),
       timelinePcm(44100 + 137, 3),
     ];
+    const read = Promise.withResolvers<void>();
     const f = await nativeHttpFixture({
       pcm: parts[0],
       additionalPcm: parts.slice(1),
       receiverCount: 2,
+      completionPublication: () => read.promise,
     });
     try {
       for (const output of f.outputs.list()) {
@@ -71,6 +73,7 @@ for (const strategy of ['melofon', 'owntone', 'audiostation'] as const) {
         'read-ahead never publishes the read cursor as current',
       );
       assertEquals(f.playback.queueView().items.length, 3);
+      read.resolve();
       await timelineUntil(
         'natural terminal stop',
         () => f.playback.playerView().state === 'stop',
@@ -97,6 +100,7 @@ for (const strategy of ['melofon', 'owntone', 'audiostation'] as const) {
       assertEquals((await c.current()).state, 'stopped');
       await timelineLibraryProof();
     } finally {
+      read.resolve();
       await f.close();
     }
   });

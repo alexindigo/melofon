@@ -340,8 +340,24 @@ for (const kind of ['song', 'episode'] as const) {
       const songAudio = pcm(f.waves[0]), episodeAudio = pcm(t.audio[0]);
       await f.server.call('/players/1', 'PATCH', { crossfadeMs: 500 });
       await t.add([first]);
+      const original = f.players.get(1).queueView().items[0].id;
       await f.server.call('/players/1/play', 'POST', {});
-      await until(() => t.state().itemProgressMs > 3500);
+      await until(() =>
+        f.traces.some((trace) =>
+          trace.ports.has(f.receivers[0].port) && trace.seals.length > 0
+        )
+      );
+      const trace = f.traces.find((trace) =>
+        trace.ports.has(f.receivers[0].port)
+      )!;
+      assertEquals(trace.seals[0].target, 176400n);
+      assertEquals(
+        (await trace.native.pollCompletion(trace.seals[0]))?.status,
+        'pending',
+      );
+      assertEquals(trace.completions, [], 'sealed input still awaits playout');
+      const state = t.state();
+      assertEquals([state.state, state.current?.id], ['play', original]);
       await t.add([last]);
       await t.stopped();
       exact(
