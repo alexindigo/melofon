@@ -267,6 +267,67 @@ Deno.test('API contract: typed bindings after a handler are recognized', () => {
   }
 });
 
+Deno.test('API contract: parameter initializers exclude body vars', () => {
+  for (const outer of ['', ': SentResponse']) {
+    for (const body of ['', ': SentResponse']) {
+      const problems = uncheckedAnswers(`const body${outer} = {};
+          function reply(response = Response.json(body)) {
+            var body${body} = {}; Response.json(body);
+          }`);
+      assertEquals(problems.length, Number(!outer) + Number(!body));
+    }
+  }
+});
+
+Deno.test('API contract: repeated vars retain their constraint', () => {
+  for (
+    const source of [
+      'var body: SentResponse; export default () => body; var body;',
+      'var body; export default () => body; var body: SentResponse;',
+    ]
+  ) assertEquals(uncheckedAnswers(source), []);
+});
+
+Deno.test('API contract: parameters use their own constraint', () => {
+  const parameters = [
+    'body: SentResponse',
+    'body: SentResponse = {}',
+    'body',
+    'body = input',
+    '{ body }: SentResponse',
+  ];
+  for (const parameter of parameters) {
+    for (
+      const source of [
+        `export default function (${parameter}) { return Response.json(body); }`,
+        `const reply = function (${parameter}) { return Response.json(body); };`,
+        `export default (${parameter}) => body;`,
+      ]
+    ) {
+      assertEquals(
+        uncheckedAnswers(`const body: SentResponse = {}; ${source}`).length,
+        Number(!parameter.startsWith('body:')),
+        source,
+      );
+    }
+  }
+  const property =
+    'class C { constructor(public body: SentResponse) { Response.json(body); } }';
+  assertEquals(uncheckedAnswers(property), []);
+});
+
+Deno.test('API contract: switch discriminants exclude case bindings', () => {
+  for (const outer of ['', ': SentResponse']) {
+    for (const body of ['', ': SentResponse']) {
+      const problems = uncheckedAnswers(`const body${outer} = {};
+          switch (Response.json(body)) {
+            default: const body${body} = {}; Response.json(body);
+          }`);
+      assertEquals(problems.length, Number(!outer) + Number(!body));
+    }
+  }
+});
+
 Deno.test('API contract: table keys are routes', () => {
   assertEquals(
     contractRoutes(`
