@@ -23,7 +23,7 @@ import {
   chromium,
   cleanupBrowserFixture,
 } from './helpers/browser.ts';
-import { waitForBrowser } from './helpers/browser-wait.ts';
+import { browserHold, waitForBrowser } from './helpers/browser-wait.ts';
 import { until, wave } from './helpers/concurrent-playback.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
@@ -1316,6 +1316,12 @@ async function progressBrowserFixture(
         window.progressSockets = [];
         window.progressClockSamples = [];
         window.progressAudioStarts = [];
+        window.mediaSessionHandlers = new Map();
+        const registerAction = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
+        navigator.mediaSession.setActionHandler = (name, callback) => {
+          window.mediaSessionHandlers.set(name, callback);
+          return registerAction(name, callback);
+        };
         document.addEventListener('playing', event => {
           if (event.target instanceof HTMLAudioElement) {
             window.progressAudioStarts.push({
@@ -1348,6 +1354,24 @@ async function progressBrowserFixture(
           const sentLower=discoverySentLower;
           window.progressRequests.push(receipt);
           if (/podcast-episodes/.test(path)) window.progressTrace.push(receipt);
+          if (method === 'HEAD' && path === window.holdProgressHead) {
+            window.holdProgressHead = null;
+            options.signal.throwIfAborted();
+            await (${browserHold})('release of episode startup HEAD',
+              new Promise((resolve, reject) => {
+                window.progressHeadPending = true;
+                window.releaseProgressHead = resolve;
+                options.signal.addEventListener('abort', () => {
+                  window.progressHeadAborted = true;
+                  reject(options.signal.reason);
+                }, {once:true});
+              }));
+            if (window.transcodeProgressHead) {
+              const url = new URL(input, location.href);
+              url.searchParams.set('format', 'mp3');
+              input = url.href;
+            }
+          }
           if (method === 'PUT' && path.endsWith('/progress')) {
             localStorage.setItem('progressCloseReceipts', JSON.stringify(
               [...JSON.parse(localStorage.getItem('progressCloseReceipts') ?? '[]'), receipt]));
@@ -1532,6 +1556,71 @@ async function progressPlay(page: Browser, episode: Episode, offset: number) {
 }
 
 for (const mount of ['', prefix]) {
+  Deno.test({
+    name:
+      `episode startup Media Session seeks start actual audio at last target on ${
+        mount || '/'
+      }`,
+    ignore,
+    sanitizeOps: false,
+    sanitizeResources: false,
+    fn: () =>
+      progressBrowserFixture(
+        mount,
+        async ({ page, api, podcast, episodes }) => {
+          const episode = episodes[0];
+          await progressDetail(page, podcast);
+          await progressLocal(page);
+          await page.evaluate(`(() => {
+          window.holdProgressHead=${
+            q(`${api}/podcast-episodes/${episode.id}/stream`)
+          };
+          window.transcodeProgressHead=${mount === prefix};
+        })()`);
+          await click(page, `button[aria-label=${q(`Play ${episode.title}`)}]`);
+          await page.poll(
+            `window.progressHeadPending && !!window.mediaSessionHandlers.get('seekto')`,
+          );
+          await page.evaluate(`(() => {
+          const seek=window.mediaSessionHandlers.get('seekto');
+          seek({action:'seekto',seekTime:12.75});
+          seek({action:'seekto',seekTime:23.75});
+          window.releaseProgressHead();
+        })()`);
+          await page.poll(`(() => {
+          const audio=document.querySelector('audio');
+          return audio && !audio.paused && audio.currentTime > 0 &&
+            window.progressAudioStarts.length > 0 &&
+            !!document.querySelector('.playback-bar button[aria-label="Pause"]:enabled');
+        })()`);
+          assertEquals(
+            await page.evaluate(`(() => {
+            const first=window.progressAudioStarts[0];
+            if (!first || window.progressHeadAborted) return false;
+            const url=new URL(first.source);
+            const position=first.position*1000 + +(url.searchParams.get('startMs') ?? 0);
+            return url.pathname===${
+              q(`${api}/podcast-episodes/${episode.id}/stream`)
+            } &&
+              position >= ${
+              mount === prefix ? 23000 : 23750
+            } && position < 25000;
+          })()`),
+            true,
+            JSON.stringify(
+              await page.evaluate('window.progressAudioStarts'),
+            ),
+          );
+          await page.poll(
+            `window.progressRequests.some(r=>r.path===${
+              q(`${api}/podcast-episodes/${episode.id}/progress`)
+            } && r.method==='PUT' && JSON.parse(r.body).positionMs===${
+              mount === prefix ? 23000 : 23750
+            })`,
+          );
+        },
+      ),
+  });
   Deno.test(
     {
       name:
@@ -1707,6 +1796,124 @@ async function progressWriteNewer(
   });
   return progress;
 }
+
+Deno.test({
+  name: 'WebUI browser: C2 idle offline tab close preserves newer place at /',
+  ignore,
+}, async function idleOfflineClose() {
+  await progressBrowserFixture('', async function idleOfflineFixture(
+    { page, open, api, podcast, episodes },
+  ) {
+    const [episode, alternate] = episodes;
+    const path = `/podcast-episodes/${episode.id}`;
+    const savePath = q(api + path + '/progress');
+    const other = await open();
+    const idle = await open('collections-admin', false, true);
+    await write(other, path + '/progress', 'PUT', { positionMs: 6000 }, api);
+    await progressDetail(idle, podcast);
+    await progressLocal(idle);
+    await idle.send('Page.bringToFront');
+    await progressPlay(idle, episode, 6);
+    await idle.poll(
+      `window.progressSockets.some(s=>s.readyState===WebSocket.OPEN) &&
+      window.progressEvents.some(e=>JSON.parse(e).type==='hello')`,
+    );
+    await idle.evaluate(`(function observeOfflinePause() {
+      const nativeFetch=window.fetch;
+      window.fetch=async function recordOfflinePause(input,options) {
+        const pathname=new URL(typeof input==='string'?input:input.url,location.href).pathname;
+        if (pathname!==${savePath} || options?.method!=='PUT') {
+          return nativeFetch(input,options);
+        }
+        const pending=nativeFetch(input,options);
+        const receipt=window.progressRequests.at(-1);
+        try {return await pending;} catch(error) {
+          receipt.failed=++window.progressSequence; receipt.error=String(error);
+          window.lastFailedProgressPause=receipt;
+          throw error;
+        }
+      };
+    })()`);
+    await idle.send('Network.enable');
+    async function setOffline(offline: boolean) {
+      await idle.send('Network.emulateNetworkConditions', {
+        offline,
+        latency: 0,
+        downloadThroughput: -1,
+        uploadThroughput: -1,
+      });
+    }
+    let closed = false;
+    try {
+      await setOffline(true);
+      const offlineAt = await idle.evaluate<number>(
+        `document.querySelector('audio').currentTime`,
+      );
+      await idle.evaluate(`(async function closeOfflineSockets() {
+        await Promise.all(window.progressSockets.map(socket=>{
+          if (socket.readyState===WebSocket.CLOSED) return;
+          return new Promise(resolve=>{
+            socket.addEventListener('close',resolve,{once:true}); socket.close();
+          });
+        }));
+      })()`);
+      await idle.poll(`!document.querySelector('audio').paused &&
+        document.querySelector('audio').currentTime>${offlineAt}`);
+      await idle.evaluate(`window.progressRequests=[]`);
+      const pauseMs = await progressPause(idle);
+      await idle.poll(`!!window.lastFailedProgressPause?.failed`);
+      const newer = await progressWriteNewer(idle, other, episode, api);
+      await idle.evaluate(
+        `window.progressRequests=[];window.progressEvents=[];window.progressTrace=[]`,
+      );
+      await setOffline(false);
+      const expected = q(q(newer));
+      await idle.poll(
+        `window.progressTrace.some(r=>r.event && JSON.parse(r.event).type==='hello') &&
+        window.progressRequests.some(r=>r.path===${q(api + path)} &&
+          r.method==='GET' && r.consumed && JSON.stringify(r.progress)===${expected})`,
+      );
+      const row = `.episode-row:has(button[aria-label=${
+        q(`Play ${episode.title}`)
+      }])`;
+      await idle.poll(
+        `document.querySelector(${q(row)})?.textContent.includes('0:50 left')`,
+      );
+      assertEquals(
+        await idle.evaluate(`document.querySelector('audio').paused`),
+        true,
+      );
+      console.log('C2 idle native movement', { offlineAt, pauseMs });
+      console.log(
+        'C2 idle offline reconnect',
+        await idle.evaluate(`({
+          failed:window.lastFailedProgressPause, requests:window.progressRequests,
+          native:document.querySelector('audio').currentTime,
+          events:window.progressTrace, clocks:window.progressClockSamples})`),
+      );
+      await page.evaluate(`localStorage.setItem('progressCloseReceipts','[]')`);
+      await progressClose(page, idle);
+      closed = true;
+      const fencePath = `/podcast-episodes/${alternate.id}/progress`;
+      const input = { positionMs: 12000 };
+      const fence = await write(page, fencePath, 'PUT', input, api);
+      assert(fence, 'Answered other-episode private save after close');
+      const final =
+        (await read<{ episode: Episode }>(page, path, api)).episode.progress;
+      const close = await page.evaluate<{ all: unknown; stale: unknown[] }>(
+        `(function closeAttempts() {
+          const all=JSON.parse(localStorage.getItem('progressCloseReceipts'));
+          return {all,stale:all.filter(r=>r.path===${savePath} && r.method==='PUT')};
+        })()`,
+      );
+      console.log('C2 idle close', { newer, final, close, fence });
+      assertEquals(final, newer, 'Close preserves whole row and changedAtMs');
+      assertEquals(close.stale, [], 'No stale original close PUT');
+    } finally {
+      if (!closed) await setOffline(false);
+    }
+  });
+});
 
 for (const mount of ['', prefix]) {
   Deno.test({
@@ -2978,9 +3185,86 @@ for (const mount of ['', prefix]) {
           ),
         );
         await progressPause(resumed);
+        const finalPath = api + path(c);
+        await resumed.poll(
+          `window.progressRequests.some(r=>r.method==='PUT' &&
+            r.path===${q(finalPath)} && r.consumed>r.acknowledged)`,
+        );
+        const beforeSignOut =
+          (await read<{ episode: Episode }>(page, detail(c), api)).episode
+            .progress!;
+        await progressPlay(resumed, c, 44.123);
+        await resumed.evaluate(`location.hash='#/settings'`);
+        await heading(resumed, 'Settings');
+        await progressFrame(resumed, 55.123456);
+        assert(beforeSignOut.positionMs < 55123);
+        await resumed.evaluate(
+          `window.progressRequests=[]; window.holdProgressPath=${q(finalPath)}`,
+        );
+        try {
+          await button(resumed, main, 'Sign out');
+          await resumed.poll(`typeof window.releaseProgressSave==='function'`);
+          assertEquals(
+            await resumed.evaluate(
+              `window.progressRequests.filter(r=>r.method==='PUT' &&
+                r.path===${q(finalPath)}).map(r=>({
+                  body:r.body,acknowledged:r.acknowledged,consumed:r.consumed
+                }))`,
+            ),
+            [{ body: '{"positionMs":55123}' }],
+            'final native movement is held before its canonical receipt',
+          );
+          assertEquals(
+            await resumed.evaluate(
+              `window.progressRequests.filter(r=>r.method==='DELETE' &&
+                r.path===${q(api + '/session')}).length`,
+            ),
+            0,
+            'session DELETE cannot start while the final progress PUT is held',
+          );
+        } finally {
+          await resumed.evaluate(
+            `window.holdProgressPath=null; window.releaseProgressSave?.()`,
+          );
+        }
+        await resumed.poll(`!!document.querySelector('.sign-in')`);
+        const signOut = await resumed.evaluate<{
+          saved: {
+            sequence: number;
+            acknowledged: number;
+            consumed: number;
+            status: number;
+            progress: NonNullable<Episode['progress']>;
+          };
+          deleted: { sequence: number; status: number };
+        }>(`({
+          saved:window.progressRequests.find(r=>r.method==='PUT' &&
+            r.path===${q(finalPath)}),
+          deleted:window.progressRequests.find(r=>r.method==='DELETE' &&
+            r.path===${q(api + '/session')})
+        })`);
+        assertEquals(signOut.saved.status, 200);
+        assert(signOut.saved.acknowledged > signOut.saved.sequence);
+        assert(signOut.saved.consumed > signOut.saved.acknowledged);
+        assert(signOut.deleted.sequence > signOut.saved.consumed);
+        assertEquals(signOut.deleted.status, 204);
+        assertEquals(signOut.saved.progress.positionMs, 55123);
+        assertEquals(
+          (await read<{ episode: Episode }>(page, detail(c), api)).episode
+            .progress,
+          signOut.saved.progress,
+          'authenticated observer sees the whole final canonical row and timestamp',
+        );
+        assert(
+          await resumed.evaluate(
+            `document.querySelector('audio').paused &&
+              !document.querySelector('audio').getAttribute('src')`,
+          ),
+          'sign-out stops and releases native audio',
+        );
         console.log(
-          'C2 lifecycle consumer: real hidden keepalive, idle paused actual tab close retains newer row/timestamp, held lane flushes every waiting episode on actual tab close, new context resumes final place',
-          mount || '/',
+          'C2 lifecycle consumer: real hidden keepalive, idle paused actual tab close retains newer row/timestamp, held lane flushes every waiting episode on actual tab close, new context resumes final place, settings sign-out consumes final native place before DELETE with durable whole row and stopped audio',
+          { mount: mount || '/', signOut },
         );
       },
     );

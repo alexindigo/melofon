@@ -14,13 +14,21 @@ interface Fact {
   readonly keepalive: boolean;
   floor: number;
   failed: boolean;
-  observedAt: number;
+  acknowledged?: PodcastProgress;
+  competing: boolean;
+  ownRows: PodcastProgress[];
+  observations: PodcastProgress[];
   place: Pick<PodcastProgress, 'positionMs' | 'isPlayed'>;
   authority: 'pending-position' | 'explicit-mark' | 'server';
   receipt?: {
     resolve(progress: PodcastProgress): void;
     reject(error: unknown): void;
   };
+}
+interface Attempt {
+  readonly fact: Fact;
+  readonly keepalive: boolean;
+  readonly completion: Promise<void>;
 }
 
 export interface EpisodeProgressRun {
@@ -33,6 +41,17 @@ export interface EpisodeProgressRun {
 
 function snapshotMilliseconds(value: number) {
   return Math.max(0, Math.trunc(value));
+}
+
+function sameProgress(a: PodcastProgress, b: PodcastProgress) {
+  return a.positionMs === b.positionMs && a.isPlayed === b.isPlayed &&
+    a.changedAtMs === b.changedAtMs;
+}
+
+function compatibleProgress(body: Body, progress: PodcastProgress) {
+  return 'positionMs' in body
+    ? body.positionMs === progress.positionMs
+    : body.isPlayed === progress.isPlayed;
 }
 
 /** Private place and its write lane. Playback supplies facts, not save policy. */
@@ -51,13 +70,14 @@ export function createEpisodeProgress(ports: {
   let generation = ports.api.generation;
   const latest = new Map<string, Fact>();
   const waiting = new Map<string, Fact>();
-  const submitted = new Set<Fact>();
+  const attempts = new Set<Attempt>();
   const floors = new Map<string, number>();
   const validations = new Map<
     string,
     { fact: Fact; controller: AbortController }
   >();
   let closed = false;
+  let closeCompletion: Promise<void> | undefined;
   let inflight: Fact | undefined;
   let current:
     | {
@@ -87,6 +107,8 @@ export function createEpisodeProgress(ports: {
       error: new DOMException('Session changed', 'AbortError'),
     });
     fact.failed = false;
+    fact.observations = [];
+    fact.ownRows = [];
     if (!replacing && waiting.get(fact.id) === fact) waiting.delete(fact.id);
     if (latest.get(fact.id) === fact) latest.delete(fact.id);
   }
@@ -103,17 +125,76 @@ export function createEpisodeProgress(ports: {
     validations.delete(fact.id);
     operation.controller.abort();
   }
+  function submitted(fact: Fact) {
+    return [...attempts].some((attempt) => attempt.fact === fact);
+  }
+  function ownFloor(fact: Fact, progress: PodcastProgress) {
+    if (progress.changedAtMs < fact.floor) return;
+    if (progress.changedAtMs > fact.floor) fact.ownRows = [];
+    fact.floor = progress.changedAtMs;
+    if (!fact.ownRows.some((row) => sameProgress(row, progress))) {
+      fact.ownRows.push(progress);
+    }
+  }
+  function classifyObservation(
+    fact: Fact,
+    progress: PodcastProgress,
+    receipt?: PodcastProgress,
+    settling?: Attempt,
+  ): 'own' | 'pending' | 'competing' | 'older' {
+    if (
+      (receipt && sameProgress(receipt, progress)) ||
+      fact.ownRows.some((row) => sameProgress(row, progress))
+    ) return 'own';
+    if (progress.changedAtMs < fact.floor) return 'older';
+    if (
+      [...attempts].some((attempt) =>
+        attempt !== settling && attempt.fact.id === fact.id &&
+        compatibleProgress(attempt.fact.body, progress)
+      )
+    ) return 'pending';
+    return progress.changedAtMs > fact.floor ||
+        (progress.changedAtMs === fact.floor && fact.ownRows.length > 0)
+      ? 'competing'
+      : 'older';
+  }
+  function resolveObservation(
+    fact: Fact,
+    progress: PodcastProgress,
+    receipt?: PodcastProgress,
+    settling?: Attempt,
+  ) {
+    const kind = classifyObservation(fact, progress, receipt, settling);
+    if (kind === 'pending') {
+      if (!fact.observations.some((row) => sameProgress(row, progress))) {
+        fact.observations.push(progress);
+      }
+    } else if (kind === 'competing') {
+      fact.competing = true;
+      fact.observations = [];
+      if (waiting.get(fact.id) === fact) waiting.delete(fact.id);
+      if (!submitted(fact)) retire(fact);
+    }
+    return kind;
+  }
+  function resolveAttribution(attempt: Attempt, receipt?: PodcastProgress) {
+    const fact = latest.get(attempt.fact.id);
+    if (!fact || fact.competing) return;
+    const pending = fact.observations;
+    fact.observations = [];
+    // Resolve exact content before an older own ACK can raise a newer floor.
+    for (const row of pending) {
+      resolveObservation(fact, row, receipt, attempt);
+      if (fact.competing) return;
+    }
+    if (receipt && latest.get(fact.id) === fact) ownFloor(fact, receipt);
+  }
   function observe(id: string, progress: PodcastProgress | null) {
     if (!available() || !progress) return;
     const changedAt = progress.changedAtMs;
     floors.set(id, Math.max(floors.get(id) ?? -Infinity, changedAt));
-    for (const fact of submitted) {
-      if (fact.id === id) {
-        fact.observedAt = Math.max(fact.observedAt, changedAt);
-      }
-    }
     const fact = latest.get(id);
-    if (fact && changedAt > fact.floor && !submitted.has(fact)) retire(fact);
+    if (fact && !fact.competing) resolveObservation(fact, progress);
   }
   function validate(fact: Fact) {
     if (closed || !applies(fact) || validations.has(fact.id)) return;
@@ -183,51 +264,75 @@ export function createEpisodeProgress(ports: {
       ? 0
       : position;
   }
-  async function submit(fact: Fact, keepalive = fact.keepalive) {
+  function submit(fact: Fact, keepalive = fact.keepalive): Promise<void> {
     if (!applies(fact)) {
       retire(fact);
-      return;
+      return Promise.resolve();
     }
-    submitted.add(fact);
-    try {
-      const { data } = await ports.api.request<{ progress: PodcastProgress }>(
-        `/podcast-episodes/${encodeURIComponent(fact.id)}/progress`,
-        {
-          method: 'PUT',
-          body: fact.body,
-          keepalive,
-          signal: fact.lifetime.signal,
-          priority: 'background',
-        },
-      );
-      if (!applies(fact)) {
-        retire(fact);
-        return;
+    const completion = Promise.withResolvers<void>();
+    const attempt: Attempt = {
+      fact,
+      keepalive,
+      completion: completion.promise,
+    };
+    attempts.add(attempt);
+    async function deliver() {
+      try {
+        const { data } = await ports.api.request<{ progress: PodcastProgress }>(
+          `/podcast-episodes/${encodeURIComponent(fact.id)}/progress`,
+          {
+            method: 'PUT',
+            body: fact.body,
+            keepalive,
+            signal: fact.lifetime.signal,
+            priority: 'background',
+          },
+        );
+        if (!applies(fact)) {
+          retire(fact);
+          return;
+        }
+        // An older own write is not an authoritative competing place. Its
+        // receipt establishes a server-time floor for the newer local fact.
+        resolveAttribution(attempt, data.progress);
+        fact.failed = false;
+        if (
+          !fact.acknowledged ||
+          data.progress.changedAtMs >= fact.acknowledged.changedAtMs
+        ) {
+          fact.acknowledged = data.progress;
+          if (latest.get(fact.id) === fact && !fact.competing) {
+            fact.place = data.progress;
+            fact.authority = 'server';
+          }
+        }
+        ports.publish?.(fact.id, data.progress);
+        settleReceipt(fact, { progress: data.progress });
+      } catch (error) {
+        if (applies(fact)) {
+          resolveAttribution(attempt);
+          const another = [...attempts].some((other) =>
+            other !== attempt && other.fact === fact
+          );
+          if (!fact.acknowledged && !another) {
+            if (fact.competing) retire(fact);
+            else fact.failed = true;
+            settleReceipt(fact, { error });
+          }
+        }
+        // Playback owns errors. Failed history needs server freshness knowledge
+        // before retry, never a timer or close promotion.
+      } finally {
+        attempts.delete(attempt);
+        completion.resolve();
       }
-      // An older own write is not an authoritative competing place. Its
-      // receipt establishes a server-time floor for the newer local fact.
-      const newer = latest.get(fact.id);
-      if (newer) newer.floor = Math.max(newer.floor, data.progress.changedAtMs);
-      if (newer === fact) {
-        fact.place = data.progress;
-        fact.authority = 'server';
-      }
-      ports.publish?.(fact.id, data.progress);
-      settleReceipt(fact, { progress: data.progress });
-    } catch (error) {
-      if (applies(fact)) {
-        if (fact.observedAt > fact.floor) retire(fact);
-        else fact.failed = true;
-      }
-      settleReceipt(fact, { error });
-      // Playback owns errors. Failed history needs server freshness knowledge
-      // before retry, never a timer or close promotion.
-    } finally {
-      submitted.delete(fact);
     }
+    void deliver();
+    return completion.promise;
   }
   function eligible(fact: Fact) {
-    return !fact.failed && !validations.has(fact.id);
+    return !fact.failed && !fact.competing && !fact.acknowledged &&
+      !validations.has(fact.id);
   }
   function drain() {
     if (!available() || inflight) return;
@@ -267,7 +372,9 @@ export function createEpisodeProgress(ports: {
         floors.get(id) ?? -Infinity,
       ),
       failed: false,
-      observedAt: -Infinity,
+      competing: false,
+      ownRows: [],
+      observations: [],
       authority: 'isPlayed' in body ? 'explicit-mark' : 'pending-position',
       place: place ??
         ('positionMs' in body
@@ -278,6 +385,10 @@ export function createEpisodeProgress(ports: {
           }),
       receipt,
     };
+    if (previous && previous.floor === fact.floor) {
+      fact.ownRows = [...previous.ownRows];
+      fact.observations = [...previous.observations];
+    }
     const replaced = waiting.get(id);
     if (replaced) retire(replaced, true);
     latest.set(id, fact);
@@ -321,13 +432,11 @@ export function createEpisodeProgress(ports: {
     ) throw new DOMException('Session changed', 'AbortError');
     observe(row.id, row.progress ?? null);
     const fact = latest.get(row.id);
-    if (fact && applies(fact)) {
-      if ((row.progress?.changedAtMs ?? -Infinity) <= fact.floor) {
-        return {
-          episode: row,
-          positionMs: localPosition(fact, row.durationMs),
-        };
-      }
+    if (fact && applies(fact) && !fact.competing) {
+      return {
+        episode: row,
+        positionMs: localPosition(fact, row.durationMs),
+      };
     }
     return {
       episode: row,
@@ -420,8 +529,14 @@ export function createEpisodeProgress(ports: {
     };
   }
   function reset() {
-    for (const fact of [...latest.values(), ...submitted]) retire(fact);
+    for (
+      const fact of new Set([
+        ...latest.values(),
+        ...[...attempts].map((attempt) => attempt.fact),
+      ])
+    ) retire(fact);
     lifetime.abort();
+    attempts.clear();
     lifetime = new AbortController();
     generation = ports.api.generation;
     cancelTimer?.();
@@ -433,7 +548,39 @@ export function createEpisodeProgress(ports: {
     for (const operation of validations.values()) operation.controller.abort();
     validations.clear();
     closed = false;
+    closeCompletion = undefined;
     inflight = undefined;
+  }
+  function close(): Promise<void> {
+    if (!available()) return Promise.resolve();
+    if (closeCompletion) return closeCompletion;
+    current?.checkpoint(true, true);
+    current = undefined;
+    // Snapshot before cancellation: aborting a check is not freshness evidence.
+    const batch = [...latest.values()].filter(eligible);
+    closed = true;
+    for (const fact of latest.values()) {
+      if (!submitted(fact) && !batch.includes(fact)) {
+        settleReceipt(fact, {
+          error: new DOMException('Session changed', 'AbortError'),
+        });
+      }
+    }
+    for (const operation of validations.values()) operation.controller.abort();
+    validations.clear();
+    cancelTimer?.();
+    cancelTimer = undefined;
+    waiting.clear();
+    const deliveries = batch.map((fact) => {
+      const pending = [...attempts].filter((attempt) =>
+        attempt.fact === fact && attempt.keepalive
+      );
+      return pending.length
+        ? Promise.all(pending.map((attempt) => attempt.completion))
+        : submit(fact, true);
+    });
+    closeCompletion = Promise.all(deliveries).then(() => {});
+    return closeCompletion;
   }
   return {
     prepare,
@@ -444,30 +591,7 @@ export function createEpisodeProgress(ports: {
       if (!available()) return;
       current?.checkpoint(true);
     },
-    close() {
-      if (!available()) return;
-      current?.checkpoint(true, true);
-      current = undefined;
-      // Cancelling a check supplies no freshness knowledge. Select the close
-      // flush under the same admission contract before clearing validations.
-      const batch = [...waiting.values()].filter(eligible);
-      closed = true;
-      for (const fact of latest.values()) {
-        if (!submitted.has(fact) && !batch.includes(fact)) {
-          settleReceipt(fact, {
-            error: new DOMException('Session changed', 'AbortError'),
-          });
-        }
-      }
-      for (const operation of validations.values()) {
-        operation.controller.abort();
-      }
-      validations.clear();
-      cancelTimer?.();
-      cancelTimer = undefined;
-      waiting.clear();
-      for (const fact of batch) void submit(fact, true);
-    },
+    close,
     reset,
   };
 }
