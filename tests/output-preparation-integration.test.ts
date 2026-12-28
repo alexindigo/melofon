@@ -926,6 +926,7 @@ Deno.test({
       }
       const adopted = await setup();
       try {
+        await adopted.audio(2);
         const row = (await adopted.read())[0];
         assertEquals([row.id, row.isAdopted, row.isSelected, row.volume], [
           id,
@@ -933,9 +934,9 @@ Deno.test({
           true,
           43,
         ]);
-        assertEquals(row.isDiscovered, false);
+        // Resumed playback reacquires receiver facts as a fresh observation.
+        assertEquals(row.isDiscovered, true);
         assertEquals((await adopted.own('/queue')).count, 1);
-        await adopted.audio(2);
         assertEquals((await adopted.f.store.speakers.loadAdopted()).length, 1);
       } finally {
         await adopted.close();
