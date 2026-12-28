@@ -338,8 +338,7 @@ function mountApp(): void {
     revalidate: podcasts.revalidateEpisode,
     publish: podcasts.publishProgress,
     enabled: () => hasFeature(session.state.server, 'podcast-progress'),
-    active: () =>
-      session.state.status === 'signed-in' && !session.state.isSigningOut,
+    active: () => session.state.status === 'signed-in',
     clockOffsetMs: () => session.state.clockOffsetMs,
   });
   const local = createLocalPlayer({
@@ -474,7 +473,6 @@ function mountApp(): void {
   router.subscribe(updateTitle);
   session.subscribe(function updateScreen(state) {
     if (state.isSigningOut) {
-      episodeProgress.reset();
       episodeActions.reset();
     }
     if (state.status === 'signed-in') {
