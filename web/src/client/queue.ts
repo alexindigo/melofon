@@ -4,6 +4,7 @@ import type { EnqueueOptions, MediaReference } from '../protocol/playback.ts';
 import type { ApiResponse } from '../protocol/responses.ts';
 import type {
   Artwork,
+  Invalidation,
   PlayerDetails,
   QueueItem,
   QueuePage,
@@ -72,6 +73,13 @@ function appendPage(before: QueuePage, next: QueuePage): QueuePage | undefined {
     !next.items.length
   ) return;
   return { ...before, items: [...before.items, ...next.items] };
+}
+
+function podcastQueueInvalidated(
+  change: Invalidation | undefined,
+  page: QueuePage | null,
+): boolean {
+  return !!change && !!page?.items.some((item) => item.kind === 'episode');
 }
 
 type QueueView = QueuePage['view'];
@@ -440,6 +448,7 @@ export function createQueue(ports: {
     if (
       id &&
       (changes.libraries?.aspects.includes('catalog') ||
+        podcastQueueInvalidated(changes.podcasts, store.state.page) ||
         [changes.queue, changes.players].some((event) =>
           event?.ids === '*' || event?.ids.includes(id)
         ))

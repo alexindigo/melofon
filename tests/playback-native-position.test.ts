@@ -484,7 +484,7 @@ test('cold HTTP newer same-entry seek supersedes a command waiting on an old Pau
       'scheduled prefix before seek race',
       () => f.playback.playerView().itemProgressMs > 100,
     );
-    await f.own('/player/pause', 'PUT');
+    const paused = f.own('/player/pause', 'PUT');
     await until(
       'old source FLUSH held',
       () => f.receiver.sessions[0].flushes === 1,
@@ -505,6 +505,7 @@ test('cold HTTP newer same-entry seek supersedes a command waiting on an old Pau
     );
     capture.resolve();
     flush.resolve();
+    await paused;
     await latest;
     assertEquals(await stale, 'canceled');
     await until(
@@ -567,6 +568,7 @@ async function copyDuringHeldNativeCutoff(
   let f: Awaited<ReturnType<typeof nativeHttpFixture>> | undefined;
   let copyRequest: Promise<Response> | undefined;
   let seekRequest: Promise<unknown> | undefined;
+  let pauseRequest: Promise<unknown> | undefined;
   try {
     f = await nativeHttpFixture({
       ...options,
@@ -590,10 +592,11 @@ async function copyDuringHeldNativeCutoff(
       'source has scheduled PCM',
       () => running.playback.playerView().itemProgressMs > 100,
     );
-    await f.own('/player/pause', 'PUT');
-    events.push('pause HTTP response');
-    const provisional = f.playback.playerView().itemProgressMs;
+    pauseRequest = f.own('/player/pause', 'PUT').then(() =>
+      events.push('pause HTTP response')
+    );
     const old = await entered.promise;
+    const provisional = f.playback.playerView().itemProgressMs;
     // Let the REAL native schedule pass the frozen public snapshot before
     // invoking native cancel. No fabricated cutoff and no elapsed-time proof.
     await until(
@@ -641,6 +644,7 @@ async function copyDuringHeldNativeCutoff(
     events.push('release authoritative capture');
     capture.resolve();
     flush.resolve();
+    await pauseRequest;
     const response = await copyRequest;
     assertEquals(response.status, 204, await response.text());
     await seekRequest;
@@ -708,7 +712,11 @@ async function copyDuringHeldNativeCutoff(
     capture.resolve();
     flush.resolve();
     reopen.resolve();
-    const settled = await Promise.allSettled([copyRequest, seekRequest]);
+    const settled = await Promise.allSettled([
+      copyRequest,
+      seekRequest,
+      pauseRequest,
+    ]);
     const copiedResponse = settled[0];
     if (
       copiedResponse.status === 'fulfilled' &&
@@ -833,11 +841,13 @@ test('membership save batch retains its atomic source cutoff through a failed sa
     await f.saved();
     let fail = true;
     const attempts: number[] = [];
+    const firstAttempt = Promise.withResolvers<void>();
     f.fixture.store.players.saveChanges = (changes) => {
       if (changes.outputs?.length && changes.players?.some((p) => p.state)) {
         attempts.push(changes.players.find((p) => p.state)!.state!.positionMs);
         if (fail) {
           fail = false;
+          firstAttempt.resolve();
           return Promise.reject(new Error('injected membership save failure'));
         }
       }
@@ -853,6 +863,7 @@ test('membership save batch retains its atomic source cutoff through a failed sa
       () => f.receiver.sessions[0].flushes === 1,
     );
     await receipt.command;
+    await firstAttempt.promise;
     // Deselection may establish readiness by local session destruction even
     // while the old FLUSH reply is held. Atomic saving does not depend on it.
     assertEquals(

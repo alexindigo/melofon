@@ -12,7 +12,8 @@ export default async function (request: HatRequest, context: HatContext) {
     'podcast-episode',
     1,
     row.id,
+    context.state.user.id,
   ], {
     episode: await browseArtwork(context).episode(row),
-  });
+  }, context);
 }

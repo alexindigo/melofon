@@ -112,6 +112,16 @@ ALTER TABLE podcast_channels ADD COLUMN IF NOT EXISTS image_path VARCHAR;
 ALTER TABLE podcast_channels ADD COLUMN IF NOT EXISTS image_source_url VARCHAR;
 ALTER TABLE podcast_episodes ADD COLUMN IF NOT EXISTS error_message VARCHAR;
 ALTER TABLE podcast_episodes ADD COLUMN IF NOT EXISTS file_content_type VARCHAR;
+
+-- Kept personal state, independent of feed/download lifetime.
+CREATE TABLE IF NOT EXISTS podcast_progress (
+  user_id VARCHAR NOT NULL,
+  episode_id VARCHAR NOT NULL,
+  position_ms BIGINT NOT NULL,
+  is_played BOOLEAN NOT NULL,
+  changed_at_ms BIGINT NOT NULL,
+  PRIMARY KEY (user_id, episode_id)
+);
 CREATE TABLE IF NOT EXISTS artists (
   id VARCHAR PRIMARY KEY,
   name VARCHAR NOT NULL

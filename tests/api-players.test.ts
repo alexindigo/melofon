@@ -216,6 +216,177 @@ async function whileCommitHeld<T>(result: Promise<T>): Promise<T> {
   }
 }
 
+Deno.test('volume, membership and linking answer before held COMMIT and save whole batches in command order', async () => {
+  const t = await setup();
+  const engine = engineForTesting(t.f.store), original = engine.exclusive;
+  const held = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  const saveChanges = t.f.store.players.saveChanges;
+  const batches: Parameters<typeof saveChanges>[0][] = [];
+  let write: Promise<unknown> = Promise.resolve();
+  try {
+    const { credential } = await t.f.login('bearer');
+    await t.addSpeaker('held-preferences');
+    await t.persistence.drain();
+    await t.read('/api/v1/me', credential);
+    await original(async () => {});
+    t.f.store.players.saveChanges = async function observeOrderedBatch(
+      changes,
+    ) {
+      batches.push(structuredClone(changes));
+      await saveChanges(changes);
+    };
+    engine.exclusive = (fn) =>
+      original((q) =>
+        fn({
+          ...q,
+          async run(sql) {
+            if (sql === 'COMMIT') {
+              held.resolve();
+              await release.promise;
+            }
+            await q.run(sql);
+          },
+        })
+      );
+    write = t.f.store.state.set('held.preferences', 'saved');
+    await held.promise;
+    await whileCommitHeld(t.command(
+      '/api/v1/players/1/speakers/held-preferences',
+      'PUT',
+      credential,
+      {},
+      200,
+    ));
+    assertEquals(t.outputs.get('held-preferences')!.playerId, 1);
+    for (const linked of [false, true]) {
+      await whileCommitHeld(t.command(
+        '/api/v1/players/1/speakers/held-preferences',
+        'PATCH',
+        credential,
+        { isLinked: linked },
+        200,
+      ));
+      assertEquals(t.outputs.get('held-preferences')!.linked, linked);
+    }
+    for (const volume of [64, 71]) {
+      await whileCommitHeld(t.command(
+        '/api/v1/players/1/volume',
+        'PUT',
+        credential,
+        { volume },
+        200,
+      ));
+      assertEquals(t.players.get(1).playerView().volume, volume);
+      assertEquals(t.outputs.get('held-preferences')!.volume, volume - 8);
+    }
+    await whileCommitHeld(t.command(
+      '/api/v1/players/1/speakers/held-preferences',
+      'DELETE',
+      credential,
+    ));
+    assertEquals(t.outputs.get('held-preferences')!.playerId, null);
+    assertEquals(t.persistence.health(), { pendingWrites: 6 });
+    release.resolve();
+    await write;
+    await t.persistence.drain();
+    assertEquals(
+      batches.map((batch) =>
+        batch.outputs?.map(({ playerId, linked, volume }) => ({
+          playerId,
+          linked,
+          volume,
+        }))
+      ),
+      [
+        [{ playerId: 1, linked: true, volume: 42 }],
+        [{ playerId: 1, linked: false, volume: 42 }],
+        [{ playerId: 1, linked: true, volume: 42 }],
+        [{ playerId: 1, linked: true, volume: 56 }],
+        [{ playerId: 1, linked: true, volume: 63 }],
+        [{ playerId: null, linked: true, volume: 63 }],
+      ],
+    );
+    assertEquals(
+      batches.flatMap((batch) =>
+        batch.players?.filter((row) => row.volume !== undefined)
+          .map((row) => row.volume) ?? []
+      ),
+      [64, 71],
+    );
+    assertEquals((await t.f.store.players.list())[0].volume, 71);
+    assertEquals((await t.f.store.speakers.loadAdopted())[0].volume, 63);
+    assertEquals(
+      (await t.f.store.speakers.loadMemberships())[0].playerId,
+      null,
+    );
+    assertEquals(t.persistence.health(), { pendingWrites: 0 });
+  } finally {
+    release.resolve();
+    await write;
+    engine.exclusive = original;
+    t.f.store.players.saveChanges = saveChanges;
+    await t.close();
+  }
+});
+
+Deno.test('rename answers before held COMMIT but old-name creation waits for saved rename', async () => {
+  const t = await setup();
+  const engine = engineForTesting(t.f.store), original = engine.exclusive;
+  const held = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  let write: Promise<unknown> = Promise.resolve();
+  let creating: Promise<unknown> | undefined;
+  try {
+    const { credential } = await t.f.login('bearer');
+    await t.read('/api/v1/me', credential);
+    await original(async () => {});
+    engine.exclusive = (fn) =>
+      original((q) =>
+        fn({
+          ...q,
+          async run(sql) {
+            if (sql === 'COMMIT') {
+              held.resolve();
+              await release.promise;
+            }
+            await q.run(sql);
+          },
+        })
+      );
+    write = t.f.store.state.set('held.rename', 'saved');
+    await held.promise;
+    await whileCommitHeld(t.players.rename(1, 'Den'));
+    assertEquals(t.players.list()[0].name, 'Den');
+    const drained = Promise.withResolvers<void>();
+    const drain = t.persistence.drain;
+    let created = false;
+    t.persistence.drain = function observeNameReservation() {
+      drained.resolve();
+      return drain();
+    };
+    creating = t.players.create(' HOME ').then((row) => {
+      created = true;
+      return row;
+    });
+    await whileCommitHeld(drained.promise);
+    assertEquals(created, false, 'old name stays reserved until durable save');
+    release.resolve();
+    await write;
+    await creating;
+    assertEquals((await t.f.store.players.list()).map((row) => row.name), [
+      'Den',
+      'HOME',
+    ]);
+  } finally {
+    release.resolve();
+    await write;
+    await creating;
+    engine.exclusive = original;
+    await t.close();
+  }
+});
+
 Deno.test('HTTP controls and memory payloads finish before a held COMMIT releases', async () => {
   const t = await setup();
   const engine = engineForTesting(t.f.store), original = engine.exclusive;
@@ -692,6 +863,7 @@ Deno.test('volume HTTP moves only linked members, clips and persists absolute le
         detail.speakers.find((s: { id: string }) => s.id === ids[1]).isLinked,
         false,
       );
+      await t.persistence.drain();
       assertEquals(
         (await t.f.store.players.list()).find((p) =>
           String(p.id) === player.id
@@ -2948,6 +3120,7 @@ Deno.test('reading a player deleted during the shuffle setting read returns not_
         get: () => ({
           shuffleMethod: () => shuffle.promise,
           playerView: () => player.status(),
+          playerSnapshot: () => Promise.resolve(player.status()),
           serverNowPlayingView: () => null,
           queueView: () => ({ version: 0 }),
         }),
@@ -2961,6 +3134,38 @@ Deno.test('reading a player deleted during the shuffle setting read returns not_
   rows.pop();
   shuffle.resolve('melofon');
 
+  const failure = await assertRejects(() => payload, HttpError);
+  assertEquals(failure.status, 404);
+  assertEquals(failure.body, {
+    code: 'not_found',
+    message: 'Player not found',
+  });
+});
+
+Deno.test('reading a player deleted during native position adoption returns not_found', async () => {
+  const row = { id: 2, name: 'Study', isDefault: false };
+  const rows: PlayerRow[] = [row];
+  const player = createPlayer();
+  const entered = Promise.withResolvers<void>();
+  const snapshot = Promise.withResolvers<ReturnType<typeof player.status>>();
+  const context = {
+    app: {
+      players: {
+        get: () => ({
+          shuffleMethod: () => Promise.resolve('melofon'),
+          playerSnapshot: () => {
+            entered.resolve();
+            return snapshot.promise;
+          },
+        }),
+        list: () => rows,
+      },
+    },
+  } as unknown as HatContext;
+  const payload = playerPayload(context, row.id);
+  await entered.promise;
+  rows.pop();
+  snapshot.resolve(player.status());
   const failure = await assertRejects(() => payload, HttpError);
   assertEquals(failure.status, 404);
   assertEquals(failure.body, {

@@ -416,7 +416,7 @@ function eventFixture(
   };
 }
 
-Deno.test('Web events: hello, all 22 collections, coalescence and whole collection invalidation', () => {
+Deno.test('Web events: hello, all 23 collections, coalescence and whole collection invalidation', () => {
   const f = eventFixture();
   const output: Invalidations[] = [];
   f.bus.onChanged((batch) => output.push(batch));
@@ -451,7 +451,7 @@ Deno.test('Web events: hello, all 22 collections, coalescence and whole collecti
   f.clock.tick(49);
   assertEquals(output, []);
   f.clock.tick(1);
-  assertEquals(Object.keys(output[0]).length, 22);
+  assertEquals(Object.keys(output[0]).length, 23);
   assertEquals(output[0].players, {
     ids: ['a', 'b', 'c'],
     aspects: ['state', 'volume'],

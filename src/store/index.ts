@@ -11,6 +11,7 @@ import { createPlaylistsStore } from './playlists.ts';
 import { createRadioStore } from './radio.ts';
 import { createSharesStore } from './shares.ts';
 import { createPodcastsStore } from './podcasts.ts';
+import { createPodcastProgressStore } from './podcast-progress.ts';
 import { createPlaybackStore } from './playback.ts';
 import { createPlayersStore } from './players.ts';
 import { createSpeakersStore } from './speakers.ts';
@@ -47,6 +48,7 @@ export interface Store {
   radio: ReturnType<typeof createRadioStore>;
   shares: ReturnType<typeof createSharesStore>;
   podcasts: ReturnType<typeof createPodcastsStore>;
+  podcastProgress: ReturnType<typeof createPodcastProgressStore>;
   playback: ReturnType<typeof createPlaybackStore>;
   players: ReturnType<typeof createPlayersStore>;
   speakers: ReturnType<typeof createSpeakersStore>;
@@ -87,6 +89,7 @@ export async function openStore(
     radio: createRadioStore(engine),
     shares: createSharesStore(engine),
     podcasts: createPodcastsStore(engine),
+    podcastProgress: createPodcastProgressStore(engine),
     playback: createPlaybackStore(engine, speakers),
     players: createPlayersStore(engine),
     speakers,

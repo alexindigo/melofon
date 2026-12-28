@@ -65,6 +65,7 @@ export type ApiFeature =
   | 'speaker-pair-cancel'
   | 'library-upload'
   | 'podcast-episode-stream'
+  | 'podcast-progress'
   | 'cleanup-files'
   | 'queue-play-entry'
   | 'queue-episodes';
@@ -134,6 +135,7 @@ export const eventCollections = [
   'radio-stations',
   'podcasts',
   'podcast-episodes',
+  'podcast-progress',
   'shares',
   'personal',
   'bookmarks',
@@ -433,6 +435,12 @@ export interface Podcast {
   artwork: Artwork | null;
 }
 
+export interface PodcastProgress {
+  positionMs: number;
+  isPlayed: boolean;
+  changedAtMs: number;
+}
+
 export interface Episode {
   id: string;
   podcastId: string;
@@ -444,6 +452,8 @@ export interface Episode {
   artwork: Artwork | null;
   /** Null without a playable copy; absent without podcast-episode-stream. */
   streamUrl?: string | null;
+  /** Personal to the authenticated caller; absent on older servers. */
+  progress?: PodcastProgress | null;
 }
 
 export type PlaybackState = 'starting' | 'playing' | 'paused' | 'stopped';

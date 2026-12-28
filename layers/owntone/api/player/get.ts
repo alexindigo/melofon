@@ -10,8 +10,8 @@
 import { masterVolume } from '#owntone/payloads.ts';
 import type { HatContext } from '#owntone/types.ts';
 
-export default (_request: unknown, context: HatContext) => {
-  const view = context.app.playback.playerView();
+export default async (_request: unknown, context: HatContext) => {
+  const view = await context.app.playback.playerSnapshot();
   return {
     state: view.state,
     repeat: view.repeat,
