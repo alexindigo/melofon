@@ -6,7 +6,13 @@ import { createLibraries } from '../src/libraries.ts';
 import { imageHash, writeCandidateImage } from '../src/images.ts';
 import { scanLibrary } from '../src/scan.ts';
 import { openStore } from '../src/store/index.ts';
-import { privateCopyPrefix, readOrRefuse, writeTags } from '../src/tags.ts';
+import { createMedia } from '../src/media.ts';
+import {
+  createTagWriter,
+  privateCopyPrefix,
+  readOrRefuse,
+  writeTags,
+} from '../src/tags.ts';
 import { TagWriteRefusedError } from '../src/tag-refusal.ts';
 import { createUnify } from '../src/unify.ts';
 import {
@@ -15,6 +21,7 @@ import {
   id3Tag,
   id3Text,
   mpegAudio,
+  tagStructures,
 } from './helpers/old-tags.ts';
 
 const PNG = new Uint8Array(
@@ -62,24 +69,31 @@ async function albumFixture(ape: number[], songs = 4) {
   const library = await createLibraries(store).add('Music', root);
   await scanLibrary(store);
   const [{ albumId }] = await store.catalog.scanFilesSnapshot();
-  const image = (await writeCandidateImage(library, PNG, 'png'))!;
-  const [{ id }] = await store.candidates.addCandidates([{
-    entityType: 'album',
-    entityId: albumId!,
-    kind: 'cover',
-    source: 'fixture',
-    confidence: 'strong',
-    imageHash: image.hash,
-    imageExt: image.ext,
-    libraryId: library.id,
-    origin: 'fixture',
-  }]);
-  await createDecisions(store).accept(id);
+  async function offer(picture: Uint8Array) {
+    const image = (await writeCandidateImage(library, picture, 'png'))!;
+    const [{ id }] = await store.candidates.addCandidates([{
+      entityType: 'album',
+      entityId: albumId!,
+      kind: 'cover',
+      source: 'fixture',
+      confidence: 'strong',
+      imageHash: image.hash,
+      imageExt: image.ext,
+      libraryId: library.id,
+      origin: 'fixture',
+    }]);
+    return id;
+  }
+  const id = await offer(PNG);
+  const accept = (choice = id) => createDecisions(store).accept(choice);
+  await accept();
   return {
     root,
     folder,
     path,
     database: `${dir}/db`,
+    offer,
+    accept,
     albumId: albumId!,
     get store() {
       return store;
@@ -101,8 +115,8 @@ async function albumFixture(ape: number[], songs = 4) {
         throw error;
       }
     },
-    async files() {
-      return (await store.candidates.proposal(id))!.files;
+    async files(choice = id) {
+      return (await store.candidates.proposal(choice))!.files;
     },
     /** 1: has exactly the new cover. 0: still has its own picture. */
     async covers() {
@@ -205,7 +219,7 @@ Deno.test('album cover: an unreadable, a vanished and a damaged song do not stop
     assertEquals(await album.folderCover(), PNG);
     let files = (await album.files())!;
     assertEquals([files.changedCount, files.waitingCount], [2, 2]);
-    assertEquals(files.refused.map(({ code }) => code), ['unreadable_tags']);
+    assertEquals(files.refused.map(({ code }) => code), ['damaged_tags']);
     assertEquals(await Deno.readFile(album.path(4)), damaged);
     // Back again: only what is left is written.
     await Deno.chmod(album.path(1), 0o644);
@@ -363,28 +377,112 @@ Deno.test('private copies: a copy of a copy keeps its name, any other gets the u
   assertEquals(privateCopyPrefix('/music/.unify-a.b'), '.unify-a.b.');
 });
 
-Deno.test('reading a file: content that is not understood is final, a failed read is not', async () => {
+Deno.test('album cover: choosing it again starts without the counts of the last time', async () => {
+  const album = await albumFixture([2]);
+  try {
+    await album.attempt();
+    assertEquals((await album.files())!.changedCount, 3);
+    await album.accept();
+    assertEquals(await album.files(), null);
+    await album.attempt();
+    assertEquals((await album.files())!.changedCount, 3);
+  } finally {
+    await album.close();
+  }
+});
+
+Deno.test('album cover: a song that refused another cover still counts when it has the chosen one', async () => {
+  const album = await albumFixture([2]);
+  try {
+    await album.attempt();
+    assertEquals((await album.files())!.refused.length, 1);
+    // Back to the picture that every song had, and song 2 still has.
+    const earlier = await album.offer(
+      new Uint8Array(Buffer.concat([
+        PNG,
+        Buffer.from('old'),
+      ])),
+    );
+    await album.accept(earlier);
+    await album.attempt();
+    const files = (await album.files(earlier))!;
+    assertEquals([files.changedCount, files.refused], [4, []]);
+  } finally {
+    await album.close();
+  }
+});
+
+Deno.test('reading a file: only damage in its own bytes is final, whatever the reader says', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'read-or-refuse-' });
   const path = `${dir}/song.mp3`;
+  const failure = (error: unknown) => () => Promise.reject(error);
+  const outcome = (error: unknown) =>
+    readOrRefuse(path, failure(error)).then(() => 'read', (e) => e);
   try {
-    await Deno.writeTextFile(path, 'song');
+    const structures = await tagStructures();
+    await Deno.writeFile(path, structures['ID3v2.4, ordinary frames'].bytes);
     assertEquals(await readOrRefuse(path, () => Promise.resolve(3)), 3);
-    const parser = () => Promise.reject(new Error('Invalid frame'));
-    const refused = await assertRejects(
-      () => readOrRefuse(path, parser),
-      TagWriteRefusedError,
-      'Invalid frame',
-    );
-    assertEquals(refused.reason, 'unreadable_tags');
-    const disk = Object.assign(new Error('disk'), { code: 'EIO' });
-    assertEquals(
-      await readOrRefuse(path, () => Promise.reject(disk)).catch((e) => e),
-      disk,
-    );
+    for (
+      const error of [
+        // How FFmpeg, TagLib and a disk tell it.
+        Object.assign(new Error('Input/output error'), { code: -5 }),
+        new Error('Failed to determine audio format'),
+        Object.assign(new Error('disk'), { code: 'EIO' }),
+      ]
+    ) assertEquals(await outcome(error), error);
+    for (
+      const name of [
+        'cut inside the tag',
+        'tag size too large',
+        'frame size too large',
+      ]
+    ) {
+      await Deno.writeFile(path, structures[name].bytes);
+      const refused = await outcome(new Error('any'));
+      assert(refused instanceof TagWriteRefusedError, name);
+      assertEquals(refused.reason, 'damaged_tags', name);
+    }
+    await Deno.writeFile(path, new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1, 2]));
+    assertEquals((await outcome(new Error('any'))).reason, 'unsupported');
     // The reader hid that the file is gone.
     await Deno.remove(path);
-    await assertRejects(() => readOrRefuse(path, parser), Deno.errors.NotFound);
+    assert(await outcome(new Error('any')) instanceof Deno.errors.NotFound);
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+for (
+  const [name, wrong, final] of [
+    ['once', [1], false],
+    ['every time', [1, 3], true],
+    ['for the song itself', [0], false],
+  ] as const
+) {
+  Deno.test(`writer: audio that reads differently ${name} is ${final ? 'a refusal' : 'tried again'}`, async () => {
+    const dir = await Deno.makeTempDir({ prefix: 'writer-twice-' });
+    const path = `${dir}/song.mp3`;
+    let reads = 0;
+    const media = createMedia();
+    const write = createTagWriter({
+      async fingerprint(file) {
+        const found = await media.fingerprint(file);
+        return (wrong as readonly number[]).includes(reads++)
+          ? { ...found, fingerprint: 'other' }
+          : found;
+      },
+    });
+    try {
+      const { bytes } = (await tagStructures())['ID3v2.4, ordinary frames'];
+      await Deno.writeFile(path, bytes);
+      const error = await assertRejects(
+        () => write(path, { text: { title: ['Song'] } }),
+        Error,
+      );
+      assertEquals(error instanceof TagWriteRefusedError, final);
+      assertEquals(await Deno.readFile(path), new Uint8Array(bytes));
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+}

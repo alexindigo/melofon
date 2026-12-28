@@ -384,11 +384,8 @@ async function unifyLyrics(
   const limit = await lyrics.maxBytes();
   const texts = entries.map(serializeLyrics);
   const media = createMedia();
-  const before = await readOrRefuse(song.path, async () => {
-    const found = await media.fingerprint(song.path);
-    if (!found.fingerprint) throw new Error('No afp/1 fingerprint');
-    return found;
-  });
+  const before = await media.fingerprint(song.path);
+  if (!before.fingerprint) throw new Error('No afp/1 fingerprint');
   const backup = async (source: LyricsSource | Omit<LyricsSource, 'entry'>) => {
     const hash = 'entry' in source
       ? await lyricsHash(source.entry)
@@ -760,8 +757,6 @@ async function unifyAlbumCover(
 
   async function saveSong(song: { id: string; path: string }) {
     const before = await savedFile(song.path);
-    const known = await knownAnswer(store, song.id, 'cover', before);
-    if (known) throw new TagWriteRefusedError('Known refusal', known);
     // A long job can encounter a new local picture since its initial
     // snapshot. Save the current version too before replacing this track.
     const { meta: beforeMeta, pictures } = await backUpSong(song);
@@ -769,6 +764,8 @@ async function unifyAlbumCover(
       pictures.length === 1 &&
       await imageHash(pictures[0].data) === candidate.imageHash
     ) return;
+    const known = await knownAnswer(store, song.id, 'cover', before);
+    if (known) throw new TagWriteRefusedError('Known refusal', known);
     await persistBackups();
     const temporary = `${dirname(song.path)}/${prefix}${song.id}`;
     try {
@@ -780,11 +777,8 @@ async function unifyAlbumCover(
       // original as well, rather than silently bypassing its permissions.
       await access(song.path, constants.W_OK);
       const beforeStat = await Deno.stat(song.path);
-      const fingerprint = await readOrRefuse(song.path, async () => {
-        const found = await media.fingerprint(song.path);
-        if (!found.fingerprint) throw new Error('No afp/1 fingerprint');
-        return found;
-      });
+      const fingerprint = await media.fingerprint(song.path);
+      if (!fingerprint.fingerprint) throw new Error('No afp/1 fingerprint');
       // Reserve a private same-folder file; no recognized media suffix, so a
       // concurrent scan cannot index an incomplete tag write.
       (await Deno.open(temporary, {

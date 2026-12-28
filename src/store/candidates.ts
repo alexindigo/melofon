@@ -444,6 +444,8 @@ async function acceptInSlot(
       esc(id)
     }`,
   );
+  // What an earlier job reached says nothing about this one.
+  await q.run(`DELETE FROM cover_results WHERE candidate_id = ${esc(id)}`);
   // Lyrics are confirmed only after publication. In particular an unsupported
   // native write must leave the choice open while its job reports failure.
   const written = (await writeState(

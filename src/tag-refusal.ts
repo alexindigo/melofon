@@ -13,7 +13,8 @@ const refusals = {
   unrelated_tag: 'Saving would alter an unrelated tag.',
   empty_tag: 'One of its tags is empty, and Undo could not bring that back.',
   audio: 'Saving would alter its audio data.',
-  unreadable_tags: 'Melofon cannot read its tags or audio reliably.',
+  damaged_tags: 'Its tags are damaged.',
+  unsupported: 'Melofon cannot write tags into this kind of file.',
   not_a_file: 'It is a link or a folder now.',
 } as const;
 export type TagRefusal = keyof typeof refusals;

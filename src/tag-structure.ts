@@ -85,6 +85,39 @@ function plainEnd(tail: Uint8Array, legacy: boolean): boolean {
     end.subarray(-227, -223).toString('latin1') !== 'TAG+';
 }
 
+/** What the file's own bytes say when a reader failed. Undefined: nothing, so
+ * the failure may just as well be the disk's. */
+export async function brokenTags(
+  path: string,
+): Promise<'damaged_tags' | 'unsupported' | undefined> {
+  using file = await Deno.open(path, { read: true });
+  const { size } = await file.stat();
+  const head = await readAt(file, 0, Math.min(size, 12));
+  if (head.length < Math.min(size, 12)) return;
+  const text = Buffer.from(head).toString('latin1');
+  if (!text.startsWith('ID3')) {
+    return isFrameSync(head) || /^(fLaC|OggS|RIFF|FORM)/.test(text) ||
+        text.slice(4, 8) === 'ftyp'
+      ? undefined
+      : 'unsupported';
+  }
+  let length;
+  try {
+    length = id3TagSize(head);
+  } catch {
+    return 'damaged_tags';
+  }
+  if (length === undefined) return; // ID3v2.2 is read by others.
+  if (length > size) return 'damaged_tags';
+  const tag = await readAt(file, 0, length);
+  if (tag.length < length) return;
+  try {
+    storedId3Frames(tag);
+  } catch {
+    return 'damaged_tags';
+  }
+}
+
 /** `values` are all text values that TagLib found. Formats with one kind of tag
  * need no more than that none of them is empty. */
 export async function hasPlainTags(
