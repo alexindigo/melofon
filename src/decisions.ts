@@ -21,6 +21,8 @@ import {
   TagFixSelectionError,
 } from './field-fixes.ts';
 import type { TextField } from './cleanup-rules.ts';
+import { knownAnswer, savedFile } from './save-check.ts';
+import { fieldsChange, SaveRefusedError } from './tag-refusal.ts';
 
 function isImageUnavailable(error: unknown): boolean {
   return error instanceof Deno.errors.NotFound ||
@@ -111,6 +113,22 @@ export function createDecisions(
     return candidate;
   }
 
+  /** Only an answer about the file as it is now counts. */
+  async function assertNotRefused({ entityId, kind, imageHash }: Candidate) {
+    if (kind === 'cover') return; // The album's folder can always take it.
+    const song = await store.catalog.getSong(entityId);
+    if (!song) return;
+    let file;
+    try {
+      file = await savedFile(song.path);
+    } catch {
+      return; // What follows finds out and says so.
+    }
+    const change = kind === 'fields' ? fieldsChange(imageHash) : 'lyrics';
+    const reason = await knownAnswer(store, entityId, change, file);
+    if (reason) throw new SaveRefusedError(reason);
+  }
+
   return {
     get: getProposal,
     hasImage,
@@ -123,6 +141,7 @@ export function createDecisions(
       selection: { lyricsEntries?: number[]; fields?: TextField[] } = {},
     ): Promise<CandidateWithPublication> {
       const candidate = await get(candidateId);
+      await assertNotRefused(candidate);
       if (candidate.kind !== 'lyrics' && 'lyricsEntries' in selection) {
         throw new LyricsSelectionError(
           'Lyrics selection requires a lyrics candidate',

@@ -55,10 +55,11 @@ export interface Proposal {
     refused: { songId: string; title: string; code: string; message: string }[];
     waitingCount: number;
   } | null;
+  refusal: { code: string; message: string } | null;
 }
-export type ProposalFilters = Partial<
-  Pick<Proposal, 'state' | 'kind' | 'entityType' | 'entityId'>
->;
+export type ProposalFilters =
+  & Partial<Pick<Proposal, 'state' | 'kind' | 'entityType' | 'entityId'>>
+  & { refused?: boolean };
 export type ArtworkRef = {
   kind: 'song' | 'album' | 'artist' | 'playlist' | 'podcast' | 'radio';
   id: string;

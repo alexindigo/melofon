@@ -234,6 +234,7 @@ Deno.test('API proposals: lists newest first with stable ties and totals indepen
         imageUrl: null,
         publication: noPublication,
         files: null,
+        refusal: null,
       }],
       offset: 1,
       limit: 1,
@@ -254,6 +255,7 @@ Deno.test('API proposals: lists newest first with stable ties and totals indepen
         imageUrl: null,
         publication: noPublication,
         files: null,
+        refusal: null,
       },
     });
     for (
@@ -319,8 +321,7 @@ Deno.test('API proposals: a cover tells which songs kept their own picture and w
         songId: song.id,
         title: 'Kept song',
         code: 'ape_tag',
-        message:
-          'The file was not changed. It has an APE tag that saving would alter.',
+        message: 'It has an APE tag that saving would alter.',
       }],
       waitingCount: 1,
     });

@@ -23,8 +23,7 @@ const PNG = new Uint8Array(
     'base64',
   ),
 );
-const APE =
-  'The file was not changed. It has an APE tag that saving would alter.';
+const APE = 'It has an APE tag that saving would alter.';
 
 /** An album of numbered songs. `ape` ones can't take a cover without losing
  * tags; every song starts with its own old picture. */

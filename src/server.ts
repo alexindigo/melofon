@@ -7,6 +7,7 @@ import { pathfinder } from '@pathfinder/pathfinder';
 import { loadConfig } from './config.ts';
 import { openStore } from './store/index.ts';
 import { seedFirstUser } from './users.ts';
+import { createSaveCheck } from './save-check.ts';
 import { createScan } from './scan.ts';
 import { createAuthentication } from './authentication.ts';
 import { createLibraries } from './libraries.ts';
@@ -222,7 +223,11 @@ async function startServerRuntime(
     releaseCredentials: credentials.release,
   });
   await outputs.ready();
+  // Tries on private copies whether a file can take what is suggested for it.
+  const saveCheck = createSaveCheck({ store, dataDir: cfg.dataDir });
+  await saveCheck.start();
   const scan = createScan(store, media, {
+    saveCheck,
     notify,
     lyrics,
     state,

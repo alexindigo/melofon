@@ -31,13 +31,10 @@ import { scopedLog } from './logging.ts';
 import { createReleaseSet, releaseOrThrow } from './releases.ts';
 import { imageHeader } from './image-header.ts';
 import type { CoverResult } from './store/saves.ts';
+import { knownAnswer, rememberRefusal, savedFile } from './save-check.ts';
+import { readOrRefuse, unchangedFileTags, writeTags } from './tags.ts';
 import {
-  readOrRefuse,
-  tagWriterVersion,
-  unchangedFileTags,
-  writeTags,
-} from './tags.ts';
-import {
+  fieldsChange,
   markTagRefusal,
   type TagRefusal,
   TagWriteRefusedError,
@@ -673,11 +670,6 @@ function finalRefusal(error: unknown): TagRefusal | undefined {
   if (error instanceof PathOutsideLibraryError) return 'not_a_file';
 }
 
-async function savedFile(path: string) {
-  const { size, mtime } = await Deno.stat(path);
-  return { size, mtimeMs: mtime?.getTime() ?? 0 };
-}
-
 /** What an attempt that was killed left beside the songs. The name holds the
  * proposal's ID, and one proposal is published by one job at a time. */
 async function removeInterrupted(directories: Set<string>, prefix: string) {
@@ -767,12 +759,9 @@ async function unifyAlbumCover(
   }
 
   async function saveSong(song: { id: string; path: string }) {
-    const known = await store.saves.answer(song.id, 'cover');
     const before = await savedFile(song.path);
-    if (
-      known?.reason && known.writer === tagWriterVersion &&
-      known.size === before.size && known.mtimeMs === before.mtimeMs
-    ) throw new TagWriteRefusedError('Known refusal', known.reason);
+    const known = await knownAnswer(store, song.id, 'cover', before);
+    if (known) throw new TagWriteRefusedError('Known refusal', known);
     // A long job can encounter a new local picture since its initial
     // snapshot. Save the current version too before replacing this track.
     const { meta: beforeMeta, pictures } = await backUpSong(song);
@@ -837,11 +826,7 @@ async function unifyAlbumCover(
       await Deno.rename(temporary, song.path);
     } catch (error) {
       if (error instanceof TagWriteRefusedError) {
-        await store.saves.remember(song.id, 'cover', {
-          ...before,
-          writer: tagWriterVersion,
-          reason: error.reason,
-        });
+        await rememberRefusal(store, song.id, 'cover', before, error.reason);
       }
       throw error;
     } finally {
@@ -985,6 +970,7 @@ export function createUnify(
           refusedPublication(new ProposalChangedError());
         }
         if (outcome === 'unwritten') {
+          const before = await savedFile(song.path);
           await write(song.path, {
             text: publicationValues(payload),
             expectedText: publicationExpected(payload),
@@ -1004,7 +990,22 @@ export function createUnify(
                 stagedFileHash,
               );
             },
-          }, signal).catch(refusedPublication);
+          }, signal).catch(async (error) => {
+            // An ordinary file that is refused after all is not offered again.
+            if (
+              error instanceof TagWriteRefusedError &&
+              payload.direction === 'accept'
+            ) {
+              await rememberRefusal(
+                store,
+                song.id,
+                fieldsChange(candidate.imageHash),
+                before,
+                error.reason,
+              );
+            }
+            refusedPublication(error);
+          });
         }
         signal.throwIfAborted();
         await assertFieldValues(song.path, publicationValues(payload));
@@ -1028,12 +1029,25 @@ export function createUnify(
     }
     if (candidate.state === 'rejected') return;
     if (candidate.kind === 'lyrics') {
+      const song = await store.catalog.getSong(candidate.entityId);
+      const before = song && await savedFile(song.path).catch(() => null);
       await unifyLyrics(
         store,
         candidate,
         signal,
         write,
-      ).catch(refusedPublication);
+      ).catch(async (error) => {
+        if (error instanceof TagWriteRefusedError && song && before) {
+          await rememberRefusal(
+            store,
+            song.id,
+            'lyrics',
+            before,
+            error.reason,
+          );
+        }
+        refusedPublication(error);
+      });
       return;
     }
     if (candidate.state !== 'accepted') return;

@@ -12,7 +12,9 @@ import {
   proposalFields,
   proposalSongHeading,
   reasonText,
+  refusedFixesText,
   tagFix,
+  tagFixCanApply,
   tagFixCanDecide,
   tagFixChoiceLocked,
   tagFixSongLabel,
@@ -375,7 +377,7 @@ Deno.test('Suggestion query round trips through address, including detail and Ba
       params.get('kind'),
       filter.value === 'all'
         ? null
-        : filter.value === 'tags'
+        : ['tags', 'refused'].includes(filter.value)
         ? 'fields'
         : filter.value === 'lyrics'
         ? 'lyrics'
@@ -892,5 +894,26 @@ Deno.test('proposals: a cover says how many songs have it and how many cannot', 
       waitingCount: 0,
     }),
     '1 of 1 song has this cover.',
+  );
+});
+
+Deno.test('proposals: a fix that its file cannot take can only be dismissed', () => {
+  const refused = {
+    ...fix(),
+    refusal: { code: 'ape_tag', message: 'It has an APE tag.' },
+  };
+  assertEquals([tagFixCanApply(refused), tagFixCanDecide(refused)], [
+    false,
+    true,
+  ]);
+  assertEquals(tagFixCanApply(fix()), true);
+  assertEquals(refusedFixesText(1), "1 song has a fix that can't be saved.");
+  assertEquals(
+    refusedFixesText(12),
+    "12 songs have fixes that can't be saved.",
+  );
+  assertEquals(
+    proposalError(new ApiError(409, { code: 'file_refused', message: 'Why' })),
+    'Why',
   );
 });

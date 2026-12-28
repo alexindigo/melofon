@@ -229,6 +229,9 @@ export interface Proposal {
   publication?: PublicationStatus;
   /** Absent on older servers, null when nothing was saved yet. */
   files?: ProposalFiles | null;
+  /** Why the song's file can't take an open proposal, if that is known.
+   * Absent on servers without proposal-refusals. */
+  refusal?: { code: string; message: string } | null;
 }
 
 export type TagField =

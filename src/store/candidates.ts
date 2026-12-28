@@ -4,7 +4,13 @@ import { coverFiles, type ProposalFiles } from './saves.ts';
 import { completeFailedLookup, type createLookupsStore } from './lookups.ts';
 import { type PageWindow, pageWindowSql } from './paging.ts';
 import { isDeepStrictEqual } from 'node:util';
-import { markedTagRefusal, tagRefusalText } from '../tag-refusal.ts';
+import {
+  markedTagRefusal,
+  type TagRefusal,
+  tagRefusalReason,
+  tagRefusalText,
+  tagWriterVersion,
+} from '../tag-refusal.ts';
 
 export type EntityType = 'album' | 'song' | 'artist';
 export type CandidateState = 'open' | 'accepted' | 'rejected' | 'edited';
@@ -41,10 +47,15 @@ export type CandidateWithPublication = Candidate & {
   publication: PublicationStatus;
   /** How far saving into the album's songs got; null before any of it. */
   files: ProposalFiles | null;
+  /** Why the song's file can't take an open proposal, if that is known. */
+  refusal: { code: string; message: string } | null;
 };
-type CandidateFilters = Partial<
-  Pick<Candidate, 'state' | 'kind' | 'entityType' | 'entityId'>
->;
+type CandidateFilters =
+  & Partial<Pick<Candidate, 'state' | 'kind' | 'entityType' | 'entityId'>>
+  & {
+    /** Only tag fixes that can't be saved. They are left out otherwise. */
+    refused?: boolean;
+  };
 
 export class CandidateNotFoundError extends Error {
   override name = 'CandidateNotFoundError';
@@ -111,6 +122,19 @@ const unsettledPublication = `(
 const runningPublication = `EXISTS (
   SELECT 1 FROM lookup_jobs j WHERE j.plugin = 'core.unify'
     AND j.facts_hash = candidates.id AND j.state IN ('waiting', 'active'))`;
+/** The writer's current answer about the song file of an open proposal. */
+const currentRefusal = `SELECT a.reason FROM save_answers a
+  JOIN file_identity i ON i.id = a.song_id
+    AND i.size = a.size AND i.mtime_ms = a.mtime_ms
+  WHERE a.song_id = candidates.entity_id AND a.reason IS NOT NULL
+    AND a.writer = ${tagWriterVersion}
+    AND candidates.entity_type = 'song' AND candidates.state = 'open'
+    AND a.change = CASE candidates.kind
+      WHEN 'fields' THEN 'fields:' || candidates.image_hash
+      WHEN 'lyrics' THEN 'lyrics' END`;
+/** Online lyrics are shown to listeners meanwhile, so only fixes are left out. */
+const refusedFix = `(kind = 'fields' AND EXISTS (${currentRefusal})
+  AND NOT ${runningPublication})`;
 /** Its outcome is open: no scan may delete or replace such a proposal. */
 const undecidedPublication = `${runningPublication} OR ${unsettledPublication}`;
 
@@ -184,6 +208,9 @@ function publicationFailure(
   return 'Could not publish this proposal. See the server logs for details.';
 }
 
+const publicRefusal = (reason?: TagRefusal | null) =>
+  reason ? { code: reason, message: tagRefusalReason(reason) } : null;
+
 async function withPublication(
   q: Queries,
   candidates: Candidate[],
@@ -206,6 +233,13 @@ async function withPublication(
   );
   const byCandidate = new Map(jobs.map((job) => [job.id, job]));
   const files = await coverFiles(q, ids);
+  const refusals = new Map(
+    (await q.all<{ id: string; reason: TagRefusal | null }>(
+      `SELECT id, (${currentRefusal}) AS reason FROM candidates
+      WHERE id IN (${ids.map(() => '?').join(', ')})`,
+      ids,
+    )).map(({ id, reason }) => [id, reason]),
+  );
   return candidates.map((candidate) => {
     const job = byCandidate.get(candidate.id);
     const failed = job?.state === 'failed';
@@ -227,6 +261,7 @@ async function withPublication(
         updatedAtMs: job?.updatedAtMs ?? null,
       },
       files: files.get(candidate.id) ?? null,
+      refusal: publicRefusal(refusals.get(candidate.id)),
     };
   });
 }
@@ -238,9 +273,12 @@ function candidateWhere(filters: CandidateFilters) {
     entity_type: filters.entityType,
     entity_id: filters.entityId,
   }).filter((entry): entry is [string, string] => entry[1] !== undefined);
-  const conditions = columns.map(([column]) => `${column} = ?`);
+  const conditions = [
+    ...columns.map(([column]) => `${column} = ?`),
+    filters.refused ? refusedFix : `NOT ${refusedFix}`,
+  ];
   return {
-    where: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '',
+    where: `WHERE ${conditions.join(' AND ')}`,
     values: columns.map(([, value]) => value),
   };
 }
@@ -772,6 +810,16 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
           ...added,
         ].map((row) => row.id);
       });
+    },
+    openFieldProposals(songId: string): Promise<string[]> {
+      return engine.exclusive(async (q) =>
+        (await read(
+          q,
+          `WHERE entity_type = 'song' AND entity_id = ? AND kind = 'fields'
+          AND state = 'open'`,
+          [songId],
+        )).map((row) => row.id)
+      );
     },
     /** Songs with an open cleanup proposal, read once for a whole scan. */
     openFieldSongs(): Promise<Set<string>> {

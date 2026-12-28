@@ -71,7 +71,8 @@ import {
   FieldPublicationUnreadableError,
   settleFieldPublication,
 } from './field-fixes.ts';
-import { tagWriterVersion } from './tags.ts';
+import { tagWriterVersion } from './tag-refusal.ts';
+import type { SaveCheck } from './save-check.ts';
 import {
   createTagReader,
   declareTagSettings,
@@ -204,6 +205,7 @@ export async function scanLibrary(
     published?: (publication: CatalogPublication) => void | Promise<void>;
     notify?: Notify;
     signal?: AbortSignal;
+    saveCheck?: Pick<SaveCheck, 'ask'>;
   } = {},
 ): Promise<ScanCounts> {
   const check = () => options.signal?.throwIfAborted();
@@ -218,7 +220,9 @@ export async function scanLibrary(
     ? { scopes: await currentScanScopes(selected.scopes, sources) }
     : await validateScanScope(selected, sources);
   const mode = options.mode ?? 'full';
-  const cleanup = createCleanup(store, options.state ?? createState(store));
+  const cleanup = createCleanup(store, options.state ?? createState(store), {
+    saveCheck: options.saveCheck,
+  });
   const rereadFiles = new Set<FileIn>();
   const startedAt = options.startedAt ?? new Date().toISOString();
   const targets = scanTargets(scope, sources);
@@ -969,6 +973,7 @@ export async function scanLibrary(
           file,
           preview,
           openFixes.has(file.id),
+          options.signal,
         );
       } catch (error) {
         check();
@@ -987,6 +992,7 @@ export async function scanLibrary(
   }
   check();
   await reconcileLyrics();
+  await store.saves.forgetMissing();
   const withdrawn = await store.candidates.withdrawMissingFields();
   if (withdrawn.length) {
     options.notify?.emit(['proposals'], { proposals: withdrawn }, 'admins');
@@ -1108,6 +1114,7 @@ export function createScan(
     log?: Log;
     lyrics?: Lyrics;
     state?: State;
+    saveCheck?: Pick<SaveCheck, 'ask'>;
     tagReader?: () => TagReader;
     /** What the catalog already holds from an earlier process. */
     last?: LastScan | null;
@@ -1218,6 +1225,7 @@ export function createScan(
                 }
               },
               notify: opts?.notify,
+              saveCheck: opts?.saveCheck,
               signal,
             });
             signal.throwIfAborted();

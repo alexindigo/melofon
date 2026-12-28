@@ -4,8 +4,9 @@ import {
   type Proposal,
   proposalKind,
   proposalLyrics,
+  refusalsFeature,
 } from '../../../client/admin-proposals.ts';
-import { tagFix } from '../../../client/proposal-fields.ts';
+import { refusedFixesText, tagFix } from '../../../client/proposal-fields.ts';
 import {
   allProposalsSelected,
   applyFixesLabel,
@@ -58,7 +59,8 @@ function ProposalPage(
       </Show>
       <Show
         when={review.enabled() && props.query.filter !== 'covers' &&
-          props.query.filter !== 'photos' && props.query.filter !== 'lyrics'}
+          props.query.filter !== 'photos' &&
+          props.query.filter !== 'lyrics' && props.query.filter !== 'refused'}
       >
         <div class='proposal-batch-bar' aria-label='Selected tag fixes'>
           <label class='settings-action-row'>
@@ -189,6 +191,21 @@ function ProposalPage(
   );
 }
 
+function RefusedFixes(props: { show(): void }) {
+  const refused = useApp().adminProposals.refusedCount();
+  onCleanup(refused.dispose);
+  return (
+    <Show when={refused.state.data}>
+      {(count) => (
+        <p class='settings-notice proposal-refused' role='status'>
+          {refusedFixesText(count())}{' '}
+          <Button onClick={() => props.show()}>Show them</Button>
+        </p>
+      )}
+    </Show>
+  );
+}
+
 function ProposalList() {
   const app = useApp();
   const page = createMemo(() => {
@@ -208,7 +225,9 @@ function ProposalList() {
       </p>
       <Select
         label='Suggestion type'
-        options={proposalFilters}
+        options={proposalFilters.filter(({ value }) =>
+          value !== 'refused' || app.featureAvailable(refusalsFeature)
+        )}
         value={page().filter}
         onChange={(filter) =>
           setPage({
@@ -231,6 +250,11 @@ function ProposalList() {
         />
         Include decided proposals
       </label>
+      <Show when={page().filter === 'all' || page().filter === 'tags'}>
+        <RefusedFixes
+          show={() => setPage({ ...page(), offset: 0, filter: 'refused' })}
+        />
+      </Show>
       <Show when={page()} keyed>
         {(page) => (
           <ProposalPage

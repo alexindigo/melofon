@@ -8,10 +8,13 @@ import {
   type TextTags,
 } from './cleanup-rules.ts';
 import { readTextTagFormat, readTextTags, tagFileSignature } from './tags.ts';
-import { imageHash } from './images.ts';
+import { isReadFailure } from './acquisition.ts';
+import { imageHash as hashOf } from './images.ts';
 import type { Candidate } from './store/candidates.ts';
 import type { IAudioMetadata } from 'music-metadata';
 import { isDeepStrictEqual } from 'node:util';
+import type { SaveCheck } from './save-check.ts';
+import { fieldsChange } from './tag-refusal.ts';
 import { eligibleCleanupFields } from './cleanup-eligibility.ts';
 
 /** Only filesystem/parser acquisition is optional. State and store failures must
@@ -29,6 +32,16 @@ export class CleanupAcquisitionError extends Error {
         )
       ? 'read'
       : 'parse';
+  }
+}
+
+/** A song that can't be read just now is skipped like any other. */
+async function acquireSaveAnswer<T>(ask: () => Promise<T>): Promise<T> {
+  try {
+    return await ask();
+  } catch (error) {
+    if (isReadFailure(error)) throw new CleanupAcquisitionError(error);
+    throw error;
   }
 }
 
@@ -85,7 +98,7 @@ export function textTagsFromMetadata(meta: IAudioMetadata): TextTags {
 /** A decision's identity excludes the implementation version and reason prose:
  * the exact same field/before/after edit stays rejected after a rule upgrade. */
 export async function fieldFixHash(fields: FieldFixes): Promise<string> {
-  return await imageHash(new TextEncoder().encode(JSON.stringify(
+  return await hashOf(new TextEncoder().encode(JSON.stringify(
     Object.entries(fields).sort(([a], [b]) => a.localeCompare(b))
       .map(([field, fix]) => [field, fix!.before, fix!.after]),
   )));
@@ -119,7 +132,10 @@ export function declinedFieldEdits(
 export function createCleanup(
   store: Store,
   state: Pick<State, 'declare' | 'getTyped'> = createState(store),
-  options: { readTextTags?: typeof readTextTags } = {},
+  options: {
+    readTextTags?: typeof readTextTags;
+    saveCheck?: Pick<SaveCheck, 'ask'>;
+  } = {},
 ) {
   state.declare('cleanup.suggestTagFixes', { type: 'boolean', default: true });
   /** Most songs: nothing to suggest and nothing to withdraw. */
@@ -130,12 +146,30 @@ export function createCleanup(
   ) =>
     mayHaveOpen || !observed ||
     Object.keys(cleanupRules(observed, song.path)).length > 0;
+  /** A fix that its file can't take is kept, with the reason, but not offered.
+   * True when that was found out just now. */
+  async function refusedNow(
+    song: { id: string; path: string },
+    fields: FieldFixes,
+    hash: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (!options.saveCheck) return false;
+    const text = Object.fromEntries(
+      Object.entries(fields).map(([field, fix]) => [field, fix!.after]),
+    );
+    const { reason, asked } = await acquireSaveAnswer(() =>
+      options.saveCheck!.ask(song, { text }, fieldsChange(hash), signal)
+    );
+    return asked && !!reason;
+  }
   return {
     concerns,
     async reconcile(
       song: { id: string; path: string; libraryId: string; rel: string },
       observed?: TextTags,
       mayHaveOpen = true,
+      signal?: AbortSignal,
     ) {
       if (!concerns(song, observed, mayHaveOpen)) return [];
       const prospective = observed
@@ -167,16 +201,19 @@ export function createCleanup(
           }
         }
       }
-      return await store.candidates.reconcileFields(
+      const offered = Object.keys(fields).length > 0;
+      const imageHash = offered ? await fieldFixHash(fields) : '';
+      const news = offered && await refusedNow(song, fields, imageHash, signal);
+      const changed = await store.candidates.reconcileFields(
         song.id,
-        Object.keys(fields).length
+        offered
           ? {
             entityType: 'song',
             entityId: song.id,
             kind: 'fields',
             source: 'cleanup',
             confidence: 'medium',
-            imageHash: await fieldFixHash(fields),
+            imageHash,
             imageExt: 'fields',
             libraryId: song.libraryId,
             origin: song.id,
@@ -184,6 +221,14 @@ export function createCleanup(
           }
           : undefined,
       );
+      return news
+        ? [
+          ...new Set([
+            ...changed,
+            ...await store.candidates.openFieldProposals(song.id),
+          ]),
+        ]
+        : changed;
     },
   };
 }

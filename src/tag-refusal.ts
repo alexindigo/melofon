@@ -1,6 +1,9 @@
 // Why a file keeps its tags. The writer finds out that a save would damage a
 // file; these only put into words what in that file it could not keep.
 
+/** Raised whenever the writer can save files which it refused before. */
+export const tagWriterVersion = 1;
+
 const refusals = {
   ape_tag: 'It has an APE tag that saving would alter.',
   id3v22:
@@ -23,8 +26,25 @@ export class TagWriteRefusedError extends Error {
   }
 }
 
+/** For a list of files which can't be changed. */
+export function tagRefusalReason(reason: TagRefusal): string {
+  return refusals[reason];
+}
+
 export function tagRefusalText(reason: TagRefusal): string {
   return `The file was not changed. ${refusals[reason]}`;
+}
+
+/** The change as answers about files name it. */
+export const fieldsChange = (fixHash: string) => `fields:${fixHash}`;
+
+/** Known before anything is queued: this file can't take the change. */
+export class SaveRefusedError extends Error {
+  override name = 'SaveRefusedError';
+  readonly code = 'file_refused';
+  constructor(reason: TagRefusal) {
+    super(tagRefusalText(reason));
+  }
 }
 
 /** A job keeps its error as text, so the reason travels in that text. */

@@ -59,6 +59,7 @@ export type ApiFeature =
   | 'proposals'
   | 'proposal-publication-status'
   | 'tag-fixes'
+  | 'proposal-refusals'
   | 'songs-batch'
   | 'queue-move-relative'
   | 'speaker-transfer-precondition'

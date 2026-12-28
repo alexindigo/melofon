@@ -6,6 +6,7 @@ export const proposalFilters = [
   { value: 'photos', label: 'Artist photos' },
   { value: 'lyrics', label: 'Lyrics' },
   { value: 'tags', label: 'Tag fixes' },
+  { value: 'refused', label: "Can't be changed" },
 ] as const;
 export type ProposalFilter = typeof proposalFilters[number]['value'];
 export interface ProposalQuery {

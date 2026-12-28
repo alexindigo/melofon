@@ -122,6 +122,7 @@ embedded status diagnostics are not always API error envelopes.
 | `no_target`, `target_unavailable`, `playback_cancelled`, `playback_conflict`                                                                                  | 409         | No usable speaker target, cancelled playback, or stale client playback report.                                              |
 | `not_adopted`, `already_adopted`, `speaker_in_use`, `speaker_busy`, `pairing_required`                                                                        | 409         | Speaker state prevents the requested operation.                                                                             |
 | `speaker_owner_conflict`                                                                                                                                      | 409         | The speaker's owner differs from `expectedOwner`; `details.owner` is its current player ID or null.                         |
+| `file_refused`                                                                                                                                                | 409         | The song's file can't take this change without losing other tags; nothing was queued.                                       |
 | `episode_not_downloaded`                                                                                                                                      | 409         | The podcast episode has no downloaded copy.                                                                                 |
 | `pairing_completed`                                                                                                                                           | 409         | The credential committed before pairing could be cancelled; `details.state` is `"complete"`.                                |
 | `hat_failed`, `hat_reserved`, `hat_self`, `activation_failed`                                                                                                 | 409         | Hat in failed state, reserved setup hat, self-deactivation, or listener activation failure.                                 |
@@ -211,6 +212,7 @@ route.
 `"proposals"` advertises lookup proposal review.
 `"proposal-publication-status"` advertises durable proposal publication status.
 `"tag-fixes"` advertises selected-field tag publication, exact undo and batch acceptance.
+`proposal-refusals` advertises `refusal` in proposals and the `refused` filter.
 `songs-batch` advertises batch lookup by song ID; `server.songsBatchMaxIds`
 in `GET /api/v1/server` gives the current request cap.
 `queue-move-relative` advertises relative queue moves and the current-entry
@@ -3204,6 +3206,7 @@ type Proposal = {
     refused: { songId: string; title: string; code: string; message: string }[];
     waitingCount: number;
   } | null;
+  refusal: { code: string; message: string } | null;
 };
 ```
 
@@ -3240,7 +3243,14 @@ other fields still get suggestions. M4A retains empty values and is not excluded
 If saving would drop any unrelated tag, publication fails without replacing the
 file. Covers and lyrics are refused in the same way. A refusal is not
 retried, and its message names what could not be kept, such as an APE tag, an
-ID3v2.2 tag, or chapters with pictures. No change to a field outside the selection is authorized.
+ID3v2.2 tag, or chapters with pictures.
+
+With `proposal-refusals`, `refusal` says so before anyone accepts. While a scan
+looks for fixes, a file whose tags are not built in an ordinary way is tried
+with the writer itself, on a private copy in the data directory, and the answer
+is kept until the file or the writer changes. Accepting such a fix returns 409
+`file_refused`. `refusal` is `null` when nothing speaks against the change, and
+also when nobody could find out; then the save decides. No change to a field outside the selection is authorized.
 
 Ordinary library titles retain capitalization, quotes, dots, numeric hashes,
 full-width punctuation, meaningful joiners and variation selectors. Broader
@@ -3271,6 +3281,9 @@ publication always report `none`.
 Accepts `offset`, `limit`, and optional exact filters `state`, `kind`,
 `entityType`, and `entityId`. Filters combine; `total` counts matching
 proposals before pagination. With no `state` filter, includes all states.
+
+With `proposal-refusals`, open tag fixes that their file can't take are left out
+of the list and its `total`. `refused=true` returns only those.
 
 #### `GET /api/v1/admin/proposals/{id}`
 
@@ -3575,7 +3588,8 @@ has to send the song again.
 
 `details.reason` of `cleanup_refused` is `before_mismatch` (the file has other
 values than `before`), `no_audio_fingerprint` (its audio cannot be verified) or
-`writer_refused` (the changes cannot be written without losing something).
+`writer_refused` (the changes cannot be written without losing something; the
+message names what).
 
 ## Settings
 

@@ -59,6 +59,12 @@ export async function readTextTagFormat(path: string): Promise<string> {
   return file.getFormat();
 }
 
+/** Every text value that TagLib finds, by property. */
+export async function tagFileProperties(path: string): Promise<PropertyMap> {
+  using file = await openTagFile(path);
+  return file.properties();
+}
+
 export async function textTagFileHash(path: string): Promise<string> {
   const hash = createHash('sha256');
   const file = await Deno.open(path, { read: true });
@@ -678,9 +684,6 @@ export async function readOrRefuse<T>(
   }
 }
 
-/** Raised whenever the writer can save files which it refused before. */
-export const tagWriterVersion = 1;
-
 /** A copy of a private copy keeps its name in front, so whoever made the first
  * one finds both after a kill. */
 export function privateCopyPrefix(path: string): string {
@@ -775,7 +778,8 @@ export function createTagWriter(options: { editCopy?: typeof editCopy } = {}) {
       ) {
         throw new TagWriteRefusedError(
           'Tag write changed afp/1 fingerprint',
-          'audio',
+          // A song that ends inside a frame is read on into the APE tag.
+          beforeMeta.native.APEv2 ? 'ape_tag' : 'audio',
         );
       }
       const afterMeta = await parseFile(temporary);

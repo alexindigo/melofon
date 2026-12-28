@@ -2,7 +2,7 @@
 // then, and how far an accepted album cover got.
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { rowSets } from './row-sets.ts';
-import { type TagRefusal, tagRefusalText } from '../tag-refusal.ts';
+import { type TagRefusal, tagRefusalReason } from '../tag-refusal.ts';
 
 /** The file an answer is about. Another date or size makes it another file. */
 export interface SavedFile {
@@ -61,7 +61,7 @@ export async function coverFiles(
       songId,
       title: titles.get(songId) ?? '',
       code: reason,
-      message: tagRefusalText(reason),
+      message: tagRefusalReason(reason),
     })),
     waitingCount: result.waiting.length,
   }]));
@@ -85,8 +85,12 @@ export function createSavesStore(engine: Engine) {
       answer: SaveAnswer,
     ): Promise<void> {
       return atomic(engine, async (q) => {
+        // A song has one current tag fix, so an answer about another is over.
+        const same = change.startsWith('fields:')
+          ? `starts_with(change, 'fields:')`
+          : `change = ${esc(change)}`;
         await q.run(`DELETE FROM save_answers
-          WHERE song_id = ${esc(songId)} AND change = ${esc(change)}`);
+          WHERE song_id = ${esc(songId)} AND ${same}`);
         await (await rowSets(q, ['save_answers'])).append('save_answers', [{
           song_id: songId,
           change,
@@ -96,6 +100,13 @@ export function createSavesStore(engine: Engine) {
           reason: answer.reason,
         }]);
       });
+    },
+    /** Answers about songs that left the catalog. */
+    forgetMissing(): Promise<void> {
+      return engine.exclusive((q) =>
+        q.run(`DELETE FROM save_answers
+          WHERE song_id NOT IN (SELECT id FROM files)`)
+      );
     },
     /** Songs whose own picture stays, although their album's cover is decided. */
     songsWithoutCover(writer: number): Promise<Set<string>> {
