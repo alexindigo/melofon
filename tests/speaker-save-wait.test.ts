@@ -1,4 +1,4 @@
-import { assert, assertEquals } from '@std/assert';
+import { assert, assertEquals, assertRejects, assertThrows } from '@std/assert';
 import { createAirplayDevices } from '../src/boots/airplay-device.ts';
 import { createOutputs, type PersistedOutput } from '../src/player.ts';
 import { createPersistence } from '../src/persistence.ts';
@@ -469,5 +469,296 @@ Deno.test('identical reacquired facts and absent/default persisted preferences e
     await persistence.close();
     await store.close();
     await Deno.remove(dir, { recursive: true });
+  }
+});
+
+interface AdoptionStep {
+  entered: PromiseWithResolvers<void>;
+  release: PromiseWithResolvers<void>;
+}
+
+/** One adopted speaker whose further adoptions each wait for their own step. */
+async function heldAdoptions() {
+  const dir = await Deno.makeTempDir({ prefix: 'speaker-held-adoption-' });
+  const store = await openStore(dir);
+  const steps: AdoptionStep[] = [];
+  const waiting: AdoptionStep[] = [];
+  const adoptions: Promise<void>[] = [];
+  const writes: string[] = [];
+  const failing = { preferences: false };
+  const persistence = createPersistence(
+    {
+      ...store,
+      speakers: {
+        ...store.speakers,
+        async saveAdopted(snapshot, records) {
+          const step = waiting.shift();
+          step?.entered.resolve();
+          await step?.release.promise;
+          await store.speakers.saveAdopted(snapshot, records);
+          writes.push(`adopt ${snapshot.volume}`);
+        },
+        async deleteAdopted(id) {
+          const deleted = await store.speakers.deleteAdopted(id);
+          writes.push('forget');
+          return deleted;
+        },
+      },
+      playback: {
+        ...store.playback,
+        async saveOutput(snapshot) {
+          if (failing.preferences) throw new Error('storage offline');
+          await store.playback.saveOutput(snapshot);
+          writes.push(`save ${snapshot.volume}`);
+        },
+      },
+    },
+    { event() {} },
+    undefined,
+    undefined,
+    // Only an explicit drain retries, so a failed save stays pending.
+    { set: () => ({ cancel() {} }) },
+  );
+  await persistence.adoptOutput!(row);
+  writes.length = 0;
+  function adopt(volume: number) {
+    const step = {
+      entered: Promise.withResolvers<void>(),
+      release: Promise.withResolvers<void>(),
+    };
+    steps.push(step);
+    waiting.push(step);
+    const done = persistence.adoptOutput!({ ...row, volume });
+    adoptions.push(done);
+    return { ...step, done };
+  }
+  function save(volume: number) {
+    persistence.saveOutput({ ...row, volume });
+  }
+  async function assertStored(volume: number) {
+    await persistence.drain();
+    assertEquals(persistence.savedOutput(row.id)?.volume, volume);
+    const rows = await store.speakers.loadAdopted();
+    assertEquals(rows.map((saved) => saved.volume), [volume]);
+  }
+  async function close() {
+    failing.preferences = false;
+    for (const step of steps) step.release.resolve();
+    await Promise.allSettled(adoptions);
+    await persistence.close();
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+  return { persistence, writes, failing, adopt, save, assertStored, close };
+}
+
+Deno.test('a speaker changed back during its adoption keeps the last preferences', async () => {
+  const t = await heldAdoptions();
+  try {
+    const adoption = t.adopt(70);
+    await adoption.entered.promise;
+    t.save(40);
+    adoption.release.resolve();
+    await adoption.done;
+    await t.assertStored(40);
+    assertEquals(t.writes, ['adopt 70', 'save 40']);
+    t.save(40);
+    await t.assertStored(40);
+    assertEquals(t.writes, ['adopt 70', 'save 40']);
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('a save during a failing adoption is still queued and the failure ends the wait', async () => {
+  const t = await heldAdoptions();
+  try {
+    const adoption = t.adopt(70);
+    await adoption.entered.promise;
+    t.save(40);
+    adoption.release.reject(new Error('adoption failed'));
+    await assertRejects(() => adoption.done, Error, 'adoption failed');
+    await t.assertStored(40);
+    assertEquals(t.writes, ['save 40']);
+    t.save(40);
+    await t.assertStored(40);
+    assertEquals(t.writes, ['save 40']);
+  } finally {
+    await t.close();
+  }
+});
+
+for (const firstFails of [false, true]) {
+  Deno.test(
+    `the first of two adoptions ${
+      firstFails ? 'failing' : 'finishing'
+    } does not end the wait for the second`,
+    async () => {
+      const t = await heldAdoptions();
+      try {
+        const first = t.adopt(70);
+        const second = t.adopt(80);
+        await first.entered.promise;
+        if (firstFails) {
+          first.release.reject(new Error('adoption failed'));
+          await assertRejects(() => first.done, Error, 'adoption failed');
+        } else {
+          first.release.resolve();
+          await first.done;
+        }
+        await second.entered.promise;
+        const cached = firstFails ? 40 : 70;
+        assertEquals(t.persistence.savedOutput(row.id)?.volume, cached);
+        t.save(cached);
+        second.release.resolve();
+        await second.done;
+        await t.assertStored(cached);
+      } finally {
+        await t.close();
+      }
+    },
+  );
+}
+
+Deno.test('a speaker forgotten and added again during its adoption keeps later preferences', async () => {
+  const t = await heldAdoptions();
+  try {
+    const old = t.adopt(70);
+    await old.entered.promise;
+    const forgetting = t.persistence.deleteOutput!(row.id);
+    const added = t.adopt(50);
+    old.release.resolve();
+    await old.done;
+    await forgetting;
+    await added.entered.promise;
+    assertEquals(t.persistence.savedOutput(row.id), undefined);
+    added.release.resolve();
+    await added.done;
+    const again = t.adopt(60);
+    await again.entered.promise;
+    t.save(50);
+    again.release.resolve();
+    await again.done;
+    await t.assertStored(50);
+    t.save(50);
+    await t.assertStored(50);
+    assertEquals(t.writes, [
+      'adopt 70',
+      'forget',
+      'adopt 50',
+      'adopt 60',
+      'save 50',
+    ]);
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('changing back behind a failed save stores the last preferences after the retry', async () => {
+  const t = await heldAdoptions();
+  try {
+    t.failing.preferences = true;
+    t.save(70);
+    await assertRejects(
+      () => t.persistence.drain(),
+      Error,
+      'storage offline',
+    );
+    assertEquals(t.persistence.savedOutput(row.id)?.volume, 70);
+    t.save(40);
+    t.failing.preferences = false;
+    await t.assertStored(40);
+    assertEquals(t.writes, ['save 70', 'save 40']);
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('a failed publication leaves the cache as it was, so a later save is written', async () => {
+  const t = await heldAdoptions();
+  function failAfterSaves() {
+    t.save(60);
+    t.save(70);
+    throw new Error('change failed');
+  }
+  try {
+    const before = t.persistence.savedOutput(row.id);
+    assertThrows(
+      () => t.persistence.publishedCommands.publish(failAfterSaves),
+      Error,
+      'change failed',
+    );
+    assertEquals(t.persistence.savedOutput(row.id), before);
+    t.save(70);
+    await t.assertStored(70);
+    assertEquals(t.writes, ['save 70']);
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('a failed publication does not outrank an adoption under way', async () => {
+  const t = await heldAdoptions();
+  function failAfterSave() {
+    t.save(60);
+    throw new Error('change failed');
+  }
+  try {
+    const adoption = t.adopt(70);
+    await adoption.entered.promise;
+    assertThrows(
+      () => t.persistence.publishedCommands.publish(failAfterSave),
+      Error,
+      'change failed',
+    );
+    adoption.release.resolve();
+    await adoption.done;
+    await t.assertStored(70);
+    t.save(40);
+    await t.assertStored(40);
+    assertEquals(t.writes, ['adopt 70', 'save 40']);
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('a failed publication does not bring back a speaker it has forgotten', async () => {
+  const t = await heldAdoptions();
+  let forgetting: Promise<void> | undefined;
+  function failAfterForgetting() {
+    t.save(70);
+    forgetting = t.persistence.deleteOutput!(row.id);
+    throw new Error('change failed');
+  }
+  try {
+    assertThrows(
+      () => t.persistence.publishedCommands.publish(failAfterForgetting),
+      Error,
+      'change failed',
+    );
+    await forgetting;
+    assertEquals(t.persistence.savedOutput(row.id), undefined);
+    t.save(70);
+    await t.persistence.drain();
+    assertEquals(t.writes, ['forget']);
+  } finally {
+    await forgetting;
+    await t.close();
+  }
+});
+
+Deno.test('a speaker changed and changed back within one publication is stored as it was', async () => {
+  const t = await heldAdoptions();
+  try {
+    const receipt = t.persistence.publishedCommands.publish(() => {
+      t.save(70);
+      t.save(40);
+    });
+    await receipt.command;
+    await receipt.saved;
+    await t.assertStored(40);
+    assertEquals(t.persistence.health(), { pendingWrites: 0 });
+  } finally {
+    await t.close();
   }
 });

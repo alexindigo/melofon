@@ -23,6 +23,7 @@ import type { PublishedCommandPort } from './save-receipt.ts';
 import { outputPlayerId } from './player-outputs.ts';
 
 type CapturedPlayerSave = PlayerSave & { position?: Promise<number> };
+type CachedOutput = { row: PersistedOutput; ordinal: number };
 
 /** Compare saved meaning, not optional/default spelling or live protocol facts. */
 function outputPreferences(row: PersistedOutput): unknown[] {
@@ -287,11 +288,45 @@ export function createPersistence(
       outputs: changes.outputs.map(survivingOutput),
     });
   const outputRevisions = new Map<string, number>();
+  // Adoptions under way per speaker. The cache cannot show their preferences
+  // yet, so until the last one ends it does not hold the last accepted wish.
+  const pendingAdoptions = new Map<string, number>();
+  const beginAdoption = (id: string) => {
+    pendingAdoptions.set(id, (pendingAdoptions.get(id) ?? 0) + 1);
+  };
+  const endAdoption = (id: string) => {
+    const count = pendingAdoptions.get(id)! - 1;
+    if (count) pendingAdoptions.set(id, count);
+    else pendingAdoptions.delete(id);
+  };
   const ignored = new Set<string>();
   let publication: {
     players: Map<number, CapturedPlayerSave>;
     outputs: Map<string, AdoptedSpeakerSnapshot>;
+    previousOutputs: Map<string, CachedOutput>;
   } | undefined;
+  const rememberOutput = (
+    { previousOutputs }: NonNullable<typeof publication>,
+    id: string,
+  ) => {
+    if (previousOutputs.has(id)) return;
+    previousOutputs.set(id, {
+      row: outputCache.get(id)!,
+      ordinal: outputOrdinals.get(id) ?? 0,
+    });
+  };
+  // Nothing of a dropped publication is saved, so its cache entries would make
+  // a later save look unchanged. The ordinal goes back too, or an adoption
+  // still under way would count as older than the dropped entry.
+  const restoreOutputs = (
+    { outputs, previousOutputs }: NonNullable<typeof publication>,
+  ) => {
+    for (const [id, previous] of previousOutputs) {
+      if (outputCache.get(id) !== outputs.get(id)) continue;
+      outputCache.set(id, previous.row);
+      outputOrdinals.set(id, previous.ordinal);
+    }
+  };
   const playerTarget = (row: PlayerSave) =>
     `${row.playerId}(${
       Object.keys(row).filter((key) => key !== 'playerId').sort().join(',')
@@ -401,6 +436,7 @@ export function createPersistence(
       const batch = {
         players: new Map<number, CapturedPlayerSave>(),
         outputs: new Map<string, AdoptedSpeakerSnapshot>(),
+        previousOutputs: new Map<string, CachedOutput>(),
       };
       publication = batch;
       let value: T;
@@ -408,6 +444,7 @@ export function createPersistence(
         value = change();
       } catch (error) {
         acceptedWrites--;
+        restoreOutputs(batch);
         throw error;
       } finally {
         publication = undefined;
@@ -471,17 +508,18 @@ export function createPersistence(
       const connectionStrategy = requireConnectionStrategy(
         row.connectionStrategy ?? DEFAULT_CONNECTION_STRATEGY,
       );
-      row = { ...row, connectionStrategy };
-      if (sameOutputPreferences(outputCache.get(row.id)!, row)) return;
-      publishOutput(row, ++outputWriteOrdinal);
+      const saved = { ...row, connectionStrategy };
+      if (
+        !pendingAdoptions.has(row.id) &&
+        sameOutputPreferences(outputCache.get(row.id)!, saved)
+      ) return;
+      if (publication) rememberOutput(publication, row.id);
+      publishOutput(saved, ++outputWriteOrdinal);
       if (publication) {
-        publication.outputs.set(row.id, { ...row, connectionStrategy });
+        publication.outputs.set(row.id, saved);
       } else {
         enqueue(
-          () =>
-            store.playback.saveOutput(
-              survivingOutput({ ...row, connectionStrategy }),
-            ),
+          () => store.playback.saveOutput(survivingOutput({ ...saved })),
           `speaker:${row.id}:preferences`,
         );
       }
@@ -507,16 +545,21 @@ export function createPersistence(
           ignored.delete(row.id);
         }
       };
-      // Reserve the credential incarnation now, before an older queued write
-      // can yield to unregister/re-registration of the same speaker id.
-      const before = tail.then(retryWrites);
-      const write = credentials
-        ? credentials.adopt(row.id, save, before)
-        : before.then(() => save([]));
-      // Keep the serialization tail usable, but return the original rejection
-      // to the explicit configuration caller. Publish only a durable cache.
-      observe(write);
-      await write;
+      beginAdoption(row.id);
+      try {
+        // Reserve the credential incarnation now, before an older queued write
+        // can yield to unregister/re-registration of the same speaker id.
+        const before = tail.then(retryWrites);
+        const write = credentials
+          ? credentials.adopt(row.id, save, before)
+          : before.then(() => save([]));
+        // Keep the serialization tail usable, but return the original rejection
+        // to the explicit configuration caller. Publish only a durable cache.
+        observe(write);
+        await write;
+      } finally {
+        endAdoption(row.id);
+      }
     },
 
     async deleteOutput(id) {
