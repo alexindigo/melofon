@@ -498,6 +498,64 @@ Deno.test('a single cover reads as much from the store whatever the size of its 
   }
 });
 
+Deno.test('a single song resolves its own picture before reading album facts', async () => {
+  const t = await setup();
+  try {
+    const songs = await t.library.listSongs({ size: 100, offset: 0 });
+    const own = songs.find((song) => song.title === 'Song 00')!;
+    const fallback = songs.find((song) => song.title === 'Song 01')!;
+    const statements: string[] = [];
+    const engine = engineForTesting(t.f.store);
+    const { exclusive } = engine;
+    engine.exclusive = (fn) =>
+      exclusive((q) =>
+        fn({
+          ...q,
+          all<T>(sql: string) {
+            statements.push(sql);
+            return q.all<T>(sql);
+          },
+        })
+      );
+    const albumReads = () =>
+      statements.filter((sql) =>
+        /\b(?:FROM|JOIN) (?:albums|candidates)\b|\bPARTITION BY album_id\b/i
+          .test(
+            sql,
+          )
+      );
+    for (const ref of [{ kind: 'song' as const, id: own.id }, own.id]) {
+      statements.length = 0;
+      const result = await t.artwork.get(ref);
+      assertEquals(result.kind, 'image');
+      if (result.kind === 'image') {
+        assertEquals(
+          new Uint8Array(await result.response.arrayBuffer()),
+          image(0),
+        );
+        assertEquals(result.descriptor.sourceKind, 'embedded');
+      }
+      assertEquals(albumReads(), []);
+    }
+    statements.length = 0;
+    assertEquals(
+      (await t.artwork.describe({ kind: 'song', id: own.id })).kind,
+      'image',
+    );
+    assertEquals(albumReads(), []);
+    statements.length = 0;
+    const result = await t.artwork.snapshot({ kind: 'song', id: fallback.id });
+    assertEquals(result.kind, 'image');
+    if (result.kind === 'image') {
+      assertEquals(result.bytes, image(1));
+      assertEquals(result.descriptor.sourceKind, 'album-file');
+    }
+    assertNotEquals(albumReads(), []);
+  } finally {
+    await t.close();
+  }
+});
+
 Deno.test('single covers: every kind answers with its own picture, the placeholder or 404', async () => {
   const t = await setup();
   try {

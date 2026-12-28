@@ -269,13 +269,21 @@ export function createArtwork(library: Library, options: {
     }
     const asSong = !kind || kind === 'song';
     const asAlbum = !kind || kind === 'album';
+    if (!page && asSong) {
+      const song = await library.songCover(id, maxBytes, reader.file);
+      if (song) {
+        if (song.image !== null) {
+          return { ...song.image, sourceKind: 'embedded' };
+        }
+        return song.albumId === null
+          ? null
+          : await resolve(song.albumId, maxBytes, reader, 'album');
+      }
+      if (kind === 'song') return 'unknown';
+    }
     // The same facts as for a page, never the album with all its songs.
-    const covers = page ?? (asSong || asAlbum
-      ? await library.pageCovers({
-        songs: asSong ? [id] : [],
-        albums: asAlbum ? [id] : [],
-      })
-      : null);
+    const covers = page ??
+      (asAlbum ? await library.pageCovers({ albums: [id] }) : null);
     const song = covers && asSong ? await covers.getSong(id) : null;
     if (covers && song) {
       const own = await covers.embeddedCover(

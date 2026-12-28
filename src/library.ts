@@ -89,6 +89,7 @@ export interface Library extends
     | 'songsForLyrics'
     | 'songForLyrics'
     | 'coverSongPath'
+    | 'songCoverSources'
     | 'coverSources'
     | 'albumSongPath'
     | 'albumCoverDirectories'
@@ -112,6 +113,12 @@ export interface Library extends
     albums?: readonly string[];
     artists?: readonly string[];
   }): Promise<PageCovers>;
+  /** A single song's own picture, before any album cover facts are needed. */
+  songCover<T>(
+    id: string,
+    maxBytes: number,
+    read: ReadArtworkSource<T>,
+  ): Promise<{ albumId: string | null; image: T | null } | null>;
   artistPhoto<T>(
     id: string,
     maxBytes: number,
@@ -209,26 +216,33 @@ interface CoverFacts {
   libraries(): Promise<LibraryRow[]>;
 }
 
+async function embeddedCoverAt<T>(
+  path: string | null,
+  maxBytes: number,
+  read: ReadArtworkSource<T>,
+): Promise<T | null> {
+  if (path === null) return null;
+  try {
+    return await read(path, 'embedded-v1', async () => {
+      const meta = await boundedMetadata(path, maxBytes, { duration: false });
+      const picture = embeddedPictures(meta)[0];
+      return picture ? { bytes: picture.data, format: picture.format } : null;
+    });
+  } catch {
+    return null; // unreadable file - treated as no embedded cover
+  }
+}
+
 /** The file reads behind song and album covers. The caller decides whether
  * the facts come from the store one by one or were read for a whole page. */
 function coverReads(facts: CoverFacts): CoverReads {
   return {
     async embeddedCover(id, maxBytes, read) {
-      const path = await facts.coverSongPath(id);
-      if (path === null) return null;
-      try {
-        return await read(path, 'embedded-v1', async () => {
-          const meta = await boundedMetadata(path, maxBytes, {
-            duration: false,
-          });
-          const picture = embeddedPictures(meta)[0];
-          return picture
-            ? { bytes: picture.data, format: picture.format }
-            : null;
-        });
-      } catch {
-        return null; // unreadable file — treated as no embedded cover
-      }
+      return await embeddedCoverAt(
+        await facts.coverSongPath(id),
+        maxBytes,
+        read,
+      );
     },
     async albumCoverPath(id) {
       const dirs = await facts.albumCoverDirectories(id);
@@ -445,6 +459,15 @@ export function createLibrary(
         store.candidates.strongestOpen('album', id, 'cover'),
       libraries: catalog.listLibraries,
     }),
+    async songCover(id, maxBytes, read) {
+      const song = (await catalog.songCoverSources([id])).get(id);
+      return song
+        ? {
+          albumId: song.albumId,
+          image: await embeddedCoverAt(song.path, maxBytes, read),
+        }
+        : null;
+    },
     async pageCovers(
       { songs: songIds = [], albums: albumIds = [], artists: artistIds = [] },
     ) {

@@ -410,6 +410,8 @@ export interface CatalogReads {
     query: { artist?: string; title?: string },
   ): Promise<SongRow | null>;
   coverSongPath(id: string): Promise<string | null>;
+  /** A song's own source and album identity, without any album cover facts. */
+  songCoverSources(ids: readonly string[]): Promise<CoverSources['songs']>;
   /** What the covers of these songs, their albums and these albums need. */
   coverSources(
     ids: { songs: readonly string[]; albums: readonly string[] },
@@ -1832,15 +1834,19 @@ function catalogReads(
       return row?.path ?? null;
     },
 
-    async coverSources(ids) {
-      const songs: CoverSources['songs'] = new Map(
-        ids.songs.length === 0 ? [] : (await q.all<
+    async songCoverSources(ids) {
+      return new Map(
+        ids.length === 0 ? [] : (await q.all<
           { id: string; path: string; albumId: string | null }
         >(
           `SELECT id, path, album_id AS albumId FROM files
-           WHERE id IN (${ids.songs.map(esc).join(', ')})`,
+           WHERE id IN (${ids.map(esc).join(', ')})`,
         )).map(({ id, ...song }) => [id, song]),
       );
+    },
+
+    async coverSources(ids) {
+      const songs = await this.songCoverSources(ids.songs);
       const wanted = new Set(ids.albums);
       for (const { albumId } of songs.values()) {
         if (albumId !== null) wanted.add(albumId);
@@ -2046,6 +2052,8 @@ function createCatalogReadStore(engine: Engine): CatalogReads {
       engine.exclusive((q) => catalogReads(q).songForLyrics(query)),
     coverSongPath: (id) =>
       engine.exclusive((q) => catalogReads(q).coverSongPath(id)),
+    songCoverSources: (ids) =>
+      engine.exclusive((q) => catalogReads(q).songCoverSources(ids)),
     coverSources: (ids) =>
       engine.exclusive((q) => catalogReads(q).coverSources(ids)),
     albumSongPath: (id) =>
