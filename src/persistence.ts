@@ -23,6 +23,32 @@ import type { PublishedCommandPort } from './save-receipt.ts';
 import { outputPlayerId } from './player-outputs.ts';
 
 type CapturedPlayerSave = PlayerSave & { position?: Promise<number> };
+
+/** Compare saved meaning, not optional/default spelling or live protocol facts. */
+function outputPreferences(row: PersistedOutput): unknown[] {
+  return [
+    row.id,
+    row.host,
+    row.port,
+    row.name,
+    row.type,
+    outputPlayerId(row),
+    row.linked ?? true,
+    row.volume,
+    row.model,
+    row.receiverIdentity,
+    row.connectionStrategy ?? DEFAULT_CONNECTION_STRATEGY,
+  ];
+}
+
+function sameOutputPreferences(
+  a: PersistedOutput,
+  b: PersistedOutput,
+): boolean {
+  const left = outputPreferences(a);
+  return outputPreferences(b).every((value, index) => value === left[index]);
+}
+
 // Capture all ordinary facts synchronously. Only the identified native cutoff
 // remains pending; retries reuse its resolved value, never re-read live state.
 const capturePlayerSnapshot = (
@@ -232,6 +258,13 @@ export function createPersistence(
     return { attempted: tail, saved: receipt.promise };
   };
   const outputCache = new Map<string, PersistedOutput>();
+  let outputWriteOrdinal = 0;
+  const outputOrdinals = new Map<string, number>();
+  const publishOutput = (row: PersistedOutput, ordinal: number) => {
+    if ((outputOrdinals.get(row.id) ?? 0) > ordinal) return;
+    outputOrdinals.set(row.id, ordinal);
+    outputCache.set(row.id, row);
+  };
   // Changed only on the household tail. Successful deletion obsoletes player
   // snapshots and membership references, not the rest of a published batch.
   const deletedPlayers = new Set<number>();
@@ -439,7 +472,8 @@ export function createPersistence(
         row.connectionStrategy ?? DEFAULT_CONNECTION_STRATEGY,
       );
       row = { ...row, connectionStrategy };
-      outputCache.set(row.id, row);
+      if (sameOutputPreferences(outputCache.get(row.id)!, row)) return;
+      publishOutput(row, ++outputWriteOrdinal);
       if (publication) {
         publication.outputs.set(row.id, { ...row, connectionStrategy });
       } else {
@@ -456,6 +490,9 @@ export function createPersistence(
     async adoptOutput(row) {
       requireOpen();
       const revision = outputRevisions.get(row.id);
+      // Admission order wins even when this durable-first cache publication
+      // finishes after an ordinary snapshot has already been accepted.
+      const ordinal = ++outputWriteOrdinal;
       const connectionStrategy = requireConnectionStrategy(
         row.connectionStrategy ?? DEFAULT_CONNECTION_STRATEGY,
       );
@@ -466,7 +503,7 @@ export function createPersistence(
         const current = survivingOutput(saved);
         await store.speakers.saveAdopted(current, records);
         if (outputRevisions.get(row.id) === revision) {
-          outputCache.set(row.id, current);
+          publishOutput(current, ordinal);
           ignored.delete(row.id);
         }
       };
