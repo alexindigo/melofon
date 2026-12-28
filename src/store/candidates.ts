@@ -3,6 +3,7 @@ import { idSet, rowSets } from './row-sets.ts';
 import { completeFailedLookup, type createLookupsStore } from './lookups.ts';
 import { type PageWindow, pageWindowSql } from './paging.ts';
 import { isDeepStrictEqual } from 'node:util';
+import { markedTagRefusal, tagRefusalText } from '../tag-refusal.ts';
 
 export type EntityType = 'album' | 'song' | 'artist';
 export type CandidateState = 'open' | 'accepted' | 'rejected' | 'edited';
@@ -153,9 +154,12 @@ async function byId(q: Queries, id: string): Promise<Candidate | null> {
 
 /** Job diagnostics can contain internal paths; only these texts are public. */
 function publicationFailure(candidate: Candidate, error?: string | null) {
+  const refusal = markedTagRefusal(error);
+  if (refusal) return tagRefusalText(refusal);
   if (candidate.kind === 'fields') {
+    // Jobs of older versions kept no reason.
     if (error?.includes('Tag write changed an unrelated tag')) {
-      return 'The file was not changed because saving would alter an unrelated tag.';
+      return tagRefusalText('unrelated_tag');
     }
     if (error?.includes('The chosen tag values or proposal changed')) {
       return 'The file was not changed because its tags are different now.';

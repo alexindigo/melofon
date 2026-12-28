@@ -22,6 +22,7 @@ import {
   storedId3Structure,
   storedId3Text,
 } from './id3-text.ts';
+import { lostTagReason, TagWriteRefusedError } from './tag-refusal.ts';
 
 export interface TagLyrics {
   text: string;
@@ -45,11 +46,6 @@ export interface TextTagSnapshot {
     frames: Partial<Record<TextField, { id: string; data: string }[]>>;
     legacy: { offset: number; data: string }[];
   };
-}
-
-/** Saving this file would damage it. Trying again gives the same answer. */
-export class TagWriteRefusedError extends Error {
-  override name = 'TagWriteRefusedError';
 }
 
 /** Dependency characterization is tested per format, including mixed arrays. */
@@ -308,6 +304,15 @@ export async function unchangedFileTags(
     structure: structure.sort(),
     frames: await nativeFrames(path, change, meta, textFrames.length !== 0),
   };
+}
+
+type FileFacts = Awaited<ReturnType<typeof unchangedFileTags>>;
+function changedChapters(before: FileFacts, after: FileFacts): boolean {
+  const chapters = (facts: FileFacts) =>
+    'structure' in facts
+      ? facts.structure.filter((frame) => /^\["(?:CHAP|CTOC)"/.test(frame))
+      : [];
+  return !isDeepStrictEqual(chapters(before), chapters(after));
 }
 
 export function tagFileSignature(s: Deno.FileInfo) {
@@ -662,7 +667,10 @@ export function createTagWriter(options: { editCopy?: typeof editCopy } = {}) {
     signal?.throwIfAborted();
     const stat = await Deno.lstat(path);
     if (!stat.isFile || stat.isSymlink) {
-      throw new TagWriteRefusedError('Tag target is not a regular file');
+      throw new TagWriteRefusedError(
+        'Tag target is not a regular file',
+        'not_a_file',
+      );
     }
     await access(path, constants.W_OK);
     const beforeMeta = await parseFile(path);
@@ -683,6 +691,7 @@ export function createTagWriter(options: { editCopy?: typeof editCopy } = {}) {
       ) {
         throw new TagWriteRefusedError(
           'This format cannot restore an empty before value',
+          'empty_tag',
         );
       }
     }
@@ -721,23 +730,33 @@ export function createTagWriter(options: { editCopy?: typeof editCopy } = {}) {
           beforeFingerprint,
         )
       ) {
-        throw new TagWriteRefusedError('Tag write changed afp/1 fingerprint');
+        throw new TagWriteRefusedError(
+          'Tag write changed afp/1 fingerprint',
+          'audio',
+        );
       }
       const afterMeta = await parseFile(temporary);
+      const afterFacts = await unchangedFileTags(
+        temporary,
+        change,
+        afterMeta,
+        beforeProperties.format,
+      );
       if (
         !isDeepStrictEqual(
           await properties(temporary, change, afterMeta),
           beforeProperties,
-        ) || !isDeepStrictEqual(
-          await unchangedFileTags(
-            temporary,
-            change,
-            afterMeta,
-            beforeProperties.format,
-          ),
-          beforeFacts,
-        )
-      ) throw new TagWriteRefusedError('Tag write changed an unrelated tag');
+        ) || !isDeepStrictEqual(afterFacts, beforeFacts)
+      ) {
+        throw new TagWriteRefusedError(
+          'Tag write changed an unrelated tag',
+          lostTagReason({
+            format: beforeProperties.format,
+            tags: Object.keys(beforeMeta.native),
+            lostChapters: changedChapters(beforeFacts, afterFacts),
+          }),
+        );
+      }
       verifyRequested(afterMeta, change, mp3);
       await assertTextValues(temporary, change.text);
       signal?.throwIfAborted();

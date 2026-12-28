@@ -30,7 +30,8 @@ import { createMedia } from './media.ts';
 import { scopedLog } from './logging.ts';
 import { createReleaseSet, releaseOrThrow } from './releases.ts';
 import { imageHeader } from './image-header.ts';
-import { TagWriteRefusedError, unchangedFileTags, writeTags } from './tags.ts';
+import { unchangedFileTags, writeTags } from './tags.ts';
+import { markTagRefusal, TagWriteRefusedError } from './tag-refusal.ts';
 import {
   createLyrics,
   embeddedLyrics,
@@ -630,10 +631,15 @@ export class PublicationRefusedError extends Error {
 }
 
 function refusedPublication(error: unknown): never {
+  if (error instanceof TagWriteRefusedError) {
+    throw new PublicationRefusedError(
+      markTagRefusal(error.message, error.reason),
+      { cause: error },
+    );
+  }
   if (
-    error instanceof TagWriteRefusedError ||
     error instanceof ProposalChangedError &&
-      !(error instanceof SongFileMissingError)
+    !(error instanceof SongFileMissingError)
   ) throw new PublicationRefusedError(error.message, { cause: error });
   throw error;
 }
@@ -715,7 +721,7 @@ export function createUnify(
         candidate,
         signal,
         write,
-      );
+      ).catch(refusedPublication);
       return;
     }
     if (candidate.state !== 'accepted') return;
@@ -848,7 +854,14 @@ export function createUnify(
         await access(library.path, constants.W_OK);
         await Deno.rename(temporary, song.path);
       } catch (error) {
-        throw new Error(`${song.path}: ${error}`, { cause: error });
+        const message = `${song.path}: ${error}`;
+        if (error instanceof TagWriteRefusedError) {
+          throw new PublicationRefusedError(
+            markTagRefusal(message, error.reason),
+            { cause: error },
+          );
+        }
+        throw new Error(message, { cause: error });
       } finally {
         await Deno.remove(temporary).catch((error) => {
           if (!(error instanceof Deno.errors.NotFound)) throw error;
