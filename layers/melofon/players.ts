@@ -76,11 +76,11 @@ export async function playerPayload(
 ): Promise<Sent<wire.PlayerDetails>> {
   const playback = context.app.players.get(id);
   const shuffleMethod = await playback.shuffleMethod();
+  const status = await playback.playerSnapshot();
   const row = context.app.players.list().find((row) => row.id === id);
   if (row === undefined) {
     fail(404, 'not_found', 'Player not found');
   }
-  const status = playback.playerView();
   const current = playback.serverNowPlayingView();
   const queueVersion = playback.queueView().version;
   const speakers = context.app.players.members(id).map(playerSpeakerPayload);

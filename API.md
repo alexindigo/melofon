@@ -1775,6 +1775,16 @@ give `internal_error`.
 
 ### Players and speakers
 
+Successful live player controls, volume, speaker membership and linking answers
+mean that the change is published, not that its save has been attempted or
+completed. Captured whole batches save in order; a failed save is retained and
+retried, and `/_/health` reports the failure until it is saved. Configuration
+operations keep their existing save and refusal behavior.
+
+Pause, Stop and membership-induced pauses finish adopting the native source
+cutoff before answering. Player detail reads join the same position receipt;
+they never wait for its disk save or the speaker's FLUSH reply.
+
 Players and their queues are shared by the household, unlike the account's
 saved client queue (`/api/v1/me/queue`). Malformed or unknown player IDs
 return `not_found`. See [Events](#events) for how

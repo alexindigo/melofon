@@ -4,6 +4,35 @@ import { createOutputs } from '../src/player.ts';
 import { openStore } from '../src/store/index.ts';
 import { stopped } from './helpers/queue.ts';
 
+Deno.test('command receipt resolves at publication before its captured position is ready', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'save-receipt-publication-' });
+  const store = await openStore(dir);
+  const persistence = createPersistence(store);
+  const position = Promise.withResolvers<number>();
+  let saved = false;
+  try {
+    const receipt = persistence.publishedCommands.publish(() => {
+      persistence.saveState(stopped, position.promise);
+      return 'live';
+    });
+    void receipt.saved.then(() => saved = true);
+    assertEquals(
+      await Promise.race([receipt.command, Promise.resolve('still pending')]),
+      'live',
+    );
+    assertEquals(saved, false);
+    assertEquals(persistence.health(), { pendingWrites: 1 });
+    position.resolve(123);
+    await receipt.saved;
+    assertEquals((await store.playback.loadPlayerState(1))?.positionMs, 123);
+  } finally {
+    position.resolve(123);
+    await persistence.close();
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test('existing publication admitted before close cannot fail after its runtime change', async () => {
   const dir = await Deno.makeTempDir({
     prefix: 'save-receipt-existing-close-',
@@ -132,25 +161,37 @@ Deno.test('published receipts acknowledge once while immutable whole batches sav
     });
     await second.command;
     assertEquals(applied, 2);
-    assertEquals(attempts.length, 2);
-    assertEquals(attempts[1], attempts[0]);
+    await assertRejects(
+      () => persistence.drain(),
+      Error,
+      'whole batch unavailable',
+    );
+    const failedAttempts = attempts.length;
+    assert(failedAttempts >= 2);
+    assert(
+      attempts.every((batch) =>
+        JSON.stringify(batch) === JSON.stringify(attempts[0])
+      ),
+    );
     assertEquals(persistence.health(), { pendingWrites: 2 });
+    assertEquals(persistence.hasFailedWrites(), true);
     fail = false;
     await persistence.drain();
     await Promise.all([first.saved, second.saved]);
     assertEquals(saved, true);
     assertEquals(applied, 2, 'retry saves the batch, never the callback');
-    assertEquals(attempts.length, 4);
-    assertEquals(attempts[2], attempts[0]);
+    assertEquals(attempts.length, failedAttempts + 2);
+    assertEquals(attempts[failedAttempts], attempts[0]);
     assertEquals(attempts[0].players![0].state!.positionMs, 0);
     assertEquals(attempts[0].players![0].queue!.version, 1);
-    assertEquals(attempts[3].players![0].volume, 75);
+    assertEquals(attempts[failedAttempts + 1].players![0].volume, 75);
     assertEquals((await store.playback.loadQueue(1)).version, 1);
     assertEquals((await store.playback.loadPlayerState(1))!.positionMs, 0);
     assertEquals((await store.players.list())[0].volume, 75);
     assertEquals((await store.speakers.loadMemberships())[0].playerId, 1);
     assertEquals((await store.speakers.loadAdopted())[0].volume, 75);
     assertEquals(persistence.health(), { pendingWrites: 0 });
+    assertEquals(persistence.hasFailedWrites(), false);
   } finally {
     fail = false;
     await persistence.close();

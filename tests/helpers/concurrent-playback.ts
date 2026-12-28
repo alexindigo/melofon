@@ -132,6 +132,10 @@ export async function concurrentFixture(
     ): ReturnType<Media['decodePcm']>;
     crossfadeObserved?(playerId: number, record: CrossfadeRecord): void;
     beforeRecordReply?(): Promise<void>;
+    /** Hold adoption of a real native cutoff without holding its admission. */
+    cutoffCapture?(): Promise<void>;
+    /** Hold reader progress independently of native and receiver observations. */
+    beforeProgress?(): Promise<void>;
     /** Hold a source's completion from the players: their cursor stays on it. */
     completionPublication?(): Promise<void>;
     hats?: NonNullable<Parameters<typeof apiFixture>[0]>['hats'];
@@ -251,11 +255,34 @@ export async function concurrentFixture(
                 return native.epoch;
               },
               cancelSource(epoch, source, retire, capture) {
-                return native.cancelSource(epoch, source, retire, (cutoff) => {
-                  cutoffs.push(cutoff);
-                  capture?.(cutoff);
-                });
+                let captured: Promise<void> | undefined;
+                const ready = native.cancelSource(
+                  epoch,
+                  source,
+                  retire,
+                  (cutoff) => {
+                    cutoffs.push(cutoff);
+                    if (hooks.cutoffCapture) {
+                      captured = hooks.cutoffCapture().then(() =>
+                        capture?.(cutoff)
+                      );
+                      void captured.catch(() => {});
+                    } else capture?.(cutoff);
+                  },
+                );
+                return hooks.cutoffCapture
+                  ? ready.then(async (result) => {
+                    await captured;
+                    return result;
+                  })
+                  : ready;
               },
+              ...(hooks.beforeProgress && {
+                async progress(epoch, source) {
+                  await hooks.beforeProgress!();
+                  return native.progress(epoch, source);
+                },
+              }),
               async seal(epoch, source, target) {
                 const marker = await native.seal(epoch, source, target);
                 if (marker.status === 'accepted') {
