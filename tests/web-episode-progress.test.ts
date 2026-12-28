@@ -289,6 +289,64 @@ Deno.test('fresh read failure rejects Play without writing a fallback', async ()
   assertEquals(f.calls, []);
 });
 
+for (const delta of [1, 2, 50]) {
+  for (const newer of [false, true]) {
+    Deno.test(`idle paused drift ${delta}ms newer=${newer} never creates a lifecycle fact`, async () => {
+      const f = fixture();
+      const run = f.start();
+      run.playing();
+      f.setPosition(6056);
+      run.pause();
+      f.save().reply({ progress: place(6056, 1000) });
+      await settled();
+      if (newer) f.owner.observe('a', place(62000, 2000));
+      f.setPosition(6056 + delta);
+      run.pause();
+      f.owner.hidden();
+      f.owner.close();
+      assertEquals(f.calls, []);
+      f.owner.reset();
+    });
+  }
+}
+
+for (
+  const body of [{ isPlayed: true }, { isPlayed: false }, { positionMs: 0 }]
+) {
+  Deno.test(`idle manual ${JSON.stringify(body)} cannot admit paused drift`, async () => {
+    const f = fixture();
+    const run = f.start('a', 10000);
+    run.playing();
+    run.pause();
+    const marking = f.owner.mutate(episode(), body);
+    f.save().reply({
+      progress: place(0, 1000, 'isPlayed' in body && body.isPlayed),
+    });
+    await marking;
+    f.setPosition(10050);
+    f.owner.hidden();
+    f.owner.close();
+    assertEquals(f.calls, []);
+    f.owner.reset();
+  });
+}
+
+Deno.test('idle restored rounding and paused seek have separate movement permission', async () => {
+  const f = fixture();
+  const run = f.start('a', 12350);
+  f.setPosition(12000);
+  f.owner.hidden();
+  assertEquals(f.calls, []);
+  run.seek(12000);
+  f.save().reply({ progress: place(12000, 1000) });
+  await settled();
+  f.setPosition(12050);
+  f.owner.hidden();
+  f.owner.close();
+  assertEquals(f.calls, []);
+  f.owner.reset();
+});
+
 Deno.test('movement-only cadence, pause, resume and successful explicit seek', async () => {
   const f = fixture();
   const run = f.start('a', 4000);
@@ -371,6 +429,7 @@ for (const baseline of ['initial', 'resumed', 'manual']) {
     assertEquals(f.calls, []);
     // A fresh occurrence lets subsequent movement/seek use the same baseline.
     const next = f.start('a', 4000.999);
+    next.playing();
     f.setPosition(4001.123);
     next.pause();
     const moved = f.save();
@@ -387,6 +446,7 @@ for (const baseline of ['initial', 'resumed', 'manual']) {
 Deno.test('fractional negative browser snapshot is clamped to zero', () => {
   const f = fixture();
   const run = f.start('a', 1000);
+  run.playing();
   f.setPosition(-0.456);
   run.pause();
   assertEquals(f.save().options.body, { positionMs: 0 });
@@ -437,10 +497,14 @@ Deno.test('reconnect revalidates retained outgoing and terminal facts without a 
   f.owner.reset();
 });
 
-Deno.test('a seek followed by playback saves actual later movement, not the seek target', () => {
+Deno.test('a seek followed by playback saves actual later movement, not the seek target', async () => {
   const f = fixture();
   const run = f.start();
   run.seek(1000);
+  const sought = f.save();
+  assertEquals(sought.options.body, { positionMs: 1000 });
+  sought.reply({ progress: place(1000, 1000) });
+  await settled();
   run.playing();
   f.setPosition(8000);
   f.clock.tick(15000);
@@ -475,9 +539,11 @@ Deno.test('lane coalesces each episode, keeps oldest waiting order and outgoing 
   f.setPosition(2000);
   a.takeover();
   const b = f.start('b');
+  b.playing();
   f.setPosition(3000);
   b.takeover();
   const laterA = f.start('a', 2000);
+  laterA.playing();
   f.setPosition(4000);
   laterA.takeover();
   assertEquals(f.calls, []);
@@ -542,9 +608,157 @@ Deno.test('pending near-end position resumes at zero just like its eventual play
   f.owner.reset();
 });
 
+for (const isPlayed of [true, false]) {
+  Deno.test(`progress fact explicit near-end mark ${isPlayed} preserves intent before and after ACK`, async () => {
+    const f = fixture();
+    const marking = f.owner.mutate(episode('a', place(990000)), { isPlayed });
+    const held = f.save();
+    assertEquals(held.options.body, { isPlayed });
+    assertEquals(
+      (await f.owner.prepare(episode(), new AbortController().signal))
+        .positionMs,
+      isPlayed ? 0 : 990000,
+      'an explicit flag is not near-end prediction',
+    );
+    held.reply({ progress: place(995123, 2000, isPlayed) });
+    await marking;
+    f.row(episode('a', place(995123, 2000, isPlayed)));
+    assertEquals(
+      (await f.owner.prepare(episode(), new AbortController().signal))
+        .positionMs,
+      isPlayed ? 0 : 995123,
+      'the exact receipt position and flag are authoritative',
+    );
+    f.owner.reset();
+  });
+
+  Deno.test(`progress fact own position ACK ${isPlayed} replaces near-end prediction`, async () => {
+    const f = fixture();
+    const run = f.start();
+    run.playing();
+    f.setPosition(990000);
+    run.pause();
+    const held = f.save();
+    assertEquals(
+      (await f.owner.prepare(episode(), new AbortController().signal))
+        .positionMs,
+      0,
+      'unacknowledged position still predicts completion',
+    );
+    held.reply({ progress: place(995123, 2000, isPlayed) });
+    await settled();
+    f.row(episode('a', place(995123, 2000, isPlayed)));
+    assertEquals(
+      (await f.owner.prepare(episode(), new AbortController().signal))
+        .positionMs,
+      isPlayed ? 0 : 995123,
+    );
+    f.owner.reset();
+  });
+}
+
+for (const acknowledged of [true, false]) {
+  Deno.test(`progress fact newer position replaces mark authority, acknowledged=${acknowledged}`, async () => {
+    const f = fixture();
+    const marking = f.owner.mutate(episode('a', place(990000)), {
+      isPlayed: false,
+    });
+    const held = f.save();
+    if (acknowledged) {
+      held.reply({ progress: place(995123, 2000) });
+      await marking;
+      await settled();
+    }
+    const run = f.start();
+    run.playing();
+    f.setPosition(980000);
+    run.pause();
+    assertEquals(
+      (await f.owner.prepare(episode(), new AbortController().signal))
+        .positionMs,
+      0,
+      'new movement starts unacknowledged even after an explicit mark',
+    );
+    if (!acknowledged) {
+      held.reply({ progress: place(995123, 2000) });
+      await marking;
+      await settled();
+    }
+    const next = f.save();
+    assertEquals(next.options.body, { positionMs: 980000 });
+    f.row(episode('a', place(995123, 2000)));
+    assertEquals(
+      (await f.owner.prepare(episode(), new AbortController().signal))
+        .positionMs,
+      0,
+      'an older own ACK advances the floor without confirming newer movement',
+    );
+    next.reply({ progress: place(981234, 2001) });
+    await settled();
+    assertEquals(
+      (await f.owner.prepare(episode(), new AbortController().signal))
+        .positionMs,
+      981234,
+      'only the current fact receipt supplies authority',
+    );
+    f.owner.reset();
+  });
+}
+
+for (const [actual, expected] of [[4000.789, 4000], [-0.456, 0]]) {
+  Deno.test(`progress fact successful seek immediately checkpoints actual ${actual}, not request`, async () => {
+    const f = fixture();
+    let position = 4000;
+    const run = f.owner.start(episode(), position, () => position);
+    run.playing();
+    position = actual;
+    run.seek(990000);
+    const held = f.save();
+    assertEquals(held.options.body, { positionMs: expected });
+    held.reply({ progress: place(expected, 1000) });
+    await settled();
+    run.pause();
+    f.owner.hidden();
+    assertEquals(f.calls, [], 'pause/lifecycle cannot duplicate the seek');
+    f.owner.reset();
+  });
+}
+
+Deno.test('progress fact repeated successful seeks coalesce immediately and preserve later movement', async () => {
+  const f = fixture();
+  const run = f.start();
+  run.playing();
+  run.seek(1000);
+  const first = f.save();
+  assertEquals(first.options.body, { positionMs: 1000 });
+  for (const position of [2000, 3000, 4000]) run.seek(position);
+  assertEquals(f.calls, [], 'held PUT admits no intermediate seek requests');
+  first.reply({ progress: place(1000, 1000) });
+  await settled();
+  const last = f.save();
+  assertEquals(last.options.body, { positionMs: 4000 });
+  last.reply({ progress: place(4000, 1001) });
+  await settled();
+  run.pause();
+  assertEquals(f.calls, [], 'paused seek has already been captured');
+  run.seek(5000);
+  const paused = f.save();
+  assertEquals(paused.options.body, { positionMs: 5000 });
+  paused.reply({ progress: place(5000, 1002) });
+  await settled();
+  run.pause();
+  assertEquals(f.calls, [], 'paused seek produces only one write');
+  run.playing();
+  f.setPosition(6000);
+  f.clock.tick(15000);
+  assertEquals(f.save().options.body, { positionMs: 6000 });
+  f.owner.reset();
+});
+
 Deno.test('unknown natural end is protected from old callbacks but a later run supersedes it', async () => {
   const f = fixture();
   const busy = f.start('busy');
+  busy.playing();
   f.setPosition(1);
   busy.takeover();
   const held = f.save('busy');
@@ -679,8 +893,8 @@ Deno.test('hidden captures keepalive once; close concurrently flushes all waitin
 
 Deno.test('hidden then page close without new movement does not duplicate a submitted fact', () => {
   const f = fixture();
-  const run = f.start();
-  run.seek(2000);
+  f.start().playing();
+  f.setPosition(2000);
   f.owner.hidden();
   assertEquals(f.save().options.keepalive, true);
   f.owner.close();
@@ -691,6 +905,7 @@ Deno.test('hidden then page close without new movement does not duplicate a subm
 Deno.test('close retires the occurrence so a late takeover cannot enqueue behind the close flush', () => {
   const f = fixture();
   const run = f.start();
+  run.playing();
   f.setPosition(2000);
   f.owner.close();
   assertEquals(f.save().options.body, { positionMs: 2000 });

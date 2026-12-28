@@ -126,6 +126,165 @@ async function fixture(targets?: {
   };
 }
 
+for (const refinementMs of [0, 1, 2, 50]) {
+  for (const newerAt of ['none', 'pending', 'settled'] as const) {
+    for (const exit of ['stop', 'close', 'next', 'remove'] as const) {
+      Deno.test(`speaker pause refinement: +${refinementMs}ms, newer=${newerAt}, ${exit} after exact ACK cannot recapture`, async () => {
+        const f = await fixture();
+        const release = Promise.withResolvers<void>();
+        const estimateMs = refinementMs === 0 ? 6000 : 6050;
+        const exactMs = estimateMs + refinementMs;
+        // Round up to a real 44.1kHz frame whose integer projection is exactMs.
+        const exactFrames = (BigInt(exactMs - 6000) * 44100n + 999n) /
+          1000n;
+        const writes: Parameters<typeof f.store.podcastProgress.set>[] = [];
+        let cutoffs = 0;
+        const detach = f.playback.attachSink({
+          cutoff(mapping, intent, commit) {
+            assertEquals(intent, 'pause');
+            cutoffs++;
+            return release.promise.then(() =>
+              commit({
+                ...mapping,
+                nextEpoch: mapping.epoch + 1n,
+                admittedNs: 99n,
+                progress: {
+                  ...mapping,
+                  sourceFrames: exactFrames,
+                  capturedNs: 99n,
+                  status: 'scheduled',
+                  error: 'none',
+                },
+              })
+            );
+          },
+        });
+        const id = f.media[0].reference.kind === 'episode'
+          ? f.media[0].reference.id
+          : '';
+        let newer: ReturnType<typeof f.progress.patch> | undefined;
+        try {
+          await f.progress.patch(f.a.userId!, id, { positionMs: 6000 });
+          const initial = await f.progress.get(f.a.userId!, id);
+          const entries = await f.playback.queueAddSources(
+            f.media,
+            { play: true },
+            f.a,
+          );
+          const source = f.playback.openSource(
+            entries[0].id,
+            f.player.status().generation,
+          )!;
+          assertEquals(source.startMs, 6000);
+          const mapping = f.playback.bindSource(source, 1n, 1n)!;
+          assert(mapping);
+          assert(f.playback.sourceAccepted(source, 44100n));
+          const estimate = {
+            ...mapping,
+            sourceFrames: BigInt(estimateMs - 6000) * 44100n / 1000n,
+            capturedNs: 1n,
+            status: 'scheduled' as const,
+            error: 'none',
+          };
+          assert(f.playback.sourceProgress(source, estimate));
+          assertEquals(f.player.status().itemProgressMs, estimateMs);
+          const set = f.store.podcastProgress.set;
+          f.store.podcastProgress.set = (...args) => {
+            writes.push(structuredClone(args));
+            return set(...args);
+          };
+          f.playback.pause(f.a);
+          assertEquals(f.player.status().state, 'pause');
+          assertEquals(f.player.status().itemProgressMs, estimateMs);
+          assert(source.signal.aborted, 'Pause retires reader authority');
+          assertEquals(f.playback.sourceProgress(source, estimate), false);
+          if (newerAt === 'pending') {
+            newer = f.progress.patch(f.a.userId!, id, { positionMs: 62000 });
+          }
+          assertEquals(
+            writes,
+            [],
+            'cutoff has not yet supplied an exact place',
+          );
+          release.resolve();
+          await f.progress.drain();
+          assertEquals(f.player.status().itemProgressMs, exactMs);
+          assertEquals(f.player.status().state, 'pause');
+          const paused = await f.progress.get(f.a.userId!, id);
+          if (newerAt === 'settled') {
+            newer = f.progress.patch(f.a.userId!, id, { positionMs: 62000 });
+          }
+          const expected = newer ? await newer : paused;
+          assert(expected);
+          assertEquals(expected.positionMs, newer ? 62000 : exactMs);
+          assertEquals(expected.isPlayed, false);
+          if (refinementMs === 0 && newerAt === 'none') {
+            assertEquals(
+              expected,
+              initial,
+              'unchanged place has no timestamp write',
+            );
+          }
+          const expectedPositions = [
+            ...(refinementMs === 0 ? [] : [exactMs]),
+            ...(newer ? [62000] : []),
+          ];
+          assertEquals(
+            writes.map(([userId, episodeId, row]) => ({
+              userId,
+              episodeId,
+              positionMs: row.positionMs,
+              isPlayed: row.isPlayed,
+            })),
+            expectedPositions.map((positionMs) => ({
+              userId: f.a.userId!,
+              episodeId: id,
+              positionMs,
+              isPlayed: false,
+            })),
+          );
+          const beforeExit = structuredClone(writes);
+          if (exit === 'stop') f.playback.stop(f.b);
+          else if (exit === 'close') await f.playback.close();
+          else if (exit === 'next') await f.playback.next(f.b);
+          else await f.playback.queueRemove(entries[0].id, undefined, f.b);
+          if (exit === 'next' || exit === 'remove') {
+            assertEquals(f.player.status().current?.id, entries[1].id);
+            assertEquals(f.player.status().itemProgressMs, 0);
+          }
+          assertEquals(
+            f.playback.sourceProgress(source, {
+              ...estimate,
+              sourceFrames: 44100n,
+              capturedNs: 100n,
+            }),
+            false,
+            'retired native callbacks cannot publish into the current occurrence',
+          );
+          await f.playback.close();
+          await f.progress.drain();
+          assertEquals(await f.progress.get(f.a.userId!, id), expected);
+          assertEquals(
+            writes,
+            beforeExit,
+            'exit and shutdown admit no second save',
+          );
+          assertEquals(
+            cutoffs,
+            1,
+            'exit does not request another native cutoff',
+          );
+        } finally {
+          release.resolve();
+          await newer;
+          detach();
+          await f.close();
+        }
+      });
+    }
+  }
+}
+
 for (const sourceFrames of [0n, 44100n]) {
   Deno.test(`podcast movement guard: delayed native ${sourceFrames} receipt keeps acceptance order and duplicate stop/close is inert`, async () => {
     const f = await fixture();

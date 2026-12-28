@@ -1,5 +1,8 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
-import { createEpisodeProgress } from '../web/src/client/episode-progress.ts';
+import {
+  createEpisodeProgress,
+  type EpisodeProgressBody,
+} from '../web/src/client/episode-progress.ts';
 import { createPodcasts } from '../web/src/client/podcasts.ts';
 import type {
   Episode,
@@ -61,6 +64,7 @@ function fixture() {
   function capture(id = 'a', position = 600000) {
     let value = 0;
     const run = owner.start(row(id), 0, () => value);
+    run.playing();
     value = position;
     run.pause();
     return {
@@ -116,6 +120,321 @@ function fixture() {
     },
   };
 }
+
+for (const delta of [1, 2, 50]) {
+  for (const newer of [false, true]) {
+    Deno.test(`idle failed pause ${delta}ms drift retains recovery newer=${newer}`, async () => {
+      const f = fixture();
+      const current = await f.fail('a', 6056);
+      current.move(6056 + delta);
+      f.owner.hidden();
+      assertEquals(f.calls, [], 'drift cannot replace the failed pause fact');
+      f.reconnect();
+      f.take(point()).reply({
+        episode: row('a', newer ? place(62000, 2000) : null),
+      });
+      await settle();
+      if (!newer) {
+        const retry = f.save();
+        assertEquals(retry.options.body, { positionMs: 6056 });
+        retry.reply({ progress: place(6056, 2001) });
+        await settle();
+      }
+      current.run.pause();
+      f.owner.hidden();
+      f.owner.close();
+      assertEquals(f.calls, []);
+      f.reset();
+    });
+  }
+}
+
+type RetryKind = 'position' | 'played' | 'not-played' | 'terminal';
+
+async function queuedValidation(kind: RetryKind) {
+  const f = fixture();
+  const body: EpisodeProgressBody = kind === 'position'
+    ? { positionMs: 600000 }
+    : { isPlayed: kind !== 'not-played' };
+  let rejected: Promise<unknown> | undefined;
+  if (kind === 'position') f.capture();
+  else if (kind === 'terminal') {
+    f.owner.start(row(), 0, () => 600000).end();
+  } else {
+    const marking = f.owner.mutate(row(), body);
+    rejected = assertRejects(() => marking, Error, 'Offline');
+  }
+  const first = f.save();
+  assertEquals(first.options.body, body);
+  first.reject(new Error('Offline'));
+  await rejected;
+  await settle();
+  f.capture('b', 10);
+  const held = f.save('b');
+  f.reconnect();
+  f.take(point()).reply({ episode: row() });
+  await settle();
+  assertEquals(f.calls, [], 'validated retry waits behind B');
+  f.change();
+  const checking = f.take(point());
+  assertEquals(f.calls, [], 'private event starts one shared point read');
+  return { f, body, held, checking };
+}
+
+for (const kind of ['position', 'played', 'not-played', 'terminal'] as const) {
+  for (const newer of [true, false]) {
+    Deno.test(`queued validation ${kind} skips pending retry, newer=${newer}`, async () => {
+      const { f, body, held, checking } = await queuedValidation(kind);
+      f.capture('c', 20);
+      held.reply({ progress: place(10) });
+      await settle();
+      const unrelated = f.save('c');
+      assertEquals(unrelated.options.body, { positionMs: 20 });
+      assertEquals(f.calls, [], 'no A PUT during its own pending validation');
+      unrelated.reply({ progress: place(20) });
+      await settle();
+      assertEquals(f.calls, [], 'idle lane still cannot bypass validation');
+      const authoritative = place(2400000, newer ? 2000 : 0);
+      checking.reply({ episode: row('a', authoritative) });
+      await settle();
+      if (!newer) {
+        const retry = f.save();
+        assertEquals(retry.options.body, body);
+        retry.reply({
+          progress: place(600000, 2001, 'isPlayed' in body && body.isPlayed),
+        });
+        await settle();
+      } else {
+        assertEquals(f.calls, [], 'new server place retires stale retry');
+        const fresh = f.podcasts.episode('a', new AbortController().signal);
+        f.take(point()).reply({ episode: row('a', authoritative) });
+        assertEquals((await fresh).progress, authoritative);
+        assertEquals(
+          (await f.owner.prepare(
+            row('a', authoritative),
+            new AbortController().signal,
+            true,
+          )).positionMs,
+          2400000,
+        );
+      }
+      f.owner.close();
+      assertEquals(f.calls, []);
+      f.reset();
+    });
+  }
+
+  for (const close of [false, true]) {
+    Deno.test(`queued validation ${kind} failed second read stays uncertain, close=${close}`, async () => {
+      const { f, body, held, checking } = await queuedValidation(kind);
+      f.capture('c', 20);
+      checking.reject(new Error('Offline read'));
+      await settle();
+      held.reply({ progress: place(10) });
+      await settle();
+      const unrelated = f.save('c');
+      assertEquals(unrelated.options.body, { positionMs: 20 });
+      unrelated.reply({ progress: place(20) });
+      await settle();
+      f.clock.tick(60000);
+      assertEquals(f.calls, [], 'failed read admits no retry or read loop');
+      if (close) f.owner.close();
+      else {
+        f.reconnect();
+        f.take(point()).reply({ episode: row() });
+        await settle();
+        const retry = f.save();
+        assertEquals(retry.options.body, body);
+        retry.reply({
+          progress: place(600000, 62000, 'isPlayed' in body && body.isPlayed),
+        });
+        await settle();
+        f.owner.close();
+      }
+      assertEquals(f.calls, []);
+      f.reset();
+    });
+  }
+
+  Deno.test(`queued validation ${kind} close snapshots eligibility before cancelling reads`, async () => {
+    const { f, held, checking } = await queuedValidation(kind);
+    f.capture('c', 20);
+    const manual = f.owner.mutate(row('d'), { isPlayed: false });
+    f.owner.close();
+    const movement = f.save('c');
+    const mark = f.save('d');
+    assertEquals(movement.options.body, { positionMs: 20 });
+    assertEquals(mark.options.body, { isPlayed: false });
+    assertEquals(movement.options.keepalive, true);
+    assertEquals(mark.options.keepalive, true);
+    assertEquals(checking.options.signal?.aborted, true);
+    assertEquals(f.calls, [], 'close cannot promote A by cancelling its check');
+    movement.reply({ progress: place(20) });
+    mark.reply({ progress: place(30, 2000) });
+    assertEquals(await manual, place(30, 2000));
+    held.reply({ progress: place(10) });
+    checking.reply({ episode: row() });
+    await settle();
+    f.owner.close();
+    assertEquals(
+      f.calls,
+      [],
+      'late completion and repeated close cannot retry A',
+    );
+    f.reset();
+  });
+}
+
+for (const isPlayed of [true, false]) {
+  Deno.test(`queued validation failed before close settles manual ${isPlayed} receipt and retains history`, async () => {
+    const f = fixture();
+    f.capture('b', 10);
+    const held = f.save('b');
+    const outcomes: string[] = [];
+    const marking = f.owner.mutate(row('a', place(600000)), { isPlayed }).then(
+      () => outcomes.push('written'),
+      (error) => outcomes.push(error.name),
+    );
+    f.change();
+    f.take(point()).reject(new Error('Offline read'));
+    await settle();
+    assertEquals(outcomes, [], 'failed validation supplies no save receipt');
+    const eligible = f.owner.mutate(row('c'), { isPlayed: !isPlayed });
+    f.owner.close();
+    const unrelated = f.save('c');
+    assertEquals(unrelated.options.body, { isPlayed: !isPlayed });
+    assertEquals(unrelated.options.keepalive, true);
+    await settle();
+    assertEquals(outcomes, ['AbortError'], 'close settles retained receipt');
+    assertEquals(
+      (await f.owner.prepare(row(), new AbortController().signal, true))
+        .positionMs,
+      isPlayed ? 0 : 600000,
+      'settling the receipt must not delete retained history',
+    );
+    held.reply({ progress: place(10) });
+    unrelated.reply({ progress: place(20, 2000, !isPlayed) });
+    assertEquals(await eligible, place(20, 2000, !isPlayed));
+    await settle();
+    f.owner.close();
+    f.reset();
+    await marking;
+    assertEquals(outcomes, ['AbortError']);
+    assertEquals(
+      f.calls,
+      [],
+      'failed validation cannot admit an uncertain PUT',
+    );
+  });
+
+  Deno.test(`queued validation close keeps submitted and eligible ${isPlayed} receipts on their ACKs`, async () => {
+    const f = fixture();
+    const outcomes: string[] = [];
+    const submitted = f.owner.mutate(row('b'), { isPlayed }).then(
+      (progress) => {
+        outcomes.push('b');
+        return progress;
+      },
+    );
+    const held = f.save('b');
+    const eligible = f.owner.mutate(row('c'), { isPlayed: !isPlayed }).then(
+      (progress) => {
+        outcomes.push('c');
+        return progress;
+      },
+    );
+    f.owner.close();
+    const close = f.save('c');
+    assertEquals(close.options.keepalive, true);
+    assertEquals(close.options.body, { isPlayed: !isPlayed });
+    await settle();
+    assertEquals(
+      outcomes,
+      [],
+      'close cannot replace admitted request receipts',
+    );
+    close.reply({ progress: place(20, 2000, !isPlayed) });
+    assertEquals(await eligible, place(20, 2000, !isPlayed));
+    assertEquals(outcomes, ['c']);
+    held.reply({ progress: place(10, 2001, isPlayed) });
+    assertEquals(await submitted, place(10, 2001, isPlayed));
+    await settle();
+    f.owner.close();
+    f.reset();
+    assertEquals(outcomes, ['c', 'b']);
+    assertEquals(f.calls, []);
+  });
+
+  Deno.test(`queued validation close settles unsent manual ${isPlayed} receipt once`, async () => {
+    const f = fixture();
+    f.capture('b', 10);
+    const held = f.save('b');
+    const outcomes: string[] = [];
+    const marking = f.owner.mutate(row(), { isPlayed }).then(
+      () => outcomes.push('written'),
+      (error) => outcomes.push(error.name),
+    );
+    f.change();
+    const checking = f.take(point());
+    f.capture('c', 20);
+    f.owner.close();
+    const unrelated = f.save('c');
+    assertEquals(unrelated.options.body, { positionMs: 20 });
+    assertEquals(unrelated.options.keepalive, true);
+    assertEquals(
+      f.calls,
+      [],
+      'close must not submit the uncertain manual fact',
+    );
+    assertEquals(checking.options.signal?.aborted, true);
+    await settle();
+    assertEquals(outcomes, ['AbortError'], 'close settles an excluded receipt');
+    held.reply({ progress: place(10) });
+    unrelated.reply({ progress: place(20) });
+    checking.reply({ episode: row() });
+    await settle();
+    f.owner.close();
+    f.reset();
+    await marking;
+    assertEquals(
+      outcomes,
+      ['AbortError'],
+      'late completion cannot settle twice',
+    );
+    assertEquals(f.calls, []);
+  });
+}
+
+Deno.test('queued validation old completion cannot retire or unblock a replacement fact', async () => {
+  const { f, held, checking } = await queuedValidation('position');
+  const manual = f.owner.mutate(row(), { isPlayed: false });
+  assertEquals(checking.options.signal?.aborted, true);
+  f.change();
+  const replacementCheck = f.take(point());
+  f.capture('c', 20);
+  checking.reply({ episode: row('a', place(2400000, 2000)) });
+  await settle();
+  assertEquals(f.calls, [], 'replacement still waits for the occupied lane');
+  held.reply({ progress: place(10) });
+  await settle();
+  f.save('c').reply({ progress: place(20) });
+  await settle();
+  assertEquals(
+    f.calls,
+    [],
+    'old completion cannot clear the replacement check',
+  );
+  replacementCheck.reply({ episode: row() });
+  await settle();
+  const replacement = f.save();
+  assertEquals(replacement.options.body, { isPlayed: false });
+  replacement.reply({ progress: place(600000, 2001) });
+  assertEquals(await manual, place(600000, 2001));
+  await settle();
+  f.owner.close();
+  assertEquals(f.calls, []);
+  f.reset();
+});
 
 for (const trigger of ['close', 'reconnect', 'event'] as const) {
   Deno.test(`failed 600000 cannot overwrite server 2400000 through ${trigger}`, async () => {
@@ -330,10 +649,22 @@ Deno.test('an explicit successful same-ms seek is fresh intent even after a fail
   const f = fixture();
   const current = await f.fail();
   current.run.seek(600000);
-  current.run.pause();
   const sought = f.save();
   assertEquals(sought.options.body, { positionMs: 600000 });
   sought.reply({ progress: place(600000, 2000) });
+  await settle();
+  current.run.pause();
+  assertEquals(
+    f.calls,
+    [],
+    'immediate seek checkpoint is not repeated on pause',
+  );
+  current.run.playing();
+  current.move(700000.999);
+  f.clock.tick(15000);
+  const moved = f.save();
+  assertEquals(moved.options.body, { positionMs: 700000 });
+  moved.reply({ progress: place(700000, 16001) });
   await settle();
   f.owner.close();
   assertEquals(f.calls, []);
@@ -347,6 +678,7 @@ Deno.test('fresh explicit movement after retirement uses the observed server flo
   const newer = row('a', place(2400000, 100000));
   f.take(point()).reply({ episode: newer });
   await fresh;
+  current.run.playing();
   current.move(700000);
   current.run.pause();
   const moved = f.save();

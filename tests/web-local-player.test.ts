@@ -551,37 +551,41 @@ Deno.test('episode transitions never wait on storage; takeover and unknown end p
 });
 
 for (const direct of [true, false]) {
-  Deno.test(`progress records actual successful ${direct ? 'original' : 'transcode'} seek and reset drops private facts`, async () => {
-    const f = await localQueueFixture(
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      {},
-    );
-    try {
-      const head = f.holdHead();
-      const play = f.local.playEpisode(podcastEpisode, show, undefined, true);
-      await settled();
-      f.clock.tick(150);
-      (await head).reply(
+  for (const paused of [true, false]) {
+    Deno.test(`progress records actual successful ${direct ? 'original' : 'transcode'} seek paused=${paused} and reset drops private facts`, async () => {
+      const f = await localQueueFixture(
         undefined,
-        direct ? { 'Accept-Ranges': 'bytes' } : { 'X-Content-Duration': '90' },
+        undefined,
+        undefined,
+        undefined,
+        {},
       );
-      await play;
-      await f.target.command('pause');
-      await f.target.seek(12750);
-      assertEquals(f.progressWrites.at(-1)?.body, {
-        positionMs: direct ? 12750 : 12000,
-      });
-      const writes = f.progressWrites.length;
-      f.local.reset();
-      f.clock.tick(30000);
-      assertEquals(f.progressWrites.length, writes);
-    } finally {
-      f.dispose();
-    }
-  });
+      try {
+        const head = f.holdHead();
+        const play = f.local.playEpisode(podcastEpisode, show, undefined, true);
+        await settled();
+        f.clock.tick(150);
+        (await head).reply(
+          undefined,
+          direct
+            ? { 'Accept-Ranges': 'bytes' }
+            : { 'X-Content-Duration': '90' },
+        );
+        await play;
+        if (paused) await f.target.command('pause');
+        await f.target.seek(12750);
+        assertEquals(f.progressWrites.at(-1)?.body, {
+          positionMs: direct ? 12750 : 12000,
+        });
+        const writes = f.progressWrites.length;
+        f.local.reset();
+        f.clock.tick(30000);
+        assertEquals(f.progressWrites.length, writes);
+      } finally {
+        f.dispose();
+      }
+    });
+  }
 }
 
 Deno.test('a browser autoplay refusal explains how to start the ready episode', () => {

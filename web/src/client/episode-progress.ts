@@ -16,6 +16,7 @@ interface Fact {
   failed: boolean;
   observedAt: number;
   place: Pick<PodcastProgress, 'positionMs' | 'isPlayed'>;
+  authority: 'pending-position' | 'explicit-mark' | 'server';
   receipt?: {
     resolve(progress: PodcastProgress): void;
     reject(error: unknown): void;
@@ -141,12 +142,16 @@ export function createEpisodeProgress(ports: {
         if (!currentValidation() || !fact.failed) return;
         fact.failed = false;
         waiting.set(fact.id, fact);
-        drain();
       } catch {
         // A failed read supplies no freshness knowledge and admits no retry.
+        if (currentValidation()) {
+          fact.failed = true;
+          if (waiting.get(fact.id) === fact) waiting.delete(fact.id);
+        }
       } finally {
         if (validations.get(fact.id) === operation) {
           validations.delete(fact.id);
+          drain();
         }
       }
     }
@@ -172,6 +177,7 @@ export function createEpisodeProgress(ports: {
   function localPosition(fact: Fact, durationMs: number | null) {
     if (fact.place.isPlayed) return 0;
     const position = fact.place.positionMs;
+    if (fact.authority !== 'pending-position') return position;
     return durationMs &&
         durationMs - position <= Math.min(60000, durationMs * 0.05)
       ? 0
@@ -202,7 +208,10 @@ export function createEpisodeProgress(ports: {
       // receipt establishes a server-time floor for the newer local fact.
       const newer = latest.get(fact.id);
       if (newer) newer.floor = Math.max(newer.floor, data.progress.changedAtMs);
-      if (newer === fact) fact.place = data.progress;
+      if (newer === fact) {
+        fact.place = data.progress;
+        fact.authority = 'server';
+      }
       ports.publish?.(fact.id, data.progress);
       settleReceipt(fact, { progress: data.progress });
     } catch (error) {
@@ -217,9 +226,12 @@ export function createEpisodeProgress(ports: {
       submitted.delete(fact);
     }
   }
+  function eligible(fact: Fact) {
+    return !fact.failed && !validations.has(fact.id);
+  }
   function drain() {
     if (!available() || inflight) return;
-    const fact = waiting.values().next().value as Fact | undefined;
+    const fact = [...waiting.values()].find(eligible);
     if (!fact) return;
     waiting.delete(fact.id);
     if (!applies(fact)) {
@@ -256,6 +268,7 @@ export function createEpisodeProgress(ports: {
       ),
       failed: false,
       observedAt: -Infinity,
+      authority: 'isPlayed' in body ? 'explicit-mark' : 'pending-position',
       place: place ??
         ('positionMs' in body
           ? { positionMs: body.positionMs, isPlayed: false }
@@ -351,7 +364,7 @@ export function createEpisodeProgress(ports: {
         at === lifetime && generation === ports.api.generation;
     }
     function checkpoint(keepalive = false, defer = false) {
-      if (!owns()) return;
+      if (!owns() || (!playing && !sought)) return;
       const value = currentPosition();
       if (value === saved && !sought) return;
       saved = value;
@@ -370,10 +383,10 @@ export function createEpisodeProgress(ports: {
     }
     function pause() {
       if (!owns()) return;
+      checkpoint();
       playing = false;
       cancelTimer?.();
       cancelTimer = undefined;
-      checkpoint();
     }
     return {
       playing() {
@@ -388,6 +401,7 @@ export function createEpisodeProgress(ports: {
       seek(_value) {
         if (!owns()) return;
         sought = true;
+        checkpoint();
       },
       takeover() {
         if (!owns()) return;
@@ -434,14 +448,23 @@ export function createEpisodeProgress(ports: {
       if (!available()) return;
       current?.checkpoint(true, true);
       current = undefined;
+      // Cancelling a check supplies no freshness knowledge. Select the close
+      // flush under the same admission contract before clearing validations.
+      const batch = [...waiting.values()].filter(eligible);
       closed = true;
+      for (const fact of latest.values()) {
+        if (!submitted.has(fact) && !batch.includes(fact)) {
+          settleReceipt(fact, {
+            error: new DOMException('Session changed', 'AbortError'),
+          });
+        }
+      }
       for (const operation of validations.values()) {
         operation.controller.abort();
       }
       validations.clear();
       cancelTimer?.();
       cancelTimer = undefined;
-      const batch = [...waiting.values()];
       waiting.clear();
       for (const fact of batch) void submit(fact, true);
     },
