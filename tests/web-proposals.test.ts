@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import {
   coverFilesText,
+  coverForecastText,
   createAdminProposals,
   type Proposal,
 } from '../web/src/client/admin-proposals.ts';
@@ -916,4 +917,24 @@ Deno.test('proposals: a fix that its file cannot take can only be dismissed', ()
     proposalError(new ApiError(409, { code: 'file_refused', message: 'Why' })),
     'Why',
   );
+});
+
+Deno.test('proposals: a cover tells before Accept which songs it cannot reach', () => {
+  const song = { songId: 's', title: 'Song', code: 'ape_tag', message: 'Why' };
+  const text = (songCount: number, refused: number) =>
+    coverForecastText({
+      imageExt: 'png',
+      forecast: { songCount, refused: Array(refused).fill(song) },
+    });
+  assertEquals(
+    text(2, 2),
+    'This cover can be saved as cover.png, but not into the files.',
+  );
+  assertEquals(
+    text(12, 2),
+    "2 of 12 songs can't be changed. The others get this cover, and it is saved as cover.png.",
+  );
+  assertEquals(text(12, 0), null);
+  // Older servers don't tell.
+  assertEquals(coverForecastText({ imageExt: 'png' }), null);
 });

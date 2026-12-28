@@ -3207,6 +3207,10 @@ type Proposal = {
     waitingCount: number;
   } | null;
   refusal: { code: string; message: string } | null;
+  forecast: {
+    songCount: number;
+    refused: { songId: string; title: string; code: string; message: string }[];
+  } | null;
 };
 ```
 
@@ -3250,7 +3254,13 @@ looks for fixes, a file whose tags are not built in an ordinary way is tried
 with the writer itself, on a private copy in the data directory, and the answer
 is kept until the file or the writer changes. Accepting such a fix returns 409
 `file_refused`. `refusal` is `null` when nothing speaks against the change, and
-also when nobody could find out; then the save decides. No change to a field outside the selection is authorized.
+also when nobody could find out; then the save decides.
+
+Reading one open album cover or lyrics proposal starts the same check for its
+files, behind the answer. News is announced with a `proposals` event for its ID.
+For lyrics it is in `refusal`. For a cover, `forecast` names the songs that would
+keep their own picture; the folder's `cover.*` and the other songs still get the
+cover. `forecast` is `null` in lists, and when no such song is known. No change to a field outside the selection is authorized.
 
 Ordinary library titles retain capitalization, quotes, dots, numeric hashes,
 full-width punctuation, meaningful joiners and variation selectors. Broader

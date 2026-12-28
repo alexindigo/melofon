@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import {
   coverFilesText,
+  coverForecastText,
   type Proposal,
   proposalKind,
   proposalLyrics,
@@ -344,6 +345,7 @@ function ProposalDecision(props: {
       props.proposal.state === 'accepted' &&
         props.proposal.publication?.state === 'failed'
     );
+  const canAccept = () => canDecide() && !props.proposal.refusal;
   const disabled = () => action.busy() || props.pending || props.refreshing;
   function decide(decision: 'accept' | 'reject') {
     void action.run(
@@ -356,7 +358,7 @@ function ProposalDecision(props: {
       <Show when={variants().length > 0}>
         <fieldset
           class='proposal-variants'
-          disabled={disabled() || !canDecide()}
+          disabled={disabled() || !canAccept()}
         >
           <legend>Lyrics variants</legend>
           <For each={variants()}>
@@ -383,16 +385,26 @@ function ProposalDecision(props: {
           </For>
         </fieldset>
       </Show>
+      <Show when={canDecide() && props.proposal.refusal}>
+        {(refusal) => (
+          <p role='status' class='settings-notice'>
+            These lyrics can't be saved into the song's file.{' '}
+            {refusal().message}
+          </p>
+        )}
+      </Show>
       <Show when={canDecide()}>
         <div class='settings-action-row'>
-          <Button
-            variant='primary'
-            disabled={disabled() ||
-              (props.proposal.kind === 'lyrics' && !selected().length)}
-            onClick={() => decide('accept')}
-          >
-            Accept proposal
-          </Button>
+          <Show when={canAccept()}>
+            <Button
+              variant='primary'
+              disabled={disabled() ||
+                (props.proposal.kind === 'lyrics' && !selected().length)}
+              onClick={() => decide('accept')}
+            >
+              Accept proposal
+            </Button>
+          </Show>
           <Button
             class='settings-danger'
             disabled={disabled()}
@@ -431,13 +443,16 @@ function LoadingProposalImage(props: { url: string; alt: string }) {
   );
 }
 
-function CoverFiles(props: { files: ProposalFiles }) {
+/** Songs that keep their own picture, each with the reason. */
+function CoverFiles(
+  props: { text: string; refused: ProposalFiles['refused'] },
+) {
   return (
     <div class='proposal-files'>
-      <p role='status'>{coverFilesText(props.files)}</p>
-      <Show when={props.files.refused.length}>
+      <p role='status'>{props.text}</p>
+      <Show when={props.refused.length}>
         <ul class='settings-list'>
-          <For each={props.files.refused}>
+          <For each={props.refused}>
             {(song) => (
               <li>
                 <strong>{song.title}</strong>
@@ -557,7 +572,23 @@ function ProposalDetail(
                   message={proposal().publication?.error?.message}
                 />
                 <Show when={proposal().files}>
-                  {(files) => <CoverFiles files={files()} />}
+                  {(files) => (
+                    <CoverFiles
+                      text={coverFilesText(files())}
+                      refused={files().refused}
+                    />
+                  )}
+                </Show>
+                <Show
+                  when={proposal().state === 'open' &&
+                    coverForecastText(proposal())}
+                >
+                  {(text) => (
+                    <CoverFiles
+                      text={text()}
+                      refused={proposal().forecast!.refused}
+                    />
+                  )}
                 </Show>
                 <dl class='settings-metrics'>
                   <div>

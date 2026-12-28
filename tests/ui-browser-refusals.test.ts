@@ -1,7 +1,7 @@
 import { assertEquals } from '@std/assert';
 import { Buffer } from 'node:buffer';
 import { createLibraries } from '../src/libraries.ts';
-import { writeCandidateImage } from '../src/images.ts';
+import { imageHash, writeCandidateImage } from '../src/images.ts';
 import { startServer } from '../src/server.ts';
 import { openStore } from '../src/store/index.ts';
 import {
@@ -150,6 +150,31 @@ Deno.test({
       origin: 'https://covers.example.invalid/1',
     }]);
 
+    const low = (await store.catalog.scanFilesSnapshot())
+      .find(({ path }) => path === `${album}/2.mp3`)!;
+    const [lyrics] = await store.candidates.addCandidates([{
+      entityType: 'song',
+      entityId: low.id,
+      kind: 'lyrics',
+      source: 'fixture',
+      confidence: 'strong',
+      imageHash: await imageHash(Buffer.from('Down by the quiet water')),
+      imageExt: 'lyrics',
+      libraryId: library.id,
+      origin: 'https://lyrics.example.invalid/1',
+      details: {
+        lyrics: {
+          origin: 'online',
+          entry: {
+            language: 'eng',
+            kind: 'main',
+            synced: false,
+            lines: [{ text: 'Down by the quiet water' }],
+          },
+        },
+      },
+    }]);
+
     const web = browser = await chromium();
     await web.send('Page.navigate', {
       url: `${origin}/music/#/settings/proposals?filter=tags`,
@@ -181,6 +206,12 @@ Deno.test({
     await web.send('Page.navigate', {
       url: `${origin}/music/#/settings/proposals/${cover.id}`,
     });
+    await see(
+      web,
+      '.proposal-files',
+      "1 of 3 songs can't be changed. The others get this cover, and it is saved as cover.png.",
+    );
+    await see(web, '.proposal-files li', 'The Paper Lanterns - Low Tide');
     await press(web, 'Accept proposal');
     await see(
       web,
@@ -194,6 +225,23 @@ Deno.test({
       'It has an APE tag that saving would alter.',
     );
     assertEquals(await Deno.readFile(`${album}/cover.png`), PNG);
+
+    // Lyrics for the song that can't be changed: shown, but nothing to accept.
+    await web.send('Page.navigate', {
+      url: `${origin}/music/#/settings/proposals/${lyrics.id}`,
+    });
+    await see(
+      web,
+      '[aria-label="Proposal details"]',
+      "These lyrics can't be saved into the song's file. It has an APE tag that saving would alter.",
+    );
+    assertEquals(
+      await web.evaluate(
+        `[...document.querySelectorAll('[aria-label="Proposal details"] button')]
+          .map(el => el.textContent.trim())`,
+      ),
+      ['Reject proposal'],
+    );
     assertEquals(web.exceptions, []);
   } finally {
     await cleanupBrowserFixture(

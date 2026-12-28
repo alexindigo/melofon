@@ -109,5 +109,6 @@ export async function proposalPayload(
     publication: proposal.publication,
     files: proposal.files,
     refusal: proposal.refusal,
+    forecast: proposal.forecast ?? null,
   };
 }

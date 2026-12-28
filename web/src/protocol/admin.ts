@@ -232,6 +232,10 @@ export interface Proposal {
   /** Why the song's file can't take an open proposal, if that is known.
    * Absent on servers without proposal-refusals. */
   refusal?: { code: string; message: string } | null;
+  /** Songs that can't take an open album cover, as far as anybody knows. Only
+   * in the detail of one proposal, null when there are none.
+   * Absent on servers without proposal-refusals. */
+  forecast?: Pick<ProposalFiles, 'songCount' | 'refused'> | null;
 }
 
 export type TagField =

@@ -70,6 +70,19 @@ export function coverFilesText(files: ProposalFiles): string {
   ].join(', ') + '.';
 }
 
+/** What accepting a cover would leave undone. */
+export function coverForecastText(
+  proposal: Pick<Proposal, 'imageExt' | 'forecast'>,
+): string | null {
+  const { forecast, imageExt } = proposal;
+  if (!forecast?.refused.length) return null;
+  const refused = forecast.refused.length;
+  if (refused === forecast.songCount) {
+    return `This cover can be saved as cover.${imageExt}, but not into the files.`;
+  }
+  return `${refused} of ${forecast.songCount} songs can't be changed. The others get this cover, and it is saved as cover.${imageExt}.`;
+}
+
 /** Servers that lack the proposals right gate proposals on plugins. */
 export function proposalsRight(account: Me | null): ApiRight {
   return hasRight(account, 'admin.proposals')

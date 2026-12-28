@@ -56,6 +56,11 @@ export interface Proposal {
     waitingCount: number;
   } | null;
   refusal: { code: string; message: string } | null;
+  /** Only where one proposal is viewed. */
+  forecast?: {
+    songCount: number;
+    refused: { songId: string; title: string; code: string; message: string }[];
+  } | null;
 }
 export type ProposalFilters =
   & Partial<Pick<Proposal, 'state' | 'kind' | 'entityType' | 'entityId'>>
@@ -438,6 +443,7 @@ export interface HatContext {
     decisions: {
       page(options: PageWindow & ProposalFilters): Promise<PageRows<Proposal>>;
       get(id: string): Promise<Proposal>;
+      view(id: string): Promise<Proposal>;
       hasImage(proposal: Proposal): Promise<boolean>;
       openImage(proposal: Proposal): Promise<
         { file: Deno.FsFile; size: number; contentType: string } | null

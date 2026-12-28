@@ -21,6 +21,7 @@ import {
   TagFixSelectionError,
 } from './field-fixes.ts';
 import type { TextField } from './cleanup-rules.ts';
+import type { CoverForecast, ProposalCheck } from './proposal-check.ts';
 import { knownAnswer, savedFile } from './save-check.ts';
 import { fieldsChange, SaveRefusedError } from './tag-refusal.ts';
 
@@ -32,7 +33,11 @@ function isImageUnavailable(error: unknown): boolean {
 
 export function createDecisions(
   store: Store,
-  options: { dataDir?: string; notify?: Notify } = {},
+  options: {
+    dataDir?: string;
+    notify?: Notify;
+    check?: Pick<ProposalCheck, 'look'>;
+  } = {},
 ) {
   const log = scopedLog('decisions');
 
@@ -131,6 +136,13 @@ export function createDecisions(
 
   return {
     get: getProposal,
+    /** For somebody who is about to decide: also what saving would do. */
+    async view(
+      id: string,
+    ): Promise<CandidateWithPublication & { forecast: CoverForecast | null }> {
+      const proposal = await getProposal(id);
+      return { ...proposal, forecast: options.check?.look(proposal) ?? null };
+    },
     hasImage,
     openImage,
     page(options: Parameters<Store['candidates']['page']>[0]) {

@@ -235,6 +235,7 @@ Deno.test('API proposals: lists newest first with stable ties and totals indepen
         publication: noPublication,
         files: null,
         refusal: null,
+        forecast: null,
       }],
       offset: 1,
       limit: 1,
@@ -256,6 +257,7 @@ Deno.test('API proposals: lists newest first with stable ties and totals indepen
         publication: noPublication,
         files: null,
         refusal: null,
+        forecast: null,
       },
     });
     for (
