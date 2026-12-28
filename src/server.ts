@@ -27,6 +27,7 @@ import { createPlaybackSource } from './playback-source.ts';
 import { createShares } from './shares.ts';
 import { createPodcasts } from './podcasts.ts';
 import { createPodcastProgress } from './podcast-progress.ts';
+import { createPodcastReports } from './podcast-reports.ts';
 import { createNetwork } from './lookups/net.ts';
 import { createClientQueue } from './clientqueue.ts';
 import { createBookmarks } from './bookmarks.ts';
@@ -338,6 +339,13 @@ async function startServerRuntime(
     getEpisode: podcasts.queueFacts,
   });
   const nowPlaying = createNowPlaying(store, { state });
+  const podcastReports = createPodcastReports({
+    progress: podcastProgress,
+    sessions: authentication.sessions,
+    notify,
+    state,
+  });
+  own('podcast reports', () => podcastReports.close(), 20, 'finishes');
   const speakers = createSpeakers({
     outputs,
     state,
@@ -591,6 +599,7 @@ async function startServerRuntime(
     clientQueue: createClientQueue(store, notify),
     podcastProgress,
     bookmarks: createBookmarks(store, notify),
+    podcastReports,
     nowPlaying,
     playback,
     players,

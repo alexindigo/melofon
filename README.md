@@ -1232,6 +1232,32 @@ safe-only limit. OwnTone signed values, paging `-1` sentinel and first-valid
 absolute/relative command precedence remain in place. Fractional bookmark/client
 queue positions and scrobble seconds retain their separate number contracts.
 
+## OpenSubsonic podcast places
+
+An episode has one ID for both its details and audio (`streamId` equals `id`).
+Released `stream-episode-...` IDs remain readable by app audio, download, cover,
+detail, bookmark and podcast-report routes. Native episode resources stay strict.
+
+Episode bookmarks are the caller's shared podcast place, also used by the web
+app and household players. `createBookmark` saves milliseconds without a comment.
+`getBookmarks` lists started, unplayed episodes with a downloaded copy; removing
+the copy hides the bookmark without losing the place. All three episode reads
+include `bookmarkPosition` for positive unplayed progress, without song play
+counts or played dates. Personal responses are private and not cached.
+
+`deleteBookmark` marks an existing place played while retaining its position.
+Missing places and already-played ones are unchanged. Play then starts at zero;
+the web app's "Mark as not played" restores the retained place.
+Podcast `reportPlayback` saves moved playing, paused and stopped positions;
+starting participates in duplicate detection but saves nothing. Identical
+positions from the same person, app and episode do not overwrite a newer place.
+`ignoreScrobble=true` saves nothing, stopped alone does not mean played, and
+episode scrobbles remain successful no-ops. Old hidden bookmark rows are not
+imported. Saved app queues and episode listening history are not supported.
+
+Tempus, DSub and Ultrasonic request sequences are tested against pinned upstream
+source, not against apps running on phones.
+
 ## OpenSubsonic browsing
 
 Every advertised artist ID resolves in `getArtist` and `getMusicDirectory`,

@@ -77,6 +77,7 @@ export interface HatContext {
       get(key: string): Promise<string | null>;
     };
     user: {
+      idForName(username: string): Promise<string | null>;
       get(
         caller: string,
         username: string,
@@ -351,6 +352,36 @@ export interface HatContext {
       download(id: string): Promise<PodcastEpisodeRow | null>;
       deleteChannel(id: string): Promise<boolean>;
       deleteEpisode(id: string): Promise<boolean>;
+    };
+    podcastProgress: {
+      getMany(
+        userId: string,
+        episodeIds: string[],
+      ): Promise<Record<string, EpisodePlace>>;
+      started(
+        userId: string,
+      ): Promise<(EpisodePlace & { episodeId: string })[]>;
+      patch(
+        userId: string,
+        episodeId: string,
+        patch: { positionMs: number },
+      ): Promise<EpisodePlace | null>;
+      markPlayed(
+        userId: string,
+        episodeId: string,
+      ): Promise<EpisodePlace | null>;
+    };
+    podcastReports: {
+      report(input: {
+        userId: string;
+        client: string;
+        episodeId: string;
+        state: 'starting' | 'playing' | 'paused' | 'stopped';
+        positionMs: number;
+        durationMs: number | null;
+        playbackRate: number;
+        ignoreScrobble: boolean;
+      }): Promise<void>;
     };
     clientQueue: {
       get(username: string): Promise<PlayQueueRow | null>;
@@ -724,6 +755,12 @@ export interface PlayRow {
 export interface UserProfile {
   username: string;
   role: 'admin' | 'user';
+}
+
+export interface EpisodePlace {
+  positionMs: number;
+  isPlayed: boolean;
+  changedAtMs: number;
 }
 
 export interface PlaylistRow {

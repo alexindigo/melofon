@@ -19,6 +19,8 @@ import { createShares } from '../src/shares.ts';
 import { loadLayers } from '../src/layers.ts';
 import { createHatData } from '../src/hat-data.ts';
 import { facade } from '../src/facade.ts';
+import { createPodcastProgress } from '../src/podcast-progress.ts';
+import { createNotify } from '../src/notify.ts';
 
 interface Episode {
   id: string;
@@ -26,6 +28,7 @@ interface Episode {
   isDir: boolean;
   title: string;
   album?: string;
+  artist?: string;
   type: string;
   status: string;
   description?: string;
@@ -133,6 +136,7 @@ async function setup() {
     },
   };
   const library = createLibrary(store);
+  const podcastProgress = createPodcastProgress(store, createNotify());
   const playlists = createPlaylists(store);
   const app = facade(
     await pathfinder({ roots: ['core/'], app: { store, cfg } }),
@@ -146,6 +150,7 @@ async function setup() {
         shares: createShares(store, state, library, playlists),
         libraries: createLibraries(store),
         podcasts: tracked,
+        podcastProgress,
         user: createUserService(store, cfg),
         stream: createStream(
           media,
@@ -275,6 +280,7 @@ async function setup() {
       body = xml;
     },
     async close() {
+      await podcastProgress.close();
       await server.shutdown();
       await podcasts.close();
       await feedServer.shutdown();
@@ -318,6 +324,7 @@ Deno.test('podcast HTTP browse: shared channel and Child facts, includeEpisodes,
       isDir: false,
       title: 'Episode 2 & "Friends"',
       album: channel.title,
+      artist: channel.title,
       type: 'podcast',
       duration: 123,
       coverArt: channel.id,
@@ -486,6 +493,51 @@ Deno.test('podcast HTTP download lifecycle: completed streamId, decodable stream
       assertEquals(await s.channels(), []);
       assertEquals((await s.json('getPodcastEpisode', { id })).error.code, 70);
     }
+  } finally {
+    await s.close();
+  }
+});
+
+Deno.test('podcast HTTP one episode identity retains old audio, detail and cover aliases', async () => {
+  const s = await setup();
+  try {
+    await s.create();
+    const [channel] = await s.channels();
+    const id = channel.episode![0].id;
+    const old = `stream-${id}`;
+    await s.ok('downloadPodcastEpisode', { id }, false, 'admin');
+    await s.podcasts.idle();
+    const episode = await s.episode(id);
+    assertEquals(episode.streamId, id);
+    assertEquals(await s.episode(old), episode);
+    for (const post of [false, true]) {
+      for (const mediaId of [id, old]) {
+        for (const op of ['stream', 'download']) {
+          const response = await s.request(
+            op,
+            { id: mediaId, format: 'raw' },
+            post,
+          );
+          assertEquals(response.status, 200);
+          assertEquals(new Uint8Array(await response.arrayBuffer()), s.audio);
+        }
+        const cover = await s.request('getCoverArt', { id: mediaId }, post);
+        assertEquals(cover.status, 200);
+        assertEquals(new Uint8Array(await cover.arrayBuffer()), s.image);
+      }
+    }
+    // File identity is not a catalogue/listening target in either form.
+    const files = createFileSource(createLibrary(s.store), s.podcasts);
+    for (const mediaId of [id, old]) {
+      const file = await files(mediaId);
+      assert(file);
+      assertEquals(file.trackId, undefined);
+      await file.release?.();
+    }
+    assertEquals(
+      (await s.ok('getNewestPodcasts')).newestPodcasts.episode[0].streamId,
+      id,
+    );
   } finally {
     await s.close();
   }
