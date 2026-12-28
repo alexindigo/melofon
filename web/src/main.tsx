@@ -15,6 +15,8 @@ import { createCatalog, type LibraryScope } from './client/catalog.ts';
 import { createLyrics } from './client/lyrics.ts';
 import { createLocalPlayer } from './client/local-player.ts';
 import { createEpisodePlayback } from './client/episode-playback.ts';
+import { createEpisodeProgress } from './client/episode-progress.ts';
+import { createEpisodeActions } from './client/episode-actions.ts';
 import { createDownloads } from './client/downloads.ts';
 import { createShares } from './client/shares.ts';
 import { localQueueReferences } from './client/local-queue-references.ts';
@@ -197,6 +199,7 @@ function mountApp(): void {
       playlists.reset();
       podcasts.reset();
       episodePlayback.reset();
+      episodeActions.reset();
       radio.reset();
       shares.reset();
       players.reset();
@@ -271,6 +274,7 @@ function mountApp(): void {
     factory: solidState,
     server: () => session.state.server,
     account: () => session.state.me,
+    onProgress: (id, progress) => episodeProgress.observe(id, progress),
   });
   const downloadAccess = {
     server: () => session.state.server,
@@ -326,6 +330,18 @@ function mountApp(): void {
     release: (): void => local.releaseVideo(),
     factory: solidState,
   });
+  const episodeProgress = createEpisodeProgress({
+    api,
+    clock,
+    events,
+    read: podcasts.episode,
+    revalidate: podcasts.revalidateEpisode,
+    publish: podcasts.publishProgress,
+    enabled: () => hasFeature(session.state.server, 'podcast-progress'),
+    active: () =>
+      session.state.status === 'signed-in' && !session.state.isSigningOut,
+    clockOffsetMs: () => session.state.clockOffsetMs,
+  });
   const local = createLocalPlayer({
     api,
     clock,
@@ -335,6 +351,7 @@ function mountApp(): void {
     factory: solidState,
     saved: createSavedQueue({ api, events, factory: solidState }),
     reporter,
+    progress: episodeProgress,
     onVideoLost: () => videoPlayer.suspend(true),
     channel: openPlaybackChannel,
     tabId: [...crypto.getRandomValues(new Uint32Array(4))].join('-'),
@@ -356,20 +373,29 @@ function mountApp(): void {
     reportError,
     read: podcasts.episode,
     download: (id, signal) => podcasts.download(id, true, signal),
+    remove: (id, signal) => podcasts.download(id, false, signal),
     capture() {
       const target = playback();
       if (!target.state.selectedId) return null;
       if (target.kind === 'local') {
         return {
           id: target.state.selectedId,
-          play: (episode, podcast, signal) =>
-            local.playEpisode(episode, podcast, signal),
+          play: (episode, podcast, signal, fresh) =>
+            local.playEpisode(episode, podcast, signal, fresh),
+          startOver: local.startOverEpisode,
         };
       }
       const enqueue = target.captureQueueTarget();
+      const restart = players.captureEpisodeTarget((episode) =>
+        episodeProgress.mutate(episode, { positionMs: 0 })
+      );
       return enqueue
         ? {
           id: target.state.selectedId,
+          startOver: restart
+            ? (episode, _podcast, signal, ready) =>
+              restart(episode, signal, ready)
+            : undefined,
           play: (episode, _podcast, signal) =>
             enqueue([{ kind: 'episode', id: episode.id }], {
               where: 'next',
@@ -379,6 +405,12 @@ function mountApp(): void {
         : null;
     },
   });
+  const episodeActions = createEpisodeActions({
+    available: () => podcasts.canProgress() && !session.state.isSigningOut,
+    write: episodeProgress.mutate,
+    startOver: episodePlayback.startOver,
+    reportError,
+  });
   const mediaSession = createMediaSession(navigator.mediaSession, {
     command: (command) => void local.target.command(command).catch(reportError),
     seek: (position) => void local.target.seek(position).catch(reportError),
@@ -387,8 +419,12 @@ function mountApp(): void {
   local.subscribe(({ player }) => mediaSession(player, local.artwork()));
   addEventListener('pagehide', () => {
     episodePlayback.reset();
+    episodeActions.reset();
     videoPlayer.suspend(true);
     void local.pageHide();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') local.pageHidden();
   });
   const playback = () =>
     playbackKind() === 'local' ? local.target : householdTarget;
@@ -437,6 +473,10 @@ function mountApp(): void {
   }
   router.subscribe(updateTitle);
   session.subscribe(function updateScreen(state) {
+    if (state.isSigningOut) {
+      episodeProgress.reset();
+      episodeActions.reset();
+    }
     if (state.status === 'signed-in') {
       randomSeed ||= String(clock.now());
       signIn.reset();
@@ -488,6 +528,7 @@ function mountApp(): void {
       playlists,
       podcasts,
       episodePlayback,
+      episodeActions,
       radio,
       downloads,
       shares,
@@ -501,6 +542,7 @@ function mountApp(): void {
       localPlayback: local.target,
       playStation: local.playStation,
       selectPlayback(target, id) {
+        episodeActions.reset();
         if (target === 'household' && id) players.select(id);
         setPlaybackKind(target);
       },

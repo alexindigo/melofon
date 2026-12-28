@@ -144,6 +144,10 @@ let sessionSeq = 0;
 export function startFakeRaop(
   opts: {
     bindAddress?: string;
+    /** A returning speaker keeps its port. Defaults to a free one. */
+    port?: number;
+    /** Every received audio payload, without retaining any of them. */
+    onAudio?: (payload: Uint8Array, sdp: string) => void;
     recordDelayMs?: number;
     beforeRecordReply?: () => Promise<void>;
     teardownDelayMs?: number;
@@ -183,7 +187,10 @@ export function startFakeRaop(
   const realm = opts.digest?.realm ?? 'Fake RAOP';
   if (/[\r\n"\\]/.test(realm)) throw new Error('invalid fake digest realm');
 
-  const tcp = Deno.listen({ hostname: bindAddress, port: 0 });
+  const tcp = Deno.listen({
+    hostname: bindAddress,
+    port: opts.port ?? 0,
+  });
   const port = (tcp.addr as Deno.NetAddr).port;
 
   const respond = async (conn: Deno.TcpConn) => {
@@ -304,6 +311,7 @@ export function startFakeRaop(
       if (msg.length < 12 || (msg[1] & 0x7f) !== 96) return;
       recordPeer(session.rtpSenders, peer, atMs);
       session.audioPackets++;
+      opts.onAudio?.(msg.subarray(12), session.sdp);
       if (opts.recoverAudioGaps && recording) {
         const sequence = msg[2] << 8 | msg[3];
         const gap = nextAudioSequence === undefined

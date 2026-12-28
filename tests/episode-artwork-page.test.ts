@@ -16,12 +16,15 @@ Deno.test('episode queue covers join the reply artwork page, including repeated 
     app: {
       publicAddress: { prefix: () => Promise.resolve('/music') },
       artwork: {
-        describePage(refs: ArtworkRef[]) {
+        lastKnown(refs: ArtworkRef[]) {
           pages.push(refs);
           return Promise.resolve(refs.map(() => ({ kind: 'missing' })));
         },
         describe() {
           throw new Error('queue artwork must use its page');
+        },
+        describePage() {
+          throw new Error('native playback must use the core-held view');
         },
       },
     },

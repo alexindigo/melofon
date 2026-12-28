@@ -29,6 +29,9 @@ import type { Store } from './store/index.ts';
 import type { ArtworkPreview } from './store/artwork.ts';
 import type { createRadio } from './radio.ts';
 import { createRadioArtwork, RADIO_TILE_REVISION } from './radio-artwork.ts';
+import { type ArtworkQueue, createArtworkViews } from './artwork-views.ts';
+import type { Notify } from './notify.ts';
+import { scopedLog } from './logging.ts';
 
 export type ArtworkRef = {
   kind: 'song' | 'album' | 'artist' | 'playlist' | 'podcast' | 'radio';
@@ -115,6 +118,12 @@ export interface ArtworkService {
     refs: readonly ArtworkRef[],
     options?: Pick<Options, 'username'>,
   ): Promise<ArtworkDescription[]>;
+  /** Native playback only: copied queue-held facts, with a coalesced recheck. */
+  lastKnown(refs: readonly ArtworkRef[]): Promise<ArtworkDescription[]>;
+  followQueues(readQueues: () => readonly ArtworkQueue[], notify: Notify): void;
+  /** Lifecycle/test synchronization, never a request's freshness barrier. */
+  idle(): Promise<void>;
+  close(): Promise<void>;
   /** First-frame aspect fit, no upscale; never encoded bytes or a stand-in tile. */
   pixels(
     ref: ArtworkRef,
@@ -698,6 +707,19 @@ export function createArtwork(library: Library, options: {
       response: response(source),
     };
   }
+  let viewNotify: Notify | undefined;
+  const views = createArtworkViews({
+    describePage,
+    changed(ids) {
+      const players = ids.map(String);
+      viewNotify?.emit(
+        ['queue', 'player', 'nowPlaying'],
+        { queue: players, player: players },
+        'all',
+      );
+    },
+    log: scopedLog('artwork'),
+  });
   return {
     async cachedCover(ref) {
       const maxBytes = await artworkSourceMaxBytes(options.state);
@@ -733,6 +755,13 @@ export function createArtwork(library: Library, options: {
       await snapshot(ref, opts, await policy()),
     describe,
     describePage,
+    lastKnown: views.lastKnown,
+    followQueues(readQueues, notify) {
+      viewNotify = notify;
+      views.followQueues(readQueues, notify);
+    },
+    idle: views.idle,
+    close: views.close,
     async pixels(ref, opts) {
       const rules = await policy();
       const selected = await snapshot(ref, opts, rules);

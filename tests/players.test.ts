@@ -1897,6 +1897,43 @@ async function ownToneVolumes() {
   };
 }
 
+Deno.test('OwnTone status and output volume retain one default player across position adoption', async () => {
+  const t = await ownToneVolumes();
+  const home = t.h.players.get(1);
+  const snapshot = home.playerSnapshot;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let answer: ReturnType<typeof t.read> | undefined;
+  try {
+    await home.setRepeat('all');
+    await t.h.players.get(2).setRepeat('single');
+    home.playerSnapshot = async () => {
+      const view = snapshot();
+      entered.resolve();
+      await release.promise;
+      return await view;
+    };
+    answer = t.read('/player');
+    await entered.promise;
+    await t.h.players.setDefault(2);
+    release.resolve();
+    const body = await answer;
+    assertEquals(body.repeat, 'all');
+    assertEquals(
+      body.volume,
+      40,
+      'the pending Home answer cannot borrow Kitchen volume',
+    );
+    const next = await t.read('/player');
+    assertEquals([next.repeat, next.volume], ['single', 90]);
+  } finally {
+    release.resolve();
+    home.playerSnapshot = snapshot;
+    await answer?.catch(() => {});
+    await t.close();
+  }
+});
+
 Deno.test('OwnTone volume and output selection answer while COMMIT is held', async () => {
   const t = await ownToneVolumes();
   const { h, f, put } = t;

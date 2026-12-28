@@ -168,4 +168,12 @@
   .collection-grid > .station-card > .collection-actions {
     justify-content: space-between;
   }
+  @media (width < 768px) {
+    .episode-row > .collection-actions {
+      justify-content: flex-start;
+    }
+    .episode-row > .collection-actions > .secondary-action {
+      padding-inline: var(--space-3);
+    }
+  }
 }
