@@ -966,17 +966,19 @@ export function createPlayback(deps: {
       const current = () => externalCurrent() && command.isCurrent();
       if (!current()) throw cancelled();
       const before = player.queue().items;
-      const candidate = activation?.entry;
+      let candidate = activation?.entry;
       const destinationOwner = selection && !selection.restore
         ? selectionOwner(selection.source)
         : ownerUserId;
+      const personalSelection = selection?.explicitChoice ||
+        activation?.traversal === 'next';
       function isNewOccurrence(
         item: PlannedOccurrence | undefined,
         currentEntryId = player.status().current?.id,
       ) {
         return item && (item.kind === 'new' ||
           item.entryId !== currentEntryId ||
-          selection?.explicitChoice && destinationOwner !== null &&
+          personalSelection && destinationOwner !== null &&
             destinationOwner !== ownerUserId &&
             item.media.reference.kind === 'episode');
       }
@@ -1042,9 +1044,6 @@ export function createPlayback(deps: {
         (deps.resolveQueueReference &&
             resolvesAtActivation(candidate.media.reference) ||
           needsPreparation(candidate.media));
-      const ordered = needsResolution
-        ? activationCandidates(player, activation)
-        : [];
       const pendingBookmark =
         bookmark?.generation === player.status().generation
           ? bookmark.position
@@ -1163,52 +1162,180 @@ export function createPlayback(deps: {
       command.signal.addEventListener('abort', abort, { once: true });
       pendingStart = command;
       if (activation?.traversal === 'entry') pendingEntryStart = command;
-      let preparedSelection:
-        | { entryId: number | undefined; ownerUserId: string | null }
+      const namedCandidates = activation?.traversal === 'entry'
+        ? activationCandidates(player, activation)
+        : undefined;
+      const navigation = activation?.traversal === 'next' ||
+        activation?.traversal === 'previous';
+      const admittedCandidates = navigation
+        ? activationCandidates(player, activation!)
+        : undefined;
+      let originalPreparation:
+        | { occurrence: PlannedOccurrence | undefined }
         | undefined;
+      function requireOriginalPosition(
+        occurrence: PlannedOccurrence | undefined,
+      ) {
+        const entryId = occurrence?.kind === 'existing'
+          ? occurrence.entryId
+          : undefined;
+        const originalIndex = before.findIndex((entry) => entry.id === entryId);
+        const traversal = activation?.traversal;
+        if (
+          traversal !== 'entry' && originalIndex >= 0 &&
+          player.queue().items[originalIndex]?.id !== entryId
+        ) {
+          throw cancelled();
+        }
+      }
+      let preparedSelection:
+        | {
+          entryId: number | undefined;
+          ownerUserId: string | null;
+          candidates: PlannedOccurrence[];
+          exhausted: boolean;
+        }
+        | undefined;
+      function currentActivation() {
+        const traversal = activation?.traversal;
+        if (traversal === 'next' || traversal === 'previous') {
+          return existingActivation(
+            player.queue().items,
+            player.traversalIndex(traversal),
+            { traversal, direction: activation?.direction },
+          );
+        }
+        if (traversal === 'entry' && activation?.entry?.kind === 'existing') {
+          requireEntry(activation.entry.entryId);
+          const byId = new Map(
+            player.queue().items.map(({ id, ...media }) => [
+              id,
+              { kind: 'existing' as const, entryId: id, media },
+            ]),
+          );
+          // A named choice retains its admitted fallback order across moves
+          // and repeated passes. Only its source facts are refreshed by id.
+          const items = namedCandidates!.flatMap<PlannedOccurrence>((item) => {
+            if (item.kind === 'new') return [item];
+            const live = byId.get(item.entryId);
+            return live ? [live] : [];
+          });
+          return { ...activation, entry: items[0], items };
+        }
+        // Additions, removals and restores own their prospective queue.
+        return activation;
+      }
+      function preparationCandidates(plan: ActivationPlan | undefined) {
+        if (!plan) return [];
+        return plan.traversal === 'entry'
+          ? plan.items
+          : activationCandidates(player, plan);
+      }
+      function samePreparationInput(
+        prepared: PlannedOccurrence,
+        live: PlannedOccurrence | undefined,
+      ) {
+        return live && prepared.kind === live.kind &&
+          (prepared.kind === 'existing'
+            ? live.kind === 'existing' && prepared.entryId === live.entryId
+            : live.kind === 'new' && prepared.offset === live.offset) &&
+          prepared.media.reference === live.media.reference &&
+          prepared.media.facts === live.media.facts;
+      }
       function selectionIsPrepared() {
-        return !selection?.explicitChoice || preparedSelection &&
-            preparedSelection.entryId === player.status().current?.id &&
-            preparedSelection.ownerUserId === ownerUserId;
+        if (!preparedSelection) return false;
+        if (activation?.traversal === 'entry' && !preparedSelection.exhausted) {
+          const destination = preparedSelection.candidates.at(-1);
+          // A named choice may fall forward to playable media, but losing that
+          // prepared occurrence is still a missing-entry outcome, not a new choice.
+          if (destination?.kind === 'existing') {
+            requireEntry(
+              destination.entryId,
+            );
+          }
+        }
+        if (
+          (personalSelection || canResume) &&
+          (preparedSelection.entryId !== player.status().current?.id ||
+            preparedSelection.ownerUserId !== ownerUserId)
+        ) return false;
+        const live = currentActivation();
+        const candidates = preparationCandidates(live);
+        return preparedSelection.candidates.every((item, index) =>
+          samePreparationInput(item, candidates[index])
+        ) &&
+          (!preparedSelection.exhausted ||
+            candidates.length === preparedSelection.candidates.length);
       }
       const prepare = async () => {
         await pendingBookmark;
-        if (!current() || controller.signal.aborted) throw cancelled();
-        let selected:
-          | { occurrence: PlannedOccurrence; media: QueueMedia }
-          | null
-          | undefined;
-        if (needsResolution) {
-          selected = null;
-          for (const item of ordered) {
-            let media: QueueMedia | null =
-              resolvesAtActivation(item.media.reference) &&
-                deps.resolveQueueReference
-                ? await activationMedia(item.media, deps.resolveQueueReference)
-                : item.media;
-            if (media && needsPreparation(media)) {
-              media = await deps.prepareQueueMedia!(media, controller.signal);
-            }
-            if (controller.signal.aborted) throw cancelled();
-            if (media) {
-              selected = { occurrence: item, media };
-              break;
-            }
-          }
-        }
-        const destination = selected?.media ?? candidate?.media;
-        // Admitted native successors can promote while target preparation waits
-        // without superseding this command. Only occurrence/owner identity, not
-        // ordinary position movement, invalidates its personal resume decision.
+        // Source and resume preparation belong to the same live destination.
+        // Native promotions may change it without superseding this command.
         while (true) {
           if (!current() || controller.signal.aborted) throw cancelled();
+          if (originalPreparation) {
+            requireOriginalPosition(originalPreparation.occurrence);
+          }
+          // The first pass retains admission-time source/fallback inputs even
+          // when a bookmark held it. Later passes may follow live navigation.
+          const firstNavigationPass = navigation && !originalPreparation;
+          const effective = firstNavigationPass
+            ? activation
+            : currentActivation();
+          candidate = effective?.entry;
+          const ordered = firstNavigationPass
+            ? admittedCandidates!
+            : preparationCandidates(effective);
           preparedSelection = {
             entryId: player.status().current?.id,
             ownerUserId,
+            candidates: [],
+            exhausted: !candidate,
           };
+          let selected:
+            | { occurrence: PlannedOccurrence; media: QueueMedia }
+            | null
+            | undefined;
+          const resolve = starts && candidate &&
+            (deps.resolveQueueReference &&
+                resolvesAtActivation(candidate.media.reference) ||
+              needsPreparation(candidate.media));
+          if (resolve) {
+            selected = null;
+            for (const item of ordered) {
+              preparedSelection.candidates.push(item);
+              let media: QueueMedia | null =
+                resolvesAtActivation(item.media.reference) &&
+                  deps.resolveQueueReference
+                  ? await activationMedia(
+                    item.media,
+                    deps.resolveQueueReference,
+                  )
+                  : item.media;
+              if (!current() || controller.signal.aborted) throw cancelled();
+              if (media && needsPreparation(media)) {
+                media = await deps.prepareQueueMedia!(media, controller.signal);
+              }
+              if (!current() || controller.signal.aborted) throw cancelled();
+              if (media) {
+                selected = { occurrence: item, media };
+                break;
+              }
+            }
+            preparedSelection.exhausted = selected === null;
+          } else if (candidate) {
+            preparedSelection.candidates.push(candidate);
+          }
+          if (navigation) {
+            originalPreparation ??= {
+              occurrence: selected?.occurrence ?? candidate,
+            };
+            requireOriginalPosition(originalPreparation.occurrence);
+          }
+          const destination = selected?.media ?? candidate?.media;
           initialPosition = undefined;
           if (
-            (selection?.explicitChoice ? canResume : resumeAtAdmission) &&
+            canResume &&
             selected !== null &&
             isNewOccurrence(selected?.occurrence ?? candidate) &&
             destination?.reference.kind === 'episode'
@@ -1228,6 +1355,9 @@ export function createPlayback(deps: {
             await deps.targets?.preparePlayback(controller.signal);
           }
           if (!current() || controller.signal.aborted) throw cancelled();
+          if (originalPreparation) {
+            requireOriginalPosition(originalPreparation.occurrence);
+          }
           if (selectionIsPrepared()) return selected;
         }
       };
@@ -1237,7 +1367,6 @@ export function createPlayback(deps: {
         if (
           controller.signal.aborted || !current()
         ) throw cancelled();
-        if (!selectionIsPrepared()) return prepare().then(publish);
         // A preparation plan refers to occurrences, not reusable ordinals. Queue
         // additions may publish during this await without cancelling the start.
         // Validate the original anchor before the command mutates anything; future
@@ -1246,14 +1375,11 @@ export function createPlayback(deps: {
         const entryId = planned?.kind === 'existing'
           ? planned.entryId
           : undefined;
-        const originalIndex = before.findIndex((entry) => entry.id === entryId);
+        requireOriginalPosition(
+          navigation ? originalPreparation!.occurrence : planned,
+        );
+        if (!selectionIsPrepared()) return prepare().then(publish);
         const traversal = activation?.traversal;
-        if (
-          traversal !== 'entry' && originalIndex >= 0 &&
-          player.queue().items[originalIndex]?.id !== entryId
-        ) {
-          throw cancelled();
-        }
         const fallbackId = traversal && selected !== undefined
           ? selected === null
             ? null
