@@ -255,6 +255,13 @@ export function createEpisodeProgress(ports: {
     const change = changes['podcast-progress'];
     if (change) revalidateRetained(change.ids);
   });
+  function reopen() {
+    if (!available() || !closed) return;
+    closed = false;
+    closeCompletion = undefined;
+    // Reconnect or private changes may have arrived while the page was closed.
+    revalidateRetained('*', true);
+  }
   function localPosition(fact: Fact, durationMs: number | null) {
     if (fact.place.isPlayed) return 0;
     const position = fact.place.positionMs;
@@ -414,6 +421,8 @@ export function createEpisodeProgress(ports: {
       : { positionMs: previous.positionMs, isPlayed: body.isPlayed };
     const receipt = Promise.withResolvers<PodcastProgress>();
     capture(episode.id, body, false, false, place, receipt);
+    // Replace this intent's old fact before checking other retained history.
+    reopen();
     return receipt.promise;
   }
   async function prepare(
@@ -450,6 +459,7 @@ export function createEpisodeProgress(ports: {
     baseline: number,
     position: () => number,
   ): EpisodeProgressRun {
+    reopen();
     cancelTimer?.();
     cancelTimer = undefined;
     const at = lifetime;
@@ -566,7 +576,11 @@ export function createEpisodeProgress(ports: {
         });
       }
     }
-    for (const operation of validations.values()) operation.controller.abort();
+    for (const { fact, controller } of validations.values()) {
+      // A canceled check leaves even a previously waiting fact uncertain.
+      if (!fact.acknowledged && !fact.competing) fact.failed = true;
+      controller.abort();
+    }
     validations.clear();
     cancelTimer?.();
     cancelTimer = undefined;

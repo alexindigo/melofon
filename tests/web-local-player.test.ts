@@ -1728,6 +1728,85 @@ for (const reset of [false, true]) {
   });
 }
 
+Deno.test('page return local Play reacquires focus and closes two new cycles without changing the saved queue', async () => {
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {},
+  );
+  try {
+    await startLocalEpisode(f);
+    const saved = structuredClone(f.serverQueue);
+    const entries = [...f.savedEntries];
+    const held: Parameters<Parameters<typeof f.holdProgress>[0]>[0][] = [];
+    f.holdProgress((request) => held.push(request));
+    const closings: Promise<void>[] = [];
+    for (let cycle = 0; cycle < 3; cycle++) {
+      if (cycle) {
+        assertEquals(await peerCanClaim(f), true, 'pageHide released focus');
+        const resume = f.target.command('play');
+        await settled();
+        f.clock.tick(150);
+        await resume;
+        assertEquals(f.playing, true);
+        assertEquals(
+          await peerCanClaim(f),
+          false,
+          'returned local playback holds focus again',
+        );
+      }
+      f.samplePosition(28000 + cycle * 1000);
+      let completed = false;
+      const hiding = f.local.pageHide(false).then(() => completed = true);
+      closings.push(hiding.then(() => {}));
+      await settled();
+      assertEquals(f.playing, false);
+      assertEquals(f.progressWrites.length, cycle + 1);
+      assertEquals(f.progressWrites[cycle], {
+        body: { positionMs: 28000 + cycle * 1000 },
+        keepalive: true,
+      });
+      assertEquals(
+        completed,
+        false,
+        'each pageHide awaits its current final receipt',
+      );
+      assertEquals(f.serverQueue, saved);
+      assertEquals(f.savedEntries, entries);
+      assertEquals(
+        f.writes,
+        [],
+        'standalone episode does not rewrite the saved song queue',
+      );
+    }
+    for (let cycle = 0; cycle < 3; cycle++) {
+      held[cycle].reply({
+        progress: {
+          positionMs: 28000 + cycle * 1000,
+          isPlayed: false,
+          changedAtMs: 2000 + cycle,
+        },
+      });
+      await closings[cycle];
+    }
+    await f.local.pageHide(false);
+    assertEquals(f.progressWrites.length, 3);
+    f.samplePosition(30050);
+    f.local.pageHidden();
+    await f.local.pageHide(false);
+    assertEquals(
+      f.progressWrites.length,
+      3,
+      'idle stopped native drift is not a new fact',
+    );
+    assertEquals(f.serverQueue, saved);
+  } finally {
+    f.dispose();
+  }
+});
+
 Deno.test('episode transitions never wait on storage; takeover and unknown end preserve final facts', async () => {
   const f = await localQueueFixture(
     undefined,
