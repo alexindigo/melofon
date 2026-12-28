@@ -1,4 +1,4 @@
-import { assertEquals, assertRejects } from '@std/assert';
+import { assert, assertEquals, assertRejects } from '@std/assert';
 import { podcastAppsFixture } from './helpers/podcast-apps.ts';
 import { createLibrary } from '../src/library.ts';
 
@@ -47,6 +47,70 @@ Deno.test('app deletion is a conditional shared-lane write after an accepted pen
     await t.close();
   }
 });
+
+for (const firstFails of [false, true]) {
+  Deno.test(`overlapping played receipts retain durable bookmark deletion after first failure=${firstFails}`, async () => {
+    const t = await podcastAppsFixture(), id = t.episodes[0].id;
+    const progress = t.f.podcastProgress;
+    const release = Promise.withResolvers<void>(),
+      entered = Promise.withResolvers<void>();
+    const receipts: Promise<
+      { row: Awaited<ReturnType<typeof progress.markPlayed>> } | {
+        error: unknown;
+      }
+    >[] = [];
+    function mark() {
+      return progress.markPlayed(t.bob.id, id).then(
+        (row) => ({ row }),
+        (error: unknown) => ({ error }),
+      );
+    }
+    try {
+      await progress.patch(t.bob.id, id, { positionMs: 345000 });
+      const notifications = t.f.notifications.length;
+      const set = t.f.store.podcastProgress.set;
+      let writes = 0;
+      t.f.store.podcastProgress.set = async function heldPlayedWrite(...args) {
+        writes++;
+        if (writes === 1) {
+          entered.resolve();
+          await release.promise;
+          if (firstFails) throw new Error('first played write failed');
+        }
+        return await set(...args);
+      };
+      receipts.push(mark());
+      await entered.promise;
+      receipts.push(mark());
+      assertEquals(await progress.resumePosition(t.bob.id, id), 0);
+      assertEquals(writes, 1);
+      assertEquals(
+        (await t.rest('getBookmarks')).bookmarks.bookmark[0].position,
+        345000,
+        'uncommitted flags do not remove durable app bookmarks',
+      );
+      release.resolve();
+      const [first, second] = await Promise.all(receipts);
+      const durable = await progress.get(t.bob.id, id);
+      if (firstFails) {
+        assert('error' in first && first.error instanceof Error);
+        assertEquals(first.error.message, 'first played write failed');
+      } else {
+        assertEquals(first, { row: durable });
+      }
+      assertEquals(second, { row: durable });
+      assertEquals([durable?.positionMs, durable?.isPlayed], [345000, true]);
+      assertEquals((await t.native(id)).progress, durable);
+      assertEquals((await t.rest('getBookmarks')).bookmarks.bookmark, []);
+      assertEquals(writes, firstFails ? 2 : 1);
+      assertEquals(t.f.notifications.length, notifications + 1);
+    } finally {
+      release.resolve();
+      await Promise.all(receipts);
+      await t.close();
+    }
+  });
+}
 
 Deno.test('old hidden episode bookmarks are neither imported, returned nor removed', async () => {
   const t = await podcastAppsFixture(), id = t.episodes[0].id;

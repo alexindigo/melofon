@@ -20,6 +20,10 @@ type PendingProgress = Readonly<{
   row: PodcastProgressRow | null;
   write: boolean;
 }>;
+type ProgressLane = Readonly<{
+  saved: Promise<PodcastProgressRow | null>;
+  tail: Promise<unknown>;
+}>;
 
 export function episodeIsPlayed(
   positionMs: number,
@@ -69,7 +73,7 @@ export function createPodcastProgress(
   const scope = createOperationScope('Podcast progress');
   // Facts depend only on earlier captures for the same person/episode. Native
   // receipts for unrelated keys cannot hold up their pending resume positions.
-  const writeLanes = new Map<string, Promise<unknown>>();
+  const writeLanes = new Map<string, ProgressLane>();
   const pending = new Map<string, Promise<PendingProgress>>();
   const subscribers = new Set<(identity: ProgressIdentity) => void>();
   function subscribe(listener: (identity: ProgressIdentity) => void) {
@@ -152,14 +156,13 @@ export function createPodcastProgress(
   ) {
     const id = key(userId, episodeId);
     const previous = pending.get(id);
-    const facts = Promise.resolve().then(async () => {
+    const predecessor = writeLanes.get(id);
+    async function computeProgress(
+      readBefore: () => Promise<PodcastProgressRow | null>,
+    ): Promise<PendingProgress> {
       const target = await store.podcastProgress.target(userId, episodeId);
       if (!target) return { row: null, write: false };
-      const before = await pendingOrDurableProgress(
-        userId,
-        episodeId,
-        previous,
-      );
+      const before = await readBefore();
       const update = await compute(before, target.durationMs);
       // A skipped conditional slot carries the preceding logical row forward,
       // but has no write, timestamp or committed event of its own.
@@ -169,12 +172,26 @@ export function createPodcastProgress(
         row: { ...update, changedAtMs: Date.now() },
         write: true,
       };
-    });
+    }
+    const facts = Promise.resolve().then(() =>
+      computeProgress(() =>
+        pendingOrDurableProgress(userId, episodeId, previous)
+      )
+    );
     // A receipt may reject before its turn on this key's writer.
     void facts.catch(() => {});
     pending.set(id, facts);
-    const saved = (writeLanes.get(id) ?? Promise.resolve()).then(async () => {
-      const { row, write } = await facts;
+    const saved = (predecessor?.tail ?? Promise.resolve()).then(async () => {
+      let { row, write } = await facts;
+      if (!write && predecessor) {
+        // The scheduling tail absorbs errors, but a skip needs the actual
+        // predecessor outcome. Recovery stays inside this key's writer slot.
+        const before = await predecessor.saved.then(
+          (committed) => committed,
+          () => readProgress(userId, episodeId),
+        );
+        ({ row, write } = await computeProgress(() => Promise.resolve(before)));
+      }
       if (!write || !row) return row;
       const committed = await store.podcastProgress.set(userId, episodeId, row);
       if (committed) {
@@ -187,9 +204,10 @@ export function createPodcastProgress(
       if (pending.get(id) === facts) pending.delete(id);
     });
     const tail = saved.catch((error) => failed?.(error)).finally(() => {
-      if (writeLanes.get(id) === tail) writeLanes.delete(id);
+      if (writeLanes.get(id) === lane) writeLanes.delete(id);
     });
-    writeLanes.set(id, tail);
+    const lane = { saved, tail };
+    writeLanes.set(id, lane);
     // Pending facts and writer order exist before a synchronous dependency
     // consumer can resolve the new place or accept another fact.
     if (!deferredChange) logicalChange(userId, episodeId);
@@ -257,7 +275,9 @@ export function createPodcastProgress(
     });
   }
   async function drain() {
-    while (writeLanes.size) await Promise.all([...writeLanes.values()]);
+    while (writeLanes.size) {
+      await Promise.all([...writeLanes.values()].map((lane) => lane.tail));
+    }
   }
   return {
     get,
