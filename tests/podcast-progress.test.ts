@@ -38,6 +38,7 @@ for (const delayed of [false, true]) {
     notify.subscribe((...args) => events.push(args));
     const service = createPodcastProgress({
       podcastProgress: {
+        started: () => Promise.resolve([]),
         target: () => Promise.resolve({ durationMs: 3600000 }),
         getMany: () => Promise.resolve({ episode: row }),
         async set(_user, _episode, row) {
@@ -92,6 +93,7 @@ Deno.test('progress conditional movement: delayed accepted capture reserves orde
   let durable: PodcastProgressRow | null = null;
   const service = createPodcastProgress({
     podcastProgress: {
+      started: () => Promise.resolve([]),
       target: () => Promise.resolve({ durationMs: 3600000 }),
       getMany: (): Promise<Record<string, PodcastProgressRow>> =>
         Promise.resolve<Record<string, PodcastProgressRow>>(
@@ -140,6 +142,7 @@ Deno.test('progress logical subscription: synchronous pending admission, disposa
   const events: string[] = [];
   const service = createPodcastProgress({
     podcastProgress: {
+      started: () => Promise.resolve([]),
       target: () => Promise.resolve({ durationMs: 3600000 }),
       getMany: () => Promise.resolve({}),
       async set(_user, _episode, row) {
@@ -216,6 +219,7 @@ Deno.test('progress logical subscription: listener failures are reported without
   const service = createPodcastProgress(
     {
       podcastProgress: {
+        started: () => Promise.resolve([]),
         target: () => Promise.resolve({ durationMs: null }),
         getMany: () => Promise.resolve({}),
         set(_user, _episode, row) {
@@ -565,6 +569,7 @@ function readLifetimeFixture(method: 'get' | 'getMany' | 'resumePosition') {
   let readCalls = 0;
   const service = createPodcastProgress({
     podcastProgress: {
+      started: () => Promise.resolve([]),
       target: () => Promise.resolve({ durationMs: 1200000 }),
       async getMany() {
         readCalls++;
@@ -608,6 +613,7 @@ function keyedProgressFixture() {
   const failures: unknown[] = [];
   const notify = createNotify();
   const store = {
+    started: () => Promise.resolve([]),
     target: () => Promise.resolve({ durationMs: 3600000 }),
     getMany(userId: string, episodeIds: string[]) {
       return Promise.resolve(Object.fromEntries(
@@ -1107,6 +1113,7 @@ for (const independent of ['other user', 'other episode'] as const) {
     const writes: string[] = [];
     const progress = createPodcastProgress({
       podcastProgress: {
+        started: () => Promise.resolve([]),
         target: () => Promise.resolve({ durationMs: 3600000 }),
         getMany: () => Promise.resolve({}),
         set(userId, episodeId, row) {
@@ -1211,6 +1218,7 @@ for (const method of ['patch', 'capture'] as const) {
     const events: string[] = [];
     const service = createPodcastProgress({
       podcastProgress: {
+        started: () => Promise.resolve([]),
         async target() {
           entered.resolve();
           await release.promise;

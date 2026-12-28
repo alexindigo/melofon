@@ -120,6 +120,23 @@ export function createPodcastProgress(
   function getMany(userId: string, episodeIds: string[]) {
     return scope.run(() => store.podcastProgress.getMany(userId, episodeIds));
   }
+  function started(userId: string) {
+    return scope.run(() => store.podcastProgress.started(userId));
+  }
+  function markPlayed(userId: string, episodeId: string) {
+    return scope.run(() =>
+      accept(
+        userId,
+        episodeId,
+        (before) =>
+          before && !before.isPlayed
+            ? { positionMs: before.positionMs, isPlayed: true }
+            : null,
+        undefined,
+        true,
+      )
+    );
+  }
   function accept(
     userId: string,
     episodeId: string,
@@ -245,6 +262,8 @@ export function createPodcastProgress(
   return {
     get,
     getMany,
+    started,
+    markPlayed,
     patch,
     capture,
     subscribe,

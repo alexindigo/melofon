@@ -4,6 +4,7 @@ import { openStore } from '../src/store/index.ts';
 import { rawSql } from '../src/store/testing.ts';
 import { createState } from '../src/state.ts';
 import { createPodcasts } from '../src/podcasts.ts';
+import { createPodcastProgress } from '../src/podcast-progress.ts';
 import { createNetwork } from '../src/lookups/net.ts';
 import { createMedia } from '../src/media.ts';
 import { createLibrary } from '../src/library.ts';
@@ -38,6 +39,7 @@ async function setup(auto: number | null = 0) {
   let store = await openStore(dataDir);
   let state = createState(store);
   const notify = createNotify();
+  let podcastProgress = createPodcastProgress(store, notify);
   const events: Parameters<NotifyFn>[] = [];
   notify.subscribe((...event) => events.push(event));
   const media = createMedia();
@@ -157,6 +159,7 @@ async function setup(auto: number | null = 0) {
     library,
     podcasts,
     stream,
+    podcastProgress,
     artwork,
     playback,
     player,
@@ -232,11 +235,13 @@ async function setup(auto: number | null = 0) {
     },
     async restart(reopen = false) {
       await podcasts.close();
+      await podcastProgress.close();
       if (reopen) {
         await store.close();
         store = await openStore(dataDir);
         state = createState(store);
       }
+      podcastProgress = createPodcastProgress(store, notify);
       podcasts = await createPodcasts({
         store,
         state,
@@ -250,6 +255,7 @@ async function setup(auto: number | null = 0) {
         ...bag,
         state,
         podcasts,
+        podcastProgress,
         library: nextLibrary,
         stream: createStream(
           media,
@@ -265,6 +271,7 @@ async function setup(auto: number | null = 0) {
     },
     async close() {
       await podcasts.close();
+      await podcastProgress.close();
       playback.close();
       await server.shutdown();
       await store.close();

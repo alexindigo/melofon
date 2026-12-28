@@ -4,12 +4,14 @@
 import { intParam, requiredParam } from '#opensubsonic/params.ts';
 import { notFound } from '#opensubsonic/envelope.ts';
 import { resolveArtist } from '#opensubsonic/id3.ts';
+import { resolveEpisode } from '#opensubsonic/podcasts.ts';
 import type { HatContext, HatRequest } from '#opensubsonic/types.ts';
 
 export default async (_request: HatRequest, context: HatContext) => {
   const id = requiredParam(context, 'id');
   if (id instanceof Response) return id;
-  const result = await context.app.artwork.get(id, {
+  const episode = await resolveEpisode(context, id);
+  const result = await context.app.artwork.get(episode?.channelId ?? id, {
     size: intParam(context.state.params!, 'size', 0),
     username: context.state.user!.username,
   });

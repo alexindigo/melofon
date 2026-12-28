@@ -2,6 +2,11 @@
 import { ok } from '#opensubsonic/envelope.ts';
 import { childOf } from '#opensubsonic/id3.ts';
 import { loadPersonal } from '#opensubsonic/personal.ts';
+import {
+  episodePerson,
+  podcastEpisodeOf,
+  privateEpisodes,
+} from '#opensubsonic/podcasts.ts';
 import type {
   BookmarkRow,
   HatContext,
@@ -34,5 +39,28 @@ export default async (_request: HatRequest, context: HatContext) => {
     created: new Date(row.createdAtMs).toISOString(),
     changed: new Date(row.changedAtMs).toISOString(),
   }));
-  return ok(context, { bookmarks: { bookmark: bookmarks } });
+  const places = await context.app.podcastProgress.started(
+    await episodePerson(context),
+  );
+  const channels = new Map(
+    (places.length ? await context.app.podcasts.channels() : []).map((
+      row,
+    ) => [row.id, row]),
+  );
+  const episodes = [];
+  for (const place of places) {
+    const episode = await context.app.podcasts.episode(place.episodeId);
+    if (!episode?.streamId) continue;
+    const changed = new Date(place.changedAtMs).toISOString();
+    episodes.push({
+      entry: podcastEpisodeOf(episode, channels.get(episode.channelId), place),
+      position: place.positionMs,
+      username,
+      created: changed,
+      changed,
+    });
+  }
+  return privateEpisodes(
+    ok(context, { bookmarks: { bookmark: [...bookmarks, ...episodes] } }),
+  );
 };
