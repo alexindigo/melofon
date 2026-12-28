@@ -434,6 +434,7 @@ export function createUsersStore(engine: Engine) {
             'play_queues',
             'play_queue_versions',
             'bookmarks',
+            'podcast_progress',
             'client_players',
             'shares',
           ]

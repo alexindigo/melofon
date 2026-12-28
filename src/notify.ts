@@ -48,6 +48,7 @@ const KNOWN = new Set([
   'preferences',
   'personal',
   'bookmarks',
+  'podcast-progress',
   'savedQueue',
   'shares',
   'plugins',

@@ -22,6 +22,16 @@ import type { Sessions } from './sessions.ts';
 import type { Notify } from './notify.ts';
 import type { State } from './state.ts';
 import {
+  capturedResumePosition,
+  type PodcastProgress,
+  type ProgressCapture,
+  type ProgressIdentity,
+} from './podcast-progress.ts';
+import {
+  createProgressMovement,
+  type ProgressMovementFacts,
+} from './playback-progress.ts';
+import {
   createPlaybackReports,
   type NowPlayingViewRow,
   type PlaybackReports,
@@ -449,6 +459,19 @@ export interface Playback {
   close(): Promise<void>;
 }
 
+/** Natural predecessors finish before this reader, so their duplicate starts
+ * at zero without consulting (or depending on) a personal bookmark. */
+export function naturallyCompletesEpisode(
+  episodeId: string,
+  reason: SuccessorPlan['reason'],
+  predecessors: readonly (QueueMedia | null)[],
+): boolean {
+  return reason === 'natural' &&
+    predecessors.some((entry) =>
+      entry?.reference.kind === 'episode' && entry.reference.id === episodeId
+    );
+}
+
 export function createPlayback(deps: {
   playerId?: number;
   playerName?: () => string;
@@ -470,6 +493,10 @@ export function createPlayback(deps: {
   /** Server composition owns this once. Standalone callers retain one-player
    * behavior by allowing createPlayback to own a private report service. */
   reports?: PlaybackReports;
+  podcastProgress?: Pick<
+    PodcastProgress,
+    'capture' | 'resumePosition' | 'subscribe'
+  >;
   /** Restart transparency (plan restart-transparency): when present, every
    * state change flushes the engine snapshot and queue, and a 1 Hz tick
    * keeps position_ms current while playing. */
@@ -494,6 +521,73 @@ export function createPlayback(deps: {
   log?: Log;
 }): Playback {
   const { player, library, outputs, notify, persistence } = deps;
+  let ownerUserId: string | null = null;
+  const progressMovement = createProgressMovement();
+  type PlayerProgressFacts = ProgressCapture & {
+    movement: ProgressMovementFacts;
+  };
+  function beginProgress() {
+    const view = player.status();
+    progressMovement.begin(
+      view.current?.id ?? 0,
+      view.current?.reference.kind === 'episode' ? ownerUserId : null,
+      Math.max(0, Math.trunc(view.itemProgressMs)),
+    );
+  }
+  let preparationContext: Readonly<{
+    ownerUserId: string | null;
+    token: symbol;
+  }> = Object.freeze({ ownerUserId, token: Symbol() });
+  function sourceContext() {
+    if (preparationContext.ownerUserId !== ownerUserId) {
+      preparationContext = Object.freeze({ ownerUserId, token: Symbol() });
+    }
+    return preparationContext;
+  }
+  const progressDependencies = new WeakMap<
+    SuccessorPlan,
+    Map<string, ProgressIdentity>
+  >();
+  function preparationDependsOnProgress(
+    record: SourcePreparation,
+    identity: ProgressIdentity,
+  ) {
+    const dependency = progressDependencies.get(record.plan)?.get(
+      identity.episodeId,
+    );
+    return dependency?.userId === identity.userId &&
+      (!record.media || record.media.reference.kind === 'episode' &&
+          record.media.reference.id === identity.episodeId);
+  }
+  function progressFacts(naturalEnd = false): PlayerProgressFacts | undefined {
+    const view = player.status();
+    const entry = view.current;
+    if (!ownerUserId || entry?.reference.kind !== 'episode') return;
+    const positionMs = bookmark?.generation === view.generation
+      ? bookmark.position
+      : Math.max(0, Math.trunc(view.itemProgressMs));
+    const movement = progressMovement.snapshot(positionMs, naturalEnd);
+    if (!movement) return;
+    return {
+      userId: ownerUserId,
+      episodeId: entry.reference.id,
+      durationMs: queueDuration(entry),
+      positionMs,
+      naturalEnd,
+      movement,
+    };
+  }
+  function captureProgress(facts: PlayerProgressFacts | undefined) {
+    if (!facts || !deps.podcastProgress) return;
+    const moved = facts.movement.capture();
+    if (moved !== false) {
+      const { movement: _movement, ...capture } = facts;
+      deps.podcastProgress.capture({ ...capture, moved });
+    }
+  }
+  function selectionOwner(source?: CommandSource): string | null {
+    return source?.kind === 'http' ? source.userId ?? null : null;
+  }
   const operations = createOperationScope('Player');
   const timeline = createPlaybackTimeline();
   const timelineSources = new WeakMap<PlaybackSource, TimelineSource>();
@@ -756,6 +850,42 @@ export function createPlayback(deps: {
     item.facts.mode === 'unknown';
   const sourcePlans = createSourcePlanOwner({
     player,
+    context: sourceContext,
+    startPosition(item, plan, after) {
+      if (!deps.podcastProgress || item.reference.kind !== 'episode') return 0;
+      const episodeId = item.reference.id;
+      // Every predecessor in this read-ahead chain will naturally complete
+      // before this reader plays, even if its personal write is still pending.
+      const predecessors: (QueueMedia | null)[] = [player.status().current];
+      for (const record of sourcePlans.admitted) {
+        if (!after || after === sourcePlans.playing) break;
+        predecessors.push(record.media);
+        if (record.source === after) break;
+      }
+      if (naturallyCompletesEpisode(episodeId, plan.reason, predecessors)) {
+        return 0;
+      }
+      // Keep the facts actually consulted, not ancestry reconstructed after a
+      // promotion. Register before the first await so pending reads are fenced.
+      if (ownerUserId) {
+        let dependencies = progressDependencies.get(plan);
+        if (!dependencies) {
+          dependencies = new Map();
+          progressDependencies.set(plan, dependencies);
+        }
+        dependencies.set(
+          episodeId,
+          Object.freeze({
+            userId: ownerUserId,
+            episodeId,
+          }),
+        );
+      }
+      return deps.podcastProgress.resumePosition(
+        ownerUserId,
+        item.reference.id,
+      );
+    },
     current: successorPlan,
     afterCurrent: successorPlan,
     resolve(item, signal) {
@@ -816,6 +946,14 @@ export function createPlayback(deps: {
     authority?: PlaybackAuthority,
     activation?: ActivationPlan,
     submitted?: CommandHandle,
+    selection?: {
+      source?: CommandSource;
+      adopt?: boolean;
+      positionMs?: number;
+      restore?: boolean;
+      movement?: boolean;
+      explicitChoice?: boolean;
+    },
   ): T | Promise<T> =>
     operations.runImmediate((operation) => {
       const externalCurrent = () =>
@@ -829,6 +967,77 @@ export function createPlayback(deps: {
       if (!current()) throw cancelled();
       const before = player.queue().items;
       const candidate = activation?.entry;
+      const destinationOwner = selection && !selection.restore
+        ? selectionOwner(selection.source)
+        : ownerUserId;
+      function isNewOccurrence(
+        item: PlannedOccurrence | undefined,
+        currentEntryId = player.status().current?.id,
+      ) {
+        return item && (item.kind === 'new' ||
+          item.entryId !== currentEntryId ||
+          selection?.explicitChoice && destinationOwner !== null &&
+            destinationOwner !== ownerUserId &&
+            item.media.reference.kind === 'episode');
+      }
+      const canResume = activation && !selection?.restore &&
+        selection?.positionMs === undefined && !!deps.podcastProgress;
+      const needsResume = () =>
+        canResume &&
+        activationCandidates(player, activation).some((item) =>
+          isNewOccurrence(item) && item.media.reference.kind === 'episode'
+        );
+      const resumeAtAdmission = needsResume();
+      let initialPosition: number | undefined;
+      const originalCommit = commit;
+      commit = (activate, prepareNew, fallbackId) => {
+        const previous = player.status();
+        const outgoing = progressFacts(
+          activation?.successor?.reason === 'natural',
+        );
+        return originalCommit(
+          (added) => {
+            const result = activate(added);
+            const current = player.status();
+            const selected = current.current && {
+              kind: 'existing' as const,
+              entryId: current.current.id,
+              media: current.current,
+            };
+            const changed = previous.current?.id !== current.current?.id ||
+              current.generation !== previous.generation &&
+                (activation?.successor ||
+                  isNewOccurrence(selected ?? undefined, previous.current?.id));
+            if (changed) {
+              captureProgress(outgoing);
+              ownerUserId = current.current ? destinationOwner : null;
+              if (
+                !activation?.successor && initialPosition !== undefined &&
+                current.current
+              ) {
+                player.initialPosition(initialPosition);
+              }
+              beginProgress();
+            } else if (selection?.adopt && current.current && !ownerUserId) {
+              ownerUserId = destinationOwner;
+              beginProgress();
+            }
+            if (
+              current.current &&
+              (selection?.movement ||
+                !changed && (activation?.traversal === 'previous' ||
+                    activation?.traversal === 'entry') &&
+                  current.current.id === previous.current?.id &&
+                  current.generation !== previous.generation)
+            ) {
+              progressMovement.explicit();
+            }
+            return result;
+          },
+          prepareNew,
+          fallbackId,
+        );
+      };
       const needsResolution = starts && activation && candidate &&
         (deps.resolveQueueReference &&
             resolvesAtActivation(candidate.media.reference) ||
@@ -876,13 +1085,18 @@ export function createPlayback(deps: {
               commit(() => {
                 let result: AdvanceResult = 'none';
                 sourcePlans.commit(record, (current) => {
+                  const prepared =
+                    sourcePlans.playing && !sourcePlans.playing.signal.aborted
+                      ? record.source ?? undefined
+                      : undefined;
                   result = player.applySuccessor(
                     current,
                     entryId,
-                    sourcePlans.playing && !sourcePlans.playing.signal.aborted
-                      ? record.source ?? undefined
-                      : undefined,
+                    prepared,
                   );
+                  if (result !== 'none' && selected && !prepared) {
+                    player.initialPosition(selected.source.startMs);
+                  }
                   if (result !== 'none' && selected?.refreshed) {
                     player.replaceOccurrence(entryId!, selected.media);
                   }
@@ -924,7 +1138,8 @@ export function createPlayback(deps: {
         }
       }
       if (
-        (!starts || !deps.targets && !needsResolution) && !pendingBookmark
+        (!starts || !deps.targets) && !needsResolution && !resumeAtAdmission &&
+        !pendingBookmark
       ) {
         const reservation = reserveStart(starts);
         try {
@@ -948,6 +1163,14 @@ export function createPlayback(deps: {
       command.signal.addEventListener('abort', abort, { once: true });
       pendingStart = command;
       if (activation?.traversal === 'entry') pendingEntryStart = command;
+      let preparedSelection:
+        | { entryId: number | undefined; ownerUserId: string | null }
+        | undefined;
+      function selectionIsPrepared() {
+        return !selection?.explicitChoice || preparedSelection &&
+            preparedSelection.entryId === player.status().current?.id &&
+            preparedSelection.ownerUserId === ownerUserId;
+      }
       const prepare = async () => {
         await pendingBookmark;
         if (!current() || controller.signal.aborted) throw cancelled();
@@ -973,15 +1196,48 @@ export function createPlayback(deps: {
             }
           }
         }
-        if (starts && selected !== null) {
-          await deps.targets?.preparePlayback(controller.signal);
+        const destination = selected?.media ?? candidate?.media;
+        // Admitted native successors can promote while target preparation waits
+        // without superseding this command. Only occurrence/owner identity, not
+        // ordinary position movement, invalidates its personal resume decision.
+        while (true) {
+          if (!current() || controller.signal.aborted) throw cancelled();
+          preparedSelection = {
+            entryId: player.status().current?.id,
+            ownerUserId,
+          };
+          initialPosition = undefined;
+          if (
+            (selection?.explicitChoice ? canResume : resumeAtAdmission) &&
+            selected !== null &&
+            isNewOccurrence(selected?.occurrence ?? candidate) &&
+            destination?.reference.kind === 'episode'
+          ) {
+            const outgoing = progressFacts();
+            initialPosition = outgoing?.userId === destinationOwner &&
+                outgoing.episodeId === destination.reference.id &&
+                await outgoing.movement.moved
+              ? await capturedResumePosition(outgoing)
+              : await deps.podcastProgress!.resumePosition(
+                destinationOwner,
+                destination.reference.id,
+              );
+          }
+          if (!current() || controller.signal.aborted) throw cancelled();
+          if (starts && selected !== null) {
+            await deps.targets?.preparePlayback(controller.signal);
+          }
+          if (!current() || controller.signal.aborted) throw cancelled();
+          if (selectionIsPrepared()) return selected;
         }
-        return selected;
       };
-      return prepare().then((selected) => {
+      const publish = (
+        selected: Awaited<ReturnType<typeof prepare>>,
+      ): T | Promise<T> => {
         if (
           controller.signal.aborted || !current()
         ) throw cancelled();
+        if (!selectionIsPrepared()) return prepare().then(publish);
         // A preparation plan refers to occurrences, not reusable ordinals. Queue
         // additions may publish during this await without cancelling the start.
         // Validate the original anchor before the command mutates anything; future
@@ -1037,7 +1293,8 @@ export function createPlayback(deps: {
           emit(['queue']);
         }
         return result;
-      }).catch((error) => {
+      };
+      return prepare().then(publish).catch((error) => {
         // Cancellation is an authority outcome, including aborts rejected by an
         // asynchronous source owner, never a failed restore to publish afterward.
         if (controller.signal.aborted || !current()) throw cancelled();
@@ -1126,6 +1383,7 @@ export function createPlayback(deps: {
     const status = player.status();
     return {
       ...player.placeSnapshot(),
+      ownerUserId,
       repeat: status.repeat,
       shuffle: status.shuffle,
       consume: status.consume,
@@ -1189,7 +1447,10 @@ export function createPlayback(deps: {
     cutting = cutoff ? mapping : undefined;
     player.pause(intent);
     cutting = undefined;
-    if (!cutoff || !mapping) return;
+    if (!cutoff || !mapping) {
+      captureProgress(progressFacts());
+      return;
+    }
     generation = player.status().generation;
     const position = operations.run(async () => {
       try {
@@ -1206,6 +1467,7 @@ export function createPlayback(deps: {
       return positionMs;
     });
     bookmark = { generation, position };
+    captureProgress(progressFacts());
     void position.catch((error) =>
       log.event('media_failed', {
         operation: 'source-cutoff',
@@ -1377,8 +1639,11 @@ export function createPlayback(deps: {
     plan: SuccessorPlan,
     reason: SuccessorRefusal,
   ) => {
+    const outgoing = progressFacts(true);
     const result = player.applySuccessor(plan);
     if (result === 'none') return;
+    captureProgress(outgoing);
+    beginProgress();
     player.pause('stop');
     continuous = false;
     inputEnded = null;
@@ -1420,8 +1685,11 @@ export function createPlayback(deps: {
           inputEnded = null;
           return false;
         }
+        const outgoing = progressFacts(true);
         const result = player.applySuccessor(plan, null);
         if (result !== 'none') {
+          captureProgress(outgoing);
+          ownerUserId = null;
           continuous = false;
           inputEnded = null;
           if (result === 'player+queue') flushQueue();
@@ -1431,6 +1699,7 @@ export function createPlayback(deps: {
         return true;
       }
       let result: AdvanceResult = 'none';
+      const outgoing = progressFacts(true);
       sourcePlans.commit(record, (plan) => {
         result = player.applySuccessor(
           plan,
@@ -1444,6 +1713,8 @@ export function createPlayback(deps: {
         return result !== 'none';
       });
       if (result === 'none') return true;
+      captureProgress(outgoing);
+      beginProgress();
       failedSources.clear();
       if (result === 'player+queue') flushQueue();
       else flushState();
@@ -1491,7 +1762,10 @@ export function createPlayback(deps: {
     checkVersion(expectedVersion);
     submitCommand();
     cancelAdditions();
+    const outgoing = progressFacts();
     player.queueClear();
+    captureProgress(outgoing);
+    ownerUserId = null;
     record('queueClear', undefined, source, 'stop', true);
     flushQueue();
     // The clear also stopped the engine — both reads changed.
@@ -1518,9 +1792,16 @@ export function createPlayback(deps: {
   // The position tick: writes only while the engine plays ("on while play,
   // off otherwise"), so a restored play needs no extra wiring. SIGKILL
   // loses at most ~1 s of position.
-  const tick = persistence === undefined ? null : setInterval(() => {
-    if (player.status().state === 'play') flushState();
-  }, 1000);
+  let progressTicks = 0;
+  const tick = persistence === undefined && !deps.podcastProgress
+    ? null
+    : setInterval(() => {
+      if (player.status().state === 'play') flushState();
+      if (++progressTicks === 15) {
+        progressTicks = 0;
+        if (player.status().state === 'play') captureProgress(progressFacts());
+      }
+    }, 1000);
   const reports = deps.reports ?? createPlaybackReports({
     nowPlaying: deps.nowPlaying,
     library,
@@ -1595,12 +1876,17 @@ export function createPlayback(deps: {
       checkVersion(opts.expectedVersion);
       checkSize(media.length, opts, limit);
       addAnchorPosition(opts, player.queue().items);
+      const outgoing = opts.clear && !opts.play ? progressFacts() : undefined;
       const added = addition.commit(prepareNew(media));
       if (added === null) {
         throw new PlaybackError(
           'playback_cancelled',
           'Queue addition cancelled',
         );
+      }
+      if (opts.clear && !opts.play) {
+        captureProgress(outgoing);
+        ownerUserId = null;
       }
       if (opts.startPlaying && added.length) player.playOccurrence(added[0].id);
       else if (opts.play) player.play(opts.playbackFromPosition);
@@ -1644,6 +1930,7 @@ export function createPlayback(deps: {
         ? additionActivation(addition, opts)
         : undefined,
       submitted,
+      { source, explicitChoice: opts.playbackFromPosition !== undefined },
     );
     return result instanceof Promise
       ? result.then(afterMutation)
@@ -1682,6 +1969,7 @@ export function createPlayback(deps: {
   ): QueueEntry[] | Promise<QueueEntry[]> =>
     operations.runImmediate((operation) => {
       requireOpen();
+      source = source && { ...source };
       checkVersion(opts.expectedVersion);
       addAnchorPosition(opts, player.queue().items);
       const replacedStart = commands.capture();
@@ -2031,6 +2319,24 @@ export function createPlayback(deps: {
       }
     },
   );
+  const unsubscribeProgress = deps.podcastProgress?.subscribe(
+    function progressChanged(identity) {
+      const records = sourcePlans.reading
+        ? [sourcePlans.reading, ...sourcePlans.admitted]
+        : sourcePlans.admitted;
+      if (
+        !records.some((record) =>
+          preparationDependsOnProgress(record, identity)
+        )
+      ) {
+        return;
+      }
+      preparationContext = Object.freeze({ ownerUserId, token: Symbol() });
+      // This only invalidates future readers. Accepted PCM uses the existing
+      // synchronous fence and operation-owned authoritative-cutoff reanchor.
+      reconcileFuture();
+    },
+  );
   return {
     attachSink(sink) {
       requireOpen();
@@ -2045,6 +2351,7 @@ export function createPlayback(deps: {
       command: commands.capture(),
       generation: player.status().generation,
       plan: successorPlan('natural', after),
+      context: sourceContext(),
     }),
     prepareNextSource: (after) =>
       operations.runImmediate((): NextSource | Promise<NextSource> => {
@@ -2384,6 +2691,8 @@ export function createPlayback(deps: {
         view.state === 'play'
           ? undefined
           : existingActivation(player.queue().items, index),
+        undefined,
+        { source, adopt: true },
       );
     },
     playEntry(entryId, source) {
@@ -2414,6 +2723,8 @@ export function createPlayback(deps: {
         existingActivation(player.queue().items, position, {
           traversal: 'entry',
         }),
+        undefined,
+        { source, explicitChoice: true },
       );
     },
     pause(source) {
@@ -2461,6 +2772,8 @@ export function createPlayback(deps: {
         },
         undefined,
         existingActivation(player.queue().items, index),
+        undefined,
+        { source, adopt: true },
       );
     },
     next(source) {
@@ -2477,6 +2790,8 @@ export function createPlayback(deps: {
         },
         undefined,
         existingActivation(queue, next, { traversal: 'next' }),
+        undefined,
+        { source },
       );
     },
     previous(source) {
@@ -2495,6 +2810,8 @@ export function createPlayback(deps: {
           direction: -1,
           traversal: 'previous',
         }),
+        undefined,
+        { source },
       );
     },
     restart(source) {
@@ -2515,6 +2832,8 @@ export function createPlayback(deps: {
         },
         undefined,
         existingActivation(player.queue().items, index),
+        undefined,
+        { source, positionMs: 0, movement: true },
       );
     },
     setShuffle: (on, source) =>
@@ -2618,6 +2937,8 @@ export function createPlayback(deps: {
         view.state === 'stop'
           ? existingActivation(player.queue().items, index)
           : undefined,
+        undefined,
+        { source, positionMs: opts.positionMs ?? 0, movement: true },
       );
     },
     queueAdd(songs, opts = {}, source) {
@@ -2632,6 +2953,7 @@ export function createPlayback(deps: {
       );
     },
     async queueAddReferences(references, opts, source) {
+      source = source && { ...source };
       return await add(
         async (signal, limit) => {
           const media: QueueMedia[] = [];
@@ -2736,6 +3058,8 @@ export function createPlayback(deps: {
         },
         undefined,
         existingActivation(future, index),
+        undefined,
+        { source },
       );
     },
     queueMove(entryId, destination, preconditions, source) {
@@ -2792,6 +3116,7 @@ export function createPlayback(deps: {
     queueImport: (capture, opts, source, publish) =>
       operations.run(async (operation) => {
         requireOpen();
+        source = source && { ...source };
         checkVersion(opts.expectedVersion);
         const { position: receipt, ...facts } = capture;
         const snapshot = structuredClone(facts);
@@ -2865,6 +3190,9 @@ export function createPlayback(deps: {
                 check();
                 checkVersion(opts.expectedVersion);
                 checkSize(snapshot.items.length, { clear: replace }, limit);
+                const outgoing = replace && !starts
+                  ? progressFacts()
+                  : undefined;
                 if (replace) player.queueClear();
                 const added = snapshot.items.length
                   ? player.queueAddSources(
@@ -2890,6 +3218,13 @@ export function createPlayback(deps: {
                   });
                 } else if (opts.startPlaying && added.length) player.play(at);
                 activate(added);
+                if (replace && !starts) {
+                  captureProgress(outgoing);
+                  ownerUserId = player.status().current
+                    ? selectionOwner(source)
+                    : null;
+                  beginProgress();
+                }
                 record(
                   'queueCopy',
                   `mode=${opts.mode}`,
@@ -2914,6 +3249,10 @@ export function createPlayback(deps: {
                 undefined,
                 { entry: items[index], items },
                 command,
+                {
+                  source,
+                  positionMs: replace ? snapshot.positionMs : undefined,
+                },
               )
               : commit(() => {}, (media) => media);
             reservation?.release();
@@ -3019,6 +3358,8 @@ export function createPlayback(deps: {
           const commit = (restored = snapshot, activate?: Activate) => {
             player.restore(restored);
             activate?.();
+            ownerUserId = restored.ownerUserId ?? null;
+            beginProgress();
             record(
               'restore',
               undefined,
@@ -3045,6 +3386,7 @@ export function createPlayback(deps: {
               undefined,
               existingActivation(snapshot.queue, index),
               command,
+              { restore: true },
             );
           })().catch(
             (error) => {
@@ -3138,6 +3480,8 @@ export function createPlayback(deps: {
       if (closeWork) return closeWork;
       const completion = Promise.withResolvers<void>();
       closeWork = completion.promise;
+      unsubscribeProgress?.();
+      captureProgress(progressFacts());
       // Fence intake before cancellation can synchronously reenter the player.
       const settled = operations.close();
       const prepared = sourcePlans.close();

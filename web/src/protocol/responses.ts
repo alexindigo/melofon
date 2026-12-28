@@ -129,6 +129,9 @@ export interface ApiResponses {
   'POST /podcasts/{id}/refresh': { accepted: true };
   'GET /podcasts/{id}/episodes': CollectionPage<'episodes', Episode>;
   'GET /podcast-episodes/{id}': { episode: Episode };
+  'PUT /podcast-episodes/{id}/progress': {
+    progress: NonNullable<Episode['progress']>;
+  };
   'POST /podcast-episodes/{id}/download': { episode: Episode };
   'GET /radio-stations': CollectionPage<'radioStations', RadioStation>;
   'POST /radio-stations': { radioStation: RadioStation };

@@ -172,6 +172,13 @@ function affected(change: Invalidation | undefined, id: string): boolean {
   return !!change && (change.ids === '*' || change.ids.includes(id));
 }
 
+function podcastPlayerInvalidated(
+  change: Invalidation | undefined,
+  player: PlayerDetails | null,
+): boolean {
+  return !!change && player?.current?.kind === 'episode';
+}
+
 export function createPlayers(ports: {
   api: ApiClient;
   events: Pick<EventBus, 'onChanged' | 'onReconnect'>;
@@ -602,11 +609,16 @@ export function createPlayers(ports: {
     if (
       id &&
       (affected(changes.players, id) || affected(changes.queue, id) ||
-        changes.speakers || changes.libraries?.aspects.includes('catalog'))
+        changes.speakers || changes.libraries?.aspects.includes('catalog') ||
+        podcastPlayerInvalidated(changes.podcasts, store.state.player))
     ) {
       void refreshDetail();
     }
-    if (managed && (affected(changes.players, managed) || changes.speakers)) {
+    if (
+      managed &&
+      (affected(changes.players, managed) || changes.speakers ||
+        podcastPlayerInvalidated(changes.podcasts, store.state.managed))
+    ) {
       void refreshManaged();
     }
   });

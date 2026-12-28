@@ -369,6 +369,7 @@ export async function concurrentFixture(
           capacity: devices.capacity,
           maxResumeAgeMs: 300000,
           playback: {
+            podcastProgress: f.podcastProgress,
             library,
             nowPlaying,
             cfg: f.cfg,
