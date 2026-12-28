@@ -11,13 +11,16 @@ import { masterVolume } from '#owntone/payloads.ts';
 import type { HatContext } from '#owntone/types.ts';
 
 export default async (_request: unknown, context: HatContext) => {
+  // Both facades follow the live default. Capture its output projection before
+  // the position receipt can yield to a default-player change.
+  const outputs = context.app.outputs.list();
   const view = await context.app.playback.playerSnapshot();
   return {
     state: view.state,
     repeat: view.repeat,
     consume: view.consume,
     shuffle: view.shuffle,
-    volume: masterVolume(context.app.outputs.list(), view.volume),
+    volume: masterVolume(outputs, view.volume),
     item_id: view.current?.id ?? 0,
     item_length_ms: view.itemLengthMs,
     item_progress_ms: view.itemProgressMs,
