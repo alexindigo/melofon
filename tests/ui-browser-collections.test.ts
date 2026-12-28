@@ -2600,6 +2600,36 @@ async function progressReceiverOffset(
   console.log('C2 receiver decoded offset', { offsetMs, frame, frames: 128 });
 }
 
+/** Only this Pause's consumed canonical receipt can select the receiver origin. */
+async function progressReceiverPauseReceipt(
+  page: Browser,
+  path: string,
+  boundary: number,
+  signal: AbortSignal,
+) {
+  let receipt: {
+    sequence: number;
+    acknowledged: number;
+    consumed: number;
+    progress: { positionMs: number };
+  } | undefined;
+  await until(async () => {
+    if (signal.aborted) return true;
+    receipt = await page.evaluate(`(() => {
+      window.receiverPauseWaitObserved=++window.progressSequence;
+      const receipt=window.progressRequests.find(r=>r.method==='PUT' &&
+        r.path===${q(path)} && r.sequence>${boundary} && r.status===200 &&
+        r.consumed && Number.isInteger(r.progress?.positionMs));
+      if (receipt) window.receiverPauseWaitCompleted=++window.progressSequence;
+      return receipt;
+    })()`);
+    return !!receipt;
+  });
+  signal.throwIfAborted();
+  assert(receipt);
+  return receipt;
+}
+
 for (const mount of ['', prefix]) {
   Deno.test({
     name:
@@ -2617,16 +2647,99 @@ for (const mount of ['', prefix]) {
           await progressDetail(page, podcast);
           await progressLocal(page);
           await progressPlay(page, episode, 22);
-          await progressPause(page);
-          await page.poll(
-            `window.progressRequests.some(r=>r.method==='PUT' && r.path===${
-              q(api + path + '/progress')
-            } && r.status===200)`,
+          const movingPosition = await page.poll<number>(
+            `(() => {
+              const position=Math.trunc(document.querySelector('audio').currentTime*1000);
+              return position>22000 && position;
+            })()`,
           );
-          const browserPlace =
-            (await read<{ episode: Episode }>(page, path, api)).episode
-              .progress!
-              .positionMs;
+          const progressPath = api + path + '/progress';
+          const boundary = await page.evaluate<number>(`(() => {
+            window.holdProgressPath=${q(progressPath)};
+            window.receiverPauseWaitObserved=0;
+            window.receiverPauseWaitCompleted=0;
+            return window.progressSequence;
+          })()`);
+          const controller = new AbortController();
+          let waiter:
+            | ReturnType<typeof progressReceiverPauseReceipt>
+            | undefined;
+          let browserPlace: number;
+          try {
+            await progressPause(page);
+            await page.poll(
+              `typeof window.releaseProgressSave==='function' &&
+               window.progressRequests.some(r=>r.method==='PUT' &&
+                 r.path===${q(progressPath)} &&
+                 r.sequence>${boundary} && !r.status)`,
+            );
+            assert(
+              await page.evaluate(
+                `window.progressRequests.some(r=>r.method==='PUT' &&
+                  r.path===${q(progressPath)} &&
+                  r.sequence<=${boundary} && r.status===200)`,
+              ),
+              'the successful seed remains present while Pause is held',
+            );
+            assertEquals(
+              (await read<{ episode: Episode }>(page, path, api)).episode
+                .progress!.positionMs,
+              22000,
+              'the before-send hold leaves the seed on the server',
+            );
+            waiter = progressReceiverPauseReceipt(
+              page,
+              progressPath,
+              boundary,
+              controller.signal,
+            );
+            await page.poll(`window.receiverPauseWaitObserved>${boundary}`);
+            console.log(
+              'C2 receiver held Pause',
+              await page.evaluate(`({
+                mount:${q(mount || '/')}, boundary:${boundary},
+                movingPosition:${movingPosition},
+                observed:window.receiverPauseWaitObserved,
+                completed:window.receiverPauseWaitCompleted,
+                writes:window.progressRequests.filter(r=>r.method==='PUT' &&
+                  r.path===${q(progressPath)})
+              })`),
+            );
+            assertEquals(
+              await page.evaluate('window.receiverPauseWaitCompleted'),
+              0,
+              'the receipt waiter cannot complete from the older seed',
+            );
+            await page.evaluate('window.releaseProgressSave()');
+            const pause = await waiter;
+            browserPlace = pause.progress.positionMs;
+            assert(pause.sequence > boundary);
+            assert(pause.acknowledged > pause.sequence);
+            assert(pause.consumed > pause.acknowledged);
+            assert(browserPlace > 22000);
+            assertEquals(
+              (await read<{ episode: Episode }>(page, path, api)).episode
+                .progress!.positionMs,
+              browserPlace,
+              'the server place equals Pause own consumed canonical receipt',
+            );
+            console.log('C2 receiver Pause receipt', {
+              mount: mount || '/',
+              boundary,
+              pause,
+            });
+          } finally {
+            const drained = waiter?.catch(() => {});
+            controller.abort();
+            try {
+              await page.evaluate(`window.holdProgressPath=null;
+                window.releaseProgressSave?.(); delete window.releaseProgressSave`);
+            } finally {
+              await drained;
+              await page.evaluate(`delete window.receiverPauseWaitObserved;
+                delete window.receiverPauseWaitCompleted`);
+            }
+          }
           const { players } = await read<{ players: PlayerSummary[] }>(
             page,
             '/players',
@@ -3305,16 +3418,32 @@ for (const mount of ['', prefix]) {
       await verifyEpisodeActions(page);
       await click(page, picker);
       await click(page, `${menu} .picker-local button`);
+      await page.poll(
+        `document.querySelector(${
+          q(picker)
+        })?.getAttribute('aria-label') === 'Playback player: This browser'`,
+      );
+      await click(page, `button[aria-label="Actions for ${titles[0]}"]`);
+      await page.poll(
+        `[...document.querySelectorAll(${q(`${menu} .menu-action`)})]
+          .some(action => /^Mark as (played|not played)$/.test(action.textContent.trim()))`,
+      );
       assertEquals(
         await page.evaluate(
-          `!!document.querySelector(${
-            q(`${list} button[aria-label^="Actions for"]`)
-          })`,
+          `[...document.querySelectorAll(${q(`${menu} .menu-action`)})]
+            .map(action => action.textContent.trim())
+            .filter(label => label === 'Play next' || label === 'Add to queue')`,
         ),
-        false,
+        [],
       );
+      await page.send('Input.dispatchKeyEvent', {
+        type: 'rawKeyDown',
+        key: 'Escape',
+        code: 'Escape',
+        windowsVirtualKeyCode: 27,
+      });
 
-      // All four list states, including download-first. No progress UI in A.
+      // All four list states, including download-first.
       let first = hold(0);
       await click(page, play(0));
       await pending(0, true);
@@ -3550,14 +3679,30 @@ for (const mount of ['', prefix]) {
       fail = false;
       await click(page, picker);
       await click(page, `${menu} [aria-label="Household players"] button`);
+      await page.poll(
+        `document.querySelector(${q(picker)})?.getAttribute('aria-label') === ${
+          q(`Playback player: ${target.name}`)
+        }`,
+      );
+      await click(page, `button[aria-label="Actions for ${titles[3]}"]`);
+      await page.poll(
+        `[...document.querySelectorAll(${q(`${menu} .menu-action`)})]
+          .some(action => /^Mark as (played|not played)$/.test(action.textContent.trim()))`,
+      );
       assertEquals(
         await page.evaluate(
-          `!!document.querySelector('button[aria-label="Actions for ${
-            titles[3]
-          }"]')`,
+          `[...document.querySelectorAll(${q(`${menu} .menu-action`)})]
+            .map(action => action.textContent.trim())
+            .filter(label => label === 'Play next' || label === 'Add to queue')`,
         ),
-        false,
+        [],
       );
+      await page.send('Input.dispatchKeyEvent', {
+        type: 'rawKeyDown',
+        key: 'Escape',
+        code: 'Escape',
+        windowsVirtualKeyCode: 27,
+      });
       await click(page, play(3));
       await pending(3, true);
       undownloaded.resolve();
@@ -4477,10 +4622,19 @@ for (const mount of ['', prefix]) {
         source: `(() => {
           const original = window.fetch;
           window.mediaLookups = [];
-          window.fetch = (input, init) => {
-            const { pathname } = new URL(input, location.href);
-            if (/\\/(radio-stations|songs|podcast-episodes)\\/./.test(pathname)) {
+          window.heldEpisodePath = null;
+          window.episodeReplyGates = [];
+          window.fetch = async function trackMediaLookup(input, init) {
+            const { pathname } = new URL(input instanceof Request ? input.url : input, location.href);
+            const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+            if (method.toUpperCase() === 'GET' &&
+                /\\/(radio-stations|songs|podcast-episodes)\\/./.test(pathname)) {
               window.mediaLookups.push(pathname);
+              if (pathname === window.heldEpisodePath) {
+                const response = await original(input, init);
+                await new Promise(resolve => window.episodeReplyGates.push(resolve));
+                return response;
+              }
             }
             return original(input, init);
           };
@@ -4540,7 +4694,14 @@ for (const mount of ['', prefix]) {
         'PUT',
         {},
       );
-      await page.evaluate('window.mediaLookups.length = 0');
+      const currentPath = `${native}/podcast-episodes/${
+        encodeURIComponent(episodes[0].id)
+      }`;
+      await page.evaluate(
+        `window.mediaLookups.length = 0; window.heldEpisodePath = ${
+          q(currentPath)
+        }`,
+      );
       await send(`${player}/queue/items`, 'POST', {
         references: episodes.map(({ id }) => ({ kind: 'episode', id })),
         startPlaying: true,
@@ -4569,17 +4730,52 @@ for (const mount of ['', prefix]) {
       await shows(`${compact} .queue-row`, 'Signal Path');
       await shows(`${compact} .queue-row .queue-duration`, '1:00');
       await coverLoaded(`${compact} .queue-row .artwork-cover`);
+      await page.poll('window.episodeReplyGates.length === 1');
+      assertEquals(
+        await page.evaluate('window.mediaLookups'),
+        [currentPath],
+        'public queue titles and covers render with the personal reply held',
+      );
+      await page.evaluate(
+        'window.heldEpisodePath = null; window.episodeReplyGates.splice(0).forEach(resolve => resolve())',
+      );
+      const assertPersonalMenu = async function assertPersonalMenu(
+        selector: string,
+      ) {
+        await click(
+          page,
+          `${selector} button[aria-label="Actions for Listening after dark"]`,
+        );
+        await page.poll(
+          `[...document.querySelectorAll('.surface-popover:popover-open .menu-action')]
+            .some(action => /^Mark as (played|not played)$/.test(action.textContent.trim()))`,
+        );
+        await page.send('Input.dispatchKeyEvent', {
+          type: 'rawKeyDown',
+          key: 'Escape',
+          code: 'Escape',
+          windowsVirtualKeyCode: 27,
+        });
+      };
+      await assertPersonalMenu(`${compact} .now-playing-track`);
       await capture(page, `episode-queue${mount.replace('/', '-')}`);
       await click(page, 'button[aria-label="Expand now playing"]');
       const expanded = '.now-playing-expanded';
       await shows(expanded, 'Listening after dark');
       await shows(expanded, 'Signal Path');
       await coverLoaded(`${expanded} .artwork-cover`);
+      await assertPersonalMenu(expanded);
       await capture(page, `episode-expanded${mount.replace('/', '-')}`);
+      await click(page, 'button[aria-label="Collapse now playing"]');
+      await shows(`${compact} .now-playing-track`, 'Listening after dark');
+      await assertPersonalMenu(`${compact} .now-playing-track`);
+      await click(page, 'button[aria-label="Expand now playing"]');
+      await shows(expanded, 'Listening after dark');
+      await assertPersonalMenu(expanded);
       assertEquals(
         await page.evaluate('window.mediaLookups'),
-        [],
-        'the queue already carries every title and cover',
+        [currentPath],
+        'live layout changes share one personal read; queue metadata needs no lookup',
       );
       const { player: playing } = await read<{ player: PlayerDetails }>(
         page,

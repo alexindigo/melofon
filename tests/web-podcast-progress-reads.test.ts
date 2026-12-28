@@ -148,6 +148,101 @@ Deno.test('current detail away from podcast pages shares its initial read and su
   two.dispose();
 });
 
+Deno.test('completed live details seed repeated layout joins until the last consumer leaves', async () => {
+  const f = fixture();
+  const compact = f.owner.openEpisode(row.id);
+  f.take(point()).reply({ episode: row });
+  await settled();
+  const expanded = f.owner.openEpisode(row.id);
+  await settled();
+  assertEquals(expanded.state.data, row);
+  assertEquals(f.calls, []);
+  compact.dispose();
+  const next = f.owner.openEpisode(row.id);
+  await settled();
+  assertEquals(next.state.data, row);
+  assertEquals(f.calls, []);
+  expanded.dispose();
+  next.dispose();
+  const fresh = f.owner.openEpisode(row.id);
+  f.take(point()).reply({ episode: row });
+  await settled();
+  fresh.dispose();
+});
+
+Deno.test('a completed-detail join shares pending invalidation and retains the newest published progress', async () => {
+  const f = fixture();
+  const compact = f.owner.openEpisode(row.id);
+  f.take(point()).reply({ episode: row });
+  await settled();
+  f.change();
+  const pending = f.take(point());
+  const expanded = f.owner.openEpisode(row.id);
+  await settled();
+  assertEquals(expanded.state.data?.progress, row.progress);
+  assertEquals(f.calls, []);
+  const refreshed = { ...row.progress!, changedAtMs: 2 };
+  pending.reply({ episode: { ...row, progress: refreshed } });
+  await settled();
+  assertEquals(compact.state.data?.progress, refreshed);
+  assertEquals(expanded.state.data?.progress, refreshed);
+  assertEquals(f.calls, []);
+  f.change();
+  const older = f.take(point());
+  const newer = { positionMs: 40000, isPlayed: true, changedAtMs: 4 };
+  f.owner.publishProgress(row.id, newer);
+  compact.dispose();
+  assertEquals(older.options.signal?.aborted, false);
+  older.reply({
+    episode: { ...row, progress: { ...row.progress!, changedAtMs: 2 } },
+  });
+  await settled();
+  assertEquals(expanded.state.data?.progress, newer);
+  const successor = f.owner.openEpisode(row.id);
+  await settled();
+  assertEquals(successor.state.data?.progress, newer);
+  assertEquals(f.calls, []);
+  expanded.dispose();
+  successor.dispose();
+});
+
+Deno.test('loaded episode pages take seed precedence over live detail metadata', async () => {
+  const f = fixture();
+  const detail = f.owner.openEpisode(row.id);
+  f.take(point()).reply({ episode: { ...row, title: 'Detail title' } });
+  await settled();
+  const channel = await f.channel([{ ...row, title: 'Page title' }]);
+  const successor = f.owner.openEpisode(row.id);
+  await settled();
+  assertEquals(successor.state.data?.title, 'Page title');
+  assertEquals(f.calls, []);
+  detail.dispose();
+  successor.dispose();
+  channel.dispose();
+});
+
+for (const boundary of ['reset', 'generation', 'failure', 'clear'] as const) {
+  Deno.test(`new details do not seed from ${boundary} data`, async () => {
+    const f = fixture();
+    const old = f.owner.openEpisode(row.id);
+    const initial = f.take(point());
+    if (boundary === 'failure') initial.reject(new Error('unavailable'));
+    else initial.reply({ episode: row });
+    await settled();
+    if (boundary === 'reset') f.owner.reset();
+    if (boundary === 'generation') f.api.advanceGeneration();
+    if (boundary === 'clear') old.clear();
+    const fresh = f.owner.openEpisode(row.id);
+    assertEquals(fresh.state.data, null);
+    f.take(point()).reply({ episode: { ...row, title: 'Fresh person' } });
+    await settled();
+    assertEquals(fresh.state.data?.title, 'Fresh person');
+    assertEquals(f.calls, []);
+    old.dispose();
+    fresh.dispose();
+  });
+}
+
 Deno.test('overlapping progress events allow one read per ID and publish only the later reply', async () => {
   const f = fixture();
   const channel = await f.channel();

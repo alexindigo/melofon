@@ -49,7 +49,7 @@ export function createPodcasts(
   const { api } = ports;
   const pages = new Set<ReturnType<typeof makePage>>();
   const details = new Set<
-    { id: string; read: ReturnType<typeof makeDetail> }
+    { id: string; generation: number; read: ReturnType<typeof makeDetail> }
   >();
   const progress = new Map<string, PodcastProgress>();
   interface PointRead {
@@ -246,12 +246,23 @@ export function createPodcasts(
   });
   ports.events.onReconnect(() => refreshProgress('*'));
 
+  function loadedEpisode(id: string): Episode | undefined {
+    const page = [...pages].flatMap((page) => page.state.data?.items ?? [])
+      .find((episode) => episode.id === id);
+    if (page) return page;
+    for (const detail of details) {
+      if (
+        detail.id === id && detail.generation === api.generation &&
+        !detail.read.state.error && detail.read.state.data
+      ) return detail.read.state.data;
+    }
+  }
+
   function openEpisode(id: string) {
     const read = makeDetail();
-    const consumer = { id, read };
+    const consumer = { id, generation: api.generation, read };
     details.add(consumer);
-    const seed = [...pages].flatMap((page) => page.state.data?.items ?? [])
-      .find((episode) => episode.id === id);
+    const seed = loadedEpisode(id);
     if (canProgress()) {
       void read.start(() => seed ? Promise.resolve(seed) : point(id));
     }
