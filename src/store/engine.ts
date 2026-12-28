@@ -67,9 +67,17 @@ export interface Queries {
 
 export interface Engine {
   exclusive<T>(fn: (q: Queries) => Promise<T>): Promise<T>;
+  /** Attempt once now; retain failures for a successful write or final close. */
+  retainWrite(write: (q: Queries) => Promise<void>): void;
   ping(): Promise<void>;
   health(): { ok: boolean; waitingMs?: number };
   close(): Promise<void>;
+}
+
+/** COMMIT also covers prepared statements inside the store's atomic writers. */
+function writesStore(sql: string): boolean {
+  return /^\s*(INSERT|UPDATE|DELETE|REPLACE|MERGE|CREATE|ALTER|DROP|TRUNCATE|COPY|COMMIT)\b/i
+    .test(sql);
 }
 
 // The test seam resolves an engine without putting raw access on Store.
@@ -242,11 +250,46 @@ async function openNativeEngine(
     instrumentConn(queries as duckdb.DuckDBConnection, opts.log);
   }
   let tail: Promise<unknown> = Promise.resolve();
-  let pending = 0;
   let closing = false;
   let closed: Promise<void> | undefined;
   let started: number | undefined;
-  const slots = new AsyncLocalStorage<{ active: boolean }>();
+  let pending = 0;
+  type RetainedWrite = (q: Queries) => Promise<void>;
+  const retained = new Set<RetainedWrite>();
+  const slots = new AsyncLocalStorage<{
+    active: boolean;
+    attempted: Set<RetainedWrite>;
+  }>();
+
+  async function retryRetained(
+    q: Queries,
+    writes: Iterable<RetainedWrite> = [...retained],
+  ): Promise<void> {
+    const slot = slots.getStore()!;
+    // One pass per trigger, including when the accepted work itself writes.
+    for (const write of writes) {
+      if (!retained.has(write) || slot.attempted.has(write)) continue;
+      slot.attempted.add(write);
+      try {
+        await write(q);
+        // Keep refusal markers through any earlier captured publications.
+        q.afterCommit(function releaseRetainedWrite() {
+          retained.delete(write);
+        });
+      } catch (error) {
+        log.event('persistence_failed', { error });
+      }
+    }
+  }
+
+  function retainWrite(write: RetainedWrite): void {
+    if (closing) throw new Error('Store is closed');
+    retained.add(write);
+    void engine.exclusive((q) => retryRetained(q, [write]))
+      .catch(function retainedWriteFailed(error) {
+        log.event('persistence_failed', { error });
+      });
+  }
 
   function exclusive<T>(fn: (q: Queries) => Promise<T>): Promise<T> {
     if (slots.getStore()?.active) {
@@ -258,7 +301,8 @@ async function openNativeEngine(
     pending++;
     const result = tail.then(() => {
       started = performance.now();
-      const slot = { active: true };
+      const slot = { active: true, attempted: new Set<RetainedWrite>() };
+      let wrote = false;
       const announcements: (() => void)[] = [];
       const check = () => {
         if (!slot.active) {
@@ -269,15 +313,18 @@ async function openNativeEngine(
         async run(sql) {
           check();
           await queries.run(sql);
+          if (writesStore(sql)) wrote = true;
         },
         async all<T>(sql: string, values?: duckdb.DuckDBValue[]): Promise<T[]> {
           check();
           const result = await queries.runAndReadAll(sql, values);
+          if (writesStore(sql)) wrote = true;
           return plain(result.getRowObjectsJS()) as T[];
         },
         async rawAll<T>(sql: string): Promise<T[]> {
           check();
           const result = await queries.runAndReadAll(sql);
+          if (writesStore(sql)) wrote = true;
           return result.getRowObjects() as T[];
         },
         prepare(sql) {
@@ -291,7 +338,9 @@ async function openNativeEngine(
       };
       return slots.run(slot, async () => {
         try {
-          return await fn(q);
+          const result = await fn(q);
+          if (wrote) await retryRetained(q);
+          return result;
         } finally {
           slot.active = false;
         }
@@ -326,8 +375,8 @@ async function openNativeEngine(
       );
     }
     if (!closed) {
-      closing = true;
-      if (pending === 0) {
+      if (pending === 0 && retained.size === 0) {
+        closing = true;
         try {
           closeNative();
           closed = Promise.resolve();
@@ -335,7 +384,10 @@ async function openNativeEngine(
           closed = Promise.reject(error);
         }
       } else {
-        closed = tail.then(closeNative);
+        // Admit one final pass behind all accepted work, then fence intake.
+        const flushed = engine.exclusive((q) => retryRetained(q));
+        closing = true;
+        closed = flushed.finally(closeNative);
       }
     }
     return closed;
@@ -352,6 +404,7 @@ async function openNativeEngine(
 
   const engine: Engine = {
     exclusive,
+    retainWrite,
     ping: () => exclusive((q) => q.run('SELECT 1')),
     health,
     close,
