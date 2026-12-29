@@ -1,6 +1,5 @@
 import type { ArtworkService } from '../artwork.ts';
 import type { ArtworkPreview, ArtworkReference } from '../store/artwork.ts';
-import type { ArtworkRules } from '../store/artwork-looks.ts';
 import type { Store } from '../store/index.ts';
 import type { State } from '../state.ts';
 import type { Notify } from '../notify.ts';
@@ -18,12 +17,14 @@ const RETRY_AFTER_MS = 86400000;
 /** Raise it when previews are computed in another way, together with the
  * version which the store keeps with each preview. */
 const COMPUTATION = 2;
-/** Settings which decide what a picture is, by what depends on them. */
-const SETTINGS = {
-  everything: ['maxSourceMegabytes', 'maxPixels'],
-  playlist: ['playlistTileSize'],
-  radio: ['radioTileSize', 'radioTileCharacters'],
-};
+/** Settings which decide what a picture is. */
+const SETTINGS = [
+  'maxSourceMegabytes',
+  'maxPixels',
+  'playlistTileSize',
+  'radioTileSize',
+  'radioTileCharacters',
+].map((name) => `artwork.${name}`);
 const NAMED = ['playlists', 'radioStations', 'podcasts'];
 
 /** Whether after this change a picture may be missing. */
@@ -33,9 +34,7 @@ export function concernsArtwork(
 ): boolean {
   return types.includes('database') || types.includes('proposals') ||
     types.includes('settings') &&
-      Object.values(SETTINGS).flat().some((name) =>
-        keys?.settings?.includes(`artwork.${name}`) ?? true
-      ) ||
+      SETTINGS.some((name) => keys?.settings?.includes(name) ?? true) ||
     NAMED.some((name) => keys?.[name]?.length);
 }
 
@@ -98,59 +97,58 @@ export function createArtworkBackground(options: {
   /** Failures may be tried again, as after every start. */
   let retry = false;
   let scanning = false;
-  let rules: ArtworkRules | undefined;
+  /** The settings, and which of their changes they were read after. */
+  let rules: { values: string; after: number } | undefined;
+  let changes = 0;
   let cancelTimer: (() => void) | undefined;
   const failed = (error: unknown, sourceHash?: string) => {
     if (!closed) log.event('artwork_facts_failed', { sourceHash, error });
   };
 
-  async function readRules(): Promise<ArtworkRules> {
-    const values = async (names: string[]) =>
+  const readRules = async () =>
+    `${COMPUTATION} ${
       JSON.stringify(
-        await Promise.all(
-          names.map((name) => state.getTyped(`artwork.${name}`)),
-        ),
-      );
-    return {
-      everything: `${COMPUTATION} ${await values(SETTINGS.everything)}`,
-      playlist: await values(SETTINGS.playlist),
-      radio: await values(SETTINGS.radio),
-    };
-  }
+        await Promise.all(SETTINGS.map((name) => state.getTyped(name))),
+      )
+    }`;
 
-  /** Adds the preview of what this item shows now. Whether it is known. */
+  /** Adds the preview of what this item shows now, unless it is stored. That
+   * may be another picture than `described`, which is not done by that. */
   async function compute(
     ref: ArtworkReference,
+    described: string,
     previews: Map<string, ArtworkPreview>,
-  ): Promise<boolean> {
-    let sourceHash: string | undefined;
+    stored: Map<string, boolean>,
+  ): Promise<void> {
+    let sourceHash = described;
     try {
       const pixels = await artwork.pixels(ref, {
         username: ref.username ?? undefined,
         size: 100,
       });
-      if (pixels.kind !== 'pixels' || closed) return pixels.kind === 'unknown';
-      // The picture may have been replaced since it was described: the preview
-      // belongs to the one which these pixels are from.
+      if (pixels.kind === 'unavailable') stored.set(described, false);
+      if (pixels.kind !== 'pixels' || closed) return;
       const { descriptor } = pixels;
-      if (descriptor.thumbHash) return true;
       sourceHash = descriptor.sourceHash;
-      previews.set(sourceHash, await host.compute(pixels));
-      return true;
+      if (descriptor.thumbHash) stored.set(sourceHash, true);
+      else if (!previews.has(sourceHash) && !stored.get(sourceHash)) {
+        previews.set(sourceHash, await host.compute(pixels));
+      }
     } catch (error) {
       failed(error, sourceHash);
-      return false;
+      stored.set(described, false);
     }
   }
 
-  /** Looks at a page. Returns the items which could not be finished, or one of
-   * whose sources could not be read. One which cannot be described hides no
-   * other. `computed` tells for each picture of this pass how that went. */
+  /** Looks at a page. Returns the items which are not finished. Only those are
+   * for whose described picture a preview is stored, or which certainly have no
+   * picture: everything of them could be read. One which cannot be described
+   * hides no other. `stored` tells of the pictures of this pass whether their
+   * preview is, or could not be computed. */
   async function look(
     page: ArtworkReference[],
-    computed: Map<string, boolean>,
+    stored: Map<string, boolean>,
   ): Promise<ArtworkReference[]> {
-    const unfinished: ArtworkReference[] = [];
     // Each write may wait for the disk, and requests wait with it.
     const previews = new Map<string, ArtworkPreview>();
     try {
@@ -160,37 +158,34 @@ export function createArtworkBackground(options: {
         username,
         uncertain: (ref) => uncertain.add(ref),
       });
-      for (const [i, item] of described.entries()) {
-        if (closed) break;
-        let finished = !uncertain.has(page[i]);
-        if (item.kind === 'image' && !item.descriptor.thumbHash) {
-          const { sourceHash } = item.descriptor;
-          if (!computed.has(sourceHash)) {
-            computed.set(sourceHash, await compute(page[i], previews));
-          }
-          finished &&= computed.get(sourceHash)!;
+      const wanted = described.map((item) =>
+        item.kind === 'image' && !item.descriptor.thumbHash
+          ? item.descriptor.sourceHash
+          : null
+      );
+      for (const [i, hash] of wanted.entries()) {
+        if (closed) return page;
+        if (hash !== null && !stored.has(hash) && !previews.has(hash)) {
+          await compute(page[i], hash, previews, stored);
         }
-        if (!finished) unfinished.push(page[i]);
       }
-      if (closed || !previews.size) return unfinished;
-      try {
-        await store.artwork.savePreviews(previews);
-      } catch (error) {
-        failed(error);
-        for (const hash of previews.keys()) computed.set(hash, false);
-        return page;
-      }
+      const saved = await store.artwork.savePreviews(previews).then(
+        () => true,
+        (error) => (failed(error), false),
+      );
+      for (const hash of previews.keys()) stored.set(hash, saved);
+      return page.filter((ref, i) =>
+        uncertain.has(ref) || wanted[i] !== null && !stored.get(wanted[i]!)
+      );
     } catch (error) {
       if (page.length === 1) {
         failed(error);
         return page;
       }
-      for (const ref of page) {
-        if (closed) break;
-        unfinished.push(...await look([ref], computed));
-      }
+      const unfinished: ArtworkReference[] = [];
+      for (const ref of page) unfinished.push(...await look([ref], stored));
+      return unfinished;
     }
-    return unfinished;
   }
 
   async function awayLibraries(): Promise<string[]> {
@@ -206,14 +201,16 @@ export function createArtworkBackground(options: {
       retry = false;
       await store.artworkLooks.retry();
     }
-    await store.artworkLooks.record(rules ??= await readRules());
+    const after = changes;
+    if (rules?.after !== after) rules = { values: await readRules(), after };
+    await store.artworkLooks.record(rules.values);
     let open = await store.artworkLooks.open(clock.now());
     let away = open.due || open.libraries.length ? await awayLibraries() : [];
     if (open.due || open.libraries.some((id) => !away.includes(id))) {
       if (away.length || open.libraries.length) {
         await store.artworkLooks.waitFor(away);
       }
-      const computed = new Map<string, boolean>();
+      const stored = new Map<string, boolean>();
       for (;;) {
         const { refs, upTo } = await store.artworkLooks.due(
           clock.now(),
@@ -221,8 +218,9 @@ export function createArtworkBackground(options: {
         );
         for (const page of artworkPages(refs)) {
           if (closed || scanning) return;
-          const unfinished = await look(page, computed);
-          if (closed) return;
+          const unfinished = await look(page, stored);
+          // Under another setting it may have been another picture.
+          if (closed || changes !== after) return;
           if (unfinished.length) {
             const now = await awayLibraries();
             if (now.join() !== away.join()) {
@@ -271,9 +269,10 @@ export function createArtworkBackground(options: {
     wake();
   };
   const unsubscribe = options.notify.subscribe((types, keys) => {
-    if (types.includes('settings')) rules = undefined;
     if (types.includes('scan')) following = followScan();
-    if (concernsArtwork(types, keys)) wake();
+    if (!concernsArtwork(types, keys)) return;
+    if (types.includes('settings')) changes++;
+    wake();
   });
   retry = true;
   let following = followScan();
