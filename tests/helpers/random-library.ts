@@ -52,12 +52,17 @@ export async function toggleReach(path: string): Promise<void> {
   await Deno.chmod(path, mode! & 0o400 ? 0 : reachable);
 }
 
+/** Touches nothing else: a scan would take that for changed. */
 export async function bringBack(dir: string): Promise<void> {
-  await Deno.chmod(dir, 0o755);
+  if (((await Deno.stat(dir)).mode! & 0o700) !== 0o700) {
+    await Deno.chmod(dir, 0o755);
+  }
   for await (const entry of Deno.readDir(dir)) {
     const path = `${dir}/${entry.name}`;
     if (entry.isDirectory) await bringBack(path);
-    else if (entry.isFile) await Deno.chmod(path, 0o644);
+    else if (entry.isFile && !((await Deno.stat(path)).mode! & 0o400)) {
+      await Deno.chmod(path, 0o644);
+    }
   }
 }
 

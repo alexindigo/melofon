@@ -37,6 +37,8 @@ export interface ArtworkReader<T extends DescribedImage> {
   ): Promise<T | null>;
   /** An image which its owner has already read. */
   held(image: ArtworkImage): Promise<T>;
+  /** Something could not be read, so that this may not be the picture. */
+  uncertain(key: string): void;
 }
 /** Source facts for one reply, read in sets instead of one by one. */
 export interface ArtworkSourcePage {
@@ -110,7 +112,6 @@ export function createArtworkSources(
     key: string,
   ) => Promise<ArtworkSource | null> | undefined;
   type Keep = (source: KeyedArtworkSource) => Promise<void> | void;
-  /** Told of each source whose facts could not be kept. */
   type Uncertain = (key: string) => void;
   async function load<T>(
     form: Form<T>,
@@ -128,10 +129,7 @@ export function createArtworkSources(
       const known = previous.facts && await form.known(previous.facts);
       if ((known || !previous.facts) && await valid()) return known;
     }
-    const image = await read().catch((error) => {
-      uncertain(key);
-      throw error;
-    });
+    const image = await read();
     const facts = image && await sourceFacts(image);
     // Never bind a read racing a replacement to the replacement's stat signature.
     if (store && stamp !== null && (image || cacheMissing) && await valid()) {
@@ -149,12 +147,19 @@ export function createArtworkSources(
     keep: Keep = (source) => store?.putAll([source]),
     uncertain: Uncertain = () => {},
   ): ArtworkReader<T> {
+    /** Whatever fails, nothing certain is known about this source then. */
+    const orUncertain = (key: string, loaded: Promise<T | null>) =>
+      loaded.catch((error) => {
+        uncertain(key);
+        throw error;
+      });
     return {
       async file(path, kind, read) {
         const before = store ? await signature(path) : null;
-        return await load(
+        const key = `${kind}:${path}`;
+        const loaded = load(
           form,
-          `${kind}:${path}`,
+          key,
           before === null ? null : `${maxBytes}:${before}`,
           read,
           async () => before === await signature(path),
@@ -163,20 +168,25 @@ export function createArtworkSources(
           keep,
           uncertain,
         );
+        return await orUncertain(key, loaded);
       },
       generated: (key, stamp, read) =>
-        load(
-          form,
+        orUncertain(
           key,
-          stamp,
-          read,
-          () => Promise.resolve(true),
-          false,
-          recall,
-          keep,
-          uncertain,
+          load(
+            form,
+            key,
+            stamp,
+            read,
+            () => Promise.resolve(true),
+            false,
+            recall,
+            keep,
+            uncertain,
+          ),
         ),
       held: async (image) => form.fresh(image, await sourceFacts(image)),
+      uncertain,
     };
   }
   return {

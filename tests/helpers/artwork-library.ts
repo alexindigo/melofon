@@ -6,6 +6,7 @@ import { createLibraries } from '../../src/libraries.ts';
 import { createLibrary } from '../../src/library.ts';
 import { createNotify } from '../../src/notify.ts';
 import { createPlaylists } from '../../src/playlists.ts';
+import { createRadio } from '../../src/radio.ts';
 import { scanLibrary } from '../../src/scan.ts';
 import { createState } from '../../src/state.ts';
 import type { CatalogChanges } from '../../src/store/catalog-changes.ts';
@@ -62,13 +63,15 @@ export async function artworkLibrary() {
     const state = createState(store, undefined, notify);
     const playlists = createPlaylists(store, notify);
     const library = createLibrary(store, undefined, { dataDir: dir, state });
+    const radio = createRadio(store, { state, notify, dataDir: dir });
     const artwork = createArtwork(library, {
       state,
       dataDir: dir,
       playlists,
+      radio,
       facts: store.artwork,
     });
-    return { store, state, notify, playlists, library, artwork };
+    return { store, state, notify, playlists, radio, library, artwork };
   }
   let opened = await open();
   await opened.store.users.seedFirst(crypto.randomUUID(), 'admin', 'x');
@@ -91,6 +94,9 @@ export async function artworkLibrary() {
     },
     get playlists() {
       return opened.playlists;
+    },
+    get radio() {
+      return opened.radio;
     },
     get library() {
       return opened.library;
@@ -189,6 +195,13 @@ export async function artworkLibrary() {
         'SELECT DISTINCT kind, id FROM artwork_looks ORDER BY kind',
       );
       return rows.map((row) => row.kind);
+    },
+    /** The same with their IDs, each as `kind id`. */
+    async listed(): Promise<Set<string>> {
+      const rows = await rawSql(opened.store).all<{ item: string }>(
+        `SELECT DISTINCT kind || ' ' || id AS item FROM artwork_looks`,
+      );
+      return new Set(rows.map((row) => row.item));
     },
     scanWithRelease: () => scanWithRelease(opened.store),
     async songIds() {

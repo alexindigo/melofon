@@ -233,8 +233,9 @@ export function createArtwork(library: Library, options: {
     kind?: ArtworkRef['kind'],
     page?: PageCovers,
   ): Promise<Source<T> | null | 'unknown'> {
+    const unreadable = () => reader.uncertain(id);
     if (kind === 'radio' || !kind && id.startsWith('radio-')) {
-      const image = await options.radio?.cover(id, maxBytes);
+      const image = await options.radio?.cover(id, maxBytes, unreadable);
       if (image === undefined || image === 'unknown') return 'unknown';
       if (image) {
         return { ...await reader.held(image), sourceKind: image.sourceKind };
@@ -298,7 +299,7 @@ export function createArtwork(library: Library, options: {
     }
     // The same facts as for a page, never the album with all its songs.
     const covers = page ??
-      (asAlbum ? await library.pageCovers({ albums: [id] }) : null);
+      (asAlbum ? await library.pageCovers({ albums: [id] }, unreadable) : null);
     const song = covers && asSong ? await covers.getSong(id) : null;
     if (covers && song) {
       const own = await covers.embeddedCover(
@@ -351,7 +352,8 @@ export function createArtwork(library: Library, options: {
       return candidate && { ...candidate, sourceKind: 'album-candidate' };
     }
     if (!kind || kind === 'artist') {
-      const artists = page ?? await library.pageCovers({ artists: [id] });
+      const artists = page ??
+        await library.pageCovers({ artists: [id] }, unreadable);
       const artist = await artists.getArtist(id);
       if (!artist) return 'unknown';
       const photo = await artists.artistPhoto(id, maxBytes, reader.file);
@@ -380,7 +382,6 @@ export function createArtwork(library: Library, options: {
     username: string | undefined,
     { maxBytes, maxPixels }: Policy,
     reader: ArtworkReader<T>,
-    uncertain?: () => void,
   ) {
     // Always authorize BEFORE resolving any bytes or reading any cached cover.
     if (!username || !options.playlists) return 'unknown';
@@ -396,7 +397,10 @@ export function createArtwork(library: Library, options: {
     })));
     ranked.sort((a, b) => a.rank.localeCompare(b.rank));
     const shown = ranked.slice(0, 4).map((album) => album.id);
-    const covers = await library.pageCovers({ albums: shown });
+    const covers = await library.pageCovers(
+      { albums: shown },
+      () => reader.uncertain(id),
+    );
     const images: T[] = [];
     for (const album of shown) {
       const image = await resolve(album, maxBytes, reader, 'album', covers);
@@ -404,7 +408,6 @@ export function createArtwork(library: Library, options: {
         image && image !== 'unknown' && withinPixels(image.facts, maxPixels)
       ) images.push(image);
     }
-    if (covers.uncertain()) uncertain?.();
     if (!images.length) return null;
     const tileSize = 2 * await setting('playlistTileSize');
     if (tileSize > maxPixels / tileSize) return null;
@@ -456,7 +459,6 @@ export function createArtwork(library: Library, options: {
       username,
       rules,
       sources.descriptions(rules.maxBytes, uncertain),
-      uncertain,
     );
     if (wanted === null || wanted === 'unknown') return wanted;
     const image = await sources.generatedBefore(`playlist:${id}`, wanted.key);
