@@ -14,6 +14,8 @@ import { createLibrary } from '../src/library.ts';
 import { createAnnotation } from '../src/annotation.ts';
 import { createListens } from '../src/listens.ts';
 import { createBookmarks } from '../src/bookmarks.ts';
+import { createPodcastProgress } from '../src/podcast-progress.ts';
+import { createNotify } from '../src/notify.ts';
 import { createPlaylists } from '../src/playlists.ts';
 import { createStream } from '../src/stream.ts';
 import { createFileSource } from '../src/file-source.ts';
@@ -157,6 +159,7 @@ async function setup() {
   const scan = createScan(store);
   await scan.run();
   const library = createLibrary(store);
+  const podcastProgress = createPodcastProgress(store, createNotify());
   const bag = {
     state: createState(store),
     cfg,
@@ -167,6 +170,7 @@ async function setup() {
     annotation: createAnnotation(store),
     listens: createListens(store),
     bookmarks: createBookmarks(store),
+    podcastProgress,
     playlists: createPlaylists(store),
     stream: createStream(
       createMedia(),
@@ -187,6 +191,7 @@ async function setup() {
     scan,
     songIds,
     close: async () => {
+      await podcastProgress.close();
       await db.close();
       await Deno.remove(dir, { recursive: true });
     },

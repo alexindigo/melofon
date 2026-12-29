@@ -38,6 +38,7 @@ for (const delayed of [false, true]) {
     notify.subscribe((...args) => events.push(args));
     const service = createPodcastProgress({
       podcastProgress: {
+        started: () => Promise.resolve([]),
         target: () => Promise.resolve({ durationMs: 3600000 }),
         getMany: () => Promise.resolve({ episode: row }),
         async set(_user, _episode, row) {
@@ -92,6 +93,7 @@ Deno.test('progress conditional movement: delayed accepted capture reserves orde
   let durable: PodcastProgressRow | null = null;
   const service = createPodcastProgress({
     podcastProgress: {
+      started: () => Promise.resolve([]),
       target: () => Promise.resolve({ durationMs: 3600000 }),
       getMany: (): Promise<Record<string, PodcastProgressRow>> =>
         Promise.resolve<Record<string, PodcastProgressRow>>(
@@ -140,6 +142,7 @@ Deno.test('progress logical subscription: synchronous pending admission, disposa
   const events: string[] = [];
   const service = createPodcastProgress({
     podcastProgress: {
+      started: () => Promise.resolve([]),
       target: () => Promise.resolve({ durationMs: 3600000 }),
       getMany: () => Promise.resolve({}),
       async set(_user, _episode, row) {
@@ -216,6 +219,7 @@ Deno.test('progress logical subscription: listener failures are reported without
   const service = createPodcastProgress(
     {
       podcastProgress: {
+        started: () => Promise.resolve([]),
         target: () => Promise.resolve({ durationMs: null }),
         getMany: () => Promise.resolve({}),
         set(_user, _episode, row) {
@@ -558,6 +562,230 @@ Deno.test('progress core: a rejected native cutoff cannot poison later accepted 
   }
 });
 
+function playedWriteFixture(failedWrites: number) {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const initial = { positionMs: 120000, isPlayed: false, changedAtMs: 7 };
+  let durable = initial;
+  const writes: PodcastProgressRow[] = [];
+  const changes: string[] = [], events: PodcastProgressRow[] = [];
+  const failures: unknown[] = [];
+  const notify = createNotify();
+  notify.subscribe(() => events.push(durable));
+  const store = {
+    started: () => Promise.resolve([]),
+    target: (): Promise<{ durationMs: number } | null> =>
+      Promise.resolve({ durationMs: 3600000 }),
+    getMany: (): Promise<Record<string, PodcastProgressRow>> =>
+      Promise.resolve({ episode: durable }),
+    async set(_user: string, _episode: string, row: PodcastProgressRow) {
+      const attempt = writes.push(row);
+      if (attempt === 1) {
+        entered.resolve();
+        await release.promise;
+      }
+      if (attempt <= failedWrites) throw new Error(`write ${attempt} failed`);
+      // Receipts must carry the actual store result, not the optimistic input.
+      durable = { ...row, changedAtMs: 100 + attempt };
+      return durable;
+    },
+  };
+  const progress = createPodcastProgress({ podcastProgress: store }, notify, {
+    event: (_name, facts) => failures.push(facts),
+  });
+  progress.subscribe(({ episodeId }) => changes.push(episodeId));
+  return {
+    progress,
+    store,
+    initial,
+    entered,
+    release,
+    writes,
+    changes,
+    events,
+    failures,
+    durable: () => durable,
+  };
+}
+
+function observePlayedWrite(receipt: Promise<PodcastProgressRow | null>) {
+  return receipt.then(
+    (row) => ({ row }),
+    (error: unknown) => ({ error }),
+  );
+}
+
+for (const failedWrites of [0, 1, 2]) {
+  for (const marks of [2, 4]) {
+    Deno.test(`progress played receipt: ${marks} overlapping marks with ${failedWrites} failed writes`, async () => {
+      const f = playedWriteFixture(failedWrites);
+      const settled: number[] = [];
+      const receipts = [
+        observePlayedWrite(
+          f.progress.markPlayed('alice', 'episode'),
+        ).then((outcome) => {
+          settled.push(0);
+          return outcome;
+        }),
+      ];
+      try {
+        await f.entered.promise;
+        for (let i = 1; i < marks; i++) {
+          receipts.push(
+            observePlayedWrite(f.progress.markPlayed('alice', 'episode')).then(
+              (outcome) => {
+                settled.push(i);
+                return outcome;
+              },
+            ),
+          );
+        }
+        // This awaits the final skipped facts while storage is still held.
+        assertEquals(await f.progress.resumePosition('alice', 'episode'), 0);
+        assertEquals(settled, []);
+        assertEquals(f.writes.length, 1);
+        assertEquals(f.durable(), f.initial);
+        assertEquals(f.events, []);
+        assertEquals(f.changes, ['episode']);
+        f.release.resolve();
+        const outcomes = await Promise.all(receipts);
+        const attempts = Math.min(failedWrites + 1, marks);
+        assertEquals(f.writes.length, attempts);
+        for (let i = 0; i < marks; i++) {
+          if (i < failedWrites) {
+            const outcome = outcomes[i];
+            assert('error' in outcome && outcome.error instanceof Error);
+            assertEquals(outcome.error.message, `write ${i + 1} failed`);
+          } else {
+            assertEquals(outcomes[i], { row: f.durable() });
+          }
+        }
+        const committed = failedWrites < marks;
+        assertEquals(f.events, committed ? [f.durable()] : []);
+        assertEquals(
+          f.changes.length,
+          Math.min(failedWrites + 1, marks),
+          'only actual updates announce logical changes',
+        );
+        assertEquals(
+          f.durable(),
+          committed
+            ? {
+              positionMs: 120000,
+              isPlayed: true,
+              changedAtMs: 100 + attempts,
+            }
+            : f.initial,
+        );
+        await f.progress.drain();
+        assertEquals(
+          f.failures,
+          [],
+          'public receipts do not log native failures',
+        );
+        const before = f.writes.length;
+        if (committed) {
+          assertEquals(
+            await f.progress.markPlayed('alice', 'episode'),
+            f.durable(),
+          );
+          assertEquals(f.writes.length, before, 'durable dedup writes nothing');
+        }
+      } finally {
+        f.release.resolve();
+        await Promise.all(receipts);
+        await f.progress.close();
+      }
+    });
+  }
+}
+
+for (const unmoved of [false, true]) {
+  Deno.test(`progress played receipt: failed played patch recovers durable position through unmoved=${unmoved}`, async () => {
+    const f = playedWriteFixture(1);
+    const first = observePlayedWrite(
+      f.progress.patch('alice', 'episode', { positionMs: 3599999 }),
+    );
+    let later: ReturnType<typeof observePlayedWrite> | undefined;
+    try {
+      await f.entered.promise;
+      if (unmoved) {
+        f.progress.capture({
+          userId: 'alice',
+          episodeId: 'episode',
+          positionMs: 999,
+          durationMs: null,
+          moved: Promise.resolve(false),
+        });
+      }
+      later = observePlayedWrite(f.progress.markPlayed('alice', 'episode'));
+      assertEquals(await f.progress.resumePosition('alice', 'episode'), 0);
+      assertEquals(f.writes.length, 1);
+      f.release.resolve();
+      const failed = await first;
+      assert('error' in failed);
+      assertEquals(await later, { row: f.durable() });
+      assertEquals(f.durable(), {
+        positionMs: 120000,
+        isPlayed: true,
+        changedAtMs: 102,
+      });
+      assertEquals(f.writes.map((row) => row.positionMs), [3599999, 120000]);
+      assertEquals(f.changes, ['episode', 'episode']);
+      assertEquals(f.events, [f.durable()]);
+      assertEquals(f.failures, []);
+    } finally {
+      f.release.resolve();
+      await first;
+      await later;
+      await f.progress.close();
+    }
+  });
+}
+
+for (const failure of ['read', 'target', 'missing target'] as const) {
+  Deno.test(`progress played receipt: failed predecessor propagates recovery ${failure}`, async () => {
+    const f = playedWriteFixture(1);
+    const first = observePlayedWrite(f.progress.markPlayed('alice', 'episode'));
+    let later: ReturnType<typeof observePlayedWrite> | undefined;
+    try {
+      await f.entered.promise;
+      later = observePlayedWrite(f.progress.markPlayed('alice', 'episode'));
+      assertEquals(await f.progress.resumePosition('alice', 'episode'), 0);
+      if (failure === 'read') {
+        f.store.getMany = () =>
+          Promise.reject(new Error('durable read failed'));
+      } else {
+        f.store.target = () =>
+          failure === 'target'
+            ? Promise.reject(new Error('target failed'))
+            : Promise.resolve(null);
+      }
+      f.release.resolve();
+      assert('error' in await first);
+      const outcome = await later;
+      if (failure === 'missing target') {
+        assertEquals(outcome, { row: null });
+      } else {
+        assert('error' in outcome && outcome.error instanceof Error);
+        assertEquals(
+          outcome.error.message,
+          failure === 'read' ? 'durable read failed' : 'target failed',
+        );
+      }
+      assertEquals(f.writes.length, 1);
+      assertEquals(f.durable(), f.initial);
+      assertEquals(f.events, []);
+      assertEquals(f.changes, ['episode']);
+    } finally {
+      f.release.resolve();
+      await first;
+      await later;
+      await f.progress.close();
+    }
+  });
+}
+
 function readLifetimeFixture(method: 'get' | 'getMany' | 'resumePosition') {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
@@ -565,6 +793,7 @@ function readLifetimeFixture(method: 'get' | 'getMany' | 'resumePosition') {
   let readCalls = 0;
   const service = createPodcastProgress({
     podcastProgress: {
+      started: () => Promise.resolve([]),
       target: () => Promise.resolve({ durationMs: 1200000 }),
       async getMany() {
         readCalls++;
@@ -608,6 +837,7 @@ function keyedProgressFixture() {
   const failures: unknown[] = [];
   const notify = createNotify();
   const store = {
+    started: () => Promise.resolve([]),
     target: () => Promise.resolve({ durationMs: 3600000 }),
     getMany(userId: string, episodeIds: string[]) {
       return Promise.resolve(Object.fromEntries(
@@ -1107,6 +1337,7 @@ for (const independent of ['other user', 'other episode'] as const) {
     const writes: string[] = [];
     const progress = createPodcastProgress({
       podcastProgress: {
+        started: () => Promise.resolve([]),
         target: () => Promise.resolve({ durationMs: 3600000 }),
         getMany: () => Promise.resolve({}),
         set(userId, episodeId, row) {
@@ -1211,6 +1442,7 @@ for (const method of ['patch', 'capture'] as const) {
     const events: string[] = [];
     const service = createPodcastProgress({
       podcastProgress: {
+        started: () => Promise.resolve([]),
         async target() {
           entered.resolve();
           await release.promise;

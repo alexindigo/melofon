@@ -28,6 +28,7 @@ export function proposalFilters(query: URLSearchParams): ProposalFilters {
     kind: filterValue(query, 'kind', ['cover', 'fields', 'lyrics']),
     entityType: filterValue(query, 'entityType', ['album', 'song', 'artist']),
     entityId,
+    ...(filterValue(query, 'refused', ['true']) ? { refused: true } : {}),
   };
 }
 
@@ -106,5 +107,8 @@ export async function proposalPayload(
     foundAtMs: proposal.foundAtMs,
     decidedAtMs: proposal.decidedAtMs,
     publication: proposal.publication,
+    files: proposal.files,
+    refusal: proposal.refusal,
+    forecast: proposal.forecast ?? null,
   };
 }

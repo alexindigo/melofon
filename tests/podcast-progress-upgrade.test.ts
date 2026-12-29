@@ -74,6 +74,7 @@ Deno.test('podcast owner persistence: adapter binds immutable owner to native cu
     ownerUserId: 'alice',
   };
   try {
+    await store.playback.saveQueue(1, songQueue(['one']));
     persistence.saveState(snapshot, cutoff.promise);
     snapshot.ownerUserId = 'bob';
     snapshot.positionMs = 1500000;

@@ -6,12 +6,30 @@ export const proposalFilters = [
   { value: 'photos', label: 'Artist photos' },
   { value: 'lyrics', label: 'Lyrics' },
   { value: 'tags', label: 'Tag fixes' },
+  { value: 'refused', label: "Can't be changed" },
 ] as const;
 export type ProposalFilter = typeof proposalFilters[number]['value'];
 export interface ProposalQuery {
   filter: ProposalFilter;
   offset: number;
   openOnly: boolean;
+}
+
+/** The filters that this server can serve. */
+export function offeredProposalFilters(tellsRefused: boolean) {
+  return proposalFilters.filter(({ value }) =>
+    value !== 'refused' || tellsRefused
+  );
+}
+
+/** An address from elsewhere can name a filter that this server lacks. */
+export function offeredProposalQuery(
+  query: ProposalQuery,
+  tellsRefused: boolean,
+): ProposalQuery {
+  return query.filter === 'refused' && !tellsRefused
+    ? { ...query, filter: 'tags', offset: 0 }
+    : query;
 }
 
 export function parseProposalQuery(params: URLSearchParams): ProposalQuery {

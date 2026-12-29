@@ -14,6 +14,7 @@ export default async function listProposals(
     'kind',
     'entityType',
     'entityId',
+    'refused',
   ]);
   const filters = proposalFilters(query);
   const page = await offsetLimit(query, context);

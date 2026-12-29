@@ -13,6 +13,7 @@ import { scanLibrary } from '../src/scan.ts';
 import type { CandidateInput } from '../src/store/candidates.ts';
 import { createUnify } from '../src/unify.ts';
 import { apiFixture, error, unixMs } from './helpers/api.ts';
+import { tagged } from './helpers/tagged.ts';
 import { eventually } from './helpers/lookup.ts';
 import { lyricMp3 } from './helpers/lyrics.ts';
 
@@ -228,7 +229,14 @@ Deno.test('API proposals: lists newest first with stable ties and totals indepen
     assertEquals(filtered.status, 200);
     assertEquals(filtered.headers.get('cache-control'), 'private, no-store');
     assertEquals(await filtered.json(), {
-      proposals: [{ ...first, imageUrl: null, publication: noPublication }],
+      proposals: [{
+        ...first,
+        imageUrl: null,
+        publication: noPublication,
+        files: null,
+        refusal: null,
+        forecast: null,
+      }],
       offset: 1,
       limit: 1,
       total: 2,
@@ -243,7 +251,14 @@ Deno.test('API proposals: lists newest first with stable ties and totals indepen
     const detail = await f.get(`${path}/${second.id}`, credential);
     assertEquals(detail.status, 200);
     assertEquals(await detail.json(), {
-      proposal: { ...second, imageUrl: null, publication: noPublication },
+      proposal: {
+        ...second,
+        imageUrl: null,
+        publication: noPublication,
+        files: null,
+        refusal: null,
+        forecast: null,
+      },
     });
     for (
       const [query, field] of [
@@ -275,6 +290,43 @@ Deno.test('API proposals: lists newest first with stable ties and totals indepen
       'unknown_field',
       'kind',
     );
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('API proposals: a cover tells which songs kept their own picture and why', async () => {
+  const f = await apiFixture();
+  try {
+    const root = `${f.dir}/music`;
+    await Deno.mkdir(root);
+    await tagged(`${root}/song.mp3`, { TIT2: 'Kept song', TALB: 'Album' });
+    await createLibraries(f.store).add('Music', root);
+    await scanLibrary(f.store);
+    const [song] = await f.store.catalog.scanFilesSnapshot();
+    const [cover] = await f.store.candidates.addCandidates([
+      input({ entityId: song.albumId! }),
+    ]);
+    const { credential } = await f.login('bearer');
+    const read = async () =>
+      (await (await f.get(`${path}/${cover.id}`, credential)).json()).proposal;
+    assertEquals((await read()).files, null);
+    await f.store.saves.recordCover(cover.id, {
+      changed: ['one', 'two'],
+      refused: [{ songId: song.id, reason: 'ape_tag' }],
+      waiting: ['three'],
+    });
+    assertEquals((await read()).files, {
+      songCount: 4,
+      changedCount: 2,
+      refused: [{
+        songId: song.id,
+        title: 'Kept song',
+        code: 'ape_tag',
+        message: 'It has an APE tag that saving would alter.',
+      }],
+      waitingCount: 1,
+    });
   } finally {
     await f.close();
   }

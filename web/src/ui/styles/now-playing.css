@@ -147,10 +147,25 @@
   }
   .speaker-room {
     grid-template-columns: auto minmax(0, 1.55fr) minmax(40px, 1fr) 3ch auto;
+    grid-template-areas: 'icon name volume level link';
     min-block-size: clamp(42px, 3.08vw, 60px);
   }
   .speaker-room > .icon {
+    grid-area: icon;
     color: var(--accent);
+  }
+  .speaker-room > .speaker-name {
+    grid-area: name;
+  }
+  .speaker-room > .range-control,
+  .speaker-room > .speaker-unavailable {
+    grid-area: volume;
+  }
+  .speaker-room > .speaker-level {
+    grid-area: level;
+  }
+  .speaker-room > .room-link {
+    grid-area: link;
   }
   :is(.now-playing-compact, .now-playing-expanded) .range-control {
     --range-track: var(--track-glass);
@@ -160,6 +175,7 @@
   }
   .speaker-issue {
     grid-column: 2 / -1;
+    grid-row: 2;
     color: var(--danger-glass);
   }
   .room-link[aria-pressed='true'] {

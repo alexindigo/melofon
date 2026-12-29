@@ -112,6 +112,8 @@ async function localQueueFixture(
   const reports: unknown[] = [];
   const writes: unknown[] = [];
   const seeks: number[] = [];
+  const loads: { url: string; position: number }[] = [];
+  let pendingPlay: Promise<void> | undefined;
   const progressWrites: { body: unknown; keepalive: boolean }[] = [];
   const progressReads: string[] = [];
   let progressReply = podcastEpisode;
@@ -207,6 +209,7 @@ async function localQueueFixture(
     audio: {
       position: () => sample,
       load(url, position) {
+        loads.push({ url, position });
         audioUrl = url;
         sample = position;
       },
@@ -216,7 +219,9 @@ async function localQueueFixture(
       },
       play() {
         playing = true;
-        return Promise.resolve();
+        const pending = pendingPlay;
+        pendingPlay = undefined;
+        return pending ?? Promise.resolve();
       },
       pause() {
         playing = false;
@@ -252,6 +257,15 @@ async function localQueueFixture(
     reports,
     writes,
     seeks,
+    loads,
+    get nativePosition() {
+      return sample;
+    },
+    holdPlay() {
+      const pending = Promise.withResolvers<void>();
+      pendingPlay = pending.promise;
+      return pending;
+    },
     progressWrites,
     progressReads,
     progressReply(episode: Episode) {
@@ -1096,6 +1110,281 @@ async function startLocalEpisode(
   await play;
 }
 
+for (const kind of ['song', 'episode'] as const) {
+  for (const direct of [true, false]) {
+    for (const resumed of [false, true]) {
+      for (const boundary of ['HEAD', 'play'] as const) {
+        if (kind === 'song' && resumed && boundary === 'HEAD') continue;
+        Deno.test(`startup desired position ${kind} direct=${direct} resumed=${resumed} held ${boundary} starts actual audio at last seek`, async () => {
+          const f = await localQueueFixture(
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            {},
+          );
+          const owner = createEpisodePlayback({
+            events: f.events,
+            capture: () => ({
+              id: 'this-browser',
+              play: f.local.playEpisode,
+              startOver: f.local.startOverEpisode,
+            }),
+            download: () => Promise.resolve(),
+            read: () => Promise.resolve(podcastEpisode),
+            reportError(error) {
+              throw error;
+            },
+          });
+          f.onIntent(owner.cancelPlayer);
+          try {
+            if (resumed) {
+              const initialHead = f.holdHead();
+              const first = kind === 'episode'
+                ? f.local.playEpisode(podcastEpisode, show, undefined, true)
+                : f.target.command('play');
+              for (let i = 0; i < 12; i++) await settled();
+              f.clock.tick(150);
+              (await initialHead).reply(
+                undefined,
+                direct
+                  ? { 'Accept-Ranges': 'bytes' }
+                  : { 'X-Content-Duration': '90' },
+              );
+              await first;
+              f.samplePosition(5000);
+              await f.target.command('pause');
+            }
+            const head = !(kind === 'song' && resumed)
+              ? f.holdHead()
+              : undefined;
+            const playGate = boundary === 'play' ? f.holdPlay() : undefined;
+            const loadCount = f.loads.length;
+            const playing = kind === 'episode' && !resumed
+              ? owner.play(podcastEpisode, show)
+              : f.target.command('play');
+            for (let i = 0; i < 12; i++) await settled();
+            f.clock.tick(150);
+            const request = head ? await head : undefined;
+            if (boundary === 'play') {
+              request?.reply(
+                undefined,
+                direct
+                  ? { 'Accept-Ranges': 'bytes' }
+                  : { 'X-Content-Duration': '90' },
+              );
+            }
+            for (let i = 0; i < 12; i++) await settled();
+            const firstSeek = f.target.seek(12750);
+            const lastSeek = f.target.seek(23750);
+            if (boundary === 'HEAD') {
+              request?.reply(
+                undefined,
+                direct
+                  ? { 'Accept-Ranges': 'bytes' }
+                  : { 'X-Content-Duration': '90' },
+              );
+            }
+            playGate?.resolve();
+            await Promise.all([playing, firstSeek, lastSeek]);
+            const target = direct ? 23750 : 23000;
+            assertEquals(f.playing, true);
+            assertEquals(f.target.state.player?.state, 'playing');
+            assertEquals(f.target.state.busy, false);
+            assertExists(f.audioUrl);
+            assertEquals(f.target.position(f.clock.now()), target);
+            assertEquals(
+              f.nativePosition +
+                Number(new URL(f.audioUrl).searchParams.get('startMs') ?? 0),
+              target,
+            );
+            if (request) {
+              assertEquals(request.options.signal?.aborted, false);
+              if (boundary === 'HEAD') {
+                const firstLoad = f.loads[loadCount];
+                assertEquals(
+                  firstLoad.position +
+                    Number(
+                      new URL(firstLoad.url).searchParams.get('startMs') ?? 0,
+                    ),
+                  target,
+                  'a held probe must load the desired target first',
+                );
+              }
+            }
+            if (kind === 'episode') {
+              assertEquals(f.progressWrites.at(-1)?.body, {
+                positionMs: target,
+              });
+            }
+          } finally {
+            owner.reset();
+            f.dispose();
+          }
+        });
+      }
+    }
+  }
+}
+
+Deno.test('startup desired position invalid seeks do not cancel startup', async () => {
+  const f = await localQueueFixture();
+  try {
+    const head = f.holdHead();
+    const playing = f.target.command('play');
+    f.clock.tick(150);
+    const request = await head;
+    const invalid = [f.target.seek(NaN), f.target.seek(Infinity)];
+    request.reply(undefined, { 'Accept-Ranges': 'bytes' });
+    await Promise.all([playing, ...invalid]);
+    assertEquals(request.options.signal?.aborted, false);
+    assertEquals(f.playing, true);
+    assertEquals(f.target.state.player?.state, 'playing');
+  } finally {
+    f.dispose();
+  }
+});
+
+for (const kind of ['song', 'episode'] as const) {
+  Deno.test(`startup desired position ${kind} still yields to Pause and later paused seeking never starts audio`, async () => {
+    const f = await localQueueFixture(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {},
+    );
+    try {
+      const head = f.holdHead();
+      const playing = kind === 'episode'
+        ? f.local.playEpisode(podcastEpisode, show, undefined, true)
+        : f.target.command('play');
+      for (let i = 0; i < 12; i++) await settled();
+      f.clock.tick(150);
+      const request = await head;
+      await f.target.seek(12750);
+      await f.target.command('pause');
+      request.reply(undefined, { 'Accept-Ranges': 'bytes' });
+      await playing;
+      assertEquals(request.options.signal?.aborted, true);
+      assertEquals(f.playing, false);
+      assertEquals(f.target.state.player?.state, 'paused');
+      assertEquals(f.audioUrl, undefined);
+      assertEquals(f.progressWrites, []);
+      await f.target.seek(23750);
+      assertEquals(f.playing, false);
+      assertEquals(f.target.state.player?.state, 'paused');
+      assertEquals(f.audioUrl, undefined);
+      assertEquals(f.target.position(f.clock.now()), 23750);
+    } finally {
+      f.dispose();
+    }
+  });
+}
+
+Deno.test('startup desired position interrupted initial episode restart awaits zero receipt before actual play', async () => {
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {},
+  );
+  try {
+    f.progressReply({
+      ...podcastEpisode,
+      progress: { positionMs: 22000, isPlayed: false, changedAtMs: 1 },
+    });
+    const head = f.holdHead();
+    const playing = f.local.playEpisode(podcastEpisode, show);
+    for (let i = 0; i < 12; i++) await settled();
+    f.clock.tick(150);
+    const request = await head;
+    await f.target.command('pause');
+    request.reply(undefined, { 'Accept-Ranges': 'bytes' });
+    await playing;
+    let zero: Parameters<Parameters<typeof f.holdProgress>[0]>[0] | undefined;
+    f.holdProgress((request) => {
+      zero = request;
+    });
+    const restarting = f.local.startOverEpisode(podcastEpisode, show);
+    for (let i = 0; i < 12; i++) await settled();
+    assertEquals(f.progressWrites.map((w) => w.body), [{ positionMs: 0 }]);
+    assertEquals(f.playing, false);
+    assertEquals(f.audioUrl, undefined);
+    assertExists(zero);
+    zero.reply({ progress: { changedAtMs: 2 } });
+    await finishEpisodeCommand(f, restarting);
+    assertEquals(f.playing, true);
+    assertEquals(f.nativePosition, 0);
+    await f.target.command('pause');
+    assertEquals(f.progressWrites.map((w) => w.body), [{ positionMs: 0 }]);
+  } finally {
+    f.dispose();
+  }
+});
+
+for (const event of ['ended', 'error'] as const) {
+  for (const result of ['resolve', 'reject'] as const) {
+    Deno.test(`startup selection prepare preserves A ${event} before B ${result}`, async () => {
+      const read = Promise.withResolvers<Episode>();
+      let signal: AbortSignal | undefined;
+      const errors: unknown[] = [];
+      const f = await localQueueFixture(
+        undefined,
+        undefined,
+        (error) => errors.push(error),
+        undefined,
+        {
+          read(id, at) {
+            if (id === 'B') {
+              signal = at;
+              return read.promise;
+            }
+            return Promise.resolve(podcastEpisode);
+          },
+        },
+      );
+      try {
+        await startLocalEpisode(f);
+        f.samplePosition(12000);
+        const selecting = f.local.playEpisode(
+          { ...podcastEpisode, id: 'B' },
+          show,
+        );
+        // Observe any rejection before releasing the fake read.
+        const settledSelection = selecting.then(
+          () => undefined,
+          (error) => error,
+        );
+        for (let i = 0; i < 12; i++) await settled();
+        assertExists(signal);
+        f.nativePause();
+        f.audioEvent(event);
+        await settled();
+        assertEquals(f.target.state.player?.state, 'stopped');
+        assertEquals(f.playing, false);
+        assertEquals(f.audioUrl, undefined);
+        assertEquals(signal.aborted, true);
+        const expected = [
+          event === 'ended' ? { isPlayed: true } : { positionMs: 12000 },
+        ];
+        assertEquals(f.progressWrites.map((w) => w.body), expected);
+        if (result === 'resolve') read.resolve({ ...podcastEpisode, id: 'B' });
+        else read.reject(new Error('B read failed'));
+        await settledSelection;
+        assertEquals(f.target.state.player?.state, 'stopped');
+        assertEquals(f.playing, false);
+        assertEquals(f.audioUrl, undefined);
+        assertEquals(f.progressWrites.map((w) => w.body), expected);
+        assertEquals(errors.length, event === 'error' ? 1 : 0);
+      } finally {
+        f.dispose();
+      }
+    });
+  }
+}
+
 for (const moved of [false, true]) {
   Deno.test(`reduction idle system pause without observation saves ${moved ? 'one real movement' : 'no unchanged sample'}`, async () => {
     const f = await localQueueFixture(
@@ -1393,6 +1682,131 @@ Deno.test('resuming a transcoded episode cannot save the rounded restore offset 
   }
 });
 
+for (const reset of [false, true]) {
+  Deno.test(`pageHide joins the cached real progress close delivery reset=${reset}`, async () => {
+    const f = await localQueueFixture(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {},
+    );
+    try {
+      await startLocalEpisode(f);
+      let held: Parameters<Parameters<typeof f.holdProgress>[0]>[0] | undefined;
+      f.holdProgress((request) => held = request);
+      f.samplePosition(28000);
+      let completed = false;
+      const hiding = f.local.pageHide(false).then(() => completed = true);
+      const repeated = f.local.pageHide(false);
+      for (let i = 0; i < 16; i++) await settled();
+      assertEquals(f.playing, false);
+      assertEquals(f.audioUrl, undefined);
+      assertEquals(f.progressWrites, [{
+        body: { positionMs: 28000 },
+        keepalive: true,
+      }]);
+      assertEquals(
+        completed,
+        false,
+        'audio stop alone is not final save completion',
+      );
+      assertExists(held);
+      if (reset) {
+        f.api.advanceGeneration();
+        f.local.reset();
+      }
+      held.reply({
+        progress: { positionMs: 28000, isPlayed: false, changedAtMs: 5000 },
+      });
+      await Promise.all([hiding, repeated]);
+      assertEquals(completed, true);
+      assertEquals(f.progressWrites.length, 1);
+    } finally {
+      f.dispose();
+    }
+  });
+}
+
+Deno.test('page return local Play reacquires focus and closes two new cycles without changing the saved queue', async () => {
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {},
+  );
+  try {
+    await startLocalEpisode(f);
+    const saved = structuredClone(f.serverQueue);
+    const entries = [...f.savedEntries];
+    const held: Parameters<Parameters<typeof f.holdProgress>[0]>[0][] = [];
+    f.holdProgress((request) => held.push(request));
+    const closings: Promise<void>[] = [];
+    for (let cycle = 0; cycle < 3; cycle++) {
+      if (cycle) {
+        assertEquals(await peerCanClaim(f), true, 'pageHide released focus');
+        const resume = f.target.command('play');
+        await settled();
+        f.clock.tick(150);
+        await resume;
+        assertEquals(f.playing, true);
+        assertEquals(
+          await peerCanClaim(f),
+          false,
+          'returned local playback holds focus again',
+        );
+      }
+      f.samplePosition(28000 + cycle * 1000);
+      let completed = false;
+      const hiding = f.local.pageHide(false).then(() => completed = true);
+      closings.push(hiding.then(() => {}));
+      await settled();
+      assertEquals(f.playing, false);
+      assertEquals(f.progressWrites.length, cycle + 1);
+      assertEquals(f.progressWrites[cycle], {
+        body: { positionMs: 28000 + cycle * 1000 },
+        keepalive: true,
+      });
+      assertEquals(
+        completed,
+        false,
+        'each pageHide awaits its current final receipt',
+      );
+      assertEquals(f.serverQueue, saved);
+      assertEquals(f.savedEntries, entries);
+      assertEquals(
+        f.writes,
+        [],
+        'standalone episode does not rewrite the saved song queue',
+      );
+    }
+    for (let cycle = 0; cycle < 3; cycle++) {
+      held[cycle].reply({
+        progress: {
+          positionMs: 28000 + cycle * 1000,
+          isPlayed: false,
+          changedAtMs: 2000 + cycle,
+        },
+      });
+      await closings[cycle];
+    }
+    await f.local.pageHide(false);
+    assertEquals(f.progressWrites.length, 3);
+    f.samplePosition(30050);
+    f.local.pageHidden();
+    await f.local.pageHide(false);
+    assertEquals(
+      f.progressWrites.length,
+      3,
+      'idle stopped native drift is not a new fact',
+    );
+    assertEquals(f.serverQueue, saved);
+  } finally {
+    f.dispose();
+  }
+});
+
 Deno.test('episode transitions never wait on storage; takeover and unknown end preserve final facts', async () => {
   const f = await localQueueFixture(
     undefined,
@@ -1403,7 +1817,8 @@ Deno.test('episode transitions never wait on storage; takeover and unknown end p
   );
   try {
     await startLocalEpisode(f);
-    f.holdProgress(() => {});
+    const held: Parameters<Parameters<typeof f.holdProgress>[0]>[0][] = [];
+    f.holdProgress((request) => held.push(request));
     f.samplePosition(8000);
     f.clock.tick(15000);
     f.samplePosition(9000);
@@ -1416,12 +1831,19 @@ Deno.test('episode transitions never wait on storage; takeover and unknown end p
     }, true);
     f.audioEvent('ended');
     assertEquals(f.target.state.player?.current?.kind, 'song');
-    await f.local.pageHide();
+    const hiding = f.local.pageHide();
     assertEquals(f.progressWrites.map((w) => w.body), [
       { positionMs: 8000 },
       { positionMs: 9000 },
       { isPlayed: true },
     ]);
+    // Transitions are nonblocking; explicit pageHide now joins final receipts.
+    for (const request of held) {
+      request.reply({
+        progress: { positionMs: 9000, isPlayed: false, changedAtMs: 5000 },
+      });
+    }
+    await hiding;
   } finally {
     f.dispose();
   }
@@ -1451,6 +1873,11 @@ for (const direct of [true, false]) {
         await play;
         if (paused) await f.target.command('pause');
         await f.target.seek(12750);
+        assertEquals(f.playing, !paused);
+        assertEquals(
+          f.target.state.player?.state,
+          paused ? 'paused' : 'playing',
+        );
         assertEquals(f.progressWrites.at(-1)?.body, {
           positionMs: direct ? 12750 : 12000,
         });

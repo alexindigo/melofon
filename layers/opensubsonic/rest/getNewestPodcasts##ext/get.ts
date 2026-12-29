@@ -1,6 +1,10 @@
 import { ok } from '#opensubsonic/envelope.ts';
 import { safeIntParam } from '#opensubsonic/params.ts';
-import { podcastEpisodeOf } from '#opensubsonic/podcasts.ts';
+import {
+  episodePlaces,
+  podcastEpisodeOf,
+  privateEpisodes,
+} from '#opensubsonic/podcasts.ts';
 import type { HatContext, HatRequest } from '#opensubsonic/types.ts';
 
 export default async (_request: HatRequest, context: HatContext) => {
@@ -10,11 +14,12 @@ export default async (_request: HatRequest, context: HatContext) => {
   const episodes = await context.app.podcasts.newest(
     safeIntParam(context.state.params!, 'count', 20),
   );
-  return ok(context, {
+  const places = await episodePlaces(context, episodes);
+  return privateEpisodes(ok(context, {
     newestPodcasts: {
       episode: episodes.map((row) =>
-        podcastEpisodeOf(row, channels.get(row.channelId))
+        podcastEpisodeOf(row, channels.get(row.channelId), places[row.id])
       ),
     },
-  });
+  }));
 };

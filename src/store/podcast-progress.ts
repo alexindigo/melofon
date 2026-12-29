@@ -31,6 +31,27 @@ export function createPodcastProgressStore(engine: Engine) {
   return {
     target: (userId: string, episodeId: string) =>
       engine.exclusive((q) => target(q, userId, episodeId)),
+    started(
+      userId: string,
+    ): Promise<(PodcastProgressRow & { episodeId: string })[]> {
+      return engine.exclusive(async (q) => {
+        const rows = await q.all<PodcastProgressRow & { episodeId: string }>(
+          `SELECT p.episode_id AS "episodeId", p.position_ms AS "positionMs",
+           p.is_played AS "isPlayed", p.changed_at_ms AS "changedAtMs"
+           FROM podcast_progress p JOIN users u ON u.id=p.user_id
+           JOIN podcast_episodes e ON e.id=p.episode_id
+           JOIN podcast_channels c ON c.id=e.channel_id
+           WHERE p.user_id=${
+            esc(userId)
+          } AND p.position_ms>0 AND NOT p.is_played
+           ORDER BY p.changed_at_ms DESC, p.episode_id`,
+        );
+        return rows.map((row) => ({
+          episodeId: row.episodeId,
+          ...progressOf(row),
+        }));
+      });
+    },
     getMany(
       userId: string,
       episodeIds: string[],

@@ -128,12 +128,20 @@ function bindingNames(node: Deno.lint.Node): string[] {
  * a second branch beside a checked one. */
 export function uncheckedAnswers(source: string): string[] {
   const unchecked: string[] = [];
-  const bindings = new Map<string, Map<string, boolean>>();
+  type Binding = { checked: boolean; bodyOnly: boolean };
+  const bindings = new Map<string, Map<string, Binding[]>>();
   const pending: { answer: Deno.lint.Node; code: string }[] = [];
-  function bind(scope: Deno.lint.Node, node: Deno.lint.Node, checked = false) {
+  function bind(
+    scope: Deno.lint.Node,
+    node: Deno.lint.Node,
+    checked = false,
+    bodyOnly = false,
+  ) {
     const key = scopeKey(scope);
-    const names = bindings.get(key) ?? new Map<string, boolean>();
-    for (const name of bindingNames(node)) names.set(name, checked);
+    const names = bindings.get(key) ?? new Map<string, Binding[]>();
+    for (const name of bindingNames(node)) {
+      names.set(name, [...(names.get(name) ?? []), { checked, bodyOnly }]);
+    }
     bindings.set(key, names);
   }
   function parameters(
@@ -143,20 +151,35 @@ export function uncheckedAnswers(source: string): string[] {
       | Deno.lint.ArrowFunctionExpression,
   ) {
     for (const parameter of node.params) {
+      let binding = parameter.type === 'TSParameterProperty'
+        ? parameter.parameter
+        : parameter;
+      if (binding.type === 'AssignmentPattern') binding = binding.left;
       bind(
         node,
-        parameter.type === 'TSParameterProperty'
-          ? parameter.parameter
-          : parameter,
+        binding,
+        binding.type === 'Identifier' &&
+          isSentResponse(binding.typeAnnotation?.typeAnnotation),
       );
     }
   }
   function checkedBinding(answer: Deno.lint.Identifier) {
     let owner: Deno.lint.Node = answer;
+    let child: Deno.lint.Node = owner;
     while (true) {
-      const names = bindings.get(scopeKey(owner));
-      if (names?.has(answer.name)) return names.get(answer.name);
+      const inParameters = (owner.type === 'FunctionDeclaration' ||
+        owner.type === 'FunctionExpression' ||
+        owner.type === 'ArrowFunctionExpression') &&
+        owner.body && scopeKey(child) !== scopeKey(owner.body);
+      const inDiscriminant = owner.type === 'SwitchStatement' &&
+        scopeKey(child) === scopeKey(owner.discriminant);
+      const visible = inDiscriminant ? undefined : bindings.get(scopeKey(owner))
+        ?.get(answer.name)?.filter(({ bodyOnly }) =>
+          !inParameters || !bodyOnly
+        );
+      if (visible?.length) return visible.some(({ checked }) => checked);
       if (owner.type === 'Program') return false;
+      child = owner;
       owner = parentOf(owner);
     }
   }
@@ -174,15 +197,14 @@ export function uncheckedAnswers(source: string): string[] {
       answers: {
         create: (context) => ({
           VariableDeclarator(node) {
+            const bodyOnly = node.parent.type === 'VariableDeclaration' &&
+              node.parent.kind === 'var';
             bind(
-              bindingScope(
-                node,
-                node.parent.type === 'VariableDeclaration' &&
-                  node.parent.kind === 'var',
-              ),
+              bindingScope(node, bodyOnly),
               node.id,
               node.id.type === 'Identifier' &&
                 isSentResponse(node.id.typeAnnotation?.typeAnnotation),
+              bodyOnly,
             );
           },
           FunctionDeclaration(node) {

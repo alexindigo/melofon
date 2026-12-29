@@ -70,6 +70,14 @@ function enclosureFormat(contentType: string | null, url: string) {
     : { suffix: 'bin', contentType: null };
 }
 
+/** File sources accept the released alias without relaxing native resources. */
+export function podcastEpisodeId(id: string): string | null {
+  const episodeId = id.startsWith('stream-episode-') ? id.slice(7) : id;
+  return episodeId.startsWith('episode-') && episodeId.length > 8
+    ? episodeId
+    : null;
+}
+
 export async function createPodcasts(
   options: {
     store: Store;
@@ -189,7 +197,7 @@ export async function createPodcasts(
       // Released stores have the committed path but no committed media type.
       fileContentType: row.fileContentType ??
         podcastMediaTypes.get(mediaSuffix(row.filePath)) ?? null,
-      streamId: `stream-${row.id}`,
+      streamId: row.id,
     };
   }
   // Refresh and deletion share one lifecycle queue. Parsing/I/O never holds a
@@ -600,8 +608,9 @@ export async function createPodcasts(
       return row ? view(row) : null;
     },
     async fileSource(id: string) {
-      if (!id.startsWith('stream-episode-')) return null;
-      const lease = await acquireEpisode(id.slice(7));
+      const episodeId = podcastEpisodeId(id);
+      if (!episodeId) return null;
+      const lease = await acquireEpisode(episodeId);
       return lease && { ...lease, isVideo: false };
     },
     acquireEpisode,
