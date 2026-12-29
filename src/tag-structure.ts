@@ -17,7 +17,19 @@ const singleText = new Set(
     .split(' '),
 );
 const described = new Set(['TXXX', 'COMM', 'USLT']);
+/** Ordinary custom fields whose names are one word. */
+const customWords = new Set(
+  ['ARTISTS', 'ASIN', 'BARCODE', 'CATALOGNUMBER', 'ORIGINALYEAR', 'SCRIPT'],
+);
 const opaque = new Set(['APIC', 'PRIV', 'UFID', 'POPM', 'PCNT', 'GEOB']);
+
+/** TagLib joins a custom field with the frame, or the other spelling, that it
+ * knows by the same name. Its names are single words, and the ones below. */
+function customName(name: string): boolean {
+  return customWords.has(name) ||
+    /[ _]/.test(name) &&
+      !/^(MUSICBRAINZ|ACOUSTID|MUSICIP)_|^ALBUM ARTIST$|:/.test(name);
+}
 
 function plainText({ id, data }: StoredFrame): boolean {
   if (!data.length) return false;
@@ -50,7 +62,7 @@ export function plainId3Frames(
     if (id === 'TXXX') {
       const name = frameTextValues(data.subarray(1), data[0], 2)[0]
         .toUpperCase();
-      if (seen.has(`TXXX:${name}`)) return false;
+      if (!customName(name) || seen.has(`TXXX:${name}`)) return false;
       seen.add(`TXXX:${name}`);
     }
     return (id === year || singleText.has(id) || described.has(id)) &&

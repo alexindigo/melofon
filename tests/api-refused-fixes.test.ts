@@ -22,8 +22,10 @@ async function fixture() {
   let scan!: ScanService;
   let trials = 0;
   let onTrial: (() => void) | undefined;
+  const news: string[] = [];
   const f = await apiFixture({
     services({ store, state, notify, dir }) {
+      notify!.subscribe((_types, keys) => news.push(...keys?.proposals ?? []));
       const saveCheck = createSaveCheck({
         store,
         dataDir: `${dir}/data`,
@@ -53,6 +55,8 @@ async function fixture() {
     scan,
     get,
     trials: () => trials,
+    /** Proposals that the open list was told about since the last call. */
+    news: () => news.splice(0),
     trial(run: () => void) {
       onTrial = run;
     },
@@ -84,10 +88,12 @@ Deno.test('API refused fixes: a fix that a file cannot take is listed apart, wit
     assertEquals((await s.get(`/${fix.id}`)).proposal.refusal, fix.refusal);
     await error(await s.post(fix.id, 'accept'), 409, 'file_refused');
     assertEquals(await Deno.readFile(path), new Uint8Array(bytes));
+    assertEquals(s.news(), [fix.id]);
     // Later scans read the answer instead of asking again.
     await s.scan.run();
     await s.scan.run({ mode: 'quick' });
     assertEquals(s.trials(), 1);
+    assertEquals(s.news(), []);
     assertEquals((await s.refused()).length, 1);
     // Without the APE tag the same fix is an ordinary offer.
     await Deno.writeFile(
@@ -97,6 +103,10 @@ Deno.test('API refused fixes: a fix that a file cannot take is listed apart, wit
     await s.scan.run({ mode: 'quick' });
     assertEquals([await s.offered(), (await s.refused()).length], [1, 0]);
     assertEquals(s.trials(), 1);
+    // The open list hears of it, once.
+    assertEquals(s.news(), [fix.id]);
+    await s.scan.run();
+    assertEquals(s.news(), []);
   } finally {
     await s.close();
   }

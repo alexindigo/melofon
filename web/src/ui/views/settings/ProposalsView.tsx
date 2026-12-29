@@ -13,9 +13,10 @@ import {
   applyFixesLabel,
 } from '../../../client/proposal-review.ts';
 import {
+  offeredProposalFilters,
+  offeredProposalQuery,
   parseProposalQuery,
   proposalDetailRoute,
-  proposalFilters,
   type ProposalQuery,
 } from '../../../client/proposal-query.ts';
 import type { ProposalFiles } from '../../../protocol/admin.ts';
@@ -211,9 +212,12 @@ function ProposalList() {
   const app = useApp();
   const page = createMemo(() => {
     const current = app.route();
-    return current.section === 'settings' && current.proposals
-      ? current.proposals
-      : parseProposalQuery(new URLSearchParams());
+    return offeredProposalQuery(
+      current.section === 'settings' && current.proposals
+        ? current.proposals
+        : parseProposalQuery(new URLSearchParams()),
+      app.featureAvailable(refusalsFeature),
+    );
   });
   function setPage(query: ProposalQuery) {
     app.navigate({ ...route, proposals: query });
@@ -226,9 +230,7 @@ function ProposalList() {
       </p>
       <Select
         label='Suggestion type'
-        options={proposalFilters.filter(({ value }) =>
-          value !== 'refused' || app.featureAvailable(refusalsFeature)
-        )}
+        options={offeredProposalFilters(app.featureAvailable(refusalsFeature))}
         value={page().filter}
         onChange={(filter) =>
           setPage({

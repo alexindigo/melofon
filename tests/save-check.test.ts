@@ -133,8 +133,8 @@ Deno.test('save check: the writer is asked once, on a private copy, and again fo
   const f = await setup();
   try {
     const ask = () => f.check.ask(f.song, title, 'fields:a');
-    assertEquals(await ask(), { reason: 'ape_tag', asked: true });
-    assertEquals(await ask(), { reason: 'ape_tag', asked: false });
+    assertEquals(await ask(), { reason: 'ape_tag', news: true });
+    assertEquals(await ask(), { reason: 'ape_tag', news: false });
     assertEquals(f.copies.length, 1);
     assert(f.copies[0].startsWith(`${f.dir}/data/save-check/`));
     assertEquals(f.trials(), []);
@@ -143,14 +143,14 @@ Deno.test('save check: the writer is asked once, on a private copy, and again fo
     assertEquals(await Deno.readFile(f.path), new Uint8Array(f.bytes));
     // Another date is another file.
     await Deno.utime(f.path, new Date(1000), new Date(1000));
-    assertEquals((await ask()).asked, true);
+    assertEquals((await ask()).news, true);
     // An older writer's answer is no answer.
     const answer = (await f.store.saves.answer('song', 'fields:a'))!;
     await f.store.saves.remember('song', 'fields:a', {
       ...answer,
       writer: tagWriterVersion - 1,
     });
-    assertEquals((await ask()).asked, true);
+    assertEquals((await ask()).news, true);
     assertEquals(f.copies.length, 3);
     // Another fix replaces the answer about the first.
     await f.check.ask(f.song, title, 'fields:b');
@@ -169,7 +169,7 @@ Deno.test('save check: an ordinary file needs no trial', async () => {
     );
     assertEquals(await f.check.ask(f.song, title, 'fields:a'), {
       reason: null,
-      asked: false,
+      news: false,
     });
     assertEquals(f.copies, []);
   } finally {
@@ -188,7 +188,7 @@ Deno.test('save check: without room or a clear answer nobody knows, and nothing 
     try {
       assertEquals(await f.check.ask(f.song, title, 'fields:a'), {
         reason: undefined,
-        asked: false,
+        news: false,
       });
       assertEquals(await f.store.saves.answer('song', 'fields:a'), null);
       assertEquals(f.trials(), []);
@@ -243,6 +243,32 @@ Deno.test('save check: what a killed server left goes at the next start', async 
     await f.check.start();
     assertEquals(f.trials(), []);
     assertEquals((await Deno.stat(folder)).mode! & 0o777, 0o700);
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('save check: a refusal that ends is news once, whether the file is fine now or nobody knows', async () => {
+  let unknown = false;
+  const f = await setup({
+    writeTags: (...args) =>
+      unknown ? Promise.reject(new Error('share')) : writeTags(...args),
+  });
+  try {
+    const ask = () => f.check.ask(f.song, title, 'fields:a');
+    assertEquals(await ask(), { reason: 'ape_tag', news: true });
+    unknown = true;
+    await Deno.utime(f.path, new Date(1000), new Date(1000));
+    assertEquals(await ask(), { reason: undefined, news: true });
+    assertEquals(await ask(), { reason: undefined, news: false });
+    unknown = false;
+    assertEquals(await ask(), { reason: 'ape_tag', news: true });
+    await Deno.writeFile(
+      f.path,
+      (await tagStructures())['ID3v2.4, ordinary frames'].bytes,
+    );
+    assertEquals(await ask(), { reason: null, news: true });
+    assertEquals(await ask(), { reason: null, news: false });
   } finally {
     await f.close();
   }

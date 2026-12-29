@@ -141,9 +141,7 @@ export function createAdminProposals(
     signal?: AbortSignal,
   ) {
     const params = new URLSearchParams({ offset: String(offset) });
-    const refused = filter === 'refused' &&
-      hasFeature(ports.server(), refusalsFeature);
-    if (refused) params.set('refused', 'true');
+    if (filter === 'refused') params.set('refused', 'true');
     else if (openOnly) params.set('state', 'open');
     if (filter === 'covers' || filter === 'photos') {
       params.set('kind', 'cover');

@@ -90,13 +90,13 @@ export function createProposalCheck(options: {
 
   async function checkLyrics(candidate: Candidate): Promise<boolean> {
     const { song, entries } = await materializeLyrics(store, candidate);
-    const { reason, asked } = await saveCheck.ask(
+    const { news } = await saveCheck.ask(
       song,
       { lyrics: entries.map(lyricsTagValue) },
       'lyrics',
       signal,
     );
-    return asked && !!reason;
+    return news;
   }
 
   async function check(candidate: Candidate): Promise<void> {

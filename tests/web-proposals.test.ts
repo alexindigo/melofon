@@ -25,6 +25,8 @@ import {
 } from '../web/src/client/proposal-fields.ts';
 import {
   formatProposalQuery,
+  offeredProposalFilters,
+  offeredProposalQuery,
   parseProposalQuery,
   proposalDetailRoute,
   proposalFilters,
@@ -373,7 +375,10 @@ Deno.test('Suggestion query round trips through address, including detail and Ba
     await read.refresh();
     read.dispose();
     const params = new URLSearchParams(calls.at(-1)!.path.split('?')[1]);
-    assertEquals(params.get('state'), 'open');
+    const refused = filter.value === 'refused';
+    assertEquals(params.get('refused'), refused ? 'true' : null);
+    // Refused fixes are always open ones.
+    assertEquals(params.get('state'), refused ? null : 'open');
     assertEquals(
       params.get('kind'),
       filter.value === 'all'
@@ -917,6 +922,25 @@ Deno.test('proposals: a fix that its file cannot take can only be dismissed', ()
     proposalError(new ApiError(409, { code: 'file_refused', message: 'Why' })),
     'Why',
   );
+});
+
+Deno.test('proposals: a server that does not tell refused fixes apart shows all of them, under their name', () => {
+  const query = parseProposalQuery(
+    new URLSearchParams('filter=refused&decided=1&offset=50'),
+  );
+  assertEquals(offeredProposalFilters(true), [...proposalFilters]);
+  assertEquals(
+    offeredProposalFilters(false).map(({ value }) => value),
+    ['all', 'covers', 'photos', 'lyrics', 'tags'],
+  );
+  assertEquals(offeredProposalQuery(query, true), query);
+  assertEquals(offeredProposalQuery(query, false), {
+    filter: 'tags',
+    openOnly: false,
+    offset: 0,
+  });
+  const tags = { ...query, filter: 'tags' } as const;
+  assertEquals(offeredProposalQuery(tags, false), tags);
 });
 
 Deno.test('proposals: a cover tells before Accept which songs it cannot reach', () => {

@@ -147,8 +147,8 @@ export function createCleanup(
     mayHaveOpen || !observed ||
     Object.keys(cleanupRules(observed, song.path)).length > 0;
   /** A fix that its file can't take is kept, with the reason, but not offered.
-   * True when that was found out just now. */
-  async function refusedNow(
+   * True when that was found out, or is over, just now. */
+  async function refusalChanged(
     song: { id: string; path: string },
     fields: FieldFixes,
     hash: string,
@@ -158,10 +158,10 @@ export function createCleanup(
     const text = Object.fromEntries(
       Object.entries(fields).map(([field, fix]) => [field, fix!.after]),
     );
-    const { reason, asked } = await acquireSaveAnswer(() =>
+    const { news } = await acquireSaveAnswer(() =>
       options.saveCheck!.ask(song, { text }, fieldsChange(hash), signal)
     );
-    return asked && !!reason;
+    return news;
   }
   return {
     concerns,
@@ -203,7 +203,8 @@ export function createCleanup(
       }
       const offered = Object.keys(fields).length > 0;
       const imageHash = offered ? await fieldFixHash(fields) : '';
-      const news = offered && await refusedNow(song, fields, imageHash, signal);
+      const news = offered &&
+        await refusalChanged(song, fields, imageHash, signal);
       const changed = await store.candidates.reconcileFields(
         song.id,
         offered

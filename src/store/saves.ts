@@ -101,6 +101,12 @@ export function createSavesStore(engine: Engine) {
         }]);
       });
     },
+    forget(songId: string, change: string): Promise<void> {
+      return engine.exclusive((q) =>
+        q.run(`DELETE FROM save_answers
+          WHERE song_id = ${esc(songId)} AND change = ${esc(change)}`)
+      );
+    },
     /** Answers about songs that left the catalog. */
     forgetMissing(): Promise<void> {
       return engine.exclusive((q) =>

@@ -15,6 +15,23 @@ export interface ProposalQuery {
   openOnly: boolean;
 }
 
+/** The filters that this server can serve. */
+export function offeredProposalFilters(tellsRefused: boolean) {
+  return proposalFilters.filter(({ value }) =>
+    value !== 'refused' || tellsRefused
+  );
+}
+
+/** An address from elsewhere can name a filter that this server lacks. */
+export function offeredProposalQuery(
+  query: ProposalQuery,
+  tellsRefused: boolean,
+): ProposalQuery {
+  return query.filter === 'refused' && !tellsRefused
+    ? { ...query, filter: 'tags', offset: 0 }
+    : query;
+}
+
 export function parseProposalQuery(params: URLSearchParams): ProposalQuery {
   const offset = Number(params.get('offset'));
   return {

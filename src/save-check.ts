@@ -6,7 +6,7 @@ import { extname, join, resolve } from 'node:path';
 import { isCancelled } from './acquisition.ts';
 import { availableBytes } from './cleanup-staging.ts';
 import type { Store } from './store/index.ts';
-import type { SavedFile } from './store/saves.ts';
+import type { SaveAnswer, SavedFile } from './store/saves.ts';
 import {
   type TagRefusal,
   TagWriteRefusedError,
@@ -15,9 +15,13 @@ import {
 import { hasPlainTags } from './tag-structure.ts';
 import { type TagChange, tagFileProperties, writeTags } from './tags.ts';
 
+export const fileOf = ({ size, mtime }: Deno.FileInfo): SavedFile => ({
+  size,
+  mtimeMs: mtime?.getTime() ?? 0,
+});
+
 export async function savedFile(path: string): Promise<SavedFile> {
-  const { size, mtime } = await Deno.stat(path);
-  return { size, mtimeMs: mtime?.getTime() ?? 0 };
+  return fileOf(await Deno.stat(path));
 }
 
 /** What the writer said about this very file before. Undefined when it was not
@@ -28,7 +32,10 @@ export async function knownAnswer(
   change: string,
   file: SavedFile,
 ): Promise<TagRefusal | null | undefined> {
-  const known = await store.saves.answer(songId, change);
+  return currentReason(await store.saves.answer(songId, change), file);
+}
+
+function currentReason(known: SaveAnswer | null, file: SavedFile) {
   return known?.writer === tagWriterVersion && known.size === file.size &&
       known.mtimeMs === file.mtimeMs
     ? known.reason
@@ -144,8 +151,9 @@ export async function copyForTrial(
 export interface SaveCheckAnswer {
   /** null: it can be saved. Undefined: nobody knows, so the save decides. */
   reason: TagRefusal | null | undefined;
-  /** This is news, not an answer from before. */
-  asked: boolean;
+  /** A refusal was found, or one from before is over: lists that leave out what
+   * is refused look different now. */
+  news: boolean;
 }
 export type SaveCheck = ReturnType<typeof createSaveCheck>;
 
@@ -219,17 +227,23 @@ export function createSaveCheck(options: {
   ): Promise<SaveCheckAnswer> {
     signal?.throwIfAborted();
     const file = await savedFile(song.path);
-    const known = await knownAnswer(store, song.id, name, file);
-    if (known !== undefined) return { reason: known, asked: false };
-    if (await looksPlain(song.path)) return { reason: null, asked: false };
+    const before = await store.saves.answer(song.id, name);
+    const known = currentReason(before, file);
+    if (known !== undefined) return { reason: known, news: false };
+    /** What was known is over, and there is nothing to keep instead. */
+    const withoutAnswer = async (reason: null | undefined) => {
+      if (before) await store.saves.forget(song.id, name);
+      return { reason, news: !!before?.reason };
+    };
+    if (await looksPlain(song.path)) return await withoutAnswer(null);
     const reason = await trial(song.path, change, signal);
     const now = await savedFile(song.path);
     if (
       reason === undefined || now.size !== file.size ||
       now.mtimeMs !== file.mtimeMs
-    ) return { reason: undefined, asked: false };
+    ) return await withoutAnswer(undefined);
     await rememberRefusal(store, song.id, name, file, reason);
-    return { reason, asked: true };
+    return { reason, news: !!reason || !!before?.reason };
   }
 
   return {

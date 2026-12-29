@@ -184,6 +184,35 @@ Deno.test('album cover: a song that would lose tags is left as it was and named,
   }
 });
 
+Deno.test('album cover: a refusal does not count for a file that took the place of the refused one', async () => {
+  const album = await albumFixture([2]);
+  try {
+    await album.attempt();
+    await album.accept();
+    // Another program saves the song just when its old answer is looked up.
+    const { answer } = album.store.saves;
+    album.store.saves.answer = async (...args) => {
+      const known = await answer(...args);
+      if (known?.reason) {
+        album.store.saves.answer = answer;
+        const bytes = await Deno.readFile(album.path(2));
+        await Deno.writeFile(
+          album.path(2),
+          bytes.subarray(0, bytes.length - apeTag(gainItems).length),
+        );
+      }
+      return known;
+    };
+    await assertRejects(() => album.attempt(), Error, 'changed');
+    const files = (await album.files())!;
+    assertEquals([files.refused, files.waitingCount], [[], 1]);
+    await album.attempt();
+    assertEquals(await album.covers(), [1, 1, 1, 1]);
+  } finally {
+    await album.close();
+  }
+});
+
 Deno.test('album cover: when no song can take it, the folder still gets it', async () => {
   const album = await albumFixture([1, 2], 2);
   try {

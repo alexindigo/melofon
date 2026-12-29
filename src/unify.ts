@@ -31,7 +31,12 @@ import { scopedLog } from './logging.ts';
 import { createReleaseSet, releaseOrThrow } from './releases.ts';
 import { imageHeader } from './image-header.ts';
 import type { CoverResult } from './store/saves.ts';
-import { knownAnswer, rememberRefusal, savedFile } from './save-check.ts';
+import {
+  fileOf,
+  knownAnswer,
+  rememberRefusal,
+  savedFile,
+} from './save-check.ts';
 import { readOrRefuse, unchangedFileTags, writeTags } from './tags.ts';
 import {
   fieldsChange,
@@ -756,7 +761,18 @@ async function unifyAlbumCover(
   }
 
   async function saveSong(song: { id: string; path: string }) {
-    const before = await savedFile(song.path);
+    // Everything below is about this one file. When another takes its place,
+    // nothing of it is written or concluded, and the next attempt starts anew.
+    const beforeStat = await Deno.stat(song.path);
+    const before = fileOf(beforeStat);
+    const unchanged = async () => {
+      if (
+        !isDeepStrictEqual(
+          signature(await Deno.stat(song.path)),
+          signature(beforeStat),
+        )
+      ) throw new Error('Track changed during tag write');
+    };
     // A long job can encounter a new local picture since its initial
     // snapshot. Save the current version too before replacing this track.
     const { meta: beforeMeta, pictures } = await backUpSong(song);
@@ -765,6 +781,7 @@ async function unifyAlbumCover(
       await imageHash(pictures[0].data) === candidate.imageHash
     ) return;
     const known = await knownAnswer(store, song.id, 'cover', before);
+    await unchanged();
     if (known) throw new TagWriteRefusedError('Known refusal', known);
     await persistBackups();
     const temporary = `${dirname(song.path)}/${prefix}${song.id}`;
@@ -776,7 +793,6 @@ async function unifyAlbumCover(
       // Atomic rename is directory-authorized; explicitly honor an unwritable
       // original as well, rather than silently bypassing its permissions.
       await access(song.path, constants.W_OK);
-      const beforeStat = await Deno.stat(song.path);
       const fingerprint = await media.fingerprint(song.path);
       if (!fingerprint.fingerprint) throw new Error('No afp/1 fingerprint');
       // Reserve a private same-folder file; no recognized media suffix, so a
@@ -808,12 +824,7 @@ async function unifyAlbumCover(
       ) throw new Error('Tag write did not embed the exact chosen picture');
       signal.throwIfAborted();
       await inLibrary(song.path, library.path);
-      if (
-        !isDeepStrictEqual(
-          signature(await Deno.stat(song.path)),
-          signature(beforeStat),
-        )
-      ) throw new Error('Track changed during tag write');
+      await unchanged();
       await Deno.chmod(temporary, beforeStat.mode! & 0o777);
       await syncFile(temporary);
       await access(library.path, constants.W_OK);
