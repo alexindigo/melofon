@@ -45,6 +45,9 @@ export interface ArtworkSourcePage {
   know(kind: string, paths: readonly string[]): Promise<void>;
   /** Whether a known file had a picture when it was last read. */
   hasImage(kind: string, path: string): boolean;
+  /** Whether nothing certain is known about this file: it could not be read,
+   * or changed meanwhile. */
+  uncertain(kind: string, path: string): boolean;
   /** Keeps the facts of everything which was read for the first time. */
   save(): Promise<void>;
 }
@@ -107,6 +110,8 @@ export function createArtworkSources(
     key: string,
   ) => Promise<ArtworkSource | null> | undefined;
   type Keep = (source: KeyedArtworkSource) => Promise<void> | void;
+  /** Told of each source whose facts could not be kept. */
+  type Uncertain = (key: string) => void;
   async function load<T>(
     form: Form<T>,
     key: string,
@@ -116,13 +121,17 @@ export function createArtworkSources(
     cacheMissing: boolean,
     recall: Recall,
     keep: Keep,
+    uncertain: Uncertain,
   ): Promise<T | null> {
     const previous = stamp === null ? null : await recall(key);
     if (previous && previous.signature === stamp) {
       const known = previous.facts && await form.known(previous.facts);
       if ((known || !previous.facts) && await valid()) return known;
     }
-    const image = await read();
+    const image = await read().catch((error) => {
+      uncertain(key);
+      throw error;
+    });
     const facts = image && await sourceFacts(image);
     // Never bind a read racing a replacement to the replacement's stat signature.
     if (store && stamp !== null && (image || cacheMissing) && await valid()) {
@@ -130,7 +139,7 @@ export function createArtworkSources(
         await cache.put(`${facts.sourceHash}.png`, image.bytes, await limit());
       }
       await keep({ key, signature: stamp, facts });
-    }
+    } else uncertain(key);
     return image && form.fresh(image, facts!);
   }
   function reader<T extends DescribedImage>(
@@ -138,6 +147,7 @@ export function createArtworkSources(
     maxBytes: number,
     recall: Recall = (key) => store?.get(key),
     keep: Keep = (source) => store?.putAll([source]),
+    uncertain: Uncertain = () => {},
   ): ArtworkReader<T> {
     return {
       async file(path, kind, read) {
@@ -151,6 +161,7 @@ export function createArtworkSources(
           true,
           recall,
           keep,
+          uncertain,
         );
       },
       generated: (key, stamp, read) =>
@@ -163,6 +174,7 @@ export function createArtworkSources(
           false,
           recall,
           keep,
+          uncertain,
         ),
       held: async (image) => form.fresh(image, await sourceFacts(image)),
     };
@@ -183,8 +195,10 @@ export function createArtworkSources(
         return before === await signature(path, false) ? image : null;
       };
     },
-    images: (maxBytes: number) => reader(whole, maxBytes),
-    descriptions: (maxBytes: number) => reader(described, maxBytes),
+    images: (maxBytes: number, uncertain?: Uncertain) =>
+      reader(whole, maxBytes, undefined, undefined, uncertain),
+    descriptions: (maxBytes: number, uncertain?: Uncertain) =>
+      reader(described, maxBytes, undefined, undefined, uncertain),
     /** The description of a generated image, if it was made for this stamp. */
     async generatedBefore(
       key: string,
@@ -199,10 +213,21 @@ export function createArtworkSources(
       const known = new Map<string, ArtworkSource | null>();
       const files = new Map<string, Promise<DescribedImage | null>>();
       const fresh = new Map<string, KeyedArtworkSource>();
-      const each = reader(described, maxBytes, (key) => {
-        const source = known.get(key);
-        return source === undefined ? store?.get(key) : Promise.resolve(source);
-      }, (source) => void fresh.set(source.key, source));
+      const doubtful = new Set<string>();
+      const each = reader(
+        described,
+        maxBytes,
+        (key) => {
+          const source = known.get(key);
+          return source === undefined
+            ? store?.get(key)
+            : Promise.resolve(source);
+        },
+        (source) => void fresh.set(source.key, source),
+        (key) => {
+          doubtful.add(key);
+        },
+      );
       return {
         reader: {
           ...each,
@@ -220,6 +245,7 @@ export function createArtworkSources(
           for (const key of keys) known.set(key, rows?.get(key) ?? null);
         },
         hasImage: (kind, path) => !!known.get(`${kind}:${path}`)?.facts,
+        uncertain: (kind, path) => doubtful.has(`${kind}:${path}`),
         async save() {
           await store?.putAll([...fresh.values()]);
         },

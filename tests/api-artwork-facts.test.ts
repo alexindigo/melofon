@@ -3,7 +3,7 @@ import { decodeBase64, encodeBase64 } from '@std/encoding/base64';
 import { type ArtworkRef, createArtwork } from '../src/artwork.ts';
 import {
   artworkPages,
-  changedArtwork,
+  concernsArtwork,
   createArtworkBackground,
 } from '../src/artwork/background.ts';
 import { dominantColor } from '../src/artwork/dominant-color.ts';
@@ -17,10 +17,10 @@ import { createPodcasts, type Podcasts } from '../src/podcasts.ts';
 import { imagePixels } from '../src/media.ts';
 import { imageHash } from '../src/images.ts';
 import { scanLibrary } from '../src/scan.ts';
-import { namedReferences } from '../src/store/artwork.ts';
 import { apiFixture, error } from './helpers/api.ts';
 import { pixelPng } from './helpers/pixel-image.ts';
 import { tagged } from './helpers/tagged.ts';
+import { everyArtwork } from './helpers/whole-library-artwork.ts';
 import { waitForWorkerSignal } from './helpers/artwork-worker.ts';
 import reference from './fixtures/thumbhash-reference.json' with {
   type: 'json',
@@ -189,11 +189,15 @@ async function fixture(
       await background?.idle();
       return looked.toSorted();
     },
-    async rescan() {
+    /** What it found is looked at afterwards. */
+    async scan() {
       await scanLibrary(f.store, undefined, undefined, undefined, {
         notify: f.notify,
       });
       f.notify!.emit(['database'], undefined, 'all');
+    },
+    async rescan() {
+      await this.scan();
       await background?.idle();
     },
     async restart() {
@@ -311,16 +315,16 @@ Deno.test('API core artwork: concurrent requests share one background computatio
   try {
     await t.idle();
     const key = (await t.f.login('bearer')).credential;
-    const original = t.f.store.artwork.savePreview;
+    const original = t.f.store.artwork.savePreviews;
     const blocked = new Promise<void>((resolve) => {
       release = resolve;
     });
-    t.f.store.artwork.savePreview = async (...args) => {
+    t.f.store.artwork.savePreviews = async (...args) => {
       await blocked;
       await original(...args);
     };
     await Deno.writeFile(t.cover, pixelPng(1, 1, decodeBase64(black.rgba)));
-    t.background!.refresh();
+    await t.scan();
     const before = await Promise.all(
       Array.from({ length: 8 }, () => read(t.f, `songs/${t.song.id}`, key)),
     );
@@ -446,8 +450,8 @@ Deno.test('API core artwork: failed persistence remains retryable without poison
   const t = await fixture();
   try {
     await t.idle();
-    const original = t.f.store.artwork.savePreview;
-    t.f.store.artwork.savePreview = () =>
+    const original = t.f.store.artwork.savePreviews;
+    t.f.store.artwork.savePreviews = () =>
       Promise.reject(new Error('fixture storage failure'));
     await Deno.writeFile(t.cover, pixelPng(1, 1, decodeBase64(black.rgba)));
     await t.rescan();
@@ -456,7 +460,7 @@ Deno.test('API core artwork: failed persistence remains retryable without poison
       (await read(t.f, `songs/${t.song.id}`, key)).body.song.artwork.thumbHash,
       null,
     );
-    t.f.store.artwork.savePreview = original;
+    t.f.store.artwork.savePreviews = original;
     t.background!.refresh();
     await t.idle();
     assertEquals(
@@ -543,12 +547,12 @@ Deno.test('API core artwork: adversarial 100x100 computation does not block anot
     await Deno.writeFile(t.cover, pixelPng(100, 100, rgba));
     observe = true;
     let completed = false;
-    const save = t.f.store.artwork.savePreview;
-    t.f.store.artwork.savePreview = (...args) => {
+    const save = t.f.store.artwork.savePreviews;
+    t.f.store.artwork.savePreviews = (...args) => {
       completed = true;
       return save(...args);
     };
-    t.background!.refresh();
+    await t.scan();
     await waitForWorkerSignal(entered.promise, 'computation start');
     const other = await t.f.get('/api/v1/me', key);
     assertEquals(other.status, 200);
@@ -628,7 +632,7 @@ Deno.test('API core artwork: a source race cannot persist new pixels under an ol
       return await previews(hashes);
     };
     await Deno.writeFile(t.cover, blackImage);
-    t.background!.refresh();
+    await t.scan();
     await t.idle();
     assert(replaced);
     assertEquals(
@@ -649,11 +653,11 @@ Deno.test('API core artwork: a source race cannot persist new pixels under an ol
   }
 });
 
-Deno.test('API core artwork: a change looks only at the items it names, a scan and artwork settings at all', async () => {
+Deno.test('API core artwork: a change looks only at what it changed, a setting for all pictures at all', async () => {
   const t = await fixture();
   try {
     const { notify, state, store } = t.f;
-    const all = (await store.artwork.references()).map(({ kind, id }) =>
+    const all = (await everyArtwork(store)).map(({ kind, id }) =>
       `${kind}:${id}`
     ).sort();
     assertEquals(all.length, 7, 'three songs, their albums and the artist');
@@ -665,7 +669,16 @@ Deno.test('API core artwork: a change looks only at the items it names, a scan a
       await t.lookedAt(() => state.set('artwork.maxPixels', '1000000')),
       all,
     );
-    assertEquals(await t.lookedAt(() => t.rescan()), all);
+    assertEquals(
+      await t.lookedAt(() => state.set('artwork.jpegQuality', '60')),
+      [],
+    );
+    assertEquals(await t.lookedAt(() => t.rescan()), []);
+    await Deno.writeFile(t.cover, pixelPng(3, 1, new Uint8Array(12)));
+    assertEquals(
+      await t.lookedAt(() => t.rescan()),
+      [`album:${t.song.albumId}`],
+    );
 
     // Announced twice, to its owner and to the admins.
     let id = '';
@@ -740,11 +753,10 @@ Deno.test('API core artwork: a change looks only at the items it names, a scan a
       }),
       [`album:${album}`],
     );
-    // A cover was written into its album's folder: no name, so everything.
+    // The scan which follows an accepted cover reports it, this doesn't.
     assertEquals(
       await t.lookedAt(() => notify!.emit(['proposals'], undefined, 'admins')),
-      (await store.artwork.references()).map(({ kind, id }) => `${kind}:${id}`)
-        .sort(),
+      [],
     );
   } finally {
     await t.close();
@@ -771,7 +783,9 @@ Deno.test('API core artwork: one item which cannot be described hides no other o
       `${t.root}/music/Artist/Copy/cover.png`,
       pixelPng(1, 1, decodeBase64(black.rgba)),
     );
-    t.background!.refresh();
+    await t.scan();
+    // Everything is on the list, so the two share a page.
+    await t.f.state.set('artwork.maxPixels', '1000000');
     await t.idle();
     assert(failures > 0);
     assert(t.logs.includes('artwork_facts_failed'));
@@ -786,25 +800,31 @@ Deno.test('API core artwork: one item which cannot be described hides no other o
   }
 });
 
-Deno.test('changedArtwork: only a scan, artwork settings and unnamed covers ask for everything', () => {
+Deno.test('concernsArtwork: scans, covers and whatever has a picture, but no setting which leaves previews alone', () => {
   for (
     const [types, keys, expected] of [
-      [['database'], undefined, 'all'],
-      [['settings'], { settings: ['x.y', 'artwork.maxPixels'] }, 'all'],
-      [['settings'], undefined, 'all'],
-      [['settings'], { settings: ['x.artwork.y'] }, null],
-      [['proposals'], undefined, 'all'],
-      [['proposals'], { proposals: ['a'] }, { proposals: ['a'] }],
-      [['library'], undefined, null],
-      [['library'], { playlists: ['a'] }, { playlists: ['a'] }],
-      [['library'], { podcasts: ['a'], episodes: ['b'] }, { podcasts: ['a'] }],
-      [['library'], { radioStations: [] }, null],
-      [['nowPlaying', 'queue'], undefined, null],
+      [['database'], undefined, true],
+      [['settings'], { settings: ['x.y', 'artwork.maxPixels'] }, true],
+      [['settings'], { settings: ['artwork.radioTileSize'] }, true],
+      [['settings'], undefined, true],
+      [['settings'], { settings: ['artwork.jpegQuality'] }, false],
+      [['settings'], { settings: ['x.artwork.maxPixels'] }, false],
+      [['proposals'], undefined, true],
+      [['proposals'], { proposals: ['a'] }, true],
+      [['library'], undefined, false],
+      [['library'], { playlists: ['a'] }, true],
+      [['library'], { podcasts: ['a'], episodes: ['b'] }, true],
+      [['library'], { radioStations: [] }, false],
+      [['nowPlaying', 'queue'], undefined, false],
     ] as const
   ) {
-    assertEquals<unknown>(
-      changedArtwork(types, keys as Record<string, string[]> | undefined),
+    assertEquals(
+      concernsArtwork(
+        types,
+        keys as unknown as Record<string, string[]> | undefined,
+      ),
       expected,
+      JSON.stringify([types, keys]),
     );
   }
 });
@@ -862,17 +882,4 @@ Deno.test('API core artwork: songs which share an unseen cover read it once', as
   } finally {
     await t.close();
   }
-});
-
-Deno.test('namedReferences: each name reaches its own kind, quoted, and no name reaches nothing', () => {
-  assertEquals(namedReferences({}), 'false');
-  assertEquals(namedReferences({ playlists: [], proposals: [] }), 'false');
-  assertEquals(
-    namedReferences({ playlists: ["a'b", 'c'], podcasts: ['d'] }),
-    "(kind = 'playlist' AND id IN ('a''b', 'c')) OR (kind = 'podcast' AND id IN ('d'))",
-  );
-  assertEquals(
-    namedReferences({ radioStations: ['a'] }),
-    "(kind = 'radio' AND id IN ('a'))",
-  );
 });

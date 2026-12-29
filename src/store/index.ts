@@ -27,12 +27,14 @@ import { createPreferencesStore } from './preferences.ts';
 import { createScanStore } from './scan.ts';
 import { createFoldersStore } from './folders.ts';
 import { createArtworkStore } from './artwork.ts';
+import { createArtworkLooksStore, inTurn } from './artwork-looks.ts';
 import { createHatDataStore } from './hat-data.ts';
 import { closeTableRows, tableRowsReady } from './table-rows.ts';
 
 export interface Store {
   hatData: ReturnType<typeof createHatDataStore>;
   artwork: ReturnType<typeof createArtworkStore>;
+  artworkLooks: ReturnType<typeof createArtworkLooksStore>;
   folders: ReturnType<typeof createFoldersStore>;
   scan: ReturnType<typeof createScanStore>;
   preferences: ReturnType<typeof createPreferencesStore>;
@@ -71,10 +73,19 @@ export async function openStore(
   const engine = await openEngine(dataDir, opts);
   const speakers = createSpeakersStore(engine);
   const lookups = createLookupsStore(engine);
+  const artworkLooks = createArtworkLooksStore(engine);
   const clientQueue = createClientQueueStore(engine);
+  // A change of the catalog is a reason for lookups and for artwork.
+  const catalog = createCatalogStore(engine, clientQueue, {
+    ...lookups,
+    lookAtIn: inTurn(lookups.lookAtIn, artworkLooks.lookAtIn),
+    lookAtAllIn: inTurn(lookups.lookAtAllIn, artworkLooks.retryIn),
+    lookAtScannedIn: inTurn(lookups.lookAtScannedIn, artworkLooks.retryIn),
+  });
   const store: Store = {
     hatData: createHatDataStore(engine),
     artwork: createArtworkStore(engine),
+    artworkLooks,
     folders: createFoldersStore(engine),
     scan: createScanStore(engine),
     preferences: createPreferencesStore(engine),
@@ -95,7 +106,13 @@ export async function openStore(
     playback: createPlaybackStore(engine, speakers),
     players: createPlayersStore(engine),
     speakers,
-    catalog: createCatalogStore(engine, clientQueue, lookups),
+    catalog: {
+      ...catalog,
+      rememberPictures: inTurn(
+        artworkLooks.lookAtUnseenPictures,
+        catalog.rememberPictures,
+      ),
+    },
     candidates: createCandidatesStore(engine, lookups),
     saves: createSavesStore(engine),
     lookups,

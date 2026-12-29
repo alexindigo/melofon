@@ -50,6 +50,13 @@ CREATE TABLE IF NOT EXISTS catalog_revision (
   epoch VARCHAR NOT NULL,
   revision BIGINT NOT NULL
 );
+ALTER TABLE catalog_revision ADD COLUMN IF NOT EXISTS recorded BIGINT DEFAULT 0;
+-- Who keeps a list of what changed in the catalog, with the writes which had
+-- recorded nothing when that list was last filled with everything.
+CREATE TABLE IF NOT EXISTS catalog_followers (
+  name VARCHAR PRIMARY KEY,
+  missed BIGINT NOT NULL
+);
 -- Scan owns availability and the latest completed run's problems per library.
 CREATE TABLE IF NOT EXISTS scan_libraries (
   library_id VARCHAR PRIMARY KEY,
@@ -621,6 +628,22 @@ CREATE TABLE IF NOT EXISTS artwork_previews (
   algorithm_version INTEGER NOT NULL,
   thumb_hash VARCHAR NOT NULL,
   dominant_color VARCHAR
+);
+-- Items whose picture still has to be looked at. One which could not be read
+-- waits for a time in epoch milliseconds, or for the return of its library.
+CREATE SEQUENCE IF NOT EXISTS artwork_look_seq;
+CREATE TABLE IF NOT EXISTS artwork_looks (
+  seq BIGINT DEFAULT nextval('artwork_look_seq'),
+  kind VARCHAR NOT NULL,
+  id VARCHAR NOT NULL,
+  not_before DOUBLE,
+  library VARCHAR
+);
+-- What pictures depended on when they were last put on that list.
+CREATE TABLE IF NOT EXISTS artwork_looked (
+  kind VARCHAR NOT NULL,
+  id VARCHAR NOT NULL,
+  facts VARCHAR NOT NULL
 );
 
 -- Kept hat-private records. Empty owner_scope is explicitly hat-global.

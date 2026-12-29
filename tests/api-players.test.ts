@@ -4402,7 +4402,9 @@ Deno.test('playback song artwork matches the catalog under the public prefix', a
       thumbHash: '1QcSHQRnh493V4dIh4eXh1h4kJUI',
       dominantColor: '#123456',
     };
-    await t.f.store.artwork.savePreview(await imageHash(cover), preview);
+    await t.f.store.artwork.savePreviews(
+      new Map([[await imageHash(cover), preview]]),
+    );
     await t.f.state.set('server.baseUrl', '/music');
     const { credential, body } = await t.f.login(
       'bearer',

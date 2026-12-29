@@ -544,6 +544,7 @@ async function startServerRuntime(
     store,
     state,
     notify,
+    scanning: async () => (await scan.status()).scanning,
   });
   own(
     'artwork background',

@@ -430,10 +430,12 @@ for (
         await t.f.state.set('artwork.jpegQuality', '40');
       }
       if (change === 'late preview') {
-        await t.f.store.artwork.savePreview(await imageHash(red), {
-          thumbHash: 'late-preview',
-          dominantColor: '#ff0000',
-        });
+        await t.f.store.artwork.savePreviews(
+          new Map([[await imageHash(red), {
+            thumbHash: 'late-preview',
+            dominantColor: '#ff0000',
+          }]]),
+        );
       }
       // Owner changes do not refresh the held view. The next response captures
       // the remembered value before it starts a freshness check.

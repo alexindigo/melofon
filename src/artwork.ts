@@ -88,6 +88,11 @@ interface Options {
   size?: number;
   username?: string;
 }
+interface DescribeOptions extends Pick<Options, 'username'> {
+  /** Told of items for which something could not be read, so that another
+   * picture may belong to them. */
+  uncertain?: (ref: ArtworkRef) => void;
+}
 type Image = ArtworkImage;
 type Source<T> = T & { sourceKind: ArtworkDescriptor['sourceKind'] };
 interface Policy {
@@ -110,13 +115,13 @@ export interface ArtworkService {
   ): Promise<ArtworkSnapshot>;
   describe(
     ref: ArtworkRef,
-    options?: Pick<Options, 'username'>,
+    options?: DescribeOptions,
   ): Promise<ArtworkDescription>;
   /** The same descriptions in the same order, for everything one reply shows.
    * Songs, albums and artists are resolved together, whatever their number. */
   describePage(
     refs: readonly ArtworkRef[],
-    options?: Pick<Options, 'username'>,
+    options?: DescribeOptions,
   ): Promise<ArtworkDescription[]>;
   /** Native playback only: copied queue-held facts, with a coalesced recheck. */
   lastKnown(refs: readonly ArtworkRef[]): Promise<ArtworkDescription[]>;
@@ -375,6 +380,7 @@ export function createArtwork(library: Library, options: {
     username: string | undefined,
     { maxBytes, maxPixels }: Policy,
     reader: ArtworkReader<T>,
+    uncertain?: () => void,
   ) {
     // Always authorize BEFORE resolving any bytes or reading any cached cover.
     if (!username || !options.playlists) return 'unknown';
@@ -398,6 +404,7 @@ export function createArtwork(library: Library, options: {
         image && image !== 'unknown' && withinPixels(image.facts, maxPixels)
       ) images.push(image);
     }
+    if (covers.uncertain()) uncertain?.();
     if (!images.length) return null;
     const tileSize = 2 * await setting('playlistTileSize');
     if (tileSize > maxPixels / tileSize) return null;
@@ -413,8 +420,9 @@ export function createArtwork(library: Library, options: {
     id: string,
     username: string | undefined,
     rules: Policy,
+    uncertain?: () => void,
   ): Promise<Source<Image & DescribedImage> | null | 'unknown'> {
-    const reader = sources.images(rules.maxBytes);
+    const reader = sources.images(rules.maxBytes, uncertain);
     const wanted = await collage(id, username, rules, reader);
     if (wanted === null || wanted === 'unknown') return wanted;
     const { images, tileSize, key } = wanted;
@@ -441,18 +449,20 @@ export function createArtwork(library: Library, options: {
     id: string,
     username: string | undefined,
     rules: Policy,
+    uncertain: () => void,
   ): Promise<Source<DescribedImage> | null | 'unknown'> {
     const wanted = await collage(
       id,
       username,
       rules,
-      sources.descriptions(rules.maxBytes),
+      sources.descriptions(rules.maxBytes, uncertain),
+      uncertain,
     );
     if (wanted === null || wanted === 'unknown') return wanted;
     const image = await sources.generatedBefore(`playlist:${id}`, wanted.key);
     return image
       ? { ...image, sourceKind: 'playlist' }
-      : await playlist(id, username, rules);
+      : await playlist(id, username, rules, uncertain);
   }
 
   async function policy(): Promise<Policy> {
@@ -521,15 +531,16 @@ export function createArtwork(library: Library, options: {
   /** From the stored facts; an image is read only if it was never seen. */
   async function describe(
     ref: ArtworkRef,
-    opts: Pick<Options, 'username'> = {},
+    opts: DescribeOptions = {},
   ): Promise<ArtworkDescription> {
     const rules = await policy();
+    const uncertain = () => opts.uncertain?.(ref);
     const source = ref.kind === 'playlist'
-      ? await describePlaylist(ref.id, opts.username, rules)
+      ? await describePlaylist(ref.id, opts.username, rules, uncertain)
       : await resolve(
         ref.id,
         rules.maxBytes,
-        sources.descriptions(rules.maxBytes),
+        sources.descriptions(rules.maxBytes, uncertain),
         ref.kind,
       );
     if (source === 'unknown') return { kind: 'unknown' };
@@ -542,6 +553,7 @@ export function createArtwork(library: Library, options: {
   /** Songs, albums and artists: their whole chain can be read in sets. */
   async function describeCovers(
     refs: readonly ArtworkRef[],
+    uncertain?: DescribeOptions['uncertain'],
   ): Promise<ArtworkDescription[]> {
     const rules = await policy();
     const ids = (kind: ArtworkRef['kind']) =>
@@ -578,11 +590,18 @@ export function createArtwork(library: Library, options: {
         ]),
       ]),
     );
-    const found = await Promise.all(refs.map(async (ref) => {
+    const files: [string, string][][] = refs.map(() => []);
+    const found = await Promise.all(refs.map(async (ref, i) => {
       const source = await resolve(
         ref.id,
         rules.maxBytes,
-        page.reader,
+        {
+          ...page.reader,
+          file(path, kind, read) {
+            files[i].push([kind, path]);
+            return page.reader.file(path, kind, read);
+          },
+        },
         ref.kind,
         covers,
       );
@@ -591,9 +610,11 @@ export function createArtwork(library: Library, options: {
         : source;
     }));
     // Without them the pictures are only read once more.
-    await page.save().catch((error) =>
-      log.event('artwork_facts_failed', { error })
-    );
+    let saved = true;
+    await page.save().catch((error) => {
+      saved = false;
+      log.event('artwork_facts_failed', { error });
+    });
     const previews = await options.facts?.previews([
       ...new Set(
         found.flatMap((image) =>
@@ -601,6 +622,12 @@ export function createArtwork(library: Library, options: {
         ),
       ),
     ]);
+    for (const [i, ref] of refs.entries()) {
+      if (
+        !saved || covers.uncertain() ||
+        files[i].some((file) => page.uncertain(...file))
+      ) uncertain?.(ref);
+    }
     return found.map((image) =>
       image === 'unknown'
         ? { kind: 'unknown' }
@@ -614,7 +641,7 @@ export function createArtwork(library: Library, options: {
   }
   async function describePage(
     refs: readonly ArtworkRef[],
-    opts: Pick<Options, 'username'> = {},
+    opts: DescribeOptions = {},
   ): Promise<ArtworkDescription[]> {
     const key = (ref: ArtworkRef) => `${ref.kind}:${ref.id}`;
     const unique = new Map(refs.map((ref) => [key(ref), ref]));
@@ -623,7 +650,7 @@ export function createArtwork(library: Library, options: {
     );
     const described = new Map<string, ArtworkDescription>();
     if (covers.length) {
-      const descriptions = await describeCovers(covers);
+      const descriptions = await describeCovers(covers, opts.uncertain);
       covers.forEach((ref, i) => described.set(key(ref), descriptions[i]));
     }
     await Promise.all([...unique].map(async ([key, ref]) => {
