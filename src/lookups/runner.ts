@@ -451,7 +451,8 @@ export async function createLookupRunner(options: {
       await configuration;
       const result: ReferenceProvider[] = [];
       for (const host of hosts) {
-        if (!intake.canWork(host)) continue;
+        // One which failed is started again by its next job.
+        if (!intake.allowed(host)) continue;
         for (const capability of host.plugin.manifest!.capabilities) {
           if (isReference(capability) && capability.accepts === type) {
             result.push({ plugin: host.plugin.id, capability });

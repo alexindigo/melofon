@@ -110,6 +110,38 @@ export async function writePictures(
   );
 }
 
+/** Adds picture files which are not known yet. Returns whether any was. */
+export async function addPictures(
+  q: Queries,
+  files: readonly { path: string; signature: string }[],
+): Promise<boolean> {
+  const libraries = await q.all<{ id: string; path: string }>(
+    'SELECT id, path FROM libraries',
+  );
+  const known = new Set(
+    (await q.all<{ library_id: string; rel_path: string }>(
+      'SELECT library_id, rel_path FROM catalog_pictures',
+    )).map((row) => JSON.stringify([row.library_id, row.rel_path])),
+  );
+  const rows = [];
+  for (const { path, signature } of files) {
+    for (const { id, path: root } of libraries) {
+      const prefix = `${root.replace(/\/+$/, '')}/`;
+      if (!path.startsWith(prefix)) continue;
+      const rel = path.slice(prefix.length);
+      const key = JSON.stringify([id, rel]);
+      if (known.has(key)) continue;
+      known.add(key);
+      rows.push({ library_id: id, rel_path: rel, signature });
+    }
+  }
+  await (await rowSets(q, ['catalog_pictures'])).append(
+    'catalog_pictures',
+    rows,
+  );
+  return rows.length > 0;
+}
+
 /** By table, what else has to be known of a row's earlier version. */
 const LINKS = {
   files: 'album_id, artist_id, tag_details',

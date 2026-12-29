@@ -233,6 +233,16 @@ export function createLookupsStore(engine: Engine) {
         await enqueueIn(q, jobs);
       });
     },
+    /** Libraries whose albums wait. All of them: one which stays read-only
+     * must not hide another. */
+    waitingLibraries(): Promise<string[]> {
+      return engine.exclusive(async (q) =>
+        (await q.all<{ id: string }>(
+          `SELECT DISTINCT entity_id AS id FROM lookup_looks
+          WHERE entity_type = 'library'`,
+        )).map((row) => row.id)
+      );
+    },
     /** A library can be written to, or is gone. */
     finishWaiting(id: string): Promise<void> {
       return atomic(engine, async (q) => {

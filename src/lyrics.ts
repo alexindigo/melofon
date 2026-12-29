@@ -746,26 +746,34 @@ export function createLyrics(
       const path = await store.catalog.songPath(id);
       return path === null ? [] : await selected(id, path, vocalLayers);
     },
-    /** Which of these songs `bySongId` has nothing for. The files are only
-     * read again if they changed since their scan. */
-    async missing(ids: readonly string[]): Promise<Set<string>> {
+    /** Which of these songs `bySongId` has nothing for. Right after a scan its
+     * word is enough for songs with lyrics, and of the others only files are
+     * read which changed since. */
+    async missing(
+      ids: readonly string[],
+      afterScan = false,
+    ): Promise<{ missing: Set<string>; unrecorded: string[] }> {
+      const missing = new Set<string>();
+      /** Songs with lyrics which the last scan did not see. */
+      const unrecorded: string[] = [];
+      if (!ids.length) return { missing, unrecorded };
       const limit = await maxBytes();
       const without = [];
       for (const file of await store.catalog.songFileFacts({ songs: ids })) {
-        if (file.hasLyrics) continue;
-        const embedded = file.scanned && await unchangedFile(file)
-          ? []
-          : undefined;
+        if (file.hasLyrics && afterScan) continue;
+        const embedded =
+          !file.hasLyrics && file.scanned && await unchangedFile(file)
+            ? []
+            : undefined;
         if (!(await sources(file.path, embedded, false, limit)).length) {
           without.push(file.id);
-        }
+        } else if (!file.hasLyrics) unrecorded.push(file.id);
       }
       const open = await store.candidates.strongestOpenLyrics(without);
-      const missing = new Set<string>();
       for (const id of without) {
         if (!(await proposed(open.get(id), limit)).length) missing.add(id);
       }
-      return missing;
+      return { missing, unrecorded };
     },
     async legacy(query: { artist?: string; title?: string }) {
       const limit = Number(await state.getTyped('lyrics.legacyCandidates'));

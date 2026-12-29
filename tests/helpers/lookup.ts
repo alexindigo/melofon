@@ -1,4 +1,5 @@
 import { abortable } from '../../src/net-address.ts';
+import type { Store } from '../../src/store/index.ts';
 import { HANG_GUARD_MS, withinRunningTime } from './http.ts';
 
 export const lookupManifest = (overrides: Record<string, unknown> = {}) => ({
@@ -29,6 +30,20 @@ export async function lookupPlugin(
   await Deno.writeTextFile(`${dir}/manifest.json`, JSON.stringify(manifest));
   await Deno.writeTextFile(`${dir}/index.ts`, code);
   return dir;
+}
+/** Waits until a source has answered everything which it is asked without a
+ * request, as after a change of its settings. Returns how many jobs are done. */
+export async function settledLookups(
+  runner: { afterScan(): Promise<void> },
+  store: Store,
+  plugin: string,
+): Promise<number> {
+  await runner.afterScan();
+  await eventually(async () => {
+    const { waiting, active } = await store.lookups.stats(plugin);
+    return waiting + active === 0;
+  });
+  return (await store.lookups.stats(plugin)).done;
 }
 /** Waits for an outcome of the lookup queue. The guard also ends a check which
  * itself never answers. */

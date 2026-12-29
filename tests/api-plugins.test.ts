@@ -1,7 +1,12 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import type { Invalidation } from '../layers/melofon/events.ts';
 import { apiFixture, error } from './helpers/api.ts';
-import { eventually, lookupManifest, lookupPlugin } from './helpers/lookup.ts';
+import {
+  eventually,
+  lookupManifest,
+  lookupPlugin,
+  settledLookups,
+} from './helpers/lookup.ts';
 import { pictured } from './helpers/pictured.ts';
 import { createLookupRunner } from '../src/lookups/runner.ts';
 import { createLookupNetwork } from '../src/lookups/net.ts';
@@ -693,13 +698,20 @@ Deno.test('API plugins: form settings named enabled and hosts have independent r
 
 Deno.test('API plugins: setting change reaches the real worker and its HTTP consumer; write-only settings stay server-side', async () => {
   const f = await fixture();
+  /** What the worker sees when it is asked now. Approval alone makes it look
+   * at the album already, so that comes first. */
+  const seen = async () => {
+    const before = await settledLookups(f.runner, f.store, 'fixture');
+    await f.run();
+    await eventually(async () => (await f.stats()).done === before + 1);
+    return f.echoes.at(-1);
+  };
   try {
     const { credential } = await f.login();
     await changed(f, credential, { hosts: ['fixture.test'] });
     await ready(f, credential);
-    await f.run();
-    await eventually(async () => (await f.stats()).done === 1);
-    assertEquals(f.echoes[0], { label: 'original', count: 2 });
+    const original = { label: 'original', count: 2 };
+    assertEquals(await seen(), original);
     const secret = 'plugin-test-token-837219';
     const result = await changed(f, credential, {
       settings: { label: 'from-api', count: 4, token: secret },
@@ -715,9 +727,11 @@ Deno.test('API plugins: setting change reaches the real worker and its HTTP cons
     assert(!JSON.stringify(await list(f, credential)).includes(secret));
     assert(!JSON.stringify(f.settingNotifications).includes(secret));
     await ready(f, credential);
-    await f.run();
-    await eventually(async () => (await f.stats()).done === 2);
-    assertEquals(f.echoes[1], { label: 'from-api', count: 4, token: secret });
+    assertEquals(await seen(), {
+      label: 'from-api',
+      count: 4,
+      token: secret,
+    });
     const revision = result.settings.revisions.count;
     await failure(
       await patch(f, credential, { settings: { count: 0 } }),
@@ -732,9 +746,7 @@ Deno.test('API plugins: setting change reaches the real worker and its HTTP cons
       settings: { label: null, count: null, token: null },
     });
     await ready(f, credential);
-    await f.run();
-    await eventually(async () => (await f.stats()).done === 3);
-    assertEquals(f.echoes[2], f.echoes[0]);
+    assertEquals(await seen(), original);
     assertEquals((await get(f, credential)).settings.values.token, {
       isSet: false,
     });

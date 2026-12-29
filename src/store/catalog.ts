@@ -27,6 +27,7 @@ import { type ScanResult, writeScanResult } from './scan.ts';
 import { advanceCatalogRevision, catalogRevision } from './catalog-revision.ts';
 import { trackPlaylistVisibility } from './playlist-versions.ts';
 import {
+  addPictures,
   type CatalogChanges,
   type PictureFile,
   pictureFolders,
@@ -2612,6 +2613,27 @@ export function createCatalogStore(
           ...artist,
           albums: (albums.get(id) ?? []).map((album) => album.name),
         }]));
+      });
+    },
+    /** Someone relied on these picture files. A scan which doesn't find them
+     * any more has to tell, also if none has seen them yet. */
+    async rememberPictures(
+      files: readonly { path: string; signature: string }[],
+    ): Promise<void> {
+      if (!files.length) return;
+      await atomic(engine, async (q) => {
+        const added = await addPictures(q, files);
+        if (added) pictures = undefined;
+      });
+    },
+    /** The same for songs whose lyrics no scan has seen yet. */
+    async rememberLyrics(songIds: readonly string[]): Promise<void> {
+      if (!songIds.length) return;
+      await atomic(engine, async (q) => {
+        await q.run(
+          `UPDATE files SET has_lyrics = true WHERE id IN (${idSet(songIds)})`,
+        );
+        await advanceCatalogRevision(q);
       });
     },
     /** Which of these are artists of a song or an album, as `artistIds` lists

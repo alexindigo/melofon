@@ -4,10 +4,11 @@ import { createLibraries } from '../src/libraries.ts';
 import { lyricsCollectionHash } from '../src/lyrics.ts';
 import { LookupHost } from '../src/lookups/host.ts';
 import { rawSql } from '../src/store/testing.ts';
-import { eventually } from './helpers/lookup.ts';
+import { eventually, lookupPlugin } from './helpers/lookup.ts';
 import {
   type LookupLibrary,
   lookupLibrary,
+  sourceManifest,
   TYPES,
 } from './helpers/lookup-library.ts';
 import { lookupLyrics } from './helpers/lyrics-lookup.ts';
@@ -556,6 +557,152 @@ lookupTest(
       'artist Bob',
       'song Bob 1',
     ]);
+  },
+);
+
+lookupTest(
+  'what is gone since the last scan is looked for when a source is switched on',
+  async (f) => {
+    const picture = await Deno.readFile(
+      'tests/fixtures/library/Fixture Artist/Fixture Album/cover.jpg',
+    );
+    const words = { USLT: 'eng\0Words' };
+    const setting = 'lookups.plugin.fixture.enabled';
+    await pictured(`${f.root}/Ann/Anns/Ann 1.mp3`, picture, {
+      TIT2: 'Ann 1',
+      TPE1: 'Ann',
+      TPE2: 'Ann',
+      TALB: 'Anns',
+      ...words,
+    });
+    await f.song('Bob/Bobs/Bob 1.mp3');
+    await f.write('Bob/Bobs/Bob 1.lrc', '[00:01.00]Words');
+    await f.song('Cat/Cats/Cat 1.mp3', words);
+    await f.state.set(setting, 'false');
+    await f.source();
+    const runner = await f.start();
+    await f.scan('full');
+    await f.song('Ann/Anns/Ann 1.mp3');
+    await f.remove('Bob/Bobs/Bob 1.lrc');
+    await f.state.set(setting, 'true');
+    await runner.afterScan();
+    await f.answered();
+    assertEquals(await f.asked(), [
+      'album Anns',
+      'album Bobs',
+      'album Cats',
+      'artist Ann',
+      'artist Bob',
+      'artist Cat',
+      'song Ann 1',
+      'song Bob 1',
+    ]);
+    // Too long now, though the file is the one which was scanned.
+    await f.state.set('lyrics.maxBytes', '10');
+    await runner.afterScan();
+    await f.answered();
+    assert((await f.asked()).includes('song Cat 1'));
+  },
+);
+
+lookupTest(
+  'what a look found on disk is missed when it goes before a scan has seen it',
+  async (f) => {
+    const setting = 'lookups.plugin.fixture.enabled';
+    await f.song('Ann/Anns/Ann 1.mp3');
+    await f.state.set(setting, 'false');
+    await f.source();
+    const runner = await f.start();
+    await f.scanned('full');
+    const files = [
+      'Ann/Anns/cover.jpg',
+      'Ann/artist.jpg',
+      'Ann/Anns/Ann 1.lrc',
+    ];
+    for (const file of files) await f.write(file, '[00:01.00]Words');
+    await f.state.set(setting, 'true');
+    await runner.afterScan();
+    assertEquals(await f.asked(), [], 'nothing is missing');
+    for (const file of files) await f.remove(file);
+    await f.scanned('quick');
+    assertEquals(await f.asked(), ['album Anns', 'artist Ann', 'song Ann 1']);
+  },
+);
+
+lookupTest(
+  'a source which fails while another one starts gets no jobs',
+  async (f) => {
+    await f.song('Ann/Anns/Ann 1.mp3');
+    await f.scan('full');
+    await f.source('first');
+    await f.source('second');
+    const start = LookupHost.prototype.start;
+    const starts = new Map<string, LookupHost[]>();
+    LookupHost.prototype.start = async function () {
+      const { id } = this.plugin;
+      const calls = [...starts.get(id) ?? [], this];
+      starts.set(id, calls);
+      await start.call(this);
+      // The first start follows from the settings, the second from the pass,
+      // which has just found the other source working.
+      if (id === 'second' && calls.length === 2) {
+        const [first] = starts.get('first')!;
+        first.revoke('fixture', false);
+        first.state = 'failed';
+      }
+    };
+    const { finishLooks } = f.store.lookups;
+    let needless = 0;
+    f.store.lookups.finishLooks = (batch, jobs = [], unwritable) => {
+      const failed = starts.get('first')![0].state === 'failed';
+      if (failed && jobs.some((job) => job.plugin === 'first')) needless++;
+      return finishLooks(batch, jobs, unwritable);
+    };
+    try {
+      const runner = await f.start();
+      await runner.afterScan();
+      await f.answered();
+      assertEquals((await f.asked('second')).length, 3);
+      assertEquals(needless, 0);
+      // The next pass tries it again, and then it has everything to look at.
+      await runner.afterScan();
+      await eventually(async () => (await f.asked('first')).length === 3);
+      assertEquals(await f.asked('first', 'failed'), []);
+    } finally {
+      LookupHost.prototype.start = start;
+    }
+  },
+);
+
+lookupTest(
+  'a source for reference facts only works again after a failure',
+  async (f) => {
+    await f.song('Ann/Anns/Ann 1.mp3');
+    await f.scan('full');
+    await lookupPlugin(
+      `${f.dir}/lookups`,
+      `export default { similar: () => ({ values: { 'artist.similar': [] } }) };`,
+      'fixture',
+      sourceManifest({
+        capabilities: [{
+          id: 'similar',
+          accepts: 'artist',
+          provides: ['artist.similar'],
+          requires: [],
+        }],
+      }),
+    );
+    const runner = await f.start();
+    await runner.afterScan();
+    const [host] = runner.hosts;
+    await eventually(() => host.state === 'ready');
+    host.revoke('fixture', false);
+    host.state = 'failed';
+    const [artist] = await f.store.catalog.listArtists();
+    await runner.reference.refresh('artist', artist.id);
+    await eventually(async () => await f.jobs() === 1);
+    await f.answered();
+    assertEquals(await f.asked('fixture', 'done'), ['artist Ann']);
   },
 );
 

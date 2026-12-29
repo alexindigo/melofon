@@ -36,7 +36,12 @@ import {
 import { resizeImage } from '../src/media.ts';
 import { stableId } from '../src/albums.ts';
 import { pictured } from './helpers/pictured.ts';
-import { eventually, lookupManifest, lookupPlugin } from './helpers/lookup.ts';
+import {
+  eventually,
+  lookupManifest,
+  lookupPlugin,
+  settledLookups,
+} from './helpers/lookup.ts';
 
 async function setup() {
   const dir = await Deno.makeTempDir({ prefix: 'artist-photos-' });
@@ -357,7 +362,8 @@ Deno.test('collab artists cannot both show a shared lookup photo without an expl
     const pluginRoot = `${s.dir}/lookups`;
     await lookupPlugin(
       pluginRoot,
-      `export default { photo(item) {
+      `export default { photo(item, { settings }) {
+        if (settings.behavior === 'empty') return { candidates: [] };
         return { candidates: [{
           target: { type: 'artist', id: item.id },
           confidence: 'strong',
@@ -375,6 +381,10 @@ Deno.test('collab artists cannot both show a shared lookup photo without an expl
       }),
     );
     await s.state.set('lookups.plugin.fixture.hosts', 'fixture.test');
+    // A new source looks at everything by itself. It finds the photo only when
+    // the test asks, one artist after the other.
+    const behavior = 'lookups.plugin.fixture.settings.behavior';
+    await s.state.set(behavior, 'empty');
     const lookups = await createLookupRunner({
       store: s.store,
       state: s.state,
@@ -385,16 +395,20 @@ Deno.test('collab artists cannot both show a shared lookup photo without an expl
       }),
     });
     runner = lookups;
+    const settled = () => settledLookups(lookups, s.store, 'fixture');
+    assertEquals(await settled(), 3);
+    await s.state.set(behavior, 'found');
+    assertEquals(await settled(), 3);
     const alpha = await s.artist('Alpha');
     const bravo = await s.artist('Bravo');
     const charlie = await s.artist('Charlie');
     await lookups.request({ type: 'artist', id: alpha.id }, 'all');
     await eventually(async () =>
-      (await s.store.lookups.stats('fixture')).done === 1
+      (await s.store.lookups.stats('fixture')).done === 4
     );
     await lookups.request({ type: 'artist', id: bravo.id }, 'all');
     await eventually(async () =>
-      (await s.store.lookups.stats('fixture')).done === 2
+      (await s.store.lookups.stats('fixture')).done === 5
     );
     const [first] = await s.store.candidates.candidatesFor('artist', alpha.id);
     const [second] = await s.store.candidates.candidatesFor('artist', bravo.id);
@@ -411,7 +425,7 @@ Deno.test('collab artists cannot both show a shared lookup photo without an expl
     await s.decisions.accept(first.id);
     await lookups.request({ type: 'artist', id: charlie.id }, 'all');
     await eventually(async () =>
-      (await s.store.lookups.stats('fixture')).done === 3
+      (await s.store.lookups.stats('fixture')).done === 6
     );
     const [third] = await s.store.candidates.candidatesFor(
       'artist',

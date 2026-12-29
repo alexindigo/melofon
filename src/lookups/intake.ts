@@ -14,6 +14,7 @@ import {
   artworkSourceMaxBytes,
   imageHash,
   libraryImagesWritable,
+  pictureSignature,
 } from '../images.ts';
 import { type AlbumFacts, albumsFacts, factsHash } from './album-facts.ts';
 import type { LookupHost } from './host.ts';
@@ -121,6 +122,7 @@ export function createLookupIntake(options: {
     permitted(host.plugin.manifest, options.settings.get(host));
   const canWork = (host: LookupHost) =>
     allowed(host) && host.state !== 'failed';
+  const whoCanWork = () => JSON.stringify(hosts.map(canWork));
   /** Sources which should work and didn't when they were last needed. */
   const crashed = new Set<LookupHost>();
 
@@ -137,41 +139,64 @@ export function createLookupIntake(options: {
     }
   }
 
-  /** The facts of these items, only of those which lack something unless
-   * everything is wanted. */
-  async function factsOf(
+  /** Which of these items lack what a source could find. Files because of
+   * which others don't are remembered, also if no scan has seen them yet:
+   * otherwise nobody would notice when they go. `scanned` are those
+   * of which the last scan knows best. Whoever else asks may come long after
+   * it, for example when a source is switched on. */
+  async function missing(
     type: EntityType,
     ids: string[],
-    mode: LookupInput['mode'],
-  ): Promise<Map<string, Facts>> {
-    if (type !== 'album') {
-      const missing = mode === 'all' ? ids : [
-        ...await (type === 'artist'
-          ? library.artistPhotosMissing(await store.catalog.performers(ids))
-          : options.lyrics.missing(ids)),
-      ];
-      return await (type === 'artist' ? artistFacts : trackFacts)(
-        store,
-        missing,
+    scanned: ReadonlySet<string>,
+  ): Promise<string[]> {
+    if (type !== 'song') {
+      const { missing, files } = type === 'album'
+        ? await library.albumCoversMissing(ids)
+        : await library.artistPhotosMissing(
+          await store.catalog.performers(ids),
+        );
+      await store.catalog.rememberPictures(
+        await Promise.all(files.map(async (path) => ({
+          path,
+          signature: await pictureSignature(path),
+        }))),
       );
+      return [...missing];
     }
-    const missing = mode === 'all'
-      ? ids
-      : [...await library.albumCoversMissing(ids)];
-    return await albumsFacts(store, missing);
+    const { known = [], others = [] } = Object.groupBy(
+      ids,
+      (id) => scanned.has(id) ? 'known' : 'others',
+    );
+    const found = [
+      await options.lyrics.missing(known, true),
+      await options.lyrics.missing(others),
+    ];
+    await store.catalog.rememberLyrics(
+      found.flatMap(({ unrecorded }) => unrecorded),
+    );
+    return found.flatMap(({ missing }) => [...missing]);
   }
 
-  /** What to ask, and the libraries whose albums must wait because a cover
-   * could not be kept there. */
+  function factsOf(
+    type: EntityType,
+    ids: string[],
+  ): Promise<Map<string, Facts>> {
+    if (type === 'album') return albumsFacts(store, ids);
+    return (type === 'artist' ? artistFacts : trackFacts)(store, ids);
+  }
+
+  /** What to ask about these items, and the libraries whose albums must wait
+   * because a cover could not be kept there. */
   async function jobsFor(
     type: EntityType,
     wanted: ReadonlyMap<string, LookupHost[]>,
+    ids: string[],
     mode: LookupInput['mode'],
   ): Promise<{ jobs: LookupInput[]; unwritable: string[] }> {
     const jobs: LookupInput[] = [];
-    if (!wanted.size) return { jobs, unwritable: [] };
+    if (!ids.length) return { jobs, unwritable: [] };
     const libraries = new Map<string, boolean>();
-    for (const [id, facts] of await factsOf(type, [...wanted.keys()], mode)) {
+    for (const [id, facts] of await factsOf(type, ids)) {
       if (facts.type === 'album') {
         const { id: libraryId } = facts.library;
         if (!libraries.has(libraryId)) {
@@ -270,10 +295,10 @@ export function createLookupIntake(options: {
 
   /** Albums of a library which couldn't be written to, and now can. */
   async function resumeLibraries(): Promise<void> {
-    const waiting = await store.lookups.looks('library', TOGETHER);
-    if (!waiting.looks.length) return;
+    const waiting = await store.lookups.waitingLibraries();
+    if (!waiting.length) return;
     const libraries = await store.catalog.listLibraries();
-    for (const { id } of waiting.looks) {
+    for (const id of waiting) {
       if (!libraries.some((l) => l.id === id) || await writable(id)) {
         await store.lookups.finishWaiting(id);
       }
@@ -290,25 +315,35 @@ export function createLookupIntake(options: {
     for (const type of TYPES) {
       for (;;) {
         if (closed()) return;
-        const able = JSON.stringify(hosts.map(canWork));
+        const able = whoCanWork();
         if (able !== seen) {
-          working = await workingSources(seen === undefined);
-          seen = JSON.stringify(hosts.map(canWork));
+          const retry = seen === undefined;
+          seen = able;
+          working = await workingSources(retry);
           await store.lookups.dropLooks(
             TYPES.filter((type) => !working.some((host) => takes(host, type))),
           );
         }
         const batch = await store.lookups.looks(type, TOGETHER);
+        // One may have failed while another was started.
+        if (whoCanWork() !== seen) continue;
         if (!batch.looks.length) break;
         const wanted = new Map<string, LookupHost[]>();
+        const scanned = new Set<string>();
         for (const { id, plugins } of batch.looks) {
+          if (plugins.every((plugin) => plugin === '')) scanned.add(id);
           const sources = working.filter((host) =>
             takes(host, type) &&
             (plugins.includes('') || plugins.includes(host.plugin.id))
           );
           if (sources.length) wanted.set(id, sources);
         }
-        const { jobs, unwritable } = await jobsFor(type, wanted, 'missing');
+        const { jobs, unwritable } = await jobsFor(
+          type,
+          wanted,
+          await missing(type, [...wanted.keys()], scanned),
+          'missing',
+        );
         if (closed()) return;
         await store.lookups.finishLooks(batch, jobs, unwritable);
       }
@@ -369,7 +404,7 @@ export function createLookupIntake(options: {
   }
 
   return {
-    canWork,
+    allowed,
     /** Works off everything there is to look at. Settles when it is done, also
      * with what is added in the meantime. */
     look(): Promise<void> {
@@ -388,7 +423,12 @@ export function createLookupIntake(options: {
         if (!sources.length) continue;
         let wanted = new Map<string, LookupHost[]>();
         const ask = async () => {
-          const { jobs } = await jobsFor(type, wanted, 'all');
+          const { jobs } = await jobsFor(
+            type,
+            wanted,
+            [...wanted.keys()],
+            'all',
+          );
           wanted = new Map();
           if (!closed()) await store.lookups.enqueue(jobs);
         };

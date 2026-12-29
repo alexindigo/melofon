@@ -255,6 +255,21 @@ Deno.test('purgeFinished removes what finished before the cutoff and leaves its 
   });
 });
 
+Deno.test('every library which waits is listed once, however many there are', async () => {
+  await setup(async (store) => {
+    const ids = Array.from({ length: 300 }, (_, n) => `library ${n}`);
+    const batch = { type: 'album' as const, looks: [], upTo: 0 };
+    await store.lookups.finishLooks(batch, [], ids);
+    await store.lookups.finishLooks(batch, [], ids.slice(100));
+    assertEquals(
+      (await store.lookups.waitingLibraries()).sort(),
+      ids.toSorted(),
+    );
+    await store.lookups.finishWaiting('library 7');
+    assertEquals((await store.lookups.waitingLibraries()).length, 299);
+  });
+});
+
 Deno.test('enqueue is atomic when one item violates the persistent queue contract', async () => {
   await setup(async (store) => {
     await assertRejects(() =>

@@ -14,7 +14,7 @@ import { createListens } from '../src/listens.ts';
 import { loadLayers } from '../src/layers.ts';
 import { facade } from '../src/facade.ts';
 import { referenceFixture } from './helpers/reference.ts';
-import { eventually } from './helpers/lookup.ts';
+import { eventually, settledLookups } from './helpers/lookup.ts';
 import { pictured } from './helpers/pictured.ts';
 
 const fixture = async (name: string) =>
@@ -504,6 +504,7 @@ Deno.test('Deezer through core defaults to no network; approved fixture facts ma
       await s.state.getTyped('lookups.plugin.deezer.settings.language'),
       'en',
     );
+    assertEquals(await settledLookups(runner, s.store, 'deezer'), 0);
     await runner.request({ type: 'artist', id: beatles }, 'all');
     await eventually(async () =>
       (await s.store.lookups.stats('deezer')).failed === 1
@@ -513,6 +514,9 @@ Deno.test('Deezer through core defaults to no network; approved fixture facts ma
       'lookups.plugin.deezer.hosts',
       f.manifest.network.hosts.join(','),
     );
+    // Approval alone makes it look for the photos of both artists.
+    const before = await settledLookups(runner, s.store, 'deezer');
+    assertEquals(before, 2);
     await runner.request({ type: 'artist', id: beatles }, 'all');
     assertEquals(
       await runner.reference.get('artist', beatles, [
@@ -524,7 +528,7 @@ Deno.test('Deezer through core defaults to no network; approved fixture facts ma
       {},
     );
     await eventually(async () =>
-      (await s.store.lookups.stats('deezer')).done === 2
+      (await s.store.lookups.stats('deezer')).done === before + 2
     );
     const [candidate] = await s.store.candidates.candidatesFor(
       'artist',

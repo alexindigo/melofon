@@ -577,7 +577,7 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
       });
     },
     reject(id: string): Promise<CandidateWithPublication | null> {
-      return engine.exclusive(async (q) => {
+      return atomic(engine, async (q) => {
         const current = await byId(q, id);
         if (current?.kind === 'fields') {
           if (
@@ -929,7 +929,7 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
       );
     },
     setState(id: string, state: CandidateState): Promise<Candidate | null> {
-      return engine.exclusive((q) => writeState(q, lookups, id, state));
+      return atomic(engine, (q) => writeState(q, lookups, id, state));
     },
     /** Archived pictures remain selectable after scan reconciles live conflicts. */
     preserveLocal(

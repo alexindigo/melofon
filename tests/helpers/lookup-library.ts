@@ -28,15 +28,27 @@ export const TYPES = [
   { id: 'words', accepts: 'track', provides: ['track.lyrics'], requires: [] },
 ];
 
-/** It finds nothing, or fails for whatever its setting names. */
-const CODE = `const answer = (item, { settings }) => {
-  if (settings.failing.split(',').some((name) =>
-    name && (item.name ?? item.title ?? '').startsWith(name))) {
-    throw new Error('fixture failure');
-  }
+/** It fails for whatever its one setting names, finds lyrics for what the
+ * other one names, and nothing otherwise. */
+const CODE = `const named = (item, names) => names.split(',').some((name) =>
+  name && (item.name ?? item.title ?? '').startsWith(name));
+const answer = (item, { settings }) => {
+  if (named(item, settings.failing)) throw new Error('fixture failure');
   return { candidates: [] };
 };
-export default { cover: answer, photo: answer, words: answer, more: answer };`;
+const words = (item, ctx) => {
+  const nothing = answer(item, ctx);
+  if (!named(item, ctx.settings.finding)) return nothing;
+  return { candidates: [{
+    target: { type: 'track', id: item.id },
+    confidence: 'strong',
+    values: { 'track.lyrics': {
+      url: 'https://provenance.invalid/found',
+      entries: [{ language: 'eng', synced: false, lines: [{ text: 'Found' }] }],
+    } },
+  }] };
+};
+export default { cover: answer, photo: answer, words, more: answer };`;
 
 export const sourceManifest = (overrides: Record<string, unknown> = {}) =>
   lookupManifest({
@@ -44,7 +56,10 @@ export const sourceManifest = (overrides: Record<string, unknown> = {}) =>
     network: { hosts: [], ratePerMinute: 600000 },
     settings: {
       type: 'object',
-      properties: { failing: { type: 'string', default: '' } },
+      properties: {
+        failing: { type: 'string', default: '' },
+        finding: { type: 'string', default: '' },
+      },
     },
     ...overrides,
   });

@@ -21,6 +21,7 @@ import {
   isCoverFile,
   libraryImagesWritable,
   listArtistImages,
+  pictureSignature,
 } from './images.ts';
 import type { ArtistFolder } from './store/artist-folders.ts';
 import type { LocalVersion } from './store/candidates.ts';
@@ -155,17 +156,6 @@ function extOf(name: string): string {
 /** The upload and scanner share one supported-extension boundary. */
 export function scannerSupportsMedia(path: string): boolean {
   return AUDIO_EXTENSIONS.has(extOf(path)) || VIDEO_EXTENSIONS.has(extOf(path));
-}
-
-/** Changes with the file. A file which can't be looked at still counts. */
-async function pictureSignature(path: string): Promise<string> {
-  const stat = await Deno.lstat(path).catch(() => null);
-  return JSON.stringify([
-    stat?.size,
-    stat?.mtime?.getTime(),
-    // Also a file which can be read again, or not any more.
-    stat?.ctime?.getTime(),
-  ]);
 }
 
 async function* walkMedia(

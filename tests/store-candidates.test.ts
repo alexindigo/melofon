@@ -434,3 +434,22 @@ Deno.test('candidates survive catalog rebuild and database reopen with decisions
     }
   });
 });
+
+for (const decision of ['reject', 'setState'] as const) {
+  Deno.test(`${decision} and the look that follows from it are saved together or not at all`, async () => {
+    await setup(async (store) => {
+      const [candidate] = await store.candidates.addCandidates([
+        input({ entityType: 'artist', entityId: 'artist', libraryId: null }),
+      ]);
+      await store.candidates.setState(candidate.id, 'accepted');
+      await rawSql(store).run('ALTER TABLE lookup_looks RENAME TO away');
+      await assertRejects(() =>
+        store.candidates[decision](candidate.id, 'rejected')
+      );
+      assertEquals(
+        (await store.candidates.byId(candidate.id))?.state,
+        'accepted',
+      );
+    });
+  });
+}
