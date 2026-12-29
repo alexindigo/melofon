@@ -388,3 +388,39 @@ Deno.test('FLAC: the account sees every loss, and a save with one is not publish
     });
   }
 });
+
+Deno.test('FLAC: in ID3v1 behind it a track or genre is a number, and only text can be blank', async () => {
+  const tag = (change: (tag: Buffer) => void) => {
+    const bytes = Buffer.alloc(128);
+    bytes.write('TAG');
+    bytes.fill(' ', 3, 125);
+    bytes[125] = 0;
+    bytes[127] = 255;
+    change(bytes);
+    return bytes;
+  };
+  const track: TagChange = { text: { trackNumber: ['7'] } };
+  const genre: TagChange = { text: { genre: ['Pop'] } };
+  for (
+    const [end, change, saved] of [
+      [tag(() => {}), changes.title, true],
+      [tag(() => {}), track, true],
+      [tag(() => {}), genre, true],
+      [tag((bytes) => bytes[126] = 32), track, false],
+      [tag((bytes) => bytes[126] = 5), track, false],
+      [tag((bytes) => bytes[127] = 0), genre, false],
+      [tag((bytes) => bytes[127] = 32), genre, false],
+      [tag((bytes) => bytes.write('Old', 3)), changes.title, false],
+    ] as [Buffer, TagChange, boolean][]
+  ) {
+    await inFile(flac({ end }), async (path, bytes) => {
+      if (saved) return await writeTags(path, change);
+      const error = await assertRejects(
+        () => writeTags(path, change),
+        TagWriteRefusedError,
+      );
+      assertEquals(error.reason, 'old_end');
+      assertEquals(await Deno.readFile(path), bytes);
+    });
+  }
+});

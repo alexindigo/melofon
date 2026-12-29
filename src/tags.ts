@@ -1353,10 +1353,10 @@ function heldBehindFlac({ legacy }: FlacParts, fields: TextField[]): boolean {
   return fields.some((field) =>
     legacyTextSlices(legacy, [field]).some(({ data }) => {
       const bytes = Buffer.from(data, 'base64');
-      // A single byte is the number of a genre or of the track.
-      return field === 'genre' && bytes.length === 1
-        ? bytes[0] !== 255
-        : bytes.some((byte) => byte !== 0 && byte !== 32);
+      if (field === 'trackNumber') return bytes[0] !== 0;
+      // The names of genres are numbers here, and this one is none.
+      if (field === 'genre') return bytes[0] !== 255;
+      return bytes.some((byte) => byte !== 0 && byte !== 32);
     })
   );
 }
