@@ -1290,3 +1290,42 @@ for (
     f.reset();
   });
 }
+
+for (const seen of ['while it is sent', 'after it ended'] as const) {
+  for (const other of [false, true]) {
+    Deno.test(`a replaced save which the server had stored${other ? ', and then one of another device,' : ''} is seen ${seen}: the newer place ${other ? 'gives way' : 'is sent again'} after its failure`, async () => {
+      const f = fixture();
+      const { run, move } = f.capture('a', 7000);
+      const old = f.save();
+      const ended = Promise.withResolvers<void>();
+      old.options.signal?.addEventListener('abort', () => {
+        void (seen === 'while it is sent' ? ended.promise : Promise.resolve())
+          .then(() => old.reject(old.options.signal?.reason));
+      });
+      move(9000);
+      run.seek(9000);
+      f.owner.hidden();
+      const newer = f.save();
+      assertEquals(newer.options.body, { positionMs: 9000 });
+      await settle();
+      f.owner.observe('a', place(7000, 5000));
+      if (other) f.owner.observe('a', place(8000, 6000));
+      ended.resolve();
+      await settle();
+      newer.reject(new Error('Offline'));
+      await settle();
+      f.reconnect();
+      const latest = other ? place(8000, 6000) : place(7000, 5000);
+      if (other) assertEquals(f.calls, [], 'nothing is left to send');
+      else {
+        f.take(point()).reply({ episode: row('a', latest) });
+        await settle();
+        const again = f.save();
+        assertEquals(again.options.body, { positionMs: 9000 });
+        again.reply({ progress: place(9000, 7000) });
+        await settle();
+      }
+      f.reset();
+    });
+  }
+}
