@@ -2,6 +2,7 @@ import { assertEquals } from '@std/assert';
 import {
   createPlaceWatch,
   type PlaceReading,
+  placeSetupFault,
 } from './household/place-watch.ts';
 
 function reading(a = 5000, b = 0, state = 'playing'): PlaceReading {
@@ -145,4 +146,88 @@ Deno.test('place watch: unknown outgoing ownership skips pause comparisons', () 
   const skipped = p.counts.pause.skipped;
   assertEquals(p.read(after), []);
   assertEquals(p.counts.pause.skipped, skipped + 1);
+});
+
+/** Player 1 is paused in episode e; player 2 plays it until it leaves. */
+function departure(person = 'admin', episode = 'e') {
+  const w = createPlaceWatch();
+  const at = (place: number, second: string | null): PlaceReading => ({
+    places: reading(place).places,
+    players: [
+      { id: '1', episode: 'e', positionMs: 8000, state: 'paused' },
+      { id: '2', episode: second, positionMs: 20_000, state: 'playing' },
+    ],
+  });
+  w.action({ person: 'admin', player: '1', kind: 'start' });
+  w.action({ person, player: '2', kind: 'start' });
+  w.read(at(8000, episode));
+  w.read(at(8000, episode));
+  const rules = (place: number, second: string | null = null) =>
+    w.read(at(place, second)).map((finding) => finding.rule);
+  return { w, rules };
+}
+
+Deno.test('place watch: a late save after a departure is no change to the other paused player', () => {
+  const { w, rules } = departure();
+  w.action({ person: 'admin', player: '2', kind: 'start' });
+  assertEquals(rules(8000), []);
+  assertEquals(rules(21_000), []);
+  assertEquals(rules(21_000), []);
+  // The departure explains one interval, not whatever comes later.
+  assertEquals(rules(22_000), ['pause']);
+});
+
+Deno.test('place watch: a natural departure and its save may fall into one interval', () => {
+  const { rules } = departure();
+  assertEquals(rules(21_000), []);
+});
+
+Deno.test('place watch: a stable paused place alarms when no departure explains its change', () => {
+  // Nobody left; another episode was left; another person left this one.
+  for (
+    const [person, episode, next] of [
+      ['admin', 'f', 'f'],
+      ['admin', 'f', null],
+      ['friend', 'e', null],
+    ] as const
+  ) {
+    const { w, rules } = departure(person, episode);
+    assertEquals(rules(8000, next), []);
+    const compared = w.counts.pause.comparisons;
+    assertEquals(rules(21_000, next), ['pause']);
+    assertEquals(w.counts.pause.comparisons, compared + 1);
+  }
+});
+
+Deno.test('place watch: a new pause must be saved exactly, also beside a departure', () => {
+  const { w } = departure();
+  w.action({ person: 'admin', player: '1', kind: 'pause' });
+  const now = reading(21_000, 0, 'paused');
+  now.players[0].positionMs = 9000;
+  assertEquals(w.read(now).map((finding) => finding.rule), ['pause']);
+});
+
+Deno.test('place watch: a setup which could watch nothing is refused', () => {
+  const refused = (...args: string[]) => placeSetupFault(args) !== undefined;
+  assertEquals(refused('--minutes=30', '--podcasts'), false);
+  assertEquals(refused('--qualify'), false);
+  assertEquals(refused('--place', '--podcasts'), false);
+  assertEquals(refused('--place', '--podcasts', '--place-fault=old'), false);
+  assertEquals(refused('--place'), true);
+  assertEquals(refused('--place', '--podcasts', '--qualify'), true);
+  assertEquals(refused('--podcasts', '--place-fault=old'), true);
+  assertEquals(refused('--place', '--podcasts', '--place-fault=odl'), true);
+  assertEquals(refused('--place', '--podcasts', '--place-fault'), true);
+  assertEquals(refused('--places', '--podcasts'), true);
+});
+
+Deno.test('place watch: a watch knows whether it compared anything at all', () => {
+  const w = createPlaceWatch();
+  assertEquals(w.compared(), 0);
+  w.action({ person: 'admin', player: '1', kind: 'start' });
+  w.read(reading());
+  w.read(reading(), true);
+  assertEquals(w.compared(), 0);
+  w.read(reading());
+  assertEquals(w.compared() > 0, true);
 });

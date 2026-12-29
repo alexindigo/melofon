@@ -110,7 +110,11 @@ and refresh episodes during the remaining session. No per-person podcast
 progress API is assumed by the original scenarios.
 
 Add `--podcasts --place` to observe both people's saved episode places once a second.
-`--place` alone has no episode source and performs no place comparisons.
+`--place` alone has no episode source, so it is refused like every other
+combination in which nobody would watch: with `--qualify`, or a place fault
+without `--place`. A person who cannot sign in, or a first reading which fails,
+ends the setup. A session without one place comparison reports
+`place-not-compared` and fails.
 Its active rules and skipped comparisons are counted in `summary.json`;
 alarms retain the preceding actions in the trace and stop nothing.
 For manual qualification only, `--place-fault=drop`, `other` or `old` injects one server-side save fault

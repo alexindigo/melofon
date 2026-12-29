@@ -311,6 +311,11 @@ export function consumedEntriesSurvive(old: Saved, now: Saved) {
   ) {
     return null; // Exhaustion has no next current to compare in this snapshot.
   }
+  // Random picks may go back before the old current, down to the last entry.
+  if (
+    old.isShuffleEnabled && from >= 0 && now.current === null &&
+    !now.entries.length
+  ) return null;
   if (!now.current || !now.entries.includes(now.current)) return false;
   if (old.repeat !== 'off') return null; // Failure fallthrough or a new round.
   let index = -1;

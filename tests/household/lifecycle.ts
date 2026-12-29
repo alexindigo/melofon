@@ -64,3 +64,15 @@ export async function closeHousehold(
     throw new AggregateError(errors, 'Household browser cleanup failed');
   }
 }
+
+/** Without its key a person's requests would only be left out, not fail. */
+export function sessionKey(who: string, status: number, text: string): string {
+  let key: unknown;
+  try {
+    key = JSON.parse(text).key;
+  } catch { /* no answer of ours */ }
+  if (status < 200 || status > 299 || typeof key !== 'string' || !key) {
+    throw new Error(`Sign-in of ${who} gave no key: ${status}`);
+  }
+  return key;
+}

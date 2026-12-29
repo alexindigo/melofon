@@ -1,6 +1,10 @@
 // Production composition, with an optional test-only startup traversal barrier.
 // The same entry runs old releases when producing an upgrade fixture.
-import { claimPlaceFault, pauseFaultMatches } from './place-fault.ts';
+import {
+  claimPlaceFault,
+  pauseFaultMatches,
+  publishJson,
+} from './place-fault.ts';
 const root = Deno.env.get('HOUSEHOLD_APP_ROOT') ?? '/app';
 const logging = await import(`file://${root}/src/logging.ts`);
 const log = logging.appLogger();
@@ -39,10 +43,12 @@ try {
         }
         const after = { ...before, positionMs: 0 };
         await save(fault.user, fault.episode, after);
-        await Deno.writeTextFile(
-          `${path}.applied`,
-          JSON.stringify({ ...fault, key: undefined, before, after }),
-        );
+        await publishJson(`${path}.applied`, {
+          ...fault,
+          key: undefined,
+          before,
+          after,
+        });
       }
       Deno.unrefTimer(setInterval(() => void applyHistoricalFault(), 250));
       store.podcastProgress.set = async (
@@ -68,14 +74,11 @@ try {
         });
         if (fault) {
           console.log(`PLACE FAULT ${fault.mode}`);
-          await Deno.writeTextFile(
-            `${path}.applied`,
-            JSON.stringify({
-              ...fault,
-              key: undefined,
-              positionMs: row.positionMs,
-            }),
-          );
+          await publishJson(`${path}.applied`, {
+            ...fault,
+            key: undefined,
+            positionMs: row.positionMs,
+          });
           if (fault.mode === 'drop') return row;
           if (fault.mode === 'other') user = fault.other;
           if (fault.mode === 'old') row = { ...row, positionMs: 0 };

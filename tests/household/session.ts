@@ -31,12 +31,18 @@ import {
 } from './fixtures.ts';
 import { createHouseholdPodcasts } from './podcasts.ts';
 import { podcastLosses } from './podcast-checks.ts';
-import { createPlaceWatch, type PlaceReading } from './place-watch.ts';
+import {
+  createPlaceWatch,
+  type PlaceReading,
+  placeSetupFault,
+} from './place-watch.ts';
+import { publishJson } from './place-fault.ts';
 import {
   ActionFailure,
   actionProblem,
   expectedRefusal,
   restartReadFailure,
+  sessionKey,
 } from './lifecycle.ts';
 
 function option(name: string, fallback: string) {
@@ -55,6 +61,8 @@ const legacyRoot = option('upgrade-from', '');
 let currentRoot = legacyRoot || appRoot;
 const qualify = Deno.args.includes('--qualify');
 const withPodcasts = Deno.args.includes('--podcasts');
+const setupFault = placeSetupFault(Deno.args);
+if (setupFault) throw new Error(setupFault);
 const placeWatch = Deno.args.includes('--place')
   ? createPlaceWatch()
   : undefined;
@@ -811,6 +819,19 @@ async function signIn() {
     use: 'bearer',
   })).key;
 }
+async function signInFriend() {
+  const response = await fetch(`${base}/api/v1/session`, {
+    method: 'POST',
+    headers: { origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      username: 'friend',
+      password: 'household-password',
+      use: 'bearer',
+    }),
+    signal: AbortSignal.timeout(60_000),
+  });
+  return sessionKey('friend', response.status, await response.text());
+}
 await signIn();
 await scanFinished();
 await (await fetch(`${base}/_/libraries`, {
@@ -858,6 +879,7 @@ await api('POST', '/admin/users', {
   password: 'household-password',
   role: 'user',
 });
+if (placeWatch) friendKey = await signInFriend();
 for (let index = 0; index < speakerCount; index++) {
   const { speaker } = await api<Json>('POST', '/speakers', {
     protocol: 'airplay',
@@ -912,17 +934,14 @@ const podcasts = withPodcasts
         await command(players[0], 'next', 'play');
         await pause(3500);
       }
-      await Deno.writeTextFile(
-        path,
-        JSON.stringify({
-          mode: placeFault,
-          user: users.find((u: Json) => u.username === 'admin').id,
-          episode,
-          player: players[0],
-          key,
-          other: users.find((u: Json) => u.username === 'friend').id,
-        }),
-      );
+      await publishJson(path, {
+        mode: placeFault,
+        user: users.find((u: Json) => u.username === 'admin').id,
+        episode,
+        player: players[0],
+        key,
+        other: users.find((u: Json) => u.username === 'friend').id,
+      });
       write('fault-armed', { fault: placeFault, episode });
       if (placeFault !== 'historical') {
         await command(players[0], 'pause', 'quiet');
@@ -1214,7 +1233,7 @@ if (only.length) {
 // --- Watching ------------------------------------------------------------
 async function readPlaces(allowRestart = false) {
   if (
-    !placeWatch || !key || !friendKey || (restarting && !allowRestart) ||
+    !placeWatch || !key || (restarting && !allowRestart) ||
     !serverReady || !podcasts
   ) {
     return;
@@ -1860,17 +1879,7 @@ async function scenarioPass() {
   }
   browsers = await createHouseholdBrowsers(`${directory}/browsers`, songs);
   if (placeWatch) {
-    const response = await fetch(`${base}/api/v1/session`, {
-      method: 'POST',
-      headers: { origin: base, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        username: 'friend',
-        password: 'household-password',
-        use: 'bearer',
-      }),
-    });
-    friendKey = (await response.json()).key;
-    await pollPlaces();
+    await readPlaces(); // Not polled: a first reading which fails is no setup.
     placeTimer = setInterval(() => void pollPlaces(), 1000);
   }
   write('browser-people', { state: await browsers.exercise() });
@@ -1995,6 +2004,9 @@ try {
     try {
       child.kill('SIGKILL');
     } catch { /* already gone */ }
+  }
+  if (placeWatch && !placeWatch.compared()) {
+    problem('place-not-compared', placeWatch.counts);
   }
   const growth = processGrowth(samples);
   const summary = {

@@ -1,10 +1,11 @@
-import { assertEquals, assertRejects } from '@std/assert';
+import { assertEquals, assertRejects, assertThrows } from '@std/assert';
 import {
   ActionFailure,
   actionProblem,
   closeHousehold,
   expectedRefusal,
   restartReadFailure,
+  sessionKey,
 } from './household/lifecycle.ts';
 
 Deno.test('household: assertions and unknown refusals count, known refusals and reported failures do not', () => {
@@ -86,4 +87,25 @@ Deno.test('household: ingress exit is awaited even when stop fails', async () =>
     }), AggregateError);
   assertEquals(error.errors, [fail]);
   assertEquals(joined, true);
+});
+
+Deno.test('household: a sign-in without a usable key fails, it does not go on without one', () => {
+  // The server creates a session, so it answers 201.
+  assertEquals(sessionKey('friend', 201, '{"key":"k"}'), 'k');
+  for (
+    const [status, text] of [
+      [401, '{"error":{"code":"invalid_credentials"}}'],
+      [401, '{"key":"k"}'],
+      [201, '{}'],
+      [201, '{"key":""}'],
+      [201, '{"key":1}'],
+      [502, 'bad gateway'],
+    ] as const
+  ) {
+    assertThrows(
+      () => sessionKey('friend', status, text),
+      Error,
+      `Sign-in of friend gave no key: ${status}`,
+    );
+  }
 });

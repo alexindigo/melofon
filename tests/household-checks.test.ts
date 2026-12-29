@@ -370,7 +370,13 @@ Deno.test('household: consume keeps history and only removes a leading run from 
   assertEquals(consumedEntriesSurvive(shuffled, now(['1', '3'], '3')), null);
   assertEquals(consumedEntriesSurvive(shuffled, now(['3', '1'], '3')), false);
   assertEquals(consumedEntriesSurvive(shuffled, now(['1'], '2')), false);
-  assertEquals(consumedEntriesSurvive(shuffled, now([], null)), false);
+  // A random pick may precede the old current, so the queue can run empty.
+  assertEquals(consumedEntriesSurvive(shuffled, now([], null)), null);
+  assertEquals(consumedEntriesSurvive(shuffled, now(['3'], null)), false);
+  assertEquals(
+    consumedEntriesSurvive({ ...shuffled, current: null }, now([], null)),
+    false,
+  );
 });
 
 Deno.test('household: traversal keeps entries, repeat/shuffle ambiguity is counted', () => {
