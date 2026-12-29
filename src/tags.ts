@@ -33,6 +33,7 @@ import {
   apeTextItem,
   replaceApeItems,
 } from './ape-tag.ts';
+import { upgradeId3v22 } from './id3v22.ts';
 import { assemble, type Mp3Parts, mp3Parts, readRange } from './mp3-parts.ts';
 import { lostTagReason, TagWriteRefusedError } from './tag-refusal.ts';
 import { brokenTags } from './tag-structure.ts';
@@ -166,12 +167,20 @@ const apeAlone = ({ id3Version, ape }: Mp3Parts) =>
     )
   );
 
+/** TagLib gets, and every comparison starts from, ID3v2.3 or newer. */
+const currentFront = ({ id3Version, front }: Mp3Parts) =>
+  id3Version === 2 ? upgradeId3v22(front) : front;
+
 /** ID3v2 with a piece of the sound, as if there were no other tag. */
-async function id3View(path: string, parts: Mp3Parts, legacy = false) {
+async function id3View(
+  path: string,
+  parts: Mp3Parts,
+  { legacy = false, front = currentFront(parts) } = {},
+) {
   using file = await Deno.open(path, { read: true });
   const { start, end } = parts.sound;
   return new Uint8Array(Buffer.concat([
-    parts.front,
+    front,
     await readRange(file, start, Math.min(end, start + 64 * 1024)),
     ...(legacy ? [parts.legacy] : []),
   ]));
@@ -186,7 +195,10 @@ export async function disagreeingTextFields(
   const parts = await mp3Parts(path);
   const { ape } = parts;
   if (!ape) return [];
-  using file = await openTagFile(await id3View(path, parts));
+  // Only looking: TagLib reads the old names of these fields well.
+  using file = await openTagFile(
+    await id3View(path, parts, { front: parts.front }),
+  );
   const id3 = parts.id3Version ? file.properties() : {};
   return textFields.filter((field) => {
     const values = apeFieldText(ape, field);
@@ -360,11 +372,16 @@ export async function unchangedFileTags(
   const format = knownFormat ?? await readTextTagFormat(path);
   if (format !== 'MP3') return unchangedTagFacts(meta, change);
   const parts = await mp3Parts(path);
-  if (!parts.ape) return await unchangedId3Facts(path, change, meta);
+  if (!parts.ape && parts.id3Version !== 2) {
+    return await unchangedId3Facts(path, change, meta);
+  }
   if (parts.frontDamaged) throw new Error('Truncated ID3 tag');
   // Each tag on its own, and both together as the scan sees them.
-  const id3 = await id3View(path, parts, true);
-  const facts = await unchangedId3Facts(id3, change, await parseBuffer(id3));
+  const id3 = await id3View(path, parts, { legacy: true });
+  const id3Meta = await parseBuffer(id3);
+  if (parts.id3Version === 2) assertReadsTheSame(meta, id3Meta);
+  const facts = await unchangedId3Facts(id3, change, id3Meta);
+  if (!parts.ape) return facts;
   return {
     ...facts,
     ape: {
@@ -374,6 +391,25 @@ export async function unchangedFileTags(
     },
     both: unchangedTagFacts(meta, change, id3TextFrames(id3)).common,
   };
+}
+
+/** The renamed tag, for the reader that knows both versions on its own. It may
+ * find more under a newer name, but nothing less and nothing else. */
+export function assertReadsTheSame(
+  old: Pick<IAudioMetadata, 'common' | 'native'>,
+  renamed: Pick<IAudioMetadata, 'common'>,
+) {
+  const now = renamed.common as unknown as Record<string, unknown>;
+  for (const [key, value] of Object.entries(old.common)) {
+    // An APE tag speaks for these too, and is compared on its own.
+    if (old.native.APEv2) break;
+    if (!isDeepStrictEqual(now[key], value)) {
+      throw new TagWriteRefusedError(
+        `ID3v2.2 ${key} reads differently`,
+        'id3v22',
+      );
+    }
+  }
 }
 
 function changedApeItem(key: string, change: ChangedFields): boolean {
@@ -520,9 +556,15 @@ export async function snapshotTextTags(
   fields: readonly TextField[],
 ): Promise<TextTagSnapshot> {
   const tags = await readTextTags(path);
-  using file = await openTagFile(path);
-  const frames = file.getFormat() === 'MP3' ? file.getId3v2Frames() : undefined;
-  const parts = frames && await mp3Parts(path);
+  const parts = await readTextTagFormat(path) === 'MP3'
+    ? await mp3Parts(path)
+    : undefined;
+  // The contents of ID3v2.2 frames come out shifted, those of the same tag with
+  // newer names do not. Undo writes into that one too.
+  using file = await openTagFile(
+    parts?.id3Version === 2 ? await id3View(path, parts) : path,
+  );
+  const frames = parts && file.getId3v2Frames();
   return {
     values: Object.fromEntries(fields.map((field) => [field, tags[field]])),
     ...(frames
@@ -977,7 +1019,9 @@ export function createTagWriter(options: {
       const format = knownFormat ?? await readTextTagFormat(file);
       const parts = format === 'MP3' ? await mp3Parts(file) : undefined;
       const found = await properties(
-        parts?.ape ? await id3View(file, parts, true) : file,
+        parts?.ape || parts?.id3Version === 2
+          ? await id3View(file, parts, { legacy: true })
+          : file,
         change,
         meta,
       );
@@ -1048,7 +1092,7 @@ export function createTagWriter(options: {
       // writes them into v2 even for a picture-only edit, and TagLib copies v2
       // into an APE tag. It gets neither; both are put back after the save.
       if (parts) {
-        await assemble(temporary, path, [parts.front, parts.sound]);
+        await assemble(temporary, path, [currentFront(parts), parts.sound]);
       } else await Deno.copyFile(path, temporary);
       await Deno.chmod(temporary, 0o600);
       signal?.throwIfAborted();
@@ -1063,7 +1107,9 @@ export function createTagWriter(options: {
         );
       }
       signal?.throwIfAborted();
-      if (parts?.ape && !await sameSound(path, temporary)) {
+      if (
+        (ape || parts?.id3Version === 2) && !await sameSound(path, temporary)
+      ) {
         throw new TagWriteRefusedError('Tag write changed the sound', 'audio');
       }
       const after = await observe(temporary, beforeProperties.format);

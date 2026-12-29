@@ -177,7 +177,19 @@ Deno.test('old tags: a cover replaces the picture in both tags, and both old one
         Buffer.concat([Buffer.from('a.png\0'), variant('seen')]),
       ], ...gainItems]),
     ]),
-    2: Buffer.concat([id3('Two', 2, ['APIC', picture('two')]), song(2)]),
+    2: Buffer.concat([
+      id3Tag(2, [
+        ['TT2', id3Text('Two')],
+        ['TP1', id3Text('Artist')],
+        ['TAL', id3Text('Album')],
+        ['TRK', id3Text('2')],
+        [
+          'PIC',
+          Buffer.concat([Buffer.from('\0PNG\x03\0', 'latin1'), variant('old')]),
+        ],
+      ]),
+      song(2),
+    ]),
   });
   try {
     await s.scan();
@@ -218,7 +230,7 @@ Deno.test('old tags: a cover replaces the picture in both tags, and both old one
         c.imageHash
       ),
     );
-    for (const name of ['hidden', 'seen']) {
+    for (const name of ['hidden', 'seen', 'old']) {
       assert(kept.has(await imageHash(variant(name))), name);
     }
   } finally {
@@ -266,6 +278,38 @@ Deno.test('old tags: lyrics go into both tags and are one text for listeners', a
       lyrics.map(({ entry }) => [entry.language, entry.lines[0].text]),
       [['eng', text]],
     );
+  } finally {
+    await s.close();
+  }
+});
+
+Deno.test('old tags: a song from an early iTunes gets its fix and Undo', async () => {
+  const s = await library({
+    1: Buffer.concat([
+      id3Tag(2, [
+        ['TT2', id3Text('Artist - Song')],
+        ['TP1', id3Text('Artist')],
+        ['TAL', id3Text('Album')],
+        ['COM', Buffer.from('\0engiTunNORM\0 000002A1', 'latin1')],
+        [
+          'PIC',
+          Buffer.concat([Buffer.from('\0PNG\x03\0', 'latin1'), variant('own')]),
+        ],
+      ]),
+      song(1),
+    ]),
+  });
+  try {
+    await s.scan();
+    const [fix] = await s.fixes();
+    assertEquals(fix.refusal, null);
+    await s.decisions.accept(fix.id);
+    await s.publish();
+    await s.scan();
+    assertEquals((await s.song('1')).title, 'Song');
+    await s.decisions.revert(fix.id);
+    await s.publish();
+    assertEquals((await readTextTags(s.path('1'))).title, ['Artist - Song']);
   } finally {
     await s.close();
   }

@@ -11,7 +11,7 @@ const refusals = {
   cut_end:
     'It ends in the middle of its sound data, and Melofon would not recognize it after saving.',
   id3v22:
-    'Its tag has an old version (ID3v2.2) that cannot be saved without loss yet.',
+    'Its tag has an old version (ID3v2.2), and parts of it cannot be saved without loss.',
   wav_tags: 'Saving would alter other tags in this WAV file.',
   chapters: 'Its chapters have pictures or links that saving would remove.',
   unrelated_tag: 'Saving would alter an unrelated tag.',

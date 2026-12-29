@@ -155,7 +155,10 @@ export async function oldTagFile(
   if (kind === 'id3v22') {
     return {
       extension: 'mp3',
-      bytes: Buffer.concat([id3Tag(2, named(2)), audio]),
+      bytes: Buffer.concat([
+        id3Tag(2, [...named(2), ['CRM', latin1('owner\0\0secret')]]),
+        audio,
+      ]),
     };
   }
   if (kind === 'ape') {
@@ -313,6 +316,11 @@ export async function tagStructures(repeatAudio = 1): Promise<
   mp3('ID3v1 only', audio, legacyTrailer());
   mp3('ID3v2.4 and ID3v1', tag, audio, legacyTrailer());
   mp3('ID3v2.2', old, audio);
+  mp3(
+    'ID3v2.2 with an encrypted part',
+    id3Tag(2, [...named(2), ['CRM', latin1('owner\0\0secret')]]),
+    audio,
+  );
   mp3('ID3v2.2 and APE', old, audio, apeTag(gainItems));
   mp3('APE only', audio, apeTag([['Title', 'Artist - Song']]));
   mp3('ID3v2.4 and APE', tag, audio, apeTag(gainItems));
