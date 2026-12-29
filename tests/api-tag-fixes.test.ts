@@ -1,3 +1,4 @@
+import { tagStructures } from './helpers/old-tags.ts';
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import { TagLib } from 'taglib-wasm';
 import { parseFile } from 'music-metadata';
@@ -550,14 +551,17 @@ Deno.test('API tag fixes: M4A restores empty and mixed values; an unsupported be
   }
 });
 
-Deno.test('API tag fixes: lost unrelated empty tag reports a clear failed publication without changing bytes', async () => {
+Deno.test('API tag fixes: a lost unrelated tag reports a clear failed publication without changing bytes', async () => {
   const { f, scan } = await fixture();
   let runner: Awaited<ReturnType<typeof start>> | undefined;
   try {
     const root = `${f.dir}/music`;
     const path = `${root}/song.mp3`;
     await Deno.mkdir(root);
-    await tagged(path, { TIT2: 'Artist - Song', TPE1: 'Artist', TCOM: '' });
+    await Deno.writeFile(
+      path,
+      (await tagStructures())['two ID3v2 tags'].bytes,
+    );
     await createLibraries(f.store).add('Fixture', root);
     await scan.run();
     const [song] = await f.store.catalog.scanFilesSnapshot();

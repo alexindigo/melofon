@@ -34,6 +34,7 @@ import {
   replaceApeItems,
 } from './ape-tag.ts';
 import { upgradeId3v22 } from './id3v22.ts';
+import { putFramesBack, setFramesAside } from './id3-aside.ts';
 import { assemble, type Mp3Parts, mp3Parts, readRange } from './mp3-parts.ts';
 import { lostTagReason, TagWriteRefusedError } from './tag-refusal.ts';
 import { brokenTags } from './tag-structure.ts';
@@ -512,15 +513,6 @@ async function id3v1(path: string): Promise<Uint8Array> {
   return tail.slice(
     tail.length === 355 && text(0, 4) === 'TAG+' ? 0 : tail.length - 128,
   );
-}
-
-async function restoreId3v1(path: string, original: Uint8Array) {
-  const saved = await id3v1(path);
-  using file = await Deno.open(path, { read: true, write: true });
-  await file.truncate((await file.stat()).size - saved.length);
-  await file.seek(0, Deno.SeekMode.End);
-  let at = 0;
-  while (at < original.length) at += await file.write(original.subarray(at));
 }
 
 /** Keep legacy bytes unchanged except selected field slots. Text edits clear
@@ -1087,29 +1079,42 @@ export function createTagWriter(options: {
       dir: dirname(path),
       prefix: privateCopyPrefix(path),
     });
-    try {
-      // The WASI snapshot merges v1 fallback fields into its property map and
-      // writes them into v2 even for a picture-only edit, and TagLib copies v2
-      // into an APE tag. It gets neither; both are put back after the save.
-      if (parts) {
-        await assemble(temporary, path, [currentFront(parts), parts.sound]);
-      } else await Deno.copyFile(path, temporary);
-      await Deno.chmod(temporary, 0o600);
-      signal?.throwIfAborted();
-      if (!alone) await edit(temporary, change, beforeMeta);
-      if (parts) {
-        await restoreId3v1(
-          temporary,
-          new Uint8Array(Buffer.concat([
-            ape ? apeTagBytes(ape) : new Uint8Array(),
-            editedLegacyTrailer(parts.legacy, change),
-          ])),
+    /** TagLib edits a small copy: ID3v2 and a piece of the sound. It would copy
+     * ID3 into an APE tag, take ID3v1 for missing values and merge or drop some
+     * frames, so it sees none of these. The rest is copied byte by byte. */
+    async function saveMp3(target: string, parts: Mp3Parts) {
+      let { front } = parts;
+      if (!alone) {
+        const { rest, aside } = setFramesAside(
+          currentFront(parts),
+          (id) => changed(id, change),
         );
+        await Deno.writeFile(
+          target,
+          await id3View(path, parts, { front: rest }),
+        );
+        await Deno.chmod(target, 0o600);
+        signal?.throwIfAborted();
+        await edit(target, change, beforeMeta);
+        front = putFramesBack((await mp3Parts(target)).front, aside);
+      }
+      await assemble(target, path, [
+        front,
+        parts.sound,
+        ape ? apeTagBytes(ape) : new Uint8Array(),
+        editedLegacyTrailer(parts.legacy, change),
+      ]);
+    }
+    try {
+      if (parts) await saveMp3(temporary, parts);
+      else {
+        await Deno.copyFile(path, temporary);
+        await Deno.chmod(temporary, 0o600);
+        signal?.throwIfAborted();
+        await edit(temporary, change, beforeMeta);
       }
       signal?.throwIfAborted();
-      if (
-        (ape || parts?.id3Version === 2) && !await sameSound(path, temporary)
-      ) {
+      if (parts && !await sameSound(path, temporary)) {
         throw new TagWriteRefusedError('Tag write changed the sound', 'audio');
       }
       const after = await observe(temporary, beforeProperties.format);

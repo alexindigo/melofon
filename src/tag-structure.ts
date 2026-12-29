@@ -10,6 +10,7 @@ import {
   id3TagSize,
   type StoredFrame,
   storedId3Frames,
+  storedId3Text,
 } from './id3-text.ts';
 
 /** Frames that may appear once, with one ordinary value. */
@@ -28,7 +29,7 @@ const opaque = new Set(['APIC', 'PRIV', 'UFID', 'POPM', 'PCNT', 'GEOB']);
 
 /** TagLib joins a custom field with the frame, or the other spelling, that it
  * knows by the same name. Its names are single words, and the ones below. */
-function customName(name: string): boolean {
+export function customName(name: string): boolean {
   return customWords.has(name) ||
     /[ _]/.test(name) &&
       !/^(MUSICBRAINZ|ACOUSTID|MUSICIP)_|^ALBUM ARTIST$|:/.test(name);
@@ -157,6 +158,11 @@ async function brokenFront(
     storedId3Frames(tag);
   } catch {
     return 'damaged_tags';
+  }
+  try {
+    storedId3Text(tag);
+  } catch {
+    return 'unrelated_tag'; // Packed text, whose meaning nobody could compare.
   }
 }
 
