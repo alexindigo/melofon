@@ -4,6 +4,7 @@ import {
   copyForTrial,
   createSaveCheck,
   mp3TagParts,
+  trialLength,
   trialRanges,
 } from '../src/save-check.ts';
 import { openStore } from '../src/store/index.ts';
@@ -35,9 +36,16 @@ Deno.test('save check: a copy of only the tags gives the same answer as the whol
         const path = `${dir}/song.${extension}`;
         const copy = `${dir}/copy.${extension}`;
         await Deno.writeFile(path, bytes);
-        const ranges = await trialRanges(path);
-        const length = ranges.reduce((sum, [at, end]) => sum + end - at, 0);
+        // Some files show without any copy that they cannot be saved.
+        const ranges = await trialRanges(path).catch(async (error) => {
+          assert(error instanceof TagWriteRefusedError);
+          assertEquals(await answerOf(path, title), error.reason);
+        });
+        if (!ranges) return;
+        const length = trialLength(ranges);
         if (length < bytes.length) short++;
+        // A recording can be hours long.
+        else assert(!name.startsWith('wav'), 'only a part of the sound');
         for (
           const change of [
             title,

@@ -1,3 +1,4 @@
+import { wavFile } from './old-tags.ts';
 import { TagLib } from 'taglib-wasm';
 import { Buffer } from 'node:buffer';
 import { createMedia } from '../../src/media.ts';
@@ -127,7 +128,8 @@ export async function textFixture(
       path,
       new Uint8Array(await new Response(result.stream).arrayBuffer()),
     );
-  } else {await Deno.copyFile(
+  } else if (format === 'wav') await Deno.writeFile(path, wavFile());
+  else {await Deno.copyFile(
       format === 'mp3' ? MP3 : `tests/fixtures/media/clip.${format}`,
       path,
     );}

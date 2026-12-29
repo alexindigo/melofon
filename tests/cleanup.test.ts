@@ -320,7 +320,7 @@ Deno.test('cleanup suggestions: exact library parity for encoding, transport and
   }
 });
 
-Deno.test('cleanup: a library WAV gets no proposal, the same tags in an MP3 do', async () => {
+Deno.test('cleanup: a library WAV gets the same proposal as an MP3', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'cleanup-wav-' });
   const store = await openStore(`${dir}/db`);
   try {
@@ -335,7 +335,7 @@ Deno.test('cleanup: a library WAV gets no proposal, the same tags in an MP3 do',
       await file.saveToFile(`${dir}/song.wav`);
     }
     for (
-      const [name, proposals] of [['song.mp3', 1], ['song.wav', 0]] as const
+      const [name, proposals] of [['song.mp3', 1], ['song.wav', 1]] as const
     ) {
       const path = `${dir}/${name}`;
       assertEquals((await readTextTags(path)).title, [' Song ']);

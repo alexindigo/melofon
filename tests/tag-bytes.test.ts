@@ -15,6 +15,8 @@ import {
   legacyTrailer,
   mpegAudio,
   type StoredFrame,
+  wavFile,
+  wavInfo,
 } from './helpers/old-tags.ts';
 
 // Whatever a song holds is there after a save, or the song was not saved. The
@@ -367,4 +369,107 @@ Deno.test('every byte: an extended header that does not fit its tag is damage', 
     true,
     ['TIT2'],
   ]);
+});
+
+Deno.test('every byte: a WAV with unknown chunks and bytes anywhere keeps them, or is refused', async () => {
+  let state = 19990501;
+  const random = (below: number) => {
+    state = Math.imul(state ^ state >>> 15, 2246822519) + 0x6d2b79f5 | 0;
+    return ((state ^ state >>> 13) >>> 0) % below;
+  };
+  const bytes = (length: number) =>
+    Buffer.from(Array.from({ length }, () => 1 + random(255)));
+  const names = [
+    'bext',
+    'iXML',
+    'cue ',
+    'smpl',
+    'LIST',
+    'fact',
+    'JUNK',
+    'xYz1',
+  ];
+  const dir = await Deno.makeTempDir({ prefix: 'wav-bytes-' });
+  const path = `${dir}/song.wav`;
+  let saved = 0;
+  try {
+    for (let round = 0; round < 400; round++) {
+      const marks: Buffer[] = [];
+      const known = (length: number) => {
+        const data = bytes(length);
+        marks.push(data);
+        return data;
+      };
+      const chunks: [string, Uint8Array][] = Array.from(
+        { length: random(5) },
+        () => {
+          const id = names[random(names.length)];
+          const data = known(5 + random(40));
+          // This one has a fixed length, and players insist on it.
+          return [
+            id,
+            id === 'bext' ? Buffer.concat([data, Buffer.alloc(602)]) : data,
+          ];
+        },
+      );
+      const comment = mark();
+      const text = mark();
+      const tags: [string, Uint8Array][] = [
+        ['LIST', wavInfo([['INAM', 'Artist - Song'], ['ICMT', `${comment}`]])],
+        [
+          'id3 ',
+          id3Tag(3, [
+            ['TIT2', id3Text('Artist - Song')],
+            ['TCOM', Buffer.concat([Buffer.alloc(1), text])],
+          ]),
+        ],
+      ];
+      for (const [at, tag] of tags.entries()) {
+        if (!random(3)) continue;
+        chunks.splice(random(chunks.length + 1), 0, tag);
+        marks.push(at ? text : comment);
+      }
+      const whole = wavFile(chunks);
+      const where: string[] = [];
+      let song: Uint8Array = whole;
+      if (!random(4)) {
+        song = Buffer.concat([song, known(5 + random(30))]);
+        where.push('behind RIFF');
+      }
+      if (!random(4)) {
+        // Between two chunks, where no reader would look for it.
+        const starts = [12, 36, whole.length];
+        const at = starts[random(starts.length)];
+        const junk = known(6 + 2 * random(9));
+        song = Buffer.concat([song.subarray(0, at), junk, song.subarray(at)]);
+        Buffer.from(song.buffer, song.byteOffset).writeUInt32LE(
+          whole.length - 8 + junk.length,
+          4,
+        );
+        where.push(`junk at ${at}`);
+      }
+      const label = `round ${round}: ${chunks.map(([id]) => id)} ${where}`;
+      await Deno.writeFile(path, song);
+      const change = random(2)
+        ? changes[random(2)]
+        : { text: { title: ['Other'] } };
+      try {
+        await writeTags(path, change);
+      } catch (error) {
+        assert(error instanceof TagWriteRefusedError, `${label}: ${error}`);
+        assertEquals(await Deno.readFile(path), new Uint8Array(song), label);
+        assert(where.some((name) => name.startsWith('junk')), label);
+        continue;
+      }
+      saved++;
+      const file = Buffer.from(await Deno.readFile(path));
+      const sound = Buffer.from(wavFile()).subarray(44);
+      for (const [n, data] of [sound, ...marks].entries()) {
+        assert(file.includes(data), `${label}: lost part ${n}`);
+      }
+    }
+    assert(saved > 250, `${saved} of 400 were saved`);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });

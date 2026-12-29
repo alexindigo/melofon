@@ -36,6 +36,7 @@ const formats = [
   'm4a',
   'ogg',
   'opus',
+  'wav',
 ];
 
 for (const encoding of ['latin1', 'utf16'] as const) {

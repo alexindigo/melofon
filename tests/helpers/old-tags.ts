@@ -102,8 +102,11 @@ function riffChunk(id: string, data: Uint8Array) {
   ]);
 }
 
-export function wavFile(chunks: [id: string, data: Uint8Array][] = []) {
-  const samples = Buffer.alloc(44100);
+export function wavFile(
+  chunks: [id: string, data: Uint8Array][] = [],
+  length = 44100,
+) {
+  const samples = Buffer.alloc(length);
   for (let at = 0; at < samples.length; at += 2) {
     samples.writeInt16LE(Math.round(Math.sin(at / 32) * 9000), at);
   }
@@ -141,15 +144,15 @@ export async function oldTagFile(
 ): Promise<{ extension: string; bytes: Uint8Array }> {
   const audio = await mpegAudio();
   if (kind === 'wav') {
+    const info = wavInfo([
+      ['INAM', 'Artist - Song'],
+      ['IART', 'Artist'],
+      ['IPRD', 'Album'],
+    ]);
     return {
       extension: 'wav',
-      bytes: wavFile([[
-        'LIST',
-        wavInfo([['INAM', 'Artist - Song'], ['IART', 'Artist'], [
-          'IPRD',
-          'Album',
-        ], ['ICMT', 'Comment']]),
-      ]]),
+      // Which of the two lists counts?
+      bytes: wavFile([['LIST', info], ['LIST', info]]),
     };
   }
   if (kind === 'id3v22') {
@@ -383,11 +386,25 @@ export async function tagStructures(repeatAudio = 1): Promise<
     extension: 'm4a',
     bytes: await Deno.readFile('tests/fixtures/media/clip.m4a'),
   };
-  result.wav = { extension: 'wav', bytes: wavFile() };
-  result['wav with INFO'] = await oldTagFile('wav');
-  result['wav with ID3'] = {
+  const wav = (...chunks: [string, Uint8Array][]) => ({
     extension: 'wav',
-    bytes: wavFile([['id3 ', id3Tag(3, base)]]),
-  };
+    bytes: wavFile(chunks, 44100 * repeatAudio),
+  });
+  const list = wavInfo([['INAM', 'Artist - Song'], ['ICMT', 'Comment']]);
+  result.wav = wav();
+  result['wav with INFO'] = wav(['LIST', list]);
+  result['wav with ID3'] = wav(['id3 ', id3Tag(3, base)]);
+  result['wav with ID3 and INFO'] = wav(['id3 ', id3Tag(3, base)], [
+    'LIST',
+    list,
+  ]);
+  result['wav with chapters'] = wav([
+    'id3 ',
+    id3Tag(4, [...base, [
+      'CHAP',
+      chapter(4, [['WXXX', latin1('\0\0http://example.invalid')]]),
+    ]]),
+  ]);
+  result['wav with two INFO lists'] = await oldTagFile('wav');
   return result;
 }

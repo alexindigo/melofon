@@ -440,3 +440,32 @@ Deno.test('APE tag: a picture that no reader recognizes is not replaced, since n
     await writeTags(path, changes.title);
   });
 });
+
+Deno.test('APE tag: undo of several fields brings back the tag, whatever order they had', async () => {
+  for (
+    const order of [
+      ['Artist', 'Title', 'Comment', 'Album'],
+      ['Album', 'Comment', 'Title', 'Artist'],
+    ]
+  ) {
+    const bytes = new Uint8Array(Buffer.concat([
+      audio,
+      apeTag([
+        ['Year', '1999'],
+        ...order.map((key): [string, string] => [
+          key,
+          `Old ${key}`,
+        ]),
+      ]),
+    ]));
+    await inFile(bytes, async (path) => {
+      const fields = ['title', 'artists', 'album'] as const;
+      const snapshot = await snapshotTextTags(path, fields);
+      await writeTags(path, {
+        text: { title: null, artists: null, album: null },
+      });
+      await writeTags(path, { text: snapshot.values, restoreText: snapshot });
+      assertEquals(await Deno.readFile(path), bytes, order.join());
+    });
+  }
+});

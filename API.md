@@ -3254,7 +3254,7 @@ rejected, even when the song's other tags change later.
 Aliases, music-video policies, inferred releases, spelling corrections, and
 transliteration are not cleanup rules.
 
-Only reversible fixes are offered. MP3, FLAC, Ogg and Opus fields with any
+Only reversible fixes are offered. MP3, WAV, FLAC, Ogg and Opus fields with any
 present-empty value are excluded because the current writer cannot restore them;
 other fields still get suggestions. M4A retains empty values and is not excluded.
 If saving would drop any unrelated tag, publication fails without replacing the
@@ -3272,6 +3272,14 @@ its tags that Melofon does not know.
 ID3v2.2, the tag of early iTunes, becomes ID3v2.4 when a song is saved. All of
 its values are kept, or the song is refused. Undo restores the value of the
 field, not the old version of the tag.
+
+A WAV can have an ID3 tag, an INFO list, or both. ID3 comes first. A save
+changes the field in every one of them that has it. INFO holds text alone, so a
+cover or lyrics bring in an ID3 tag, which repeats the text. All other chunks
+keep their bytes and their order. Data behind the end that its header names
+stays too. A WAV is refused when its header or a chunk names more than the file
+has, for RF64 and other large kinds, when it has two tags of a kind, or when
+INFO is not UTF-8 in that field.
 
 With `proposal-refusals`, `refusal` says so before anyone accepts. While a scan
 looks for fixes, a file whose tags are not built in an ordinary way is tried
@@ -3544,8 +3552,7 @@ including `fields: {}` when nothing changes. Each field fix is
 `{before, after, reason}`. Reasons are `transport_characters`, `title_cleanup`,
 `filename`, `youtube_category` or `encoding_roundtrip`. Rules are the same as
 library cleanup. Empty-before eligibility uses the advertised filename format;
-only M4A/MP4 can restore empty values, and WAV gets no suggestions because its
-tags cannot be written safely yet. The file writer is still authoritative.
+only M4A/MP4 can restore empty values. The file writer is still authoritative.
 `cleanup.suggestTagFixes` does not suppress an explicit request.
 
 The JSON byte cap is `melofon.jsonMaxBytes`, including chunked bodies.
@@ -3590,7 +3597,7 @@ Returns 200 with the complete file and these headers:
 Check the size and digest before replacing the original: a transfer that fails
 after the headers can only end early. Changes are written with the same checks
 as for library songs: a file whose audio or other tags would change is refused,
-never returned. WAV files are currently always refused by those checks.
+never returned.
 
 The song does not enter a library and creates no proposal or event. While it is
 being cleaned it is in a private folder below the data directory, under a random

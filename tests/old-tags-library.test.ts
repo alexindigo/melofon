@@ -22,6 +22,8 @@ import {
   id3Text,
   mpegAudio,
   picture,
+  wavFile,
+  wavInfo,
 } from './helpers/old-tags.ts';
 
 const PNG = new Uint8Array(Buffer.from(
@@ -37,7 +39,8 @@ async function library(songs: Record<string, Uint8Array>) {
   const dir = await Deno.makeTempDir({ prefix: 'old-tags-library-' });
   const root = `${dir}/music`;
   await Deno.mkdir(`${root}/Album`, { recursive: true });
-  const path = (name: string) => `${root}/Album/${name}.mp3`;
+  const path = (name: string) =>
+    `${root}/Album/${name.includes('.') ? name : `${name}.mp3`}`;
   for (const [name, bytes] of Object.entries(songs)) {
     await Deno.writeFile(path(name), bytes);
   }
@@ -422,6 +425,148 @@ Deno.test('old tags: a song that an older writer left out of its album cover off
       Buffer.from((await parseFile(s.path('1'))).common.picture![0].data),
       Buffer.from(PNG),
     );
+  } finally {
+    await s.close();
+  }
+});
+
+/** Different sounds, so that no song is taken for another. */
+const wav = (n: number, ...chunks: [string, Uint8Array][]) =>
+  new Uint8Array(wavFile(chunks, 44100 + n * 200));
+const info = (title: string): [string, Uint8Array] => [
+  'LIST',
+  wavInfo([['INAM', title], ['IART', 'Artist'], ['IPRD', 'Album']]),
+];
+
+Deno.test('WAV: a library song gets its fix, and Undo gives back the very same file', async () => {
+  const bytes = wav(1, ['bext', new Uint8Array(602)], info('Artist - Song'));
+  const s = await library({ '1.wav': bytes });
+  try {
+    await s.scan();
+    const [fix] = await s.fixes();
+    assertEquals(fix.refusal, null);
+    await s.decisions.accept(fix.id);
+    await s.publish();
+    await s.scan();
+    const { title, id } = await s.song('1.wav');
+    assertEquals([title, id], ['Song', fix.entityId]);
+    await s.decisions.revert(fix.id);
+    await s.publish();
+    assertEquals(await Deno.readFile(s.path('1.wav')), bytes);
+  } finally {
+    await s.close();
+  }
+});
+
+Deno.test('WAV: songs from before the update get their first suggestions from any scan, once', async () => {
+  const s = await library({
+    '1.wav': wav(1, info('Artist - One')),
+    '2.wav': wav(2, info('Two')),
+    '3.wav': wav(3, info('Artist - Three'), info('Artist - Three')),
+  });
+  try {
+    // The version before never looked for fixes in a WAV.
+    const { saves, candidates } = s.store;
+    const { lookedAt } = saves;
+    const { reconcileFields } = candidates;
+    saves.lookedAt = () => Promise.resolve();
+    candidates.reconcileFields = () => Promise.resolve([]);
+    await s.scan();
+    assertEquals(await s.page({ kind: 'fields' }), []);
+    saves.lookedAt = lookedAt;
+    let looks = 0;
+    candidates.reconcileFields = (...args) => {
+      looks++;
+      return reconcileFields(...args);
+    };
+    await s.scan('quick');
+    assertEquals(looks, 3);
+    assertEquals(
+      (await s.fixes()).map(({ entityId }) => entityId),
+      [(await s.song('1.wav')).id],
+    );
+    assertEquals(
+      (await s.refused()).map(({ refusal }) => refusal!.code),
+      ['wav_tags'],
+    );
+    await s.scan('quick');
+    assertEquals(looks, 3);
+  } finally {
+    await s.close();
+  }
+});
+
+Deno.test('WAV: an album cover and lyrics go into its songs', async () => {
+  const s = await library({
+    '1.wav': wav(1, info('One')),
+    '2.wav': wav(2, [
+      'id3 ',
+      id3('Two', 2, [
+        'APIC',
+        Buffer.concat([
+          Buffer.from('\0image/png\0\x03\0', 'latin1'),
+          variant('own'),
+        ]),
+      ]),
+    ]),
+    '3.wav': wav(3),
+  });
+  try {
+    await s.scan();
+    const { albumId, id: songId } = await s.song('1.wav');
+    const image = (await writeCandidateImage(s.row, PNG, 'png'))!;
+    const [{ id }] = await s.store.candidates.addCandidates([{
+      entityType: 'album',
+      entityId: albumId!,
+      kind: 'cover',
+      source: 'fixture',
+      confidence: 'strong',
+      imageHash: image.hash,
+      imageExt: image.ext,
+      libraryId: s.row.id,
+      origin: 'fixture',
+    }, {
+      entityType: 'song',
+      entityId: songId,
+      kind: 'lyrics',
+      source: 'fixture',
+      confidence: 'strong',
+      imageHash: await imageHash(Buffer.from('Words')),
+      imageExt: 'lyrics',
+      libraryId: s.row.id,
+      origin: 'fixture',
+      details: {
+        lyrics: {
+          origin: 'online',
+          entry: {
+            language: 'eng',
+            kind: 'main',
+            synced: false,
+            lines: [{ text: 'Words' }],
+          },
+        },
+      },
+    }]);
+    await s.decisions.accept(id);
+    const [lyrics] = await s.page({ kind: 'lyrics' });
+    await s.decisions.accept(lyrics.id);
+    await s.publish();
+    const { files } = (await s.store.candidates.proposal(id))!;
+    assertEquals([files!.changedCount, files!.refused], [files!.songCount, []]);
+    const meta = await parseFile(s.path('1.wav'));
+    assertEquals(
+      [
+        meta.common.title,
+        Buffer.from(meta.common.picture![0].data),
+        embeddedLyrics(meta).map(({ entry }) => entry.lines[0].text),
+      ],
+      ['One', Buffer.from(PNG), ['Words']],
+    );
+    const kept = await s.store.candidates.candidatesFor('album', albumId!);
+    const own = await imageHash(variant('own'));
+    if ((await s.song('2.wav')).albumId === albumId) {
+      assert(kept.some((c) => c.imageHash === own));
+    }
   } finally {
     await s.close();
   }

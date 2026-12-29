@@ -38,7 +38,6 @@ Deno.test('tag refusal: the reason names the kind of tag that could not be kept'
     lostTagReason({ ...file, tags: ['ID3v2.2', 'APEv2'] }),
     'id3v22',
   );
-  assertEquals(lostTagReason({ ...file, format: 'WAV' }), 'wav_tags');
 });
 
 for (
