@@ -1,6 +1,7 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import type { EntityType } from './candidates.ts';
 import type { CatalogChanges } from './catalog-changes.ts';
+import { followCatalog, missedCatalogWrites } from './catalog-revision.ts';
 import { idSet, type Row, rowSets } from './row-sets.ts';
 
 export interface LookupInput {
@@ -313,6 +314,18 @@ export function createLookupsStore(engine: Engine) {
             configuration = excluded.configuration, owes = false`,
         );
         await lookAtAllIn(q, { plugin });
+      });
+    },
+    /** A release without this list may have written the catalog in between. Then
+     * every source missed something. One which is not known yet looks at
+     * everything anyway. */
+    async catchUp(): Promise<void> {
+      if (
+        !await engine.exclusive((q) => missedCatalogWrites(q, 'lookups'))
+      ) return;
+      await atomic(engine, async (q) => {
+        await q.run('UPDATE lookup_sources SET owes = true');
+        await followCatalog(q, 'lookups');
       });
     },
     /** These sources miss what is looked at from now on. */

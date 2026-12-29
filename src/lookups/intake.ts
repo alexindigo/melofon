@@ -309,6 +309,7 @@ export function createLookupIntake(options: {
     await options.ready();
     if (closed()) return;
     await store.lookups.retryFailures(options.clock.now() - RETRY_AFTER_MS);
+    await store.lookups.catchUp();
     await resumeLibraries();
     let working: LookupHost[] = [];
     let seen: string | undefined;

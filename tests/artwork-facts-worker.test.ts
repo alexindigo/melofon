@@ -294,10 +294,12 @@ Deno.test('Artwork migration: drops only old native global facts and preserves o
     await store.close();
     store = await openStore(directory);
     assertEquals(await store.artwork.preview('new'), null);
-    await store.artwork.savePreview('new', {
-      thumbHash: 'AQ==',
-      dominantColor: null,
-    });
+    await store.artwork.savePreviews(
+      new Map([['new', {
+        thumbHash: 'AQ==',
+        dominantColor: null,
+      }]]),
+    );
     assertEquals(
       await store.hatData.get('melofon', '', 'artwork-facts/v1/old'),
       null,

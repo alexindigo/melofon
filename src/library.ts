@@ -91,6 +91,8 @@ export interface PageCovers extends CoverReads {
   artistPhotoPaths(): Promise<Map<string, string[]>>;
   /** Image files which these albums would show. */
   imagePaths(albumIds: readonly string[]): Promise<string[]>;
+  /** Whether a folder could not be read, so that a picture may be missed. */
+  uncertain(): boolean;
 }
 
 export interface Library extends
@@ -154,6 +156,7 @@ export interface MissingPictures {
 interface ArtistPhotoFacts {
   artistFolders(id: string): Promise<ArtistPhotoFolder[]>;
   shownArtistPhoto(id: string): Promise<Candidate | null>;
+  unreadable?(): void;
 }
 
 /** The file reads behind artist photos, from one artist's facts or a page's. */
@@ -166,6 +169,7 @@ function artistPhotoReads(facts: ArtistPhotoFacts, dataDir?: string) {
       return await artistImagePaths(directory);
     } catch {
       // A stale or redirected directory cannot supply artwork.
+      facts.unreadable?.();
       return [];
     }
   }
@@ -254,6 +258,7 @@ interface CoverFacts {
   albumCoverDirectories(id: string): Promise<string[]>;
   albumCandidate(id: string): Promise<Candidate | null>;
   libraries(): Promise<LibraryRow[]>;
+  unreadable?(): void;
 }
 
 async function embeddedCoverAt<T>(
@@ -301,6 +306,7 @@ function coverReads(facts: CoverFacts): CoverReads {
           if (names.length > 0) return `${dir}/${names[0]}`;
         } catch {
           // Missing/unreadable folder: try the remaining eligible directories.
+          facts.unreadable?.();
         }
       }
       return null;
@@ -341,9 +347,14 @@ function pageCovers(
   dataDir?: string,
 ): PageCovers {
   const { songs, albums, candidates, libraries, artists, artistPhotos } = facts;
+  let uncertain = false;
+  const unreadable = () => {
+    uncertain = true;
+  };
   const photos = artistPhotoReads({
     artistFolders: (id) => Promise.resolve(artists.get(id)?.folders ?? []),
     shownArtistPhoto: (id) => Promise.resolve(artistPhotos.get(id) ?? null),
+    unreadable,
   }, dataDir);
   const reads = coverReads({
     coverSongPath: (id) =>
@@ -352,6 +363,7 @@ function pageCovers(
       Promise.resolve(albums.get(id)?.directories ?? []),
     albumCandidate: (id) => Promise.resolve(candidates.get(id) ?? null),
     libraries: () => Promise.resolve(libraries),
+    unreadable,
   });
   // Songs of one album share one look into its folders.
   const coverPaths = new Map<string, Promise<string | null>>();
@@ -362,6 +374,7 @@ function pageCovers(
   };
   return {
     ...reads,
+    uncertain: () => uncertain,
     albumCoverPath,
     getSong: (id) => Promise.resolve(songs.get(id) ?? null),
     getAlbum: (id) => Promise.resolve(albums.get(id) ?? null),

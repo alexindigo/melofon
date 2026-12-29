@@ -375,8 +375,9 @@ Deno.test('numbered rows stay unique and in order after an upgrade and a kill', 
     candidates: ['seq', '* REPLACE (uuid()::VARCHAR AS id)'],
     lookup_jobs: ['seq', '* REPLACE (uuid()::VARCHAR AS id)'],
     client_players: ['player_id', '* REPLACE (uuid()::VARCHAR AS client)'],
-    // It came after that release, so its first row is a new one.
+    // These came after that release, so their first rows are new ones.
     lookup_looks: ['seq', '*'],
+    artwork_looks: ['seq', '*'],
   };
   await withDir(async (root) => {
     const dir = `${root}/data`, copy = `${root}/kill`;
@@ -384,6 +385,12 @@ Deno.test('numbered rows stay unique and in order after an upgrade and a kill', 
     const old = await contents(dir);
     const addRows = async (store: Awaited<ReturnType<typeof openStore>>) => {
       for (const [table, [number, columns]] of Object.entries(tables)) {
+        if (table === 'artwork_looks') {
+          await rawSql(store).run(
+            `INSERT INTO artwork_looks (kind, id) VALUES ('song', 'song')`,
+          );
+          continue;
+        }
         if (table === 'lookup_looks') {
           await rawSql(store).run(`INSERT INTO lookup_looks
             (entity_type, entity_id, plugin, scanned)
