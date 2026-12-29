@@ -3273,6 +3273,13 @@ ID3v2.2, the tag of early iTunes, becomes ID3v2.4 when a song is saved. All of
 its values are kept, or the song is refused. Undo restores the value of the
 field, not the old version of the tag.
 
+A WAV can have an ID3 tag, an INFO list, or both. ID3 comes first. A save changes
+the field in every one of them that has it. INFO holds text alone, so a cover or
+lyrics bring in an ID3 tag, which repeats the text. All other chunks keep their
+bytes and their order. A WAV is refused when its header names another size than
+the file has, for RF64 and other large kinds, when it has two tags of a kind, or
+when INFO is not UTF-8 in that field.
+
 With `proposal-refusals`, `refusal` says so before anyone accepts. While a scan
 looks for fixes, a file whose tags are not built in an ordinary way is tried
 with the writer itself, on a private copy in the data directory, and the answer
@@ -3590,7 +3597,7 @@ Returns 200 with the complete file and these headers:
 Check the size and digest before replacing the original: a transfer that fails
 after the headers can only end early. Changes are written with the same checks
 as for library songs: a file whose audio or other tags would change is refused,
-never returned. WAV files are currently always refused by those checks.
+never returned.
 
 The song does not enter a library and creates no proposal or event. While it is
 being cleaned it is in a private folder below the data directory, under a random

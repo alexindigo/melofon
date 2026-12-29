@@ -330,25 +330,21 @@ for (
   });
 }
 
-Deno.test('cleanup files API: WAV is refused like in a library, never returned damaged', async () => {
+Deno.test('cleanup files API: a WAV that cannot be saved is refused, never returned damaged', async () => {
   const f = await fixture();
-  const path = `${f.dir}/library.wav`;
   try {
+    // Its header names another size, as after a recorder crashed.
+    const broken = wavBytes();
+    broken.fill(0, 4, 8);
     const changes = { before: { title: null }, after: { title: ['Song'] } };
     await refusal(
-      await f.send(wavBytes(), { name: 'Song.wav', changes }),
+      await f.send(broken, { name: 'Song.wav', changes }),
       422,
       {
         code: 'cleanup_refused',
         details: { reason: 'writer_refused' },
       },
     );
-    await Deno.writeFile(path, wavBytes());
-    let kept = false;
-    await writeTags(path, { text: changes.after }).catch(() => {
-      kept = true;
-    });
-    assert(kept, 'a library song is refused by the same check');
     assertEquals(await f.left(), []);
   } finally {
     await f.close();

@@ -49,7 +49,10 @@ function wouldChange(id: string, frames: StoredFrame[], version: number) {
     id === 'TCMP' && !/^[01]$/.test(texts[0]);
 }
 
-function tagBytes(version: number, frames: StoredFrame[]): Uint8Array {
+export function id3TagBytes(
+  version: number,
+  frames: StoredFrame[],
+): Uint8Array {
   const parts = frames.flatMap(({ id, flags, data }) => {
     const head = Buffer.alloc(10);
     head.write(id, 'latin1');
@@ -84,7 +87,7 @@ export function setFramesAside(
   );
   if (!names.size) return untouched;
   return {
-    rest: tagBytes(tag[3], frames.filter(({ id }) => !names.has(id))),
+    rest: id3TagBytes(tag[3], frames.filter(({ id }) => !names.has(id))),
     aside: frames.filter(({ id }) => names.has(id)),
   };
 }
@@ -95,5 +98,5 @@ export function putFramesBack(
   aside: StoredFrame[],
 ): Uint8Array {
   if (!aside.length) return tag;
-  return tagBytes(4, [...storedId3Frames(tag), ...aside]);
+  return id3TagBytes(4, [...storedId3Frames(tag), ...aside]);
 }

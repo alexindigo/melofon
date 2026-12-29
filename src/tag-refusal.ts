@@ -2,17 +2,20 @@
 // file; these only put into words what in that file it could not keep.
 
 /** Raised whenever the writer can save files which it refused before. */
-export const tagWriterVersion = 2;
+export const tagWriterVersion = 3;
 
 const refusals = {
   ape_tag: 'Its APE tag is damaged, or of a kind that cannot be saved.',
-  tags_disagree:
-    'It has two tags (ID3 and APE) that say different things here.',
+  tags_disagree: 'It has two tags that say different things here.',
   cut_end:
     'It ends in the middle of its sound data, and Melofon would not recognize it after saving.',
   id3v22:
     'Its tag has an old version (ID3v2.2), and parts of it cannot be saved without loss.',
-  wav_tags: 'Saving would alter other tags in this WAV file.',
+  wav_tags: 'Its tags are damaged, or there are two of a kind.',
+  wav_text:
+    'Its old kind of tag (INFO) has letters that cannot be read, or cannot hold several values.',
+  wav_size:
+    'It is a large kind of WAV file, or its size is not what the file itself says.',
   chapters: 'Its chapters have pictures or links that saving would remove.',
   unknown_data:
     'It has a second tag, or data beside its tags, that Melofon does not know.',
@@ -72,7 +75,6 @@ export function markedTagRefusal(
 export function lostTagReason(
   file: { format: string; tags: readonly string[]; lostChapters: boolean },
 ): TagRefusal {
-  if (file.format === 'WAV') return 'wav_tags';
   if (file.tags.includes('ID3v2.2')) return 'id3v22';
   return file.lostChapters ? 'chapters' : 'unrelated_tag';
 }

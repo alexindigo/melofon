@@ -34,9 +34,20 @@ import {
   replaceApeItems,
 } from './ape-tag.ts';
 import { upgradeId3v22 } from './id3v22.ts';
-import { putFramesBack, setFramesAside } from './id3-aside.ts';
+import { id3TagBytes, putFramesBack, setFramesAside } from './id3-aside.ts';
 import { sameContents, sameFrames, unknownBytes } from './mp3-account.ts';
 import { assemble, type Mp3Parts, mp3Parts, readRange } from './mp3-parts.ts';
+import { silence } from './mpeg-silence.ts';
+import { accountForWav, onlyTagsDiffer } from './wav-account.ts';
+import {
+  type InfoEntry,
+  infoEntry,
+  infoText,
+  isWav,
+  type WavParts,
+  wavParts,
+  wavWithTags,
+} from './wav-parts.ts';
 import { lostTagReason, TagWriteRefusedError } from './tag-refusal.ts';
 import { brokenTags } from './tag-structure.ts';
 
@@ -63,6 +74,11 @@ export interface TextTagSnapshot {
     legacy: { offset: number; data: string }[];
     ape?: ApeSnapshot;
   };
+  /** The ID3 tag by itself, if there was one, and complete INFO entries. */
+  wav?: {
+    id3?: TextTagSnapshot;
+    info: Partial<Record<TextField, { at: number; data: string }[]>>;
+  };
 }
 
 /** The complete items of the selected fields, and where in the tag they were. */
@@ -78,6 +94,7 @@ export function canRestoreEmptyTextTag(format: string): boolean {
 }
 
 export async function readTextTagFormat(path: string): Promise<string> {
+  if (await isWav(path)) return 'WAV';
   using file = await openTagFile(path);
   return file.getFormat();
 }
@@ -124,12 +141,12 @@ export const textTagProperties = {
 } as const;
 
 const textNativeKeys = {
-  title: /^(TIT2|TT2|TITLE|©nam)$/i,
-  artists: /^(TPE1|TP1|ARTIST|©ART)$/i,
-  album: /^(TALB|TAL|ALBUM|©alb)$/i,
+  title: /^(TIT2|TT2|TITLE|©nam|INAM|TITL)$/i,
+  artists: /^(TPE1|TP1|ARTIST|©ART|IART)$/i,
+  album: /^(TALB|TAL|ALBUM|©alb|IPRD|IRPD)$/i,
   albumArtists: /^(TPE2|TP2|ALBUMARTIST|ALBUM ARTIST|aART)$/i,
-  genre: /^(TCON|TCO|GENRE|©gen|gnre)$/i,
-  trackNumber: /^(TRCK|TRK|TRACKNUMBER|TRACK|trkn)$/i,
+  genre: /^(TCON|TCO|GENRE|©gen|gnre|IGNR)$/i,
+  trackNumber: /^(TRCK|TRK|TRACKNUMBER|TRACK|trkn|ITRK|IPRT)$/i,
 } as const;
 
 /** The same fields by their names in an APE tag. */
@@ -171,8 +188,10 @@ const apeAlone = ({ id3Version, ape }: Mp3Parts) =>
   );
 
 /** TagLib gets, and every comparison starts from, ID3v2.3 or newer. */
-function currentFront({ id3Version, front }: Mp3Parts): Uint8Array {
-  if (id3Version !== 2) return front;
+const currentFront = ({ front }: Mp3Parts) => currentId3(front);
+
+function currentId3(front: Uint8Array): Uint8Array {
+  if (front[3] !== 2) return front;
   const renamed = upgradeId3v22(front);
   if (!sameContents(front, renamed)) {
     throw new TagWriteRefusedError('ID3v2.2 lost a frame', 'id3v22');
@@ -200,6 +219,7 @@ async function id3View(
 export async function disagreeingTextFields(
   path: string,
 ): Promise<TextField[]> {
+  if (await isWav(path)) return await unclearWavFields(path);
   if (await readTextTagFormat(path) !== 'MP3') return [];
   const parts = await mp3Parts(path);
   const { ape } = parts;
@@ -221,14 +241,23 @@ export async function disagreeingTextFields(
  * Missing tags stay null; no catalog label or filename fallback enters here.
  * An APE tag comes first, as it does in the scan. */
 export async function readTextTags(path: string): Promise<TextTags> {
-  using file = await openTagFile(path);
+  return await isWav(path) ? await readWavText(path) : await textTagsOf(path);
+}
+
+async function textTagsOf(source: string | Uint8Array): Promise<TextTags> {
+  using file = await openTagFile(source);
   const properties = file.properties();
   // Both projections can omit empty ID3 text. Raw frame presence distinguishes
   // it from absence; other formats also retain empty native values.
-  const native = Object.values((await parseFile(path)).native).flat();
+  const meta = source instanceof Uint8Array
+    ? await parseBuffer(source)
+    : await parseFile(source);
+  const native = Object.values(meta.native).flat();
   const mp3 = file.getFormat() === 'MP3';
   const frames = mp3 ? file.getId3v2Frames() : [];
-  const ape = mp3 ? (await mp3Parts(path)).ape : null;
+  const ape = mp3 && typeof source === 'string'
+    ? (await mp3Parts(source)).ape
+    : null;
   return Object.fromEntries(
     Object.entries(textTagProperties).map(([field, property]) => [
       field,
@@ -246,6 +275,95 @@ export async function readTextTags(path: string): Promise<TextTags> {
           : null),
     ]),
   ) as unknown as TextTags;
+}
+
+/** The same fields in an INFO list. It has no name for the album artist. */
+const textInfoKeys = {
+  title: /^(INAM|TITL)$/,
+  artists: /^IART$/,
+  album: /^(IPRD|IRPD)$/,
+  albumArtists: /^$/,
+  genre: /^(IGNR|GNRE)$/,
+  trackNumber: /^(ITRK|IPRT)$/,
+} as const;
+const infoNames: Partial<Record<TextField, string>> = {
+  title: 'INAM',
+  artists: 'IART',
+  album: 'IPRD',
+  genre: 'IGNR',
+  trackNumber: 'ITRK',
+};
+/** An empty line is no value. Undo brings it back like any other. */
+const infoField = (parts: WavParts, field: TextField) =>
+  parts.info?.entries.filter((entry) =>
+    textInfoKeys[field].test(entry.id) && infoText(entry) !== ''
+  ) ?? [];
+
+/** An ID3 tag from a WAV as a song of its own, which every reader and the
+ * writer know how to handle. */
+const songFromTag = (tag: Uint8Array) =>
+  new Uint8Array(Buffer.concat([tag, silence]));
+
+/** ID3 first and INFO for what it lacks, as in the scan. */
+async function readWavText(path: string): Promise<TextTags> {
+  const none = Object.fromEntries(
+    textFields.map((field) => [field, null]),
+  ) as unknown as TextTags;
+  let parts: WavParts;
+  try {
+    parts = await wavParts(path);
+  } catch (error) {
+    // Nobody can save this one. What it seems to say makes no difference.
+    if (error instanceof TagWriteRefusedError) return none;
+    throw error;
+  }
+  const id3 = parts.id3 ? await textTagsOf(songFromTag(parts.id3.tag)) : none;
+  return Object.fromEntries(textFields.map((field) => {
+    const [entry] = infoField(parts, field);
+    return [
+      field,
+      id3[field] ??
+        (entry
+          ? [infoText(entry) ?? Buffer.from(entry.raw.subarray(8)).toString()]
+          : null),
+    ];
+  })) as unknown as TextTags;
+}
+
+/** How programs put several values, or a track with its total, into the one
+ * line that INFO has. */
+const infoSpellings: ((values: string[], field: TextField) => string)[] = [
+  ([value]) => value,
+  ...[' ', ', ', '; ', ' / ', '/'].map((between) => (values: string[]) =>
+    values.join(between)
+  ),
+  ([value], field) =>
+    field === 'trackNumber' ? value.replace(/\/.*$/, '') : value,
+];
+/** The one by which this line says the same as these values. */
+const infoSpelling = (field: TextField, values: string[], text: string) =>
+  infoSpellings.find((spell) => spell(values, field) === text);
+
+/** ID3 and INFO differ, or INFO cannot be read. */
+async function unclearWavFields(path: string): Promise<TextField[]> {
+  let parts: WavParts;
+  try {
+    parts = await wavParts(path);
+  } catch (error) {
+    if (error instanceof TagWriteRefusedError) return [];
+    throw error;
+  }
+  const id3 = parts.id3
+    ? await textTagsOf(songFromTag(parts.id3.tag))
+    : undefined;
+  return textFields.filter((field) => {
+    const texts = infoField(parts, field).map(infoText);
+    const values = id3?.[field];
+    return texts.some((text) =>
+      text === null || text !== texts[0] ||
+      !!values && !infoSpelling(field, values, text)
+    );
+  });
 }
 
 function emptyTextFrame(body: Uint8Array): boolean {
@@ -379,6 +497,7 @@ export async function unchangedFileTags(
   knownFormat?: string,
 ) {
   const format = knownFormat ?? await readTextTagFormat(path);
+  if (format === 'WAV') return await unchangedWavFacts(path, change, meta);
   if (format !== 'MP3') return unchangedTagFacts(meta, change);
   const parts = await mp3Parts(path);
   if (!parts.ape && parts.id3Version !== 2) {
@@ -401,6 +520,45 @@ export async function unchangedFileTags(
     both: unchangedTagFacts(meta, change, id3TextFrames(id3)).common,
   };
 }
+
+/** What a new ID3 tag in a WAV repeats from its INFO list. */
+const infoCopies = {
+  INAM: 'TIT2',
+  IART: 'TPE1',
+  IPRD: 'TALB',
+  IGNR: 'TCON',
+  ITRK: 'TRCK',
+  ICRD: 'TDRC',
+} as const;
+
+/** All but the tags, the other INFO entries, and what the scan's reader makes
+ * of it all. The writer compares the ID3 tag on its own, since a new one may
+ * repeat what INFO says. Dates get another name in newer tags. */
+async function unchangedWavFacts(
+  path: string,
+  change: ChangedFields,
+  meta: IAudioMetadata,
+) {
+  const { kept, info } = await accountForWav(path);
+  const parts = await wavParts(path);
+  const copies: string[] = Object.values(infoCopies);
+  const others = parts.id3
+    ? id3TextFrames(currentId3(parts.id3.tag)).filter(({ id }) =>
+      !copies.includes(id)
+    )
+    : [];
+  const { common } = unchangedTagFacts(meta, change, others);
+  return {
+    kept,
+    info: info?.filter(({ id }) => !changedInfo(id, change)) ?? null,
+    common: { ...common, date: undefined, year: undefined },
+  };
+}
+
+const changedInfo = (id: string, change: ChangedFields) =>
+  Object.keys(change.text ?? {}).some((field) =>
+    textInfoKeys[field as TextField].test(id)
+  );
 
 /** The renamed tag, for the reader that knows both versions on its own. It may
  * find more under a newer name, but nothing less and nothing else. */
@@ -555,6 +713,7 @@ export async function snapshotTextTags(
   path: string,
   fields: readonly TextField[],
 ): Promise<TextTagSnapshot> {
+  if (await isWav(path)) return await snapshotWavText(path, fields);
   const tags = await readTextTags(path);
   const parts = await readTextTagFormat(path) === 'MP3'
     ? await mp3Parts(path)
@@ -570,15 +729,7 @@ export async function snapshotTextTags(
     ...(frames
       ? {
         mp3: {
-          frames: Object.fromEntries(fields.map((field) => [
-            field,
-            frames.filter((frame) => textNativeKeys[field].test(frame.id)).map((
-              frame,
-            ) => ({
-              id: frame.id,
-              data: Buffer.from(frame.data).toString('base64'),
-            })),
-          ])),
+          frames: textFrames(frames, fields),
           legacy: legacyTextSlices(await id3v1(path), fields),
           ...(parts?.ape ? { ape: apeSnapshot(parts, fields) } : {}),
         },
@@ -586,6 +737,52 @@ export async function snapshotTextTags(
       : {}),
   };
 }
+
+async function snapshotWavText(
+  path: string,
+  fields: readonly TextField[],
+): Promise<TextTagSnapshot> {
+  const select = (tags: TextTags) =>
+    Object.fromEntries(fields.map((field) => [field, tags[field]]));
+  const parts = await wavParts(path);
+  let id3: TextTagSnapshot | undefined;
+  if (parts.id3) {
+    const song = songFromTag(currentId3(parts.id3.tag));
+    using file = await openTagFile(song);
+    id3 = {
+      values: select(await textTagsOf(song)),
+      mp3: { frames: textFrames(file.getId3v2Frames(), fields), legacy: [] },
+    };
+  }
+  const entries = [...parts.info?.entries.entries() ?? []];
+  return {
+    values: select(await readWavText(path)),
+    wav: {
+      ...(id3 ? { id3 } : {}),
+      info: Object.fromEntries(fields.map((field) => [
+        field,
+        entries.filter(([, { id }]) => textInfoKeys[field].test(id))
+          .map(([at, { raw }]) => ({
+            at,
+            data: Buffer.from(raw).toString('base64'),
+          })),
+      ])),
+    },
+  };
+}
+
+const textFrames = (
+  frames: { id: string; data: Uint8Array }[],
+  fields: readonly TextField[],
+) =>
+  Object.fromEntries(fields.map((field) => [
+    field,
+    frames.filter((frame) => textNativeKeys[field].test(frame.id))
+      .map(({ id, data }) => ({
+        id,
+        data: Buffer.from(data).toString('base64'),
+      })),
+  ]));
 
 function apeSnapshot(
   parts: Mp3Parts,
@@ -657,6 +854,70 @@ function editedApeTag(tag: ApeTag, change: TagChange, alone: boolean): ApeTag {
     throw new TagWriteRefusedError('Old APE tag', 'ape_tag');
   }
   return result;
+}
+
+/** Only the entries that the change is about. Every one of a field gets the new
+ * value; a field that the list lacks is added only where no ID3 tag holds it. */
+function editedInfo(
+  entries: InfoEntry[],
+  change: TagChange,
+  alone: boolean,
+  id3?: TextTags,
+): InfoEntry[] {
+  let result = entries;
+  for (const field of Object.keys(change.text ?? {}) as TextField[]) {
+    const keys = textInfoKeys[field];
+    const saved = change.restoreText?.wav?.info[field];
+    if (saved) {
+      result = result.filter(({ id }) => !keys.test(id));
+      for (const { at, data } of saved) {
+        const raw = new Uint8Array(Buffer.from(data, 'base64'));
+        const id = Buffer.from(raw.subarray(0, 4)).toString('latin1');
+        result.splice(at, 0, { id, raw });
+      }
+      continue;
+    }
+    const values = change.text![field];
+    const held = result.some(({ id }) => keys.test(id));
+    if (!held && !(alone && values && infoNames[field])) continue;
+    if (!values) {
+      result = result.filter(({ id }) => !keys.test(id));
+      continue;
+    }
+    // Without ID3 this line is all there is, and must be the whole value.
+    if (values.length > 1 && !id3) {
+      throw new TagWriteRefusedError('INFO holds one value', 'wav_text');
+    }
+    const line = (entry?: InfoEntry) => {
+      const old = id3?.[field];
+      const spell = old && entry &&
+        infoSpelling(field, old, infoText(entry) ?? '');
+      return spell ? spell(values, field) : values[0];
+    };
+    result = held
+      ? result.map((entry) =>
+        keys.test(entry.id) ? infoEntry(entry.id, line(entry)) : entry
+      )
+      : [...result, infoEntry(infoNames[field]!, line())];
+  }
+  return result;
+}
+
+/** Players that take the first tag they find would miss the old text beside a
+ * new ID3 tag, so that repeats it. */
+function id3FromInfo(entries: InfoEntry[], change: TagChange): Uint8Array {
+  const frames = Object.entries(infoCopies).flatMap(([name, id]) => {
+    const texts = entries.filter((entry) => entry.id === name).map(infoText);
+    const [text] = texts;
+    if (
+      changedInfo(name, change) || texts.length !== 1 || !text ||
+      // Numbers stand for other names there, and dates have one form.
+      name === 'IGNR' && /^\d+$|\(/.test(text) ||
+      name === 'ICRD' && !/^\d{4}(-\d\d(-\d\d)?)?$/.test(text)
+    ) return [];
+    return [{ id, flags: 0, data: Buffer.from(`\x03${text}`) }];
+  });
+  return frames.length ? id3TagBytes(4, frames) : new Uint8Array();
 }
 
 function editedLegacyTrailer(trailer: Uint8Array, change: TagChange) {
@@ -942,6 +1203,28 @@ async function sameSound(a: string, b: string): Promise<boolean> {
   return await hash(a) === await hash(b);
 }
 
+/** Our own reader found the new value; listeners see what this one finds. */
+export function assertScanReads(
+  { common }: Pick<IAudioMetadata, 'common'>,
+  text: Partial<TextTags>,
+) {
+  for (const field of ['title', 'album'] as const) {
+    const values = text[field];
+    if (values === undefined || values && values.length > 1) continue;
+    // It takes spaces off the ends of some fields.
+    if ((common[field] ?? '').trim() !== (values?.[0] ?? '').trim()) {
+      throw new Error(`The scan would read another ${field}`);
+    }
+  }
+}
+
+async function hasUnreadableInfo(path: string, fields: TextField[]) {
+  const parts = await wavParts(path);
+  return fields.some((field) =>
+    infoField(parts, field).some((entry) => infoText(entry) === null)
+  );
+}
+
 /** What the comparison before and after a save never sees could be lost. */
 async function assertAllKnown(path: string) {
   const unknown = await unknownBytes(path);
@@ -1022,13 +1305,87 @@ export function privateCopyPrefix(path: string): string {
 export function createTagWriter(options: {
   editCopy?: typeof editCopy;
   fingerprint?: Media['fingerprint'];
+  assemble?: typeof assemble;
 } = {}) {
   const edit = options.editCopy ?? editCopy;
-  return async (
+  return write;
+
+  /** The ID3 tag of a WAV is saved like that of any MP3, with all of the checks
+   * for one, as a small song of its own. */
+  async function savedId3(
+    path: string,
+    tag: Uint8Array,
+    change: TagChange,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array> {
+    const song = await Deno.makeTempFile({
+      dir: dirname(path),
+      prefix: privateCopyPrefix(path),
+    });
+    try {
+      await Deno.writeFile(song, songFromTag(tag));
+      await write(song, change, signal);
+      return (await mp3Parts(song)).front;
+    } finally {
+      await Deno.remove(song);
+    }
+  }
+
+  async function saveWav(
+    target: string,
+    path: string,
+    change: TagChange,
+    signal?: AbortSignal,
+  ) {
+    const parts = await wavParts(path);
+    const { picture, lyrics, text, restoreText } = change;
+    const alone = !parts.id3 && !!parts.info && !picture && !lyrics &&
+      !text?.albumArtists;
+    const info = parts.info && text
+      ? editedInfo(
+        parts.info.entries,
+        change,
+        alone,
+        parts.id3 ? await textTagsOf(songFromTag(parts.id3.tag)) : undefined,
+      )
+      : null;
+    let id3: Uint8Array | null = null;
+    if (!alone) {
+      const before = restoreText?.wav?.id3;
+      const values = before && parts.id3 ? before.values : text;
+      id3 = await savedId3(
+        path,
+        parts.id3?.tag ?? id3FromInfo(parts.info?.entries ?? [], change),
+        {
+          ...(picture ? { picture } : {}),
+          ...(lyrics ? { lyrics } : {}),
+          ...(values ? { text: values } : {}),
+          ...(before && parts.id3 ? { restoreText: before } : {}),
+        },
+        signal,
+      );
+    }
+    signal?.throwIfAborted();
+    await (options.assemble ?? assemble)(
+      target,
+      path,
+      wavWithTags(parts, { id3, info }),
+    );
+    if (
+      !onlyTagsDiffer(
+        await accountForWav(path),
+        await accountForWav(target),
+        (id) => changedInfo(id, change),
+        id3 ? id3.length > 0 : !!parts.id3,
+      )
+    ) throw new Error('Tag write changed more than the tags of this WAV');
+  }
+
+  async function write(
     input: string,
     change: TagChange,
     signal?: AbortSignal,
-  ): Promise<void> => {
+  ): Promise<void> {
     const path = resolve(input);
     signal?.throwIfAborted();
     const stat = await Deno.lstat(path);
@@ -1045,13 +1402,15 @@ export function createTagWriter(options: {
       const meta = await parseFile(file);
       const format = knownFormat ?? await readTextTagFormat(file);
       const parts = format === 'MP3' ? await mp3Parts(file) : undefined;
-      const found = await properties(
-        parts?.ape || parts?.id3Version === 2
-          ? await id3View(file, parts, { legacy: true })
-          : file,
-        change,
-        meta,
-      );
+      const found = format === 'WAV'
+        ? { format, properties: {} }
+        : await properties(
+          parts?.ape || parts?.id3Version === 2
+            ? await id3View(file, parts, { legacy: true })
+            : file,
+          change,
+          meta,
+        );
       return {
         meta,
         properties: found,
@@ -1070,7 +1429,9 @@ export function createTagWriter(options: {
       isDeepStrictEqual(a.properties, b.properties) &&
       isDeepStrictEqual(a.facts, b.facts);
     const before = await readOrRefuse(path, async () => {
-      if (await readTextTagFormat(path) === 'MP3') await assertAllKnown(path);
+      const format = await readTextTagFormat(path);
+      if (format === 'MP3') await assertAllKnown(path);
+      if (format === 'WAV') await wavParts(path);
       return await observe(path);
     });
     if (!before.fingerprint.fingerprint) {
@@ -1093,6 +1454,7 @@ export function createTagWriter(options: {
       }
     }
     const mp3 = beforeProperties.format === 'MP3';
+    const wav = beforeProperties.format === 'WAV';
     const parts = mp3 ? await mp3Parts(path) : undefined;
     if (parts?.apeDamaged || mp3 && beforeMeta.native.APEv2 && !parts?.ape) {
       throw new TagWriteRefusedError('Unusable APE tag', 'ape_tag');
@@ -1101,10 +1463,15 @@ export function createTagWriter(options: {
       change.picture && parts?.ape && hasUnknownPicture(parts.ape, beforeMeta)
     ) throw new TagWriteRefusedError('Unknown APE picture', 'ape_tag');
     const asked = Object.keys(change.text ?? {}) as TextField[];
-    if (parts?.ape && asked.length) {
+    if ((parts?.ape || wav) && asked.length) {
       const unclear = await disagreeingTextFields(path);
       if (asked.some((field) => unclear.includes(field))) {
-        throw new TagWriteRefusedError('Tags disagree', 'tags_disagree');
+        throw new TagWriteRefusedError(
+          'Tags disagree',
+          wav && await hasUnreadableInfo(path, asked)
+            ? 'wav_text'
+            : 'tags_disagree',
+        );
       }
     }
     const alone = !!parts &&
@@ -1164,6 +1531,7 @@ export function createTagWriter(options: {
     }
     try {
       if (parts) await saveMp3(temporary, parts);
+      else if (wav) await saveWav(temporary, path, change, signal);
       else {
         await Deno.copyFile(path, temporary);
         await Deno.chmod(temporary, 0o600);
@@ -1212,7 +1580,14 @@ export function createTagWriter(options: {
       }
       const { meta: afterMeta } = after;
       if (ape) await verifyBothTags(temporary, afterMeta, change, alone);
-      else verifyRequested(afterMeta, change, mp3);
+      else verifyRequested(afterMeta, change, mp3 || wav);
+      if (wav && asked.length) {
+        assertScanReads(afterMeta, change.text!);
+        const unclear = await disagreeingTextFields(temporary);
+        if (asked.some((field) => unclear.includes(field))) {
+          throw new Error('Tag write left two different values');
+        }
+      }
       await assertTextValues(temporary, change.text);
       signal?.throwIfAborted();
       if (
@@ -1246,7 +1621,7 @@ export function createTagWriter(options: {
         if (!(error instanceof Deno.errors.NotFound)) throw error;
       });
     }
-  };
+  }
 }
 
 export const writeTags = createTagWriter();

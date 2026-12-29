@@ -13,6 +13,7 @@ import {
   tagWriterVersion,
 } from './tag-refusal.ts';
 import { hasPlainTags } from './tag-structure.ts';
+import { isWav, wavForTrial, wavParts } from './wav-parts.ts';
 import { type TagChange, tagFileProperties, writeTags } from './tags.ts';
 
 export const fileOf = ({ size, mtime }: Deno.FileInfo): SavedFile => ({
@@ -110,9 +111,24 @@ async function copyRange(
   }
 }
 
-export async function trialRanges(
-  path: string,
-): Promise<[start: number, end: number][]> {
+/** What a trial copy is made of: stretches of the song, or bytes. */
+export type TrialPart = [start: number, end: number] | Uint8Array;
+export const trialLength = (parts: TrialPart[]) =>
+  parts.reduce(
+    (sum, part) =>
+      sum + (part instanceof Uint8Array ? part.length : part[1] - part[0]),
+    0,
+  );
+
+export async function trialRanges(path: string): Promise<TrialPart[]> {
+  if (await isWav(path)) {
+    const parts = wavForTrial(await wavParts(path));
+    if (parts) {
+      return parts.map((part) =>
+        part instanceof Uint8Array ? part : [part.start, part.end]
+      );
+    }
+  }
   using file = await Deno.open(path, { read: true });
   const { size } = await file.stat();
   const head = new Uint8Array(10);
@@ -134,7 +150,7 @@ export async function trialRanges(
 export async function copyForTrial(
   path: string,
   copy: string,
-  ranges: [start: number, end: number][],
+  ranges: TrialPart[],
   signal?: AbortSignal,
 ): Promise<void> {
   using from = await Deno.open(path, { read: true });
@@ -143,8 +159,12 @@ export async function copyForTrial(
     write: true,
     mode: 0o600,
   });
-  for (const [start, end] of ranges) {
-    await copyRange(from, to, start, end, signal);
+  for (const part of ranges) {
+    if (part instanceof Uint8Array) {
+      for (let at = 0; at < part.length;) {
+        at += await to.write(part.subarray(at));
+      }
+    } else await copyRange(from, to, part[0], part[1], signal);
   }
 }
 
@@ -191,7 +211,7 @@ export function createSaveCheck(options: {
     const copy = join(directory, `${crypto.randomUUID()}${extname(path)}`);
     try {
       const ranges = await trialRanges(path);
-      const length = ranges.reduce((sum, [at, end]) => sum + end - at, 0);
+      const length = trialLength(ranges);
       // The writer makes a second copy, with whatever is added to it.
       const added = change.picture?.bytes.length ?? 0;
       const needed = BigInt(2 * length + 2 * added + 1024 * 1024);
