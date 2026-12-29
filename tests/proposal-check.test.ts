@@ -10,8 +10,7 @@ import { writeTags } from '../src/tags.ts';
 import { apiFixture, error } from './helpers/api.ts';
 import { eventually } from './helpers/lookup.ts';
 import {
-  apeTag,
-  gainItems,
+  damagedApeTag,
   id3Tag,
   id3Text,
   mpegAudio,
@@ -77,7 +76,7 @@ async function fixture(ape: number[], onTrial?: () => Promise<void>) {
           ],
         ]),
         audio.subarray(0, 8000 + n * 100),
-        ...(ape.includes(n) ? [apeTag(gainItems)] : []),
+        ...(ape.includes(n) ? [damagedApeTag()] : []),
       ]),
     );
   }
@@ -146,7 +145,7 @@ async function fixture(ape: number[], onTrial?: () => Promise<void>) {
 
 const why = {
   code: 'ape_tag',
-  message: 'It has an APE tag that saving would alter.',
+  message: 'Its APE tag is damaged, or of a kind that cannot be saved.',
 };
 
 Deno.test('proposal check: a cover names the songs it cannot reach before anyone accepts, and says so once', async () => {

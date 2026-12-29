@@ -3259,8 +3259,19 @@ present-empty value are excluded because the current writer cannot restore them;
 other fields still get suggestions. M4A retains empty values and is not excluded.
 If saving would drop any unrelated tag, publication fails without replacing the
 file. Covers and lyrics are refused in the same way. A refusal is not
-retried, and its message names what could not be kept, such as an APE tag, an
-ID3v2.2 tag, or chapters with pictures.
+retried, and its message names what could not be kept, such as
+chapters with pictures.
+
+An MP3 can have an APE tag beside ID3. Melofon shows the APE value first, and a
+fix starts from it. A save changes the field in every tag that has it and leaves
+all other APE items as they are. Where the two tags differ, there is no fix for
+that field. A song whose text is only in an APE tag gets no ID3v2 tag. A damaged
+APE tag is refused, and so is a song with a second ID3v2 tag or with data beside
+its tags that Melofon does not know.
+
+ID3v2.2, the tag of early iTunes, becomes ID3v2.4 when a song is saved. All of
+its values are kept, or the song is refused. Undo restores the value of the
+field, not the old version of the tag.
 
 With `proposal-refusals`, `refusal` says so before anyone accepts. While a scan
 looks for fixes, a file whose tags are not built in an ordinary way is tried
@@ -3386,7 +3397,7 @@ MP3 edits clear only the selected legacy ID3v1 slots so stale fallback cannot
 resurrect removed values. Undo restores their exact original bytes and selected
 ID3v2 frames into the current file, not a whole-file backup. Unselected legacy
 slots, audio, cover, lyrics, totals, other properties and unknown frames are
-preserved.
+preserved. In an APE tag, undo restores the exact bytes of the selected items.
 
 #### `POST /api/v1/admin/proposals/accept`
 

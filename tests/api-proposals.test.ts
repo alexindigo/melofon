@@ -323,7 +323,7 @@ Deno.test('API proposals: a cover tells which songs kept their own picture and w
         songId: song.id,
         title: 'Kept song',
         code: 'ape_tag',
-        message: 'It has an APE tag that saving would alter.',
+        message: 'Its APE tag is damaged, or of a kind that cannot be saved.',
       }],
       waitingCount: 1,
     });

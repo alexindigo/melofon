@@ -2,11 +2,16 @@
 // it calls plain has been seen to survive a save. Anything else is asked of the
 // writer itself, so a wrong "not plain" costs time and nothing more.
 import { Buffer } from 'node:buffer';
+import { unknownBytes } from './mp3-account.ts';
+import { upgradeId3v22 } from './id3v22.ts';
+import { mp3Parts } from './mp3-parts.ts';
+import { type TagRefusal, TagWriteRefusedError } from './tag-refusal.ts';
 import {
   frameTextValues,
   id3TagSize,
   type StoredFrame,
   storedId3Frames,
+  storedId3Text,
 } from './id3-text.ts';
 
 /** Frames that may appear once, with one ordinary value. */
@@ -25,7 +30,7 @@ const opaque = new Set(['APIC', 'PRIV', 'UFID', 'POPM', 'PCNT', 'GEOB']);
 
 /** TagLib joins a custom field with the frame, or the other spelling, that it
  * knows by the same name. Its names are single words, and the ones below. */
-function customName(name: string): boolean {
+export function customName(name: string): boolean {
   return customWords.has(name) ||
     /[ _]/.test(name) &&
       !/^(MUSICBRAINZ|ACOUSTID|MUSICIP)_|^ALBUM ARTIST$|:/.test(name);
@@ -101,7 +106,34 @@ function plainEnd(tail: Uint8Array, legacy: boolean): boolean {
  * the failure may just as well be the disk's. */
 export async function brokenTags(
   path: string,
-): Promise<'damaged_tags' | 'unsupported' | undefined> {
+): Promise<TagRefusal | undefined> {
+  const front = await brokenFront(path);
+  if (front) return front;
+  if (await isMp3(path) && (await mp3Parts(path)).apeDamaged) return 'ape_tag';
+}
+
+/** ID3v2.2 has a reader of its own. */
+async function brokenOldFront(path: string): Promise<TagRefusal | undefined> {
+  const { front, id3Version, frontDamaged } = await mp3Parts(path);
+  if (frontDamaged) return 'damaged_tags';
+  if (id3Version !== 2) return;
+  try {
+    upgradeId3v22(front);
+  } catch (error) {
+    if (error instanceof TagWriteRefusedError) return error.reason;
+    throw error;
+  }
+}
+
+async function isMp3(path: string): Promise<boolean> {
+  using file = await Deno.open(path, { read: true });
+  const head = await readAt(file, 0, 3);
+  return isFrameSync(head) || Buffer.from(head).toString() === 'ID3';
+}
+
+async function brokenFront(
+  path: string,
+): Promise<TagRefusal | undefined> {
   using file = await Deno.open(path, { read: true });
   const { size } = await file.stat();
   const head = await readAt(file, 0, Math.min(size, 12));
@@ -119,7 +151,7 @@ export async function brokenTags(
   } catch {
     return 'damaged_tags';
   }
-  if (length === undefined) return; // ID3v2.2 is read by others.
+  if (length === undefined) return await brokenOldFront(path);
   if (length > size) return 'damaged_tags';
   const tag = await readAt(file, 0, length);
   if (tag.length < length) return;
@@ -127,6 +159,11 @@ export async function brokenTags(
     storedId3Frames(tag);
   } catch {
     return 'damaged_tags';
+  }
+  try {
+    storedId3Text(tag);
+  } catch {
+    return 'unrelated_tag'; // Packed text, whose meaning nobody could compare.
   }
 }
 
@@ -145,6 +182,7 @@ export async function hasPlainTags(
     return plainEnd(tail, false) && values.every((value) => value !== '');
   }
   if (text.slice(4, 8) === 'ftyp') return true;
+  if (await unknownBytes(path)) return false;
   if (isFrameSync(head)) return plainEnd(tail, true);
   try {
     const length = id3TagSize(head);

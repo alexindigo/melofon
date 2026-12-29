@@ -19,6 +19,7 @@ import {
   artistImagePaths,
   candidateImagePath,
   embeddedPictures,
+  everyEmbeddedPicture,
   imageExtension,
   imageHash,
   isCoverFile,
@@ -731,7 +732,7 @@ async function unifyAlbumCover(
     await inLibrary(song.path, library.path);
     const { meta, pictures } = await readOrRefuse(song.path, async () => {
       const meta = await parseFile(song.path);
-      return { meta, pictures: embeddedPictures(meta) };
+      return { meta, pictures: everyEmbeddedPicture(meta) };
     });
     for (const picture of pictures) {
       await backup(picture.data, imageExtension(picture.format), song.id);

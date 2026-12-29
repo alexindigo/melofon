@@ -101,6 +101,18 @@ export function createSavesStore(engine: Engine) {
         }]);
       });
     },
+    /** Songs with a tag fix that only an older writer was asked about. */
+    songsToAskAgain(writer: number): Promise<Set<string>> {
+      return engine.exclusive(async (q) =>
+        new Set(
+          (await q.all<{ id: string }>(
+            `SELECT song_id AS id FROM save_answers
+            WHERE starts_with(change, 'fields:') AND reason IS NOT NULL
+              AND writer <> ${writer}`,
+          )).map((row) => row.id),
+        )
+      );
+    },
     forget(songId: string, change: string): Promise<void> {
       return engine.exclusive((q) =>
         q.run(`DELETE FROM save_answers

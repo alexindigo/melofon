@@ -7,7 +7,12 @@ import {
   type FieldFixes,
   type TextTags,
 } from './cleanup-rules.ts';
-import { readTextTagFormat, readTextTags, tagFileSignature } from './tags.ts';
+import {
+  disagreeingTextFields,
+  readTextTagFormat,
+  readTextTags,
+  tagFileSignature,
+} from './tags.ts';
 import { isReadFailure } from './acquisition.ts';
 import { imageHash as hashOf } from './images.ts';
 import type { Candidate } from './store/candidates.ts';
@@ -56,8 +61,14 @@ export async function acquireCleanupTags(
     using _readable = await Deno.open(path, { read: true });
     const tags = await read(path);
     const format = await readTextTagFormat(path);
+    const unclear = await disagreeingTextFields(path);
     const after = tagFileSignature(await Deno.lstat(path));
-    return { tags, format, stable: isDeepStrictEqual(before, after) };
+    return {
+      tags,
+      format,
+      unclear,
+      stable: isDeepStrictEqual(before, after),
+    };
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
       throw error;
@@ -72,7 +83,8 @@ export async function acquireCleanupTags(
 export function textTagsFromMetadata(meta: IAudioMetadata): TextTags {
   const common = meta.common;
   const rawTrack = Object.values(meta.native).flat().find((tag) =>
-    /^(TRCK|TRK|TRACKNUMBER)$/i.test(tag.id) && typeof tag.value === 'string'
+    /^(TRCK|TRK|TRACKNUMBER|TRACK)$/i.test(tag.id) &&
+    typeof tag.value === 'string'
   )?.value as string | undefined;
   return {
     title: common.title === undefined ? null : [common.title],
@@ -190,6 +202,8 @@ export function createCleanup(
           cleanupRules(source.tags, song.path),
           source.format,
         );
+        // Two tags with different values: whichever is right, the user decides.
+        for (const field of source.unclear) delete fields[field];
         if (Object.keys(fields).length) {
           const declined = declinedFieldEdits(
             await store.candidates.candidatesFor('song', song.id),

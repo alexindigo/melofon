@@ -37,12 +37,16 @@ export function id3Tag(version: 2 | 3 | 4, frames: StoredFrame[]) {
   ]);
 }
 
-export function apeTag(items: [key: string, value: string][]) {
+/** Bytes make a binary item. */
+export function apeTag(
+  items: [key: string, value: string | Uint8Array][],
+  header = true,
+) {
   const body = Buffer.concat(items.map(([key, value]) => {
     const data = Buffer.from(value);
     return Buffer.concat([
       uint32(data.length),
-      uint32(0),
+      uint32(typeof value === 'string' ? 0 : 2),
       latin1(`${key}\0`),
       data,
     ]);
@@ -56,7 +60,9 @@ export function apeTag(items: [key: string, value: string][]) {
       uint32(flags),
       Buffer.alloc(8),
     ]);
-  return Buffer.concat([edge(0xa0000000), body, edge(0x80000000)]);
+  return header
+    ? Buffer.concat([edge(0xa0000000), body, edge(0x80000000)])
+    : Buffer.concat([body, edge(0)]);
 }
 
 /** What mp3gain leaves behind. */
@@ -65,6 +71,14 @@ export const gainItems: [string, string][] = [
   ['MP3GAIN_UNDO', '+003,+003,N'],
   ['REPLAYGAIN_TRACK_GAIN', '-3.450000 dB'],
 ];
+
+/** Its two ends name different numbers of items, so nobody knows what is in it.
+ * It stays refused, and is as long as the sound one. */
+export function damagedApeTag() {
+  const tag = Buffer.from(apeTag(gainItems));
+  tag.writeUInt32LE(gainItems.length + 1, 16);
+  return tag;
+}
 
 /** The frames of the repository's own song, without any tag. */
 export async function mpegAudio() {
@@ -141,13 +155,16 @@ export async function oldTagFile(
   if (kind === 'id3v22') {
     return {
       extension: 'mp3',
-      bytes: Buffer.concat([id3Tag(2, named(2)), audio]),
+      bytes: Buffer.concat([
+        id3Tag(2, [...named(2), ['CRM', latin1('owner\0\0secret')]]),
+        audio,
+      ]),
     };
   }
   if (kind === 'ape') {
     return {
       extension: 'mp3',
-      bytes: Buffer.concat([id3Tag(4, named(4)), audio, apeTag(gainItems)]),
+      bytes: Buffer.concat([id3Tag(4, named(4)), audio, damagedApeTag()]),
     };
   }
   const link = latin1('\0\0http://example.invalid');
@@ -166,7 +183,7 @@ export async function oldTagFile(
   };
 }
 
-const picture = (text: string) =>
+export const picture = (text: string) =>
   Buffer.concat([latin1('\0image/png\0\x03\0'), latin1(text)]);
 const chapter = (version: 3 | 4, frames: StoredFrame[]) =>
   Buffer.concat([
@@ -175,7 +192,7 @@ const chapter = (version: 3 | 4, frames: StoredFrame[]) =>
     Buffer.alloc(8, 255),
     id3Tag(version, frames).subarray(10),
   ]);
-const legacyTrailer = () => {
+export const legacyTrailer = () => {
   const tag = Buffer.alloc(128);
   tag.write('TAG');
   tag.write('Legacy title', 3);
@@ -299,11 +316,25 @@ export async function tagStructures(repeatAudio = 1): Promise<
   mp3('ID3v1 only', audio, legacyTrailer());
   mp3('ID3v2.4 and ID3v1', tag, audio, legacyTrailer());
   mp3('ID3v2.2', old, audio);
+  mp3(
+    'ID3v2.2 with an encrypted part',
+    id3Tag(2, [...named(2), ['CRM', latin1('owner\0\0secret')]]),
+    audio,
+  );
   mp3('ID3v2.2 and APE', old, audio, apeTag(gainItems));
   mp3('APE only', audio, apeTag([['Title', 'Artist - Song']]));
   mp3('ID3v2.4 and APE', tag, audio, apeTag(gainItems));
   mp3('ID3v2.4, APE and ID3v1', tag, audio, apeTag(gainItems), legacyTrailer());
   mp3('two ID3v2 tags', tag, id3Tag(4, [['TCOM', id3Text('Two')]]), audio);
+  for (const version of [3, 4] as const) {
+    const filled = Buffer.concat([id3Tag(version, base), Buffer.alloc(100)]);
+    filled.set(syncSafe(filled.length - 10), 6);
+    mp3(`ID3v2.${version}, empty space`, filled, audio);
+    const left = Buffer.from(filled);
+    left.write('left over', left.length - 30);
+    mp3(`ID3v2.${version}, data in the empty space`, left, audio);
+  }
+  mp3('ID3v2.2 and ID3v2.4', old, tag, audio);
   mp3('ID3v2 at the end', tag, audio, id3Tag(4, [['TCOM', id3Text('Two')]]));
   mp3('junk behind the tag', tag, Buffer.alloc(300), audio);
   mp3('junk at the end', tag, audio, latin1('trailing data'));
@@ -318,6 +349,7 @@ export async function tagStructures(repeatAudio = 1): Promise<
   mp3('last frame cut', tag, cut);
   mp3('last frame cut, ID3v1', tag, cut, legacyTrailer());
   mp3('last frame cut, APE', tag, cut, apeTag(gainItems));
+  mp3('damaged APE', tag, audio, damagedApeTag());
   mp3('cut inside the tag', tag.subarray(0, 40));
   mp3(
     'tag size too large',

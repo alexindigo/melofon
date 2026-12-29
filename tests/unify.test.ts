@@ -944,7 +944,7 @@ Deno.test('unify: lyrics for a file that would lose tags fail at once with the r
       ]);
       assertEquals(
         (await read()).error?.message,
-        'The file was not changed. It has an APE tag that saving would alter.',
+        'The file was not changed. Its APE tag is damaged, or of a kind that cannot be saved.',
       );
       assertEquals(
         await Deno.readFile(`${root}/Album/song.${extension}`),

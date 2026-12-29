@@ -309,9 +309,18 @@ export function embeddedLyrics(
         value.language || 'xxx',
         vocalLayers,
       );
-    if (entry) sources.push({ origin: 'embedded', entry, native: tag });
+    if (entry && !(typeof value === 'string' && inId3Lyrics(value, tags))) {
+      sources.push({ origin: 'embedded', entry, native: tag });
+    }
   }
   return sources;
+}
+
+/** An APE tag repeats the words of ID3, without their language. */
+function inId3Lyrics(text: string, tags: IAudioMetadata['native'][string]) {
+  return tags.some(({ id, value }) =>
+    (id === 'USLT' || id === 'ULT') && (value as ILyricsTag).text === text
+  );
 }
 
 /** Only suppress the generated SYLT projection when its USLT actually agrees.

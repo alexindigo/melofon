@@ -289,7 +289,7 @@ for (const operation of ['title', 'picture', 'lyrics'] as const) {
     const path = `${dir}/song.mp3`;
     const lib = await TagLib.initialize({ forceWasmType: 'wasi' });
     try {
-      await olderMp3(path, { extra: [['TCOM', '']] });
+      await olderMp3(path, { extra: [['TCOM', ''], ['TPUB', 'Label']] });
       const picture = {
         bytes: await Deno.readFile(
           'tests/fixtures/library/Fixture Artist/Fixture Album/cover.jpg',
@@ -313,7 +313,9 @@ for (const operation of ['title', 'picture', 'lyrics'] as const) {
         async editCopy(copy, change) {
           await writeTags(copy, change);
           using file = await lib.open(copy);
-          file.setId3v2Frames('TCOM', []);
+          // The empty frame is never in this copy, an ordinary one is.
+          assertEquals(file.getId3v2Frames('TCOM'), []);
+          file.setId3v2Frames('TPUB', []);
           await file.saveToFile(copy);
         },
       });
@@ -368,7 +370,7 @@ Deno.test('older MP3: a second ID3 text tag cannot be silently lost', async () =
     await assertRejects(
       () => writeTags(path, { text: { title: ['Song'] } }),
       Error,
-      'unrelated tag',
+      'a second ID3v2 tag',
     );
     assertEquals(await Deno.readFile(path), before);
   } finally {
@@ -640,18 +642,20 @@ for (const format of ['mp3', 'flac', 'm4a', 'ogg', 'opus']) {
   });
 }
 
-Deno.test('text writer: unrelated empty MP3 frame refuses publication without losing bytes', async () => {
+Deno.test('text writer: an unrelated empty MP3 frame stays empty', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'text-empty-unrelated-' });
   const path = `${dir}/song.mp3`;
   try {
     await tagged(path, { TIT2: 'Old', TCOM: '' });
-    const before = await Deno.readFile(path);
-    await assertRejects(
-      () => writeTags(path, { text: { title: ['New'] } }),
-      Error,
-      'unrelated',
+    await writeTags(path, { text: { title: ['New'] } });
+    const saved = await Deno.readFile(path);
+    assertEquals(
+      storedId3Text(saved.subarray(0, id3TagSize(saved))).map((frame) => [
+        frame.id,
+        frame.values,
+      ]),
+      [['TIT2', ['New']], ['TCOM', ['']]],
     );
-    assertEquals(await Deno.readFile(path), before);
   } finally {
     await Deno.remove(dir, { recursive: true });
   }

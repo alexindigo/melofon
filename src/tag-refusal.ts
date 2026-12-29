@@ -2,14 +2,20 @@
 // file; these only put into words what in that file it could not keep.
 
 /** Raised whenever the writer can save files which it refused before. */
-export const tagWriterVersion = 1;
+export const tagWriterVersion = 2;
 
 const refusals = {
-  ape_tag: 'It has an APE tag that saving would alter.',
+  ape_tag: 'Its APE tag is damaged, or of a kind that cannot be saved.',
+  tags_disagree:
+    'It has two tags (ID3 and APE) that say different things here.',
+  cut_end:
+    'It ends in the middle of its sound data, and Melofon would not recognize it after saving.',
   id3v22:
-    'Its tag has an old version (ID3v2.2) that cannot be saved without loss yet.',
+    'Its tag has an old version (ID3v2.2), and parts of it cannot be saved without loss.',
   wav_tags: 'Saving would alter other tags in this WAV file.',
   chapters: 'Its chapters have pictures or links that saving would remove.',
+  unknown_data:
+    'It has a second tag, or data beside its tags, that Melofon does not know.',
   unrelated_tag: 'Saving would alter an unrelated tag.',
   empty_tag: 'One of its tags is empty, and Undo could not bring that back.',
   audio: 'Saving would alter its audio data.',
@@ -67,7 +73,6 @@ export function lostTagReason(
   file: { format: string; tags: readonly string[]; lostChapters: boolean },
 ): TagRefusal {
   if (file.format === 'WAV') return 'wav_tags';
-  if (file.tags.includes('APEv2')) return 'ape_tag';
   if (file.tags.includes('ID3v2.2')) return 'id3v22';
   return file.lostChapters ? 'chapters' : 'unrelated_tag';
 }

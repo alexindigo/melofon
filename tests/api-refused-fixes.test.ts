@@ -8,8 +8,7 @@ import { readTextTags, writeTags } from '../src/tags.ts';
 import { apiFixture, error } from './helpers/api.ts';
 import { eventually } from './helpers/lookup.ts';
 import {
-  apeTag,
-  gainItems,
+  damagedApeTag,
   id3Tag,
   id3Text,
   mpegAudio,
@@ -83,7 +82,7 @@ Deno.test('API refused fixes: a fix that a file cannot take is listed apart, wit
     const [fix] = await s.refused();
     assertEquals([fix.kind, fix.state, fix.refusal], ['fields', 'open', {
       code: 'ape_tag',
-      message: 'It has an APE tag that saving would alter.',
+      message: 'Its APE tag is damaged, or of a kind that cannot be saved.',
     }]);
     assertEquals((await s.get(`/${fix.id}`)).proposal.refusal, fix.refusal);
     await error(await s.post(fix.id, 'accept'), 409, 'file_refused');
@@ -98,7 +97,7 @@ Deno.test('API refused fixes: a fix that a file cannot take is listed apart, wit
     // Without the APE tag the same fix is an ordinary offer.
     await Deno.writeFile(
       path,
-      bytes.subarray(0, bytes.length - apeTag(gainItems).length),
+      bytes.subarray(0, bytes.length - damagedApeTag().length),
     );
     await s.scan.run({ mode: 'quick' });
     assertEquals([await s.offered(), (await s.refused()).length], [1, 0]);
