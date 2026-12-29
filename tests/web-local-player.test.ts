@@ -1430,6 +1430,42 @@ Deno.test('startup desired position saves the last seek of a resumed episode whe
   }
 });
 
+for (const when of ['before Pause', 'after Pause'] as const) {
+  Deno.test(`startup desired position of a first start sought ${when} is saved by the next Play, not before`, async () => {
+    const f = await localQueueFixture(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {},
+    );
+    try {
+      const head = f.holdHead();
+      const playing = f.local.playEpisode(podcastEpisode, show);
+      for (let i = 0; i < 12; i++) await settled();
+      f.clock.tick(150);
+      const request = await head;
+      if (when === 'before Pause') await f.target.seek(23750);
+      await f.target.command('pause');
+      request.reply(undefined, { 'Accept-Ranges': 'bytes' });
+      await playing;
+      if (when === 'after Pause') await f.target.seek(23750);
+      for (let i = 0; i < 12; i++) await settled();
+      assertEquals(f.progressWrites, [], 'nothing was heard yet');
+      await finishEpisodeCommand(f, f.target.command('play'));
+      assertEquals(f.progressWrites.map((w) => w.body), [
+        { positionMs: 23750 },
+      ]);
+      // It counts once, and not for the next episode.
+      await f.target.command('pause');
+      await startLocalEpisode(f, { ...podcastEpisode, id: 'next' });
+      assertEquals(f.progressWrites.length, 1);
+    } finally {
+      f.dispose();
+    }
+  });
+}
+
 for (const kind of ['song', 'episode'] as const) {
   Deno.test(`startup desired position ${kind} still yields to Pause and later paused seeking never starts audio`, async () => {
     const f = await localQueueFixture(

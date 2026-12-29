@@ -202,10 +202,14 @@ export function createCatalog(ports: {
   ): PageReader<T> {
     return async function readPage(offset, signal) {
       const admission = artwork.capture(signal);
+      const own = personal(filters);
       const { data, url } = await api.request<BrowsePage<K, T>>(
-        catalogUrl(path, { ...params, ...personal(filters), offset }),
+        catalogUrl(path, { ...params, ...own, offset }),
         { signal },
       );
+      // Rows with and without the filter are two lists: never join them.
+      const version = data.version ??
+        (own.isStarred || own.minRating ? 1 : undefined);
       return {
         items: resolve
           ? data[key].map((item) => resolve(item, url, admission))
@@ -213,7 +217,7 @@ export function createCatalog(ports: {
         offset: data.offset,
         total: data.total,
         index: data.index,
-        ...(data.version !== undefined && { version: data.version }),
+        ...(version !== undefined && { version }),
       };
     };
   }

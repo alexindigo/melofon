@@ -438,6 +438,57 @@ Deno.test('Web catalog: a list does not depend on the server facts of the moment
   catalog.dispose();
 });
 
+Deno.test('Web catalog: one list never mixes rows with and without a personal filter', async () => {
+  const f = fixture();
+  let features: string[] = [];
+  const catalog = createCatalog({
+    ...f,
+    artwork: createArtworkCache(f),
+    clock: fakeClock(),
+    seed: () => 'seed',
+    server: () => ({ api: { version: 1, features } } as Server),
+    account: () => null,
+  });
+  const artists = catalog.page<{ id: string }>();
+  function answer(offset: number, filtered: boolean, ids: string[]) {
+    const call = f.calls.shift()!;
+    assertEquals([
+      call.url.searchParams.get('offset'),
+      call.url.searchParams.has('isStarred'),
+    ], [String(offset), filtered]);
+    call.reply(page('artists', ids.map((id) => ({ id })), offset, 4));
+  }
+  const ids = () => artists.state.data?.items.map(({ id }) => id);
+  const first = artists.start(
+    catalog.artists({ isStarred: true }) as Parameters<typeof artists.start>[0],
+  );
+  answer(0, false, ['a', 'b']);
+  await first;
+  const more = artists.more();
+  answer(2, false, ['c', 'd']);
+  await more;
+  // The facts of the server change between two pages of a refresh.
+  const refreshed = artists.refresh();
+  answer(0, false, ['a', 'b']);
+  features = ['personal'];
+  await settle();
+  answer(2, true, ['y', 'z']);
+  await refreshed;
+  assertEquals(ids(), ['a', 'b']);
+  // The next page brings the filtered list from its start.
+  const next = artists.more();
+  answer(2, true, ['y', 'z']);
+  await settle();
+  answer(0, true, ['w', 'x']);
+  await next;
+  assertEquals(ids(), ['w', 'x']);
+  const last = artists.more();
+  answer(2, true, ['y', 'z']);
+  await last;
+  assertEquals(ids(), ['w', 'x', 'y', 'z']);
+  catalog.dispose();
+});
+
 Deno.test('Web catalog: index jump, filter switch and session reset fence stale data', async () => {
   const { catalog, api, take, calls, start } = catalogFixture();
   await start();
