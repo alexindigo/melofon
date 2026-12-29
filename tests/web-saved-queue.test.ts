@@ -108,3 +108,33 @@ for (const change of ['insert', 'remove', 'duplicate'] as const) {
     saved.dispose();
   });
 }
+
+Deno.test('saved queue gives its turn to one waiter at a time, in their order', async () => {
+  const fixture = playbackFixture();
+  const saved = createSavedQueue(fixture);
+  const start = saved.start();
+  const results: string[] = [];
+  function waiter(name: string, currentIndex: number) {
+    return saved.next(() => saved.write({ ...saved.state, currentIndex })).then(
+      (result) => results.push(`${name} ${result}`),
+    );
+  }
+  // The next song and a waiting move: neither may lose its turn.
+  const both = [waiter('song', 1), waiter('move', 0)];
+  assertEquals(fixture.calls.length, 1, 'both wait for the read');
+  fixture.take('/me/queue').reply(reply(1, ['a', 'b']));
+  await start;
+  for (const [version, currentIndex] of [[2, 1], [3, 0]]) {
+    for (let i = 0; i < 6; i++) await settled();
+    const write = fixture.take('/me/queue', 'PUT');
+    assertEquals(
+      (write.options.body as { currentIndex: number }).currentIndex,
+      currentIndex,
+    );
+    assertEquals(fixture.calls.length, 0);
+    write.reply(reply(version, ['a', 'b'], currentIndex));
+  }
+  await Promise.all(both);
+  assertEquals(results, ['song applied', 'move applied']);
+  saved.dispose();
+});

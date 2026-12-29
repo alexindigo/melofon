@@ -2,8 +2,9 @@ import { assertEquals } from '@std/assert';
 import { createListEdits } from '../web/src/client/list-edits.ts';
 import { settled } from './helpers/web-playback.ts';
 
-/** A server with one list; the page shows the first `loaded` rows. */
-function fixture(start: string, loaded = Infinity) {
+/** A server with one list; the page shows the first `loaded` rows. With
+ * `unique`, every ID means one entry, as in a queue. */
+function fixture(start: string, loaded = Infinity, unique = false) {
   let server = [...start];
   let shown = server.slice(0, loaded);
   let total = server.length;
@@ -14,12 +15,14 @@ function fixture(start: string, loaded = Infinity) {
   let failure: Error | undefined;
   const sent: string[] = [];
   const messages: string[] = [];
+  let idles = 0;
   function read() {
     shown = server.slice(0, loaded);
     total = server.length;
     shownVersion = version;
   }
   const edits = createListEdits({
+    unique,
     shown: () => ({ items: shown.map((id) => ({ id })), total }),
     settled: () => !busy,
     async save(from, to) {
@@ -38,10 +41,12 @@ function fixture(start: string, loaded = Infinity) {
       }
       read();
       busy = false;
+      if (error?.message === 'conflict' && unique) return undefined;
       if (error) messages.push(error.message);
       return !error;
     },
     changed: () => messages.push('changed'),
+    idle: () => idles++,
   });
   void edits.resume();
   return {
@@ -50,6 +55,9 @@ function fixture(start: string, loaded = Infinity) {
     messages,
     get shown() {
       return shown.join('');
+    },
+    get idles() {
+      return idles;
     },
     fail(error: Error) {
       failure = error;
@@ -86,11 +94,13 @@ async function settle() {
 Deno.test('three quick steps move three places, one save after the other', async () => {
   const f = fixture('abcde');
   f.hold();
+  const { idles } = f;
   for (let i = 0; i < 3; i++) f.edits.step(0, 1);
   await settle();
-  assertEquals(f.sent, []);
+  assertEquals([f.sent, f.idles], [[], idles]);
   await f.letGo();
   assertEquals(f.sent, ['bacde', 'bcade', 'bcdae']);
+  assertEquals(f.idles, idles + 1, 'told once, after the last one');
   for (let i = 0; i < 3; i++) f.edits.step(3, 1);
   await settle();
   assertEquals([f.shown, f.sent.length], ['bcdea', 4], 'it stops at the end');
@@ -192,5 +202,90 @@ for (const error of ['conflict', 'offline']) {
     assertEquals([f.sent, f.messages], [[], [error]]);
     assertEquals(f.shown, error === 'conflict' ? 'dabc' : 'abcd');
     assertEquals(f.edits.at(0)?.id, f.shown[0]);
+  });
+}
+
+const queue = (start: string) => fixture(start, Infinity, true);
+
+Deno.test('with real IDs, a drag and what waits go on in a changed list', async () => {
+  const f = queue('abcde');
+  const dragged = f.edits.at(0)!;
+  f.startRead();
+  f.edits.step(4, -1);
+  f.edits.remove(1);
+  f.others('xacbed');
+  await f.finishRead();
+  // "e" stays above "d", its neighbor, and is there already.
+  assertEquals([f.shown, f.sent, f.messages], ['xaced', ['xaced'], []]);
+  f.others('acedy');
+  await f.finishRead();
+  f.edits.move(dragged, 2);
+  await settle();
+  assertEquals([f.shown, f.messages], ['ceady', []]);
+});
+
+Deno.test('with real IDs, only a move without its entry or neighbor is refused', async () => {
+  for (const [now, wanted] of [['bcde', 'cbde'], ['abde', 'abde']]) {
+    const f = queue('abcde');
+    f.startRead();
+    f.edits.move(f.edits.at(0)!, 2); // "a" below "c"
+    f.edits.move(f.edits.at(1)!, 2); // "b" below "c"
+    f.others(now);
+    await f.finishRead();
+    assertEquals([f.shown, f.messages], [wanted, ['changed']]);
+  }
+  const f = queue('abc');
+  const [a, b] = [0, 1].map((row) => f.edits.at(row)!);
+  f.startRead();
+  f.edits.remove(0);
+  f.others('bc');
+  await f.finishRead();
+  assertEquals([f.shown, f.messages], ['bc', []], 'it is away, as wanted');
+  f.edits.move(a, 1);
+  assertEquals(f.messages, ['changed'], 'a drop of what is gone');
+  f.edits.move(b, 2);
+  assertEquals(f.messages.length, 2, 'a drop on what is gone');
+  assertEquals(f.sent, []);
+});
+
+Deno.test('with real IDs, a move which met a changed list is done once more', async () => {
+  const f = queue('abcd');
+  f.others('bacd');
+  f.edits.step(0, 1);
+  f.edits.step(0, 1);
+  await settle();
+  // "a" goes below "b", where it is, and then below "c".
+  assertEquals([f.shown, f.sent, f.messages], ['bcad', ['bcad'], []]);
+});
+
+Deno.test('with real IDs, steps count on a save which is under way', async () => {
+  const f = queue('abcd');
+  f.hold();
+  f.edits.step(0, 1);
+  await f.finishRead();
+  f.edits.step(0, 1);
+  await f.letGo();
+  assertEquals([f.shown, f.messages], ['bcad', []]);
+});
+
+for (
+  const [now, shown, messages] of [
+    ['acd', 'acd', ['changed']],
+    ['bxacd', 'baxcd', []],
+  ] as const
+) {
+  Deno.test(`with real IDs, a move on its way meets "${now}" which is shown already`, async () => {
+    const f = queue('abcd');
+    f.hold();
+    f.edits.move(f.edits.at(0)!, 1); // "a" below "b"
+    await settle();
+    f.others(now);
+    await f.finishRead();
+    await f.letGo();
+    assertEquals([f.shown, f.messages], [shown, [...messages]]);
+    f.edits.step(2, 1);
+    await settle();
+    assertEquals(f.messages.length, messages.length, 'the next one is done');
+    assertEquals(f.sent.length, messages.length ? 0 : 2);
   });
 }

@@ -369,9 +369,6 @@ export function createLocalPlayer(ports: {
     hydrate();
   }
   saved.subscribeKey('version', () => adopt(true));
-  saved.subscribeKey('conflicted', (value) => {
-    if (value) queue.cancelDrag();
-  });
   saved.followPlayback(() => {
     const state = store.state.player?.state;
     return applies() && !alone && active && election?.held &&
@@ -934,13 +931,15 @@ export function createLocalPlayer(ports: {
     }
     const { next, progress } = navigation;
     await withAudioClaim(at, requested, async (owns) => {
-      const { entries } = saved.state;
-      const index = entries.indexOf(next);
-      if (index < 0) return;
-      if (
-        await saved.write({ entries, currentIndex: index, positionMs: 0 }) !==
-          'applied' || active !== next
-      ) return;
+      // A waiting move must not take the turn of the next song.
+      const result = await saved.next(() => {
+        const { entries } = saved.state;
+        const index = entries.indexOf(next);
+        return index < 0
+          ? undefined
+          : saved.write({ entries, currentIndex: index, positionMs: 0 });
+      });
+      if (result !== 'applied' || active !== next) return;
       // History follows the saved selection, even if Pause canceled playback.
       if (progress && shuffle === initialShuffle) shuffle = progress;
       if (!owns()) return;
@@ -1217,21 +1216,17 @@ export function createLocalPlayer(ports: {
         : position(),
     };
   }
-  async function editQueue(entries: SavedOccurrence[]) {
-    const result = await saved.write(selection(entries));
-    if (result === undefined) {
-      throw new Error('The saved queue could not be updated. Try again.');
-    }
-    return result;
-  }
-  async function move(id: string, index: number) {
-    const entries = [...saved.state.entries];
-    const from = entries.findIndex((entry) => entry.id === id);
-    if (from < 0 || index < 0 || index >= entries.length || index === from) {
-      return;
-    }
-    entries.splice(index, 0, ...entries.splice(from, 1));
-    return await editQueue(entries);
+  /** Undefined if this is another list by the time when it can be saved. */
+  function move(id: string, index?: number) {
+    const shown = saved.state.entries;
+    return saved.next(() => {
+      const entries = [...shown];
+      const from = entries.findIndex((entry) => entry.id === id);
+      if (from < 0 || shown !== saved.state.entries) return;
+      const moved = entries.splice(from, 1);
+      if (index !== undefined) entries.splice(index, 0, ...moved);
+      return saved.write(selection(entries));
+    });
   }
 
   const queue: PlaybackQueue = {
@@ -1287,14 +1282,16 @@ export function createLocalPlayer(ports: {
           offset: 0,
           limit: view.state.limit,
         },
-        loading,
+        loading: loading && version === null,
         error,
         conflicted,
-        writing,
+        // During a read, the shown list may be an old one.
+        writing: writing || loading,
         dragging: view.state.dragging,
       };
     },
     show(id) {
+      if (view.state.visible === !!id) return;
       view.update({ visible: !!id, limit: pageSize, dragging: null });
       hydrate();
       if (id && saved.state.version === null) return saved.refresh();
@@ -1306,26 +1303,14 @@ export function createLocalPlayer(ports: {
       return Promise.resolve();
     },
     move,
-    remove(id) {
-      return editQueue(saved.state.entries.filter((entry) => entry.id !== id));
-    },
+    remove: (id) => move(id),
     beginDrag(id) {
-      if (saved.state.writing || view.state.dragging) return false;
+      if (view.state.dragging) return false;
       view.update({ dragging: id });
       return true;
     },
     cancelDrag() {
       view.update({ dragging: null });
-    },
-    drop(id) {
-      const from = view.state.dragging;
-      queue.cancelDrag();
-      if (from) {
-        return move(
-          from,
-          saved.state.entries.findIndex((entry) => entry.id === id),
-        );
-      }
     },
     async artwork(reference, signal) {
       if (!applies() || reference.kind !== 'song') return null;

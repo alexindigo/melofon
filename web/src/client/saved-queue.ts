@@ -154,7 +154,7 @@ export function createSavedQueue(ports: {
   async function load(at: AbortController) {
     do {
       invalidated = false;
-      store.update({ loading: store.state.version === null });
+      store.update({ loading: true });
       try {
         const { data } = await api.request<ApiResponse<'GET /me/queue'>>(
           '/me/queue',
@@ -241,6 +241,12 @@ export function createSavedQueue(ports: {
     if (conflict && current(at)) return 'conflict' as const;
   }
 
+  /** Runs without anybody in between as soon as nothing is saved or read. */
+  async function next<T>(run: () => Promise<T> | undefined) {
+    while (pending || read) await (pending ?? read)?.catch(() => {});
+    return await run();
+  }
+
   const unsubscribe = events.onChanged((changes) => {
     if (changes['saved-queue']) void refresh().catch(() => {});
   });
@@ -263,9 +269,8 @@ export function createSavedQueue(ports: {
     get busy() {
       return !!(pending || read);
     },
-    async idle() {
-      while (pending || read) await (pending ?? read)?.catch(() => {});
-    },
+    next,
+    idle: () => next<void>(() => undefined),
     dispose() {
       reset();
       unsubscribe();

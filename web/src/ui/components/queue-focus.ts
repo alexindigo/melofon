@@ -1,10 +1,7 @@
-/** A keyboard move owns focus until the user focuses another control. */
+/** A keyboard move owns focus until the user focuses another control. Rows can
+ * be drawn several times until it is done. */
 export function queueFocusIntent<T>(id: string, origin: T, active: T | null) {
   let pending = active === origin;
-
-  function focusChanged(target: T | null): void {
-    if (target !== null && target !== origin) cancel();
-  }
 
   function cancel(): void {
     pending = false;
@@ -15,10 +12,9 @@ export function queueFocusIntent<T>(id: string, origin: T, active: T | null) {
     findGrip: (entryId: string) => T | undefined,
     fallback: T,
   ): T | undefined {
-    const restore = pending && active === null;
-    cancel();
-    return restore ? findGrip(id) ?? fallback : undefined;
+    if (active !== null && active !== findGrip(id)) cancel();
+    return pending && active === null ? findGrip(id) ?? fallback : undefined;
   }
 
-  return { focusChanged, cancel, destination };
+  return { cancel, destination };
 }

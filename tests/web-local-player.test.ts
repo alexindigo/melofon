@@ -1827,6 +1827,26 @@ for (const kind of ['song', 'episode', 'station'] as const) {
   }
 }
 
+Deno.test('the shown queue of this browser keeps its drag and its rows while the player changes', async () => {
+  const f = await localQueueFixture();
+  try {
+    const { queue } = f.target;
+    await queue.show('local');
+    const [row] = queue.state.page!.items;
+    assertEquals(queue.beginDrag(row.entryId), true);
+    await queue.more();
+    const { limit } = queue.state.page!;
+    // The app shows it again whenever something about the player changes.
+    await queue.show('local');
+    assertEquals(queue.state.dragging, row.entryId);
+    assertEquals(queue.state.page!.limit, limit);
+    await queue.show(null);
+    assertEquals(queue.state.dragging, null);
+  } finally {
+    f.dispose();
+  }
+});
+
 for (const moved of [false, true]) {
   Deno.test(`reduction idle system pause without observation saves ${moved ? 'one real movement' : 'no unchanged sample'}`, async () => {
     const f = await localQueueFixture(
@@ -3427,27 +3447,28 @@ for (const direct of [true, false]) {
     const refreshing = localQueue.refresh();
     holdRead = false;
     try {
-      await assertRejects(
-        () => localQueue.remove(first.id),
-        Error,
-        'Try again',
-      );
-      await assertRejects(
-        async () => await localQueue.move(first.id, 1),
-        Error,
-        'Try again',
-      );
+      // They wait for the read. The second is for a list which the first
+      // one changes: its position would be an old one.
+      const edits = [
+        localQueue.move(first.id, 1),
+        localQueue.move(first.id, 0),
+        localQueue.move('gone', 1),
+      ];
+      const { writing, loading } = localQueue.state;
+      assertEquals([writing, loading], [true, false], 'nothing looks new');
       assertEquals(localQueue.beginDrag(first.id), true);
-      await assertRejects(
-        async () => await localQueue.drop(second.id),
-        Error,
-        'Try again',
-      );
-      assertEquals(localQueue.state.dragging, null);
+      for (let i = 0; i < 6; i++) await settled();
       assertEquals(saves.length, 0);
-    } finally {
       finishRead!();
       await refreshing;
+      assertEquals(await Promise.all(edits), ['applied', undefined, undefined]);
+      assertEquals(await localQueue.move(first.id, 0), 'applied');
+      assertEquals(localQueue.state.dragging, first.id, 'the drag goes on');
+      localQueue.cancelDrag();
+      assertEquals(queue.state.entries, [first, second]);
+      assertEquals(saves.splice(0).length, 2);
+    } finally {
+      finishRead!();
     }
     const claiming = local.target.command('play');
     await local.target.command('pause');

@@ -1120,9 +1120,7 @@ export async function verifyExpanded(f: CompactFixture) {
     await drag(ids[0], ids[1], 0);
     const swapped = [ids[1], ids[0], ...ids.slice(2)];
     await browser.poll(
-      `JSON.stringify(${rows}) === ${q(q(swapped))} && document.querySelector(${
-        q(grip(ids[0]))
-      }).getAttribute('aria-disabled') === 'false'`,
+      `JSON.stringify(${rows}) === ${q(q(swapped))}`,
     );
     const after = await readQueue();
     assertEquals(after.items[0].entryId, initial.currentEntryId);
@@ -1154,17 +1152,14 @@ export async function verifyExpanded(f: CompactFixture) {
     );
     assertEquals(
       await browser.evaluate(
-        `document.querySelector(${
-          q(grip(ids[0]))
-        }).getAttribute('aria-disabled')`,
+        `document.querySelector(${q(grip(ids[0]))}).ariaDisabled`,
       ),
-      'true',
+      null,
+      'The handles stay usable during a save',
     );
     await browser.evaluate('window.queueReadGate.release()');
     await browser.poll(
-      `JSON.stringify(${rows}) === ${q(q(ids))} && document.querySelector(${
-        q(grip(ids[0]))
-      }).getAttribute('aria-disabled') === 'false'`,
+      `JSON.stringify(${rows}) === ${q(q(ids))}`,
     );
     await browser.poll(`document.activeElement.matches(${q(grip(ids[0]))})`);
     const restored = await readQueue();
@@ -1180,9 +1175,7 @@ export async function verifyExpanded(f: CompactFixture) {
       'The queue changed',
     );
     await browser.poll(
-      `JSON.stringify(${rows}) === ${q(q(ids))} && document.querySelector(${
-        q(grip(ids[0]))
-      }).getAttribute('aria-disabled') === 'false'`,
+      `JSON.stringify(${rows}) === ${q(q(ids))}`,
     );
     assertEquals(
       await browser.evaluate('window.expandedMoves.map(call => call.status)'),
@@ -1196,12 +1189,19 @@ export async function verifyExpanded(f: CompactFixture) {
     })()`);
     await f.arrow('ArrowDown');
     await browser.poll(
-      `window.expandedMoves[3]?.status === 409 && !window.oldQueueGrip.isConnected &&
-        JSON.stringify(${rows}) === ${q(q(ids))} && document.querySelector(${
-        q(grip(ids[0]))
-      }).getAttribute('aria-disabled') === 'false'`,
+      `window.expandedMoves[3]?.status === 409 &&
+        JSON.stringify(${rows}) === ${q(q(ids))} &&
+        document.querySelector(${
+        q(`${expanded} .playback-queue [role=status]`)
+      })?.textContent.includes('The queue changed')`,
     );
-    await browser.poll(`document.activeElement.matches(${q(grip(ids[0]))})`);
+    assertEquals(
+      await browser.evaluate(
+        '[window.expandedMoves.length, document.activeElement === window.oldQueueGrip]',
+      ),
+      [4, true],
+      'A refused move is not repeated, and its handle keeps the focus',
+    );
   } finally {
     await browser.evaluate('window.restoreExpandedFetch()');
   }
@@ -1343,10 +1343,7 @@ export async function verifyExpanded(f: CompactFixture) {
       const remaining = advanced.items.slice(next.position + 1)
         .map((item) => item.entryId);
       await browser.poll(`window.advanceDuringDrop.readsAfterConflict > 0 &&
-        JSON.stringify(${rows}) === ${q(q(remaining))} &&
-        document.querySelector(${
-        q(grip(moved.entryId))
-      })?.getAttribute('aria-disabled') === 'false'`);
+        JSON.stringify(${rows}) === ${q(q(remaining))}`);
       assertEquals(await browser.evaluate('window.advanceDuringDrop.patches'), [
         {
           position: next.position,
