@@ -9,6 +9,7 @@ import {
   playlistImage,
   resizeImage,
 } from '../src/media.ts';
+import { videoFixture } from './helpers/video-fixture.ts';
 
 const RATE = 44100;
 const FRAME_BYTES = 4;
@@ -63,6 +64,28 @@ async function transcode(
   await result.completion;
 }
 
+async function readStream(media: Media, path: string) {
+  const size = { width: 160, height: 90 };
+  const result = await media.transcodeVideo(path, size);
+  assert(result);
+  assert((await collect(result.stream)).length > 0);
+  await result.completion;
+}
+
+async function readHls(media: Media, path: string, cache: string) {
+  const view = await media.hls(path, cache, { kbps: 100 });
+  assert(view);
+  try {
+    for (let i = 0; i < view.segments.length; i++) {
+      const segment = await view.segment(i);
+      assert(segment);
+      await collect(segment);
+    }
+  } finally {
+    await view.release();
+  }
+}
+
 /** FFmpeg and node-av name their song threads; Deno's own pool is not counted. */
 function mediaThreads() {
   const names: string[] = [];
@@ -80,17 +103,22 @@ function mediaThreads() {
 /** How many threads every codec and filter graph really works with. A graph
  * starts its threads with its first filter; later settings change nothing. */
 async function recordThreads(work: () => Promise<unknown>) {
-  const opened: number[] = [];
+  const opened: { name: string; threads: number }[] = [];
   const open = CodecContext.prototype.open2;
   const create = FilterGraph.prototype.createFilter;
   CodecContext.prototype.open2 = async function (...args) {
     const result = await open.apply(this, args);
-    opened.push(this.threadCount);
+    const [codec] = args;
+    const use = codec?.isDecoder() ? 'decoder' : 'encoder';
+    opened.push({
+      name: `${codec?.name} ${use}`,
+      threads: this.threadCount,
+    });
     return result;
   };
   FilterGraph.prototype.createFilter = function (...args) {
     const filter = create.apply(this, args);
-    opened.push(this.nbThreads);
+    opened.push({ name: `${args[0].name} filter`, threads: this.nbThreads });
     return filter;
   };
   try {
@@ -184,7 +212,45 @@ Deno.test('songs, listener streams and pictures use one thread for every codec a
     for (const [name, work] of cases) {
       const opened = await recordThreads(work);
       assert(opened.length > 0, name);
-      assertEquals(opened, opened.map(() => 1), name);
+      const expected = opened.map((row) => ({ ...row, threads: 1 }));
+      assertEquals(opened, expected, name);
+    }
+  } finally {
+    await media.close();
+    await Deno.remove(directory, { recursive: true });
+  }
+});
+
+Deno.test('a converted video uses two threads to scale and to encode, and one for its sound', async () => {
+  const directory = await Deno.makeTempDir({ prefix: 'media-video-' });
+  const media = createMedia();
+  try {
+    const path = `${directory}/film.mp4`;
+    await videoFixture(path, 320, 180, 1, 25, 'h264');
+    const sound = { 'aac decoder': 1, 'aac encoder': 1 };
+    const graphs = { 'abuffer filter': 1, 'abuffersink filter': 1 };
+    const picture = { 'buffersink filter': 2, 'libx264 encoder': 2 };
+    for (
+      const [name, work, expected] of [
+        ['stream', () => readStream(media, path), {
+          ...sound,
+          ...graphs,
+          ...picture,
+        }],
+        ['hls', () => readHls(media, path, `${directory}/hls`), {
+          ...sound,
+          'libx264 encoder': 2,
+        }],
+      ] as const
+    ) {
+      const seen: Record<string, number> = {};
+      for (const { name, threads } of await recordThreads(work)) {
+        // Decoding a film may take what the processor offers.
+        if (name === 'h264 decoder') continue;
+        assert(seen[name] === undefined || seen[name] === threads, name);
+        seen[name] = threads;
+      }
+      assertEquals(seen, expected, name);
     }
   } finally {
     await media.close();
