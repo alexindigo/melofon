@@ -118,10 +118,13 @@ ends the setup. A session without one place comparison reports
 Its active rules and skipped comparisons are counted in `summary.json`;
 alarms retain the preceding actions in the trace and stop nothing.
 For manual qualification only, `--place-fault=drop`, `other` or `old` injects one server-side save fault
-only at the target speaker's paused position; a receipt proves it was applied,
-and a missed injection fails the qualification. `--place-fault=historical`
-changes a previously played episode after the player leaves it and after two
-clean readings, without a person acting on that episode.
+only at the target speaker's paused position; a receipt proves that its effect
+is there, and a missed injection fails the qualification.
+`--place-fault=historical` changes a previously played episode, without a person
+acting on it, once the watch has read that the player left and that its late
+save is over. Each fault has to raise its own alarms, each once: they are
+`fault-alarm` in the trace. Any other one is a problem, so only a run which
+exits 0 qualifies.
 Seeded mixed queues start with their downloaded episode so existing random
 pauses can exercise saved episode places; there are no extra pause scenes.
 The backwards-only rule was withdrawn after two false alarms (natural replay

@@ -224,6 +224,13 @@ export function createPlaceWatch() {
     action,
     read,
     counts,
+    /** Whether the next reading reports a change of this place which nobody
+     * made: no player is there, and no departure or action explains it. */
+    wouldReport: (person: string, episode: string) =>
+      previous?.places[person]?.[episode] !== undefined &&
+      !previous.players.some((player) => player.episode === episode) &&
+      !touched.has(key(person, episode)) && !resets.has(person) &&
+      browserPerson !== person,
     /** Zero means that the session proves nothing about places. */
     compared: () =>
       Object.values(counts).reduce((sum, rule) => sum + rule.comparisons, 0),

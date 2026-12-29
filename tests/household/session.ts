@@ -13,6 +13,7 @@ import {
   type PositionCounts,
   processGrowth,
   RADIO_CODE,
+  readTogether,
   type ResourceSample,
   restartLosses,
   type Saved,
@@ -36,7 +37,7 @@ import {
   type PlaceReading,
   placeSetupFault,
 } from './place-watch.ts';
-import { publishJson } from './place-fault.ts';
+import { createFaultCheck, publishJson } from './place-fault.ts';
 import {
   ActionFailure,
   actionProblem,
@@ -67,10 +68,11 @@ const placeWatch = Deno.args.includes('--place')
   ? createPlaceWatch()
   : undefined;
 const placeFault = option('place-fault', '');
+let faultCheck: ReturnType<typeof createFaultCheck> | undefined;
 let placeTimer: ReturnType<typeof setInterval> | undefined,
   placePending: Promise<void> | undefined;
 let placeWrites = 0, placeVersion = 0;
-const consumeCounts = { comparisons: 0, skipped: 0 };
+const consumeCounts = { comparisons: 0, skipped: 0, mixed: 0 };
 let friendKey = '';
 const only = option('only', '').split(',').filter(Boolean);
 const directory = option(
@@ -492,9 +494,12 @@ async function queue(id: string): Promise<Json> {
   return await api<Json>('GET', `/players/${id}/queue?view=all&limit=500`);
 }
 async function saved(id: string): Promise<Saved> {
-  const [player, page] = [await details(id), await queue(id)];
+  const { player, page, isMixed } = await readTogether<Json, Json>(
+    async () => [await details(id), await queue(id)],
+  );
   return {
     id,
+    isMixed,
     ...savedEntries(page.items),
     current: player.current?.entryId ?? null,
     positionMs: player.capabilities.isLive ? null : player.positionMs,
@@ -932,8 +937,13 @@ const podcasts = withPodcasts
       if (placeFault === 'historical') {
         await command(players[0], 'pause', 'quiet');
         await command(players[0], 'next', 'play');
-        await pause(3500);
+        // Before that the change would pass as the late save of the player.
+        await untilPlace(
+          () => placeWatch!.wouldReport('admin', episode),
+          'the departure was not read',
+        );
       }
+      faultCheck = createFaultCheck(placeFault, episode);
       await publishJson(path, {
         mode: placeFault,
         user: users.find((u: Json) => u.username === 'admin').id,
@@ -946,15 +956,14 @@ const podcasts = withPodcasts
       if (placeFault !== 'historical') {
         await command(players[0], 'pause', 'quiet');
       }
-      await pause(2500);
-      const receipt = await Deno.readTextFile(`${path}.applied`).then(
-        JSON.parse,
-        () => null,
+      const applied = () =>
+        Deno.readTextFile(`${path}.applied`).then(JSON.parse, () => null);
+      await untilPlace(applied, 'no save was changed');
+      write('fault-applied', { ...await applied(), key: undefined });
+      await untilPlace(
+        () => !faultCheck!.missing().length,
+        () => `no alarm: ${faultCheck!.missing().join(', ')}`,
       );
-      if (!receipt) {
-        throw new Error(`Place qualification missed ${placeFault} pause save`);
-      }
-      write('fault-applied', { ...receipt, key: undefined });
       if (placeFault !== 'historical') {
         await command(players[0], 'play', 'play');
       } else {
@@ -966,6 +975,20 @@ const podcasts = withPodcasts
     },
   })
   : undefined;
+
+/** Waits while places are read once a second. */
+async function untilPlace(
+  reached: () => unknown,
+  missed: string | (() => string),
+) {
+  for (let left = 60; !await reached(); left--) {
+    if (!left) {
+      const why = typeof missed === 'string' ? missed : missed();
+      throw new Error(`Place qualification ${placeFault}: ${why}`);
+    }
+    await pause(500);
+  }
+}
 
 // --- What people do ------------------------------------------------------
 const anyPlayer = () => random.chance(0.7) ? players[0] : players[1];
@@ -1101,7 +1124,10 @@ const actions = {
     const after = await saved(id);
     const at = before.entries.indexOf(before.current ?? '');
     const expected = at < 0 ? [] : before.entries.slice(0, at + 1);
-    if (JSON.stringify(after.entries) !== JSON.stringify(expected)) {
+    if (
+      !before.isMixed && !after.isMixed &&
+      JSON.stringify(after.entries) !== JSON.stringify(expected)
+    ) {
       problem('data-loss:clear-next', { before, after, expected });
     }
     write('clear-next-checked', { id, before, after, expected });
@@ -1271,7 +1297,8 @@ async function readPlaces(allowRestart = false) {
   const ambiguous = placeWrites > 0 || version !== placeVersion;
   write('place-reading', { ...now, ambiguous });
   for (const finding of placeWatch.read(now, ambiguous)) {
-    problem(`place-${finding.rule}`, finding);
+    if (faultCheck?.isOwn(finding)) write('fault-alarm', finding);
+    else problem(`place-${finding.rule}`, finding);
   }
 }
 async function pollPlaces(allowRestart = false) {
@@ -1866,6 +1893,13 @@ async function calibration() {
       `Driver calibration missed a fault: ${JSON.stringify(detected)}`,
     );
   }
+  // A position which stands still is also not the one which is heard.
+  const others = new Set(detected).difference(
+    new Set([...expected, 'wrong-position']),
+  );
+  if (others.size) {
+    throw new Error(`Driver calibration raised also ${[...others].join(', ')}`);
+  }
   write('calibration-passed', { expected, detected });
   await pause(Math.max(0, until - Date.now()));
 }
@@ -1902,9 +1936,9 @@ async function scenarioPass() {
   await command(id, 'play', 'play', { entryId: chosen });
   const selected = await saved(id);
   if (
-    selected.current !== chosen ||
-    JSON.stringify(selected.entries) !==
-      JSON.stringify(first.items.map((item: Json) => item.entryId))
+    !selected.isMixed && (selected.current !== chosen ||
+      JSON.stringify(selected.entries) !==
+        JSON.stringify(first.items.map((item: Json) => item.entryId)))
   ) {
     problem('data-loss:chosen-entry', { chosen, selected });
   }

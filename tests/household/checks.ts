@@ -271,7 +271,25 @@ export type Saved = {
   volume: number;
   speakers: string[];
   references?: Pick<QueueItem, 'entryId' | 'reference'>[];
+  /** The player and its queue were never read at the same moment. */
+  isMixed?: boolean;
 };
+
+/** A player and its queue come from two requests, between which a song may end.
+ * Read again until both tell of the same moment, or say that they never did. */
+export async function readTogether<
+  P extends { queueVersion: number; current: { entryId: string } | null },
+  Q extends { version: number; currentEntryId: string | null },
+>(
+  read: () => Promise<[P, Q]>,
+): Promise<{ player: P; page: Q; isMixed: boolean }> {
+  for (let left = 4;; left--) {
+    const [player, page] = await read();
+    const isMixed = player.queueVersion !== page.version ||
+      (player.current?.entryId ?? null) !== page.currentEntryId;
+    if (!isMixed || !left) return { player, page, isMixed };
+  }
+}
 
 /** Occurrence identity and media identity are independent, including episodes. */
 export function savedEntries(
@@ -341,7 +359,7 @@ export function restartLosses(
   after: Saved[],
   elapsedMs: number,
   toleranceMs: number,
-  consumeCounts?: { comparisons: number; skipped: number },
+  consumeCounts?: { comparisons: number; skipped: number; mixed?: number },
 ): string[] {
   const lost: string[] = [];
   for (const old of before) {
@@ -365,6 +383,10 @@ export function restartLosses(
         'speakers',
       ] as const
     ) same(name);
+    if (old.isMixed || now.isMixed) {
+      if (consumeCounts?.mixed !== undefined) consumeCounts.mixed++;
+      continue;
+    }
     // Playback continues around the restart, so songs may have finished.
     const from = old.entries.indexOf(old.current ?? '');
     const moved = old.entries.indexOf(now.current ?? '');

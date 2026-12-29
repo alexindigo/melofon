@@ -4,6 +4,7 @@ import {
   claimPlaceFault,
   pauseFaultMatches,
   publishJson,
+  saveWithFault,
 } from './place-fault.ts';
 const root = Deno.env.get('HOUSEHOLD_APP_ROOT') ?? '/app';
 const logging = await import(`file://${root}/src/logging.ts`);
@@ -72,18 +73,19 @@ try {
             episode: player.current?.episode?.id ?? null,
           });
         });
-        if (fault) {
-          console.log(`PLACE FAULT ${fault.mode}`);
-          await publishJson(`${path}.applied`, {
-            ...fault,
-            key: undefined,
-            positionMs: row.positionMs,
-          });
-          if (fault.mode === 'drop') return row;
-          if (fault.mode === 'other') user = fault.other;
-          if (fault.mode === 'old') row = { ...row, positionMs: 0 };
-        }
-        return await save(user, episode, row);
+        if (!fault) return await save(user, episode, row);
+        console.log(`PLACE FAULT ${fault.mode}`);
+        return await saveWithFault(
+          fault,
+          { user, episode, row },
+          save,
+          () =>
+            publishJson(`${path}.applied`, {
+              ...fault,
+              key: undefined,
+              positionMs: row.positionMs,
+            }),
+        );
       };
       const read = store.catalog.identitySnapshot;
       store.catalog.identitySnapshot = async () => {

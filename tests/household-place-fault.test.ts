@@ -1,8 +1,10 @@
 import { assertEquals } from '@std/assert';
 import {
   claimPlaceFault,
+  createFaultCheck,
   pauseFaultMatches,
   publishJson,
+  saveWithFault,
 } from './household/place-fault.ts';
 
 const fault = {
@@ -98,4 +100,59 @@ Deno.test('place fault: a file appears under its name only when it is complete',
   });
   assertEquals(steps, ['write f.new', 'rename f.new f']);
   assertEquals([...files], [['f', JSON.stringify(fault)]]);
+});
+Deno.test('place fault: a receipt follows the save which it is about', async () => {
+  const run = async (mode: string, fails = false) => {
+    const steps: string[] = [];
+    const result = await saveWithFault(
+      { ...fault, mode },
+      { user: 'admin', episode: 'e', row: { positionMs: 8000 } },
+      (user, episode, row) => {
+        steps.push(`save ${user} ${episode} ${row.positionMs}`);
+        return fails
+          ? Promise.reject(new Error('disk is full'))
+          : Promise.resolve(row);
+      },
+      () => {
+        steps.push('receipt');
+        return Promise.resolve();
+      },
+    ).then((row) => row.positionMs, String);
+    return [...steps, result];
+  };
+  assertEquals(await run('drop'), ['receipt', 8000]);
+  assertEquals(await run('other'), ['save friend e 8000', 'receipt', 8000]);
+  assertEquals(await run('old'), ['save admin e 0', 'receipt', 0]);
+  for (
+    const [mode, save] of [['other', 'friend e 8000'], ['old', 'admin e 0']]
+  ) {
+    assertEquals(await run(mode, true), [
+      `save ${save}`,
+      'Error: disk is full',
+    ]);
+  }
+});
+Deno.test('place fault: each fault has its own alarms, once, and no other', () => {
+  const alarm = (rule: string, person: string, episode = 'e') => ({
+    rule,
+    person,
+    episode,
+  });
+  const own: Record<string, [string, string][]> = {
+    drop: [['pause', 'admin']],
+    other: [['nobody', 'friend'], ['pause', 'admin']],
+    old: [['pause', 'admin']],
+    historical: [['nobody', 'admin']],
+  };
+  for (const [mode, alarms] of Object.entries(own)) {
+    const check = createFaultCheck(mode, 'e');
+    assertEquals(check.missing(), alarms.map((of) => of.join(' ')), mode);
+    assertEquals(check.isOwn(alarm('restart', 'admin')), false);
+    for (const [rule, person] of alarms) {
+      assertEquals(check.isOwn(alarm(rule, person, 'f')), false);
+      assertEquals(check.isOwn(alarm(rule, person)), true, mode);
+      assertEquals(check.isOwn(alarm(rule, person)), false, 'only once');
+    }
+    assertEquals(check.missing(), []);
+  }
 });
