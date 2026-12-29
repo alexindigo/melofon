@@ -7,13 +7,14 @@ import { rowSets } from './row-sets.ts';
 
 /** New, changed and removed items, each once and in no particular order. */
 export interface CatalogChanges {
-  /** Songs with other facts, also when only the name of their album or the
-   * MusicBrainz ID of their artist is another. */
+  /** Songs which show something else, also when only their album has another
+   * name or their artist another MusicBrainz ID. */
   songs: string[];
-  /** Also albums of these songs, and albums with other cover files. */
+  /** Changed albums, the albums of these songs before and now, and albums with
+   * other cover files. */
   albums: string[];
-  /** Also the artists of these songs and albums, and those with other
-   * picture files. */
+  /** Changed artists, everyone credited in these songs and the artists of these
+   * albums before and now, and artists with other picture files. */
   artists: string[];
 }
 
@@ -109,9 +110,10 @@ export async function writePictures(
   );
 }
 
-const SNAPSHOTS = {
-  files: 'album_id, artist_id',
-  albums: 'name, album_artist_id',
+/** By table, what else has to be known of a row's earlier version. */
+const LINKS = {
+  files: 'album_id, artist_id, tag_details',
+  albums: 'name, folder_name, album_artist_id',
   artists: 'musicbrainz_id',
 };
 
@@ -121,7 +123,7 @@ export async function trackCatalogChanges(
   pictures: () => Promise<PictureSources>,
   change: () => Promise<void>,
 ): Promise<CatalogChanges> {
-  const tables = Object.entries(SNAPSHOTS);
+  const tables = Object.entries(LINKS);
   const before = await pictures();
   for (const [table, columns] of tables) {
     await q.run(
@@ -130,47 +132,60 @@ export async function trackCatalogChanges(
     );
   }
   await change();
-  for (const [table, columns] of tables) {
-    const both = columns.split(', ').map((column) =>
-      `earlier.${column} AS earlier_${column}, current.${column}`
-    );
+  for (const [table] of tables) {
     await q.run(
       `CREATE OR REPLACE TEMP TABLE changed_${table} AS
-      SELECT coalesce(current.id, earlier.id) AS id, ${both.join(', ')},
-        ${table === 'files' ? 'current.tag_details' : 'NULL'} AS tag_details
+      SELECT coalesce(current.id, earlier.id) AS id
       FROM earlier_${table} earlier
       FULL JOIN ${table} current ON current.id = earlier.id
       WHERE earlier.id IS NULL OR current.id IS NULL
         OR earlier.facts <> hash(current)`,
     );
   }
+  // An unchanged song shows something else when its album has another name, or
+  // its artist another ID. Then every link counts, the former ones too.
+  await q.run(`CREATE OR REPLACE TEMP TABLE touched_songs AS
+    WITH touched AS (
+      SELECT id FROM changed_files
+      UNION SELECT f.id FROM files f
+        JOIN albums al ON al.id = f.album_id
+        JOIN earlier_albums earlier ON earlier.id = al.id
+        WHERE (al.name, al.folder_name)
+          IS DISTINCT FROM (earlier.name, earlier.folder_name)
+      UNION SELECT f.id FROM files f
+        JOIN artists ar ON ar.id = f.artist_id
+        JOIN earlier_artists earlier ON earlier.id = ar.id
+        WHERE ar.musicbrainz_id IS DISTINCT FROM earlier.musicbrainz_id
+    )
+    SELECT id, album_id, artist_id, tag_details FROM files
+      WHERE id IN (SELECT id FROM touched)
+    UNION ALL SELECT id, album_id, artist_id, tag_details FROM earlier_files
+      WHERE id IN (SELECT id FROM touched)`);
+  await q.run(`CREATE OR REPLACE TEMP TABLE touched_albums AS
+    SELECT id FROM changed_albums
+    UNION SELECT album_id FROM touched_songs WHERE album_id IS NOT NULL`);
   const after = await pictures();
   const ids = async (sql: string) =>
     (await q.all<{ id: string }>(
       `SELECT DISTINCT id FROM (${sql}) WHERE id IS NOT NULL`,
     )).map((row) => row.id);
-  const songs = await ids(`SELECT id FROM changed_files
-    UNION ALL SELECT f.id FROM files f JOIN changed_albums al
-      ON al.id = f.album_id AND al.name IS DISTINCT FROM al.earlier_name
-    UNION ALL SELECT f.id FROM files f JOIN changed_artists ar
-      ON ar.id = f.artist_id
-      AND ar.musicbrainz_id IS DISTINCT FROM ar.earlier_musicbrainz_id`);
-  const albums = await ids(`SELECT id FROM changed_albums
-    UNION ALL SELECT unnest([album_id, earlier_album_id]) FROM changed_files`);
+  const songs = await ids('SELECT id FROM touched_songs');
+  const albums = await ids('SELECT id FROM touched_albums');
   const artists = await ids(`SELECT id FROM changed_artists
-    UNION ALL
-    SELECT unnest([album_artist_id, earlier_album_artist_id])
-    FROM changed_albums
-    UNION ALL SELECT unnest([artist_id, earlier_artist_id]) FROM changed_files
-    UNION ALL SELECT al.album_artist_id FROM albums al
-      JOIN changed_files f ON al.id IN (f.album_id, f.earlier_album_id)
+    UNION ALL SELECT artist_id FROM touched_songs
     UNION ALL SELECT json_extract_string(credit, '$.artist.id')
-      FROM changed_files, UNNEST(json_extract(tag_details, '$.credits[*]'))
-        AS c(credit)`);
+      FROM touched_songs, UNNEST(json_extract(tag_details, '$.credits[*]'))
+        AS c(credit)
+    UNION ALL SELECT album_artist_id FROM albums
+      WHERE id IN (SELECT id FROM touched_albums)
+    UNION ALL SELECT album_artist_id FROM earlier_albums
+      WHERE id IN (SELECT id FROM touched_albums)`);
   for (const [table] of tables) {
     await q.run(`DROP TABLE earlier_${table}`);
     await q.run(`DROP TABLE changed_${table}`);
   }
+  await q.run('DROP TABLE touched_songs');
+  await q.run('DROP TABLE touched_albums');
   const union = (found: string[], other: string[]) => [
     ...new Set([...found, ...other]),
   ];
