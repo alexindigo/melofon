@@ -83,11 +83,46 @@ export function createHolds(maxGapMs = 5_000) {
   };
 }
 
+/** Times during which the driver itself did not run, for example in a blocking
+ * write: whatever it waited for may have been ready long before. */
+export function createStandstills(limitMs = 1000) {
+  const found: { from: number; to: number }[] = [];
+  let last: number | undefined;
+  return {
+    /** The driver runs now. Call it often, and before judging a duration.
+     * Returns the standstill which has just ended, if there was one. */
+    seen(atMs: number) {
+      const gap = last !== undefined && atMs - last > limitMs
+        ? { from: last, to: atMs }
+        : undefined;
+      if (gap) found.push(gap);
+      last = Math.max(last ?? atMs, atMs);
+      return gap;
+    },
+    within: (from: number, to: number) =>
+      found.reduce(
+        (sum, gap) =>
+          sum + Math.max(0, Math.min(to, gap.to) - Math.max(from, gap.from)),
+        0,
+      ),
+    summary() {
+      const lengths = found.map(({ from, to }) => to - from);
+      return {
+        count: lengths.length,
+        totalMs: lengths.reduce((sum, length) => sum + length, 0),
+        longestMs: Math.max(0, ...lengths),
+      };
+    },
+  };
+}
+
 export type PlayerFacts = {
   state: 'starting' | 'playing' | 'paused' | 'stopped';
   positionMs: number;
   durationMs?: number;
   loopsCurrent?: boolean;
+  /** The crossfade which this entry can really use; episodes have none. */
+  crossfadeMs?: number;
   observedAtMs?: number;
   current: { entryId: string; code: number } | null;
   speakers: string[];
@@ -109,8 +144,20 @@ export function entryCanRepeat(
     repeat === 'all' && (isShuffleEnabled || entries === 1);
 }
 
+const LOOP_TOLERANCE_MS = 1500;
+
+/** The longest time which an entry sounds together with its successor. It may
+ * be shorter, down to nothing: the ending copy holds back only what it has not
+ * yet given out, and the next one gives only what is decoded in time. */
+export function longestOverlapMs(facts: PlayerFacts): number {
+  const { crossfadeMs = 0, durationMs = 0 } = facts;
+  return Math.max(0, Math.min(crossfadeMs, durationMs ?? 0));
+}
+
 /** Repeating the same occurrence keeps its entry ID but wraps the media clock.
- * Require the observed elapsed time to explain that wrap, not just a low value. */
+ * The next copy has already sounded during the overlap, so it goes on there and
+ * not at zero. Require the observed elapsed time to explain that wrap, not just
+ * a low value. */
 export function isNaturalRepeat(
   before: PlayerFacts,
   now: PlayerFacts,
@@ -122,10 +169,35 @@ export function isNaturalRepeat(
     before.observedAtMs === undefined || now.observedAtMs === undefined
   ) return false;
   const elapsed = now.observedAtMs - before.observedAtMs;
-  const continued = before.positionMs + elapsed;
-  return elapsed >= 0 && continued >= duration - 1500 &&
-    Math.abs(continued % duration - now.positionMs) <= 1500;
+  const sinceEnd = before.positionMs + elapsed - duration;
+  if (elapsed < 0 || sinceEnd < -LOOP_TOLERANCE_MS) return false;
+  const overlap = longestOverlapMs(now);
+  // A long gap between observations may hide more loops. Each lasts at least
+  // what its overlaps leave, and two of them never less than the entry.
+  for (
+    let hidden = 0;
+    hidden * (duration - overlap) <= sinceEnd + LOOP_TOLERANCE_MS &&
+    hidden <= 2 * sinceEnd / duration + 1;
+    hidden++
+  ) {
+    const headStart = now.positionMs - sinceEnd + hidden * duration;
+    if (
+      headStart >= -LOOP_TOLERANCE_MS &&
+      headStart <= (hidden + 1) * overlap + LOOP_TOLERANCE_MS
+    ) return true;
+  }
+  return false;
 }
+
+/** During an overlap the sample is a blend of two seconds and names neither.
+ * One second more covers the marks' whole seconds and late readings. */
+function mayOverlap(now: PlayerFacts): boolean {
+  const overlap = longestOverlapMs(now);
+  return overlap > 0 &&
+    now.positionMs >= (now.durationMs ?? 0) - overlap - 1000;
+}
+
+export type PositionCounts = { compared: number; skippedInOverlap: number };
 
 /** Conditions which are wrong if they last, with how long they may last. */
 export function playerConditions(input: {
@@ -137,6 +209,8 @@ export function playerConditions(input: {
   now: PlayerFacts;
   speakers: Map<string, SpeakerFacts>;
   crossfading: boolean;
+  /** How many readings of a speaker's second were compared, and how many not. */
+  counts?: PositionCounts;
 }): Map<string, number> {
   const { atMs, now, before } = input;
   const found = new Map<string, number>();
@@ -168,7 +242,10 @@ export function playerConditions(input: {
     if (heard.code !== now.current.code) {
       if (!input.crossfading) found.set(`wrong-song:${id}`, 15_000);
       else found.set(`wrong-song:${id}`, 30_000);
+    } else if (heard.code !== RADIO_CODE && mayOverlap(now)) {
+      if (input.counts) input.counts.skippedInOverlap++;
     } else if (heard.code !== RADIO_CODE) {
+      if (input.counts) input.counts.compared++;
       // The mark has already rendered on the receiver's measured clock.
       const ahead = heard.second * 1000 - now.positionMs;
       const tolerance = 3000 + (input.speakers.get(id)?.uncertaintyMs ?? 0);

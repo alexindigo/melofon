@@ -52,8 +52,9 @@ is mounted at `/household`; pass `--out=/household/<run>` to save evidence there
 Run only one session at a time.
 
 Qualification injects missing receiver observations, a held API position
-and a ten-second API position jump. These are intentional observation faults,
-not product corruption. It must emit `calibration-passed` with all three.
+and a ten-second API position jump, the jump once more with crossfade on.
+These are intentional observation faults, not product corruption. It must emit
+`calibration-passed` with all three.
 It uses a long marked song, takes approximately two minutes after setup,
 and does not start the random household session.
 
@@ -82,6 +83,16 @@ packet arrival. Browsers are separate headless Chromium processes and have
 muted physical output. Persistent-silence checks cannot rule out every short
 glitch. Trace and summary files retain alarms and intentional faults;
 never describe a nonzero run as a silent pass.
+
+While two copies overlap in a crossfade, the sample blends their marks and
+names no second. Such readings are not compared; `positionReadings` in the
+summary counts them beside the compared ones. A short looped song with a long
+crossfade overlaps all the time: there only the shown position's own course is
+checked, also where each loop goes on.
+
+`driverStandstills` counts the times when the driver itself did not run, for
+example in a blocking write of its trace. They are taken off answer times and
+are no finding about the server.
 
 `--podcasts` adds four offline, marked FLAC enclosures to the local RSS host.
 The deterministic pass subscribes and deletes a temporary subscription while

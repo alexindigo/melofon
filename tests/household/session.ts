@@ -3,12 +3,14 @@
 import {
   createHolds,
   createRandom,
+  createStandstills,
   diskExplains,
   entryCanRepeat,
   type Intent,
   persistentLosses,
   playerConditions,
   type PlayerFacts,
+  type PositionCounts,
   processGrowth,
   RADIO_CODE,
   type ResourceSample,
@@ -95,6 +97,14 @@ function write(kind: string, facts: Record<string, unknown> = {}) {
   const line = JSON.stringify({ at: new Date().toISOString(), kind, ...facts });
   trace.writeSync(new TextEncoder().encode(line + '\n'));
 }
+const standstills = createStandstills();
+/** The driver runs again: name the time during which it did not. */
+function awake() {
+  const now = Date.now(), gap = standstills.seen(now);
+  if (gap) write('driver-standstill', { ...gap, lastedMs: gap.to - gap.from });
+  return now;
+}
+setInterval(awake, 250);
 const problems = new Map<string, number>();
 let serious: string | undefined;
 function problem(name: string, facts: Record<string, unknown> = {}) {
@@ -374,7 +384,10 @@ async function api<T = Record<string, unknown>>(
       signal: AbortSignal.timeout(60_000),
     });
     const text = await response.text();
-    const took = Date.now() - started - (probe.stalledMs - stalled);
+    // The answer may have been here long before the driver could read it.
+    const ended = awake();
+    const took = ended - started - (probe.stalledMs - stalled) -
+      standstills.within(started, ended);
     if (method !== 'GET') {
       write('command', { method, path, body, status: response.status, took });
       const match = /^\/players\/([^/]+)\/(.+)$/.exec(path);
@@ -1253,6 +1266,7 @@ async function pollPlaces(allowRestart = false) {
 }
 const holds = createHolds();
 const last = new Map<string, PlayerFacts>();
+const positionCounts: PositionCounts = { compared: 0, skippedInOverlap: 0 };
 let qualificationFault: 'stuck' | 'jump' | undefined;
 let frozenPosition: number | undefined;
 let stalledSeen = 0;
@@ -1281,6 +1295,7 @@ async function observe() {
         ? { entryId: player.current.entryId, code: codeOf(player.current) }
         : null,
       speakers: player.speakers.map((row: Json) => row.id),
+      crossfadeMs: player.current?.kind === 'song' ? player.crossfadeMs : 0,
     };
     if (qualify && id === players[0]) {
       if (qualificationFault === 'stuck') {
@@ -1324,6 +1339,7 @@ async function observe() {
         now,
         speakers: facts,
         crossfading: player.crossfadeMs > 0,
+        counts: positionCounts,
       })
     ) {
       if (late && name.includes(':')) continue;
@@ -1808,6 +1824,22 @@ async function calibration() {
   qualificationFault = 'jump';
   await pause(2000);
   qualificationFault = undefined;
+  const jumpsBefore = problems.get('position-jump') ?? 0;
+  await api('PATCH', `/players/${players[0]}`, {
+    repeat: 'single',
+    crossfadeMs: 7000,
+  });
+  touch(players[0], 'play');
+  await pause(7000);
+  write('fault-injected', {
+    fault: 'API position jumps backward by ten seconds, with crossfade on',
+  });
+  qualificationFault = 'jump';
+  await pause(2000);
+  qualificationFault = undefined;
+  if ((problems.get('position-jump') ?? 0) <= jumpsBefore) {
+    throw new Error('Driver calibration missed the jump with crossfade on');
+  }
   const detected = [...problems.keys()];
   const expected = ['silent', 'position-stuck', 'position-jump'];
   if (!expected.every((name) => detected.includes(name))) {
@@ -1972,6 +2004,8 @@ try {
     requestedMinutes: minutes,
     actions: count,
     hostStalledMs: probe.stalledMs,
+    driverStandstills: standstills.summary(),
+    positionReadings: positionCounts,
     problems: Object.fromEntries(problems),
     growthPerHour: growth.length ? growth : 'not measured',
     serious,
