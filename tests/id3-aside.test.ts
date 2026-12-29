@@ -72,6 +72,10 @@ const odd: Record<string, [(3 | 4)[], StoredFrame[]]> = {
     ['TCOM', id3Text('One')],
     ['TCOM', id3Text('Two')],
   ]],
+  'the size of the file and recording dates': [[3, 4], [
+    ['TSIZ', id3Text('123456')],
+    ['TRDA', id3Text('4th to 7th of June')],
+  ]],
   'old volume tables': [[3, 4], [
     ['RVAD', latin1('\x03\x10\0\x10\0\x10')],
     ['EQUA', latin1('\x10\x80\x10\0\x10')],

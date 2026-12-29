@@ -3,6 +3,7 @@
 // writer itself, so a wrong "not plain" costs time and nothing more.
 import { Buffer } from 'node:buffer';
 import { unknownBytes } from './mp3-account.ts';
+import { accountForFlac, ordinaryComments } from './flac-account.ts';
 import { upgradeId3v22 } from './id3v22.ts';
 import { mp3Parts } from './mp3-parts.ts';
 import { type TagRefusal, TagWriteRefusedError } from './tag-refusal.ts';
@@ -178,6 +179,10 @@ export async function hasPlainTags(
   const head = await readAt(file, 0, Math.min(size, 12));
   const text = Buffer.from(head).toString('latin1');
   const tail = await readAt(file, Math.max(0, size - 512), Math.min(size, 512));
+  if (text.startsWith('fLaC')) {
+    const account = await accountForFlac(path, { sound: false });
+    if (!ordinaryComments(account)) return false;
+  }
   if (text.startsWith('fLaC') || text.startsWith('OggS')) {
     return plainEnd(tail, false) && values.every((value) => value !== '');
   }

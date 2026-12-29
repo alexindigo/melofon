@@ -378,6 +378,42 @@ export async function tagStructures(repeatAudio = 1): Promise<
     extension: 'flac',
     bytes: Buffer.concat([tag, flac]),
   };
+  // A long one, of which a trial needs only a part.
+  const metadata = (() => {
+    let at = 4;
+    for (let last = false; !last;) {
+      last = flac[at] >= 128;
+      at += 4 + flac.readUIntBE(at + 1, 3);
+    }
+    return at;
+  })();
+  const frames = flac.subarray(metadata);
+  result['long flac with ID3v2 in front'] = {
+    extension: 'flac',
+    bytes: Buffer.concat([
+      tag,
+      flac,
+      ...Array(Math.ceil(repeatAudio / 4)).fill(frames),
+    ]),
+  };
+  // Its last comment has no value, which TagLib drops.
+  const odd = (() => {
+    const list = Buffer.concat([
+      uint32(6),
+      latin1('ripper'),
+      uint32(2),
+      uint32(10),
+      latin1('TITLE=Song'),
+      uint32(4),
+      latin1('name'),
+    ]);
+    const head = Buffer.from([4 | 128, 0, 0, list.length]);
+    return Buffer.concat([flac.subarray(0, 42), head, list, frames]);
+  })();
+  result['flac with a comment without a value'] = {
+    extension: 'flac',
+    bytes: odd,
+  };
   result['flac with ID3v1 behind'] = {
     extension: 'flac',
     bytes: Buffer.concat([flac, legacyTrailer()]),
