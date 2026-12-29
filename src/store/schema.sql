@@ -583,7 +583,7 @@ ALTER TABLE lookup_jobs ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ;
 -- What lookups still have to look at. Written with the change that is the reason,
 -- removed with the jobs that follow from it, so a stop in between loses nothing.
 -- An empty plugin stands for every source. `scanned` tells that a scan has just
--- seen the item. A library waits until it is writable.
+-- read the song. A library waits until it is writable.
 CREATE SEQUENCE IF NOT EXISTS lookup_look_seq;
 CREATE TABLE IF NOT EXISTS lookup_looks (
   seq BIGINT DEFAULT nextval('lookup_look_seq'),

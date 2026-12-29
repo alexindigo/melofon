@@ -37,7 +37,7 @@ export interface Look {
   id: string;
   /** Empty stands for every source. */
   plugins: string[];
-  /** Only a scan asks for it, so its facts are fresh. */
+  /** For songs: only a scan asks which has read it, so its facts are fresh. */
   scanned: boolean;
 }
 /** What was read at once. Later additions are not part of it. */
@@ -110,14 +110,22 @@ async function insertJobs(
   return rows.map(({ id }) => id);
 }
 
+interface LookReason {
+  /** One source is asked, instead of every one. */
+  plugin?: string;
+  /** The table of the songs which a scan has just read. */
+  read?: string;
+}
+
 /** `selected` gives the ids as a query. */
 const look = (
   type: LookType,
   selected: string,
-  { plugin = '', scanned = false } = {},
+  { plugin = '', read }: LookReason = {},
 ) =>
   `INSERT INTO lookup_looks (entity_type, entity_id, plugin, scanned)
-  SELECT ${esc(type)}, id, ${esc(plugin)}, ${scanned}
+  SELECT ${esc(type)}, id, ${esc(plugin)},
+    ${read && type === 'song' ? `id IN (SELECT id FROM ${read})` : 'false'}
   FROM (${selected}) items(id)`;
 
 const olderThan = (cutoffMs: number) =>
@@ -163,7 +171,7 @@ export function createLookupsStore(engine: Engine) {
   async function lookAtIn(
     q: Queries,
     { songs = [], albums = [], artists = [] }: Partial<CatalogChanges>,
-    scanned = false,
+    read?: string,
   ): Promise<void> {
     for (
       const [type, ids] of [
@@ -171,11 +179,11 @@ export function createLookupsStore(engine: Engine) {
         ['artist', artists],
         ['song', songs],
       ] as const
-    ) if (ids.length) await q.run(look(type, idSet(ids), { scanned }));
+    ) if (ids.length) await q.run(look(type, idSet(ids), { read }));
   }
   async function lookAtAllIn(
     q: Queries,
-    reason: { plugin: string } | { scanned: true },
+    reason: LookReason,
   ): Promise<void> {
     for (
       const [type, table] of [
@@ -188,14 +196,13 @@ export function createLookupsStore(engine: Engine) {
   return {
     // Every reason to look at something is recorded in the slot of its cause.
     lookAtIn,
-    /** At the whole library, for one source or because all was scanned. */
+    /** At the whole library, also at songs which a scan could not read. */
     lookAtAllIn,
     /** At the songs in `table`, and at their albums and artists. */
     async lookAtScannedIn(q: Queries, table: string): Promise<void> {
       const albums = `SELECT DISTINCT album_id FROM ${table}
         WHERE album_id IS NOT NULL`;
-      const scanned = true;
-      await q.run(look('album', albums, { scanned }));
+      await q.run(look('album', albums));
       await q.run(look(
         'artist',
         `SELECT artist_id FROM ${table} WHERE artist_id IS NOT NULL
@@ -204,9 +211,8 @@ export function createLookupsStore(engine: Engine) {
         UNION SELECT json_extract_string(credit, '$.artist.id')
           FROM ${table}, UNNEST(json_extract(tag_details, '$.credits[*]'))
             AS c(credit)`,
-        { scanned },
       ));
-      await q.run(look('song', `SELECT id FROM ${table}`, { scanned }));
+      await q.run(look('song', `SELECT id FROM ${table}`, { read: table }));
     },
     /** At the albums of a library. */
     async lookAtLibraryIn(q: Queries, id: string): Promise<void> {

@@ -10,6 +10,7 @@ import { engineForTesting } from '../../src/store/engine.ts';
 import { openStore } from '../../src/store/index.ts';
 import { rawSql } from '../../src/store/testing.ts';
 import { eventually, lookupManifest, lookupPlugin } from './lookup.ts';
+import { bringBack } from './random-library.ts';
 import { tagged } from './tagged.ts';
 
 export const TYPES = [
@@ -205,7 +206,7 @@ export async function lookupLibrary() {
     async close() {
       await runner?.close();
       await store.close();
-      await Deno.chmod(root, 0o755);
+      await bringBack(dir);
       await Deno.remove(dir, { recursive: true });
     },
   };

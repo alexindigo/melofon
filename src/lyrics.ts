@@ -625,6 +625,19 @@ export function lyricsTagValue(entry: LyricsEntry) {
   };
 }
 
+/** Whether lyrics which a scan has seen can be among what could not be read. A
+ * drive which is away is no reason to look for all of its lyrics elsewhere. */
+export function mayStillHaveLyrics(
+  { path, hasLyrics, hasEmbeddedLyrics }: Pick<
+    SongFileFacts,
+    'path' | 'hasLyrics' | 'hasEmbeddedLyrics'
+  >,
+  unread: readonly string[],
+): boolean {
+  return hasLyrics &&
+    unread.some((other) => other !== path || hasEmbeddedLyrics);
+}
+
 /** Whether a file is still the one which was scanned. */
 export async function unchangedFile(
   { path, size, mtimeMs }: Pick<SongFileFacts, 'path' | 'size' | 'mtimeMs'>,
@@ -764,9 +777,17 @@ export function createLyrics(
         const embedded = afterScan && file.scanned && await unchangedFile(file)
           ? []
           : undefined;
-        if (!(await sources(file.path, embedded, false, limit)).length) {
-          without.push(file.id);
-        } else if (!file.hasLyrics) unrecorded.push(file.id);
+        const unread: string[] = [];
+        const found = await sources(
+          file.path,
+          embedded,
+          false,
+          limit,
+          (path) => unread.push(path),
+        );
+        if (found.length) {
+          if (!file.hasLyrics) unrecorded.push(file.id);
+        } else if (!mayStillHaveLyrics(file, unread)) without.push(file.id);
       }
       const open = await store.candidates.strongestOpenLyrics(without);
       for (const id of without) {
