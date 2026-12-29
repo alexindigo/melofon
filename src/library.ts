@@ -113,6 +113,8 @@ export interface Library extends
     albums?: readonly string[];
     artists?: readonly string[];
   }): Promise<PageCovers>;
+  /** The albums of these songs, each once. */
+  songAlbums(ids: readonly string[]): Promise<string[]>;
   /** A single song's own picture, before any album cover facts are needed. */
   songCover<T>(
     id: string,
@@ -459,6 +461,12 @@ export function createLibrary(
         store.candidates.strongestOpen('album', id, 'cover'),
       libraries: catalog.listLibraries,
     }),
+    async songAlbums(ids) {
+      const songs = await catalog.songCoverSources(ids);
+      return [
+        ...new Set([...songs.values()].flatMap((song) => song.albumId ?? [])),
+      ];
+    },
     async songCover(id, maxBytes, read) {
       const song = (await catalog.songCoverSources([id])).get(id);
       return song

@@ -832,11 +832,11 @@ Deno.test('API core artwork: songs which share an unseen cover read it once', as
   const t = await fixture({ background: false });
   try {
     const { artwork } = t.f.store;
-    const { put } = artwork;
+    const { putAll } = artwork;
     const stored: string[] = [];
-    artwork.put = (key, ...rest) => {
-      stored.push(key);
-      return put(key, ...rest);
+    artwork.putAll = (sources) => {
+      stored.push(...sources.map((source) => source.key));
+      return putAll(sources);
     };
     for (const name of ['two', 'three']) {
       await tagged(`${t.root}/music/Artist/Album/${name}.mp3`, {
