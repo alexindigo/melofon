@@ -198,6 +198,16 @@ export interface PublicationStatus {
   updatedAtMs: number | null;
 }
 
+/** How far an accepted cover got into the songs of its album. */
+export interface ProposalFiles {
+  songCount: number;
+  changedCount: number;
+  /** Songs that can't take it, each with a reason to show. */
+  refused: { songId: string; title: string; code: string; message: string }[];
+  /** Songs that could not be read or saved so far. */
+  waitingCount: number;
+}
+
 export interface Proposal {
   id: string;
   entityType: 'album' | 'song' | 'artist';
@@ -217,6 +227,15 @@ export interface Proposal {
   decidedAtMs: number | null;
   /** Absent on servers without proposal-publication-status. */
   publication?: PublicationStatus;
+  /** Absent on older servers, null when nothing was saved yet. */
+  files?: ProposalFiles | null;
+  /** Why the song's file can't take an open proposal, if that is known.
+   * Absent on servers without proposal-refusals. */
+  refusal?: { code: string; message: string } | null;
+  /** Songs that can't take an open album cover, as far as anybody knows. Only
+   * in the detail of one proposal, null when there are none.
+   * Absent on servers without proposal-refusals. */
+  forecast?: Pick<ProposalFiles, 'songCount' | 'refused'> | null;
 }
 
 export type TagField =

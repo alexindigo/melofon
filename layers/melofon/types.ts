@@ -49,10 +49,22 @@ export interface Proposal {
     attempts: number;
     updatedAtMs: number | null;
   };
+  files: {
+    songCount: number;
+    changedCount: number;
+    refused: { songId: string; title: string; code: string; message: string }[];
+    waitingCount: number;
+  } | null;
+  refusal: { code: string; message: string } | null;
+  /** Only where one proposal is viewed. */
+  forecast?: {
+    songCount: number;
+    refused: { songId: string; title: string; code: string; message: string }[];
+  } | null;
 }
-export type ProposalFilters = Partial<
-  Pick<Proposal, 'state' | 'kind' | 'entityType' | 'entityId'>
->;
+export type ProposalFilters =
+  & Partial<Pick<Proposal, 'state' | 'kind' | 'entityType' | 'entityId'>>
+  & { refused?: boolean };
 export type ArtworkRef = {
   kind: 'song' | 'album' | 'artist' | 'playlist' | 'podcast' | 'radio';
   id: string;
@@ -431,6 +443,7 @@ export interface HatContext {
     decisions: {
       page(options: PageWindow & ProposalFilters): Promise<PageRows<Proposal>>;
       get(id: string): Promise<Proposal>;
+      view(id: string): Promise<Proposal>;
       hasImage(proposal: Proposal): Promise<boolean>;
       openImage(proposal: Proposal): Promise<
         { file: Deno.FsFile; size: number; contentType: string } | null

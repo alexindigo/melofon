@@ -4,6 +4,7 @@ import {
   proposalFieldChecked,
   proposalFields,
   proposalSongHeading,
+  tagFixCanApply,
   tagFixCanDecide,
   tagFixChoiceLocked,
   tagFixState,
@@ -145,7 +146,8 @@ export function TagFixStatus(props: { id: string; review: Review }) {
         <p role='status'>{text()}</p>
       </Show>
       <SettingsError
-        message={row().proposal.publication?.error?.message ?? undefined}
+        message={row().proposal.refusal?.message ??
+          row().proposal.publication?.error?.message ?? undefined}
       />
       <SettingsError message={props.review.state.errors[props.id]} />
     </div>
@@ -165,7 +167,7 @@ export function TagFixActions(
       <div class='settings-action-row tag-fix-actions'>
         <Show
           when={props.showFieldToggle !== false &&
-            tagFixCanDecide(proposal()) &&
+            tagFixCanApply(proposal()) &&
             proposalFields(proposal()).length > 1}
         >
           <Button
@@ -179,7 +181,7 @@ export function TagFixActions(
             Choose fields
           </Button>
         </Show>
-        <Show when={props.review.enabled() && tagFixCanDecide(proposal())}>
+        <Show when={props.review.enabled() && tagFixCanApply(proposal())}>
           <Button
             variant='primary'
             disabled={disabled() ||

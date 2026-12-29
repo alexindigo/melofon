@@ -98,6 +98,7 @@ export interface EventFacts {
   podcast_failed: ErrorFacts;
   artwork_facts_failed: { sourceHash?: string } & ErrorFacts;
   proposal_image_probe_failed: { proposalId: string } & ErrorFacts;
+  proposal_check_failed: { proposalId: string } & ErrorFacts;
   hat_image_cleanup_failed: ErrorFacts;
   radio_artwork_unavailable: {
     station: string;
@@ -411,6 +412,12 @@ export const events: Record<EventId, EventDefinition> = {
     'decisions',
     'warn',
     'Proposal image availability could not be checked',
+    'proposalId error',
+  ),
+  proposal_check_failed: definition(
+    'decisions',
+    'warn',
+    'Whether a proposal can be saved could not be checked',
     'proposalId error',
   ),
   hat_image_cleanup_failed: definition(

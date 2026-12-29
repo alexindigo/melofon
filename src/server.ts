@@ -7,6 +7,8 @@ import { pathfinder } from '@pathfinder/pathfinder';
 import { loadConfig } from './config.ts';
 import { openStore } from './store/index.ts';
 import { seedFirstUser } from './users.ts';
+import { createProposalCheck } from './proposal-check.ts';
+import { createSaveCheck } from './save-check.ts';
 import { createScan } from './scan.ts';
 import { createAuthentication } from './authentication.ts';
 import { createLibraries } from './libraries.ts';
@@ -223,13 +225,24 @@ async function startServerRuntime(
     releaseCredentials: credentials.release,
   });
   await outputs.ready();
+  // Tries on private copies whether a file can take what is suggested for it.
+  const saveCheck = createSaveCheck({ store, dataDir: cfg.dataDir });
+  await saveCheck.start();
   const scan = createScan(store, media, {
+    saveCheck,
     notify,
     lyrics,
     state,
     last: await store.scan.last(),
   });
   own('scan', () => scan.close(), 10, scan.cancel);
+  const proposalCheck = createProposalCheck({ store, saveCheck, notify });
+  own(
+    'proposal check',
+    () => proposalCheck.close(),
+    10,
+    proposalCheck.cancel,
+  );
   const libraries = createLibraries(store, {
     dataDir: cfg.dataDir,
     scan,
@@ -559,7 +572,11 @@ async function startServerRuntime(
       : {}),
     settings,
     plugins: createPlugins(store, lookups, settings),
-    decisions: createDecisions(store, { dataDir: cfg.dataDir, notify }),
+    decisions: createDecisions(store, {
+      dataDir: cfg.dataDir,
+      notify,
+      check: proposalCheck,
+    }),
     preferences: createPreferences(store, state, notify),
     hats: createHatServices(store, () => hats!),
     hatData,
