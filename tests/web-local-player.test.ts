@@ -1309,6 +1309,80 @@ for (const kind of ['song', 'episode'] as const) {
   }
 }
 
+for (const boundary of ['HEAD', 'play'] as const) {
+  for (const leaving of ['hidden', 'closed'] as const) {
+    Deno.test(`startup desired position of a resumed episode is saved when the page is ${leaving}, held ${boundary}`, async () => {
+      const f = await localQueueFixture(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {},
+      );
+      try {
+        await startLocalEpisode(f);
+        f.samplePosition(5000);
+        await f.target.command('pause');
+        const before = f.progressWrites.length;
+        const head = f.holdHead();
+        const gate = boundary === 'play' ? f.holdPlay() : undefined;
+        const playing = f.target.command('play');
+        for (let i = 0; i < 12; i++) await settled();
+        f.clock.tick(150);
+        const request = await head;
+        if (gate) request.reply(undefined, { 'Accept-Ranges': 'bytes' });
+        for (let i = 0; i < 12; i++) await settled();
+        await f.target.seek(12750);
+        await f.target.seek(23750);
+        assertEquals(f.progressWrites.length, before);
+        const closing = leaving === 'closed' ? f.local.pageHide() : undefined;
+        if (!closing) f.local.pageHidden();
+        assertEquals(f.progressWrites.slice(before), [
+          { body: { positionMs: 23750 }, keepalive: true },
+        ]);
+        request.reply(undefined, { 'Accept-Ranges': 'bytes' });
+        gate?.resolve();
+        await playing;
+        await closing;
+        for (let i = 0; i < 12; i++) await settled();
+        // A hidden page plays on, at the sought place, and saves it once.
+        assertEquals(f.playing, leaving === 'hidden');
+        assertEquals(f.progressWrites.length, before + 1);
+        if (leaving === 'hidden') {
+          assertEquals(f.nativePosition, 23750);
+          f.samplePosition(25000);
+          f.local.pageHidden();
+          assertEquals(f.progressWrites.at(-1), {
+            body: { positionMs: 25000 },
+            keepalive: true,
+          });
+        }
+      } finally {
+        f.dispose();
+      }
+    });
+  }
+}
+
+Deno.test('startup desired position of a song is saved in the queue when the page closes', async () => {
+  const f = await localQueueFixture();
+  try {
+    const head = f.holdHead();
+    const playing = f.target.command('play');
+    for (let i = 0; i < 12; i++) await settled();
+    f.clock.tick(150);
+    const request = await head;
+    await f.target.seek(23750);
+    const closing = f.local.pageHide();
+    request.reply(undefined, { 'Accept-Ranges': 'bytes' });
+    await Promise.all([playing, closing]);
+    assertEquals(f.serverQueue.positionMs, 23750);
+    assertEquals(f.playing, false);
+  } finally {
+    f.dispose();
+  }
+});
+
 Deno.test('startup desired position saves the last seek of a resumed episode when Pause cancels the start', async () => {
   const f = await localQueueFixture(
     undefined,

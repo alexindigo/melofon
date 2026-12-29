@@ -11,7 +11,6 @@ interface Fact {
   readonly body: Body;
   readonly generation: number;
   readonly lifetime: AbortController;
-  readonly keepalive: boolean;
   floor: number;
   failed: boolean;
   acknowledged?: PodcastProgress;
@@ -28,6 +27,7 @@ interface Fact {
 interface Attempt {
   readonly fact: Fact;
   readonly keepalive: boolean;
+  readonly controller: AbortController;
   readonly completion: Promise<void>;
 }
 
@@ -35,6 +35,9 @@ export interface EpisodeProgressRun {
   playing(): void;
   pause(): void;
   seek(positionMs: number): void;
+  /** Sought, but the audio is still starting. Saved once it plays or the page
+   * is left, whichever comes first. */
+  sought(): void;
   takeover(): void;
   end(): void;
 }
@@ -78,10 +81,9 @@ export function createEpisodeProgress(ports: {
   >();
   let closed = false;
   let closeCompletion: Promise<void> | undefined;
-  let inflight: Fact | undefined;
   let current:
     | {
-      checkpoint(keepalive?: boolean, defer?: boolean): void;
+      checkpoint(defer?: boolean): void;
       manual(id: string): void;
     }
     | undefined;
@@ -255,13 +257,6 @@ export function createEpisodeProgress(ports: {
     const change = changes['podcast-progress'];
     if (change) revalidateRetained(change.ids);
   });
-  function reopen() {
-    if (!available() || !closed) return;
-    closed = false;
-    closeCompletion = undefined;
-    // Reconnect or private changes may have arrived while the page was closed.
-    revalidateRetained('*', true);
-  }
   function localPosition(fact: Fact, durationMs: number | null) {
     if (fact.place.isPlayed) return 0;
     const position = fact.place.positionMs;
@@ -271,15 +266,32 @@ export function createEpisodeProgress(ports: {
       ? 0
       : position;
   }
-  function submit(fact: Fact, keepalive = fact.keepalive): Promise<void> {
+  /** The server keeps the place which arrives last, and a page that is left
+   * cannot wait for its earlier request. Marks and places build on each other:
+   * a mark neither ends a request nor is ended. */
+  function endOlderSaves(fact: Fact) {
+    if (!('positionMs' in fact.body)) return;
+    for (const attempt of attempts) {
+      const older = attempt.fact;
+      if (older === fact || older.id !== fact.id) continue;
+      if (!('positionMs' in older.body)) continue;
+      attempt.controller.abort(
+        new DOMException('A newer place replaced this one', 'AbortError'),
+      );
+    }
+  }
+  function submit(fact: Fact, keepalive = false): Promise<void> {
     if (!applies(fact)) {
       retire(fact);
       return Promise.resolve();
     }
+    endOlderSaves(fact);
     const completion = Promise.withResolvers<void>();
+    const controller = new AbortController();
     const attempt: Attempt = {
       fact,
       keepalive,
+      controller,
       completion: completion.promise,
     };
     attempts.add(attempt);
@@ -291,7 +303,10 @@ export function createEpisodeProgress(ports: {
             method: 'PUT',
             body: fact.body,
             keepalive,
-            signal: fact.lifetime.signal,
+            signal: AbortSignal.any([
+              fact.lifetime.signal,
+              controller.signal,
+            ]),
             priority: 'background',
           },
         );
@@ -332,6 +347,7 @@ export function createEpisodeProgress(ports: {
       } finally {
         attempts.delete(attempt);
         completion.resolve();
+        drain();
       }
     }
     void deliver();
@@ -341,8 +357,9 @@ export function createEpisodeProgress(ports: {
     return !fact.failed && !fact.competing && !fact.acknowledged &&
       !validations.has(fact.id);
   }
+  /** One request at a time, so that saves arrive in their order. */
   function drain() {
-    if (!available() || inflight) return;
+    if (!available() || attempts.size) return;
     const fact = [...waiting.values()].find(eligible);
     if (!fact) return;
     waiting.delete(fact.id);
@@ -350,17 +367,42 @@ export function createEpisodeProgress(ports: {
       retire(fact);
       return drain();
     }
-    inflight = fact;
-    void submit(fact).finally(() => {
-      if (inflight !== fact) return;
-      inflight = undefined;
-      drain();
+    void submit(fact);
+  }
+  /** The page may not live on: send the newest fact of every episode now, next
+   * to unanswered requests. Only a closing page repeats an ordinary request,
+   * which would end with it. */
+  function leave(closing: boolean): Promise<void> {
+    current?.checkpoint(true);
+    const deliveries = [...latest.values()].filter(eligible).map((fact) => {
+      const pending = [...attempts].filter((attempt) =>
+        attempt.fact === fact && (attempt.keepalive || !closing)
+      );
+      if (!pending.length) {
+        waiting.delete(fact.id);
+        return submit(fact, true);
+      }
+      return Promise.all(pending.map((attempt) => attempt.completion));
     });
+    const completion = Promise.all(deliveries).then(() => {});
+    if (closing) {
+      closed = true;
+      closeCompletion = completion;
+      current = undefined;
+    }
+    return completion;
+  }
+  /** Ends what `leave` closed: the page came back, or sign-out failed. */
+  function reopen() {
+    if (!available() || !closed) return;
+    closed = false;
+    closeCompletion = undefined;
+    // Reconnect or private changes may have arrived while the page was closed.
+    revalidateRetained('*', true);
   }
   function capture(
     id: string,
     body: Body,
-    keepalive: boolean,
     defer: boolean,
     place?: Fact['place'],
     receipt?: Fact['receipt'],
@@ -370,7 +412,6 @@ export function createEpisodeProgress(ports: {
     const fact: Fact = {
       id,
       body,
-      keepalive,
       generation: ports.api.generation,
       lifetime,
       floor: Math.max(
@@ -420,7 +461,7 @@ export function createEpisodeProgress(ports: {
       ? { positionMs: body.positionMs, isPlayed: false }
       : { positionMs: previous.positionMs, isPlayed: body.isPlayed };
     const receipt = Promise.withResolvers<PodcastProgress>();
-    capture(episode.id, body, false, false, place, receipt);
+    capture(episode.id, body, false, place, receipt);
     // Replace this intent's old fact before checking other retained history.
     reopen();
     return receipt.promise;
@@ -482,13 +523,13 @@ export function createEpisodeProgress(ports: {
       return available() && !retired && current === run &&
         at === lifetime && generation === ports.api.generation;
     }
-    function checkpoint(keepalive = false, defer = false) {
+    function checkpoint(defer = false) {
       if (!owns() || (!playing && !sought)) return;
       const value = currentPosition();
       if (value === saved && !sought) return;
       saved = value;
       sought = false;
-      capture(episode.id, { positionMs: value }, keepalive, defer);
+      capture(episode.id, { positionMs: value }, defer);
     }
     function schedule() {
       cancelTimer?.();
@@ -512,8 +553,9 @@ export function createEpisodeProgress(ports: {
         if (!owns()) return;
         // Loading a paused transcode can round its offset. Restoration itself
         // is not new movement; later audible progress or explicit seek is.
-        if (!playing) saved = currentPosition();
+        if (!playing && !sought) saved = currentPosition();
         playing = true;
+        if (sought) checkpoint();
         schedule();
       },
       pause,
@@ -521,6 +563,9 @@ export function createEpisodeProgress(ports: {
         if (!owns()) return;
         sought = true;
         checkpoint();
+      },
+      sought() {
+        if (owns()) sought = true;
       },
       takeover() {
         if (!owns()) return;
@@ -532,7 +577,7 @@ export function createEpisodeProgress(ports: {
         if (!owns()) return;
         cancelTimer?.();
         cancelTimer = undefined;
-        capture(episode.id, { isPlayed: true }, false, false);
+        capture(episode.id, { isPlayed: true }, false);
         retired = true;
         current = undefined;
       },
@@ -559,18 +604,14 @@ export function createEpisodeProgress(ports: {
     validations.clear();
     closed = false;
     closeCompletion = undefined;
-    inflight = undefined;
   }
   function close(): Promise<void> {
     if (!available()) return Promise.resolve();
     if (closeCompletion) return closeCompletion;
-    current?.checkpoint(true, true);
-    current = undefined;
-    // Snapshot before cancellation: aborting a check is not freshness evidence.
-    const batch = [...latest.values()].filter(eligible);
-    closed = true;
+    // Before cancellation: aborting a check is not freshness evidence.
+    const completion = leave(true);
     for (const fact of latest.values()) {
-      if (!submitted(fact) && !batch.includes(fact)) {
+      if (!submitted(fact)) {
         settleReceipt(fact, {
           error: new DOMException('Session changed', 'AbortError'),
         });
@@ -585,16 +626,7 @@ export function createEpisodeProgress(ports: {
     cancelTimer?.();
     cancelTimer = undefined;
     waiting.clear();
-    const deliveries = batch.map((fact) => {
-      const pending = [...attempts].filter((attempt) =>
-        attempt.fact === fact && attempt.keepalive
-      );
-      return pending.length
-        ? Promise.all(pending.map((attempt) => attempt.completion))
-        : submit(fact, true);
-    });
-    closeCompletion = Promise.all(deliveries).then(() => {});
-    return closeCompletion;
+    return completion;
   }
   return {
     prepare,
@@ -602,8 +634,7 @@ export function createEpisodeProgress(ports: {
     mutate,
     observe,
     hidden() {
-      if (!available()) return;
-      current?.checkpoint(true);
+      if (available()) void leave(false);
     },
     close,
     reset,

@@ -262,6 +262,12 @@ export function createLocalPlayer(ports: {
     const duration = store.state.player?.durationMs;
     return Math.max(0, duration ? Math.min(duration, value) : value);
   }
+  /** The place to save. A seek during a start counts before the audio has it. */
+  function newestPosition(): number {
+    return startup && startup.revision !== startup.applied
+      ? seekPosition(startup.positionMs)
+      : position();
+  }
   function persist(
     critical = false,
     keepalive = false,
@@ -271,7 +277,7 @@ export function createLocalPlayer(ports: {
     const entry = active;
     const at = lifetime;
     const requested = intent;
-    const positionMs = position();
+    const positionMs = newestPosition();
     function savePosition() {
       const selection = saved.state;
       if (
@@ -740,9 +746,15 @@ export function createLocalPlayer(ports: {
         }
         if (owns()) {
           update({ state: 'playing' });
-          episodeRun ??= ports.progress.start(episode, position(), position);
+          if (!episodeRun) {
+            episodeRun = ports.progress.start(
+              episode,
+              position(),
+              newestPosition,
+            );
+            if (start.revision > 0) episodeRun.sought();
+          }
           episodeRun.playing();
-          if (start.revision > 0) episodeRun.seek(position());
         }
       } catch (error) {
         if (owns()) {
@@ -951,6 +963,7 @@ export function createLocalPlayer(ports: {
       // its caller would cancel the preparation signal that still owns it.
       startup.positionMs = request;
       startup.revision++;
+      if (alone?.source.kind === 'episode') episodeRun?.sought();
       return Promise.resolve();
     }
     return ordered(() => executeSeek(request));
