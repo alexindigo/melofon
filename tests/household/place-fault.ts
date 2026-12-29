@@ -1,4 +1,13 @@
-export const PLACE_FAULTS = ['drop', 'other', 'old', 'historical'];
+/** What the place watch has to report, as rule and person. A save which went to
+ * the friend changes a place which nobody touched, and is missing at the
+ * admin's paused player. */
+const ALARMS: Record<string, string[]> = {
+  drop: ['pause admin'],
+  other: ['nobody friend', 'pause admin'],
+  old: ['pause admin'],
+  historical: ['nobody admin'],
+};
+export const PLACE_FAULTS = Object.keys(ALARMS);
 export type PlaceFault = {
   mode: string;
   user: string;
@@ -49,4 +58,31 @@ export async function claimPlaceFault(
     throw error;
   });
   if (removed) return fault;
+}
+/** The save which claimed the fault. The receipt tells that its effect is there,
+ * which for a dropped save is that nothing happens. */
+export async function saveWithFault<R extends { positionMs: number }>(
+  fault: PlaceFault,
+  { user, episode, row }: { user: string; episode: string; row: R },
+  save: (user: string, episode: string, row: R) => Promise<R>,
+  receipt: () => Promise<void>,
+): Promise<R> {
+  const saved = fault.mode === 'drop' ? row : await save(
+    fault.mode === 'other' ? fault.other : user,
+    episode,
+    fault.mode === 'old' ? { ...row, positionMs: 0 } : row,
+  );
+  await receipt();
+  return saved;
+}
+
+/** A fault is only noticed if exactly its own alarms come, each once. */
+export function createFaultCheck(mode: string, episode: string) {
+  const missing = new Set(ALARMS[mode]);
+  return {
+    isOwn: (finding: { rule: string; person: string; episode: string }) =>
+      finding.episode === episode &&
+      missing.delete(`${finding.rule} ${finding.person}`),
+    missing: () => [...missing],
+  };
 }

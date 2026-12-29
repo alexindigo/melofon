@@ -15,6 +15,7 @@ import {
   type PlayerFacts,
   processGrowth,
   readMark,
+  readTogether,
   restartLosses,
   type Saved,
   savedEntries,
@@ -593,4 +594,53 @@ Deno.test('household: an answer is not slow while the driver itself stands still
     totalMs: 0,
     longestMs: 0,
   });
+});
+
+Deno.test('household: a player and its queue are read again until they belong together', async () => {
+  const player = (entryId: string | null, queueVersion: number) => ({
+    queueVersion,
+    current: entryId === null ? null : { entryId },
+  });
+  const page = (currentEntryId: string | null, version: number) => ({
+    version,
+    currentEntryId,
+  });
+  const read = async (
+    ...answers: [ReturnType<typeof player>, ReturnType<typeof page>][]
+  ) => {
+    let reads = 0;
+    const found = await readTogether(() =>
+      Promise.resolve(answers[Math.min(reads++, answers.length - 1)])
+    );
+    return [found.player.current?.entryId ?? null, found.isMixed, reads];
+  };
+  assertEquals(await read([player('2', 4), page('2', 4)]), ['2', false, 1]);
+  assertEquals(await read([player(null, 4), page(null, 4)]), [null, false, 1]);
+  // Entry 2 ended and was consumed between the two requests.
+  assertEquals(
+    await read([player('2', 4), page('3', 5)], [player('3', 5), page('3', 5)]),
+    ['3', false, 2],
+  );
+  // Without consume only the current entry changes.
+  assertEquals(
+    await read([player('2', 4), page('3', 4)], [player('3', 4), page('3', 4)]),
+    ['3', false, 2],
+  );
+  assertEquals(await read([player('2', 4), page('3', 5)]), ['2', true, 5]);
+});
+
+Deno.test('household: a mixed snapshot is a counted skip, a consistent one still shows a loss', () => {
+  const old = { ...saved, isConsumeEnabled: true };
+  const now = { ...old, entries: ['1', '3'], current: '2' };
+  const compare = (before: Saved, after: Saved) => {
+    const counts = { comparisons: 0, skipped: 0, mixed: 0 };
+    return [restartLosses([before], [after], 9000, 3000, counts), counts];
+  };
+  const skipped = { comparisons: 0, skipped: 0, mixed: 1 };
+  assertEquals(compare(old, { ...now, isMixed: true }), [[], skipped]);
+  assertEquals(compare({ ...old, isMixed: true }, now), [[], skipped]);
+  assertEquals(compare(old, now), [
+    ['player 1 consumed entries lost or reordered'],
+    { comparisons: 1, skipped: 0, mixed: 0 },
+  ]);
 });

@@ -231,3 +231,27 @@ Deno.test('place watch: a watch knows whether it compared anything at all', () =
   w.read(reading());
   assertEquals(w.compared() > 0, true);
 });
+
+Deno.test('place watch: a change which nobody made is only reported once the departure and its late save are over', () => {
+  // The change comes before the first, second or third reading after Next.
+  for (const [readings, reported] of [[0, false], [1, false], [2, true]]) {
+    const w = createPlaceWatch();
+    w.action({ person: 'admin', player: '1', kind: 'start' });
+    w.read(reading());
+    w.read(reading());
+    assertEquals(w.wouldReport('admin', 'e'), false, 'it plays there');
+    w.action({ person: 'admin', player: '1', kind: 'start' });
+    const left = reading();
+    left.players[0].episode = null;
+    for (let n = 0; n < Number(readings); n++) {
+      w.read(left, true);
+      assertEquals(w.read(left), []);
+    }
+    assertEquals(w.wouldReport('admin', 'e'), reported);
+    const changed = { ...left, places: reading(0).places };
+    assertEquals(
+      w.read(changed).map((finding) => finding.rule),
+      reported ? ['nobody'] : [],
+    );
+  }
+});
