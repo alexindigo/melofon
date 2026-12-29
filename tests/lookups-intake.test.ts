@@ -14,6 +14,7 @@ import {
 import { lookupLyrics } from './helpers/lyrics-lookup.ts';
 import { pictured } from './helpers/pictured.ts';
 import { queueClock } from './helpers/queue-clock.ts';
+import { scanWithRelease } from './helpers/released-catalog.ts';
 
 const DAY = 86400000;
 
@@ -882,5 +883,57 @@ lookupTest(
     await f.state.set('lyrics.maxBytes', '10');
     await f.scanned('quick');
     assertEquals(await f.asked(), ['album Anns', 'artist Ann', 'song Ann 1']);
+  },
+);
+
+/** How many items were ever put on the list. */
+async function listed(f: LookupLibrary): Promise<number> {
+  const [{ n }] = await rawSql(f.store).all<{ n: bigint | null }>(
+    `SELECT last_value AS n FROM duckdb_sequences()
+    WHERE sequence_name = 'lookup_look_seq'`,
+  );
+  return Number(n ?? 0);
+}
+
+lookupTest(
+  'what an older release scanned in between is asked about after the upgrade, by every source and once',
+  async (f) => {
+    await f.source('other');
+    await twoAlbums(f);
+    const pass = async () => {
+      await (await f.start()).afterScan();
+      await f.answered();
+    };
+    await f.stop();
+    await f.song('New/News/New 1.mp3');
+    await scanWithRelease(f.store);
+    await f.forget();
+    const before = await listed(f);
+    await pass();
+    const all = [...ANN, ...BOB, 'album News', 'artist New', 'song New 1'];
+    assertEquals(await f.asked(), all.sort());
+    assertEquals(await f.asked('other'), all);
+    assertEquals(await listed(f) - before, 2 * all.length);
+    await f.reopen();
+    // The number itself moves by one when the database is opened again.
+    const reopened = await listed(f);
+    await pass();
+    assertEquals(await listed(f), reopened, 'only once');
+  },
+);
+
+lookupTest(
+  'the first start after an older release puts everything on the list once, not twice',
+  async (f) => {
+    for (const track of [1, 2]) await f.song(`Ann/Anns/Ann ${track}.mp3`);
+    await scanWithRelease(f.store);
+    await f.source();
+    assertEquals(await listed(f), 0, 'the older release has no list');
+    await (await f.start()).afterScan();
+    await f.answered();
+    assertEquals(await f.asked(), ANN);
+    assertEquals(await listed(f), ANN.length);
+    await (await f.start()).afterScan();
+    assertEquals(await listed(f), ANN.length);
   },
 );
