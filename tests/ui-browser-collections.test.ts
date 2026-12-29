@@ -1545,10 +1545,15 @@ async function progressLocal(page: Browser) {
 }
 
 async function progressPlay(page: Browser, episode: Episode, offset: number) {
+  // While it loads, the audio already reports its start position as unpaused.
+  const starts = await page.evaluate<number>(
+    'window.progressAudioStarts.length',
+  );
   await click(page, `button[aria-label=${q(`Play ${episode.title}`)}]`);
   await page.poll(`(() => {
     const audio=document.querySelector('audio');
     return audio && !audio.paused && audio.currentTime > ${offset} &&
+      window.progressAudioStarts.length > ${starts} &&
       document.querySelector('.playback-title')?.textContent.includes(${
     q(episode.title)
   });

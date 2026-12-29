@@ -1,5 +1,6 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import {
+  browserCommand,
   type BrowserIngress,
   browserIngress,
   browserTestsIgnored,
@@ -235,5 +236,46 @@ Deno.test({
       );
     }
     await assertIngressStopped();
+  },
+});
+
+Deno.test({
+  name:
+    'a browser which does not exit fails its own test, but never hides the error of that test',
+  ignore,
+  async fn() {
+    const root = await Deno.makeTempDir({ prefix: 'melofon-browser-exit-' });
+    try {
+      const real = new TextDecoder().decode(
+        (await browserCommand('which', ['chromium'], { root })).stdout,
+      ).trim();
+      await Deno.writeTextFile(
+        `${root}/chromium`,
+        `#!/bin/sh\n${real} "$@"\nexec sleep 60\n`,
+        { mode: 0o755 },
+      );
+      const run = async (...args: string[]) => {
+        const { stdout, stderr } = await browserCommand('env', [
+          `PATH=${root}:${Deno.env.get('PATH')}`,
+          Deno.execPath(),
+          ...args,
+        ], { root, timeoutMs: 60_000 });
+        return new TextDecoder().decode(stdout) +
+          new TextDecoder().decode(stderr);
+      };
+      const options = ['--frozen', '--cached-only', '--no-check', '-A'];
+      const fixture = 'tests/fixtures/browser-exit.ts';
+      const output = await run('test', ...options, fixture);
+      assert(output.includes('FAILED | 1 passed | 2 failed'), output);
+      const errors = [...output.matchAll(/^error: (.*)$/gm)].map((m) => m[1]);
+      assertEquals(errors.slice(0, 2), [
+        'Error: Injected failure of the test',
+        'TimeoutError: Browser timeout waiting for Chromium to exit',
+      ]);
+      const session = await run('run', ...options, fixture, 'without-tests');
+      assert(session.includes('waiting for Chromium to exit'), session);
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
   },
 });
