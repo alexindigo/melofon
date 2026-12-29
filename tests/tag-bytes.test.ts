@@ -1,6 +1,11 @@
 import { assert, assertEquals } from '@std/assert';
 import { Buffer } from 'node:buffer';
-import { sameContents, sameFrames, unknownBytes } from '../src/mp3-account.ts';
+import {
+  rawId3Tag,
+  sameContents,
+  sameFrames,
+  unknownBytes,
+} from '../src/mp3-account.ts';
 import { TagWriteRefusedError } from '../src/tag-refusal.ts';
 import { type TagChange, writeTags } from '../src/tags.ts';
 import {
@@ -318,4 +323,48 @@ Deno.test('every byte: it says what nobody knows, and empty space is nothing', a
       assertEquals(await unknownBytes(path), expected);
     }
   });
+});
+
+Deno.test('every byte: an extended header that does not fit its tag is damage', async () => {
+  const tag = (version: number, ...body: number[]) =>
+    new Uint8Array([
+      73,
+      68,
+      51,
+      version,
+      0,
+      0x40,
+      0,
+      0,
+      0,
+      body.length,
+      ...body,
+    ]);
+  await inFolder(async (path) => {
+    for (
+      const bytes of [
+        tag(3),
+        tag(3, 0, 0),
+        tag(3, 0, 0, 0, 90),
+        tag(4),
+        tag(4, 0, 0),
+        tag(4, 0, 0, 0, 90),
+      ]
+    ) {
+      assertEquals(rawId3Tag(bytes), { tag: null, length: bytes.length });
+      const song = Buffer.concat([bytes, audio]);
+      for (const change of changes) {
+        assertEquals(await savesAll(path, song, [], change, `${bytes}`), false);
+      }
+    }
+  });
+  // One that fits is no frame and no unknown data.
+  const frames = id3Tag(3, [['TIT2', id3Text('One')]]).subarray(10);
+  const { tag: fits } = rawId3Tag(
+    tag(3, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, ...frames),
+  );
+  assertEquals([fits?.complete, fits?.frames.map(({ id }) => id)], [
+    true,
+    ['TIT2'],
+  ]);
 });

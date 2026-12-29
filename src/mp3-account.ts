@@ -35,9 +35,11 @@ export function rawId3Tag(
   const [idSize, headSize] = old ? [3, 6] : [4, 10];
   let at = 0;
   if (!old && bytes[5] & 0x40) {
+    if (body.length < 4) return { tag: null, length };
     at = version === 3
       ? 4 + Buffer.from(body).readUInt32BE(0)
       : body[0] * 2097152 + body[1] * 16384 + body[2] * 128 + body[3];
+    if (at > body.length) return { tag: null, length };
   }
   const frames: RawFrame[] = [];
   while (at < body.length && body[at] !== 0) {
