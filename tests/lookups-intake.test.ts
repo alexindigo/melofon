@@ -642,12 +642,20 @@ lookupTest(
     const [song] = await f.store.catalog.listSongs({ offset: 0, size: 1 });
     await runner.request({ type: 'song', id: song.id }, 'all');
     await f.answered();
-    assert((await f.asked('fixture', 'failed')).includes('song Ann 1'));
+    const failed = async () =>
+      (await rawSql(f.store).all<{ id: string }>(
+        `SELECT id FROM lookup_jobs
+        WHERE entity_id = '${song.id}' AND state = 'failed'`,
+      )).map(({ id }) => id);
+    const [first, ...others] = await failed();
+    assert(first && !others.length);
     await f.remove('Ann/Anns/Ann 1.lrc');
     time.advance(DAY);
     await runner.afterScan();
     await f.answered();
-    assert((await f.asked()).includes('song Ann 1'));
+    const again = await failed();
+    assertEquals(again.length, 1);
+    assert(again[0] !== first, 'it was asked again');
   },
 );
 
@@ -668,6 +676,62 @@ lookupTest(
     await f.scanned('quick', 'Ann/Anns');
     await f.scanned('full');
     assertEquals(await f.asked(), ['album Anns', 'artist Ann']);
+  },
+);
+
+lookupTest(
+  'a full scan is no word about songs which it could not read',
+  async (f) => {
+    const words = '[00:01.00]Words';
+    await f.song('Ann/Anns/Ann 1.mp3');
+    await f.write('Ann/Anns/Ann 1.lrc', words);
+    await f.song('Bob/Bobs/Bob 1.mp3');
+    await f.write('Bob/Bobs/Bob 1.lrc', words);
+    await f.source();
+    const runner = await f.start();
+    await f.scanned('full');
+    assert(!(await f.asked()).some((name) => name.startsWith('song')));
+    // One song is unreadable, and one folder is while it is scanned.
+    await Deno.chmod(`${f.root}/Ann/Anns/Ann 1.mp3`, 0);
+    await f.remove('Ann/Anns/Ann 1.lrc');
+    await Deno.chmod(`${f.root}/Bob/Bobs`, 0);
+    try {
+      await f.scan('full');
+    } finally {
+      await Deno.chmod(`${f.root}/Bob/Bobs`, 0o755);
+    }
+    await f.remove('Bob/Bobs/Bob 1.lrc');
+    await runner.afterScan();
+    await f.answered();
+    const asked = await f.asked();
+    assert(asked.includes('song Ann 1'), `${asked}`);
+    assert(asked.includes('song Bob 1'), `${asked}`);
+  },
+);
+
+lookupTest(
+  'lyrics are not looked for because their songs are out of reach',
+  async (f) => {
+    const words = { USLT: 'eng\0Words' };
+    await f.song('Ann/Anns/Ann 1.mp3', words);
+    await f.song('Bob/Bobs/Bob 1.mp3');
+    await f.write('Bob/Bobs/Bob 1.lrc', '[00:01.00]Words');
+    await f.song('Cat/Cats/Cat 1.mp3', words);
+    await f.source();
+    await f.start();
+    await f.scanned('full');
+    await f.forget();
+    const songs = async () =>
+      (await f.asked()).filter((name) => name.startsWith('song'));
+    await Deno.chmod(`${f.root}/Ann/Anns/Ann 1.mp3`, 0);
+    await Deno.chmod(`${f.root}/Bob/Bobs`, 0);
+    await f.scanned('full');
+    assertEquals(await songs(), []);
+    await Deno.chmod(`${f.root}/Bob/Bobs`, 0o755);
+    await Deno.rename(f.root, `${f.root} away`);
+    await f.scanned('full');
+    await Deno.rename(`${f.root} away`, f.root);
+    assertEquals(await songs(), []);
   },
 );
 

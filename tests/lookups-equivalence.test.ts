@@ -1,7 +1,7 @@
 import { assertEquals } from '@std/assert';
 import { createLibraries } from '../src/libraries.ts';
 import { parseManifest } from '../src/lookups/manifest.ts';
-import { lyricsCollectionHash } from '../src/lyrics.ts';
+import { createLyrics, lyricsCollectionHash } from '../src/lyrics.ts';
 import { rawSql } from '../src/store/testing.ts';
 import {
   type LookupLibrary,
@@ -12,10 +12,13 @@ import {
 import { lookupLyrics } from './helpers/lyrics-lookup.ts';
 import { queueClock } from './helpers/queue-clock.ts';
 import {
+  bringBack,
   exists,
   fileChanges,
+  filesIn,
   randomFrom,
   removeFiles,
+  toggleReach,
 } from './helpers/random-library.ts';
 import { wholeLibraryLookups } from './helpers/whole-library-lookups.ts';
 
@@ -122,9 +125,10 @@ for (const seed of [1, 2, 6]) {
       async 'other library on or off'() {
         const libraries = createLibraries(f.store);
         const known = await libraryAt(more);
-        await (known
-          ? libraries.remove(known.id)
-          : libraries.add('More', more));
+        if (known) await libraries.remove(known.id);
+        else if ((await Deno.stat(more)).mode! & 0o400) {
+          await libraries.add('More', more);
+        }
       },
       async 'move to the other library'() {
         const folder = files.folder();
@@ -163,11 +167,19 @@ for (const seed of [1, 2, 6]) {
       async 'read-only or not'() {
         await Deno.chmod(f.root, pick([0o755, 0o755, 0o555]));
       },
+      'folder in reach or not': () =>
+        toggleReach(`${f.root}/${files.folder()}`),
+      async 'song in reach or not'() {
+        const songs = await filesIn(f.root, '.mp3');
+        if (songs.length) await toggleReach(pick(songs));
+      },
+      'other library in reach or not': () => toggleReach(more),
       async restart() {
         if (random() < 0.5) await f.reopen();
         runner = await f.start(time.clock);
       },
       quick: () => f.scan('quick'),
+      full: () => f.scan('full'),
       'quick again': () => f.scan('quick'),
       'quick, one folder': () => scanFolder('quick'),
       'full, one folder': () => scanFolder('full'),
@@ -194,7 +206,7 @@ for (const seed of [1, 2, 6]) {
       }
       const steps = `seed ${seed}: ${log.join(', ')}`;
       // Everything can be asked and seen again. No full scan helps out.
-      await Deno.chmod(f.root, 0o755);
+      for (const root of roots) await bringBack(root);
       for (const { id } of SOURCES) {
         await f.state.set(`lookups.plugin.${id}.enabled`, 'true');
       }
@@ -227,6 +239,63 @@ for (const seed of [1, 2, 6]) {
         )
       ) await f.store.candidates.setState(id, 'rejected');
       await compare('without proposals');
+      // A full scan looks at everything again, but it can't read all of it.
+      const lyrics = createLyrics(f.store, f.state);
+      const embedded = new Set<string>();
+      for (const root of roots) {
+        for (const song of await filesIn(root, '.mp3')) {
+          const found = await lyrics.sources(song);
+          if (found.some(({ origin }) => origin === 'embedded')) {
+            embedded.add(song);
+          }
+          await Deno.writeTextFile(
+            song.replace(/mp3$/, 'lrc'),
+            '[00:01.00]Words',
+          );
+        }
+      }
+      await compare('with lyrics everywhere');
+      for (const root of roots) {
+        for (const song of await filesIn(root, '.mp3')) {
+          if (random() < 0.4) await toggleReach(song);
+        }
+      }
+      await toggleReach(`${f.root}/${files.folder()}`);
+      if (random() < 0.5) await toggleReach(more);
+      for (const root of roots) {
+        for (const path of await filesIn(root, '.lrc')) await Deno.remove(path);
+      }
+      await f.scan('full');
+      await runner.afterScan();
+      const paths = new Map(
+        (await f.store.catalog.listSongs({ offset: 0, size: 1000 })).map((
+          { id, path },
+        ) => [id, path]),
+      );
+      const readable = (read: Promise<unknown>) =>
+        read.then(() => true, () => false);
+      /** Whether nobody can tell now if the song still has lyrics. */
+      const unknown = async (path: string) =>
+        !await readable(
+          Deno.stat(`${path.slice(0, path.lastIndexOf('/'))}/.`),
+        ) ||
+        embedded.has(path) && !await readable(Deno.readFile(path));
+      const forgotten = [];
+      for (const job of (await reference(f)).difference(await asked(f))) {
+        const [, , id] = job.split(' ');
+        const path = paths.get(id);
+        // A picture is known to be there while its song has not changed.
+        const pictures = (await f.store.catalog.songFileFacts({ albums: [id] }))
+          .filter((song) => song.hasPicture);
+        if (!pictures.length && (!path || !await unknown(path))) {
+          forgotten.push(job);
+        }
+      }
+      assertEquals(
+        await named(f, forgotten),
+        [],
+        `forgotten out of reach, ${steps}`,
+      );
     } finally {
       await f.close();
     }

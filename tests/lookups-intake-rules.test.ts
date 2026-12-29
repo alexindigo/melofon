@@ -6,6 +6,7 @@ import {
   permitted,
 } from '../src/lookups/intake.ts';
 import { parseManifest } from '../src/lookups/manifest.ts';
+import { mayStillHaveLyrics } from '../src/lyrics.ts';
 import type {
   ArtistFacts,
   TrackFacts,
@@ -101,4 +102,17 @@ Deno.test('which earlier results of a source still count', () => {
     forgottenResults({ ...current, version: '1', owes: false }, current),
     'answers',
   );
+});
+
+Deno.test('known lyrics count as long as what may hold them cannot be read', () => {
+  const path = '/music/Album/song.mp3';
+  const beside = { path, hasLyrics: true, hasEmbeddedLyrics: false };
+  const embedded = { path, hasLyrics: true, hasEmbeddedLyrics: true };
+  const none = { path, hasLyrics: false, hasEmbeddedLyrics: false };
+  assertEquals(mayStillHaveLyrics(embedded, []), false);
+  assertEquals(mayStillHaveLyrics(embedded, [path]), true);
+  assertEquals(mayStillHaveLyrics(beside, [path]), false);
+  assertEquals(mayStillHaveLyrics(beside, ['/music/Album']), true);
+  assertEquals(mayStillHaveLyrics(beside, ['/music/Album/song.lrc']), true);
+  assertEquals(mayStillHaveLyrics(none, [path, '/music/Album']), false);
 });

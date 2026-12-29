@@ -2262,6 +2262,7 @@ export interface SongFileFacts {
   hasPicture: boolean;
   /** Embedded or beside the file. */
   hasLyrics: boolean;
+  hasEmbeddedLyrics: boolean;
   /** False for rows from before the scan kept these facts. */
   scanned: boolean;
 }
@@ -2549,7 +2550,7 @@ export function createCatalogStore(
   async function trackChanges(
     q: Queries,
     change: () => Promise<void>,
-    scanned: boolean,
+    read?: string,
   ) {
     let latest: PictureSources | undefined;
     const known = pictures?.revision === await catalogRevision(q)
@@ -2562,7 +2563,7 @@ export function createCatalogStore(
     await advanceCatalogRevision(q);
     const revision = await catalogRevision(q);
     q.afterCommit(() => pictures = { revision, sources: latest! });
-    await lookups?.lookAtIn(q, changes, scanned);
+    await lookups?.lookAtIn(q, changes, read);
     return changes;
   }
   return {
@@ -2667,6 +2668,8 @@ export function createCatalogStore(
           `SELECT id, album_id AS "albumId", path, size, mtime AS "mtimeMs",
             picture_hash IS NOT NULL AS "hasPicture",
             coalesce(has_lyrics, false) AS "hasLyrics",
+            coalesce(json_array_length(scan_facts, '$.embeddedLyrics'), 0) > 0
+              AS "hasEmbeddedLyrics",
             scan_facts IS NOT NULL AS scanned
           FROM files WHERE id IN (${idSet(songs)})
             OR album_id IN (${idSet(albums)}) ORDER BY id`,
@@ -2804,13 +2807,13 @@ export function createCatalogStore(
             if (snapshot.pictures && snapshot.coverage) {
               await writePictures(q, snapshot.pictures, snapshot.coverage);
             }
-          }, true);
+          }, staged.files);
           // Someone asked for a new look at all of it, not only at changes.
           if (snapshot.scanResult?.mode === 'full') {
             if (
               snapshot.coverage && snapshot.sources &&
               coversLibraries(snapshot.coverage, snapshot.sources)
-            ) await lookups?.lookAtAllIn(q, { scanned: true });
+            ) await lookups?.lookAtAllIn(q, { read: staged.files });
             else await lookups?.lookAtScannedIn(q, staged.files);
           }
           await dropStagedSongs(q, staged);
@@ -3009,7 +3012,7 @@ export function createCatalogStore(
                (SELECT DISTINCT album_id FROM files WHERE album_id IS NOT NULL)`,
           );
           await pruneArtists(q);
-        }, false);
+        });
         return true;
       });
     },

@@ -52,7 +52,8 @@ export async function wholeLibraryLookups(
     const facts = await albumFacts(store, id);
     if (!facts) continue;
     const owner = libraries.find((l) => l.id === facts.library.id)!;
-    if (!await libraryImagesWritable(owner)) continue;
+    // One which is away failed the whole pass. Now its albums wait for it.
+    if (!await libraryImagesWritable(owner).catch(() => false)) continue;
     if (await library.albumCoverPath(id)) continue;
     let embedded = false;
     for (const track of facts.tracks) {

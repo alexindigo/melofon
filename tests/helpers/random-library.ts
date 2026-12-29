@@ -29,6 +29,38 @@ export async function removeFiles(dir: string, name: RegExp): Promise<void> {
   }
 }
 
+/** Files with this extension below a folder, as far as it can be read. */
+export async function filesIn(dir: string, extension: string) {
+  const found: string[] = [];
+  try {
+    for await (const entry of Deno.readDir(dir)) {
+      const path = `${dir}/${entry.name}`;
+      if (entry.isDirectory) found.push(...await filesIn(path, extension));
+      else if (path.endsWith(extension)) found.push(path);
+    }
+  } catch (error) {
+    if (!(error instanceof Deno.errors.PermissionDenied)) throw error;
+  }
+  return found.sort();
+}
+
+/** Puts a file or folder out of reach, or back. */
+export async function toggleReach(path: string): Promise<void> {
+  if (!await exists(path)) return;
+  const { mode, isDirectory } = await Deno.stat(path);
+  const reachable = isDirectory ? 0o755 : 0o644;
+  await Deno.chmod(path, mode! & 0o400 ? 0 : reachable);
+}
+
+export async function bringBack(dir: string): Promise<void> {
+  await Deno.chmod(dir, 0o755);
+  for await (const entry of Deno.readDir(dir)) {
+    const path = `${dir}/${entry.name}`;
+    if (entry.isDirectory) await bringBack(path);
+    else if (entry.isFile) await Deno.chmod(path, 0o644);
+  }
+}
+
 /** ID3 frames for a song in this artist's folder. */
 export function randomTags(
   random: () => number,
