@@ -17,6 +17,9 @@ export interface ArtworkSource {
   signature: string;
   facts: ArtworkSourceFacts | null;
 }
+export interface KeyedArtworkSource extends ArtworkSource {
+  key: string;
+}
 
 export interface ArtworkReference {
   kind: 'song' | 'album' | 'artist' | 'playlist' | 'podcast' | 'radio';
@@ -123,18 +126,18 @@ export function createArtworkStore(engine: Engine) {
     async get(key: string): Promise<ArtworkSource | null> {
       return (await sources([key])).get(key) ?? null;
     },
-    put(
-      key: string,
-      signature: string,
-      facts: ArtworkSourceFacts | null,
-    ): Promise<void> {
+    /** Each key once. */
+    putAll(sources: readonly KeyedArtworkSource[]): Promise<void> {
+      if (sources.length === 0) return Promise.resolve();
       return engine.exclusive((q) =>
         q.run(
-          `INSERT INTO artwork_sources (source_key, signature, facts) VALUES (${
-            esc(key)
-          }, ${esc(signature)}, ${
-            facts === null ? 'NULL' : `${esc(JSON.stringify(facts))}::JSON`
-          })
+          `INSERT INTO artwork_sources (source_key, signature, facts) VALUES ${
+            sources.map(({ key, signature, facts }) =>
+              `(${esc(key)}, ${esc(signature)}, ${
+                facts === null ? 'NULL' : `${esc(JSON.stringify(facts))}::JSON`
+              })`
+            ).join(', ')
+          }
         ON CONFLICT (source_key) DO UPDATE SET signature = excluded.signature, facts = excluded.facts`,
         )
       );

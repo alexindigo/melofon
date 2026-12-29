@@ -189,6 +189,7 @@ export function createArtwork(library: Library, options: {
   }
   const setting = async (key: string) =>
     Number(await options.state?.getTyped(`artwork.${key}`) ?? defaults[key]);
+  const log = scopedLog('artwork');
   const cache = createArtworkCache(
     options.dataDir ? `${options.dataDir}/cache/images` : undefined,
   );
@@ -379,22 +380,20 @@ export function createArtwork(library: Library, options: {
     if (!username || !options.playlists) return 'unknown';
     const list = await options.playlists.get(username, id);
     if (!list) return 'unknown';
-    const albums = new Set<string>();
-    for (const id of list.trackIds) {
-      const song = await library.getSong(id);
-      if (song?.albumId) albums.add(song.albumId);
-    }
+    const albums = await library.songAlbums(list.trackIds);
     // Hash-based random sampling is stable for this revision (and across restarts).
-    const ranked = await Promise.all([...albums].map(async (albumId) => ({
+    const ranked = await Promise.all(albums.map(async (albumId) => ({
       id: albumId,
       rank: await imageHash(
         new TextEncoder().encode(`${id}:${list.changedAtMs}:${albumId}`),
       ),
     })));
     ranked.sort((a, b) => a.rank.localeCompare(b.rank));
+    const shown = ranked.slice(0, 4).map((album) => album.id);
+    const covers = await library.pageCovers({ albums: shown });
     const images: T[] = [];
-    for (const album of ranked.slice(0, 4)) {
-      const image = await resolve(album.id, maxBytes, reader);
+    for (const album of shown) {
+      const image = await resolve(album, maxBytes, reader, 'album', covers);
       if (
         image && image !== 'unknown' && withinPixels(image.facts, maxPixels)
       ) images.push(image);
@@ -591,6 +590,10 @@ export function createArtwork(library: Library, options: {
         ? await describeSource(source, rules)
         : source;
     }));
+    // Without them the pictures are only read once more.
+    await page.save().catch((error) =>
+      log.event('artwork_facts_failed', { error })
+    );
     const previews = await options.facts?.previews([
       ...new Set(
         found.flatMap((image) =>
@@ -718,7 +721,7 @@ export function createArtwork(library: Library, options: {
         'all',
       );
     },
-    log: scopedLog('artwork'),
+    log,
   });
   return {
     async cachedCover(ref) {
