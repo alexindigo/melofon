@@ -582,13 +582,15 @@ CREATE TABLE IF NOT EXISTS lookup_jobs (
 ALTER TABLE lookup_jobs ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ;
 -- What lookups still have to look at. Written with the change that is the reason,
 -- removed with the jobs that follow from it, so a stop in between loses nothing.
--- An empty plugin stands for every source. A library waits until it is writable.
+-- An empty plugin stands for every source. `scanned` tells that a scan has just
+-- seen the item. A library waits until it is writable.
 CREATE SEQUENCE IF NOT EXISTS lookup_look_seq;
 CREATE TABLE IF NOT EXISTS lookup_looks (
   seq BIGINT DEFAULT nextval('lookup_look_seq'),
   entity_type VARCHAR NOT NULL CHECK (entity_type IN ('album', 'song', 'artist', 'library')),
   entity_id VARCHAR NOT NULL,
-  plugin VARCHAR NOT NULL
+  plugin VARCHAR NOT NULL,
+  scanned BOOLEAN NOT NULL
 );
 -- Each source as it was when the whole library was last looked at for it.
 -- One which owes that look missed something while it could not work.

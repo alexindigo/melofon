@@ -330,8 +330,8 @@ export function createLookupIntake(options: {
         if (!batch.looks.length) break;
         const wanted = new Map<string, LookupHost[]>();
         const scanned = new Set<string>();
-        for (const { id, plugins } of batch.looks) {
-          if (plugins.every((plugin) => plugin === '')) scanned.add(id);
+        for (const { id, plugins, ...look } of batch.looks) {
+          if (look.scanned) scanned.add(id);
           const sources = working.filter((host) =>
             takes(host, type) &&
             (plugins.includes('') || plugins.includes(host.plugin.id))

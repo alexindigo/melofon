@@ -33,8 +33,8 @@ const SOURCES = Object.entries(MANIFESTS).map(([id, overrides]) => ({
   id,
   capabilities: parseManifest(sourceManifest(overrides), id).capabilities,
 }));
-const reference = (f: LookupLibrary) =>
-  wholeLibraryLookups(f.store, f.state, `${f.dir}/data`, SOURCES);
+const reference = (f: LookupLibrary, before?: string) =>
+  wholeLibraryLookups(f.store, f.state, `${f.dir}/data`, SOURCES, before);
 
 async function asked(f: LookupLibrary): Promise<Set<string>> {
   const rows = await rawSql(f.store).all<{ job: string }>(
@@ -156,8 +156,8 @@ for (const seed of [1, 2, 6]) {
           `lookups.plugin.${pick(SOURCES).id}.settings.failing`,
           pick(['', 'Ann,Title 1', 'First,Title 2']),
         ),
-      // Only down: how much more would fit now is found by the next full scan.
-      'less room for lyrics': () => f.state.set('lyrics.maxBytes', '20'),
+      'room for lyrics': () =>
+        f.state.set('lyrics.maxBytes', pick(['20', '1048576'])),
       'a day later': () => Promise.resolve(time.advance(86400000)),
       'answers expire': () => f.store.lookups.purgeFinished(Date.now() + 1000),
       async 'read-only or not'() {
@@ -174,7 +174,8 @@ for (const seed of [1, 2, 6]) {
     };
     const got = new Set<string>();
     const record = async () => {
-      for (const job of await reference(f)) everAsked.add(job);
+      // The first source may have found lyrics since the others were asked.
+      for (const job of await reference(f, 'one')) everAsked.add(job);
       for (const job of await asked(f)) got.add(job);
     };
     try {
@@ -208,17 +209,8 @@ for (const seed of [1, 2, 6]) {
           `forgotten ${when}, ${steps}`,
         );
         await record();
-        // Songs with lyrics from a source were missing them when it was asked.
-        const found = new Set(
-          (await rawSql(f.store).all<{ id: string }>(
-            `SELECT entity_id AS id FROM candidates WHERE source = 'one'`,
-          )).map(({ id }) => id),
-        );
-        const needless = [...got.difference(everAsked)].filter((job) =>
-          !found.has(job.split(' ')[2])
-        );
         assertEquals(
-          await named(f, needless),
+          await named(f, got.difference(everAsked)),
           [],
           `needless ${when}, ${steps}`,
         );

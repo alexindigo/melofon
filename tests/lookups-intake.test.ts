@@ -630,6 +630,48 @@ lookupTest(
 );
 
 lookupTest(
+  'a failure which is due again is not dropped on the word of an old scan',
+  async (f) => {
+    const time = queueClock();
+    await f.state.set('lookups.plugin.fixture.settings.failing', 'Ann');
+    await f.song('Ann/Anns/Ann 1.mp3');
+    await f.write('Ann/Anns/Ann 1.lrc', '[00:01.00]Words');
+    await f.source();
+    const runner = await f.start(time.clock);
+    await f.scanned('full');
+    const [song] = await f.store.catalog.listSongs({ offset: 0, size: 1 });
+    await runner.request({ type: 'song', id: song.id }, 'all');
+    await f.answered();
+    assert((await f.asked('fixture', 'failed')).includes('song Ann 1'));
+    await f.remove('Ann/Anns/Ann 1.lrc');
+    time.advance(DAY);
+    await runner.afterScan();
+    await f.answered();
+    assert((await f.asked()).includes('song Ann 1'));
+  },
+);
+
+lookupTest(
+  'lyrics which fit into a larger limit are not looked for',
+  async (f) => {
+    const setting = 'lookups.plugin.fixture.enabled';
+    await f.state.set('lyrics.maxBytes', '10');
+    await f.state.set(setting, 'false');
+    await f.song('Ann/Anns/Ann 1.mp3', { USLT: 'eng\0Words in the file' });
+    await f.source();
+    await f.start();
+    await f.scanned('full');
+    await f.state.set('lyrics.maxBytes', '1048576');
+    await f.state.set(setting, 'true');
+    await f.scanned('quick');
+    assertEquals(await f.asked(), ['album Anns', 'artist Ann']);
+    await f.scanned('quick', 'Ann/Anns');
+    await f.scanned('full');
+    assertEquals(await f.asked(), ['album Anns', 'artist Ann']);
+  },
+);
+
+lookupTest(
   'a source which fails while another one starts gets no jobs',
   async (f) => {
     await f.song('Ann/Anns/Ann 1.mp3');

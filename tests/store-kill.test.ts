@@ -386,7 +386,8 @@ Deno.test('numbered rows stay unique and in order after an upgrade and a kill', 
       for (const [table, [number, columns]] of Object.entries(tables)) {
         if (table === 'lookup_looks') {
           await rawSql(store).run(`INSERT INTO lookup_looks
-            (entity_type, entity_id, plugin) VALUES ('song', 'song', '')`);
+            (entity_type, entity_id, plugin, scanned)
+            VALUES ('song', 'song', '', true)`);
           continue;
         }
         await rawSql(store).run(

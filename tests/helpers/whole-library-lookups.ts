@@ -16,6 +16,8 @@ export async function wholeLibraryLookups(
   state: State,
   dataDir: string,
   sources: { id: string; capabilities: Capability[] }[],
+  /** As if this source had not found any lyrics yet. */
+  before?: string,
 ): Promise<Set<string>> {
   const library = createLibrary(store, undefined, { dataDir, state });
   const lyrics = createLyrics(store, state);
@@ -69,7 +71,18 @@ export async function wholeLibraryLookups(
     }
   }
   for (const { id } of await library.listSongs(all)) {
-    if ((await lyrics.bySongId(id)).length) continue;
+    if ((await lyrics.bySongId(id)).length) {
+      const path = await store.catalog.songPath(id);
+      const others = (await store.candidates.candidatesFor('song', id)).filter(
+        ({ kind, state, confidence, source }) =>
+          kind === 'lyrics' && state === 'open' && confidence === 'strong' &&
+          source !== before,
+      );
+      if (
+        before === undefined || others.length ||
+        (await lyrics.sources(path!)).length
+      ) continue;
+    }
     const facts = await referenceFacts(store, 'track', id);
     if (facts) await ask('track', 'song', facts);
   }

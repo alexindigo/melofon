@@ -2189,6 +2189,8 @@ export interface CatalogFile {
   scanFacts?: {
     pictures: Omit<LocalVersion, 'origin'>[];
     embeddedLyrics: LyricsSource[];
+    /** The limit under which they were read. Older rows don't tell. */
+    lyricsBytes?: number;
   };
   albumInput?: Omit<AlbumInput, 'songId'>;
   video?: VideoDetails;
@@ -2544,7 +2546,11 @@ export function createCatalogStore(
   /** The pictures after the last write, while the catalog is still the same. */
   let pictures: { revision: string; sources: PictureSources } | undefined;
   /** Runs a catalog write, and leaves its changes to the lookups. */
-  async function trackChanges(q: Queries, change: () => Promise<void>) {
+  async function trackChanges(
+    q: Queries,
+    change: () => Promise<void>,
+    scanned: boolean,
+  ) {
     let latest: PictureSources | undefined;
     const known = pictures?.revision === await catalogRevision(q)
       ? pictures.sources
@@ -2556,7 +2562,7 @@ export function createCatalogStore(
     await advanceCatalogRevision(q);
     const revision = await catalogRevision(q);
     q.afterCommit(() => pictures = { revision, sources: latest! });
-    await lookups?.lookAtIn(q, changes);
+    await lookups?.lookAtIn(q, changes, scanned);
     return changes;
   }
   return {
@@ -2798,13 +2804,13 @@ export function createCatalogStore(
             if (snapshot.pictures && snapshot.coverage) {
               await writePictures(q, snapshot.pictures, snapshot.coverage);
             }
-          });
+          }, true);
           // Someone asked for a new look at all of it, not only at changes.
           if (snapshot.scanResult?.mode === 'full') {
             if (
               snapshot.coverage && snapshot.sources &&
               coversLibraries(snapshot.coverage, snapshot.sources)
-            ) await lookups?.lookAtAllIn(q);
+            ) await lookups?.lookAtAllIn(q, { scanned: true });
             else await lookups?.lookAtScannedIn(q, staged.files);
           }
           await dropStagedSongs(q, staged);
@@ -3003,7 +3009,7 @@ export function createCatalogStore(
                (SELECT DISTINCT album_id FROM files WHERE album_id IS NOT NULL)`,
           );
           await pruneArtists(q);
-        });
+        }, false);
         return true;
       });
     },

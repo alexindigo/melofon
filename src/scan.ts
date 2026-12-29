@@ -138,6 +138,28 @@ export function scanFileFactsReusable(
     statKey(old.stat) === key;
 }
 
+type ScanFacts = NonNullable<FileIn['scanFacts']>;
+
+/** What a scan keeps of the lyrics it found for a file. */
+export function lyricsFacts(
+  found: LyricsSource[],
+  lyricsBytes: number,
+): Pick<ScanFacts, 'embeddedLyrics' | 'lyricsBytes'> {
+  return {
+    embeddedLyrics: found.filter(({ origin }) => origin === 'embedded'),
+    lyricsBytes,
+  };
+}
+
+/** Embedded lyrics read before, unless another limit decides now which of them
+ * are read at all. */
+export function reusableLyrics(
+  { embeddedLyrics, lyricsBytes }: ScanFacts,
+  limit: number,
+): LyricsSource[] | undefined {
+  return (lyricsBytes ?? limit) === limit ? embeddedLyrics : undefined;
+}
+
 /** Only successful acquisition for the complete current signature is reusable. */
 export function fingerprintCacheHit(
   stat: FileStat,
@@ -531,7 +553,14 @@ export async function scanLibrary(
             }
             // File tags/probes are cached; sidecars and directory pictures are
             // independent filesystem inputs and must still be observed.
-            await observeLyrics(file, old, old!.scanFacts!.embeddedLyrics);
+            const embedded = reusableLyrics(old!.scanFacts!, lyricsLimit);
+            const localLyrics = await observeLyrics(file, old, embedded);
+            if (!embedded) {
+              file.scanFacts = {
+                ...old!.scanFacts!,
+                ...lyricsFacts(localLyrics, lyricsLimit),
+              };
+            }
             embeddedPictures.set(file, old!.scanFacts!.pictures);
             albumInputs.set(file, file.albumInput!);
             files.push(file);
@@ -674,7 +703,7 @@ export async function scanLibrary(
           const localLyrics = await observeLyrics(file, old);
           file.scanFacts = {
             pictures,
-            embeddedLyrics: localLyrics.filter((s) => s.origin === 'embedded'),
+            ...lyricsFacts(localLyrics, lyricsLimit),
           };
           embeddedPictures.set(file, pictures);
           albumInputs.set(file, {

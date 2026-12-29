@@ -121,7 +121,7 @@ Deno.test('finish failure retains error; a new job can be queued on request at o
     });
     await store.lookups.retryFailures(Date.now() + 1000);
     assertEquals((await store.lookups.looks('album', 10)).looks, [
-      { id: input().entityId, plugins: [''] },
+      { id: input().entityId, plugins: [''], scanned: false },
     ]);
     assertEquals((await store.lookups.enqueue([input()])).length, 1);
   });

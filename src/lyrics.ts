@@ -747,8 +747,8 @@ export function createLyrics(
       return path === null ? [] : await selected(id, path, vocalLayers);
     },
     /** Which of these songs `bySongId` has nothing for. Right after a scan its
-     * word is enough for songs with lyrics, and of the others only files are
-     * read which changed since. */
+     * word is enough for songs with lyrics, and of the others only those files
+     * are read which changed since. */
     async missing(
       ids: readonly string[],
       afterScan = false,
@@ -761,10 +761,9 @@ export function createLyrics(
       const without = [];
       for (const file of await store.catalog.songFileFacts({ songs: ids })) {
         if (file.hasLyrics && afterScan) continue;
-        const embedded =
-          !file.hasLyrics && file.scanned && await unchangedFile(file)
-            ? []
-            : undefined;
+        const embedded = afterScan && file.scanned && await unchangedFile(file)
+          ? []
+          : undefined;
         if (!(await sources(file.path, embedded, false, limit)).length) {
           without.push(file.id);
         } else if (!file.hasLyrics) unrecorded.push(file.id);

@@ -37,6 +37,8 @@ export interface Look {
   id: string;
   /** Empty stands for every source. */
   plugins: string[];
+  /** Only a scan asks for it, so its facts are fresh. */
+  scanned: boolean;
 }
 /** What was read at once. Later additions are not part of it. */
 export interface LookBatch {
@@ -109,9 +111,14 @@ async function insertJobs(
 }
 
 /** `selected` gives the ids as a query. */
-const look = (type: LookType, selected: string, plugin = '') =>
-  `INSERT INTO lookup_looks (entity_type, entity_id, plugin)
-  SELECT ${esc(type)}, id, ${esc(plugin)} FROM (${selected}) items(id)`;
+const look = (
+  type: LookType,
+  selected: string,
+  { plugin = '', scanned = false } = {},
+) =>
+  `INSERT INTO lookup_looks (entity_type, entity_id, plugin, scanned)
+  SELECT ${esc(type)}, id, ${esc(plugin)}, ${scanned}
+  FROM (${selected}) items(id)`;
 
 const olderThan = (cutoffMs: number) =>
   `finished_at < to_timestamp(${cutoffMs} / 1000.0)`;
@@ -119,9 +126,11 @@ const olderThan = (cutoffMs: number) =>
 /** Whatever a removed job was about may still be missing. */
 async function removeLookups(q: Queries, where: string): Promise<void> {
   const lookups = `plugin <> ${esc(PUBLISHER)} AND (${where})`;
-  await q.run(`INSERT INTO lookup_looks (entity_type, entity_id, plugin)
-    SELECT DISTINCT entity_type, entity_id, '' FROM lookup_jobs
-    WHERE ${lookups}`);
+  await q.run(
+    `INSERT INTO lookup_looks (entity_type, entity_id, plugin, scanned)
+    SELECT DISTINCT entity_type, entity_id, '', false FROM lookup_jobs
+    WHERE ${lookups}`,
+  );
   await q.run(`DELETE FROM lookup_jobs WHERE ${lookups}`);
 }
 
@@ -154,6 +163,7 @@ export function createLookupsStore(engine: Engine) {
   async function lookAtIn(
     q: Queries,
     { songs = [], albums = [], artists = [] }: Partial<CatalogChanges>,
+    scanned = false,
   ): Promise<void> {
     for (
       const [type, ids] of [
@@ -161,23 +171,31 @@ export function createLookupsStore(engine: Engine) {
         ['artist', artists],
         ['song', songs],
       ] as const
-    ) if (ids.length) await q.run(look(type, idSet(ids)));
+    ) if (ids.length) await q.run(look(type, idSet(ids), { scanned }));
   }
-  async function lookAtAllIn(q: Queries, plugin = ''): Promise<void> {
-    await q.run(look('album', 'SELECT id FROM albums ORDER BY id', plugin));
-    await q.run(look('artist', 'SELECT id FROM artists ORDER BY id', plugin));
-    await q.run(look('song', 'SELECT id FROM files ORDER BY id', plugin));
+  async function lookAtAllIn(
+    q: Queries,
+    reason: { plugin: string } | { scanned: true },
+  ): Promise<void> {
+    for (
+      const [type, table] of [
+        ['album', 'albums'],
+        ['artist', 'artists'],
+        ['song', 'files'],
+      ] as const
+    ) await q.run(look(type, `SELECT id FROM ${table} ORDER BY id`, reason));
   }
   return {
     // Every reason to look at something is recorded in the slot of its cause.
     lookAtIn,
-    /** At the whole library, for every source or for one. */
+    /** At the whole library, for one source or because all was scanned. */
     lookAtAllIn,
     /** At the songs in `table`, and at their albums and artists. */
     async lookAtScannedIn(q: Queries, table: string): Promise<void> {
       const albums = `SELECT DISTINCT album_id FROM ${table}
         WHERE album_id IS NOT NULL`;
-      await q.run(look('album', albums));
+      const scanned = true;
+      await q.run(look('album', albums, { scanned }));
       await q.run(look(
         'artist',
         `SELECT artist_id FROM ${table} WHERE artist_id IS NOT NULL
@@ -186,8 +204,9 @@ export function createLookupsStore(engine: Engine) {
         UNION SELECT json_extract_string(credit, '$.artist.id')
           FROM ${table}, UNNEST(json_extract(tag_details, '$.credits[*]'))
             AS c(credit)`,
+        { scanned },
       ));
-      await q.run(look('song', `SELECT id FROM ${table}`));
+      await q.run(look('song', `SELECT id FROM ${table}`, { scanned }));
     },
     /** At the albums of a library. */
     async lookAtLibraryIn(q: Queries, id: string): Promise<void> {
@@ -200,13 +219,13 @@ export function createLookupsStore(engine: Engine) {
       return engine.exclusive(async (q) => {
         const rows = await q.all<Look & { last: number }>(
           `SELECT entity_id AS id, list(DISTINCT plugin) AS plugins,
-            max(seq) AS last
+            bool_and(scanned) AS scanned, max(seq) AS last
           FROM lookup_looks WHERE entity_type = ${esc(type)}
           GROUP BY entity_id ORDER BY min(seq) LIMIT ${limit}`,
         );
         return {
           type,
-          looks: rows.map(({ id, plugins }) => ({ id, plugins })),
+          looks: rows.map(({ last: _, ...look }) => look),
           upTo: Math.max(0, ...rows.map((row) => row.last)),
         };
       });
@@ -287,7 +306,7 @@ export function createLookupsStore(engine: Engine) {
           ON CONFLICT (plugin) DO UPDATE SET version = excluded.version,
             configuration = excluded.configuration, owes = false`,
         );
-        await lookAtAllIn(q, plugin);
+        await lookAtAllIn(q, { plugin });
       });
     },
     /** These sources miss what is looked at from now on. */

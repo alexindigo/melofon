@@ -1,7 +1,12 @@
 import { assertEquals } from '@std/assert';
 import { createLibraries } from '../src/libraries.ts';
 import { coversLibraries } from '../src/scan-scope.ts';
-import { type CatalogPublication, createScan } from '../src/scan.ts';
+import {
+  type CatalogPublication,
+  createScan,
+  lyricsFacts,
+  reusableLyrics,
+} from '../src/scan.ts';
 import { changedKeys, pictureKeys } from '../src/store/catalog-changes.ts';
 import { openStore } from '../src/store/index.ts';
 import { tagged } from './helpers/tagged.ts';
@@ -22,6 +27,22 @@ Deno.test('the pictures of an item are those in its folders, in their order', ()
     ),
     new Map([['both', '["2","3","1"]'], ['one', '["1"]']]),
   );
+});
+
+Deno.test('embedded lyrics are read again only under another limit', () => {
+  const entry = { language: 'eng', synced: false, lines: [{ text: 'Words' }] };
+  const embedded = { origin: 'embedded', entry };
+  const facts = {
+    pictures: [],
+    ...lyricsFacts([embedded, { origin: '/music/song.lrc', entry }], 100),
+  };
+  assertEquals(facts.embeddedLyrics, [embedded]);
+  assertEquals(reusableLyrics(facts, 100), [embedded]);
+  assertEquals(reusableLyrics(facts, 10), undefined);
+  assertEquals(reusableLyrics(facts, 1000), undefined);
+  // Rows from before the limit was kept.
+  const older = { pictures: [], embeddedLyrics: [embedded] };
+  assertEquals(reusableLyrics(older, 10), [embedded]);
 });
 
 Deno.test('a scan is meant for every library only without a folder or library left out', () => {
