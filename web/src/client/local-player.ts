@@ -173,6 +173,8 @@ export function createLocalPlayer(ports: {
   type Startup = {
     positionMs: number;
     revision: number;
+    /** The revision which the audio already has. */
+    applied: number;
     owns(): boolean;
   };
   let startup: Startup | undefined;
@@ -301,10 +303,19 @@ export function createLocalPlayer(ports: {
       void reporter.report(active.songId, state, position);
     }
   }
+  /** A canceled start leaves the player at the place which was sought last. */
+  function endStartup() {
+    const start = startup;
+    startup = undefined;
+    if (!start || start.revision === start.applied) return;
+    positionStream(seekPosition(start.positionMs));
+    update({ positionMs: position() });
+    if (alone?.source.kind === 'episode') episodeRun?.seek(position());
+  }
   function cancelRead() {
     operation?.abort();
     operation = undefined;
-    startup = undefined;
+    endStartup();
     preparation?.abort();
     preparation = undefined;
   }
@@ -314,11 +325,11 @@ export function createLocalPlayer(ports: {
     cancelSave = undefined;
   }
   function stop(keepalive = false, preserveEpisode = false) {
+    cancelOperation();
     if (!preserveEpisode) {
       episodeRun?.takeover();
       episodeRun = undefined;
     }
-    cancelOperation();
     const at = position();
     audio.clear();
     media = undefined;
@@ -471,10 +482,9 @@ export function createLocalPlayer(ports: {
     else audio.seek(target);
   }
   async function playStartup(start: Startup, load: boolean) {
-    let applied = -1;
     while (start.owns()) {
       const revision = start.revision;
-      if (load || (revision > 0 && revision !== applied)) {
+      if (load || revision !== start.applied) {
         const duration = store.state.player?.durationMs;
         const target = revision === 0 && duration &&
             start.positionMs >= duration
@@ -484,7 +494,7 @@ export function createLocalPlayer(ports: {
         update({ positionMs: position() });
       }
       load = false;
-      applied = revision;
+      start.applied = revision;
       await audio.play();
       if (revision === start.revision) return;
     }
@@ -510,6 +520,7 @@ export function createLocalPlayer(ports: {
     const start = startup = {
       positionMs: selectedPosition ?? position(),
       revision: 0,
+      applied: 0,
       owns,
     };
     try {
@@ -673,7 +684,12 @@ export function createLocalPlayer(ports: {
       const owns = () =>
         isIntent(at, requested) && !signal?.aborted && !!election?.held &&
         operation === read;
-      const start = startup = { positionMs, revision: 0, owns };
+      const start = startup = {
+        positionMs,
+        revision: 0,
+        applied: 0,
+        owns,
+      };
       function cancelPreparation() {
         if (isIntent(at, requested) && operation === read) {
           void stop();
@@ -754,9 +770,9 @@ export function createLocalPlayer(ports: {
       return Promise.resolve();
     }
     if (alone?.source.kind === 'episode') {
+      cancelOperation();
       const at = position();
       episodeRun?.pause();
-      cancelOperation();
       audio.pause();
       update({ state: 'paused', positionMs: at });
       releaseAudio();

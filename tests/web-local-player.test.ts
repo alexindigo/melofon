@@ -1246,6 +1246,102 @@ Deno.test('startup desired position invalid seeks do not cancel startup', async 
 });
 
 for (const kind of ['song', 'episode'] as const) {
+  for (const direct of [true, false]) {
+    for (const boundary of ['HEAD', 'play'] as const) {
+      Deno.test(`startup desired position ${kind} direct=${direct} held ${boundary} keeps the last seek when Pause cancels the start`, async () => {
+        const f = await localQueueFixture(
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          {},
+        );
+        const headers: HeadersInit = direct
+          ? { 'Accept-Ranges': 'bytes' }
+          : { 'X-Content-Duration': '90' };
+        async function start(play: () => Promise<void>) {
+          const head = f.holdHead();
+          const playing = play();
+          for (let i = 0; i < 12; i++) await settled();
+          f.clock.tick(150);
+          return { request: await head, playing };
+        }
+        try {
+          const gate = boundary === 'play' ? f.holdPlay() : undefined;
+          const { request, playing } = await start(() =>
+            kind === 'episode'
+              ? f.local.playEpisode(podcastEpisode, show, undefined, true)
+              : f.target.command('play')
+          );
+          if (gate) request.reply(undefined, headers);
+          for (let i = 0; i < 12; i++) await settled();
+          assertEquals(f.target.state.player?.state, 'starting');
+          await f.target.seek(12750);
+          await f.target.seek(23750);
+          await f.target.command('pause');
+          request.reply(undefined, headers);
+          gate?.reject(new DOMException('Paused', 'AbortError'));
+          await playing;
+          const target = gate && !direct ? 23000 : 23750;
+          assertEquals(f.playing, false);
+          assertEquals(f.target.state.player?.state, 'paused');
+          assertEquals(f.target.position(f.clock.now()), target);
+          assertEquals(f.target.state.player?.positionMs, target);
+          // The song's audio stays loaded once it was; an episode loads again.
+          if (gate && kind === 'song') await f.target.command('play');
+          else {
+            const again = await start(() => f.target.command('play'));
+            again.request.reply(undefined, headers);
+            await again.playing;
+          }
+          assertEquals(f.playing, true);
+          assertExists(f.audioUrl);
+          assertEquals(
+            f.nativePosition +
+              Number(new URL(f.audioUrl).searchParams.get('startMs') ?? 0),
+            direct ? target : 23000,
+          );
+        } finally {
+          f.dispose();
+        }
+      });
+    }
+  }
+}
+
+Deno.test('startup desired position saves the last seek of a resumed episode when Pause cancels the start', async () => {
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {},
+  );
+  try {
+    await startLocalEpisode(f);
+    f.samplePosition(5000);
+    await f.target.command('pause');
+    const saved = f.progressWrites.length;
+    const head = f.holdHead();
+    const playing = f.target.command('play');
+    for (let i = 0; i < 12; i++) await settled();
+    f.clock.tick(150);
+    const request = await head;
+    await f.target.seek(23750);
+    await f.target.command('pause');
+    request.reply(undefined, { 'Accept-Ranges': 'bytes' });
+    await playing;
+    for (let i = 0; i < 12; i++) await settled();
+    assertEquals(f.playing, false);
+    assertEquals(f.progressWrites.slice(saved).map((w) => w.body), [
+      { positionMs: 23750 },
+    ]);
+  } finally {
+    f.dispose();
+  }
+});
+
+for (const kind of ['song', 'episode'] as const) {
   Deno.test(`startup desired position ${kind} still yields to Pause and later paused seeking never starts audio`, async () => {
     const f = await localQueueFixture(
       undefined,
