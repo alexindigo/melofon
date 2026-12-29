@@ -40,51 +40,59 @@ export function HatsView() {
               </p>
             </Show>
             <ul class='settings-list settings-library-list'>
-              <For each={data().hats} fallback={<li>No hats discovered.</li>}>
+              <For
+                each={data().hats}
+                keyed={(hat) => hat.name}
+                fallback={<li>No hats discovered.</li>}
+              >
                 {(hat) => (
                   <li>
-                    <h3>{hat.name}</h3>
+                    <h3>{hat().name}</h3>
                     <p>
-                      Runtime: {hat.state} / Configured:{' '}
-                      {hat.isActive ? 'enabled' : 'disabled'}
-                      {hat.isPendingRestart ? ' / Pending restart' : ''}
+                      Runtime: {hat().state} / Configured:{' '}
+                      {hat().isActive ? 'enabled' : 'disabled'}
+                      {hat().isPendingRestart ? ' / Pending restart' : ''}
                     </p>
                     <Show
-                      when={hat.ports.claimed.length || hat.ports.actual.length}
+                      when={hat().ports.claimed.length ||
+                        hat().ports.actual.length}
                     >
                       <p class='settings-secondary'>
-                        Claimed ports: {hat.ports.claimed.join(', ') || 'None'}
-                        {' '}
+                        Claimed ports:{' '}
+                        {hat().ports.claimed.join(', ') || 'None'}{' '}
                         / Listening ports:{' '}
-                        {hat.ports.actual.join(', ') || 'None'}
+                        {hat().ports.actual.join(', ') || 'None'}
                       </p>
                     </Show>
-                    <For each={hat.errors}>
+                    <For each={hat().errors}>
                       {(error) => (
                         <p class='settings-error'>
                           {error.phase}: {error.message}
                         </p>
                       )}
                     </For>
-                    <Show when={hatToggleBlocked(hat, !hat.isActive)}>
+                    <Show when={hatToggleBlocked(hat(), !hat().isActive)}>
                       <p class='settings-secondary'>
-                        {hatToggleBlocked(hat, !hat.isActive)}
+                        {hatToggleBlocked(hat(), !hat().isActive)}
                       </p>
                     </Show>
                     <div class='settings-action-row'>
                       <Button
                         disabled={action.busy() ||
-                          !!hatToggleBlocked(hat, !hat.isActive)}
+                          !!hatToggleBlocked(hat(), !hat().isActive)}
                         onClick={() =>
                           void action.run(async () => {
                             try {
-                              await app.adminHats.setActive(hat, !hat.isActive);
+                              await app.adminHats.setActive(
+                                hat(),
+                                !hat().isActive,
+                              );
                             } finally {
                               await read.refresh();
                             }
                           })}
                       >
-                        {hat.isActive ? 'Deactivate' : 'Activate'}
+                        {hat().isActive ? 'Deactivate' : 'Activate'}
                       </Button>
                     </div>
                   </li>

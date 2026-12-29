@@ -23,24 +23,27 @@ export function SessionsView() {
         class='settings-list account-device-list'
         aria-label='Signed-in devices'
       >
-        <For each={devices.state.data}>
+        <For each={devices.state.data} keyed={(device) => device.id}>
           {(device) => (
             <li>
               <div class='account-device'>
                 <div class='account-device-facts'>
-                  <strong>{device.deviceName}</strong>
-                  <Show when={device.isCurrent}>
+                  <strong>{device().deviceName}</strong>
+                  <Show when={device().isCurrent}>
                     <span class='account-current-device'>Current session</span>
                   </Show>
                   <p class='settings-secondary'>
-                    Last used {settingsDate(device.lastUsedAtMs)}
+                    Last used {settingsDate(device().lastUsedAtMs)}
                   </p>
                 </div>
                 <Button
                   onClick={(event) =>
-                    setConfirm({ device, opener: event.currentTarget })}
+                    setConfirm({
+                      device: device(),
+                      opener: event.currentTarget,
+                    })}
                 >
-                  {device.isCurrent
+                  {device().isCurrent
                     ? 'Sign out this session'
                     : 'Revoke session'}
                 </Button>

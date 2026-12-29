@@ -159,6 +159,7 @@ function UserList() {
                 <tbody>
                   <For
                     each={data()}
+                    keyed={(user) => user.id}
                     fallback={
                       <tr>
                         <td colspan='3'>No users found.</td>
@@ -168,13 +169,13 @@ function UserList() {
                     {(user) => (
                       <tr>
                         <th scope='row'>
-                          <RouteLink route={{ ...usersRoute, id: user.id }}>
-                            {user.username}
+                          <RouteLink route={{ ...usersRoute, id: user().id }}>
+                            {user().username}
                           </RouteLink>
                         </th>
-                        <td>{user.displayName}</td>
+                        <td>{user().displayName}</td>
                         <td>
-                          {user.role === 'admin' ? 'Administrator' : 'User'}
+                          {user().role === 'admin' ? 'Administrator' : 'User'}
                         </td>
                       </tr>
                     )}

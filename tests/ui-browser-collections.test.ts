@@ -285,6 +285,8 @@ async function addToPlaylist(browser: Browser, label: string) {
 }
 
 async function dragDown(browser: Browser, grip: string, target: string) {
+  // The new order is shown a moment before the handles can be used again.
+  await browser.poll(`document.querySelector(${q(grip)})?.draggable`);
   const start = await point(browser, grip);
   const end = await point(browser, target);
   await browser.send('Input.dispatchMouseEvent', {

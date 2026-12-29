@@ -58,13 +58,16 @@ export function AlbumDetailView(props: { id: string }) {
                   personal={data().personal}
                 />
               </div>
-              <For each={groupDiscs(data())}>
+              <For
+                each={groupDiscs(data())}
+                keyed={(disc) => disc.disc}
+              >
                 {(disc) => (
                   <section class='catalog-group'>
-                    <h2>{disc.title ?? `Disc ${disc.disc}`}</h2>
+                    <h2>{disc().title ?? `Disc ${disc().disc}`}</h2>
                     <SongTable
-                      songs={disc.songs}
-                      label={disc.title ?? `Disc ${disc.disc}`}
+                      songs={disc().songs}
+                      label={disc().title ?? `Disc ${disc().disc}`}
                       trackNumbers
                     />
                   </section>

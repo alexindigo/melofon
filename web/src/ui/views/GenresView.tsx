@@ -15,18 +15,22 @@ export function GenresView() {
     <Screen title='Genres' tools={<CatalogScope />}>
       <div class='catalog-scroll detail-body'>
         <ul class='catalog-directory'>
-          <For each={genres.state.data?.items}>
+          <For each={genres.state.data?.items} keyed={(genre) => genre.name}>
             {(genre) => (
               <li>
                 <RouteLink
-                  route={{ section: 'library', view: 'genres', id: genre.name }}
+                  route={{
+                    section: 'library',
+                    view: 'genres',
+                    id: genre().name,
+                  }}
                   class='line-label'
-                  title={genre.name}
+                  title={genre().name}
                 >
-                  {genre.name}
+                  {genre().name}
                 </RouteLink>
-                <span class='tnum'>{genre.albumCount} albums</span>
-                <span class='tnum'>{genre.songCount} songs</span>
+                <span class='tnum'>{genre().albumCount} albums</span>
+                <span class='tnum'>{genre().songCount} songs</span>
               </li>
             )}
           </For>

@@ -6,6 +6,8 @@ import { windowRows } from './window-rows.ts';
 /** Rows fill one scrollport. For grids, pass one group of cards per row. */
 export function VirtualList<T>(props: {
   rows: readonly T[];
+  /** What a row is, so that it stays the same one when the data refreshes. */
+  rowKey(row: T, index: number): unknown;
   rowHeight: number;
   overscan?: number;
   label: string;
@@ -14,7 +16,7 @@ export function VirtualList<T>(props: {
   footer?: JSX.Element;
   scroll?: { initialRow(): number; connect(readRow: () => number): () => void };
   rowCount?: number;
-  row(item: T, index: () => number): JSX.Element;
+  row(item: () => T, index: () => number): JSX.Element;
 }) {
   const [top, setTop] = createSignal(0);
   const [height, setHeight] = createSignal(0);
@@ -53,7 +55,9 @@ export function VirtualList<T>(props: {
     const { start, end } = range();
     return windowRows(start, end, props.rows.length, focused());
   });
-  const rows = createMemo(() => indices().map((index) => props.rows[index]!));
+  const rows = createMemo(() =>
+    indices().map((index) => ({ index, row: props.rows[index]! }))
+  );
 
   function loseRowFocus(
     event: FocusEvent & { currentTarget: HTMLDivElement },
@@ -84,9 +88,10 @@ export function VirtualList<T>(props: {
         tabindex={0}
         onScroll={scroll}
       >
-        <For each={rows()}>
-          {(row, position) => {
-            const index = () => indices()[position()]!;
+        <For each={rows()} keyed={({ row, index }) => props.rowKey(row, index)}>
+          {(entry, position) => {
+            const index = () => entry().index;
+            const row = createMemo(() => entry().row);
             const space = () =>
               (index() - (indices()[position() - 1] ?? -1) - 1) *
               props.rowHeight;

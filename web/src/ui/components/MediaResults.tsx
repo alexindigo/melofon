@@ -16,7 +16,9 @@ export function ResultSection(props: { title: string; children: JSX.Element }) {
 export function AlbumResults(props: { items: readonly Album[] }) {
   return (
     <div class='catalog-card-grid'>
-      <For each={props.items}>{(album) => <AlbumCard album={album} />}</For>
+      <For each={props.items} keyed={(album) => album.id}>
+        {(album) => <AlbumCard album={album()} />}
+      </For>
     </div>
   );
 }
@@ -24,7 +26,9 @@ export function AlbumResults(props: { items: readonly Album[] }) {
 export function ArtistResults(props: { items: readonly Artist[] }) {
   return (
     <div class='catalog-card-grid is-artists'>
-      <For each={props.items}>{(artist) => <ArtistCard artist={artist} />}</For>
+      <For each={props.items} keyed={(artist) => artist.id}>
+        {(artist) => <ArtistCard artist={artist()} />}
+      </For>
     </div>
   );
 }

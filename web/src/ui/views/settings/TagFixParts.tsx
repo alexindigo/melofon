@@ -41,23 +41,23 @@ export function TagFixFields(props: { proposal: Proposal; review?: Review }) {
   const expanded = () => props.review?.fieldsExpanded(props.proposal.id);
   return (
     <div class='tag-fix-fields'>
-      <For each={fields()}>
+      <For each={fields()} keyed={(field) => field.field}>
         {(field) => (
           <div class='tag-fix-field'>
             <Show
               when={expanded() && props.review}
               fallback={
-                <strong class='tag-fix-field-name'>{field.label}</strong>
+                <strong class='tag-fix-field-name'>{field().label}</strong>
               }
             >
               {(review) => (
                 <label class='settings-action-row tag-fix-field-name'>
                   <input
                     type='checkbox'
-                    aria-label={`Apply ${field.label}`}
+                    aria-label={`Apply ${field().label}`}
                     checked={proposalFieldChecked(
                       props.proposal,
-                      field.field,
+                      field().field,
                       review().excludedFields(props.proposal.id),
                     )}
                     disabled={review().state.busy ||
@@ -65,17 +65,17 @@ export function TagFixFields(props: { proposal: Proposal; review?: Review }) {
                     onChange={(event) =>
                       review().selectField(
                         props.proposal.id,
-                        field.field,
+                        field().field,
                         event.currentTarget.checked,
                       )}
                   />
-                  <strong>{field.label}</strong>
+                  <strong>{field().label}</strong>
                 </label>
               )}
             </Show>
             <div class='tag-fix-before'>
               <span class='visually-hidden'>Before</span>
-              <For each={field.values}>
+              <For each={field().values}>
                 {(value) => <TagValue parts={value.before} before />}
               </For>
             </div>
@@ -84,14 +84,14 @@ export function TagFixFields(props: { proposal: Proposal; review?: Review }) {
             </span>
             <div class='tag-fix-after'>
               <span class='visually-hidden'>After</span>
-              <For each={field.values}>
+              <For each={field().values}>
                 {(value) => <TagValue parts={value.after} before={false} />}
               </For>
             </div>
             <div class='settings-secondary tag-fix-reason'>
-              <span>{field.reason}</span>
-              <Show when={field.selection}>
-                <span class='tag-fix-note'>{field.selection}</span>
+              <span>{field().reason}</span>
+              <Show when={field().selection}>
+                <span class='tag-fix-note'>{field().selection}</span>
               </Show>
             </div>
           </div>

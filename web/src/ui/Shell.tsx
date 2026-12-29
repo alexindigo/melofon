@@ -146,13 +146,16 @@ function Sidebar(
               />
             </Show>
           </div>
-          <For each={app.playlists.list.state.data?.items}>
+          <For
+            each={app.playlists.list.state.data?.items}
+            keyed={(playlist) => playlist.id}
+          >
             {(playlist) => (
               <NavLink
-                route={{ section: 'playlists', id: playlist.id }}
+                route={{ section: 'playlists', id: playlist().id }}
                 navigate={props.navigate}
-                active={current('playlists') && routeId() === playlist.id}
-                label={playlist.name}
+                active={current('playlists') && routeId() === playlist().id}
+                label={playlist().name}
                 icon='playlist'
               />
             )}

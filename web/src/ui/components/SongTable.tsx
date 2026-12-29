@@ -116,7 +116,7 @@ export function SongTable(props: {
   trackNumbers?: boolean;
   scope?: import('../../client/catalog.ts').LibraryScope;
   occurrence?: {
-    actions(song: Song, index: () => number): JSX.Element;
+    actions(song: () => Song, index: () => number): JSX.Element;
     over(event: DragEvent, index: number): void;
     drop(event: DragEvent, index: number): void;
     target(index: number): boolean;
@@ -141,54 +141,56 @@ export function SongTable(props: {
           </tr>
         </thead>
         <tbody>
-          <For each={props.songs}>
+          <For each={props.songs} keyed={(song) => song.id}>
             {(song, index) => (
               <tr
                 class={{
-                  'is-playing': app.playing()?.id === song.id,
+                  'is-playing': app.playing()?.id === song().id,
                   'playlist-drop-target': props.occurrence?.target(index()),
                 }}
                 onDragOver={(event) => props.occurrence?.over(event, index())}
                 onDrop={(event) => props.occurrence?.drop(event, index())}
               >
                 <Show when={props.trackNumbers}>
-                  <td class='tnum'>{song.track ?? '—'}</td>
+                  <td class='tnum'>{song().track ?? '—'}</td>
                 </Show>
                 <th scope='row'>
                   <div class='song-title'>
-                    <Show when={app.playing()?.id === song.id}>
+                    <Show when={app.playing()?.id === song().id}>
                       <PlayingIndicator />
                     </Show>
-                    <span class='line-label' title={song.label}>
-                      {song.label}
+                    <span class='line-label' title={song().label}>
+                      {song().label}
                     </span>
                   </div>
                 </th>
                 <td>
-                  <ArtistLink id={song.artistId} label={song.artistLabel} />
+                  <ArtistLink id={song().artistId} label={song().artistLabel} />
                 </td>
                 <td class='song-album'>
                   <Show
-                    when={song.albumId}
+                    when={song().albumId}
                     keyed
-                    fallback={song.albumLabel ?? '—'}
+                    fallback={song().albumLabel ?? '—'}
                   >
                     {(id) => (
                       <RouteLink class='line-label' route={albumRoute(id)}>
-                        {song.albumLabel ?? 'Album'}
+                        {song().albumLabel ?? 'Album'}
                       </RouteLink>
                     )}
                   </Show>
                 </td>
-                <td class='tnum song-time'>{durationText(song.durationMs)}</td>
+                <td class='tnum song-time'>
+                  {durationText(song().durationMs)}
+                </td>
                 <td class='song-actions-cell'>
                   <div class='song-actions'>
                     {props.occurrence?.actions(song, index)}
-                    <SongInspector song={song} />
+                    <SongInspector song={song()} />
                     <MediaItemActions
-                      item={{ kind: 'song', id: song.id }}
-                      title={song.label}
-                      personal={song.personal}
+                      item={{ kind: 'song', id: song().id }}
+                      title={song().label}
+                      personal={song().personal}
                       scope={props.scope}
                     />
                   </div>

@@ -1481,9 +1481,7 @@ async function verifyStarReconciliation(browser: Browser, prefix: string) {
   } finally {
     await browser.evaluate('window.personalProbe.release()');
   }
-  // The refreshed row may itself replace the open menu.
-  await browser.poll(`!document.querySelector(${q(panel)})`);
-  await click(browser, opener);
+  // The refresh keeps the row, and its menu stays open with the new state.
   await browser.poll(
     `${star}?.getAttribute('aria-pressed') === 'true' && !${star}.disabled`,
   );

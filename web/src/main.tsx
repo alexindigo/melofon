@@ -504,6 +504,9 @@ function mountApp(): void {
       librarySelection(library(), catalog.libraries.state.data ?? [])
     );
     const scope = createMemo<LibraryScope>(() => source() ? [source()] : []);
+    const favoritesAvailable = createMemo(() =>
+      hasFeature(session.state.server, 'personal')
+    );
     const bindings: AppBindings = {
       session,
       signIn,
@@ -521,7 +524,7 @@ function mountApp(): void {
       adminLog,
       serverOverview,
       endSession: session.loseSession,
-      favoritesAvailable: () => hasFeature(session.state.server, 'personal'),
+      favoritesAvailable,
       catalog,
       playlists,
       podcasts,

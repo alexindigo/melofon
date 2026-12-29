@@ -198,11 +198,12 @@ export function createCatalog(ports: {
       url: string,
       admission: ReturnType<ArtworkCache['capture']>,
     ) => T,
+    filters: PersonalFilters = {},
   ): PageReader<T> {
     return async function readPage(offset, signal) {
       const admission = artwork.capture(signal);
       const { data, url } = await api.request<BrowsePage<K, T>>(
-        catalogUrl(path, { ...params, offset }),
+        catalogUrl(path, { ...params, ...personal(filters), offset }),
         { signal },
       );
       return {
@@ -217,6 +218,8 @@ export function createCatalog(ports: {
     };
   }
 
+  /** Asked for every read. A view which asked while it chooses its list would
+   * start that list again whenever the facts about the server arrive. */
   function personal(filters: PersonalFilters): PersonalFilters {
     return hasFeature(ports.server(), 'personal')
       ? { isStarred: filters.isStarred, minRating: filters.minRating }
@@ -226,37 +229,52 @@ export function createCatalog(ports: {
   function albums(
     { libraryIds, sort = 'recent', genre, ...filters }: AlbumFilters = {},
   ): PageReader<Album> {
-    return browse<'GET /albums', 'albums', Album>('/albums', 'albums', {
-      libraryId: libraryParam(libraryIds),
-      sort,
-      genre,
-      seed: sort === 'random' ? ports.seed() : undefined,
-      ...personal(filters),
-    }, resolveArtwork);
+    return browse<'GET /albums', 'albums', Album>(
+      '/albums',
+      'albums',
+      {
+        libraryId: libraryParam(libraryIds),
+        sort,
+        genre,
+        seed: sort === 'random' ? ports.seed() : undefined,
+      },
+      resolveArtwork,
+      filters,
+    );
   }
 
   function artists(
     { libraryIds, index, ...filters }: ArtistFilters = {},
   ): PageReader<Artist> {
-    return browse<'GET /artists', 'artists', Artist>('/artists', 'artists', {
-      libraryId: libraryParam(libraryIds),
-      index,
-      ...personal(filters),
-    }, resolveArtwork);
+    return browse<'GET /artists', 'artists', Artist>(
+      '/artists',
+      'artists',
+      {
+        libraryId: libraryParam(libraryIds),
+        index,
+      },
+      resolveArtwork,
+      filters,
+    );
   }
 
   function songs(
     { libraryIds, sort, genre, fromYear, toYear, ...filters }: SongFilters = {},
   ): PageReader<Song> {
-    return browse<'GET /songs', 'songs', Song>('/songs', 'songs', {
-      libraryId: libraryParam(libraryIds),
-      sort,
-      genre,
-      fromYear,
-      toYear,
-      seed: sort === 'random' ? ports.seed() : undefined,
-      ...personal(filters),
-    }, resolveSong);
+    return browse<'GET /songs', 'songs', Song>(
+      '/songs',
+      'songs',
+      {
+        libraryId: libraryParam(libraryIds),
+        sort,
+        genre,
+        fromYear,
+        toYear,
+        seed: sort === 'random' ? ports.seed() : undefined,
+      },
+      resolveSong,
+      filters,
+    );
   }
 
   function genres(libraryIds?: LibraryScope): PageReader<Genre> {
