@@ -61,6 +61,7 @@ import {
   FF_QP2LAMBDA,
   FFmpegError,
   FilterAPI,
+  type FilterOptions,
   Frame,
   Log as FFmpegLog,
   Muxer,
@@ -496,6 +497,23 @@ function createDecoder(
   });
 }
 
+/** Sound needs one; scaling a picture is split between two. */
+const FILTER_THREADS = { audio: 1, video: 2 };
+
+/** The only way to a filter graph here, for the same reason. node-av calls
+ * `threads` deprecated, but its successor `graph.nbThreads` has no effect: it
+ * is set after the graph has started one thread per processor core. */
+function createFilter(
+  description: string,
+  kind: keyof typeof FILTER_THREADS,
+  options: Pick<FilterOptions, 'signal'> = {},
+): FilterAPI {
+  return FilterAPI.create(description, {
+    ...options,
+    threads: FILTER_THREADS[kind],
+  });
+}
+
 const EMPTY: Probe = {
   durationMs: null,
   hasVideo: false,
@@ -691,10 +709,7 @@ async function progressiveAudioSurvives(
   if (!video || !audio) return false;
   await progressiveVideoStart(input, video, start);
   using decoder = await createDecoder(audio, 'audio', { signal });
-  using filter = FilterAPI.create(filterExpression, {
-    signal,
-    graph: { nbThreads: 1 },
-  });
+  using filter = createFilter(filterExpression, 'audio', { signal });
   const tracks = new Map([[audio.index, { decoder, filter }]]);
   // A single surviving frame is sufficient; iterator return frees it and
   // stops reading. If none survives, progressiveFrames drains both stages.
@@ -2181,10 +2196,8 @@ export function createMedia(
             ? [`asetnsamples=n=${profile.frameSamples}`]
             : []),
         ];
-        // `graph.nbThreads` comes too late: node-av sets it after the graph has
-        // started one thread per processor core.
         const filter = filters.length
-          ? FilterAPI.create(filters.join(','), { threads: 1 })
+          ? createFilter(filters.join(','), 'audio')
           : undefined;
         try {
           // NB: pipeline owns addStream on the muxer — adding one ourselves
@@ -2285,15 +2298,12 @@ export function createMedia(
         const audio = input.audio();
         const filters = progressiveVideoFilters(dimensions, target, start > 0);
         using videoDecoder = await createDecoder(video, 'video', { signal });
-        using videoFilter = FilterAPI.create(filters.video, {
-          signal,
-          graph: { nbThreads: 2 },
-        });
+        using videoFilter = createFilter(filters.video, 'video', { signal });
         using audioDecoder = audio
           ? await createDecoder(audio, 'audio', { signal })
           : undefined;
         using audioFilter = audio
-          ? FilterAPI.create(filters.audio, { signal, graph: { nbThreads: 1 } })
+          ? createFilter(filters.audio, 'audio', { signal })
           : undefined;
         const inputs = new Map<number, ProgressiveInputTrack>([
           [video.index, { decoder: videoDecoder, filter: videoFilter }],
