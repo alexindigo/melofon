@@ -1,8 +1,16 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { idSet, rowSets } from './row-sets.ts';
+import { coverFiles, type ProposalFiles } from './saves.ts';
 import { completeFailedLookup, type createLookupsStore } from './lookups.ts';
 import { type PageWindow, pageWindowSql } from './paging.ts';
 import { isDeepStrictEqual } from 'node:util';
+import {
+  markedTagRefusal,
+  type TagRefusal,
+  tagRefusalReason,
+  tagRefusalText,
+  tagWriterVersion,
+} from '../tag-refusal.ts';
 
 export type EntityType = 'album' | 'song' | 'artist';
 export type CandidateState = 'open' | 'accepted' | 'rejected' | 'edited';
@@ -37,10 +45,17 @@ export interface PublicationStatus {
 }
 export type CandidateWithPublication = Candidate & {
   publication: PublicationStatus;
+  /** How far saving into the album's songs got; null before any of it. */
+  files: ProposalFiles | null;
+  /** Why the song's file can't take an open proposal, if that is known. */
+  refusal: { code: string; message: string } | null;
 };
-type CandidateFilters = Partial<
-  Pick<Candidate, 'state' | 'kind' | 'entityType' | 'entityId'>
->;
+type CandidateFilters =
+  & Partial<Pick<Candidate, 'state' | 'kind' | 'entityType' | 'entityId'>>
+  & {
+    /** Only tag fixes that can't be saved. They are left out otherwise. */
+    refused?: boolean;
+  };
 
 export class CandidateNotFoundError extends Error {
   override name = 'CandidateNotFoundError';
@@ -107,6 +122,19 @@ const unsettledPublication = `(
 const runningPublication = `EXISTS (
   SELECT 1 FROM lookup_jobs j WHERE j.plugin = 'core.unify'
     AND j.facts_hash = candidates.id AND j.state IN ('waiting', 'active'))`;
+/** The writer's current answer about the song file of an open proposal. */
+const currentRefusal = `SELECT a.reason FROM save_answers a
+  JOIN file_identity i ON i.id = a.song_id
+    AND i.size = a.size AND i.mtime_ms = a.mtime_ms
+  WHERE a.song_id = candidates.entity_id AND a.reason IS NOT NULL
+    AND a.writer = ${tagWriterVersion}
+    AND candidates.entity_type = 'song' AND candidates.state = 'open'
+    AND a.change = CASE candidates.kind
+      WHEN 'fields' THEN 'fields:' || candidates.image_hash
+      WHEN 'lyrics' THEN 'lyrics' END`;
+/** Online lyrics are shown to listeners meanwhile, so only fixes are left out. */
+const refusedFix = `(kind = 'fields' AND EXISTS (${currentRefusal})
+  AND NOT ${runningPublication})`;
 /** Its outcome is open: no scan may delete or replace such a proposal. */
 const undecidedPublication = `${runningPublication} OR ${unsettledPublication}`;
 
@@ -152,10 +180,20 @@ async function byId(q: Queries, id: string): Promise<Candidate | null> {
 }
 
 /** Job diagnostics can contain internal paths; only these texts are public. */
-function publicationFailure(candidate: Candidate, error?: string | null) {
+function publicationFailure(
+  candidate: Candidate,
+  error?: string | null,
+  files?: ProposalFiles,
+) {
+  if (files?.waitingCount) {
+    return `${files.changedCount} of ${files.songCount} songs have this cover. ${files.waitingCount} could not be read or saved. Try again later.`;
+  }
+  const refusal = markedTagRefusal(error);
+  if (refusal) return tagRefusalText(refusal);
   if (candidate.kind === 'fields') {
+    // Jobs of older versions kept no reason.
     if (error?.includes('Tag write changed an unrelated tag')) {
-      return 'The file was not changed because saving would alter an unrelated tag.';
+      return tagRefusalText('unrelated_tag');
     }
     if (error?.includes('The chosen tag values or proposal changed')) {
       return 'The file was not changed because its tags are different now.';
@@ -169,6 +207,9 @@ function publicationFailure(candidate: Candidate, error?: string | null) {
   }
   return 'Could not publish this proposal. See the server logs for details.';
 }
+
+const publicRefusal = (reason?: TagRefusal | null) =>
+  reason ? { code: reason, message: tagRefusalReason(reason) } : null;
 
 async function withPublication(
   q: Queries,
@@ -191,6 +232,14 @@ async function withPublication(
     ids,
   );
   const byCandidate = new Map(jobs.map((job) => [job.id, job]));
+  const files = await coverFiles(q, ids);
+  const refusals = new Map(
+    (await q.all<{ id: string; reason: TagRefusal | null }>(
+      `SELECT id, (${currentRefusal}) AS reason FROM candidates
+      WHERE id IN (${ids.map(() => '?').join(', ')})`,
+      ids,
+    )).map(({ id, reason }) => [id, reason]),
+  );
   return candidates.map((candidate) => {
     const job = byCandidate.get(candidate.id);
     const failed = job?.state === 'failed';
@@ -201,12 +250,18 @@ async function withPublication(
         error: failed
           ? {
             code: 'publication_failed',
-            message: publicationFailure(candidate, job?.lastError),
+            message: publicationFailure(
+              candidate,
+              job?.lastError,
+              files.get(candidate.id),
+            ),
           }
           : null,
         attempts: job?.attempts ?? 0,
         updatedAtMs: job?.updatedAtMs ?? null,
       },
+      files: files.get(candidate.id) ?? null,
+      refusal: publicRefusal(refusals.get(candidate.id)),
     };
   });
 }
@@ -218,9 +273,12 @@ function candidateWhere(filters: CandidateFilters) {
     entity_type: filters.entityType,
     entity_id: filters.entityId,
   }).filter((entry): entry is [string, string] => entry[1] !== undefined);
-  const conditions = columns.map(([column]) => `${column} = ?`);
+  const conditions = [
+    ...columns.map(([column]) => `${column} = ?`),
+    filters.refused ? refusedFix : `NOT ${refusedFix}`,
+  ];
   return {
-    where: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '',
+    where: `WHERE ${conditions.join(' AND ')}`,
     values: columns.map(([, value]) => value),
   };
 }
@@ -228,9 +286,10 @@ function candidateWhere(filters: CandidateFilters) {
 // Private helpers share the caller's transaction, never nest public operations.
 async function artistPhotoClaims(
   q: Queries,
-  imageHash: string,
+  imageHashes: readonly string[],
 ): Promise<ArtistPhotoClaim[]> {
-  const hash = esc(imageHash);
+  if (imageHashes.length === 0) return [];
+  const hashes = imageHashes.map(esc).join(', ');
   // Match the per-artist display order before comparing hashes. A superseded
   // decision or open proposal cannot claim its old hash. Resolve ties in
   // pre-guard open data by artist ID, so refreshing a proposal cannot flip it.
@@ -242,23 +301,63 @@ async function artistPhotoClaims(
       SELECT entity_id, image_hash
       FROM photos WHERE ${accepted}
       QUALIFY row_number() OVER (PARTITION BY entity_id ORDER BY ${acceptedOrder}) = 1
-        AND image_hash = ${hash}
-    ), open_owner AS (
+        AND image_hash IN (${hashes})
+    ), open_owners AS (
       SELECT entity_id, image_hash FROM photos
       WHERE ${strongOpen}
-        AND NOT EXISTS (SELECT 1 FROM accepted_owners)
-        AND entity_id IN (SELECT entity_id FROM photos WHERE image_hash = ${hash})
+        AND entity_id IN (SELECT entity_id FROM photos WHERE image_hash IN (${hashes}))
         AND entity_id NOT IN (SELECT entity_id FROM photos WHERE ${accepted})
       QUALIFY row_number() OVER (PARTITION BY entity_id ORDER BY ${strongestOrder}) = 1
-        AND image_hash = ${hash}
-      ORDER BY entity_id LIMIT 1
+        AND image_hash IN (${hashes})
     )
     SELECT entity_id AS entityId, image_hash AS imageHash
     FROM accepted_owners
     UNION
-    SELECT entity_id, image_hash FROM open_owner
+    SELECT min(entity_id), image_hash FROM open_owners
+    WHERE image_hash NOT IN (SELECT image_hash FROM accepted_owners)
+    GROUP BY image_hash
     ORDER BY entityId
   `);
+}
+
+/** The first cover of each entity which has one, in the given state and order. */
+async function firstCovers(
+  q: Queries,
+  entityType: 'album' | 'artist',
+  ids: readonly string[],
+  state: string,
+  order: string,
+): Promise<Map<string, Candidate>> {
+  if (ids.length === 0) return new Map();
+  return new Map(
+    (await read(
+      q,
+      `WHERE entity_type = ${esc(entityType)} AND kind = 'cover' AND ${state}
+      AND entity_id IN (${ids.map(esc).join(', ')})
+      QUALIFY row_number() OVER (PARTITION BY entity_id ORDER BY ${order}) = 1`,
+    )).map((candidate) => [candidate.entityId, candidate]),
+  );
+}
+
+const acceptedPhotos = (q: Queries, ids: readonly string[]) =>
+  firstCovers(q, 'artist', ids, accepted, acceptedOrder);
+
+/** An open photo is not shown while another artist claims the same picture. */
+async function strongestOpenPhotos(q: Queries, ids: readonly string[]) {
+  const photos = await firstCovers(
+    q,
+    'artist',
+    ids,
+    strongOpen,
+    strongestOrder,
+  );
+  const claims = await artistPhotoClaims(q, [
+    ...new Set([...photos.values()].map((photo) => photo.imageHash)),
+  ]);
+  for (const [id, { imageHash }] of photos) {
+    if (artistPhotoCollision(id, imageHash, claims)) photos.delete(id);
+  }
+  return photos;
 }
 
 async function add(q: Queries, list: CandidateInput[]): Promise<Candidate[]> {
@@ -279,7 +378,7 @@ async function add(q: Queries, list: CandidateInput[]): Promise<Candidate[]> {
       ? artistPhotoCollision(
         input.entityId,
         input.imageHash,
-        await artistPhotoClaims(q, input.imageHash),
+        await artistPhotoClaims(q, [input.imageHash]),
       )
       : undefined;
     // Keep the bytes and proposal available for an explicit decision.
@@ -345,6 +444,8 @@ async function acceptInSlot(
       esc(id)
     }`,
   );
+  // What an earlier job reached says nothing about this one.
+  await q.run(`DELETE FROM cover_results WHERE candidate_id = ${esc(id)}`);
   // Lyrics are confirmed only after publication. In particular an unsupported
   // native write must leave the choice open while its job reports failure.
   const written = (await writeState(
@@ -654,14 +755,23 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
     },
     acceptedArtistPhoto(id: string): Promise<Candidate | null> {
       return engine.exclusive(async (q) =>
-        (await read(
-          q,
-          `WHERE entity_type = 'artist' AND entity_id = ${
-            esc(id)
-          } AND kind = 'cover'
-          AND ${accepted} ORDER BY ${acceptedOrder} LIMIT 1`,
-        ))[0] ?? null
+        (await acceptedPhotos(q, [id])).get(id) ?? null
       );
+    },
+    /** The photo which each artist shows unless a folder has one: the accepted
+     * one, else the strongest open proposal. Artists without one have no entry. */
+    shownArtistPhotos(
+      ids: readonly string[],
+    ): Promise<Map<string, Candidate>> {
+      if (ids.length === 0) return Promise.resolve(new Map());
+      return engine.exclusive(async (q) => {
+        const decided = await acceptedPhotos(q, ids);
+        const open = await strongestOpenPhotos(
+          q,
+          ids.filter((id) => !decided.has(id)),
+        );
+        return new Map([...decided, ...open]);
+      });
     },
     addCandidates(list: CandidateInput[]): Promise<Candidate[]> {
       return atomic(engine, (q) => add(q, list));
@@ -702,6 +812,16 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
           ...added,
         ].map((row) => row.id);
       });
+    },
+    openFieldProposals(songId: string): Promise<string[]> {
+      return engine.exclusive(async (q) =>
+        (await read(
+          q,
+          `WHERE entity_type = 'song' AND entity_id = ? AND kind = 'fields'
+          AND state = 'open'`,
+          [songId],
+        )).map((row) => row.id)
+      );
     },
     /** Songs with an open cleanup proposal, read once for a whole scan. */
     openFieldSongs(): Promise<Set<string>> {
@@ -749,7 +869,11 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
       kind: CandidateInput['kind'],
     ): Promise<Candidate | null> {
       return engine.exclusive(async (q) => {
-        const winner = (await read(
+        if (entityType === 'artist' && kind === 'cover') {
+          return (await strongestOpenPhotos(q, [entityId])).get(entityId) ??
+            null;
+        }
+        return (await read(
           q,
           `WHERE entity_type = ${esc(entityType)} AND entity_id = ${
             esc(entityId)
@@ -757,15 +881,6 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
           AND kind = ${esc(kind)} AND ${strongOpen}
           ORDER BY ${strongestOrder} LIMIT 1`,
         ))[0] ?? null;
-        if (
-          winner && entityType === 'artist' && kind === 'cover' &&
-          artistPhotoCollision(
-            entityId,
-            winner.imageHash,
-            await artistPhotoClaims(q, winner.imageHash),
-          )
-        ) return null;
-        return winner;
       });
     },
     /** The strongest open cover proposal of each album which has one. */
@@ -773,16 +888,8 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
       albumIds: readonly string[],
     ): Promise<Map<string, Candidate>> {
       if (albumIds.length === 0) return Promise.resolve(new Map());
-      return engine.exclusive(async (q) =>
-        new Map(
-          (await read(
-            q,
-            `WHERE entity_type = 'album' AND kind = 'cover' AND ${strongOpen}
-            AND entity_id IN (${albumIds.map(esc).join(', ')})
-            QUALIFY row_number() OVER (PARTITION BY entity_id
-              ORDER BY ${strongestOrder}) = 1`,
-          )).map((candidate) => [candidate.entityId, candidate]),
-        )
+      return engine.exclusive((q) =>
+        firstCovers(q, 'album', albumIds, strongOpen, strongestOrder)
       );
     },
     setState(id: string, state: CandidateState): Promise<Candidate | null> {

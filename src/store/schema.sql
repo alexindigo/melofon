@@ -516,6 +516,20 @@ CREATE TABLE IF NOT EXISTS candidates (
   decided_at TIMESTAMPTZ,
   details JSON NOT NULL
 );
+-- The writer's answer for one file and one change, and how far a cover got.
+CREATE TABLE IF NOT EXISTS save_answers (
+  song_id VARCHAR NOT NULL,
+  change VARCHAR NOT NULL,
+  size BIGINT NOT NULL,
+  mtime_ms BIGINT NOT NULL,
+  writer INTEGER NOT NULL,
+  reason VARCHAR,
+  PRIMARY KEY (song_id, change)
+);
+CREATE TABLE IF NOT EXISTS cover_results (
+  candidate_id VARCHAR PRIMARY KEY,
+  result JSON NOT NULL
+);
 CREATE SEQUENCE IF NOT EXISTS lookup_job_seq;
 -- Kept public-link facts, independent of scans. Added on existing installs too.
 CREATE TABLE IF NOT EXISTS shares (

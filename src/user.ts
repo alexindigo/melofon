@@ -18,6 +18,7 @@ export interface StateUser {
 }
 
 export interface UserService {
+  idForName(username: string): Promise<string | null>;
   get(
     caller: string,
     username: string,
@@ -48,6 +49,7 @@ export function createUserService(store: Store, cfg: Config, options: {
   }
 
   return {
+    idForName: store.users.idForName,
     async get(caller, username) {
       const actor = await store.users.profile(caller);
       if (!actor || (caller !== username && actor.role !== 'admin')) {

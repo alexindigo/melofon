@@ -341,11 +341,7 @@ export function createAirplayDevices(deps: {
               receiverIdentity: identity,
             },
             { kind: 'internal', via: 'airplay-preparation' },
-            'restore',
           );
-          if (outputs.lifetime(endpoint.id).adopted) {
-            await outputs.adopt(endpoint.id);
-          }
         } else if (current.requiresAuth !== config.requiresAuth) {
           outputs.update(endpoint.id, { requiresAuth: config.requiresAuth });
         }

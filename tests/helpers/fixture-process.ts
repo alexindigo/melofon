@@ -2,10 +2,16 @@
  * own. How long that takes, type check and start included, is up to the host. */
 import { abortable } from '../../src/net-address.ts';
 import { withinRunningTime } from './http.ts';
+import { fileURLToPath } from 'node:url';
 
 export async function denoProcess(args: string[], guardMs = 300_000) {
-  const child = new Deno.Command(Deno.execPath(), {
-    args,
+  const child = new Deno.Command('python3', {
+    args: [
+      fileURLToPath(new URL('./fixture-parent.py', import.meta.url)),
+      String(Deno.pid),
+      Deno.execPath(),
+      ...args,
+    ],
     stdin: 'null',
     stdout: 'piped',
     stderr: 'piped',

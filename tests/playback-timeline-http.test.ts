@@ -119,10 +119,12 @@ for (
       return bytes;
     });
     const acceptedSources = new Set<bigint>();
+    const read = Promise.withResolvers<void>();
     const f = await nativeHttpFixture({
       pcm: parts[0],
       additionalPcm: parts.slice(1),
       receiver: { timingReplyDelayMs },
+      completionPublication: () => read.promise,
       async append(request, append) {
         const receipt = await append(request);
         if (receipt.acceptedFrames) acceptedSources.add(request.source);
@@ -154,6 +156,7 @@ for (
         String(entries[0].id),
         'accept/EOF never publish the read cursor as current',
       );
+      read.resolve();
       const { atMs, sessions } = await stop.wait(15000);
       assertEquals(sessions.length, 1);
       const [session] = sessions;
@@ -210,6 +213,7 @@ for (
       }
       await libraryProof();
     } finally {
+      read.resolve();
       stop?.close();
       await f.close();
     }

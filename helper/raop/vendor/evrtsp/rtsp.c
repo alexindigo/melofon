@@ -709,6 +709,8 @@ evrtsp_connection_free(struct evrtsp_connection *evcon)
 {
 	struct evrtsp_request *req;
 
+	if (evcon->freed != NULL) *evcon->freed = 1;
+
 	if (evcon->release_deadline != NULL) event_free(evcon->release_deadline);
 
 	/* notify interested parties that this connection is going down */
@@ -906,6 +908,7 @@ evrtsp_connectioncb(int fd, short what, void *arg)
 {
   struct evrtsp_connection *evcon = arg;
   int error;
+  int freed = 0;
   socklen_t errsz = sizeof(error);
 
   if (what == EV_TIMEOUT) {
@@ -942,7 +945,9 @@ evrtsp_connectioncb(int fd, short what, void *arg)
  cleanup:
   evrtsp_connection_reset(evcon);
 
-  /* for now, we just signal all requests by executing their callbacks */
+  /* for now, we just signal all requests by executing their callbacks.
+   * A callback may free the connection, and the waiting requests with it. */
+  evcon->freed = &freed;
   while (TAILQ_FIRST(&evcon->requests) != NULL) {
     struct evrtsp_request *request = TAILQ_FIRST(&evcon->requests);
     TAILQ_REMOVE(&evcon->requests, request, next);
@@ -951,7 +956,9 @@ evrtsp_connectioncb(int fd, short what, void *arg)
     /* we might want to set an error here */
     request->cb(request, request->cb_arg);
     evrtsp_request_free(request);
+    if (freed) return;
   }
+  evcon->freed = NULL;
 }
 
 /*

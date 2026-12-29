@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { assert } from '@std/assert';
 
 const guard = 'MELOFON_CONTAINED_WORKER_TEST';
@@ -47,7 +48,7 @@ export async function runContainedWorkerTest(
       '-A',
       '--filter',
       `/${filter}/`,
-      new URL(module).pathname,
+      fileURLToPath(module),
     ],
     env: { [guard]: JSON.stringify([module, name]) },
     stdout: 'piped',

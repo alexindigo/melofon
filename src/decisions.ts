@@ -21,6 +21,9 @@ import {
   TagFixSelectionError,
 } from './field-fixes.ts';
 import type { TextField } from './cleanup-rules.ts';
+import type { CoverForecast, ProposalCheck } from './proposal-check.ts';
+import { knownAnswer, savedFile } from './save-check.ts';
+import { fieldsChange, SaveRefusedError } from './tag-refusal.ts';
 
 function isImageUnavailable(error: unknown): boolean {
   return error instanceof Deno.errors.NotFound ||
@@ -30,7 +33,11 @@ function isImageUnavailable(error: unknown): boolean {
 
 export function createDecisions(
   store: Store,
-  options: { dataDir?: string; notify?: Notify } = {},
+  options: {
+    dataDir?: string;
+    notify?: Notify;
+    check?: Pick<ProposalCheck, 'look'>;
+  } = {},
 ) {
   const log = scopedLog('decisions');
 
@@ -111,8 +118,31 @@ export function createDecisions(
     return candidate;
   }
 
+  /** Only an answer about the file as it is now counts. */
+  async function assertNotRefused({ entityId, kind, imageHash }: Candidate) {
+    if (kind === 'cover') return; // The album's folder can always take it.
+    const song = await store.catalog.getSong(entityId);
+    if (!song) return;
+    let file;
+    try {
+      file = await savedFile(song.path);
+    } catch {
+      return; // What follows finds out and says so.
+    }
+    const change = kind === 'fields' ? fieldsChange(imageHash) : 'lyrics';
+    const reason = await knownAnswer(store, entityId, change, file);
+    if (reason) throw new SaveRefusedError(reason);
+  }
+
   return {
     get: getProposal,
+    /** For somebody who is about to decide: also what saving would do. */
+    async view(
+      id: string,
+    ): Promise<CandidateWithPublication & { forecast: CoverForecast | null }> {
+      const proposal = await getProposal(id);
+      return { ...proposal, forecast: options.check?.look(proposal) ?? null };
+    },
     hasImage,
     openImage,
     page(options: Parameters<Store['candidates']['page']>[0]) {
@@ -123,6 +153,7 @@ export function createDecisions(
       selection: { lyricsEntries?: number[]; fields?: TextField[] } = {},
     ): Promise<CandidateWithPublication> {
       const candidate = await get(candidateId);
+      await assertNotRefused(candidate);
       if (candidate.kind !== 'lyrics' && 'lyricsEntries' in selection) {
         throw new LyricsSelectionError(
           'Lyrics selection requires a lyrics candidate',

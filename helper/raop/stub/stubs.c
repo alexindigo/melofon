@@ -13,6 +13,8 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <time.h>
+#include <errno.h>
+#include <unistd.h>
 #include <json-c/json.h>
 #include <libavutil/log.h>
 #include <event2/event.h>
@@ -82,6 +84,29 @@ static void capture(struct diagnostic *record)
     atomic_store_explicit(&slot->ready, true, memory_order_release);
     return;
   }
+}
+
+/* The process aborts after this message, so the ring's reader never sees it.
+ * Only the stack and write(2): the failing code may hold any lock or the heap.
+ * These messages name code and system errors, never user data. */
+static void write_fatal(const char *message)
+{
+  static const char prefix[] = "melofon native fatal: ";
+  char line[sizeof(prefix) + LOG_MESSAGE];
+  size_t length = strnlen(message, LOG_MESSAGE - 1), sent = 0;
+  int saved = errno;
+
+  while (length && message[length - 1] == '\n') length--;
+  memcpy(line, prefix, sizeof(prefix) - 1);
+  memcpy(line + sizeof(prefix) - 1, message, length);
+  length += sizeof(prefix) - 1;
+  line[length++] = '\n';
+  while (sent < length) {
+    ssize_t written = write(STDERR_FILENO, line + sent, length - sent);
+    if (written > 0) sent += (size_t)written;
+    else if (written == 0 || errno != EINTR) break;
+  }
+  errno = saved;
 }
 
 int raop_log_consumer(int enable)
@@ -201,12 +226,13 @@ DVPRINTF(int severity, int domain, const char *fmt, va_list ap)
 {
   if (severity > atomic_load(&helper_log_severity))
     return;
-  if (atomic_load(&log_consumer)) {
+  if (severity == E_FATAL || atomic_load(&log_consumer)) {
     struct diagnostic r = { .severity = severity, .domain = domain };
     int length = vsnprintf(r.message, sizeof(r.message), fmt, ap);
     strcpy(r.event, "printf");
     r.truncated = length < 0 || length >= sizeof(r.message);
-    capture(&r);
+    if (severity == E_FATAL) write_fatal(r.message);
+    if (atomic_load(&log_consumer)) capture(&r);
   } else vfprintf(stderr, fmt, ap);
 }
 
@@ -232,6 +258,8 @@ logger_ffmpeg(void *ptr, int level, const char *fmt, va_list ap)
     int length = vsnprintf(r.message, sizeof(r.message), fmt, ap);
     strcpy(r.event, "ffmpeg");
     r.truncated = length < 0 || length >= sizeof(r.message);
+    /* av_assert0 logs at this level and aborts. */
+    if (level <= AV_LOG_PANIC) write_fatal(r.message);
     capture(&r);
   }
 }
@@ -246,6 +274,8 @@ logger_libevent(int severity, const char *msg)
     struct diagnostic r = { .domain = L_EVENT, .severity = mapped };
     strcpy(r.event, "libevent");
     r.truncated = snprintf(r.message, sizeof(r.message), "%s", msg) >= sizeof(r.message);
+    /* libevent uses this level only when it then ends the process. */
+    if (severity >= EVENT_LOG_ERR) write_fatal(r.message);
     capture(&r);
   } else DPRINTF(mapped, L_EVENT, "%s\n", msg);
 }

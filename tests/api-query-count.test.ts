@@ -253,6 +253,32 @@ Deno.test('a page of songs, albums or queue entries takes as many queries as a s
   }
 });
 
+Deno.test('24 artists read their pictures together', async () => {
+  const t = await setup();
+  try {
+    for (let n = 0; n < 24; n++) {
+      const artist = `Artist ${String(n).padStart(2, '0')}`;
+      await pictured(`${t.root}/${artist}/Album/song.mp3`, image(n), {
+        TPE1: artist,
+        TPE2: artist,
+        TALB: 'Album',
+      });
+    }
+    await scanLibrary(t.f.store);
+    await t.read('/artists?limit=100');
+    const short = await t.read('/artists?limit=8');
+    const long = await t.read('/artists?limit=24');
+    assertEquals([short.body.artists.length, long.body.artists.length], [
+      8,
+      24,
+    ]);
+    console.log(`artist statements: 8=${short.queries}, 24=${long.queries}`);
+    assertEquals(long.queries, short.queries);
+  } finally {
+    await t.close();
+  }
+});
+
 Deno.test('an authenticated request opens no transaction to read its session', async () => {
   const t = await setup();
   try {
@@ -467,6 +493,64 @@ Deno.test('a single cover reads as much from the store whatever the size of its 
       };
       assertEquals(await cost('Large'), await cost('Small'), kind);
     }
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('a single song resolves its own picture before reading album facts', async () => {
+  const t = await setup();
+  try {
+    const songs = await t.library.listSongs({ size: 100, offset: 0 });
+    const own = songs.find((song) => song.title === 'Song 00')!;
+    const fallback = songs.find((song) => song.title === 'Song 01')!;
+    const statements: string[] = [];
+    const engine = engineForTesting(t.f.store);
+    const { exclusive } = engine;
+    engine.exclusive = (fn) =>
+      exclusive((q) =>
+        fn({
+          ...q,
+          all<T>(sql: string) {
+            statements.push(sql);
+            return q.all<T>(sql);
+          },
+        })
+      );
+    const albumReads = () =>
+      statements.filter((sql) =>
+        /\b(?:FROM|JOIN) (?:albums|candidates)\b|\bPARTITION BY album_id\b/i
+          .test(
+            sql,
+          )
+      );
+    for (const ref of [{ kind: 'song' as const, id: own.id }, own.id]) {
+      statements.length = 0;
+      const result = await t.artwork.get(ref);
+      assertEquals(result.kind, 'image');
+      if (result.kind === 'image') {
+        assertEquals(
+          new Uint8Array(await result.response.arrayBuffer()),
+          image(0),
+        );
+        assertEquals(result.descriptor.sourceKind, 'embedded');
+      }
+      assertEquals(albumReads(), []);
+    }
+    statements.length = 0;
+    assertEquals(
+      (await t.artwork.describe({ kind: 'song', id: own.id })).kind,
+      'image',
+    );
+    assertEquals(albumReads(), []);
+    statements.length = 0;
+    const result = await t.artwork.snapshot({ kind: 'song', id: fallback.id });
+    assertEquals(result.kind, 'image');
+    if (result.kind === 'image') {
+      assertEquals(result.bytes, image(1));
+      assertEquals(result.descriptor.sourceKind, 'album-file');
+    }
+    assertNotEquals(albumReads(), []);
   } finally {
     await t.close();
   }

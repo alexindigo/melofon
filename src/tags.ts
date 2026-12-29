@@ -5,14 +5,14 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   type IAudioMetadata,
   type ILyricsTag,
   parseFile,
 } from 'music-metadata';
-import { createMedia } from './media.ts';
+import { createMedia, type Media } from './media.ts';
 import type { TextField, TextTags } from './cleanup-rules.ts';
 import {
   canonicalId3Text,
@@ -22,6 +22,9 @@ import {
   storedId3Structure,
   storedId3Text,
 } from './id3-text.ts';
+import { isCancelled, isReadFailure } from './acquisition.ts';
+import { lostTagReason, TagWriteRefusedError } from './tag-refusal.ts';
+import { brokenTags } from './tag-structure.ts';
 
 export interface TagLyrics {
   text: string;
@@ -47,11 +50,6 @@ export interface TextTagSnapshot {
   };
 }
 
-/** Saving this file would damage it. Trying again gives the same answer. */
-export class TagWriteRefusedError extends Error {
-  override name = 'TagWriteRefusedError';
-}
-
 /** Dependency characterization is tested per format, including mixed arrays. */
 export function canRestoreEmptyTextTag(format: string): boolean {
   return ['M4A', 'MP4'].includes(format.toUpperCase());
@@ -60,6 +58,12 @@ export function canRestoreEmptyTextTag(format: string): boolean {
 export async function readTextTagFormat(path: string): Promise<string> {
   using file = await openTagFile(path);
   return file.getFormat();
+}
+
+/** Every text value that TagLib finds, by property. */
+export async function tagFileProperties(path: string): Promise<PropertyMap> {
+  using file = await openTagFile(path);
+  return file.properties();
 }
 
 export async function textTagFileHash(path: string): Promise<string> {
@@ -308,6 +312,15 @@ export async function unchangedFileTags(
     structure: structure.sort(),
     frames: await nativeFrames(path, change, meta, textFrames.length !== 0),
   };
+}
+
+type FileFacts = Awaited<ReturnType<typeof unchangedFileTags>>;
+function changedChapters(before: FileFacts, after: FileFacts): boolean {
+  const chapters = (facts: FileFacts) =>
+    'structure' in facts
+      ? facts.structure.filter((frame) => /^\["(?:CHAP|CTOC)"/.test(frame))
+      : [];
+  return !isDeepStrictEqual(chapters(before), chapters(after));
 }
 
 export function tagFileSignature(s: Deno.FileInfo) {
@@ -649,9 +662,42 @@ function verifyRequested(
   }
 }
 
+/** A failed read is final only when the file's own bytes show why. Anything
+ * else, whoever reports it and however it is worded, may pass. */
+export async function readOrRefuse<T>(
+  path: string,
+  read: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (
+      error instanceof TagWriteRefusedError || isCancelled(error) ||
+      isReadFailure(error)
+    ) throw error;
+    const reason = await brokenTags(path);
+    if (!reason) throw error;
+    throw new TagWriteRefusedError(
+      `Tags cannot be read: ${error}`,
+      reason,
+      error,
+    );
+  }
+}
+
+/** A copy of a private copy keeps its name in front, so whoever made the first
+ * one finds both after a kill. */
+export function privateCopyPrefix(path: string): string {
+  const name = basename(path);
+  return name.startsWith('.unify-') ? `${name}.` : '.tags-';
+}
+
 /** A replaceable copy editor permits failure injection without bypassing the
  * writer's verification/publication owner. Production always uses TagLib. */
-export function createTagWriter(options: { editCopy?: typeof editCopy } = {}) {
+export function createTagWriter(options: {
+  editCopy?: typeof editCopy;
+  fingerprint?: Media['fingerprint'];
+} = {}) {
   const edit = options.editCopy ?? editCopy;
   return async (
     input: string,
@@ -662,18 +708,40 @@ export function createTagWriter(options: { editCopy?: typeof editCopy } = {}) {
     signal?.throwIfAborted();
     const stat = await Deno.lstat(path);
     if (!stat.isFile || stat.isSymlink) {
-      throw new TagWriteRefusedError('Tag target is not a regular file');
+      throw new TagWriteRefusedError(
+        'Tag target is not a regular file',
+        'not_a_file',
+      );
     }
     await access(path, constants.W_OK);
-    const beforeMeta = await parseFile(path);
+    const media = createMedia();
+    /** All that a save must keep, as read from one file. */
+    async function observe(file: string, knownFormat?: string) {
+      const meta = await parseFile(file);
+      const found = await properties(file, change, meta);
+      return {
+        meta,
+        properties: found,
+        facts: await unchangedFileTags(
+          file,
+          change,
+          meta,
+          knownFormat ?? found.format,
+        ),
+        fingerprint: await (options.fingerprint ?? media.fingerprint)(file),
+      };
+    }
+    type Observed = Awaited<ReturnType<typeof observe>>;
+    const same = (a: Observed, b: Observed) =>
+      isDeepStrictEqual(a.fingerprint, b.fingerprint) &&
+      isDeepStrictEqual(a.properties, b.properties) &&
+      isDeepStrictEqual(a.facts, b.facts);
+    const before = await readOrRefuse(path, () => observe(path));
+    if (!before.fingerprint.fingerprint) {
+      throw new Error('No afp/1 fingerprint');
+    }
+    const { meta: beforeMeta, properties: beforeProperties } = before;
     await assertTextValues(path, change.expectedText);
-    const beforeProperties = await properties(path, change, beforeMeta);
-    const beforeFacts = await unchangedFileTags(
-      path,
-      change,
-      beforeMeta,
-      beforeProperties.format,
-    );
     if (change.text && !canRestoreEmptyTextTag(beforeProperties.format)) {
       const text = await readTextTags(path);
       if (
@@ -683,6 +751,7 @@ export function createTagWriter(options: { editCopy?: typeof editCopy } = {}) {
       ) {
         throw new TagWriteRefusedError(
           'This format cannot restore an empty before value',
+          'empty_tag',
         );
       }
     }
@@ -693,14 +762,11 @@ export function createTagWriter(options: { editCopy?: typeof editCopy } = {}) {
     ) {
       throw new Error('Text restoration differs from original values');
     }
-    const media = createMedia();
-    const beforeFingerprint = await media.fingerprint(path);
-    if (!beforeFingerprint.fingerprint) throw new Error('No afp/1 fingerprint');
     const mp3 = beforeProperties.format === 'MP3';
     const trailer = mp3 ? await id3v1(path) : undefined;
     const temporary = await Deno.makeTempFile({
       dir: dirname(path),
-      prefix: '.tags-',
+      prefix: privateCopyPrefix(path),
     });
     try {
       await Deno.copyFile(path, temporary);
@@ -715,29 +781,28 @@ export function createTagWriter(options: { editCopy?: typeof editCopy } = {}) {
         await restoreId3v1(temporary, editedLegacyTrailer(trailer, change));
       }
       signal?.throwIfAborted();
-      if (
-        !isDeepStrictEqual(
-          await media.fingerprint(temporary),
-          beforeFingerprint,
-        )
-      ) {
-        throw new TagWriteRefusedError('Tag write changed afp/1 fingerprint');
+      const after = await observe(temporary, beforeProperties.format);
+      if (!same(before, after)) {
+        // A share that stumbles can make one file read in two ways. Only what
+        // shows again is a fact about this file.
+        if (
+          !same(before, await observe(path)) ||
+          !same(after, await observe(temporary, beforeProperties.format))
+        ) throw new Error('The song could not be read the same way twice');
+        const audio = !isDeepStrictEqual(before.fingerprint, after.fingerprint);
+        throw new TagWriteRefusedError(
+          audio
+            ? 'Tag write changed afp/1 fingerprint'
+            : 'Tag write changed an unrelated tag',
+          // A song that ends inside a frame is read on into the APE tag.
+          audio && !beforeMeta.native.APEv2 ? 'audio' : lostTagReason({
+            format: beforeProperties.format,
+            tags: Object.keys(beforeMeta.native),
+            lostChapters: changedChapters(before.facts, after.facts),
+          }),
+        );
       }
-      const afterMeta = await parseFile(temporary);
-      if (
-        !isDeepStrictEqual(
-          await properties(temporary, change, afterMeta),
-          beforeProperties,
-        ) || !isDeepStrictEqual(
-          await unchangedFileTags(
-            temporary,
-            change,
-            afterMeta,
-            beforeProperties.format,
-          ),
-          beforeFacts,
-        )
-      ) throw new TagWriteRefusedError('Tag write changed an unrelated tag');
+      const { meta: afterMeta } = after;
       verifyRequested(afterMeta, change, mp3);
       await assertTextValues(temporary, change.text);
       signal?.throwIfAborted();

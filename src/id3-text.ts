@@ -72,7 +72,11 @@ export function id3TextValues(bytes: Uint8Array, encoding: number): string[] {
   return values;
 }
 
-function frameTextValues(bytes: Uint8Array, encoding: number, minimum: number) {
+export function frameTextValues(
+  bytes: Uint8Array,
+  encoding: number,
+  minimum: number,
+) {
   const values = id3TextValues(bytes, encoding);
   // ID3 permits one terminal delimiter, which FFmpeg emits and TagLib omits.
   // Remove only that terminator, not empty text or internal empty values.
@@ -80,14 +84,14 @@ function frameTextValues(bytes: Uint8Array, encoding: number, minimum: number) {
   return values;
 }
 
-interface StoredFrame {
+export interface StoredFrame {
   id: string;
   flags: number;
   data: Uint8Array;
 }
 
 /** Every frame as it is on disk, before any reader interprets or drops it. */
-function storedId3Frames(tag: Uint8Array): StoredFrame[] {
+export function storedId3Frames(tag: Uint8Array): StoredFrame[] {
   const size = id3TagSize(tag);
   if (size === undefined) return [];
   if (tag.length !== size) throw new Error('Truncated ID3 tag');

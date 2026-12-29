@@ -232,6 +232,17 @@ export function tagFixCanDecide(proposal: Proposal): boolean {
   return proposal.state === 'open' && proposal.publication?.state !== 'pending';
 }
 
+/** A fix that its file can't take can only be dismissed. */
+export function tagFixCanApply(proposal: Proposal): boolean {
+  return tagFixCanDecide(proposal) && !proposal.refusal;
+}
+
+export function refusedFixesText(count: number): string {
+  return `${count} ${
+    count === 1 ? 'song has a fix' : 'songs have fixes'
+  } that can't be saved.`;
+}
+
 /** The server takes another choice until it may have replaced the file. */
 export function tagFixChoiceLocked(proposal: Proposal): boolean {
   if (!tagFixCanDecide(proposal)) return true;
@@ -263,6 +274,7 @@ export function proposalError(error: unknown): string {
     if (error.code === 'proposal_changed') {
       return 'The file has changed since this suggestion. It was left alone.';
     }
+    if (error.code === 'file_refused') return error.message;
     if (error.code === 'library_read_only') {
       return 'This library is read-only. Tag fixes cannot be applied or undone.';
     }

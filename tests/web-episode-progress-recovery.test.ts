@@ -121,6 +121,180 @@ function fixture() {
   };
 }
 
+for (
+  const ingress of ['direct', 'prepare', 'point', 'page', 'event', 'leased']
+) {
+  for (
+    const body of [
+      { positionMs: 700000 },
+      { positionMs: 0 },
+      { isPlayed: true },
+      { isPlayed: false },
+    ] as EpisodeProgressBody[]
+  ) {
+    Deno.test(`attribution ${ingress} before ACK preserves ${JSON.stringify(body)}`, async () => {
+      const f = fixture();
+      const visible = ingress === 'event' ? await f.channel() : undefined;
+      f.capture();
+      const old = f.save();
+      const outcomes: string[] = [];
+      const manual = f.owner.mutate(row(), body).then(
+        () => outcomes.push('written'),
+        (error) => outcomes.push(error.name),
+      );
+      const own = place(600000, 5000);
+      if (ingress === 'direct') f.owner.observe('a', own);
+      if (ingress === 'prepare') {
+        assertEquals(
+          (await f.owner.prepare(
+            row('a', own),
+            new AbortController().signal,
+            true,
+          ))
+            .positionMs,
+          'positionMs' in body ? body.positionMs : body.isPlayed ? 0 : 600000,
+          'prepare must honor the classifier before the old receipt',
+        );
+      }
+      if (ingress === 'point' || ingress === 'leased') {
+        const read = ingress === 'point'
+          ? f.podcasts.episode('a', new AbortController().signal)
+          : f.podcasts.revalidateEpisode('a', new AbortController().signal);
+        f.take(point()).reply({ episode: row('a', own) });
+        await read;
+      }
+      if (ingress === 'page') (await f.channel([row('a', own)])).dispose();
+      if (ingress === 'event') {
+        f.change();
+        f.take(point()).reply({ episode: row('a', own) });
+      }
+      await settle();
+      assertEquals(outcomes, [], 'early podcasts publication cannot retire B');
+      old.reply({ progress: own });
+      await settle();
+      const next = f.save();
+      assertEquals(next.options.body, body);
+      next.reply({
+        progress: place(
+          'positionMs' in body ? body.positionMs : 600000,
+          5001,
+          'isPlayed' in body && body.isPlayed,
+        ),
+      });
+      await manual;
+      assertEquals(outcomes, ['written']);
+      visible?.dispose();
+      f.reset();
+    });
+  }
+}
+
+for (const mark of [false, true]) {
+  for (const competitor of ['different', 'same-time', 'later-match', 'own']) {
+    Deno.test(`attribution receipt resolves ${competitor}, old mark=${mark}`, async () => {
+      const f = fixture();
+      const first = mark
+        ? f.owner.mutate(row('a', place(10)), { isPlayed: true })
+        : undefined;
+      if (!mark) f.capture();
+      const old = f.save();
+      const outcomes: string[] = [];
+      const manual = f.owner.mutate(row(), { positionMs: 0 }).then(
+        () => outcomes.push('written'),
+        (error) => outcomes.push(error.name),
+      );
+      // Explicit marks preserve the server's preceding position, not our 10.
+      const own = place(600000, 5000, mark);
+      const observed = competitor === 'different'
+        ? place(2400000, 5001, !mark)
+        : competitor === 'same-time'
+        ? place(600001, 5000, mark)
+        : competitor === 'later-match'
+        ? { ...own, changedAtMs: 5001 }
+        : own;
+      f.owner.observe('a', observed);
+      await settle();
+      if (competitor === 'different' || (!mark && competitor === 'same-time')) {
+        assertEquals(
+          outcomes,
+          ['AbortError'],
+          'incompatible content is immediate',
+        );
+      } else {assertEquals(
+          outcomes,
+          [],
+          'compatible content waits for exact receipt',
+        );}
+      old.reply({ progress: own });
+      await first;
+      await settle();
+      if (competitor === 'own') {
+        const next = f.save();
+        assertEquals(next.options.body, { positionMs: 0 });
+        next.reply({ progress: place(0, 5002) });
+      } else {
+        assertEquals(outcomes, ['AbortError']);
+        assertEquals(f.calls, []);
+        assertEquals(
+          (await f.owner.prepare(
+            row('a', observed),
+            new AbortController().signal,
+            true,
+          ))
+            .positionMs,
+          observed.isPlayed ? 0 : observed.positionMs,
+        );
+      }
+      await manual;
+      f.reset();
+    });
+  }
+}
+
+Deno.test('lost ACK cannot attribute matching content or invent a commit receipt', async () => {
+  const f = fixture();
+  f.capture();
+  const old = f.save();
+  const outcomes: string[] = [];
+  const manual = f.owner.mutate(row(), { positionMs: 0 }).then(
+    () => outcomes.push('written'),
+    (error) => outcomes.push(error.name),
+  );
+  f.owner.observe('a', place(600000, 5000));
+  await settle();
+  assertEquals(outcomes, [], 'compatible content alone is not writer identity');
+  old.reject(new Error('ACK lost'));
+  await settle();
+  assertEquals(
+    outcomes,
+    ['AbortError'],
+    'no successful receipt proves authorship',
+  );
+  await manual;
+  f.reconnect();
+  await f.owner.close();
+  assertEquals(f.calls, []);
+  f.reset();
+});
+
+Deno.test('same-timestamp distinct content after own ACK still retires a newer waiting intent', async () => {
+  const f = fixture();
+  f.capture();
+  f.save().reply({ progress: place(600000, 5000) });
+  await settle();
+  f.capture('busy', 1);
+  const held = f.save('busy');
+  const manual = f.owner.mutate(row(), { positionMs: 0 });
+  const rejected = assertRejects(() => manual, DOMException, 'Session changed');
+  f.owner.observe('a', place(600001, 5000));
+  await rejected;
+  held.reply({ progress: place(1) });
+  await settle();
+  await f.owner.close();
+  assertEquals(f.calls, []);
+  f.reset();
+});
+
 for (const delta of [1, 2, 50]) {
   for (const newer of [false, true]) {
     Deno.test(`idle failed pause ${delta}ms drift retains recovery newer=${newer}`, async () => {
@@ -261,6 +435,9 @@ for (const kind of ['position', 'played', 'not-played', 'terminal'] as const) {
     f.capture('c', 20);
     const manual = f.owner.mutate(row('d'), { isPlayed: false });
     f.owner.close();
+    const finalB = f.save('b');
+    assertEquals(finalB.options.keepalive, true);
+    assertEquals(finalB.options.body, { positionMs: 10 });
     const movement = f.save('c');
     const mark = f.save('d');
     assertEquals(movement.options.body, { positionMs: 20 });
@@ -273,6 +450,7 @@ for (const kind of ['position', 'played', 'not-played', 'terminal'] as const) {
     mark.reply({ progress: place(30, 2000) });
     assertEquals(await manual, place(30, 2000));
     held.reply({ progress: place(10) });
+    finalB.reply({ progress: place(10) });
     checking.reply({ episode: row() });
     await settle();
     f.owner.close();
@@ -301,6 +479,8 @@ for (const isPlayed of [true, false]) {
     assertEquals(outcomes, [], 'failed validation supplies no save receipt');
     const eligible = f.owner.mutate(row('c'), { isPlayed: !isPlayed });
     f.owner.close();
+    const finalB = f.save('b');
+    assertEquals(finalB.options.keepalive, true);
     const unrelated = f.save('c');
     assertEquals(unrelated.options.body, { isPlayed: !isPlayed });
     assertEquals(unrelated.options.keepalive, true);
@@ -313,6 +493,7 @@ for (const isPlayed of [true, false]) {
       'settling the receipt must not delete retained history',
     );
     held.reply({ progress: place(10) });
+    finalB.reply({ progress: place(10) });
     unrelated.reply({ progress: place(20, 2000, !isPlayed) });
     assertEquals(await eligible, place(20, 2000, !isPlayed));
     await settle();
@@ -344,6 +525,9 @@ for (const isPlayed of [true, false]) {
       },
     );
     f.owner.close();
+    const finalB = f.save('b');
+    assertEquals(finalB.options.keepalive, true);
+    assertEquals(finalB.options.body, { isPlayed });
     const close = f.save('c');
     assertEquals(close.options.keepalive, true);
     assertEquals(close.options.body, { isPlayed: !isPlayed });
@@ -358,6 +542,7 @@ for (const isPlayed of [true, false]) {
     assertEquals(outcomes, ['c']);
     held.reply({ progress: place(10, 2001, isPlayed) });
     assertEquals(await submitted, place(10, 2001, isPlayed));
+    finalB.reply({ progress: place(10, 2001, isPlayed) });
     await settle();
     f.owner.close();
     f.reset();
@@ -378,6 +563,8 @@ for (const isPlayed of [true, false]) {
     const checking = f.take(point());
     f.capture('c', 20);
     f.owner.close();
+    const finalB = f.save('b');
+    assertEquals(finalB.options.keepalive, true);
     const unrelated = f.save('c');
     assertEquals(unrelated.options.body, { positionMs: 20 });
     assertEquals(unrelated.options.keepalive, true);
@@ -390,6 +577,7 @@ for (const isPlayed of [true, false]) {
     await settle();
     assertEquals(outcomes, ['AbortError'], 'close settles an excluded receipt');
     held.reply({ progress: place(10) });
+    finalB.reply({ progress: place(10) });
     unrelated.reply({ progress: place(20) });
     checking.reply({ episode: row() });
     await settle();
@@ -782,6 +970,179 @@ Deno.test('dirty named and wildcard events revalidate leased retained IDs away f
   last.reply({ episode: row('a', place(2400000, 2000)) });
   await settle();
   f.owner.close();
+  assertEquals(f.calls, []);
+  f.reset();
+});
+
+for (const pending of ['failed', 'waiting'] as const) {
+  for (const newer of [false, true]) {
+    Deno.test(`page return cancelled ${pending} validation is checked afresh newer=${newer}`, async () => {
+      const f = fixture();
+      let busy: ReturnType<typeof f.save> | undefined;
+      let marking: Promise<unknown> | undefined;
+      if (pending === 'failed') await f.fail();
+      else {
+        f.capture('busy', 10);
+        busy = f.save('busy');
+        marking = f.owner.mutate(row(), { isPlayed: true }).catch((error) =>
+          error.name
+        );
+      }
+      f.change();
+      const old = f.take(point());
+      const closing = f.owner.close();
+      const finalBusy = busy ? f.save('busy') : undefined;
+      assertEquals(old.options.signal?.aborted, true);
+      assertEquals(
+        f.calls,
+        [],
+        'cancelling validation is not permission to send',
+      );
+      // A reconnect while closed is deliberately missed; no second event is needed.
+      f.reconnect();
+      assertEquals(f.calls, []);
+      f.owner.start(row('idle'), 0, () => 0);
+      const fresh = f.take(point());
+      assertEquals(f.calls, [], 'one retained owner, one fresh validation');
+      old.reply({ episode: row('a', place(2400000, 9000)) });
+      busy?.reply({ progress: place(10, 1000) });
+      finalBusy?.reply({ progress: place(10, 1000) });
+      await closing;
+      await settle();
+      assertEquals(
+        f.calls,
+        [],
+        'old abort callback cannot clear or publish over fresh validation',
+      );
+      assertEquals(
+        f.observations.some(([, p]) => p?.changedAtMs === 9000),
+        false,
+      );
+      fresh.reply({ episode: row('a', newer ? place(2400000, 2000) : null) });
+      await settle();
+      if (!newer) {
+        const retry = f.save();
+        assertEquals(
+          retry.options.body,
+          pending === 'failed' ? { positionMs: 600000 } : { isPlayed: true },
+        );
+        retry.reply({ progress: place(600000, 2001, pending === 'waiting') });
+        await settle();
+      } else {
+        assertEquals(
+          f.calls,
+          [],
+          'newer server place wins instead of replaying retained history',
+        );
+        assertEquals(
+          (await f.owner.prepare(
+            row('a', place(2400000, 2000)),
+            new AbortController().signal,
+            true,
+          )).positionMs,
+          2400000,
+        );
+      }
+      if (marking) {
+        assertEquals(
+          await marking,
+          'AbortError',
+          'closed receipt stays settled',
+        );
+      }
+      await f.owner.close();
+      assertEquals(f.calls, []);
+      f.reset();
+    });
+  }
+}
+
+for (const admission of ['start', 'mutate'] as const) {
+  Deno.test(`page return ${admission} recovers missed reconnect and keeps live subscriptions`, async () => {
+    const f = fixture();
+    await f.fail();
+    await f.owner.close();
+    f.reconnect();
+    f.change();
+    assertEquals(f.calls, [], 'idle restored owner stays closed');
+    let manual: Promise<PodcastProgress> | undefined;
+    if (admission === 'start') f.owner.start(row('idle'), 0, () => 0);
+    else manual = f.owner.mutate(row('manual'), { isPlayed: true });
+    const manualWrite = manual ? f.save('manual') : undefined;
+    const reopening = f.take(point());
+    assertEquals(f.calls, []);
+    manualWrite?.reply({ progress: place(0, 1001, true) });
+    await manual;
+    reopening.reject(new Error('Still offline'));
+    await settle();
+    f.reconnect();
+    const reconnect = f.take(point());
+    assertEquals(
+      f.calls,
+      [],
+      'reopening does not duplicate reconnect subscriptions',
+    );
+    reconnect.reject(new Error('Read failed'));
+    await settle();
+    f.change();
+    const changed = f.take(point());
+    assertEquals(f.calls, [], 'one private event read');
+    changed.reply({ episode: row('a', place(2400000, 2000)) });
+    await settle();
+    assertEquals(f.calls, [], 'newer private place retires stale intent');
+    await f.owner.close();
+    f.reset();
+  });
+}
+
+Deno.test('page return preserves acknowledged own rows and the original server-time floor', async () => {
+  const f = fixture();
+  f.offset(100000);
+  f.capture('a', 600000);
+  const old = f.save();
+  f.capture('a', 700000);
+  old.reply({ progress: place(600000, 105000) });
+  await settle();
+  f.save().reject(new Error('Offline'));
+  await settle();
+  await f.owner.close();
+  f.clock.tick(60000);
+  f.owner.start(row('idle'), 0, () => 0);
+  const checking = f.take(point());
+  // The exact older own receipt remains ours, not a competing server edit.
+  checking.reply({ episode: row('a', place(600000, 105000)) });
+  await settle();
+  const retry = f.save();
+  assertEquals(retry.options.body, { positionMs: 700000 });
+  retry.reject(new Error('Offline again'));
+  await settle();
+  f.reconnect();
+  // Reopen must not relabel the old fact at today's larger serverNow().
+  f.take(point()).reply({ episode: row('a', place(2400000, 105001)) });
+  await settle();
+  assertEquals(f.calls, [], 'a later-than-original server row wins');
+  await f.owner.close();
+  f.reset();
+});
+
+Deno.test('page return manual intent supersedes its failed fact without clearing other retained history', async () => {
+  const f = fixture();
+  await f.fail();
+  await f.fail('b', 700000);
+  await f.owner.close();
+  const manual = f.owner.mutate(row(), { positionMs: 0 });
+  const write = f.save();
+  const recovering = f.take(point('b'));
+  assertEquals(
+    f.calls,
+    [],
+    'superseded own history does not need a recovery read',
+  );
+  write.reply({ progress: place(0, 2000) });
+  await manual;
+  recovering.reply({ episode: row('b', place(2400000, 2001)) });
+  await settle();
+  await f.owner.close();
   assertEquals(f.calls, []);
   f.reset();
 });

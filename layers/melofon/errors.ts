@@ -53,6 +53,7 @@ const statuses = {
   episode_not_downloaded: 409,
   proposal_changed: 409,
   proposal_applied: 409,
+  file_refused: 409,
   file_exists: 409,
   library_unavailable: 409,
   library_read_only: 409,
@@ -216,6 +217,7 @@ const mappings: Record<string, Record<string, Mapping>> = {
     library_unavailable: 'library_unavailable',
   },
   TagFixLibraryError: { library_read_only: 'library_read_only' },
+  SaveRefusedError: { file_refused: 'file_refused' },
   TagFixSelectionError: {
     invalid_selection: { code: 'invalid_field', field: 'fields' },
   },

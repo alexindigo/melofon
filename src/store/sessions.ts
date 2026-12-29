@@ -9,7 +9,7 @@ import {
 } from './users.ts';
 import { UserError } from '../user-errors.ts';
 import { Buffer } from 'node:buffer';
-import { scopedLog } from '../logging.ts';
+import { compareEpochMicros } from './timestamp-order.ts';
 import {
   createTableRows,
   publishTableRows,
@@ -34,13 +34,15 @@ type StoredSession = Omit<SessionRecord, 'createdAt' | 'lastUsedAt'> & {
   createdAt: number;
   lastUsedAt: number;
 };
-type SessionRow = StoredSession & { keyHash: string };
+type SessionRow = StoredSession & { keyHash: string; createdOrder: string };
 const owners = new WeakMap<Engine, ReturnType<typeof sessionRows>>();
 
 function sessionRows(engine: Engine) {
   const rows = createTableRows<SessionRow>((row) => row.id);
   const keys = new Map<string, string>();
+  const expired = new Set<string>();
   function put(row: SessionRow) {
+    if (expired.has(row.id)) return;
     const previous = rows.get(row.id);
     if (previous) keys.delete(previous.keyHash);
     rows.put(row);
@@ -53,7 +55,8 @@ function sessionRows(engine: Engine) {
   }
   async function capture(q: Queries, ids?: string[]) {
     return await q.all<SessionRow>(
-      `SELECT ${fields}, key_hash AS keyHash FROM sessions${
+      `SELECT ${fields}, key_hash AS keyHash,
+       epoch_us(created_at)::VARCHAR AS createdOrder FROM sessions${
         ids ? ` WHERE id IN (${ids.map(esc).join(', ') || 'NULL'})` : ''
       }`,
     );
@@ -95,7 +98,20 @@ function sessionRows(engine: Engine) {
         }`,
       ),
   );
-  return { rows, keys, put, remove, ready, publish, touches };
+  function expire(row: SessionRow) {
+    expired.add(row.id);
+    remove(row.id);
+    // Retain this accepted delete until its row is gone, without delaying
+    // refusal. A process kill before persistence still leaves last_used_at
+    // expired on reopen while the idle-expiry policy remains the same.
+    engine.retainWrite(async function deleteExpiredSession(q) {
+      await q.run(`DELETE FROM sessions WHERE id = ${esc(row.id)}`);
+      q.afterCommit(function releaseExpiredSession() {
+        expired.delete(row.id);
+      });
+    });
+  }
+  return { rows, keys, put, remove, ready, publish, touches, expire };
 }
 function owner(engine: Engine) {
   let value = owners.get(engine);
@@ -136,14 +152,6 @@ export function createSessionsStore(engine: Engine) {
   async function readyToRead() {
     await tableRowsReady(engine);
     requireTableRows(engine);
-  }
-  function expire(row: SessionRow) {
-    snapshot.remove(row.id);
-    void engine.exclusive((q) =>
-      q.run(`DELETE FROM sessions WHERE id = ${esc(row.id)}`)
-    ).catch(function expiryFailed(error) {
-      scopedLog('db').event('persistence_failed', { error });
-    });
   }
   return {
     create(
@@ -202,7 +210,7 @@ export function createSessionsStore(engine: Engine) {
       if (!row) return { auth: null, ended: null };
       const user = committedUser(engine, row.userId);
       if (!user || (idleMs > 0 && now - row.lastUsedAt >= idleMs)) {
-        expire(row);
+        snapshot.expire(row);
         return {
           auth: null,
           ended: { userId: row.userId, sessionIds: [row.id] },
@@ -219,10 +227,12 @@ export function createSessionsStore(engine: Engine) {
       if (caller !== undefined) requireCommittedCaller(engine, caller, userId);
       return snapshot.rows.all().filter((row) => row.userId === userId)
         .sort((a, b) =>
-          a.createdAt - b.createdAt ||
+          compareEpochMicros(a.createdOrder, b.createdOrder) ||
           Buffer.compare(Buffer.from(a.id), Buffer.from(b.id))
         )
-        .map(({ keyHash: _keyHash, ...row }) => sessionRecord(row));
+        .map(({ keyHash: _keyHash, createdOrder: _createdOrder, ...row }) =>
+          sessionRecord(row)
+        );
     },
     playbackCapabilities(caller: string, id: string) {
       return engine.exclusive(async (q) => {

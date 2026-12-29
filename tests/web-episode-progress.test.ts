@@ -1,5 +1,8 @@
 import { assertEquals, assertRejects } from '@std/assert';
-import { createEpisodeProgress } from '../web/src/client/episode-progress.ts';
+import {
+  createEpisodeProgress,
+  type EpisodeProgressBody,
+} from '../web/src/client/episode-progress.ts';
 import type { Episode, PodcastProgress } from '../web/src/protocol/types.ts';
 import { playbackClock } from './helpers/local-playback.ts';
 import { playbackFixture, settled } from './helpers/web-playback.ts';
@@ -170,6 +173,161 @@ function fixture() {
   };
 }
 
+Deno.test('page return close cycles retain independent pending receipts across two reuses', async () => {
+  const f = fixture();
+  const closes: Promise<void>[] = [];
+  const deliveries: ReturnType<typeof f.save>[] = [];
+  const completed: number[] = [];
+  for (let cycle = 0; cycle < 3; cycle++) {
+    const run = f.start('a', cycle * 1000);
+    run.playing();
+    f.setPosition((cycle + 1) * 1000);
+    const closing = f.owner.close();
+    if (cycle) assertEquals(closing === closes[cycle - 1], false);
+    closes.push(closing);
+    void closing.then(() => completed.push(cycle));
+    assertEquals(f.owner.close(), closing);
+    const delivery = f.save();
+    deliveries.push(delivery);
+    assertEquals(delivery.options.body, { positionMs: (cycle + 1) * 1000 });
+    assertEquals(delivery.options.keepalive, true);
+    // Retired callbacks cannot reopen or add an ordinary write.
+    run.pause();
+    run.seek(90000);
+    run.end();
+    assertEquals(f.calls, []);
+  }
+  for (let cycle = 0; cycle < 3; cycle++) {
+    assertEquals(completed, Array.from({ length: cycle }, (_, i) => i));
+    deliveries[cycle].reply({
+      progress: place((cycle + 1) * 1000, 2000 + cycle),
+    });
+    await closes[cycle];
+    assertEquals(
+      f.owner.close(),
+      closes[2],
+      'old completion cannot replace new close',
+    );
+    assertEquals(f.calls, []);
+  }
+  assertEquals(completed, [0, 1, 2]);
+  assertEquals(f.api.generation, 0);
+  f.owner.reset();
+});
+
+for (
+  const body of [{ positionMs: 0 }, { isPlayed: true }, {
+    isPlayed: false,
+  }] as EpisodeProgressBody[]
+) {
+  Deno.test(`page return manual ${JSON.stringify(body)} gets a new final keepalive join`, async () => {
+    const f = fixture();
+    const first = f.owner.close();
+    await first;
+    const manual = f.owner.mutate(episode(), body);
+    const normal = f.save();
+    const closing = f.owner.close();
+    assertEquals(closing === first, false);
+    const final = f.save();
+    assertEquals(normal.options.body, body);
+    assertEquals(normal.options.keepalive, false);
+    assertEquals(final.options.body, body);
+    assertEquals(final.options.keepalive, true);
+    let completed = false;
+    void closing.then(() => completed = true);
+    normal.reply({
+      progress: place(0, 2000, 'isPlayed' in body && body.isPlayed),
+    });
+    await manual;
+    await settled();
+    assertEquals(
+      completed,
+      false,
+      'ordinary receipt cannot settle the new final join',
+    );
+    final.reply({
+      progress: place(0, 2001, 'isPlayed' in body && body.isPlayed),
+    });
+    await closing;
+    assertEquals(completed, true);
+    assertEquals(f.owner.close(), closing);
+    assertEquals(f.calls, []);
+    f.owner.reset();
+  });
+}
+
+Deno.test('page return idle and paused restoration drift emit no new fact or history replay', async () => {
+  const f = fixture();
+  const old = f.start();
+  old.playing();
+  f.setPosition(5000);
+  const first = f.owner.close();
+  f.save().reply({ progress: place(5000, 2000) });
+  await first;
+  f.setPosition(5050);
+  old.pause();
+  f.owner.hidden();
+  assertEquals(f.owner.close(), first, 'idle return alone does not reopen');
+  const restored = f.start('a', 5000);
+  f.setPosition(5050);
+  restored.pause();
+  f.owner.hidden();
+  const second = f.owner.close();
+  await second;
+  assertEquals(
+    second === first,
+    false,
+    'admitting a run reopens even without movement',
+  );
+  assertEquals(f.calls, []);
+  assertEquals(f.reads, 0, 'acknowledged history needs no recovery');
+  const idle = f.start('a', 5050);
+  idle.playing();
+  await f.owner.close();
+  assertEquals(f.calls, [], 'resumed but unmoved playback also emits nothing');
+  f.owner.reset();
+});
+
+for (const outcome of ['resolve', 'reject'] as const) {
+  Deno.test(`page return old noncooperative validation ${outcome} cannot clear the replacement operation`, async () => {
+    const f = fixture();
+    f.start().seek(600000);
+    f.save().reject(new Error('Offline'));
+    for (let i = 0; i < 20; i++) await settled();
+    const reads: ReturnType<typeof Promise.withResolvers<Episode>>[] = [];
+    f.read(() => {
+      const read = Promise.withResolvers<Episode>();
+      reads.push(read);
+      return read.promise;
+    });
+    f.reconnect();
+    assertEquals(reads.length, 1);
+    await f.owner.close();
+    f.start('idle');
+    assertEquals(reads.length, 2);
+    if (outcome === 'resolve') {
+      reads[0].resolve(episode('a', place(2400000, 9000)));
+    } else reads[0].reject(new Error('Late abort failure'));
+    for (let i = 0; i < 20; i++) await settled();
+    assertEquals(f.calls, []);
+    f.reconnect();
+    assertEquals(
+      reads.length,
+      2,
+      'old finally cannot delete the current operation',
+    );
+    reads[1].resolve(episode());
+    for (let i = 0; i < 20; i++) await settled();
+    const retry = f.save();
+    assertEquals(retry.options.body, { positionMs: 600000 });
+    retry.reply({ progress: place(600000, 2000) });
+    for (let i = 0; i < 20; i++) await settled();
+    await f.owner.close();
+    assertEquals(f.calls, []);
+    f.owner.reset();
+  });
+}
+
 Deno.test('newer fresh progress retires a waiting manual receipt without replaying its write', async () => {
   const f = fixture();
   const busy = f.start('busy');
@@ -242,6 +400,7 @@ Deno.test('coalesced manual receipt rejects while the newest close receipt resol
   const last = f.owner.mutate(episode(), { isPlayed: true });
   await rejected;
   f.owner.close();
+  assertEquals(f.save('busy').options.keepalive, true);
   const close = f.save();
   assertEquals(close.options.body, { isPlayed: true });
   assertEquals(close.options.keepalive, true);
@@ -879,6 +1038,11 @@ Deno.test('hidden captures keepalive once; close concurrently flushes all waitin
   c.seek(3000);
   f.owner.hidden();
   f.owner.close();
+  assertEquals(
+    f.save().options.keepalive,
+    true,
+    'inflight normal A needs final delivery',
+  );
   const waitingB = f.save('b');
   const waitingC = f.save('c');
   assertEquals(waitingB.options.keepalive, true);
@@ -966,6 +1130,205 @@ Deno.test('feature absence preserves part A with no reads, cadence or writes', a
   f.owner.hidden();
   f.owner.close();
   assertEquals(f.reads, 0);
+  assertEquals(f.calls, []);
+  f.owner.reset();
+});
+
+for (const order of ['normal-first', 'keepalive-first']) {
+  for (const failure of ['none', 'normal', 'keepalive']) {
+    Deno.test(`close joins overlapping attempts ${order} failure=${failure}`, async () => {
+      const f = fixture();
+      const outcomes: string[] = [];
+      const marking = f.owner.mutate(episode(), { positionMs: 7000 }).then(
+        () => outcomes.push('written'),
+        (error) => outcomes.push(error.message),
+      );
+      const normal = f.save();
+      let joined = false;
+      const closing = f.owner.close();
+      assertEquals(
+        typeof (closing as unknown as Promise<void>)?.then,
+        'function',
+      );
+      assertEquals(f.owner.close(), closing, 'close caches its completion');
+      const keepalive = f.save();
+      assertEquals(keepalive.options.keepalive, true);
+      const join = Promise.resolve(closing).then(() => joined = true);
+      const attempts = order === 'normal-first'
+        ? [['normal', normal], ['keepalive', keepalive]] as const
+        : [['keepalive', keepalive], ['normal', normal]] as const;
+      for (const [kind, attempt] of attempts) {
+        if (kind === failure) attempt.reject(new Error(`${kind} failed`));
+        else attempt.reply({ progress: place(7000, 5000) });
+        await settled();
+        if (kind === 'keepalive') {
+          await closing;
+          await join;
+          assertEquals(
+            joined,
+            true,
+            'close never waits for obsolete ordinary request',
+          );
+        }
+      }
+      await join;
+      await marking;
+      assertEquals(
+        outcomes,
+        ['written'],
+        'one successful attempt settles once',
+      );
+      f.reconnect();
+      assertEquals(
+        f.reads,
+        0,
+        'a late failure cannot downgrade an acknowledged fact',
+      );
+      assertEquals(f.calls, []);
+      f.owner.reset();
+    });
+  }
+}
+
+Deno.test('close excludes a submitted fact with distinguishable competing evidence', async () => {
+  const f = fixture();
+  const run = f.start();
+  run.seek(7000);
+  const held = f.save();
+  f.owner.observe('a', place(24000, 5000));
+  const closing = f.owner.close();
+  assertEquals(f.calls, [], 'known competing row prohibits keepalive replay');
+  held.reply({ progress: place(7000, 4000) });
+  await closing;
+  await settled();
+  f.row(episode('a', place(24000, 5000)));
+  assertEquals(
+    (await f.owner.prepare(episode(), new AbortController().signal)).positionMs,
+    24000,
+    'older ACK cannot erase the known later competitor',
+  );
+  f.owner.reset();
+});
+
+Deno.test('close joins an existing hidden keepalive and reset fences both attempts', async () => {
+  const f = fixture();
+  const run = f.start();
+  run.playing();
+  f.setPosition(7000);
+  f.owner.hidden();
+  const hidden = f.save();
+  let joined = false;
+  const closing = Promise.resolve(f.owner.close()).then(() => joined = true);
+  await settled();
+  assertEquals(joined, false);
+  assertEquals(f.calls, []);
+  hidden.reply({ progress: place(7000, 5000) });
+  await closing;
+  f.owner.reset();
+  const marking = f.owner.mutate(episode(), { isPlayed: true });
+  const rejected = assertRejects(
+    () => marking,
+    DOMException,
+    'Session changed',
+  );
+  const normal = f.save();
+  const nextClose = f.owner.close();
+  const final = f.save();
+  f.owner.reset();
+  assertEquals(normal.options.signal?.aborted, true);
+  assertEquals(final.options.signal?.aborted, true);
+  normal.reply({ progress: place(7000, 6000, true) });
+  final.reject(new Error('old failure'));
+  await nextClose;
+  await rejected;
+  assertEquals(f.calls, []);
+});
+
+Deno.test('overlap keeps the newest canonical receipt when an older response arrives last', async () => {
+  const f = fixture();
+  const marking = f.owner.mutate(episode(), { isPlayed: false });
+  const normal = f.save();
+  const closing = f.owner.close();
+  const final = f.save();
+  final.reply({ progress: place(9000, 6000) });
+  await closing;
+  assertEquals(await marking, place(9000, 6000));
+  normal.reply({ progress: place(8000, 5000) });
+  await settled();
+  f.row(episode('a', place(9000, 6000)));
+  assertEquals(
+    (await f.owner.prepare(episode(), new AbortController().signal)).positionMs,
+    9000,
+  );
+  f.owner.reset();
+});
+
+Deno.test('reset removes old attempt compatibility before new session observations', async () => {
+  const f = fixture();
+  f.start().seek(7000);
+  const old = f.save();
+  f.owner.reset();
+  const busy = f.start('busy');
+  busy.seek(1);
+  busy.takeover();
+  const held = f.save('busy');
+  const outcomes: string[] = [];
+  const marking = f.owner.mutate(episode(), { positionMs: 0 }).then(
+    () => outcomes.push('written'),
+    (error) => outcomes.push(error.name),
+  );
+  f.owner.observe('a', place(7000, 5000));
+  await settled();
+  assertEquals(outcomes, ['AbortError']);
+  await marking;
+  old.reply({ progress: place(7000, 5000) });
+  held.reply({ progress: place(1) });
+  await settled();
+  assertEquals(
+    f.calls,
+    [],
+    'old session attempts cannot defer a real competitor',
+  );
+  f.owner.reset();
+});
+
+Deno.test('close sends only the latest same-episode unacknowledged fact', async () => {
+  const f = fixture();
+  const run = f.start();
+  run.seek(7000);
+  const old = f.save();
+  run.seek(9000);
+  const closing = f.owner.close();
+  const latest = f.save();
+  assertEquals(latest.options.body, { positionMs: 9000 });
+  assertEquals(latest.options.keepalive, true);
+  assertEquals(f.calls, []);
+  latest.reply({ progress: place(9000, 6000) });
+  await closing;
+  old.reject(new Error('obsolete normal failed'));
+  await settled();
+  assertEquals(f.calls, []);
+  f.owner.reset();
+});
+
+Deno.test('both delivery failures settle a manual receipt only after its final attempt', async () => {
+  const f = fixture();
+  const outcomes: string[] = [];
+  const marking = f.owner.mutate(episode(), { positionMs: 7000 }).then(
+    () => outcomes.push('written'),
+    (error) => outcomes.push(error.message),
+  );
+  const normal = f.save();
+  const closing = f.owner.close();
+  const final = f.save();
+  normal.reject(new Error('normal failed'));
+  await settled();
+  assertEquals(outcomes, [], 'pending keepalive still owns a possible receipt');
+  final.reject(new Error('keepalive failed'));
+  await closing;
+  await marking;
+  assertEquals(outcomes, ['keepalive failed']);
+  assertEquals(f.owner.close(), closing);
   assertEquals(f.calls, []);
   f.owner.reset();
 });
