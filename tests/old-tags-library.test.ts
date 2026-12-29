@@ -238,50 +238,56 @@ Deno.test('old tags: a cover replaces the picture in both tags, and both old one
   }
 });
 
-Deno.test('old tags: lyrics go into both tags and are one text for listeners', async () => {
-  const s = await library({
-    1: Buffer.concat([
-      id3('One', 1),
-      song(1),
-      apeTag([['Lyrics', 'Old words'], ...gainItems]),
-    ]),
+for (
+  const [name, tags] of [
+    ['both tags', [id3('One', 1)]],
+    ['an APE tag alone', []],
+  ] as const
+) {
+  Deno.test(`old tags: lyrics go into ${name} with language and timing, and are one text for listeners`, async () => {
+    const s = await library({
+      1: Buffer.concat([
+        ...tags,
+        song(1),
+        apeTag([['Title', 'One'], ['Lyrics', 'Old words'], ...gainItems]),
+      ]),
+    });
+    try {
+      await s.scan();
+      const entry = {
+        language: 'eng',
+        kind: 'main',
+        synced: true,
+        lines: [{ start: 1000, text: 'New' }, { start: 2500, text: 'words' }],
+      };
+      const [{ id }] = await s.store.candidates.addCandidates([{
+        entityType: 'song',
+        entityId: (await s.song('1')).id,
+        kind: 'lyrics',
+        source: 'fixture',
+        confidence: 'strong',
+        imageHash: await imageHash(Buffer.from('New\nwords')),
+        imageExt: 'lyrics',
+        libraryId: s.row.id,
+        origin: 'fixture',
+        details: { lyrics: { origin: 'online', entry } },
+      }]);
+      await s.decisions.accept(id);
+      await s.publish();
+      const lyrics = embeddedLyrics(await parseFile(s.path('1')));
+      assertEquals(
+        lyrics.map(({ entry: { language, synced, lines } }) => ({
+          language,
+          synced,
+          lines: lines.map(({ start, text }) => ({ start, text })),
+        })),
+        [{ language: 'eng', synced: true, lines: entry.lines }],
+      );
+    } finally {
+      await s.close();
+    }
   });
-  try {
-    await s.scan();
-    const text = 'New words';
-    const [{ id }] = await s.store.candidates.addCandidates([{
-      entityType: 'song',
-      entityId: (await s.song('1')).id,
-      kind: 'lyrics',
-      source: 'fixture',
-      confidence: 'strong',
-      imageHash: await imageHash(Buffer.from(text)),
-      imageExt: 'lyrics',
-      libraryId: s.row.id,
-      origin: 'fixture',
-      details: {
-        lyrics: {
-          origin: 'online',
-          entry: {
-            language: 'eng',
-            kind: 'main',
-            synced: false,
-            lines: [{ text }],
-          },
-        },
-      },
-    }]);
-    await s.decisions.accept(id);
-    await s.publish();
-    const lyrics = embeddedLyrics(await parseFile(s.path('1')));
-    assertEquals(
-      lyrics.map(({ entry }) => [entry.language, entry.lines[0].text]),
-      [['eng', text]],
-    );
-  } finally {
-    await s.close();
-  }
-});
+}
 
 Deno.test('old tags: a song from an early iTunes gets its fix and Undo', async () => {
   const s = await library({

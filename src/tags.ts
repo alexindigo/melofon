@@ -148,7 +148,8 @@ const apeNames = {
   genre: 'Genre',
   trackNumber: 'Track',
 } as const;
-const apePictures = /^cover art \(.*\)$/i;
+/** Those that show as the song's pictures, and are kept before a save. */
+const apePictures = /^cover art \((front|back)\)$/i;
 const apeLyrics = /^lyrics$/i;
 const textFields = Object.keys(textTagProperties) as TextField[];
 
@@ -250,7 +251,7 @@ function emptyTextFrame(body: Uint8Array): boolean {
 }
 
 const pictureKey =
-  /^(APIC|PIC|covr|METADATA_BLOCK_PICTURE|COVERART|COVERARTMIME|cover art \(.*\))$/i;
+  /^(APIC|PIC|covr|METADATA_BLOCK_PICTURE|COVERART|COVERARTMIME|cover art \((front|back)\))$/i;
 const lyricsKey = /^(USLT|ULT|SYLT|LYRICS|©lyr)$/i;
 type ChangedFields = {
   picture?: unknown;
@@ -739,6 +740,26 @@ function syncBody(lyrics: TagLyrics & { description: string }) {
   ]);
 }
 
+/** Checked before anything is written, into whichever tag. */
+function assertTextChange(text: Partial<TextTags>, format: string) {
+  for (const [field, value] of Object.entries(text)) {
+    if (
+      !(field in textTagProperties) || value !== null &&
+        (!Array.isArray(value) || !value.length ||
+          value.some((entry) =>
+            typeof entry !== 'string' || entry.includes('\0')
+          ))
+    ) {
+      throw new Error('Invalid text tag value');
+    }
+    if (
+      value?.some((entry) => entry === '') && !canRestoreEmptyTextTag(format)
+    ) {
+      throw new Error('This format cannot restore empty text tags');
+    }
+  }
+}
+
 async function editCopy(
   path: string,
   change: TagChange,
@@ -748,21 +769,6 @@ async function editCopy(
   if (change.text) {
     const properties = file.properties();
     for (const [field, value] of Object.entries(change.text)) {
-      if (
-        !(field in textTagProperties) || value !== null &&
-          (!Array.isArray(value) || !value.length ||
-            value.some((entry) =>
-              typeof entry !== 'string' || entry.includes('\0')
-            ))
-      ) {
-        throw new Error('Invalid text tag value');
-      }
-      if (
-        value?.some((entry) => entry === '') &&
-        !canRestoreEmptyTextTag(file.getFormat())
-      ) {
-        throw new Error('This format cannot restore empty text tags');
-      }
       properties[textTagProperties[field as TextField]] = value ?? [];
     }
     file.setProperties(properties);
@@ -897,6 +903,20 @@ function verifyRequested(
       ) throw new Error('Tag write did not embed the exact chosen SYLT');
     }
   }
+}
+
+/** Pictures are kept before a save replaces them, as far as the reader shows
+ * them. It leaves out those whose type it cannot tell. */
+function hasUnknownPicture(tag: ApeTag, meta: IAudioMetadata): boolean {
+  return tag.items.some(({ key, raw }) => {
+    if (!apePictures.test(key)) return false;
+    const value = raw.subarray(raw.indexOf(0, 8) + 1);
+    const data = value.subarray(value.indexOf(0) + 1);
+    return data.length > 0 &&
+      !meta.common.picture?.some((picture) =>
+        Buffer.from(picture.data).equals(data)
+      );
+  });
 }
 
 /** The sound itself, whatever a decoder makes of its end. */
@@ -1039,6 +1059,7 @@ export function createTagWriter(options: {
       throw new Error('No afp/1 fingerprint');
     }
     const { meta: beforeMeta, properties: beforeProperties } = before;
+    if (change.text) assertTextChange(change.text, beforeProperties.format);
     await assertTextValues(path, change.expectedText);
     if (change.text && !canRestoreEmptyTextTag(beforeProperties.format)) {
       const text = await readTextTags(path);
@@ -1058,6 +1079,9 @@ export function createTagWriter(options: {
     if (parts?.apeDamaged || mp3 && beforeMeta.native.APEv2 && !parts?.ape) {
       throw new TagWriteRefusedError('Unusable APE tag', 'ape_tag');
     }
+    if (
+      change.picture && parts?.ape && hasUnknownPicture(parts.ape, beforeMeta)
+    ) throw new TagWriteRefusedError('Unknown APE picture', 'ape_tag');
     const asked = Object.keys(change.text ?? {}) as TextField[];
     if (parts?.ape && asked.length) {
       const unclear = await disagreeingTextFields(path);
@@ -1066,7 +1090,10 @@ export function createTagWriter(options: {
       }
     }
     const alone = !!parts &&
-      (change.restoreText?.mp3?.ape?.alone ?? apeAlone(parts));
+      (apeAlone(parts) ||
+        // Also when undo takes the last text out of it, but not when another
+        // program has added an ID3 tag since.
+        !parts.id3Version && !!change.restoreText?.mp3?.ape?.alone);
     const ape = parts?.ape ? editedApeTag(parts.ape, change, alone) : undefined;
     const beforeHash = await textTagFileHash(path);
     if (

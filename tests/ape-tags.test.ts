@@ -356,3 +356,87 @@ Deno.test('APE tag: a save that reached one of the two tags is not published', a
     });
   }
 });
+
+Deno.test('APE tag: a new cover takes the place of front and back, and leaves other pictures', async () => {
+  const other: Items = [
+    ['Cover Art (Booklet)', Buffer.from('b.png\0booklet')],
+    ['Cover Art (Media)', Buffer.from('m.png\0disc')],
+  ];
+  const back: [string, Uint8Array] = [
+    'Cover Art (Back)',
+    cover[1] as Uint8Array,
+  ];
+  const bytes = Buffer.concat([
+    id3(4),
+    audio,
+    apeTag([...words, cover, other[0], back, other[1]]),
+  ]);
+  await inFile(bytes, async (path) => {
+    await writeTags(path, changes.cover);
+    const before = itemsOf(bytes);
+    const after = itemsOf(await Deno.readFile(path));
+    assertEquals(Object.keys(after), [
+      ...words.map(([key]) => key),
+      'Cover Art (Front)',
+      'Cover Art (Booklet)',
+      'Cover Art (Media)',
+    ]);
+    for (const [key] of other) assertEquals(after[key], before[key]);
+  });
+});
+
+Deno.test('APE tag: undo also reaches an ID3 tag that came later', async () => {
+  const sound = [audio, apeTag([...words, ...gainItems])];
+  await inFile(Buffer.concat(sound), async (path) => {
+    const snapshot = await snapshotTextTags(path, ['title']);
+    await writeTags(path, changes.title);
+    // Another program adds a tag with a picture and the title of that moment.
+    await Deno.writeFile(
+      path,
+      Buffer.concat([
+        id3Tag(4, [['TIT2', id3Text('Song')], ['APIC', picture('new')]]),
+        await Deno.readFile(path),
+      ]),
+    );
+    await writeTags(path, {
+      text: snapshot.values,
+      expectedText: { title: ['Song'] },
+      restoreText: snapshot,
+    });
+    assertEquals((await readTextTags(path)).title, ['Artist - Song']);
+    assertEquals(await disagreeingTextFields(path), []);
+    const { native } = await parseFile(path);
+    assertEquals(native['ID3v2.4'].map(({ id }) => id), ['APIC']);
+    assertEquals(
+      apeBytes(await Deno.readFile(path)),
+      sound[1].toString('latin1'),
+    );
+  });
+});
+
+Deno.test('APE tag: values that cannot be undone are refused there too', async () => {
+  const bytes = new Uint8Array(Buffer.concat([audio, apeTag(words)]));
+  for (const title of [[''], [], ['a\0b']]) {
+    await inFile(bytes, async (path) => {
+      await assertRejects(() => writeTags(path, { text: { title } }), Error);
+      assertEquals(await Deno.readFile(path), bytes);
+    });
+  }
+});
+
+Deno.test('APE tag: a picture that no reader recognizes is not replaced, since nobody could keep it', async () => {
+  const bytes = new Uint8Array(Buffer.concat([
+    id3(4),
+    audio,
+    apeTag([...words, ['Cover Art (Front)', Buffer.from('x.dat\0unknown')]]),
+  ]));
+  await inFile(bytes, async (path) => {
+    const error = await assertRejects(
+      () => writeTags(path, changes.cover),
+      TagWriteRefusedError,
+    );
+    assertEquals(error.reason, 'ape_tag');
+    assertEquals(await Deno.readFile(path), bytes);
+    await writeTags(path, changes.title);
+  });
+});
