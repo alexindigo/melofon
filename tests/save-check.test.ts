@@ -45,7 +45,7 @@ Deno.test('save check: a copy of only the tags gives the same answer as the whol
         const length = trialLength(ranges);
         if (length < bytes.length) short++;
         // A recording can be hours long.
-        else assert(!name.startsWith('wav'), 'only a part of the sound');
+        else assert(!/^(wav|long)/.test(name), 'only a part of the sound');
         for (
           const change of [
             title,

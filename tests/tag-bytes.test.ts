@@ -473,3 +473,91 @@ Deno.test('every byte: a WAV with unknown chunks and bytes anywhere keeps them, 
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test('every byte: a FLAC with unknown bytes in any gap keeps them, or is refused', async () => {
+  let state = 20010115;
+  const random = (below: number) => {
+    state = Math.imul(state ^ state >>> 15, 2246822519) + 0x6d2b79f5 | 0;
+    return ((state ^ state >>> 13) >>> 0) % below;
+  };
+  const flac = Buffer.from(
+    await Deno.readFile('tests/fixtures/media/clip.flac'),
+  );
+  // The marker, the blocks and the frames of the fixture.
+  const starts = [4];
+  for (let last = false; !last;) {
+    const at = starts.at(-1)!;
+    last = flac[at] >= 128;
+    starts.push(at + 4 + flac.readUIntBE(at + 1, 3));
+  }
+  const block = (type: number, body: Uint8Array) => {
+    const head = Buffer.from([type, 0, 0, 0]);
+    head.writeUIntBE(body.length, 1, 3);
+    return Buffer.concat([head, body]);
+  };
+  const dir = await Deno.makeTempDir({ prefix: 'flac-bytes-' });
+  const path = `${dir}/song.flac`;
+  let saved = 0;
+  try {
+    for (let round = 0; round < 300; round++) {
+      const marks: Uint8Array[] = [];
+      const known = () => {
+        const data = Buffer.from(
+          Array.from({ length: 6 + random(20) }, () => 1 + random(255)),
+        );
+        marks.push(data);
+        return data;
+      };
+      const where: string[] = [];
+      const gap = (name: string) => {
+        if (random(8)) return Buffer.alloc(0);
+        where.push(name);
+        return known();
+      };
+      const front = random(2)
+        ? id3([2, 3, 4][random(3)] as 2 | 3 | 4, 64)
+        : null;
+      if (front) {
+        marks.push(...front.marks);
+        gap('empty space').copy(front.bytes, front.bytes.length - 40);
+      }
+      const end = random(3) ? null : parts.ID3v1();
+      if (end) marks.push(...end.marks);
+      const song = Buffer.concat([
+        gap('start'),
+        front?.bytes ?? Buffer.alloc(0),
+        gap('before FLAC'),
+        flac.subarray(0, starts[1]),
+        ...Array.from(
+          { length: random(4) },
+          () => block([2, 77, 100][random(3)], known()),
+        ),
+        flac.subarray(starts[1], starts.at(-1)),
+        gap('before the sound'),
+        flac.subarray(starts.at(-1)),
+        end?.bytes ?? Buffer.alloc(0),
+      ]);
+      const label = `round ${round}: ${where.join(', ') || 'none'}`;
+      await Deno.writeFile(path, song);
+      try {
+        await writeTags(path, changes[random(2)]);
+      } catch (error) {
+        assert(error instanceof TagWriteRefusedError, `${label}: ${error}`);
+        assertEquals(await Deno.readFile(path), new Uint8Array(song), label);
+        // The fixture has another title than the tag in front.
+        assert(where.length || error.reason === 'tags_disagree', label);
+        continue;
+      }
+      saved++;
+      const file = Buffer.from(await Deno.readFile(path));
+      for (
+        const [n, data] of [flac.subarray(starts.at(-1)), ...marks].entries()
+      ) {
+        assert(file.includes(data), `${label}: lost part ${n}`);
+      }
+    }
+    assert(saved > 100, `${saved} of 300 were saved`);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});

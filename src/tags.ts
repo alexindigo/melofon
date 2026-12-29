@@ -34,9 +34,20 @@ import {
   replaceApeItems,
 } from './ape-tag.ts';
 import { upgradeId3v22 } from './id3v22.ts';
-import { id3TagBytes, putFramesBack, setFramesAside } from './id3-aside.ts';
+import {
+  id3TagBytes,
+  putFramesBack,
+  setFramesAside,
+  withoutHidden,
+} from './id3-aside.ts';
 import { sameContents, sameFrames, unknownBytes } from './mp3-account.ts';
 import { assemble, type Mp3Parts, mp3Parts, readRange } from './mp3-parts.ts';
+import {
+  accountForFlac,
+  onlyFlacTagsDiffer,
+  UnknownFlacError,
+} from './flac-account.ts';
+import { type FlacParts, flacParts } from './flac-parts.ts';
 import { silence } from './mpeg-silence.ts';
 import { accountForWav, onlyTagsDiffer } from './wav-account.ts';
 import {
@@ -82,6 +93,8 @@ export interface TextTagSnapshot {
      * not. A new ID3 tag behind it needs that byte. */
     unpadded?: { counted: boolean };
   };
+  /** Of the ID3 tag in front of FLAC. The other values are written anew. */
+  flac?: { id3: TextTagSnapshot };
 }
 
 /** The complete items of the selected fields, and where in the tag they were. */
@@ -223,6 +236,15 @@ export async function disagreeingTextFields(
   path: string,
 ): Promise<TextField[]> {
   if (await isWav(path)) return await unclearWavFields(path);
+  const flac = await taggedFlac(path);
+  if (flac) {
+    const own = await textTagsOf(await flacView(path, flac));
+    const front = await textTagsOf(songFromTag(flac.front));
+    return textFields.filter((field) =>
+      own[field] && front[field] &&
+      !isDeepStrictEqual(own[field], front[field])
+    );
+  }
   if (await readTextTagFormat(path) !== 'MP3') return [];
   const parts = await mp3Parts(path);
   const { ape } = parts;
@@ -244,7 +266,37 @@ export async function disagreeingTextFields(
  * Missing tags stay null; no catalog label or filename fallback enters here.
  * An APE tag comes first, as it does in the scan. */
 export async function readTextTags(path: string): Promise<TextTags> {
-  return await isWav(path) ? await readWavText(path) : await textTagsOf(path);
+  if (await isWav(path)) return await readWavText(path);
+  const flac = await taggedFlac(path);
+  if (!flac) return await textTagsOf(path);
+  // Like the scan: the tag in front only for what FLAC's own lacks.
+  const own = await textTagsOf(await flacView(path, flac));
+  const front = await textTagsOf(songFromTag(flac.front));
+  return Object.fromEntries(
+    textFields.map((field) => [field, own[field] ?? front[field]]),
+  ) as unknown as TextTags;
+}
+
+/** Null unless it is FLAC with an ID3v2 tag in front of it. */
+async function taggedFlac(path: string): Promise<FlacParts | null> {
+  const parts = await flacParts(path).catch((error) => {
+    if (isReadFailure(error)) throw error;
+    return null; // Damaged: whoever wants to save it will say so.
+  });
+  return parts?.front.length ? parts : null;
+}
+
+/** FLAC with a piece of its sound, as if there were no other tag. */
+async function flacView(path: string, { metadata, frames }: FlacParts) {
+  using file = await Deno.open(path, { read: true });
+  return new Uint8Array(Buffer.concat([
+    metadata,
+    await readRange(
+      file,
+      frames.start,
+      Math.min(frames.end, frames.start + 64 * 1024),
+    ),
+  ]));
 }
 
 async function textTagsOf(source: string | Uint8Array): Promise<TextTags> {
@@ -501,6 +553,7 @@ export async function unchangedFileTags(
 ) {
   const format = knownFormat ?? await readTextTagFormat(path);
   if (format === 'WAV') return await unchangedWavFacts(path, change, meta);
+  if (format === 'FLAC') return await unchangedFlacFacts(path, change, meta);
   if (format !== 'MP3') return unchangedTagFacts(meta, change);
   const parts = await mp3Parts(path);
   if (!parts.ape && parts.id3Version !== 2) {
@@ -522,6 +575,24 @@ export async function unchangedFileTags(
     },
     both: unchangedTagFacts(meta, change, id3TextFrames(id3)).common,
   };
+}
+
+/** The tag in front is compared where it is saved, as a song of its own. */
+async function unchangedFlacFacts(
+  path: string,
+  change: ChangedFields,
+  meta: IAudioMetadata,
+) {
+  const parts = await flacParts(path);
+  if (!parts?.front.length) return unchangedTagFacts(meta, change);
+  const native = Object.fromEntries(
+    Object.entries(meta.native).filter(([family]) => !/^ID3v2/.test(family)),
+  );
+  return unchangedTagFacts(
+    { ...meta, native },
+    change,
+    id3TextFrames(currentId3(parts.front)),
+  );
 }
 
 /** What a new ID3 tag in a WAV repeats from its INFO list. */
@@ -718,6 +789,13 @@ export async function snapshotTextTags(
 ): Promise<TextTagSnapshot> {
   if (await isWav(path)) return await snapshotWavText(path, fields);
   const tags = await readTextTags(path);
+  const flac = await taggedFlac(path);
+  if (flac) {
+    return {
+      values: Object.fromEntries(fields.map((field) => [field, tags[field]])),
+      flac: { id3: await snapshotId3(flac.front, fields) },
+    };
+  }
   const parts = await readTextTagFormat(path) === 'MP3'
     ? await mp3Parts(path)
     : undefined;
@@ -741,27 +819,33 @@ export async function snapshotTextTags(
   };
 }
 
+const selectFields = (tags: TextTags, fields: readonly TextField[]) =>
+  Object.fromEntries(fields.map((field) => [field, tags[field]]));
+
+/** An ID3 tag that is only a part of its file. */
+async function snapshotId3(
+  tag: Uint8Array,
+  fields: readonly TextField[],
+): Promise<TextTagSnapshot> {
+  const song = songFromTag(currentId3(tag));
+  using file = await openTagFile(song);
+  return {
+    values: selectFields(await textTagsOf(song), fields),
+    mp3: { frames: textFrames(file.getId3v2Frames(), fields), legacy: [] },
+  };
+}
+
 async function snapshotWavText(
   path: string,
   fields: readonly TextField[],
 ): Promise<TextTagSnapshot> {
-  const select = (tags: TextTags) =>
-    Object.fromEntries(fields.map((field) => [field, tags[field]]));
   const parts = await wavParts(path);
-  let id3: TextTagSnapshot | undefined;
-  if (parts.id3) {
-    const song = songFromTag(currentId3(parts.id3.tag));
-    using file = await openTagFile(song);
-    id3 = {
-      values: select(await textTagsOf(song)),
-      mp3: { frames: textFrames(file.getId3v2Frames(), fields), legacy: [] },
-    };
-  }
+  const id3 = parts.id3 && await snapshotId3(parts.id3.tag, fields);
   const entries = [...parts.info?.entries.entries() ?? []];
   const last = parts.chunks.at(-1);
   const unpadded = !id3 && !!last && (last.end - last.start) % 2 === 1;
   return {
-    values: select(await readWavText(path)),
+    values: selectFields(await readWavText(path), fields),
     wav: {
       ...(id3 ? { id3 } : {}),
       ...(unpadded ? { unpadded: { counted: parts.missingPadding } } : {}),
@@ -1257,6 +1341,26 @@ export function assertScanReads(
   }
 }
 
+async function assertFlacKnown(path: string) {
+  await accountForFlac(path, { sound: false }).catch((error) => {
+    if (!(error instanceof UnknownFlacError)) throw error;
+    throw new TagWriteRefusedError(error.message, 'unknown_data', error);
+  });
+}
+
+/** Clearing a field there would change what the song is recognized by. */
+function heldBehindFlac({ legacy }: FlacParts, fields: TextField[]): boolean {
+  return fields.some((field) =>
+    legacyTextSlices(legacy, [field]).some(({ data }) => {
+      const bytes = Buffer.from(data, 'base64');
+      if (field === 'trackNumber') return bytes[0] !== 0;
+      // The names of genres are numbers here, and this one is none.
+      if (field === 'genre') return bytes[0] !== 255;
+      return bytes.some((byte) => byte !== 0 && byte !== 32);
+    })
+  );
+}
+
 async function hasUnreadableInfo(path: string, fields: TextField[]) {
   const parts = await wavParts(path);
   return fields.some((field) =>
@@ -1370,6 +1474,74 @@ export function createTagWriter(options: {
     }
   }
 
+  /** The change for the tag in front: only what it has already. Undefined when
+   * that is nothing, and it stays as it is. */
+  async function changeInFront(
+    front: Uint8Array,
+    { text, picture, lyrics, restoreText }: TagChange,
+  ): Promise<TagChange | undefined> {
+    const song = songFromTag(currentId3(front));
+    const held = await textTagsOf(song);
+    const ids = Object.values((await parseBuffer(song)).native).flat()
+      .map(({ id }) => id);
+    const before = restoreText?.flac?.id3;
+    const values = before?.values ??
+      Object.fromEntries(
+        Object.entries(text ?? {}).filter(([field]) =>
+          held[field as TextField]
+        ),
+      );
+    const change: TagChange = {
+      ...(Object.keys(values).length ? { text: values } : {}),
+      ...(before ? { restoreText: before } : {}),
+      ...(picture && ids.some((id) => pictureKey.test(id)) ? { picture } : {}),
+      ...(lyrics && ids.some((id) => lyricsKey.test(id)) ? { lyrics } : {}),
+    };
+    return Object.keys(change).length ? change : undefined;
+  }
+
+  /** TagLib gets FLAC's own metadata with a piece of the sound. */
+  async function saveFlac(
+    target: string,
+    path: string,
+    change: TagChange,
+    meta: IAudioMetadata,
+    signal?: AbortSignal,
+  ) {
+    const parts = (await flacParts(path))!;
+    const inFront = parts.front.length
+      ? await changeInFront(parts.front, change)
+      : undefined;
+    const front = inFront
+      ? await savedId3(path, parts.front, inFront, signal)
+      : parts.front;
+    await Deno.writeFile(target, await flacView(path, parts));
+    await Deno.chmod(target, 0o600);
+    signal?.throwIfAborted();
+    await edit(target, change, meta);
+    const { metadata } = (await flacParts(target))!;
+    await (options.assemble ?? assemble)(target, path, [
+      front,
+      metadata,
+      parts.frames,
+    ]);
+    if (
+      !onlyFlacTagsDiffer(
+        await accountForFlac(path),
+        await accountForFlac(target),
+        {
+          comment: (name) => changed(name, change),
+          pictures: change.picture !== undefined,
+        },
+      )
+    ) {
+      throw new TagWriteRefusedError(
+        'Tag write changed another part of FLAC',
+        'unrelated_tag',
+      );
+    }
+  }
+
   async function saveWav(
     target: string,
     path: string,
@@ -1442,11 +1614,16 @@ export function createTagWriter(options: {
       const meta = await parseFile(file);
       const format = knownFormat ?? await readTextTagFormat(file);
       const parts = format === 'MP3' ? await mp3Parts(file) : undefined;
+      const flac = format === 'FLAC' ? await flacParts(file) : undefined;
       const found = format === 'WAV'
         ? { format, properties: {} }
         : await properties(
-          parts?.ape || parts?.id3Version === 2
-            ? await id3View(file, parts, { legacy: true })
+          flac ? await flacView(file, flac) : parts &&
+              (parts.ape || parts.id3Version === 2 || parts.front.length)
+            ? await id3View(file, parts, {
+              legacy: true,
+              front: withoutHidden(currentFront(parts)),
+            })
             : file,
           change,
           meta,
@@ -1472,6 +1649,7 @@ export function createTagWriter(options: {
       const format = await readTextTagFormat(path);
       if (format === 'MP3') await assertAllKnown(path);
       if (format === 'WAV') await wavParts(path);
+      if (format === 'FLAC') await assertFlacKnown(path);
       return await observe(path);
     });
     if (!before.fingerprint.fingerprint) {
@@ -1495,6 +1673,12 @@ export function createTagWriter(options: {
     }
     const mp3 = beforeProperties.format === 'MP3';
     const wav = beforeProperties.format === 'WAV';
+    const flac = beforeProperties.format === 'FLAC'
+      ? await flacParts(path)
+      : null;
+    if (flac && beforeMeta.native.APEv2) {
+      throw new TagWriteRefusedError('APE tag behind FLAC', 'ape_tag');
+    }
     const parts = mp3 ? await mp3Parts(path) : undefined;
     if (parts?.apeDamaged || mp3 && beforeMeta.native.APEv2 && !parts?.ape) {
       throw new TagWriteRefusedError('Unusable APE tag', 'ape_tag');
@@ -1503,7 +1687,10 @@ export function createTagWriter(options: {
       change.picture && parts?.ape && hasUnknownPicture(parts.ape, beforeMeta)
     ) throw new TagWriteRefusedError('Unknown APE picture', 'ape_tag');
     const asked = Object.keys(change.text ?? {}) as TextField[];
-    if ((parts?.ape || wav) && asked.length) {
+    if (flac && heldBehindFlac(flac, asked)) {
+      throw new TagWriteRefusedError('ID3v1 behind FLAC', 'old_end');
+    }
+    if ((parts?.ape || wav || flac?.front.length) && asked.length) {
       const unclear = await disagreeingTextFields(path);
       if (asked.some((field) => unclear.includes(field))) {
         throw new TagWriteRefusedError(
@@ -1572,7 +1759,9 @@ export function createTagWriter(options: {
     try {
       if (parts) await saveMp3(temporary, parts);
       else if (wav) await saveWav(temporary, path, change, signal);
-      else {
+      else if (flac) {
+        await saveFlac(temporary, path, change, beforeMeta, signal);
+      } else {
         await Deno.copyFile(path, temporary);
         await Deno.chmod(temporary, 0o600);
         signal?.throwIfAborted();
@@ -1620,8 +1809,11 @@ export function createTagWriter(options: {
       }
       const { meta: afterMeta } = after;
       if (ape) await verifyBothTags(temporary, afterMeta, change, alone);
-      else verifyRequested(afterMeta, change, mp3 || wav);
-      if (wav && asked.length) {
+      else if (flac) {
+        const view = await flacView(temporary, (await flacParts(temporary))!);
+        verifyRequested(await parseBuffer(view), change, false);
+      } else verifyRequested(afterMeta, change, mp3 || wav);
+      if ((wav || flac) && asked.length) {
         assertScanReads(afterMeta, change.text!);
         const unclear = await disagreeingTextFields(temporary);
         if (asked.some((field) => unclear.includes(field))) {

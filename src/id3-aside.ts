@@ -15,8 +15,11 @@ import { customName } from './tag-structure.ts';
 const olderNames = new Set(
   ['EQUA', 'IPLS', 'RVAD', 'TDAT', 'TIME', 'TORY', 'TRDA', 'TSIZ', 'TYER'],
 );
+/** Those which it shows in the newer version alone, although it kept them in
+ * neither. Compared as text, never by what it shows. */
+export const onlyInNewer = ['TRDA', 'TSIZ'];
 /** Those of them which it drops even there. */
-const droppedNames = new Set(['EQUA', 'RVAD']);
+const droppedNames = new Set(['EQUA', 'RVAD', ...onlyInNewer]);
 
 const repeats = (values: string[]) => new Set(values).size < values.length;
 
@@ -99,4 +102,12 @@ export function putFramesBack(
 ): Uint8Array {
   if (!aside.length) return tag;
   return id3TagBytes(4, [...storedId3Frames(tag), ...aside]);
+}
+
+/** The tag as TagLib shows the same of it in every version. */
+export function withoutHidden(tag: Uint8Array): Uint8Array {
+  if (id3TagSize(tag) !== tag.length || tag[5]) return tag;
+  const frames = storedId3Frames(tag);
+  const shown = frames.filter(({ id }) => !onlyInNewer.includes(id));
+  return shown.length === frames.length ? tag : id3TagBytes(tag[3], shown);
 }

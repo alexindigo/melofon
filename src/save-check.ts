@@ -12,6 +12,7 @@ import {
   TagWriteRefusedError,
   tagWriterVersion,
 } from './tag-refusal.ts';
+import { flacParts } from './flac-parts.ts';
 import { hasPlainTags } from './tag-structure.ts';
 import { isWav, wavForTrial, wavParts } from './wav-parts.ts';
 import { type TagChange, tagFileProperties, writeTags } from './tags.ts';
@@ -128,6 +129,13 @@ export async function trialRanges(path: string): Promise<TrialPart[]> {
         part instanceof Uint8Array ? part : [part.start, part.end]
       );
     }
+  }
+  const flac = await flacParts(path).catch(() => null);
+  if (flac) {
+    const { start, end } = flac.frames;
+    return start + 2 * AUDIO_PART < end
+      ? [[0, start + AUDIO_PART], [end - AUDIO_PART, end]]
+      : [[0, end]];
   }
   using file = await Deno.open(path, { read: true });
   const { size } = await file.stat();

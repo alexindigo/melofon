@@ -2,13 +2,15 @@
 // file; these only put into words what in that file it could not keep.
 
 /** Raised whenever the writer can save files which it refused before. */
-export const tagWriterVersion = 3;
+export const tagWriterVersion = 4;
 
 const refusals = {
   ape_tag: 'Its APE tag is damaged, or of a kind that cannot be saved.',
   tags_disagree: 'It has two tags that say different things here.',
   cut_end:
     'It ends in the middle of its sound data, and Melofon would not recognize it after saving.',
+  old_end:
+    'It has an old tag (ID3v1) behind its sound. Melofon would not recognize the song if that changed.',
   id3v22:
     'Its tag has an old version (ID3v2.2), and parts of it cannot be saved without loss.',
   wav_tags: 'Its tags are damaged, or there are two of a kind.',

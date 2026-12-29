@@ -205,6 +205,22 @@ Deno.test('ID3v2.2: each frame gets the name that means the same', async () => {
   );
 });
 
+Deno.test('ID3v2.2: the size of the file and recording dates are kept', async () => {
+  await inFile([
+    id3Tag(2, [title, ['TSI', id3Text('123456')], ['TRD', id3Text('June')]]),
+    audio,
+  ], async (path) => {
+    await writeTags(path, { text: { title: ['Song'] } });
+    const saved = tagOf(await Deno.readFile(path));
+    assertEquals(
+      storedId3Frames(saved).filter(({ id }) => id !== 'TIT2').map((
+        { id, data },
+      ) => [id, Buffer.from(data).toString()]),
+      [['TSIZ', '\0' + '123456'], ['TRDA', '\0June']],
+    );
+  });
+});
+
 Deno.test('ID3v2.2: year, date and time become one date', async () => {
   await inFile([
     id3Tag(2, [

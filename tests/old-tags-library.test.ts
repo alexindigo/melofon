@@ -571,3 +571,42 @@ Deno.test('WAV: an album cover and lyrics go into its songs', async () => {
     await s.close();
   }
 });
+
+Deno.test('FLAC: a library song with an ID3 tag in front gets its fix in both, and Undo', async () => {
+  const flac = await Deno.readFile('tests/fixtures/media/clip.flac');
+  const s = await library({
+    '1.flac': Buffer.concat([id3('Artist - Song', 1), flac]),
+  });
+  const path = s.path('1.flac');
+  try {
+    // The same title in FLAC's own comments, as a tagger for both leaves it.
+    const plain = `${path}.plain`;
+    await Deno.writeFile(plain, flac);
+    await writeTags(plain, {
+      text: { title: ['Artist - Song'], artists: ['Artist'], album: ['Album'] },
+    });
+    await Deno.writeFile(
+      path,
+      Buffer.concat([id3('Artist - Song', 1), await Deno.readFile(plain)]),
+    );
+    await Deno.remove(plain);
+    await s.scan();
+    const [fix] = await s.fixes();
+    assertEquals(fix.refusal, null);
+    const titles = async () =>
+      Object.values((await parseFile(path)).native).flat()
+        .filter(({ id }) => /^(TIT2|TITLE)$/.test(id)).map(({ value }) =>
+          value
+        );
+    await s.decisions.accept(fix.id);
+    await s.publish();
+    assertEquals(await titles(), ['Song', 'Song']);
+    await s.scan();
+    assertEquals((await s.song('1.flac')).title, 'Song');
+    await s.decisions.revert(fix.id);
+    await s.publish();
+    assertEquals(await titles(), ['Artist - Song', 'Artist - Song']);
+  } finally {
+    await s.close();
+  }
+});
