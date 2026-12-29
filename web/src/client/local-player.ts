@@ -487,6 +487,15 @@ export function createLocalPlayer(ports: {
     else if (load || !media.direct) loadStream(target);
     else audio.seek(target);
   }
+  /** If somebody else pauses the audio, a pending play() fails as well. */
+  async function playAudio(owns: () => boolean) {
+    try {
+      await audio.play();
+    } catch (error) {
+      if (!(error instanceof Error && error.name === 'AbortError')) throw error;
+      if (owns()) pauseOutside();
+    }
+  }
   async function playStartup(start: Startup, load: boolean) {
     while (start.owns()) {
       const revision = start.revision;
@@ -501,7 +510,7 @@ export function createLocalPlayer(ports: {
       }
       load = false;
       start.applied = revision;
-      await audio.play();
+      await playAudio(start.owns);
       if (revision === start.revision) return;
     }
   }
@@ -575,10 +584,7 @@ export function createLocalPlayer(ports: {
       }
       await playStartup(start, load);
       if (!owns()) return;
-      update({ state: 'playing' });
-      if (store.state.player?.isShuffleEnabled) shuffle.visited.add(entry.id);
-      report('playing');
-      scheduleSave();
+      showPlaying();
     } catch (error) {
       if (owns()) {
         void stop();
@@ -643,11 +649,11 @@ export function createLocalPlayer(ports: {
         }
         audio.load(url, 0);
         try {
-          await audio.play();
+          await playAudio(owns);
         } catch (error) {
           throw new Error(browserRadioUnavailable, { cause: error });
         }
-        if (owns()) update({ state: 'playing' });
+        if (owns()) showPlaying();
       } catch (error) {
         if (owns()) {
           void stop();
@@ -744,18 +750,7 @@ export function createLocalPlayer(ports: {
         } catch (error) {
           throw episodePlaybackFailure(error);
         }
-        if (owns()) {
-          update({ state: 'playing' });
-          if (!episodeRun) {
-            episodeRun = ports.progress.start(
-              episode,
-              position(),
-              newestPosition,
-            );
-            if (start.revision > 0) episodeRun.sought();
-          }
-          episodeRun.playing();
-        }
+        if (owns()) showPlaying(start.revision > 0);
       } catch (error) {
         if (owns()) {
           void stop();
@@ -768,6 +763,68 @@ export function createLocalPlayer(ports: {
         if (startup === start) startup = undefined;
       }
     }, signal);
+  }
+
+  /** The audio is heard: after a start, or because the browser went on. */
+  function showPlaying(sought = false) {
+    update({ state: 'playing' });
+    const source = alone?.source;
+    if (source?.kind === 'station') return;
+    if (source?.kind === 'episode') {
+      if (!episodeRun) {
+        episodeRun = ports.progress.start(
+          source.episode,
+          position(),
+          newestPosition,
+        );
+        if (sought) episodeRun.sought();
+      }
+      episodeRun.playing();
+      return;
+    }
+    if (active && store.state.player?.isShuffleEnabled) {
+      shuffle.visited.add(active.id);
+    }
+    report('playing');
+    scheduleSave();
+  }
+
+  /** A call, another app or the headphones count like the person's Pause. */
+  function pauseOutside() {
+    const state = store.state.player?.state;
+    if (state === 'playing' && alone?.source.kind === 'station') {
+      // Keep the stream: the browser may go on with it by itself.
+      intent++;
+      update({ state: 'paused' });
+      releaseAudio();
+    } else if (state === 'playing' || state === 'starting') {
+      void command('pause').catch(ports.reportError);
+    } else {
+      // It was about to go on, see playOutside.
+      intent++;
+      releaseAudio();
+    }
+  }
+  /** The browser goes on after a call. Another tab may hold the audio now.
+   * This is nobody's choice, so it doesn't cancel what the person chose. */
+  async function playOutside() {
+    const at = lifetime;
+    const requested = intent;
+    let heard = false;
+    try {
+      if (
+        store.state.player?.state === 'paused' &&
+        (media || alone?.source.kind === 'station')
+      ) {
+        await withAudioClaim(at, requested, () => {
+          provisionalClaim = undefined;
+          heard = true;
+          showPlaying();
+          return Promise.resolve();
+        });
+      }
+    } catch { /* Another tab plays: this one stays paused. */ }
+    if (!heard && isIntent(at, requested)) audio.pause();
   }
 
   function prepareGain() {
@@ -979,7 +1036,7 @@ export function createLocalPlayer(ports: {
     const playing = store.state.player?.state === 'playing';
     const reload = media && !media.direct;
     positionStream(seekPosition(request));
-    if (reload && playing) await audio.play();
+    if (reload && playing) await playAudio(() => isIntent(at, requested));
     if (!isIntent(at, requested) || (alone?.source ?? active) !== entry) {
       return;
     }
@@ -1113,6 +1170,8 @@ export function createLocalPlayer(ports: {
     ports.reportError(new Error('The radio stream stopped.'), retry);
   }
   audio.listen((event) => {
+    if (event === 'paused') return pauseOutside();
+    if (event === 'playing') return void playOutside();
     if (!election?.held) return;
     if (alone?.source.kind === 'station') {
       // During startup, the play() promise owns error reporting.

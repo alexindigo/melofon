@@ -1,4 +1,9 @@
-import { assertEquals, assertExists, assertRejects } from '@std/assert';
+import {
+  assertEquals,
+  assertExists,
+  assertObjectMatch,
+  assertRejects,
+} from '@std/assert';
 import { createCapabilities } from '../web/src/client/capabilities.ts';
 import {
   createLocalPlayer,
@@ -10,6 +15,7 @@ import {
   createPlaybackReporter,
 } from '../web/src/client/playback-reporter.ts';
 import { createSavedQueue } from '../web/src/client/saved-queue.ts';
+import type { AudioPort } from '../web/src/protocol/local-playback.ts';
 import { createEpisodeProgress } from '../web/src/client/episode-progress.ts';
 import { createEpisodeActions } from '../web/src/client/episode-actions.ts';
 import { createEpisodePlayback } from '../web/src/client/episode-playback.ts';
@@ -107,7 +113,7 @@ async function localQueueFixture(
   let playing = false;
   let clears = 0;
   let audioUrl: string | undefined;
-  let onAudioEvent!: (event: 'ended' | 'error') => void;
+  let onAudioEvent!: Parameters<AudioPort['listen']>[0];
   let sample = 0;
   const reports: unknown[] = [];
   const writes: unknown[] = [];
@@ -308,6 +314,15 @@ async function localQueueFixture(
     },
     nativePause() {
       playing = false;
+    },
+    /** A call or another app takes the audio, and may give it back. */
+    outsidePause() {
+      playing = false;
+      onAudioEvent('paused');
+    },
+    outsidePlay() {
+      playing = true;
+      onAudioEvent('playing');
     },
     writeOnce(intercept: NonNullable<typeof interceptWrite>) {
       interceptWrite = intercept;
@@ -1548,6 +1563,263 @@ for (const event of ['ended', 'error'] as const) {
         assertEquals(f.audioUrl, undefined);
         assertEquals(f.progressWrites.map((w) => w.body), expected);
         assertEquals(errors.length, event === 'error' ? 1 : 0);
+      } finally {
+        f.dispose();
+      }
+    });
+  }
+}
+
+async function playSong(f: Awaited<ReturnType<typeof localQueueFixture>>) {
+  const play = f.target.command('play');
+  for (let i = 0; i < 12; i++) await settled();
+  f.clock.tick(150);
+  await play;
+  assertEquals(f.target.state.player?.state, 'playing');
+}
+
+async function settleAll() {
+  for (let i = 0; i < 24; i++) await settled();
+}
+
+Deno.test('outside pause of a song counts as Pause: shown, reported, saved, and Play goes on', async () => {
+  const f = await localQueueFixture();
+  try {
+    await playSong(f);
+    const loads = f.loads.length;
+    f.samplePosition(28000);
+    f.outsidePause();
+    await settleAll();
+    assertEquals(f.target.state.player?.state, 'paused');
+    assertEquals(f.target.state.player?.positionMs, 28000);
+    assertEquals(f.serverQueue.positionMs, 28000);
+    assertObjectMatch(f.reports.at(-1) as Record<string, unknown>, {
+      state: 'paused',
+      positionMs: 28000,
+    });
+    const writes = f.writes.length;
+    f.clock.tick(60000);
+    await settleAll();
+    assertEquals(f.writes.length, writes, 'a paused song saves nothing more');
+    await playSong(f);
+    assertEquals(f.playing, true);
+    assertEquals(f.nativePosition, 28000);
+    assertEquals(f.loads.length, loads, 'the same audio goes on');
+  } finally {
+    f.dispose();
+  }
+});
+
+Deno.test('outside pause of an episode saves the place of the person and leaves the audio to other tabs', async () => {
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {},
+  );
+  try {
+    await startLocalEpisode(f);
+    const queue = structuredClone(f.serverQueue);
+    f.samplePosition(28000);
+    f.outsidePause();
+    await settleAll();
+    assertEquals(f.target.state.player?.state, 'paused');
+    assertEquals(f.progressWrites.map((w) => w.body), [{ positionMs: 28000 }]);
+    assertEquals(f.serverQueue, queue);
+    assertEquals(await peerCanClaim(f), true);
+    const play = f.target.command('play');
+    await finishEpisodeCommand(f, play);
+    assertEquals(f.target.state.player?.state, 'playing');
+    assertEquals(f.nativePosition, 28000);
+  } finally {
+    f.dispose();
+  }
+});
+
+for (const kind of ['song', 'episode', 'station'] as const) {
+  Deno.test(`outside play after an outside pause shows the ${kind} playing without loading it again`, async () => {
+    const f = await localQueueFixture(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {},
+    );
+    try {
+      if (kind === 'song') await playSong(f);
+      else if (kind === 'episode') await startLocalEpisode(f);
+      else {
+        const play = f.local.playStation(station);
+        await finishEpisodeCommand(f, play);
+      }
+      f.samplePosition(28000);
+      f.outsidePause();
+      await settleAll();
+      assertEquals(f.target.state.player?.state, 'paused');
+      const loads = f.loads.length;
+      const url = f.audioUrl;
+      assertExists(url, 'the browser can only go on with a source');
+      f.outsidePlay();
+      await settleAll();
+      f.clock.tick(150);
+      await settleAll();
+      assertEquals(f.target.state.player?.state, 'playing');
+      assertEquals(f.playing, true);
+      assertEquals([f.loads.length, f.audioUrl], [loads, url]);
+      assertEquals(await peerCanClaim(f), false, 'it holds the audio again');
+      if (kind !== 'station') {
+        f.samplePosition(45000);
+        f.clock.tick(15000);
+        await settleAll();
+        assertEquals(
+          kind === 'song'
+            ? f.serverQueue.positionMs
+            : f.progressWrites.at(-1)?.body,
+          kind === 'song' ? 45000 : { positionMs: 45000 },
+          'the place is saved again while it plays',
+        );
+      }
+      await f.target.command('pause');
+      assertEquals(f.target.state.player?.state, 'paused');
+      assertEquals(f.playing, false);
+    } finally {
+      f.dispose();
+    }
+  });
+}
+
+Deno.test('outside play yields to a tab which plays meanwhile, and to a second outside pause', async () => {
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {},
+  );
+  try {
+    await startLocalEpisode(f);
+    f.outsidePause();
+    await settleAll();
+    f.outsidePlay();
+    await settleAll();
+    f.outsidePause();
+    f.clock.tick(150);
+    await settleAll();
+    assertEquals(f.target.state.player?.state, 'paused');
+    assertEquals(f.playing, false);
+    assertEquals(await peerCanClaim(f), true);
+    const peer = createPlaybackLeadership(f.channel(), 'z', f.clock, () => {});
+    const claiming = peer.acquire();
+    await settled();
+    f.clock.tick(150);
+    assertEquals(await claiming, true);
+    f.outsidePlay();
+    await settleAll();
+    f.clock.tick(150);
+    await settleAll();
+    assertEquals(f.target.state.player?.state, 'paused');
+    assertEquals(f.playing, false, 'only one tab is heard');
+    peer.close();
+  } finally {
+    f.dispose();
+  }
+});
+
+Deno.test('outside play does not cancel the episode which the person chose meanwhile', async () => {
+  const f = await localQueueFixture(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {},
+  );
+  try {
+    await startLocalEpisode(f);
+    f.outsidePause();
+    await settleAll();
+    const chosen = { ...podcastEpisode, id: 'chosen', title: 'Chosen' };
+    const choosing = f.local.playEpisode(chosen, show);
+    f.outsidePlay();
+    await settleAll();
+    f.progressReply(chosen);
+    await finishEpisodeCommand(f, choosing);
+    const current = f.target.state.player?.current;
+    assertEquals(current?.kind === 'episode' && current.episode.id, 'chosen');
+    assertEquals(f.target.state.player?.state, 'playing');
+  } finally {
+    f.dispose();
+  }
+});
+
+Deno.test('outside play of something that is stopped is silenced', async () => {
+  const f = await localQueueFixture();
+  try {
+    f.outsidePlay();
+    await settleAll();
+    assertEquals(f.playing, false);
+    assertEquals(f.target.state.player?.state, 'stopped');
+  } finally {
+    f.dispose();
+  }
+});
+
+for (const kind of ['song', 'episode', 'station'] as const) {
+  for (const first of ['event', 'rejection'] as const) {
+    Deno.test(`outside pause during the start of a ${kind} waits at its place without a message, ${first} first`, async () => {
+      const f = await localQueueFixture(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {},
+      );
+      try {
+        if (kind === 'song') {
+          f.publishQueue(['a', 'b'], 0, 22000);
+          await settleAll();
+        }
+        f.progressReply({
+          ...podcastEpisode,
+          progress: { positionMs: 22000, isPlayed: false, changedAtMs: 1 },
+        });
+        const held = f.holdPlay();
+        const starting = kind === 'song'
+          ? f.target.command('play')
+          : kind === 'episode'
+          ? f.local.playEpisode(podcastEpisode, show)
+          : f.local.playStation(station);
+        await settleAll();
+        f.clock.tick(150);
+        await settleAll();
+        assertEquals(f.target.state.player?.state, 'starting');
+        assertEquals(f.playing, true);
+        const interrupted = new DOMException(
+          'The play() request was interrupted by a call to pause().',
+          'AbortError',
+        );
+        if (first === 'event') {
+          f.outsidePause();
+          held.reject(interrupted);
+        } else {
+          held.reject(interrupted);
+          await settleAll();
+          f.outsidePause();
+        }
+        // A message would reject here: the fixture throws reported errors.
+        await starting;
+        await settleAll();
+        assertEquals(f.target.state.player?.state, 'paused');
+        assertEquals(f.target.state.busy, false);
+        assertEquals(f.playing, false);
+        assertEquals(
+          f.target.state.player?.positionMs,
+          kind === 'station' ? 0 : 22000,
+        );
+        const play = f.target.command('play');
+        await finishEpisodeCommand(f, play);
+        assertEquals(f.target.state.player?.state, 'playing');
+        if (kind !== 'station') assertEquals(f.nativePosition, 22000);
       } finally {
         f.dispose();
       }

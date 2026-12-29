@@ -2441,7 +2441,7 @@ for (const mount of ['', prefix]) {
         // Hold a real seeked frame to make that media-domain boundary deterministic.
         await page.evaluate(`(() => {
         const audio=document.querySelector('audio');
-        audio.pause();
+        audio.playbackRate=0;
         audio.currentTime=40.123456;
       })()`);
         await page.poll(
@@ -2645,10 +2645,11 @@ async function progressPlayResult(
   })()`);
 }
 
+/** Holds the audio at one place while it plays. A pause would count as Pause. */
 async function progressFrame(page: Browser, seconds: number) {
   await page.evaluate(`(() => {
     const audio=document.querySelector('audio');
-    audio.pause();
+    audio.playbackRate=0;
     audio.currentTime=${seconds};
   })()`);
   await page.poll(
@@ -2657,6 +2658,82 @@ async function progressFrame(page: Browser, seconds: number) {
     }`,
   );
 }
+
+Deno.test({
+  name: 'WebUI browser: a pause from outside counts as Pause',
+  ignore,
+}, async () => {
+  await progressBrowserFixture('', async ({ page, api, podcast, episodes }) => {
+    const [a, b] = episodes;
+    const element = `document.querySelector('audio')`;
+    function shows(label: 'Play' | 'Pause') {
+      return page.poll(`!!document.querySelector(
+        '.playback-bar button[aria-label="${label}"]:enabled') &&
+        navigator.mediaSession.playbackState===${
+        q(label === 'Play' ? 'paused' : 'playing')
+      }`);
+    }
+    const place = () =>
+      page.evaluate<number>(`Math.trunc(${element}.currentTime*1000)`);
+    await progressDetail(page, podcast);
+    await progressLocal(page);
+    await progressPlay(page, a, 0);
+    await shows('Pause');
+    await page.evaluate(`window.progressRequests=[]; ${element}.pause()`);
+    await shows('Play');
+    await page.poll(
+      `window.progressRequests.some(r=>r.method==='PUT' && r.status===200)`,
+    );
+    const paused = await place();
+    assertEquals(
+      (await read<{ episode: Episode }>(
+        page,
+        `/podcast-episodes/${a.id}`,
+        api,
+      )).episode.progress?.positionMs,
+      paused,
+    );
+    // The system goes on by itself.
+    await page.evaluate(`void ${element}.play()`);
+    await shows('Pause');
+    await page.poll(`${element}.currentTime*1000>${paused}`);
+    await page.evaluate(`${element}.pause()`);
+    await shows('Play');
+    const again = await place();
+    await click(page, '.playback-bar button[aria-label="Play"]');
+    await shows('Pause');
+    await page.poll(
+      `!${element}.paused && ${element}.currentTime*1000>${again}`,
+    );
+
+    // Something pauses the next audio while it starts.
+    await page.evaluate(`(() => {
+      const play=HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play=function () {
+        HTMLMediaElement.prototype.play=play;
+        const started=play.call(this);
+        started.catch(error => window.outsideFailure=error.name);
+        this.pause();
+        return started;
+      };
+    })()`);
+    await click(page, `button[aria-label=${q(`Play ${b.title}`)}]`);
+    await page.poll(`window.outsideFailure==='AbortError'`);
+    await shows('Play');
+    assertEquals(
+      await page.evaluate(`({
+        title:document.querySelector('.playback-title')?.textContent.includes(${
+        q(b.title)
+      }),
+        notice:document.querySelector('.toast-host')?.textContent ?? ''
+      })`),
+      { title: true, notice: '' },
+    );
+    await click(page, '.playback-bar button[aria-label="Play"]');
+    await shows('Pause');
+    await page.poll(`!${element}.paused && ${element}.currentTime>0`);
+  });
+});
 
 for (const mount of ['', prefix]) {
   Deno.test({
