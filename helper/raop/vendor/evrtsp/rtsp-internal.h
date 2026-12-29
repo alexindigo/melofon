@@ -97,6 +97,8 @@ struct evrtsp_connection {
 	struct event *release_deadline;
 	void (*release_done)(void *, int);
 	void *release_arg;
+
+	int *freed;		/* set by evrtsp_connection_free, for a running loop */
 };
 
 /* resets the connection; can be reused for more requests */
