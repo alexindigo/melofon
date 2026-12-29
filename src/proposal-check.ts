@@ -5,7 +5,7 @@ import { parseFile } from 'music-metadata';
 import { Buffer } from 'node:buffer';
 import { basename } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { embeddedPictures, imageHash } from './images.ts';
+import { everyEmbeddedPicture, imageHash } from './images.ts';
 import { scopedLog } from './logging.ts';
 import { lyricsTagValue } from './lyrics.ts';
 import type { Notify } from './notify.ts';
@@ -31,7 +31,7 @@ const anyPicture = {
 const KEPT_FORECASTS = 100;
 
 async function hasOnlyPicture(path: string, hash: string): Promise<boolean> {
-  const pictures = embeddedPictures(await parseFile(path));
+  const pictures = everyEmbeddedPicture(await parseFile(path));
   return pictures.length === 1 && await imageHash(pictures[0].data) === hash;
 }
 

@@ -1,6 +1,7 @@
 // Core owns image files and hashing. Store operations only receive references.
 import { constants } from 'node:fs';
 import { access, link, mkdir, open, stat, unlink } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 import type { LibraryRow } from './store/catalog.ts';
 import type { IAudioMetadata, IPicture } from 'music-metadata';
 import type { State } from './state.ts';
@@ -53,6 +54,22 @@ export function embeddedPictures(meta: IAudioMetadata): IPicture[] {
       throw new Error('Invalid legacy cover MIME or data');
     }
     pictures.push({ data, format });
+  }
+  return pictures;
+}
+
+/** Also those that no reader shows, because another tag of the song has one.
+ * A save replaces them all. */
+export function everyEmbeddedPicture(meta: IAudioMetadata): IPicture[] {
+  const pictures = embeddedPictures(meta);
+  for (const { id, value } of Object.values(meta.native).flat()) {
+    if (id !== 'APIC' && id !== 'PIC') continue;
+    const picture = value as IPicture;
+    if (
+      !picture.data?.length || !picture.format ||
+      pictures.some(({ data }) => isDeepStrictEqual(data, picture.data))
+    ) continue;
+    pictures.push(picture);
   }
   return pictures;
 }

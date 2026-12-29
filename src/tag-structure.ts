@@ -2,6 +2,7 @@
 // it calls plain has been seen to survive a save. Anything else is asked of the
 // writer itself, so a wrong "not plain" costs time and nothing more.
 import { Buffer } from 'node:buffer';
+import { mp3Parts } from './mp3-parts.ts';
 import {
   frameTextValues,
   id3TagSize,
@@ -100,6 +101,20 @@ function plainEnd(tail: Uint8Array, legacy: boolean): boolean {
 /** What the file's own bytes say when a reader failed. Undefined: nothing, so
  * the failure may just as well be the disk's. */
 export async function brokenTags(
+  path: string,
+): Promise<'damaged_tags' | 'ape_tag' | 'unsupported' | undefined> {
+  const front = await brokenFront(path);
+  if (front) return front;
+  if (await isMp3(path) && (await mp3Parts(path)).apeDamaged) return 'ape_tag';
+}
+
+async function isMp3(path: string): Promise<boolean> {
+  using file = await Deno.open(path, { read: true });
+  const head = await readAt(file, 0, 3);
+  return isFrameSync(head) || Buffer.from(head).toString() === 'ID3';
+}
+
+async function brokenFront(
   path: string,
 ): Promise<'damaged_tags' | 'unsupported' | undefined> {
   using file = await Deno.open(path, { read: true });

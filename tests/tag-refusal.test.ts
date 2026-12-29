@@ -7,7 +7,7 @@ import {
   TagWriteRefusedError,
 } from '../src/tag-refusal.ts';
 import { writeTags } from '../src/tags.ts';
-import { oldTagFile, tagStructures } from './helpers/old-tags.ts';
+import { oldTagFile } from './helpers/old-tags.ts';
 
 Deno.test('tag refusal: a reason survives as the end of a job error, and nothing else is taken for one', () => {
   const text = `PublicationRefusedError: ${
@@ -26,7 +26,7 @@ Deno.test('tag refusal: a reason survives as the end of a job error, and nothing
   ) assertEquals(markedTagRefusal(other), undefined);
   assertEquals(
     tagRefusalText('ape_tag'),
-    'The file was not changed. It has an APE tag that saving would alter.',
+    'The file was not changed. Its APE tag is damaged, or of a kind that cannot be saved.',
   );
 });
 
@@ -36,26 +36,9 @@ Deno.test('tag refusal: the reason names the kind of tag that could not be kept'
   assertEquals(lostTagReason({ ...file, lostChapters: true }), 'chapters');
   assertEquals(
     lostTagReason({ ...file, tags: ['ID3v2.2', 'APEv2'] }),
-    'ape_tag',
+    'id3v22',
   );
-  assertEquals(lostTagReason({ ...file, tags: ['ID3v2.2'] }), 'id3v22');
   assertEquals(lostTagReason({ ...file, format: 'WAV' }), 'wav_tags');
-});
-
-Deno.test('tag refusal: a song that ends inside a frame names its APE tag, not its audio', async () => {
-  const dir = await Deno.makeTempDir({ prefix: 'tag-refusal-cut-' });
-  try {
-    const path = `${dir}/song.mp3`;
-    const { bytes } = (await tagStructures())['last frame cut, APE'];
-    await Deno.writeFile(path, bytes);
-    const refused = await assertRejects(
-      () => writeTags(path, { text: { title: ['Song'] } }),
-      TagWriteRefusedError,
-    );
-    assertEquals(refused.reason, 'ape_tag');
-  } finally {
-    await Deno.remove(dir, { recursive: true });
-  }
 });
 
 for (

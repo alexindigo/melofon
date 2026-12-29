@@ -13,8 +13,7 @@ import {
 } from './helpers/browser.ts';
 import { eventually } from './helpers/lookup.ts';
 import {
-  apeTag,
-  gainItems,
+  damagedApeTag,
   id3Tag,
   id3Text,
   mpegAudio,
@@ -82,7 +81,7 @@ Deno.test({
             ['TRCK', id3Text(String(n))],
           ]),
           audio.subarray(0, 8000 + n * 100),
-          ...(ape ? [apeTag(gainItems)] : []),
+          ...(ape ? [damagedApeTag()] : []),
         ]),
       );
     await song(1, 'First Light', false);
@@ -197,7 +196,7 @@ Deno.test({
     await see(
       web,
       '[data-proposal]',
-      'It has an APE tag that saving would alter.',
+      'Its APE tag is damaged, or of a kind that cannot be saved.',
     );
     const actions = `[...document.querySelectorAll('[data-proposal] button')]
       .map(el => el.textContent.trim())`;
@@ -222,7 +221,7 @@ Deno.test({
     await see(
       web,
       '.proposal-files li',
-      'It has an APE tag that saving would alter.',
+      'Its APE tag is damaged, or of a kind that cannot be saved.',
     );
     assertEquals(await Deno.readFile(`${album}/cover.png`), PNG);
 
@@ -233,7 +232,7 @@ Deno.test({
     await see(
       web,
       '[aria-label="Proposal details"]',
-      "These lyrics can't be saved into the song's file. It has an APE tag that saving would alter.",
+      "These lyrics can't be saved into the song's file. Its APE tag is damaged, or of a kind that cannot be saved.",
     );
     assertEquals(
       await web.evaluate(

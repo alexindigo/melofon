@@ -16,8 +16,7 @@ import {
 import { TagWriteRefusedError } from '../src/tag-refusal.ts';
 import { createUnify } from '../src/unify.ts';
 import {
-  apeTag,
-  gainItems,
+  damagedApeTag,
   id3Tag,
   id3Text,
   mpegAudio,
@@ -30,7 +29,7 @@ const PNG = new Uint8Array(
     'base64',
   ),
 );
-const APE = 'It has an APE tag that saving would alter.';
+const APE = 'Its APE tag is damaged, or of a kind that cannot be saved.';
 
 /** An album of numbered songs. `ape` ones can't take a cover without losing
  * tags; every song starts with its own old picture. */
@@ -61,7 +60,7 @@ async function albumFixture(ape: number[], songs = 4) {
           ],
         ]),
         audio.subarray(0, 8000 + n * 418),
-        ...(ape.includes(n) ? [apeTag(gainItems)] : []),
+        ...(ape.includes(n) ? [damagedApeTag()] : []),
       ]),
     );
   }
@@ -198,7 +197,7 @@ Deno.test('album cover: a refusal does not count for a file that took the place 
         const bytes = await Deno.readFile(album.path(2));
         await Deno.writeFile(
           album.path(2),
-          bytes.subarray(0, bytes.length - apeTag(gainItems).length),
+          bytes.subarray(0, bytes.length - damagedApeTag().length),
         );
       }
       return known;
@@ -285,7 +284,7 @@ Deno.test('album cover: a refused song is asked once, until its file changes', a
     const bytes = await Deno.readFile(album.path(2));
     await Deno.writeFile(
       album.path(2),
-      bytes.subarray(0, bytes.length - apeTag(gainItems).length),
+      bytes.subarray(0, bytes.length - damagedApeTag().length),
     );
     fail = false;
     await album.attempt(write);

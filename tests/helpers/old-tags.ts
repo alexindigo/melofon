@@ -37,12 +37,16 @@ export function id3Tag(version: 2 | 3 | 4, frames: StoredFrame[]) {
   ]);
 }
 
-export function apeTag(items: [key: string, value: string][]) {
+/** Bytes make a binary item. */
+export function apeTag(
+  items: [key: string, value: string | Uint8Array][],
+  header = true,
+) {
   const body = Buffer.concat(items.map(([key, value]) => {
     const data = Buffer.from(value);
     return Buffer.concat([
       uint32(data.length),
-      uint32(0),
+      uint32(typeof value === 'string' ? 0 : 2),
       latin1(`${key}\0`),
       data,
     ]);
@@ -56,7 +60,9 @@ export function apeTag(items: [key: string, value: string][]) {
       uint32(flags),
       Buffer.alloc(8),
     ]);
-  return Buffer.concat([edge(0xa0000000), body, edge(0x80000000)]);
+  return header
+    ? Buffer.concat([edge(0xa0000000), body, edge(0x80000000)])
+    : Buffer.concat([body, edge(0)]);
 }
 
 /** What mp3gain leaves behind. */
@@ -65,6 +71,14 @@ export const gainItems: [string, string][] = [
   ['MP3GAIN_UNDO', '+003,+003,N'],
   ['REPLAYGAIN_TRACK_GAIN', '-3.450000 dB'],
 ];
+
+/** Its two ends name different numbers of items, so nobody knows what is in it.
+ * It stays refused, and is as long as the sound one. */
+export function damagedApeTag() {
+  const tag = Buffer.from(apeTag(gainItems));
+  tag.writeUInt32LE(gainItems.length + 1, 16);
+  return tag;
+}
 
 /** The frames of the repository's own song, without any tag. */
 export async function mpegAudio() {
@@ -147,7 +161,7 @@ export async function oldTagFile(
   if (kind === 'ape') {
     return {
       extension: 'mp3',
-      bytes: Buffer.concat([id3Tag(4, named(4)), audio, apeTag(gainItems)]),
+      bytes: Buffer.concat([id3Tag(4, named(4)), audio, damagedApeTag()]),
     };
   }
   const link = latin1('\0\0http://example.invalid');
@@ -166,7 +180,7 @@ export async function oldTagFile(
   };
 }
 
-const picture = (text: string) =>
+export const picture = (text: string) =>
   Buffer.concat([latin1('\0image/png\0\x03\0'), latin1(text)]);
 const chapter = (version: 3 | 4, frames: StoredFrame[]) =>
   Buffer.concat([
@@ -175,7 +189,7 @@ const chapter = (version: 3 | 4, frames: StoredFrame[]) =>
     Buffer.alloc(8, 255),
     id3Tag(version, frames).subarray(10),
   ]);
-const legacyTrailer = () => {
+export const legacyTrailer = () => {
   const tag = Buffer.alloc(128);
   tag.write('TAG');
   tag.write('Legacy title', 3);
@@ -318,6 +332,7 @@ export async function tagStructures(repeatAudio = 1): Promise<
   mp3('last frame cut', tag, cut);
   mp3('last frame cut, ID3v1', tag, cut, legacyTrailer());
   mp3('last frame cut, APE', tag, cut, apeTag(gainItems));
+  mp3('damaged APE', tag, audio, damagedApeTag());
   mp3('cut inside the tag', tag.subarray(0, 40));
   mp3(
     'tag size too large',

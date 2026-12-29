@@ -9,7 +9,6 @@ import {
   type TagRefusal,
   tagRefusalReason,
   tagRefusalText,
-  tagWriterVersion,
 } from '../tag-refusal.ts';
 
 export type EntityType = 'album' | 'song' | 'artist';
@@ -122,12 +121,12 @@ const unsettledPublication = `(
 const runningPublication = `EXISTS (
   SELECT 1 FROM lookup_jobs j WHERE j.plugin = 'core.unify'
     AND j.facts_hash = candidates.id AND j.state IN ('waiting', 'active'))`;
-/** The writer's current answer about the song file of an open proposal. */
+/** The writer's answer about the song file of an open proposal. One of an older
+ * version holds until the next scan asks again. */
 const currentRefusal = `SELECT a.reason FROM save_answers a
   JOIN file_identity i ON i.id = a.song_id
     AND i.size = a.size AND i.mtime_ms = a.mtime_ms
   WHERE a.song_id = candidates.entity_id AND a.reason IS NOT NULL
-    AND a.writer = ${tagWriterVersion}
     AND candidates.entity_type = 'song' AND candidates.state = 'open'
     AND a.change = CASE candidates.kind
       WHEN 'fields' THEN 'fields:' || candidates.image_hash
