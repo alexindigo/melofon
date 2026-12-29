@@ -446,7 +446,7 @@ Deno.test('API tag fixes: queued accept and undo survive restarts, moves and an 
       (await current!.f.store.catalog.getSong(song.id))!.title ===
         'Restart title'
     );
-    await current.f.store.lookups.purgeDone(Date.now() + 1000);
+    await current.f.store.lookups.purgeFinished(Date.now() + 1000);
     await close();
     const lib = await TagLib.initialize({ forceWasmType: 'wasi' });
     {

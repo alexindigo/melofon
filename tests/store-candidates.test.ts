@@ -162,7 +162,8 @@ Deno.test('artist photo claims ignore superseded open proposals and cover legacy
     await store.candidates.setState(duplicate.id, 'edited');
     assertEquals(await strongestPhoto('bravo'), null);
     assertEquals(
-      (await store.candidates.acceptedArtistPhoto('charlie'))?.id,
+      (await store.candidates.acceptedArtistPhotos(['charlie'])).get('charlie')
+        ?.id,
       duplicate.id,
     );
     await store.candidates.setState(duplicate.id, 'rejected');
@@ -183,7 +184,7 @@ Deno.test('replacing an accepted artist photo releases its previous hash claim',
       `UPDATE candidates SET decided_at = to_timestamp(1) WHERE entity_id = 'alpha'`,
     );
     assertEquals(
-      (await store.candidates.acceptedArtistPhoto('alpha'))?.id,
+      (await store.candidates.acceptedArtistPhotos(['alpha'])).get('alpha')?.id,
       replacement.id,
     );
 
@@ -433,3 +434,22 @@ Deno.test('candidates survive catalog rebuild and database reopen with decisions
     }
   });
 });
+
+for (const decision of ['reject', 'setState'] as const) {
+  Deno.test(`${decision} and the look that follows from it are saved together or not at all`, async () => {
+    await setup(async (store) => {
+      const [candidate] = await store.candidates.addCandidates([
+        input({ entityType: 'artist', entityId: 'artist', libraryId: null }),
+      ]);
+      await store.candidates.setState(candidate.id, 'accepted');
+      await rawSql(store).run('ALTER TABLE lookup_looks RENAME TO away');
+      await assertRejects(() =>
+        store.candidates[decision](candidate.id, 'rejected')
+      );
+      assertEquals(
+        (await store.candidates.byId(candidate.id))?.state,
+        'accepted',
+      );
+    });
+  });
+}

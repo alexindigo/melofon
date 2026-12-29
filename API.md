@@ -3131,6 +3131,19 @@ type PluginDetail = Plugin & {
 **Admin.** List lookup plugins and their lifecycle state. 200
 `Page & {plugins: Plugin[]}`. Discovery happens at startup, not on this read.
 
+Plugins look for missing covers, artist photos and lyrics without being asked:
+
+| After                                                                             | They look at                                                                                 |
+| --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| A quick scan, or an accepted tag fix                                              | New and changed songs, albums and artists, and those which lost their cover, photo or lyrics |
+| A full scan                                                                       | Everything it covered                                                                        |
+| A plugin is enabled, gets a host approved or other settings, or has a new version | The whole library, for this plugin and without a scan                                        |
+
+A plugin that is disabled, failed, or has no approved host although it asks for
+one gets nothing to do. It looks at the whole library once it can work again.
+A lookup that failed is repeated after a day, or earlier when the item or the
+plugin's configuration changes.
+
 #### `GET /api/v1/admin/plugins/{id}`
 
 **Admin.** Read a plugin and its configuration. 200 `{plugin: PluginDetail}`;
@@ -3749,7 +3762,7 @@ down, with a minimum of 2.
 | `lookups.jobTimeoutSeconds`      | integer 5-600                         | 60                                                                     | Lookup job time limit in seconds.                                                          |
 | `lookups.maxAttempts`            | integer 1-10                          | 3                                                                      | Attempt limit per lookup job.                                                              |
 | `lookups.retryDelaysSeconds`     | integer[]; each >= 1                  | `[60, 600]`                                                            | Lookup job retry delays in seconds.                                                        |
-| `lookups.doneRetentionDays`      | integer 1-3650                        | 30                                                                     | Retention period for finished lookup jobs.                                                 |
+| `lookups.doneRetentionDays`      | integer 1-3650                        | 30                                                                     | Retention period for finished and failed lookup jobs.                                      |
 | `lookups.imageMaxMegabytes`      | integer 1-200                         | 20                                                                     | Download size cap in MiB for lookup and podcast images.                                    |
 | `reference.order`                | string[]; each `^[a-z0-9][a-z0-9-]*$` | `[]`                                                                   | Priority order of reference plugin IDs; unlisted providers follow the listed ones.         |
 | `reference.refreshHours`         | number 0.001-87600                    | 24                                                                     | Age in hours at which reference facts are due for a refresh.                               |

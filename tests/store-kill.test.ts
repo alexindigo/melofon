@@ -375,6 +375,8 @@ Deno.test('numbered rows stay unique and in order after an upgrade and a kill', 
     candidates: ['seq', '* REPLACE (uuid()::VARCHAR AS id)'],
     lookup_jobs: ['seq', '* REPLACE (uuid()::VARCHAR AS id)'],
     client_players: ['player_id', '* REPLACE (uuid()::VARCHAR AS client)'],
+    // It came after that release, so its first row is a new one.
+    lookup_looks: ['seq', '*'],
   };
   await withDir(async (root) => {
     const dir = `${root}/data`, copy = `${root}/kill`;
@@ -382,6 +384,12 @@ Deno.test('numbered rows stay unique and in order after an upgrade and a kill', 
     const old = await contents(dir);
     const addRows = async (store: Awaited<ReturnType<typeof openStore>>) => {
       for (const [table, [number, columns]] of Object.entries(tables)) {
+        if (table === 'lookup_looks') {
+          await rawSql(store).run(`INSERT INTO lookup_looks
+            (entity_type, entity_id, plugin, scanned)
+            VALUES ('song', 'song', '', true)`);
+          continue;
+        }
         await rawSql(store).run(
           `INSERT INTO ${table} BY NAME SELECT ${
             columns.replace('*', `* EXCLUDE (${number})`)
@@ -415,8 +423,9 @@ Deno.test('numbered rows stay unique and in order after an upgrade and a kill', 
     for (const [table, [number]] of Object.entries(tables)) {
       const numbers = (all: Contents) =>
         all[table].map((row) => Number(row[number])).sort((a, b) => a - b);
-      assertEquals(numbers(first).slice(0, old[table].length), numbers(old));
-      assert(numbers(first).length > old[table].length, table);
+      const kept = old[table] ? numbers(old) : [];
+      assertEquals(numbers(first).slice(0, kept.length), kept);
+      assert(numbers(first).length > kept.length, table);
       assertEquals(numbers(now).slice(0, -1), numbers(first), table);
       const [last, added] = numbers(now).slice(-2);
       assert(added > last, `${table}: ${added} after ${last}`);

@@ -4,10 +4,13 @@ import { tagged } from './tagged.ts';
 export async function pictured(
   path: string,
   picture?: Uint8Array,
-  tags: Record<string, string> = {},
+  tags: Record<string, string> | [string, string][] = {},
 ) {
   await Deno.mkdir(path.slice(0, path.lastIndexOf('/')), { recursive: true });
-  await tagged(path, { TALB: 'Album', TPE2: 'Artist', ...tags });
+  await tagged(
+    path,
+    Array.isArray(tags) ? tags : { TALB: 'Album', TPE2: 'Artist', ...tags },
+  );
   if (!picture) return;
   const original = await Deno.readFile(path);
   const size = (original[6] << 21) | (original[7] << 14) | (original[8] << 7) |

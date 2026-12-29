@@ -230,6 +230,14 @@ CREATE OR REPLACE VIEW catalog_artist_roles AS
   SELECT json_extract_string(credit, '$.artist.id'), json_extract_string(credit, '$.role')
   FROM files, UNNEST(json_extract(tag_details, '$.credits[*]')) AS c(credit);
 
+-- Cover and artist picture files as the scan last saw them. No other row tells
+-- that one was added, replaced or removed.
+CREATE TABLE IF NOT EXISTS catalog_pictures (
+  library_id VARCHAR NOT NULL,
+  rel_path VARCHAR NOT NULL,
+  signature VARCHAR NOT NULL
+);
+
 -- M2 user state (keep-on-rescan: scan never deletes from these).
 CREATE TABLE IF NOT EXISTS listens (
   user_id VARCHAR NOT NULL,
@@ -572,6 +580,26 @@ CREATE TABLE IF NOT EXISTS lookup_jobs (
   not_before TIMESTAMPTZ NOT NULL
 );
 ALTER TABLE lookup_jobs ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ;
+-- What lookups still have to look at. Written with the change that is the reason,
+-- removed with the jobs that follow from it, so a stop in between loses nothing.
+-- An empty plugin stands for every source. `scanned` tells that a scan has just
+-- seen the item. A library waits until it is writable.
+CREATE SEQUENCE IF NOT EXISTS lookup_look_seq;
+CREATE TABLE IF NOT EXISTS lookup_looks (
+  seq BIGINT DEFAULT nextval('lookup_look_seq'),
+  entity_type VARCHAR NOT NULL CHECK (entity_type IN ('album', 'song', 'artist', 'library')),
+  entity_id VARCHAR NOT NULL,
+  plugin VARCHAR NOT NULL,
+  scanned BOOLEAN NOT NULL
+);
+-- Each source as it was when the whole library was last looked at for it.
+-- One which owes that look missed something while it could not work.
+CREATE TABLE IF NOT EXISTS lookup_sources (
+  plugin VARCHAR PRIMARY KEY,
+  version VARCHAR NOT NULL,
+  configuration VARCHAR NOT NULL,
+  owes BOOLEAN NOT NULL
+);
 CREATE TABLE IF NOT EXISTS hats (
   name VARCHAR PRIMARY KEY,
   active BOOLEAN NOT NULL

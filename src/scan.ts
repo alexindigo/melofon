@@ -11,14 +11,17 @@ import type {
   CatalogIdentity as IdentityRow,
 } from './store/catalog.ts';
 import type { Notify } from './notify.ts';
+import type { CatalogChanges, PictureFile } from './store/catalog-changes.ts';
 import { type Log, scopedLog } from './logging.ts';
 import {
   embeddedPictures as picturesFromMetadata,
   imageExtension,
   imageHash,
+  isArtistFile,
   isCoverFile,
   libraryImagesWritable,
   listArtistImages,
+  pictureSignature,
 } from './images.ts';
 import type { ArtistFolder } from './store/artist-folders.ts';
 import type { LocalVersion } from './store/candidates.ts';
@@ -44,6 +47,7 @@ import {
 import {
   completeScanCoverage,
   covered,
+  coversLibraries,
   currentScanScopes,
   mergeScanScopes,
   type ScanCoverage,
@@ -134,6 +138,28 @@ export function scanFileFactsReusable(
     statKey(old.stat) === key;
 }
 
+type ScanFacts = NonNullable<FileIn['scanFacts']>;
+
+/** What a scan keeps of the lyrics it found for a file. */
+export function lyricsFacts(
+  found: LyricsSource[],
+  lyricsBytes: number,
+): Pick<ScanFacts, 'embeddedLyrics' | 'lyricsBytes'> {
+  return {
+    embeddedLyrics: found.filter(({ origin }) => origin === 'embedded'),
+    lyricsBytes,
+  };
+}
+
+/** Embedded lyrics read before, unless another limit decides now which of them
+ * are read at all. */
+export function reusableLyrics(
+  { embeddedLyrics, lyricsBytes }: ScanFacts,
+  limit: number,
+): LyricsSource[] | undefined {
+  return (lyricsBytes ?? limit) === limit ? embeddedLyrics : undefined;
+}
+
 /** Only successful acquisition for the complete current signature is reusable. */
 export function fingerprintCacheHit(
   stat: FileStat,
@@ -179,7 +205,8 @@ async function* walkMedia(
       }
     } else if (
       entry.isFile &&
-      (scannerSupportsMedia(entry.name) || isCoverFile(entry.name))
+      (scannerSupportsMedia(entry.name) || isCoverFile(entry.name) ||
+        isArtistFile(entry.name))
     ) {
       // Anchor at the source root, not the recursion dir: same-named files
       // in different subdirectories must not share an identity path.
@@ -318,6 +345,7 @@ export async function scanLibrary(
   const files: FileIn[] = [];
   const embeddedPictures = new Map<FileIn, Omit<LocalVersion, 'origin'>[]>();
   const coverPictures = new Map<string, LocalVersion>();
+  const pictureFiles: PictureFile[] = [];
   const songLyrics = new Map<FileIn, LyricsSource[]>();
   const cleanupPreviews = new Map<string, TextTags>();
   /** Folders whose cover could not be read: their albums keep what is stored. */
@@ -457,7 +485,16 @@ export async function scanLibrary(
       ) {
         check();
         try {
-          if (isCoverFile(rel.slice(rel.lastIndexOf('/') + 1))) {
+          const name = rel.slice(rel.lastIndexOf('/') + 1);
+          if (isCoverFile(name) || isArtistFile(name)) {
+            pictureFiles.push({
+              libraryId: source.id,
+              rel,
+              signature: await pictureSignature(abs),
+            });
+          }
+          if (isArtistFile(name)) continue;
+          if (isCoverFile(name)) {
             try {
               coverPictures.set(abs, {
                 imageHash: await imageHash(await Deno.readFile(abs)),
@@ -516,7 +553,14 @@ export async function scanLibrary(
             }
             // File tags/probes are cached; sidecars and directory pictures are
             // independent filesystem inputs and must still be observed.
-            await observeLyrics(file, old, old!.scanFacts!.embeddedLyrics);
+            const embedded = reusableLyrics(old!.scanFacts!, lyricsLimit);
+            const localLyrics = await observeLyrics(file, old, embedded);
+            if (!embedded) {
+              file.scanFacts = {
+                ...old!.scanFacts!,
+                ...lyricsFacts(localLyrics, lyricsLimit),
+              };
+            }
             embeddedPictures.set(file, old!.scanFacts!.pictures);
             albumInputs.set(file, file.albumInput!);
             files.push(file);
@@ -659,7 +703,7 @@ export async function scanLibrary(
           const localLyrics = await observeLyrics(file, old);
           file.scanFacts = {
             pictures,
-            embeddedLyrics: localLyrics.filter((s) => s.origin === 'embedded'),
+            ...lyricsFacts(localLyrics, lyricsLimit),
           };
           embeddedPictures.set(file, pictures);
           albumInputs.set(file, {
@@ -795,28 +839,34 @@ export async function scanLibrary(
   })));
   const albumFiles = Map.groupBy(allFiles, (file) => file.albumId);
   report('publishing');
-  const changedLibraries = await store.catalog.replaceCatalog({
-    coverage,
-    preserved,
-    scanResult: { runId, startedAt, mode, libraries: availability, problems },
-    sources: sources.map(({ id, path }) => ({ id, path })),
-    artists: [...artists.values()].map((artist) => ({
-      ...artist,
-      musicBrainzId: artistMbids.get(artist.name) ?? null,
-      sortName: sortNames.get(artist.name) ?? null,
-    })),
-    albums: grouped.albums.map((album) => ({
-      ...album,
-      metadata: albumMetadata(albumFiles.get(album.id) ?? []),
-    })),
-    albumIdentities: grouped.identities,
-    albumEvents: grouped.events,
-    files,
-    events,
-    retainedIds: [...byId.keys()],
-  }, options.signal);
+  const { libraries: changedLibraries, changes } = await store.catalog
+    .replaceCatalog({
+      coverage,
+      pictures: pictureFiles,
+      preserved,
+      scanResult: { runId, startedAt, mode, libraries: availability, problems },
+      sources: sources.map(({ id, path }) => ({ id, path })),
+      artists: [...artists.values()].map((artist) => ({
+        ...artist,
+        musicBrainzId: artistMbids.get(artist.name) ?? null,
+        sortName: sortNames.get(artist.name) ?? null,
+      })),
+      albums: grouped.albums.map((album) => ({
+        ...album,
+        metadata: albumMetadata(albumFiles.get(album.id) ?? []),
+      })),
+      albumIdentities: grouped.identities,
+      albumEvents: grouped.events,
+      files,
+      events,
+      retainedIds: [...byId.keys()],
+    }, options.signal);
   await options.published?.({
     complete: completeScanCoverage(coverage, sources),
+    mode,
+    whole: coversLibraries(coverage, sources),
+    coverage: structuredClone(coverage),
+    changes,
   });
   // This invalidates only committed catalog facts, even if later candidate
   // acquisition fails or is cancelled. Revocation cannot undo the committed write.
@@ -1069,9 +1119,18 @@ export interface ScanStatus extends Partial<ScanProgress> {
   lastError: string | null;
   queued: QueuedScan | null;
 }
+/** What a scan covered, and what it found new, changed or gone there. */
 export interface CatalogPublication {
   /** Every configured library was observed without excluded paths. */
   complete: boolean;
+  /** A full scan reads every file again. */
+  mode: ScanMode;
+  /** The scan was meant for every library, whatever it could then read. */
+  whole: boolean;
+  /** The folders it was meant for, and what it had to leave out of them. */
+  coverage: ScanCoverage;
+  /** Compared with the catalog before it. Also names what is gone. */
+  changes: CatalogChanges;
 }
 export interface ScanService {
   /** Foreground scan. Concurrent callers await the same result. */
@@ -1095,6 +1154,9 @@ export interface ScanService {
   onCatalogued(
     listener: (publication: CatalogPublication) => void | Promise<void>,
   ): () => void;
+  /** Each scan of any kind once it has finished, with everything it changed.
+   * The subscriber owns the returned release. */
+  onScanned(listener: (publication: CatalogPublication) => void): () => void;
   /** Background entry point, sharing run's single-flight and logging failures. */
   start(
     options?: { afterCurrent?: boolean; ifRunning?: boolean },
@@ -1142,6 +1204,7 @@ export function createScan(
   const catalogListeners = new Set<
     (publication: CatalogPublication) => void | Promise<void>
   >();
+  const scanListeners = new Set<(publication: CatalogPublication) => void>();
   let count = opts?.last?.files ?? 0;
   let lastScanMs = opts?.last?.endedMs ?? null;
   let lastScanStartedMs = opts?.last?.startedMs ?? null;
@@ -1175,6 +1238,7 @@ export function createScan(
         await Promise.resolve();
         let request = initial;
         let counts: ScanCounts | undefined;
+        let publication: CatalogPublication | undefined;
         for (;;) {
           signal.throwIfAborted();
           lastScanStartedMs = Date.now();
@@ -1213,12 +1277,13 @@ export function createScan(
               progress: (value) => {
                 progress = value;
               },
-              published: async function catalogPublished(publication) {
+              published: async function catalogPublished(published) {
+                publication = published;
                 catalogScanStartedMs = lastScanStartedMs;
                 if (Object.keys(request.scope).length) return;
                 for (const listener of [...catalogListeners]) {
                   try {
-                    await listener(publication);
+                    await listener(published);
                   } catch (error) {
                     log.event('notify_listener_failed', { error });
                   }
@@ -1233,6 +1298,13 @@ export function createScan(
             lastScanMs = Date.now();
             // Core emits after successful completion; hats just consume the event.
             opts?.notify?.emit(['database'], undefined, 'all');
+            for (const listener of [...scanListeners]) {
+              try {
+                listener(publication!);
+              } catch (error) {
+                log.event('notify_listener_failed', { error });
+              }
+            }
             if (!Object.keys(request.scope).length) scanned.resolve(counts);
           } catch (error) {
             if (signal.aborted) throw error;
@@ -1284,6 +1356,12 @@ export function createScan(
       catalogListeners.add(listener);
       return () => {
         catalogListeners.delete(listener);
+      };
+    },
+    onScanned(listener) {
+      scanListeners.add(listener);
+      return () => {
+        scanListeners.delete(listener);
       };
     },
     request(input = {}) {
@@ -1354,6 +1432,7 @@ export function createScan(
     close() {
       cancel();
       catalogListeners.clear();
+      scanListeners.clear();
       return operations.close();
     },
   };

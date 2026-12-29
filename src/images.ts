@@ -94,6 +94,17 @@ export async function listArtistImages(directory: string): Promise<string[]> {
   ) => `${directory}/${name}`);
 }
 
+/** Changes with the file. A file which can't be looked at still counts. */
+export async function pictureSignature(path: string): Promise<string> {
+  const stat = await Deno.lstat(path).catch(() => null);
+  return JSON.stringify([
+    stat?.size,
+    stat?.mtime?.getTime(),
+    // Also a file which can be read again, or not any more.
+    stat?.ctime?.getTime(),
+  ]);
+}
+
 export function imageExtension(format: string): string {
   const ext = format.toLowerCase().replace(/^image\//, '');
   if (!/^[a-z0-9]+$/.test(ext)) throw new Error('Invalid image extension');

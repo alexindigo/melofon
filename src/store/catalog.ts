@@ -22,10 +22,22 @@ import type { VideoDetails } from '../video.ts';
 import type { LyricsSource } from '../lyrics.ts';
 import type { LocalVersion } from './candidates.ts';
 import type { AlbumInput } from '../albums.ts';
-import { covered, type ScanCoverage } from '../scan-scope.ts';
+import { covered, coversLibraries, type ScanCoverage } from '../scan-scope.ts';
 import { type ScanResult, writeScanResult } from './scan.ts';
 import { advanceCatalogRevision, catalogRevision } from './catalog-revision.ts';
 import { trackPlaylistVisibility } from './playlist-versions.ts';
+import {
+  addPictures,
+  type CatalogChanges,
+  type PictureFile,
+  pictureFolders,
+  pictureKeys,
+  type PictureSources,
+  trackCatalogChanges,
+  writePictures,
+} from './catalog-changes.ts';
+import type { createLookupsStore } from './lookups.ts';
+import { isArtistFile, isCoverFile } from '../images.ts';
 import type { createClientQueueStore } from './clientqueue.ts';
 import { type PersonalFilter, personalPredicates } from './annotations.ts';
 import {
@@ -1915,8 +1927,19 @@ async function coverDirectories(
   q: Queries,
   albumIds: readonly string[],
 ): Promise<Map<string, string[]>> {
+  return albumIds.length === 0 ? new Map() : await findCoverDirectories(
+    q,
+    `WHERE al.id IN (${albumIds.map(esc).join(', ')})`,
+  );
+}
+
+/** `eligible` spares the search of root directories which don't matter. */
+async function findCoverDirectories(
+  q: Queries,
+  where = '',
+  eligible: (directory: string) => boolean = () => true,
+): Promise<Map<string, string[]>> {
   const result = new Map<string, string[]>();
-  if (albumIds.length === 0) return result;
   const rows = await q.all<{
     id: string;
     dir: string;
@@ -1926,7 +1949,7 @@ async function coverDirectories(
              l.path AS library_path, al.root_dir
       FROM albums al JOIN files f ON f.album_id = al.id
       JOIN libraries l ON l.id = al.library_id
-      WHERE al.id IN (${albumIds.map(esc).join(', ')}) ORDER BY al.id, dir`);
+      ${where} ORDER BY al.id, dir`);
   const roots = new Map<string, string>();
   for (const [id, album] of Map.groupBy(rows, (row) => row.id)) {
     const dirs = album.map((row) => row.dir);
@@ -1946,7 +1969,7 @@ async function coverDirectories(
     // root or an artist folder containing any other album's media.
     if (
       candidate === libraryPath || !candidate.startsWith(`${libraryPath}/`) ||
-      dirs.includes(candidate)
+      dirs.includes(candidate) || !eligible(candidate)
     ) continue;
     roots.set(id, candidate);
   }
@@ -1965,6 +1988,30 @@ async function coverDirectories(
     if (!shared.has(id)) result.get(id)!.push(dir);
   }
   return result;
+}
+
+/** The picture files behind every album and artist. */
+async function readPictureSources(q: Queries): Promise<PictureSources> {
+  const covers = await pictureFolders(q, isCoverFile);
+  const photos = await pictureFolders(q, isArtistFile);
+  return {
+    albums: covers.size
+      ? pictureKeys(
+        await findCoverDirectories(q, '', (dir) => covers.has(dir)),
+        covers,
+      )
+      : new Map(),
+    artists: photos.size
+      ? pictureKeys(
+        new Map(
+          [...(await readArtistFolders(q)).photoFolders].map((
+            [id, folders],
+          ) => [id, folders.map(({ directory }) => directory)]),
+        ),
+        photos,
+      )
+      : new Map(),
+  };
 }
 
 function createCatalogReadStore(engine: Engine): CatalogReads {
@@ -2142,6 +2189,8 @@ export interface CatalogFile {
   scanFacts?: {
     pictures: Omit<LocalVersion, 'origin'>[];
     embeddedLyrics: LyricsSource[];
+    /** The limit under which they were read. Older rows don't tell. */
+    lyricsBytes?: number;
   };
   albumInput?: Omit<AlbumInput, 'songId'>;
   video?: VideoDetails;
@@ -2176,6 +2225,8 @@ export interface CatalogEvent {
 
 export interface CatalogSnapshot {
   coverage?: ScanCoverage;
+  /** Cover and artist picture files which the scan saw. */
+  pictures?: PictureFile[];
   scanResult?: ScanResult;
   /** Retained rows participate in album grouping but are never re-indexed. */
   preserved?: { id: string; albumId: string | null }[];
@@ -2192,6 +2243,27 @@ export interface CatalogSnapshot {
   files: CatalogFile[];
   events: CatalogEvent[];
   retainedIds: string[];
+}
+
+/** What was published. */
+export interface CatalogReceipt {
+  /** Libraries whose availability changed. */
+  libraries: string[];
+  changes: CatalogChanges;
+}
+
+/** A song's file as the catalog knows it, and what the scan found in it. */
+export interface SongFileFacts {
+  id: string;
+  albumId: string | null;
+  path: string;
+  size: number | null;
+  mtimeMs: number | null;
+  hasPicture: boolean;
+  /** Embedded or beside the file. */
+  hasLyrics: boolean;
+  /** False for rows from before the scan kept these facts. */
+  scanned: boolean;
 }
 
 /** Songs staged by one statement. A larger library is staged in several slots,
@@ -2459,6 +2531,10 @@ export function createCatalogStore(
     ReturnType<typeof createClientQueueStore>,
     'trackVisibilityIn'
   >,
+  lookups?: Pick<
+    ReturnType<typeof createLookupsStore>,
+    'lookAtIn' | 'lookAtAllIn' | 'lookAtScannedIn' | 'lookAtLibraryIn'
+  >,
 ) {
   function trackVisibility(q: Queries, change: () => Promise<void>) {
     const playlists = () => trackPlaylistVisibility(q, change);
@@ -2467,8 +2543,136 @@ export function createCatalogStore(
       : playlists();
   }
   let publications = 0;
+  /** The pictures after the last write, while the catalog is still the same. */
+  let pictures: { revision: string; sources: PictureSources } | undefined;
+  /** Runs a catalog write, and leaves its changes to the lookups. */
+  async function trackChanges(
+    q: Queries,
+    change: () => Promise<void>,
+    scanned: boolean,
+  ) {
+    let latest: PictureSources | undefined;
+    const known = pictures?.revision === await catalogRevision(q)
+      ? pictures.sources
+      : undefined;
+    const changes = await trackCatalogChanges(q, async () => {
+      latest = latest === undefined && known || await readPictureSources(q);
+      return latest;
+    }, change);
+    await advanceCatalogRevision(q);
+    const revision = await catalogRevision(q);
+    q.afterCommit(() => pictures = { revision, sources: latest! });
+    await lookups?.lookAtIn(q, changes, scanned);
+    return changes;
+  }
   return {
     ...createCatalogReadStore(engine),
+    /** The albums which exist and have songs, in the shape of `getAlbum`. */
+    albumDetails(
+      ids: readonly string[],
+    ): Promise<{ album: AlbumRow; songs: SongRow[] }[]> {
+      if (!ids.length) return Promise.resolve([]);
+      return engine.exclusive(async (q) => {
+        const albums = await q.all(
+          `${albumSelect()} HAVING al.id IN (${idSet(ids)})`,
+        ) as unknown as AlbumSqlRow[];
+        const songs = Map.groupBy(
+          await catalogSongRows(
+            q,
+            `WHERE f.album_id IN (${idSet(ids)})
+            ORDER BY f.disc, f.track, f.path, f.id`,
+          ),
+          (song) => song.albumId,
+        );
+        return albums.map(albumOf).flatMap((album) => {
+          const own = songs.get(album.id);
+          return own ? [{ album, songs: own }] : [];
+        });
+      });
+    },
+    /** Known artists with the names of their albums as `albumsByArtist` orders
+     * them. */
+    artistDetails(ids: readonly string[]): Promise<
+      Map<string, {
+        name: string;
+        musicBrainzId: string | null;
+        albums: string[];
+      }>
+    > {
+      if (!ids.length) return Promise.resolve(new Map());
+      return engine.exclusive(async (q) => {
+        const artists = await q.all<
+          { id: string; name: string; musicBrainzId: string | null }
+        >(
+          `SELECT id, name, musicbrainz_id AS "musicBrainzId" FROM artists
+          WHERE id IN (${idSet(ids)})`,
+        );
+        const albums = Map.groupBy(
+          await q.all<{ artistId: string; name: string }>(
+            `SELECT album_artist_id AS "artistId", name FROM albums
+            WHERE name IS NOT NULL AND album_artist_id IN (${idSet(ids)})
+            ORDER BY name, id`,
+          ),
+          (album) => album.artistId,
+        );
+        return new Map(artists.map(({ id, ...artist }) => [id, {
+          ...artist,
+          albums: (albums.get(id) ?? []).map((album) => album.name),
+        }]));
+      });
+    },
+    /** Someone relied on these picture files. A scan which doesn't find them
+     * any more has to tell, also if none has seen them yet. */
+    async rememberPictures(
+      files: readonly { path: string; signature: string }[],
+    ): Promise<void> {
+      if (!files.length) return;
+      await atomic(engine, async (q) => {
+        const added = await addPictures(q, files);
+        if (added) pictures = undefined;
+      });
+    },
+    /** The same for songs whose lyrics no scan has seen yet. */
+    async rememberLyrics(songIds: readonly string[]): Promise<void> {
+      if (!songIds.length) return;
+      await atomic(engine, async (q) => {
+        await q.run(
+          `UPDATE files SET has_lyrics = true WHERE id IN (${idSet(songIds)})`,
+        );
+        await advanceCatalogRevision(q);
+      });
+    },
+    /** Which of these are artists of a song or an album, as `artistIds` lists
+     * them. Composers and others in the credits are not. */
+    performers(ids: readonly string[]): Promise<string[]> {
+      if (!ids.length) return Promise.resolve([]);
+      return engine.exclusive(async (q) =>
+        (await q.all<{ id: string }>(
+          `WITH credits AS (${photoArtistCredits})
+          SELECT DISTINCT artist_id AS id FROM credits
+          WHERE artist_id IN (${idSet(ids)}) ORDER BY id`,
+        )).map((row) => row.id)
+      );
+    },
+    /** The files of these songs and of the songs of these albums. */
+    songFileFacts(
+      { songs = [], albums = [] }: {
+        songs?: readonly string[];
+        albums?: readonly string[];
+      },
+    ): Promise<SongFileFacts[]> {
+      if (!songs.length && !albums.length) return Promise.resolve([]);
+      return engine.exclusive((q) =>
+        q.all<SongFileFacts>(
+          `SELECT id, album_id AS "albumId", path, size, mtime AS "mtimeMs",
+            picture_hash IS NOT NULL AS "hasPicture",
+            coalesce(has_lyrics, false) AS "hasLyrics",
+            scan_facts IS NOT NULL AS scanned
+          FROM files WHERE id IN (${idSet(songs)})
+            OR album_id IN (${idSet(albums)}) ORDER BY id`,
+        )
+      );
+    },
     scanFilesSnapshot(): Promise<CatalogFile[]> {
       return engine.exclusive(async (q) => {
         const rows = await q.all<
@@ -2571,7 +2775,7 @@ export function createCatalogStore(
     async replaceCatalog(
       snapshot: CatalogSnapshot,
       signal?: AbortSignal,
-    ): Promise<string[]> {
+    ): Promise<CatalogReceipt> {
       // The last songs are staged in the slot which publishes them all.
       const { files } = snapshot;
       const number = ++publications;
@@ -2595,13 +2799,27 @@ export function createCatalogStore(
               throw new LibrarySourcesChanged();
             }
           }
-          await trackVisibility(q, () => publishCatalog(q, staged, snapshot));
+          const changes = await trackChanges(q, async () => {
+            await trackVisibility(q, () => publishCatalog(q, staged, snapshot));
+            if (snapshot.pictures && snapshot.coverage) {
+              await writePictures(q, snapshot.pictures, snapshot.coverage);
+            }
+          }, true);
+          // Someone asked for a new look at all of it, not only at changes.
+          if (snapshot.scanResult?.mode === 'full') {
+            if (
+              snapshot.coverage && snapshot.sources &&
+              coversLibraries(snapshot.coverage, snapshot.sources)
+            ) await lookups?.lookAtAllIn(q, { scanned: true });
+            else await lookups?.lookAtScannedIn(q, staged.files);
+          }
           await dropStagedSongs(q, staged);
-          const changed = snapshot.scanResult
-            ? await writeScanResult(q, snapshot.scanResult)
-            : [];
-          await advanceCatalogRevision(q);
-          return changed;
+          return {
+            libraries: snapshot.scanResult
+              ? await writeScanResult(q, snapshot.scanResult)
+              : [],
+            changes,
+          };
         });
       if (rest === 0) return await publish();
       try {
@@ -2766,6 +2984,8 @@ export function createCatalogStore(
         // Effects must use this transaction's before/after fact, never a
         // caller snapshot taken before asynchronous filesystem validation.
         await advanceCatalogRevision(q);
+        // Its name is part of what a lookup is told about an album.
+        if (row.name !== rows[0].name) await lookups?.lookAtLibraryIn(q, id);
         return { library: row, pathChanged: row.path !== rows[0].path };
       });
     },
@@ -2775,17 +2995,21 @@ export function createCatalogStore(
           `SELECT id FROM libraries WHERE id = ${esc(id)}`,
         );
         if (existing.length === 0) return false;
-        await q.run(`DELETE FROM libraries WHERE id = ${esc(id)}`);
-        await trackVisibility(
-          q,
-          () => q.run(`DELETE FROM files WHERE library_id = ${esc(id)}`),
-        );
-        await q.run(
-          `DELETE FROM albums WHERE id NOT IN
-             (SELECT DISTINCT album_id FROM files WHERE album_id IS NOT NULL)`,
-        );
-        await pruneArtists(q);
-        await advanceCatalogRevision(q);
+        await trackChanges(q, async () => {
+          await q.run(`DELETE FROM libraries WHERE id = ${esc(id)}`);
+          await q.run(
+            `DELETE FROM catalog_pictures WHERE library_id = ${esc(id)}`,
+          );
+          await trackVisibility(
+            q,
+            () => q.run(`DELETE FROM files WHERE library_id = ${esc(id)}`),
+          );
+          await q.run(
+            `DELETE FROM albums WHERE id NOT IN
+               (SELECT DISTINCT album_id FROM files WHERE album_id IS NOT NULL)`,
+          );
+          await pruneArtists(q);
+        }, false);
         return true;
       });
     },

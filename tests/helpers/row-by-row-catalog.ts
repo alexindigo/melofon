@@ -331,7 +331,10 @@ export function rowByRow(store: Store): Store {
             ? await writeScanResult(q, snapshot.scanResult)
             : [];
           await advanceCatalogRevision(q);
-          return changed;
+          return {
+            libraries: changed,
+            changes: { songs: [], albums: [], artists: [] },
+          };
         }),
     },
     candidates: {

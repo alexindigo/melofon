@@ -384,6 +384,7 @@ Deno.test('lyrics runner: automatic missing intake shares live local/strong sele
       songs.map((song) => Deno.readFile(song.path)),
     );
     await Deno.chmod(f.root, 0o555);
+    await f.state.set('lookups.plugin.lyrics-fixture.hosts', 'fixture.test');
     await f.state.set('lookups.plugin.lyrics-fixture.enabled', 'false');
     const runner = await f.start();
     await runner.afterScan();
@@ -439,6 +440,9 @@ Deno.test('lyrics runner: automatic missing intake shares live local/strong sele
     );
     await Deno.chmod(f.root, 0o755);
     await Deno.remove(`${f.root}/sidecar.txt`);
+    await scanLibrary(f.store, undefined, undefined, undefined, {
+      mode: 'quick',
+    });
     await runner.afterScan();
     await eventually(async () => (await f.stats()).done === 5);
     const sidecar = songs.find((song) => song.title === 'sidecar')!;

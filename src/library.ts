@@ -10,14 +10,25 @@ import type {
   CoverSources,
   LibraryRow,
   LyricsRow,
+  SongFileFacts,
 } from './store/catalog.ts';
 import type { Candidate } from './store/candidates.ts';
 import { inLibrary } from './libraries.ts';
-import { createLyrics, type Lyrics, type LyricsEntry } from './lyrics.ts';
+import {
+  createLyrics,
+  type Lyrics,
+  type LyricsEntry,
+  unchangedFile,
+} from './lyrics.ts';
 import { type CatalogOrder, createCatalogOrder } from './catalog-order.ts';
 import { createState, type State } from './state.ts';
 import type { Notify } from './notify.ts';
-import { type ReadArtworkSource, readDirect } from './artwork-sources.ts';
+import {
+  type ArtworkImage,
+  type ReadArtworkSource,
+  readDirect,
+} from './artwork-sources.ts';
+
 import {
   artistImagePaths,
   artworkSourceMaxBytes,
@@ -125,6 +136,17 @@ export interface Library extends
     read: ReadArtworkSource<T>,
   ): Promise<T | null>;
   artistPhotoMissing(id: string): Promise<boolean>;
+  /** Which of these artists have no local photo and no accepted one. */
+  artistPhotosMissing(ids: readonly string[]): Promise<MissingPictures>;
+  /** Which of these albums have no local cover, neither a file nor embedded in
+   * one of their songs. */
+  albumCoversMissing(ids: readonly string[]): Promise<MissingPictures>;
+}
+
+export interface MissingPictures {
+  missing: Set<string>;
+  /** The picture files because of which the others are not missing any. */
+  files: string[];
 }
 
 interface ArtistPhotoFacts {
@@ -207,6 +229,22 @@ function artistPhotoReads(facts: ArtistPhotoFacts, dataDir?: string) {
       return paths;
     },
   };
+}
+
+/** Whether one of these songs has a picture. Only files are read which changed
+ * since their scan. */
+async function anyEmbeddedCover(
+  files: readonly SongFileFacts[],
+): Promise<boolean> {
+  const changed = [];
+  for (const file of files) {
+    if (!file.scanned || !await unchangedFile(file)) changed.push(file);
+    else if (file.hasPicture) return true;
+  }
+  for (const { path } of changed) {
+    if (await embeddedCoverAt(path, Infinity, readDirect)) return true;
+  }
+  return false;
 }
 
 interface CoverFacts {
@@ -371,6 +409,35 @@ export function createLibrary(
 ): Library {
   const catalog = store.catalog;
   const state = options.state ?? createState(store);
+  async function artistPhotosMissing(
+    ids: readonly string[],
+  ): Promise<MissingPictures> {
+    const maxBytes = await artworkSourceMaxBytes(state);
+    const accepted = await store.candidates.acceptedArtistPhotos(ids);
+    const artists = await catalog.artistCoverSources(
+      ids.filter((id) => !accepted.has(id)),
+    );
+    const photos = artistPhotoReads({
+      artistFolders: (id) => Promise.resolve(artists.get(id)?.folders ?? []),
+      shownArtistPhoto: () => Promise.resolve(null),
+    });
+    const missing = new Set<string>();
+    const files: string[] = [];
+    for (const id of ids) {
+      if (accepted.has(id)) continue;
+      const read: ReadArtworkSource<ArtworkImage> = async (
+        path,
+        kind,
+        load,
+      ) => {
+        const image = await readDirect(path, kind, load);
+        if (image) files.push(path);
+        return image;
+      };
+      if (!await photos.local(id, maxBytes, read)) missing.add(id);
+    }
+    return { missing, files };
+  }
   const artistPhotos = () =>
     artistPhotoReads({
       artistFolders: catalog.artistFolders,
@@ -412,9 +479,37 @@ export function createLibrary(
       }
     },
     async artistPhotoMissing(id) {
-      const maxBytes = await artworkSourceMaxBytes(state);
-      return !await artistPhotos().local(id, maxBytes, readDirect) &&
-        !await store.candidates.acceptedArtistPhoto(id);
+      return (await artistPhotosMissing([id])).missing.has(id);
+    },
+    artistPhotosMissing,
+    async albumCoversMissing(ids) {
+      const files = Map.groupBy(
+        await catalog.songFileFacts({ albums: ids }),
+        (file) => file.albumId!,
+      );
+      const without = [];
+      for (const id of ids) {
+        if (!await anyEmbeddedCover(files.get(id) ?? [])) without.push(id);
+      }
+      const { albums } = await catalog.coverSources({
+        songs: [],
+        albums: without,
+      });
+      const covers = coverReads({
+        coverSongPath: () => Promise.resolve(null),
+        albumCoverDirectories: (id) =>
+          Promise.resolve(albums.get(id)?.directories ?? []),
+        albumCandidate: () => Promise.resolve(null),
+        libraries: () => Promise.resolve([]),
+      });
+      const missing = new Set<string>();
+      const found: string[] = [];
+      for (const id of without) {
+        const path = await covers.albumCoverPath(id);
+        if (path) found.push(path);
+        else missing.add(id);
+      }
+      return { missing, files: found };
     },
     artistPhoto: (id, maxBytes, read) =>
       artistPhotos().artistPhoto(id, maxBytes, read),

@@ -13,6 +13,7 @@ import {
   parseLyricsEntry,
 } from './lookups/lyrics-values.ts';
 import type { Candidate, LocalVersion } from './store/candidates.ts';
+import type { SongFileFacts } from './store/catalog.ts';
 
 export interface LyricsCue {
   start: number;
@@ -624,6 +625,15 @@ export function lyricsTagValue(entry: LyricsEntry) {
   };
 }
 
+/** Whether a file is still the one which was scanned. */
+export async function unchangedFile(
+  { path, size, mtimeMs }: Pick<SongFileFacts, 'path' | 'size' | 'mtimeMs'>,
+): Promise<boolean> {
+  const stat = await Deno.stat(path).catch(() => null);
+  return size !== null && mtimeMs !== null && stat?.size === size &&
+    stat.mtime?.getTime() === mtimeMs;
+}
+
 export function createLyrics(
   store: Store,
   state: Pick<State, 'declare' | 'getTyped'> = createState(store),
@@ -713,11 +723,17 @@ export function createLyrics(
       id,
       'lyrics',
     );
+    return await proposed(candidate, await maxBytes());
+  };
+  /** Online proposals own a complete entry set, unlike local conflict backups.
+   * Reuse admission validation and the live reader budget for kept values too. */
+  const proposed = async (
+    candidate: Candidate | null | undefined,
+    limit: number,
+  ): Promise<LyricsEntry[]> => {
     if (!candidate) return [];
-    // Online proposals own a complete entry set, unlike local conflict backups.
-    // Reuse admission validation and the live reader budget for kept values too.
     try {
-      return await normalizeLyricsProposal(candidate, await maxBytes());
+      return await normalizeLyricsProposal(candidate, limit);
     } catch {
       return []; // A legacy/unusable proposal cannot become display data.
     }
@@ -729,6 +745,34 @@ export function createLyrics(
     async bySongId(id: string, vocalLayers = false): Promise<LyricsEntry[]> {
       const path = await store.catalog.songPath(id);
       return path === null ? [] : await selected(id, path, vocalLayers);
+    },
+    /** Which of these songs `bySongId` has nothing for. Right after a scan its
+     * word is enough for songs with lyrics, and of the others only those files
+     * are read which changed since. */
+    async missing(
+      ids: readonly string[],
+      afterScan = false,
+    ): Promise<{ missing: Set<string>; unrecorded: string[] }> {
+      const missing = new Set<string>();
+      /** Songs with lyrics which the last scan did not see. */
+      const unrecorded: string[] = [];
+      if (!ids.length) return { missing, unrecorded };
+      const limit = await maxBytes();
+      const without = [];
+      for (const file of await store.catalog.songFileFacts({ songs: ids })) {
+        if (file.hasLyrics && afterScan) continue;
+        const embedded = afterScan && file.scanned && await unchangedFile(file)
+          ? []
+          : undefined;
+        if (!(await sources(file.path, embedded, false, limit)).length) {
+          without.push(file.id);
+        } else if (!file.hasLyrics) unrecorded.push(file.id);
+      }
+      const open = await store.candidates.strongestOpenLyrics(without);
+      for (const id of without) {
+        if (!(await proposed(open.get(id), limit)).length) missing.add(id);
+      }
+      return { missing, unrecorded };
     },
     async legacy(query: { artist?: string; title?: string }) {
       const limit = Number(await state.getTyped('lyrics.legacyCandidates'));

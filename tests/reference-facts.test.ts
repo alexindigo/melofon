@@ -300,10 +300,7 @@ Deno.test('reference service: real Worker/network consumers, background refresh,
     );
     await idle();
     assertEquals(requests, [], 'no network before operator approval');
-    assertEquals(
-      (await jobs()).filter((job) => job.state === 'failed').length,
-      2,
-    );
+    assertEquals(await jobs(), [], 'and no jobs which could only fail');
     for (const plugin of ['a', 'b']) {
       await state.set(`lookups.plugin.${plugin}.hosts`, '127.0.0.1');
     }
@@ -512,7 +509,7 @@ Deno.test('reference service: real Worker/network consumers, background refresh,
       await idle();
       assertEquals(await store.reference.get('artist', artistId), kept);
     }
-    assert((await jobs()).filter((job) => job.state === 'failed').length === 4);
+    assert((await jobs()).filter((job) => job.state === 'failed').length === 2);
     const bytes = await Deno.readFile(`${root}/artist.mp3`);
     const trackFacts = await store.reference.get('track', track.id);
     await Deno.rename(`${root}/track.flac`, `${root}/moved.flac`);
