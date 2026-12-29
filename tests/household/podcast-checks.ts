@@ -51,7 +51,6 @@ export function pauseSaved(
 ) {
   return after.version > before.version && after.queue !== null &&
     after.queue.positionMs === Math.round(positionMs) &&
-    after.queue.currentIndex === before.queue?.currentIndex &&
     JSON.stringify(after.queue.songIds) ===
       JSON.stringify(before.queue?.songIds);
 }

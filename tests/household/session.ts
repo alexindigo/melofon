@@ -3,14 +3,17 @@
 import {
   createHolds,
   createRandom,
+  createStandstills,
   diskExplains,
   entryCanRepeat,
-  growthPerHour,
   type Intent,
   persistentLosses,
   playerConditions,
   type PlayerFacts,
+  type PositionCounts,
+  processGrowth,
   RADIO_CODE,
+  type ResourceSample,
   restartLosses,
   type Saved,
   savedEntries,
@@ -28,6 +31,19 @@ import {
 } from './fixtures.ts';
 import { createHouseholdPodcasts } from './podcasts.ts';
 import { podcastLosses } from './podcast-checks.ts';
+import {
+  createPlaceWatch,
+  type PlaceReading,
+  placeSetupFault,
+} from './place-watch.ts';
+import { publishJson } from './place-fault.ts';
+import {
+  ActionFailure,
+  actionProblem,
+  expectedRefusal,
+  restartReadFailure,
+  sessionKey,
+} from './lifecycle.ts';
 
 function option(name: string, fallback: string) {
   const prefix = `--${name}=`;
@@ -37,14 +53,25 @@ function option(name: string, fallback: string) {
 }
 const seed = Number(option('seed', String(Date.now() % 1_000_000)));
 const minutes = Number(option('minutes', '10'));
-const restartEvery = Number(option('restart-minutes', '5'));
-const quietEvery = Number(option('quiet-minutes', '15'));
+const restartEvery = Number(option('restart-minutes', '20'));
+const quietEvery = Number(option('quiet-minutes', '5'));
 const freezeMs = Number(option('freeze-seconds', '30')) * 1000;
 const appRoot = option('app', '/app');
 const legacyRoot = option('upgrade-from', '');
 let currentRoot = legacyRoot || appRoot;
 const qualify = Deno.args.includes('--qualify');
 const withPodcasts = Deno.args.includes('--podcasts');
+const setupFault = placeSetupFault(Deno.args);
+if (setupFault) throw new Error(setupFault);
+const placeWatch = Deno.args.includes('--place')
+  ? createPlaceWatch()
+  : undefined;
+const placeFault = option('place-fault', '');
+let placeTimer: ReturnType<typeof setInterval> | undefined,
+  placePending: Promise<void> | undefined;
+let placeWrites = 0, placeVersion = 0;
+const consumeCounts = { comparisons: 0, skipped: 0 };
+let friendKey = '';
 const only = option('only', '').split(',').filter(Boolean);
 const directory = option(
   'out',
@@ -65,9 +92,27 @@ const trace = await Deno.open(`${directory}/trace.jsonl`, {
   append: true,
 });
 function write(kind: string, facts: Record<string, unknown> = {}) {
+  if (kind === 'podcast-browser-start') {
+    placeWatch?.action({
+      person: 'admin',
+      episode: String(facts.episode),
+      kind: 'browser',
+    });
+  }
+  if (kind === 'podcast-browser-alone-checked') {
+    placeWatch?.action({ person: 'admin', kind: 'unknown' });
+  }
   const line = JSON.stringify({ at: new Date().toISOString(), kind, ...facts });
   trace.writeSync(new TextEncoder().encode(line + '\n'));
 }
+const standstills = createStandstills();
+/** The driver runs again: name the time during which it did not. */
+function awake() {
+  const now = Date.now(), gap = standstills.seen(now);
+  if (gap) write('driver-standstill', { ...gap, lastedMs: gap.to - gap.from });
+  return now;
+}
+setInterval(awake, 250);
 const problems = new Map<string, number>();
 let serious: string | undefined;
 function problem(name: string, facts: Record<string, unknown> = {}) {
@@ -193,6 +238,7 @@ const serverLog = await Deno.open(`${directory}/server.log`, {
   append: true,
 });
 let server: Deno.ChildProcess | undefined;
+let run = 0;
 let serverReady = false;
 let quietProbe = false;
 const probeStatePath = `${directory}/probe-state.json`;
@@ -238,6 +284,7 @@ function startServer() {
   }
   env.HOUSEHOLD_APP_ROOT = currentRoot;
   env.HOUSEHOLD_SCAN_GATE = `${directory}/scan-hold`;
+  env.HOUSEHOLD_PLACE_FAULT = `${directory}/place-fault`;
   if (currentRoot !== '/app') {
     env.MELOFON_RAOP_LIB = '/app/helper/raop/libmelofon_raop.so';
   }
@@ -265,6 +312,8 @@ function startServer() {
     stderr: 'piped',
   }).spawn();
   server = child;
+  run++;
+  write('server-start', { pid: child.pid, run });
   serverReady = false;
   quietProbe = false;
   publishProbeState();
@@ -318,20 +367,19 @@ async function scanFinished() {
 // --- API -----------------------------------------------------------------
 let key = '';
 let restarting = false;
-class Refused extends Error {
-  constructor(readonly status: number, readonly code: string) {
-    super(`${status} ${code}`);
-  }
-}
-/** Answers a household can get by acting on something that just changed. */
-const ordinary = new Set([404, 409]);
+let restartVersion = 0;
 async function api<T = Record<string, unknown>>(
   method: string,
   path: string,
   body?: unknown,
 ): Promise<T> {
+  if (method !== 'GET') {
+    placeWrites++;
+    placeVersion++;
+  }
   const started = Date.now();
   const stalled = probe.stalledMs;
+  const restartAtRead = restartVersion;
   try {
     const response = await fetch(`${base}/api/v1${path}`, {
       method,
@@ -344,9 +392,28 @@ async function api<T = Record<string, unknown>>(
       signal: AbortSignal.timeout(60_000),
     });
     const text = await response.text();
-    const took = Date.now() - started - (probe.stalledMs - stalled);
+    // The answer may have been here long before the driver could read it.
+    const ended = awake();
+    const took = ended - started - (probe.stalledMs - stalled) -
+      standstills.within(started, ended);
     if (method !== 'GET') {
       write('command', { method, path, body, status: response.status, took });
+      const match = /^\/players\/([^/]+)\/(.+)$/.exec(path);
+      if (response.ok && match) {
+        const [, player, command] = match;
+        const input = body as Json;
+        const kind = command === 'pause'
+          ? 'pause'
+          : command === 'play'
+          ? (input?.entryId ? 'start' : 'resume')
+          : command === 'next' || command === 'previous' ||
+              (command === 'queue/items' && input?.startPlaying)
+          ? 'start'
+          : command === 'seek' || command === 'restart'
+          ? 'reset'
+          : 'unknown';
+        placeWatch?.action({ person: 'admin', player, kind });
+      }
     }
     if (took > 15_000) {
       await stalling;
@@ -359,7 +426,8 @@ async function api<T = Record<string, unknown>>(
     }
     if (!response.ok) {
       const code = text.match(/"code":"(\w+)"/)?.[1] ?? '';
-      if (!ordinary.has(response.status)) {
+      const expected = expectedRefusal(response.status, code);
+      if (!expected) {
         problem('http-error', {
           method,
           path,
@@ -368,11 +436,17 @@ async function api<T = Record<string, unknown>>(
           text: text.slice(0, 300),
         });
       }
-      throw new Refused(response.status, code);
+      throw new ActionFailure(response.status, code, !expected);
     }
     return text ? JSON.parse(text) : {} as T;
   } catch (error) {
-    if (!(error instanceof Refused) && !restarting && server) {
+    const classified = restartReadFailure(
+      error,
+      method === 'GET' &&
+        (restarting || restartAtRead !== restartVersion),
+    );
+    if (classified !== error) throw classified;
+    if (!(error instanceof ActionFailure) && !restarting && server) {
       problem('no-answer', {
         method,
         path,
@@ -380,8 +454,14 @@ async function api<T = Record<string, unknown>>(
         took: Date.now() - started,
         error: String(error).slice(0, 200),
       });
+      throw new ActionFailure(0, 'no_answer', true, error);
     }
     throw error;
+  } finally {
+    if (method !== 'GET') {
+      placeWrites--;
+      placeVersion++;
+    }
   }
 }
 async function attempt(work: () => Promise<unknown>) {
@@ -389,6 +469,9 @@ async function attempt(work: () => Promise<unknown>) {
     await work();
     return true;
   } catch (error) {
+    if (actionProblem(error)) {
+      problem('action-failed', { error: String(error) });
+    }
     write('attempt-failed', {
       error: String(error),
       stack: error instanceof Error ? error.stack : undefined,
@@ -736,6 +819,19 @@ async function signIn() {
     use: 'bearer',
   })).key;
 }
+async function signInFriend() {
+  const response = await fetch(`${base}/api/v1/session`, {
+    method: 'POST',
+    headers: { origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      username: 'friend',
+      password: 'household-password',
+      use: 'bearer',
+    }),
+    signal: AbortSignal.timeout(60_000),
+  });
+  return sessionKey('friend', response.status, await response.text());
+}
 await signIn();
 await scanFinished();
 await (await fetch(`${base}/_/libraries`, {
@@ -783,6 +879,7 @@ await api('POST', '/admin/users', {
   password: 'household-password',
   role: 'user',
 });
+if (placeWatch) friendKey = await signInFriend();
 for (let index = 0; index < speakerCount; index++) {
   const { speaker } = await api<Json>('POST', '/speakers', {
     protocol: 'airplay',
@@ -825,6 +922,48 @@ const podcasts = withPodcasts
       return browsers;
     },
     write,
+    async qualifyPlace() {
+      if (!placeFault) return;
+      await pause(17000);
+      const { users } = await api<Json>('GET', '/admin/users');
+      const p = await details(players[0]);
+      const episode = p.current.episode.id;
+      const path = `${directory}/place-fault`;
+      if (placeFault === 'historical') {
+        await command(players[0], 'pause', 'quiet');
+        await command(players[0], 'next', 'play');
+        await pause(3500);
+      }
+      await publishJson(path, {
+        mode: placeFault,
+        user: users.find((u: Json) => u.username === 'admin').id,
+        episode,
+        player: players[0],
+        key,
+        other: users.find((u: Json) => u.username === 'friend').id,
+      });
+      write('fault-armed', { fault: placeFault, episode });
+      if (placeFault !== 'historical') {
+        await command(players[0], 'pause', 'quiet');
+      }
+      await pause(2500);
+      const receipt = await Deno.readTextFile(`${path}.applied`).then(
+        JSON.parse,
+        () => null,
+      );
+      if (!receipt) {
+        throw new Error(`Place qualification missed ${placeFault} pause save`);
+      }
+      write('fault-applied', { ...receipt, key: undefined });
+      if (placeFault !== 'historical') {
+        await command(players[0], 'play', 'play');
+      } else {
+        // Return to the existing scenario only after the no-action fault was read.
+        await command(players[0], 'play', 'play', {
+          entryId: p.current.entryId,
+        });
+      }
+    },
   })
   : undefined;
 
@@ -1092,8 +1231,61 @@ if (only.length) {
 }
 
 // --- Watching ------------------------------------------------------------
+async function readPlaces(allowRestart = false) {
+  if (
+    !placeWatch || !key || (restarting && !allowRestart) ||
+    !serverReady || !podcasts
+  ) {
+    return;
+  }
+  const version = placeVersion;
+  const now: PlaceReading = { places: {}, players: [] };
+  const rows = await podcasts.episodes();
+  for (const [person, token] of [['admin', key], ['friend', friendKey]]) {
+    now.places[person] = {};
+    for (const row of rows) {
+      const response = await fetch(
+        `${base}/api/v1/podcast-episodes/${row.id}`,
+        {
+          headers: { authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(5000),
+        },
+      );
+      if (!response.ok) {
+        throw new Error(`Place read ${person}: ${response.status}`);
+      }
+      const { episode } = await response.json();
+      now.places[person][row.id] = episode.progress ??
+        { positionMs: 0, isPlayed: false };
+    }
+  }
+  for (const id of players) {
+    const p = await details(id);
+    now.players.push({
+      id,
+      episode: p.current?.kind === 'episode' ? p.current.episode.id : null,
+      positionMs: p.positionMs,
+      state: p.state,
+    });
+  }
+  const ambiguous = placeWrites > 0 || version !== placeVersion;
+  write('place-reading', { ...now, ambiguous });
+  for (const finding of placeWatch.read(now, ambiguous)) {
+    problem(`place-${finding.rule}`, finding);
+  }
+}
+async function pollPlaces(allowRestart = false) {
+  if (placePending) return placePending;
+  placePending = readPlaces(allowRestart).catch((error) => {
+    if (!restarting && !expectExit && serverReady) {
+      problem('driver-place-read', { error: String(error) });
+    }
+  }).finally(() => placePending = undefined);
+  await placePending;
+}
 const holds = createHolds();
 const last = new Map<string, PlayerFacts>();
+const positionCounts: PositionCounts = { compared: 0, skippedInOverlap: 0 };
 let qualificationFault: 'stuck' | 'jump' | undefined;
 let frozenPosition: number | undefined;
 let stalledSeen = 0;
@@ -1122,6 +1314,7 @@ async function observe() {
         ? { entryId: player.current.entryId, code: codeOf(player.current) }
         : null,
       speakers: player.speakers.map((row: Json) => row.id),
+      crossfadeMs: player.current?.kind === 'song' ? player.crossfadeMs : 0,
     };
     if (qualify && id === players[0]) {
       if (qualificationFault === 'stuck') {
@@ -1165,6 +1358,7 @@ async function observe() {
         now,
         speakers: facts,
         crossfading: player.crossfadeMs > 0,
+        counts: positionCounts,
       })
     ) {
       if (late && name.includes(':')) continue;
@@ -1272,34 +1466,49 @@ async function restart(
   held = false,
 ) {
   if (restarting) return;
-  let before: Saved[] = [];
-  const retained = compare ? await personal() : null;
-  const browserBefore = compare && browsers ? await browsers.snapshot() : null;
-  const podcastBefore = compare && podcasts ? await podcasts.snapshot() : null;
-  const gate = `${directory}/scan-hold`;
-  let hidden: { from: string; to: string; id: string } | undefined;
-  if (held) {
-    const from = `${directory}/music/Artist 1/Album 1/Song 01.flac`;
-    const known = (await api<Json>('GET', '/songs?limit=200')).songs;
-    hidden = {
-      from,
-      to: `${directory}/missing-song.flac`,
-      id: known.find((song: Json) => song.label.includes('Song 01')).id,
-    };
-    await Deno.rename(hidden.from, hidden.to);
-    await Deno.writeTextFile(gate, 'hold');
-    await Deno.remove(`${gate}.entered`).catch(() => {});
-  }
-  if (compare) {
-    // Everything acknowledged a moment ago must survive; a power cut may lose
-    // the last second of the position.
-    await sleep(3000);
-    before = await Promise.all(players.map(saved));
-  }
+  restartVersion++;
   restarting = true;
   publishProbeState();
-  const started = Date.now();
   try {
+    await performRestart();
+  } finally {
+    restarting = false;
+    publishProbeState();
+    stalledSeen = probe.stalledMs;
+  }
+  async function performRestart() {
+    let before: Saved[] = [];
+    const retained = compare ? await personal() : null;
+    const browserBefore = compare && browsers
+      ? await browsers.snapshot()
+      : null;
+    const podcastBefore = compare && podcasts
+      ? await podcasts.snapshot()
+      : null;
+    const gate = `${directory}/scan-hold`;
+    let hidden: { from: string; to: string; id: string } | undefined;
+    if (held) {
+      const from = `${directory}/music/Artist 1/Album 1/Song 01.flac`;
+      const known = (await api<Json>('GET', '/songs?limit=200')).songs;
+      hidden = {
+        from,
+        to: `${directory}/missing-song.flac`,
+        id: known.find((song: Json) => song.label.includes('Song 01')).id,
+      };
+      await Deno.rename(hidden.from, hidden.to);
+      await Deno.writeTextFile(gate, 'hold');
+      await Deno.remove(`${gate}.entered`).catch(() => {});
+    }
+    if (compare) {
+      // Everything acknowledged a moment ago must survive; a power cut may lose
+      // the last second of the position.
+      await sleep(3000);
+      before = await Promise.all(players.map(saved));
+    }
+    await placePending;
+    await pollPlaces(true);
+    placeWatch?.restarting(signal);
+    const started = Date.now();
     write('restart', { signal });
     mirror.close();
     expectExit = true;
@@ -1328,135 +1537,145 @@ async function restart(
       problem('restart-fails', { took: Date.now() - started });
       throw new Error('The server did not come back');
     }
-  } finally {
-    restarting = false;
-    publishProbeState();
-    stalledSeen = probe.stalledMs;
-  }
-  await signIn();
-  // Answering HTTP is deliberately not a statement that the first scan finished.
-  write('restart-http-ready', {
-    root: currentRoot,
-    scan: (await api<Json>('GET', '/admin/scans/current')).scan,
-  });
-  if (held) {
-    await waitForScanGate(gate);
-    write('held-startup-answers', {
-      scan: (await api<Json>('GET', '/admin/scans/current')).scan,
-      queue: await saved(players[0]),
-    });
-    await verifyRestore('first-held-start');
-    // Stop again while traversal is held. The fixture releases on SIGTERM;
-    // production owns cancellation and cleanup.
-    expectExit = true;
-    server!.kill('SIGTERM');
-    await Promise.race([
-      ended,
-      sleep(90000).then(() => {
-        throw new Error('Held-scan shutdown hung');
-      }),
-    ]);
-    await Deno.remove(`${gate}.entered`);
-    startServer();
-    if (!await ready()) throw new Error('Second held startup did not answer');
     await signIn();
-    await waitForScanGate(gate);
-    await verifyRestore('second-held-start');
-    await Deno.remove(gate);
+    await pollPlaces(true);
+    // Answering HTTP is deliberately not a statement that the first scan finished.
+    write('restart-http-ready', {
+      root: currentRoot,
+      scan: (await api<Json>('GET', '/admin/scans/current')).scan,
+    });
+    if (held) {
+      await waitForScanGate(gate);
+      write('held-startup-answers', {
+        scan: (await api<Json>('GET', '/admin/scans/current')).scan,
+        queue: await saved(players[0]),
+      });
+      await verifyRestore('first-held-start');
+      // Stop again while traversal is held. The fixture releases on SIGTERM;
+      // production owns cancellation and cleanup.
+      await pollPlaces(true);
+      const placeBefore = { ...placeWatch?.counts.restart };
+      placeWatch?.restarting('SIGTERM');
+      expectExit = true;
+      server!.kill('SIGTERM');
+      await Promise.race([
+        ended,
+        sleep(90000).then(() => {
+          throw new Error('Held-scan shutdown hung');
+        }),
+      ]);
+      await Deno.remove(`${gate}.entered`);
+      startServer();
+      if (!await ready()) throw new Error('Second held startup did not answer');
+      await signIn();
+      await pollPlaces(true);
+      write('place-held-restart-checked', {
+        before: placeBefore,
+        after: placeWatch?.counts.restart,
+      });
+      await waitForScanGate(gate);
+      await verifyRestore('second-held-start');
+      await Deno.remove(gate);
+      await scanFinished();
+      write('missing-published', { queue: await saved(players[0]) });
+      if (
+        (await api<Json>('GET', '/songs?limit=200')).songs.some((song: Json) =>
+          song.id === hidden!.id
+        )
+      ) {
+        problem('driver-scenario-missed', {
+          phase: 'missing file was not removed by publication',
+        });
+      }
+      await Deno.rename(hidden!.to, hidden!.from);
+      await api('POST', '/admin/scans', {});
+    }
     await scanFinished();
-    write('missing-published', { queue: await saved(players[0]) });
     if (
-      (await api<Json>('GET', '/songs?limit=200')).songs.some((song: Json) =>
-        song.id === hidden!.id
+      hidden &&
+      !(await api<Json>('GET', '/songs?limit=200')).songs.some((song: Json) =>
+        song.id === hidden.id
       )
     ) {
-      problem('driver-scenario-missed', {
-        phase: 'missing file was not removed by publication',
-      });
+      problem('data-loss:returned-file', { songId: hidden.id });
     }
-    await Deno.rename(hidden!.to, hidden!.from);
-    await api('POST', '/admin/scans', {});
-  }
-  await scanFinished();
-  if (
-    hidden &&
-    !(await api<Json>('GET', '/songs?limit=200')).songs.some((song: Json) =>
-      song.id === hidden.id
-    )
-  ) {
-    problem('data-loss:returned-file', { songId: hidden.id });
-  }
-  async function verifyRestore(phase: string) {
-    if (compare) {
-      const after = await Promise.all(players.map(saved));
-      const lost = restartLosses(before, after, Date.now() - started, 4000);
-      write('restored', {
-        phase,
-        signal,
-        before,
-        after,
-        took: Date.now() - started,
-      });
-      if (lost.length) problem('restart-loses', { signal, lost });
-      const restored = await personal();
-      const lostPersonal = persistentLosses(retained!, restored);
-      write('personal-restored', {
-        phase,
-        before: retained,
-        after: restored,
-        lost: lostPersonal,
-      });
-      if (lostPersonal.length) {
-        problem('data-loss:personal', { lost: lostPersonal });
-      }
-      if (podcastBefore && podcasts) {
-        const after = await podcasts.snapshot();
-        const lost = podcastLosses(podcastBefore, after);
-        write('podcasts-restored', {
+    async function verifyRestore(phase: string) {
+      if (compare) {
+        const after = await Promise.all(players.map(saved));
+        const lost = restartLosses(
+          before,
+          after,
+          Date.now() - started,
+          4000,
+          consumeCounts,
+        );
+        write('restored', {
           phase,
           signal,
-          before: podcastBefore,
+          before,
           after,
-          lost,
+          took: Date.now() - started,
         });
-        if (lost.length) problem('data-loss:podcasts', { lost });
-      }
-    }
-    if (browsers) {
-      const state = await browsers.snapshot();
-      write('browser-after-restart', { phase, before: browserBefore, state });
-      if (browserBefore) {
-        const personalLost = browsers.losses(browserBefore, state);
-        if (personalLost.length) {
-          problem('data-loss:browser-personal', { lost: personalLost });
+        if (lost.length) problem('restart-loses', { signal, lost });
+        const restored = await personal();
+        const lostPersonal = persistentLosses(retained!, restored);
+        write('personal-restored', {
+          phase,
+          before: retained,
+          after: restored,
+          lost: lostPersonal,
+        });
+        if (lostPersonal.length) {
+          problem('data-loss:personal', { lost: lostPersonal });
         }
-        for (let i = 0; i < state.length; i++) {
-          const oldQueue = browserBefore[i].queue as Json;
-          const newQueue = state[i].queue as Json;
-          if (
-            JSON.stringify(oldQueue.queue?.songIds) !==
-              JSON.stringify(newQueue.queue?.songIds)
-          ) {
-            problem('data-loss:browser-queue', {
-              browser: i,
-              before: oldQueue,
-              after: newQueue,
-            });
+        if (podcastBefore && podcasts) {
+          const after = await podcasts.snapshot();
+          const lost = podcastLosses(podcastBefore, after);
+          write('podcasts-restored', {
+            phase,
+            signal,
+            before: podcastBefore,
+            after,
+            lost,
+          });
+          if (lost.length) problem('data-loss:podcasts', { lost });
+        }
+      }
+      if (browsers) {
+        const state = await browsers.snapshot();
+        write('browser-after-restart', { phase, before: browserBefore, state });
+        if (browserBefore) {
+          const personalLost = browsers.losses(browserBefore, state);
+          if (personalLost.length) {
+            problem('data-loss:browser-personal', { lost: personalLost });
+          }
+          for (let i = 0; i < state.length; i++) {
+            const oldQueue = browserBefore[i].queue as Json;
+            const newQueue = state[i].queue as Json;
+            if (
+              JSON.stringify(oldQueue.queue?.songIds) !==
+                JSON.stringify(newQueue.queue?.songIds)
+            ) {
+              problem('data-loss:browser-queue', {
+                browser: i,
+                before: oldQueue,
+                after: newQueue,
+              });
+            }
           }
         }
       }
+      if (serious) throw new Error(`Serious household finding: ${serious}`);
     }
-    if (serious) throw new Error(`Serious household finding: ${serious}`);
+    await verifyRestore('scan-complete');
+    mirror = createMirror();
+    for (const id of players) touch(id);
   }
-  await verifyRestore('scan-complete');
-  mirror = createMirror();
-  for (const id of players) touch(id);
 }
 
 // --- Resources -----------------------------------------------------------
 type Resources = Record<string, number>;
-const samples: ({ atMs: number; run: number } & Resources)[] = [];
-let run = 0;
+const samples: ResourceSample[] = [];
 async function counters(): Promise<Resources> {
   const { ws, send } = await inspector();
   const answer = Promise.withResolvers<Resources>();
@@ -1481,7 +1700,8 @@ async function counters(): Promise<Resources> {
 }
 async function measure() {
   if (!server) return;
-  for (const id of players) await attempt(() => command(id, 'stop', 'quiet'));
+  const pid = server.pid, sampleRun = run;
+  for (const id of players) await attempt(() => command(id, 'pause', 'quiet'));
   await sleep(25_000); // Idle speaker sessions are held for ten seconds.
   const scan = (await api<Json>('GET', '/admin/scans/current')).scan;
   const browserState = await browsers?.snapshot();
@@ -1508,16 +1728,32 @@ async function measure() {
   }
   if (serious) throw new Error(`Serious household finding: ${serious}`);
   await compareMirror();
-  const pid = server.pid;
+  if (server?.pid !== pid || run !== sampleRun) {
+    write('resources-skipped', {
+      reason: 'server changed during measurement',
+      pid,
+      run: sampleRun,
+    });
+    return;
+  }
   const status = await Deno.readTextFile(`/proc/${pid}/status`);
   const kib = (name: string) =>
     Number(status.match(new RegExp(`${name}:\\s+(\\d+)`))?.[1]);
   const size = (name: string) =>
     Deno.stat(`${directory}/data/${name}`).then((s) => s.size, () => 0);
   const counted = await counters();
+  if (server?.pid !== pid || run !== sampleRun) {
+    write('resources-skipped', {
+      reason: 'server changed during counters',
+      pid,
+      run: sampleRun,
+    });
+    return;
+  }
   const sample = {
     atMs: Date.now(),
-    run,
+    run: sampleRun,
+    pid,
     rssKiB: kib('VmRSS'),
     anonKiB: kib('RssAnon'),
     threads: kib('Threads'),
@@ -1607,6 +1843,22 @@ async function calibration() {
   qualificationFault = 'jump';
   await pause(2000);
   qualificationFault = undefined;
+  const jumpsBefore = problems.get('position-jump') ?? 0;
+  await api('PATCH', `/players/${players[0]}`, {
+    repeat: 'single',
+    crossfadeMs: 7000,
+  });
+  touch(players[0], 'play');
+  await pause(7000);
+  write('fault-injected', {
+    fault: 'API position jumps backward by ten seconds, with crossfade on',
+  });
+  qualificationFault = 'jump';
+  await pause(2000);
+  qualificationFault = undefined;
+  if ((problems.get('position-jump') ?? 0) <= jumpsBefore) {
+    throw new Error('Driver calibration missed the jump with crossfade on');
+  }
   const detected = [...problems.keys()];
   const expected = ['silent', 'position-stuck', 'position-jump'];
   if (!expected.every((name) => detected.includes(name))) {
@@ -1626,6 +1878,10 @@ async function scenarioPass() {
     write('upgraded', { from: 'v0.5.7', to: currentRoot });
   }
   browsers = await createHouseholdBrowsers(`${directory}/browsers`, songs);
+  if (placeWatch) {
+    await readPlaces(); // Not polled: a first reading which fails is no setup.
+    placeTimer = setInterval(() => void pollPlaces(), 1000);
+  }
   write('browser-people', { state: await browsers.exercise() });
   if (podcasts) await podcasts.scenario();
   const id = players[0];
@@ -1724,51 +1980,22 @@ try {
     }
     if (Date.now() > nextRestart) {
       await attempt(() => restart('SIGTERM', true, random.chance(0.4)));
-      run++;
       nextRestart = Date.now() + restartEvery * 60_000;
     }
   }
   if (!qualify) await attempt(measure);
 } finally {
-  const lastRun = samples.filter((sample) => sample.run === run);
-  const growth = lastRun.length > 2
-    ? Object.fromEntries(
-      Object.keys(lastRun[0]).filter((name) => !['atMs', 'run'].includes(name))
-        .map((name) => [
-          name,
-          Math.round(growthPerHour(
-            lastRun.map((sample) => ({
-              atMs: sample.atMs,
-              value: sample[name],
-            })),
-          )),
-        ]),
-    )
-    : null;
-  const summary = {
-    seed,
-    minutes: Math.round((Date.now() - startedAt) / 60_000),
-    elapsedMs: Date.now() - startedAt,
-    requestedMinutes: minutes,
-    actions: count,
-    hostStalledMs: probe.stalledMs,
-    problems: Object.fromEntries(problems),
-    growthPerHour: growth,
-    serious,
-    maxNoAnswerMs: (probe as Json).maxNoAnswerMs ?? 0,
-    cpuWatch,
-  };
-  write('summary', summary);
-  await Deno.writeTextFile(
-    `${directory}/summary.json`,
-    JSON.stringify(summary, null, 1),
-  );
-  console.log(`SUMMARY ${JSON.stringify(summary)}`);
   restarting = true;
+  clearInterval(placeTimer);
+  await placePending;
   publishProbeState();
   expectExit = true;
   mirror.close();
-  await browsers?.close();
+  try {
+    await browsers?.close();
+  } catch (error) {
+    problem('driver-browser-close', { error: String(error) });
+  }
   try {
     server?.kill('SIGTERM');
   } catch { /* already gone */ }
@@ -1778,5 +2005,33 @@ try {
       child.kill('SIGKILL');
     } catch { /* already gone */ }
   }
+  if (placeWatch && !placeWatch.compared()) {
+    problem('place-not-compared', placeWatch.counts);
+  }
+  const growth = processGrowth(samples);
+  const summary = {
+    seed,
+    minutes: Math.round((Date.now() - startedAt) / 60_000),
+    elapsedMs: Date.now() - startedAt,
+    requestedMinutes: minutes,
+    actions: count,
+    hostStalledMs: probe.stalledMs,
+    driverStandstills: standstills.summary(),
+    positionReadings: positionCounts,
+    problems: Object.fromEntries(problems),
+    growthPerHour: growth.length ? growth : 'not measured',
+    serious,
+    maxNoAnswerMs: (probe as Json).maxNoAnswerMs ?? 0,
+    cpuWatch,
+    placeWatch: placeWatch?.counts,
+    consumeCounts,
+    placeWatchDisabled: placeWatch?.disabled,
+  };
+  write('summary', summary);
+  await Deno.writeTextFile(
+    `${directory}/summary.json`,
+    JSON.stringify(summary, null, 1),
+  );
+  console.log(`SUMMARY ${JSON.stringify(summary)}`);
 }
 Deno.exit(qualify ? 0 : problems.size ? 1 : 0);

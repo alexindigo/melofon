@@ -1,15 +1,19 @@
 // The household session's checking logic; the session itself is run by hand.
 import { assertEquals } from '@std/assert';
 import {
+  consumedEntriesSurvive,
   createHolds,
   createRandom,
+  createStandstills,
   diskExplains,
   entryCanRepeat,
   growthPerHour,
   judgeProbe,
+  longestOverlapMs,
   persistentLosses,
   playerConditions,
   type PlayerFacts,
+  processGrowth,
   readMark,
   restartLosses,
   type Saved,
@@ -301,8 +305,10 @@ Deno.test('household: restart comparisons keep mixed media and duplicate episode
   const consumed = {
     ...before,
     isConsumeEnabled: true,
-    entries: ['2', '3'],
-    references: snapshot.references.slice(1),
+    entries: ['1', '3'],
+    current: '3',
+    positionMs: 0,
+    references: [snapshot.references[0], snapshot.references[2]],
   };
   assertEquals(
     restartLosses(
@@ -332,6 +338,120 @@ Deno.test('household: growth ignores one odd sample', () => {
   assertEquals(growthPerHour([at(0, 5)]), 0);
 });
 
+Deno.test('household: consume keeps history and only removes a leading run from current', () => {
+  const old = { ...saved, isConsumeEnabled: true };
+  assertEquals(
+    consumedEntriesSurvive({ ...old, entries: [], current: null }, {
+      ...old,
+      entries: [],
+      current: null,
+    }),
+    true,
+  );
+  const now = (entries: string[], current: string | null = '2') => ({
+    ...old,
+    entries,
+    current,
+  });
+  assertEquals(consumedEntriesSurvive(old, now(['1', '3'], '3')), true);
+  assertEquals(consumedEntriesSurvive(old, now(['2', '3'])), false);
+  assertEquals(consumedEntriesSurvive(old, now(['3'], '3')), false);
+  for (
+    const changed of [now([]), now(['2']), now(['3', '2']), now(['2', '4'])]
+  ) {
+    assertEquals(
+      restartLosses([old], [changed], 9000, 3000).some((s) =>
+        s.includes('consumed entries')
+      ),
+      true,
+    );
+  }
+  const shuffled = { ...old, isShuffleEnabled: true };
+  assertEquals(consumedEntriesSurvive(shuffled, now(['1', '3'], '3')), null);
+  assertEquals(consumedEntriesSurvive(shuffled, now(['3', '1'], '3')), false);
+  assertEquals(consumedEntriesSurvive(shuffled, now(['1'], '2')), false);
+  // A random pick may precede the old current, so the queue can run empty.
+  assertEquals(consumedEntriesSurvive(shuffled, now([], null)), null);
+  assertEquals(consumedEntriesSurvive(shuffled, now(['3'], null)), false);
+  assertEquals(
+    consumedEntriesSurvive({ ...shuffled, current: null }, now([], null)),
+    false,
+  );
+});
+
+Deno.test('household: traversal keeps entries, repeat/shuffle ambiguity is counted', () => {
+  const old = { ...saved, isConsumeEnabled: true };
+  for (const current of ['1', '2', '3']) {
+    assertEquals(consumedEntriesSurvive(old, { ...old, current }), true);
+  }
+  const counts = { comparisons: 0, skipped: 0 };
+  const ambiguous = { ...old, isShuffleEnabled: true, repeat: 'all' };
+  assertEquals(
+    restartLosses(
+      [ambiguous],
+      [{
+        ...ambiguous,
+        entries: ['3', '1', '2'],
+        current: '3',
+      }],
+      9000,
+      3000,
+      counts,
+    ),
+    [],
+  );
+  assertEquals(counts, { comparisons: 0, skipped: 1 });
+});
+
+Deno.test('household: consume exhaustion without a surviving current is a counted skip', () => {
+  const old = { ...saved, isConsumeEnabled: true };
+  const counts = { comparisons: 0, skipped: 0 };
+  assertEquals(
+    restartLosses(
+      [old],
+      [{
+        ...old,
+        entries: ['1'],
+        current: null,
+        positionMs: 0,
+      }],
+      9000,
+      3000,
+      counts,
+    ),
+    [],
+  );
+  assertEquals(counts, { comparisons: 0, skipped: 1 });
+});
+
+Deno.test('household: growth uses at least three samples of one actual server process', () => {
+  const sample = (run: number, pid: number, hour: number, rssKiB: number) => ({
+    run,
+    pid,
+    atMs: hour * 3600000,
+    rssKiB,
+  });
+  const rows = [
+    sample(1, 10, 0, 100),
+    sample(1, 10, 1, 110),
+    sample(1, 10, 2, 120),
+    sample(2, 20, 3, 50),
+    sample(2, 20, 4, 50),
+    sample(3, 30, 5, 100),
+    sample(3, 31, 6, 100),
+    sample(3, 31, 7, 100),
+  ];
+  assertEquals(processGrowth(rows), [
+    { run: 1, pid: 10, samples: 3, growthPerHour: { rssKiB: 10 } },
+    { run: 2, pid: 20, samples: 2, growthPerHour: 'not measured' },
+    { run: 3, pid: 30, samples: 3, growthPerHour: 'not measured' },
+  ]);
+  assertEquals(processGrowth([]), []);
+  assertEquals(
+    processGrowth([rows[0], rows[0], rows[0]])[0].growthPerHour,
+    'not measured',
+  );
+});
 Deno.test('household: only a healthy host can accuse the server', () => {
   const sample = { serverSilentMs: 30_000, controlSilentMs: 10, lateMs: 5 };
   assertEquals(judgeProbe(sample, 20_000), 'frozen');
@@ -347,4 +467,130 @@ Deno.test('household: a disk explains only a stall it shared', () => {
   assertEquals(diskExplains(27_149, 27_978), true);
   assertEquals(diskExplains(27_149, 228), false);
   assertEquals(diskExplains(1_500, 1_500), false);
+});
+
+/** One loop of a 12 s song with a crossfade of 7 s, seen a second apart. */
+function loop(
+  before: Partial<PlayerFacts>,
+  now: Partial<PlayerFacts>,
+  crossfadeMs = 7000,
+) {
+  const shared = { durationMs: 12000, loopsCurrent: true, crossfadeMs };
+  return {
+    before: facts({ ...shared, observedAtMs: 100_000, ...before }),
+    now: facts({ ...shared, observedAtMs: 101_000, ...now }),
+  };
+}
+const jumps = ({ before, now }: ReturnType<typeof loop>) =>
+  conditions(now, good, { before, crossfading: true }).includes(
+    'position-jump',
+  );
+
+Deno.test('household: an overlap is limited by the setting and by the song', () => {
+  const longest = (crossfadeMs?: number, durationMs?: number) =>
+    longestOverlapMs(facts({ crossfadeMs, durationMs }));
+  assertEquals(longest(7000, 190_000), 7000);
+  assertEquals(longest(13_000, 12_000), 12_000);
+  assertEquals(longest(0, 12_000), 0);
+  assertEquals(longest(undefined, 12_000), 0);
+});
+
+Deno.test('household: a crossfaded loop goes on at the length of its overlap', () => {
+  const at = (positionMs: number, crossfadeMs = 7000) =>
+    jumps(loop({ positionMs: 11_500 }, { positionMs }, crossfadeMs));
+  // The lengths measured on a real player: 7 s and 5 s in turn.
+  assertEquals(at(7500), false);
+  assertEquals(at(5500), false);
+  // Without a ready successor the player joins the copies without a fade.
+  assertEquals(at(500), false);
+  // No overlap is longer than the setting, and none is there without one.
+  assertEquals(at(7500, 3000), true);
+  assertEquals(at(7500, 0), true);
+  assertEquals(at(500, 0), false);
+});
+
+Deno.test('household: a crossfade does not excuse a jump before the end, or without a loop', () => {
+  const middle = { positionMs: 8000 }, end = { positionMs: 11_500 };
+  assertEquals(jumps(loop(middle, { positionMs: 1000 })), true);
+  assertEquals(jumps(loop(middle, { positionMs: 4000 })), true);
+  const next = { positionMs: 7500 };
+  assertEquals(jumps(loop(end, next)), false);
+  assertEquals(jumps(loop(end, { ...next, loopsCurrent: false })), true);
+  const long = { durationMs: 190_000 };
+  assertEquals(
+    jumps(loop({ ...long, positionMs: 189_500 }, {
+      ...long,
+      positionMs: 179_500,
+    })),
+    true,
+  );
+});
+
+Deno.test('household: a long gap may hide several crossfaded loops', () => {
+  const after = (
+    elapsedMs: number,
+    positionMs: number,
+    durationMs: number,
+    crossfadeMs: number,
+  ) =>
+    jumps(loop(
+      { durationMs, positionMs: durationMs - 1000 },
+      { durationMs, positionMs, observedAtMs: 100_000 + elapsedMs },
+      crossfadeMs,
+    ));
+  // The old copy ends after 1 s; then 7 -> 12, 5 -> 12 and 2 s from 7.
+  assertEquals(after(15_000, 9000, 12_000, 7000), false);
+  // Loops of 30 s with at most 3 s of overlap: 0..3 s, then 0..6 s earlier.
+  assertEquals(after(11_000, 11_000, 30_000, 3000), false);
+  assertEquals(after(11_000, 20_000, 30_000, 3000), true);
+  assertEquals(after(41_000, 14_000, 30_000, 3000), false);
+  assertEquals(after(41_000, 22_000, 30_000, 3000), true);
+});
+
+Deno.test('household: two sounding copies give no second, and every skipped reading is counted', () => {
+  const read = (now: Partial<PlayerFacts>, second: number) => {
+    const counts = { compared: 0, skippedInOverlap: 0 };
+    const found = conditions(
+      facts({ durationMs: 190_000, crossfadeMs: 7000, ...now }),
+      { ...good, second },
+      { before: null, crossfading: true, counts },
+    );
+    return [found, counts.compared, counts.skippedInOverlap];
+  };
+  const wrong = ['wrong-position:a'];
+  assertEquals(read({ positionMs: 60_000 }, 60), [[], 1, 0]);
+  assertEquals(read({ positionMs: 60_000 }, 70), [wrong, 1, 0]);
+  assertEquals(read({ positionMs: 185_000 }, 120), [[], 0, 1]);
+  assertEquals(read({ positionMs: 185_000, crossfadeMs: 0 }, 120), [
+    wrong,
+    1,
+    0,
+  ]);
+  // The scene which was reported: second 6 is the blend of 12 and 5.
+  const looped = { durationMs: 12_000, loopsCurrent: true };
+  assertEquals(read({ ...looped, positionMs: 12_000 }, 6), [[], 0, 1]);
+  // Between two short overlaps a copy sounds alone and is compared again.
+  const alone = { ...looped, positionMs: 6000, crossfadeMs: 3000 };
+  assertEquals(read(alone, 0), [wrong, 1, 0]);
+});
+
+Deno.test('household: an answer is not slow while the driver itself stands still', () => {
+  const standstills = createStandstills(1000);
+  for (let at = 0; at <= 5000; at += 250) standstills.seen(at);
+  // The driver wakes up in the answer's own continuation, before its timer.
+  standstills.seen(23_400);
+  standstills.seen(23_650);
+  assertEquals(standstills.within(4900, 23_500), 18_400);
+  assertEquals(standstills.within(10_000, 12_000), 2000);
+  assertEquals(standstills.within(23_400, 60_000), 0);
+  assertEquals(standstills.summary(), {
+    count: 1,
+    totalMs: 18_400,
+    longestMs: 18_400,
+  });
+  assertEquals(createStandstills(1000).summary(), {
+    count: 0,
+    totalMs: 0,
+    longestMs: 0,
+  });
 });

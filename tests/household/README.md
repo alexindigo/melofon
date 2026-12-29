@@ -12,7 +12,7 @@ From a prepared checkout on the approved project container host:
 ```sh
 tests/household/run --qualify --minutes=2 --seed=2810
 tests/household/run --minutes=30 --seed=2811
-tests/household/run --podcasts --minutes=30 --seed=2811
+tests/household/run --podcasts --place --minutes=30 --seed=2811
 ```
 
 The independent probe records process CPU throughout the session. A
@@ -52,8 +52,9 @@ is mounted at `/household`; pass `--out=/household/<run>` to save evidence there
 Run only one session at a time.
 
 Qualification injects missing receiver observations, a held API position
-and a ten-second API position jump. These are intentional observation faults,
-not product corruption. It must emit `calibration-passed` with all three.
+and a ten-second API position jump, the jump once more with crossfade on.
+These are intentional observation faults, not product corruption. It must emit
+`calibration-passed` with all three.
 It uses a long marked song, takes approximately two minutes after setup,
 and does not start the random household session.
 
@@ -65,11 +66,33 @@ plain Play is still resume, not a queue jump. Resource observations count
 the timers that actually exist; they assume no fixed idle polling cadence.
 HTTP readiness is distinct from startup scan completion.
 
+Defaults keep each scheduled server process for 20 minutes and take quiet
+resource samples every 5 minutes (first due at 2 minutes, plus a final sample).
+Existing quiet measurements use Pause, not Stop, before their unchanged
+settling/quiet windows, so saved-place comparisons observe actual pause saves.
+The documented 30-minute run can collect at least three samples in one process.
+`growthPerHour` reports one result per sampled process, with its PID and sample
+count; fewer than three samples, or changed PID, prints `"not measured"`.
+Recovery restarts can prevent a result; short runs or overriding
+`--restart-minutes` / `--quiet-minutes` can too. Processes are never mixed.
+Unexpected action checks and unknown API refusals are session problems;
+known moving-queue/unavailable-output refusals remain recorded attempts only.
+
 Receivers use sampled decoded presentation on measured wire clocks, not
 packet arrival. Browsers are separate headless Chromium processes and have
 muted physical output. Persistent-silence checks cannot rule out every short
 glitch. Trace and summary files retain alarms and intentional faults;
 never describe a nonzero run as a silent pass.
+
+While two copies overlap in a crossfade, the sample blends their marks and
+names no second. Such readings are not compared; `positionReadings` in the
+summary counts them beside the compared ones. A short looped song with a long
+crossfade overlaps all the time: there only the shown position's own course is
+checked, also where each loop goes on.
+
+`driverStandstills` counts the times when the driver itself did not run, for
+example in a blocking write of its trace. They are taken off answer times and
+are no finding about the server.
 
 `--podcasts` adds four offline, marked FLAC enclosures to the local RSS host.
 The deterministic pass subscribes and deletes a temporary subscription while
@@ -84,5 +107,26 @@ In a real browser, an episode plays alone while the saved song queue remains
 unchanged. Natural episode end must restore that queue's song and paused
 position; Play must then resume it. Seeded actions also mix, download, delete
 and refresh episodes during the remaining session. No per-person podcast
-progress API is assumed: that coverage is deferred until the progress work
-lands.
+progress API is assumed by the original scenarios.
+
+Add `--podcasts --place` to observe both people's saved episode places once a second.
+`--place` alone has no episode source, so it is refused like every other
+combination in which nobody would watch: with `--qualify`, or a place fault
+without `--place`. A person who cannot sign in, or a first reading which fails,
+ends the setup. A session without one place comparison reports
+`place-not-compared` and fails.
+Its active rules and skipped comparisons are counted in `summary.json`;
+alarms retain the preceding actions in the trace and stop nothing.
+For manual qualification only, `--place-fault=drop`, `other` or `old` injects one server-side save fault
+only at the target speaker's paused position; a receipt proves it was applied,
+and a missed injection fails the qualification. `--place-fault=historical`
+changes a previously played episode after the player leaves it and after two
+clean readings, without a person acting on that episode.
+Seeded mixed queues start with their downloaded episode so existing random
+pauses can exercise saved episode places; there are no extra pause scenes.
+The backwards-only rule was withdrawn after two false alarms (natural replay
+and a delayed Previous save), per the small-observer brief. Avoiding those
+would require tracking pending playback saves. `placeWatchDisabled` reports
+this explicitly; unrelated-person, restart and pause rules remain active.
+Pause comparisons skip players sharing one person's saved episode row: two
+different paused positions cannot both equal the last acknowledged save.
