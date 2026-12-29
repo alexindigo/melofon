@@ -22,7 +22,7 @@ import type { VideoDetails } from '../video.ts';
 import type { LyricsSource } from '../lyrics.ts';
 import type { LocalVersion } from './candidates.ts';
 import type { AlbumInput } from '../albums.ts';
-import { covered, type ScanCoverage } from '../scan-scope.ts';
+import { covered, coversLibraries, type ScanCoverage } from '../scan-scope.ts';
 import { type ScanResult, writeScanResult } from './scan.ts';
 import { advanceCatalogRevision, catalogRevision } from './catalog-revision.ts';
 import { trackPlaylistVisibility } from './playlist-versions.ts';
@@ -35,6 +35,7 @@ import {
   trackCatalogChanges,
   writePictures,
 } from './catalog-changes.ts';
+import type { createLookupsStore } from './lookups.ts';
 import { isArtistFile, isCoverFile } from '../images.ts';
 import type { createClientQueueStore } from './clientqueue.ts';
 import { type PersonalFilter, personalPredicates } from './annotations.ts';
@@ -2248,6 +2249,20 @@ export interface CatalogReceipt {
   changes: CatalogChanges;
 }
 
+/** A song's file as the catalog knows it, and what the scan found in it. */
+export interface SongFileFacts {
+  id: string;
+  albumId: string | null;
+  path: string;
+  size: number | null;
+  mtimeMs: number | null;
+  hasPicture: boolean;
+  /** Embedded or beside the file. */
+  hasLyrics: boolean;
+  /** False for rows from before the scan kept these facts. */
+  scanned: boolean;
+}
+
 /** Songs staged by one statement. A larger library is staged in several slots,
  * so that other requests are answered in between. */
 const STAGED_SONGS = 2000;
@@ -2513,6 +2528,10 @@ export function createCatalogStore(
     ReturnType<typeof createClientQueueStore>,
     'trackVisibilityIn'
   >,
+  lookups?: Pick<
+    ReturnType<typeof createLookupsStore>,
+    'lookAtIn' | 'lookAtAllIn' | 'lookAtScannedIn' | 'lookAtLibraryIn'
+  >,
 ) {
   function trackVisibility(q: Queries, change: () => Promise<void>) {
     const playlists = () => trackPlaylistVisibility(q, change);
@@ -2523,7 +2542,7 @@ export function createCatalogStore(
   let publications = 0;
   /** The pictures after the last write, while the catalog is still the same. */
   let pictures: { revision: string; sources: PictureSources } | undefined;
-  /** Runs a catalog write and tells what it changed. */
+  /** Runs a catalog write, and leaves its changes to the lookups. */
   async function trackChanges(q: Queries, change: () => Promise<void>) {
     let latest: PictureSources | undefined;
     const known = pictures?.revision === await catalogRevision(q)
@@ -2536,10 +2555,96 @@ export function createCatalogStore(
     await advanceCatalogRevision(q);
     const revision = await catalogRevision(q);
     q.afterCommit(() => pictures = { revision, sources: latest! });
+    await lookups?.lookAtIn(q, changes);
     return changes;
   }
   return {
     ...createCatalogReadStore(engine),
+    /** The albums which exist and have songs, in the shape of `getAlbum`. */
+    albumDetails(
+      ids: readonly string[],
+    ): Promise<{ album: AlbumRow; songs: SongRow[] }[]> {
+      if (!ids.length) return Promise.resolve([]);
+      return engine.exclusive(async (q) => {
+        const albums = await q.all(
+          `${albumSelect()} HAVING al.id IN (${idSet(ids)})`,
+        ) as unknown as AlbumSqlRow[];
+        const songs = Map.groupBy(
+          await catalogSongRows(
+            q,
+            `WHERE f.album_id IN (${idSet(ids)})
+            ORDER BY f.disc, f.track, f.path, f.id`,
+          ),
+          (song) => song.albumId,
+        );
+        return albums.map(albumOf).flatMap((album) => {
+          const own = songs.get(album.id);
+          return own ? [{ album, songs: own }] : [];
+        });
+      });
+    },
+    /** Known artists with the names of their albums as `albumsByArtist` orders
+     * them. */
+    artistDetails(ids: readonly string[]): Promise<
+      Map<string, {
+        name: string;
+        musicBrainzId: string | null;
+        albums: string[];
+      }>
+    > {
+      if (!ids.length) return Promise.resolve(new Map());
+      return engine.exclusive(async (q) => {
+        const artists = await q.all<
+          { id: string; name: string; musicBrainzId: string | null }
+        >(
+          `SELECT id, name, musicbrainz_id AS "musicBrainzId" FROM artists
+          WHERE id IN (${idSet(ids)})`,
+        );
+        const albums = Map.groupBy(
+          await q.all<{ artistId: string; name: string }>(
+            `SELECT album_artist_id AS "artistId", name FROM albums
+            WHERE name IS NOT NULL AND album_artist_id IN (${idSet(ids)})
+            ORDER BY name, id`,
+          ),
+          (album) => album.artistId,
+        );
+        return new Map(artists.map(({ id, ...artist }) => [id, {
+          ...artist,
+          albums: (albums.get(id) ?? []).map((album) => album.name),
+        }]));
+      });
+    },
+    /** Which of these are artists of a song or an album, as `artistIds` lists
+     * them. Composers and others in the credits are not. */
+    performers(ids: readonly string[]): Promise<string[]> {
+      if (!ids.length) return Promise.resolve([]);
+      return engine.exclusive(async (q) =>
+        (await q.all<{ id: string }>(
+          `WITH credits AS (${photoArtistCredits})
+          SELECT DISTINCT artist_id AS id FROM credits
+          WHERE artist_id IN (${idSet(ids)}) ORDER BY id`,
+        )).map((row) => row.id)
+      );
+    },
+    /** The files of these songs and of the songs of these albums. */
+    songFileFacts(
+      { songs = [], albums = [] }: {
+        songs?: readonly string[];
+        albums?: readonly string[];
+      },
+    ): Promise<SongFileFacts[]> {
+      if (!songs.length && !albums.length) return Promise.resolve([]);
+      return engine.exclusive((q) =>
+        q.all<SongFileFacts>(
+          `SELECT id, album_id AS "albumId", path, size, mtime AS "mtimeMs",
+            picture_hash IS NOT NULL AS "hasPicture",
+            coalesce(has_lyrics, false) AS "hasLyrics",
+            scan_facts IS NOT NULL AS scanned
+          FROM files WHERE id IN (${idSet(songs)})
+            OR album_id IN (${idSet(albums)}) ORDER BY id`,
+        )
+      );
+    },
     scanFilesSnapshot(): Promise<CatalogFile[]> {
       return engine.exclusive(async (q) => {
         const rows = await q.all<
@@ -2672,6 +2777,14 @@ export function createCatalogStore(
               await writePictures(q, snapshot.pictures, snapshot.coverage);
             }
           });
+          // Someone asked for a new look at all of it, not only at changes.
+          if (snapshot.scanResult?.mode === 'full') {
+            if (
+              snapshot.coverage && snapshot.sources &&
+              coversLibraries(snapshot.coverage, snapshot.sources)
+            ) await lookups?.lookAtAllIn(q);
+            else await lookups?.lookAtScannedIn(q, staged.files);
+          }
           await dropStagedSongs(q, staged);
           return {
             libraries: snapshot.scanResult
@@ -2843,6 +2956,8 @@ export function createCatalogStore(
         // Effects must use this transaction's before/after fact, never a
         // caller snapshot taken before asynchronous filesystem validation.
         await advanceCatalogRevision(q);
+        // Its name is part of what a lookup is told about an album.
+        if (row.name !== rows[0].name) await lookups?.lookAtLibraryIn(q, id);
         return { library: row, pathChanged: row.path !== rows[0].path };
       });
     },

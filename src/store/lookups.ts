@@ -1,5 +1,7 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import type { EntityType } from './candidates.ts';
+import type { CatalogChanges } from './catalog-changes.ts';
+import { idSet, type Row, rowSets } from './row-sets.ts';
 
 export interface LookupInput {
   plugin: string;
@@ -28,44 +30,99 @@ export type LookupOutcome =
     countAttempt?: boolean;
   };
 
+/** Items to look at: everything a source could be asked about, or a library
+ * whose albums wait until it can be written to. */
+export type LookType = EntityType | 'library';
+export interface Look {
+  id: string;
+  /** Empty stands for every source. */
+  plugins: string[];
+}
+/** What was read at once. Later additions are not part of it. */
+export interface LookBatch {
+  type: LookType;
+  looks: Look[];
+  upTo: number;
+}
+/** What a source was when everything was last looked at for it. */
+export interface LookupSource {
+  plugin: string;
+  version: string;
+  configuration: string;
+  owes: boolean;
+}
+/** Earlier results which don't count any more when a source is new. */
+export type Forgotten = 'nothing' | 'failures' | 'answers';
+
+/** These jobs publish a decision. They are no lookups, and their outcome is
+ * shown with the proposal. */
+const PUBLISHER = 'core.unify';
+
 const projection =
   `id, plugin, entity_type AS entityType, entity_id AS entityId,
   facts_hash AS factsHash, mode, state, attempts, last_error AS lastError,
   epoch_ms(queued_at) AS queuedAtMs, epoch_ms(started_at) AS startedAtMs,
   epoch_ms(finished_at) AS finishedAtMs, epoch_ms(not_before) AS notBeforeMs`;
 
+const jobKey = (job: LookupInput) =>
+  JSON.stringify([job.plugin, job.entityType, job.entityId, job.factsHash]);
+
+/** Adds the jobs which are not there yet. One that only looks for something
+ * missing isn't repeated either while its answer is kept, also a failure. */
 async function insertJobs(
   q: Queries,
   jobs: LookupInput[],
 ): Promise<string[]> {
-  const ids: string[] = [];
+  if (!jobs.length) return [];
+  const known = await q.all<LookupInput & { state: LookupJob['state'] }>(
+    `SELECT DISTINCT plugin, entity_type AS entityType, entity_id AS entityId,
+      facts_hash AS factsHash, state FROM lookup_jobs
+    WHERE entity_id IN (${idSet([...new Set(jobs.map((j) => j.entityId))])})`,
+  );
+  const kept = new Set(known.map(jobKey));
+  const running = new Set(
+    known.filter(({ state }) => state === 'waiting' || state === 'active')
+      .map(jobKey),
+  );
+  const rows: (Row & { id: string })[] = [];
   for (const job of jobs) {
-    const match = `plugin = ${esc(job.plugin)} AND entity_type = ${
-      esc(job.entityType)
-    }
-      AND entity_id = ${esc(job.entityId)} AND facts_hash = ${
-      esc(job.factsHash)
-    }`;
-    const states = job.mode === 'all'
-      ? "('waiting', 'active')"
-      : "('waiting', 'active', 'done')";
-    if (
-      (await q.all(
-        `SELECT 1 FROM lookup_jobs WHERE ${match} AND state IN ${states} LIMIT 1`,
-      )).length
-    ) continue;
-    const id = crypto.randomUUID();
-    await q.run(`INSERT INTO lookup_jobs
-      (id, plugin, entity_type, entity_id, facts_hash, mode, state, queued_at, not_before, updated_at)
-      VALUES (${esc(id)}, ${esc(job.plugin)}, ${esc(job.entityType)}, ${
-      esc(job.entityId)
-    },
-        ${esc(job.factsHash)}, ${
-      esc(job.mode)
-    }, 'waiting', now(), now(), now())`);
-    ids.push(id);
+    const key = jobKey(job);
+    if ((job.mode === 'all' ? running : kept).has(key)) continue;
+    kept.add(key);
+    running.add(key);
+    rows.push({
+      id: crypto.randomUUID(),
+      plugin: job.plugin,
+      entity_type: job.entityType,
+      entity_id: job.entityId,
+      facts_hash: job.factsHash,
+      mode: job.mode,
+      state: 'waiting',
+    });
   }
-  return ids;
+  await (await rowSets(q, ['lookup_jobs'])).append('lookup_jobs', rows, {
+    queued_at: 'now()',
+    not_before: 'now()',
+    updated_at: 'now()',
+  });
+  return rows.map(({ id }) => id);
+}
+
+/** `selected` gives the ids as a query. */
+const look = (type: LookType, selected: string, plugin = '') =>
+  `INSERT INTO lookup_looks (entity_type, entity_id, plugin)
+  SELECT ${esc(type)}, id, ${esc(plugin)} FROM (${selected}) items(id)`;
+
+const olderThan = (cutoffMs: number) =>
+  `finished_at < to_timestamp(${cutoffMs} / 1000.0)`;
+
+/** Whatever a removed job was about may still be missing. */
+async function removeLookups(q: Queries, where: string): Promise<void> {
+  const lookups = `plugin <> ${esc(PUBLISHER)} AND (${where})`;
+  await q.run(`INSERT INTO lookup_looks (entity_type, entity_id, plugin)
+    SELECT DISTINCT entity_type, entity_id, '' FROM lookup_jobs
+    WHERE ${lookups}`);
+  await q.run(`DELETE FROM lookup_jobs WHERE ${lookups}`);
 }
 
 /** The work of a failed job turned out to be done. */
@@ -94,7 +151,157 @@ export function createLookupsStore(engine: Engine) {
     }
     return ids;
   }
+  async function lookAtIn(
+    q: Queries,
+    { songs = [], albums = [], artists = [] }: Partial<CatalogChanges>,
+  ): Promise<void> {
+    for (
+      const [type, ids] of [
+        ['album', albums],
+        ['artist', artists],
+        ['song', songs],
+      ] as const
+    ) if (ids.length) await q.run(look(type, idSet(ids)));
+  }
+  async function lookAtAllIn(q: Queries, plugin = ''): Promise<void> {
+    await q.run(look('album', 'SELECT id FROM albums ORDER BY id', plugin));
+    await q.run(look('artist', 'SELECT id FROM artists ORDER BY id', plugin));
+    await q.run(look('song', 'SELECT id FROM files ORDER BY id', plugin));
+  }
   return {
+    // Every reason to look at something is recorded in the slot of its cause.
+    lookAtIn,
+    /** At the whole library, for every source or for one. */
+    lookAtAllIn,
+    /** At the songs in `table`, and at their albums and artists. */
+    async lookAtScannedIn(q: Queries, table: string): Promise<void> {
+      const albums = `SELECT DISTINCT album_id FROM ${table}
+        WHERE album_id IS NOT NULL`;
+      await q.run(look('album', albums));
+      await q.run(look(
+        'artist',
+        `SELECT artist_id FROM ${table} WHERE artist_id IS NOT NULL
+        UNION SELECT album_artist_id FROM albums
+          WHERE id IN (${albums}) AND album_artist_id IS NOT NULL
+        UNION SELECT json_extract_string(credit, '$.artist.id')
+          FROM ${table}, UNNEST(json_extract(tag_details, '$.credits[*]'))
+            AS c(credit)`,
+      ));
+      await q.run(look('song', `SELECT id FROM ${table}`));
+    },
+    /** At the albums of a library. */
+    async lookAtLibraryIn(q: Queries, id: string): Promise<void> {
+      await q.run(
+        look('album', `SELECT id FROM albums WHERE library_id = ${esc(id)}`),
+      );
+    },
+    /** The items which have waited longest. */
+    looks(type: LookType, limit: number): Promise<LookBatch> {
+      return engine.exclusive(async (q) => {
+        const rows = await q.all<Look & { last: number }>(
+          `SELECT entity_id AS id, list(DISTINCT plugin) AS plugins,
+            max(seq) AS last
+          FROM lookup_looks WHERE entity_type = ${esc(type)}
+          GROUP BY entity_id ORDER BY min(seq) LIMIT ${limit}`,
+        );
+        return {
+          type,
+          looks: rows.map(({ id, plugins }) => ({ id, plugins })),
+          upTo: Math.max(0, ...rows.map((row) => row.last)),
+        };
+      });
+    },
+    /** The items were looked at: these jobs follow from it, and the albums of
+     * these libraries have to wait. */
+    finishLooks(
+      { type, looks, upTo }: LookBatch,
+      jobs: LookupInput[] = [],
+      unwritable: string[] = [],
+    ): Promise<void> {
+      return atomic(engine, async (q) => {
+        await q.run(`DELETE FROM lookup_looks WHERE entity_type = ${esc(type)}
+          AND seq <= ${upTo} AND entity_id IN (${
+          idSet(looks.map(({ id }) => id))
+        })`);
+        if (unwritable.length) {
+          await q.run(look(
+            'library',
+            `${idSet(unwritable)} EXCEPT SELECT entity_id FROM lookup_looks
+            WHERE entity_type = 'library'`,
+          ));
+        }
+        await enqueueIn(q, jobs);
+      });
+    },
+    /** A library can be written to, or is gone. */
+    finishWaiting(id: string): Promise<void> {
+      return atomic(engine, async (q) => {
+        await q.run(`DELETE FROM lookup_looks
+          WHERE entity_type = 'library' AND entity_id = ${esc(id)}`);
+        await q.run(
+          look('album', `SELECT id FROM albums WHERE library_id = ${esc(id)}`),
+        );
+      });
+    },
+    /** No source which works takes items of these types. */
+    dropLooks(types: EntityType[]): Promise<void> {
+      if (!types.length) return Promise.resolve();
+      return engine.exclusive((q) =>
+        q.run(`DELETE FROM lookup_looks
+          WHERE entity_type IN (${types.map(esc).join(', ')})`)
+      );
+    },
+    sources(): Promise<LookupSource[]> {
+      return engine.exclusive((q) =>
+        q.all<LookupSource>(
+          'SELECT plugin, version, configuration, owes FROM lookup_sources',
+        )
+      );
+    },
+    /** This source has to look at the whole library, as it is now. */
+    beginSource(
+      { plugin, version, configuration }: Omit<LookupSource, 'owes'>,
+      forget: Forgotten,
+    ): Promise<void> {
+      return atomic(engine, async (q) => {
+        if (forget !== 'nothing') {
+          await q.run(`DELETE FROM lookup_jobs WHERE plugin = ${esc(plugin)}
+            AND state IN (${
+            forget === 'answers' ? "'done', 'failed'" : "'failed'"
+          })`);
+        }
+        await q.run(
+          `INSERT INTO lookup_sources VALUES (${esc(plugin)}, ${
+            esc(version)
+          }, ${esc(configuration)}, false)
+          ON CONFLICT (plugin) DO UPDATE SET version = excluded.version,
+            configuration = excluded.configuration, owes = false`,
+        );
+        await lookAtAllIn(q, plugin);
+      });
+    },
+    /** These sources miss what is looked at from now on. */
+    pauseSources(sources: Omit<LookupSource, 'owes'>[]): Promise<void> {
+      if (!sources.length) return Promise.resolve();
+      return engine.exclusive((q) =>
+        q.run(
+          `INSERT INTO lookup_sources VALUES ${
+            sources.map(({ plugin, version, configuration }) =>
+              `(${esc(plugin)}, ${esc(version)}, ${esc(configuration)}, true)`
+            ).join(', ')
+          } ON CONFLICT (plugin) DO UPDATE SET version = excluded.version,
+            configuration = excluded.configuration, owes = true`,
+        )
+      );
+    },
+    /** Failures from before the cutoff make room for another attempt, if the
+     * item still needs one. */
+    retryFailures(cutoffMs: number): Promise<void> {
+      return atomic(
+        engine,
+        (q) => removeLookups(q, `state = 'failed' AND ${olderThan(cutoffMs)}`),
+      );
+    },
     enqueueIn,
     enqueue(jobs: LookupInput[]): Promise<string[]> {
       return atomic(engine, (q) => enqueueIn(q, jobs));
@@ -165,12 +372,28 @@ export function createLookupsStore(engine: Engine) {
         WHERE state = 'active'`)
       );
     },
-    /** Absolute cutoff in epoch milliseconds. Failed jobs are retained. */
-    purgeDone(olderThanMs: number): Promise<void> {
-      return engine.exclusive((q) =>
-        q.run(`DELETE FROM lookup_jobs WHERE state = 'done'
-        AND finished_at < to_timestamp(${olderThanMs} / 1000.0)`)
-      );
+    /** Removes what finished before the cutoff, in epoch milliseconds, and
+     * failures which a later job has replaced. A failed publication stays as
+     * long as its proposal refers to it. */
+    purgeFinished(olderThanMs: number): Promise<void> {
+      return atomic(engine, async (q) => {
+        const unused = `(plugin <> ${esc(PUBLISHER)} OR state = 'done'
+          OR id NOT IN (SELECT publication_job_id FROM candidates
+            WHERE publication_job_id IS NOT NULL))`;
+        await q.run(`DELETE FROM lookup_jobs WHERE state = 'failed'
+          AND ${unused} AND EXISTS (SELECT 1 FROM lookup_jobs later
+            WHERE later.plugin = lookup_jobs.plugin
+              AND later.entity_type = lookup_jobs.entity_type
+              AND later.entity_id = lookup_jobs.entity_id
+              AND later.facts_hash = lookup_jobs.facts_hash
+              AND later.seq > lookup_jobs.seq)`);
+        const finished = `state IN ('done', 'failed') AND ${
+          olderThan(olderThanMs)
+        }`;
+        await removeLookups(q, finished);
+        await q.run(`DELETE FROM lookup_jobs WHERE plugin = ${esc(PUBLISHER)}
+          AND ${finished} AND ${unused}`);
+      });
     },
     stats(plugin: string): Promise<Record<LookupJob['state'], number>> {
       return engine.exclusive(async (q) => {

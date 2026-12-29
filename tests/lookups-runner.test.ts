@@ -12,11 +12,8 @@ import { createNotify } from '../src/notify.ts';
 import { createScan } from '../src/scan.ts';
 import { createLibrary } from '../src/library.ts';
 import { createArtwork } from '../src/artwork.ts';
-import {
-  albumFacts,
-  createLookupRunner,
-  factsHash,
-} from '../src/lookups/runner.ts';
+import { albumFacts, factsHash } from '../src/lookups/album-facts.ts';
+import { createLookupRunner } from '../src/lookups/runner.ts';
 import { createLookupNetwork } from '../src/lookups/net.ts';
 import { discoverLookups } from '../src/lookups/manifest.ts';
 import { candidateImagePath, imageHash } from '../src/images.ts';
@@ -27,7 +24,7 @@ import { waitForWorkerSignal } from './helpers/artwork-worker.ts';
 import { queueClock } from './helpers/queue-clock.ts';
 import type { QueueClock } from '../src/lookups/queue.ts';
 
-for (const phase of ['resetActive', 'purgeDone', 'purgeOrphans'] as const) {
+for (const phase of ['resetActive', 'purgeFinished', 'purgeOrphans'] as const) {
   Deno.test(`runner ${phase} failure joins configured hosts even when a sibling release fails`, async () => {
     const dir = await Deno.makeTempDir();
     const store = await openStore(`${dir}/data`);
@@ -514,6 +511,13 @@ Deno.test('empty grants fail closed; approval and enable changes take effect wit
     await pictured(`${root}/Album/song.mp3`);
     const runner = await start();
     await scan.run();
+    await runner.afterScan();
+    assertEquals(await jobs(store), [], 'nothing which can only fail');
+    // An explicit request is made anyway, and still gets nowhere.
+    await runner.request(
+      { type: 'album', id: (await albums(store))[0].id },
+      'all',
+    );
     await eventually(async () => (await stats(store)).failed === 1);
     assertEquals(hits, []);
     await state.set('lookups.plugin.fixture.enabled', 'false');
@@ -524,12 +528,14 @@ Deno.test('empty grants fail closed; approval and enable changes take effect wit
     assertEquals((await stats(store)).waiting, 0);
     await state.set('lookups.plugin.fixture.hosts', 'fixture.test');
     await state.set('lookups.plugin.fixture.enabled', 'true');
+    // Neither a scan nor a request: approval alone makes it look.
+    await eventually(async () => (await stats(store)).done === 1);
+    assert(hits.includes('/image'));
     await runner.request(
       { type: 'album', id: (await albums(store))[0].id },
       'all',
     );
-    await eventually(async () => (await stats(store)).done === 1);
-    assert(hits.includes('/image'));
+    await eventually(async () => (await stats(store)).done === 2);
   });
 });
 

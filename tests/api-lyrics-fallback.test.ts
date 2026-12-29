@@ -187,6 +187,7 @@ Deno.test('API lyrics fallback: real scan notification acquires a whole plugin c
     assertEquals(await native(f, id, auth), [[], []]);
     await error(await f.get(path(id)), 401, 'unauthenticated');
     const before = await Deno.readFile(f.songs[0].path);
+    await f.state.set('lookups.plugin.lyrics-fixture.hosts', 'fixture.test');
     const runner = await f.start();
     const scan = createScan(f.store, undefined, {
       notify: f.notify,
@@ -375,6 +376,7 @@ for (const mode of ['partial', 'overlap', 'absent'] as const) {
     const f = await fixture();
     try {
       const id = f.songs[0].id, auth = await credentials(f);
+      await f.state.set('lookups.plugin.lyrics-fixture.hosts', 'fixture.test');
       const runner = await f.start(entries);
       await runner.afterScan();
       await eventually(async () =>
@@ -508,6 +510,7 @@ Deno.test('API lyrics: enhanced lookup tracks, exact line ends and overlapping v
   const f = await fixture();
   try {
     const { id } = f.songs[0];
+    await f.state.set('lookups.plugin.lyrics-fixture.hosts', 'fixture.test');
     const runner = await f.start(entries);
     await runner.afterScan();
     await eventually(async () =>

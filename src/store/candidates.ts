@@ -349,15 +349,31 @@ async function add(q: Queries, list: CandidateInput[]): Promise<Candidate[]> {
   return added;
 }
 
-async function writeState(q: Queries, id: string, state: CandidateState) {
+type Lookups = Pick<
+  ReturnType<typeof createLookupsStore>,
+  'enqueueIn' | 'lookAtIn'
+>;
+
+async function writeState(
+  q: Queries,
+  lookups: Lookups,
+  id: string,
+  state: CandidateState,
+) {
   await q.run(
     `UPDATE candidates SET state = ${esc(state)},
     decided_at = ${state === 'open' ? 'NULL' : 'now()'} WHERE id = ${esc(id)}`,
   );
-  return await byId(q, id);
+  const candidate = await byId(q, id);
+  // Lyrics or a photo which are not shown any more may be missing again, and
+  // another source was never asked while they were.
+  if (candidate?.kind === 'lyrics') {
+    await lookups.lookAtIn(q, { songs: [candidate.entityId] });
+  } else if (candidate?.kind === 'cover' && candidate.entityType === 'artist') {
+    await lookups.lookAtIn(q, { artists: [candidate.entityId] });
+  }
+  return candidate;
 }
-
-type Lookups = Pick<ReturnType<typeof createLookupsStore>, 'enqueueIn'>;
 
 async function acceptInSlot(
   q: Queries,
@@ -390,6 +406,7 @@ async function acceptInSlot(
   // native write must leave the choice open while its job reports failure.
   const written = (await writeState(
     q,
+    lookups,
     id,
     candidate.kind === 'lyrics' ? 'open' : 'accepted',
   ))!;
@@ -514,7 +531,7 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
             throw new ProposalAppliedError();
           }
         }
-        const candidate = await writeState(q, id, 'rejected');
+        const candidate = await writeState(q, lookups, id, 'rejected');
         return candidate ? (await withPublication(q, [candidate]))[0] : null;
       });
     },
@@ -693,11 +710,6 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
         );
       });
     },
-    acceptedArtistPhoto(id: string): Promise<Candidate | null> {
-      return engine.exclusive(async (q) =>
-        (await acceptedPhotos(q, [id])).get(id) ?? null
-      );
-    },
     /** The photo which each artist shows unless a folder has one: the accepted
      * one, else the strongest open proposal. Artists without one have no entry. */
     shownArtistPhotos(
@@ -813,6 +825,30 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
         ))[0] ?? null;
       });
     },
+    /** The strongest open lyrics proposal of each song which has one. */
+    strongestOpenLyrics(
+      songIds: readonly string[],
+    ): Promise<Map<string, Candidate>> {
+      if (songIds.length === 0) return Promise.resolve(new Map());
+      return engine.exclusive(async (q) =>
+        new Map(
+          (await read(
+            q,
+            `WHERE entity_type = 'song' AND kind = 'lyrics' AND ${strongOpen}
+            AND entity_id IN (${idSet(songIds)})
+            QUALIFY row_number() OVER (PARTITION BY entity_id
+              ORDER BY ${strongestOrder}) = 1`,
+          )).map((candidate) => [candidate.entityId, candidate]),
+        )
+      );
+    },
+    /** The photo which someone accepted for each of these artists. */
+    acceptedArtistPhotos(
+      ids: readonly string[],
+    ): Promise<Map<string, Candidate>> {
+      if (ids.length === 0) return Promise.resolve(new Map());
+      return engine.exclusive((q) => acceptedPhotos(q, ids));
+    },
     /** The strongest open cover proposal of each album which has one. */
     strongestOpenCovers(
       albumIds: readonly string[],
@@ -823,7 +859,7 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
       );
     },
     setState(id: string, state: CandidateState): Promise<Candidate | null> {
-      return engine.exclusive((q) => writeState(q, id, state));
+      return engine.exclusive((q) => writeState(q, lookups, id, state));
     },
     /** Archived pictures remain selectable after scan reconciles live conflicts. */
     preserveLocal(

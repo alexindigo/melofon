@@ -94,7 +94,7 @@ Deno.test('claimNext is atomic, FIFO and per-plugin under concurrent claims and 
   });
 });
 
-Deno.test('finish failure retains error and a new failed-item job can be queued', async () => {
+Deno.test('finish failure retains error; a new job can be queued on request at once, and otherwise after the failure made room', async () => {
   await setup(async (store) => {
     await store.lookups.enqueue([input()]);
     const job = (await store.lookups.claimNext('fixture'))!;
@@ -108,9 +108,22 @@ Deno.test('finish failure retains error and a new failed-item job can be queued'
       done: 0,
       failed: 1,
     });
-    assertEquals((await store.lookups.enqueue([input()])).length, 1);
     await store.lookups.finish(job.id, { state: 'done' });
     assertEquals((await store.lookups.stats('fixture')).failed, 1);
+    assertEquals(await store.lookups.enqueue([input()]), []);
+    await store.lookups.retryFailures(Date.now() - 60000);
+    assertEquals(await store.lookups.enqueue([input()]), []);
+    const requested = input({ mode: 'all' });
+    assertEquals((await store.lookups.enqueue([requested])).length, 1);
+    await store.lookups.finish((await store.lookups.claimNext('fixture'))!.id, {
+      state: 'failed',
+      error: 'again',
+    });
+    await store.lookups.retryFailures(Date.now() + 1000);
+    assertEquals((await store.lookups.looks('album', 10)).looks, [
+      { id: input().entityId, plugins: [''] },
+    ]);
+    assertEquals((await store.lookups.enqueue([input()])).length, 1);
   });
 });
 
@@ -192,7 +205,7 @@ Deno.test('startup resumes active jobs while kept completed work still dedupes a
   });
 });
 
-Deno.test('purgeDone only removes completed jobs older than the cutoff; stats are plugin-scoped', async () => {
+Deno.test('purgeFinished removes what finished before the cutoff and leaves its items to be looked at; stats are plugin-scoped', async () => {
   await setup(async (store) => {
     await store.lookups.enqueue([
       input(),
@@ -206,20 +219,27 @@ Deno.test('purgeDone only removes completed jobs older than the cutoff; stats ar
       state: 'failed',
       error: 'kept',
     });
-    await store.lookups.purgeDone(0);
+    await store.lookups.purgeFinished(0);
     assertEquals(await store.lookups.stats('fixture'), {
       waiting: 0,
       active: 0,
       done: 1,
       failed: 1,
     });
-    await store.lookups.purgeDone(Date.now() + 1000);
+    assertEquals((await store.lookups.looks('album', 10)).looks, []);
+    await store.lookups.purgeFinished(Date.now() + 1000);
     assertEquals(await store.lookups.stats('fixture'), {
       waiting: 0,
       active: 0,
       done: 0,
-      failed: 1,
+      failed: 0,
     });
+    assertEquals(
+      new Set(
+        (await store.lookups.looks('album', 10)).looks.map(({ id }) => id),
+      ),
+      new Set([input().entityId, 'failed']),
+    );
     assertEquals(await store.lookups.stats('other'), {
       waiting: 1,
       active: 0,

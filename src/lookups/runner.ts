@@ -13,7 +13,6 @@ import { createLibrary, type Library } from '../library.ts';
 import {
   declareImageDownload,
   imageExtension,
-  imageHash,
   libraryImagesWritable,
   writeCandidateImage,
 } from '../images.ts';
@@ -31,17 +30,18 @@ import {
   HOST_PATTERN,
   isReference,
 } from './manifest.ts';
+import { referenceFacts } from './reference-facts.ts';
+import { albumFacts, factsHash } from './album-facts.ts';
 import {
-  type ArtistFacts,
-  referenceFacts,
-  type TrackFacts,
-} from './reference-facts.ts';
+  createLookupIntake,
+  type LookupTarget,
+  type SourceSettings,
+} from './intake.ts';
 import { createReference, type ReferenceProvider } from '../reference.ts';
 import type { ReferenceType } from '../reference-types.ts';
 import { imageHeader } from '../image-header.ts';
 import { LookupHost, LookupRevoked } from './host.ts';
 import { createJobQueue, type QueueClock, systemClock } from './queue.ts';
-import { readDirect } from '../artwork-sources.ts';
 import { createLyrics, lyricsCollectionHash } from '../lyrics.ts';
 import {
   createLookupNetwork,
@@ -49,67 +49,6 @@ import {
   type LookupNetwork,
 } from './net.ts';
 
-export interface AlbumFacts {
-  contract: 1;
-  type: 'album';
-  id: string;
-  name: string | null;
-  folderName: string;
-  albumArtist: string | null;
-  artistKind: string;
-  year: number | null;
-  library: { id: string; name: string };
-  discCount: number;
-  tracks: Record<string, unknown>[];
-  ids: Record<string, string>;
-}
-export async function albumFacts(
-  store: Store,
-  id: string,
-): Promise<AlbumFacts | null> {
-  const result = await store.catalog.getAlbum(id);
-  if (!result || !result.songs.length) return null;
-  const library = (await store.catalog.listLibraries()).find((l) =>
-    l.id === result.songs[0].libraryId
-  );
-  if (!library) return null;
-  const { album, songs } = result;
-  return {
-    contract: 1,
-    type: 'album',
-    id,
-    name: album.name,
-    folderName: album.folderName,
-    albumArtist: album.artistName,
-    artistKind: album.artistKind,
-    year: album.year,
-    library: { id: library.id, name: library.name },
-    discCount: new Set(songs.map((s) => s.disc ?? 1)).size,
-    tracks: songs.map((s) => ({
-      id: s.id,
-      title: s.title,
-      artist: s.artistName,
-      albumId: s.albumId,
-      disc: s.disc,
-      track: s.track,
-      durationMs: s.durationMs,
-      year: s.year,
-      genre: s.genre,
-      ids: {},
-    })),
-    ids: {},
-  };
-}
-export async function factsHash(
-  capability: Capability,
-  facts: AlbumFacts | ArtistFacts | TrackFacts,
-): Promise<string> {
-  return await imageHash(
-    new TextEncoder().encode(
-      JSON.stringify({ capability: capability.id, facts }),
-    ),
-  );
-}
 export async function createLookupRunner(options: {
   store: Store;
   state: State;
@@ -164,10 +103,12 @@ export async function createLookupRunner(options: {
   );
   const releases = createReleaseSet();
   const hosts = plugins.map((p) => {
-    const host = new LookupHost(p, network, {
+    const host: LookupHost = new LookupHost(p, network, {
       log,
-      onStateChange: () =>
-        options.notify?.emit(['plugins'], { plugins: [p.id] }, 'admins'),
+      onStateChange() {
+        options.notify?.emit(['plugins'], { plugins: [p.id] }, 'admins');
+        if (host.state === 'ready' && intake.missedWork(host)) look();
+      },
     });
     releases.add(`host:${p.id}`, () => host.stop(), 20);
     return host;
@@ -198,7 +139,27 @@ export async function createLookupRunner(options: {
   let configuration = Promise.resolve();
   releases.add('configuration', () => configuration, 10);
   const revisions = new Map<LookupHost, number>();
-  let intake = Promise.resolve();
+  const applied = new Map<LookupHost, SourceSettings>();
+  const intake = createLookupIntake({
+    store,
+    state,
+    library,
+    lyrics,
+    hosts,
+    settings: applied,
+    ready: () => configuration,
+    closed: () => closed,
+    clock,
+    log,
+  });
+  let requests = Promise.resolve();
+  let started = false;
+  const reportFailure = (error: unknown) => {
+    if (!closed) log.event('lookup_failed', { plugin: 'runner', error });
+  };
+  const look = () => {
+    if (started) void intake.look().catch(reportFailure);
+  };
   const numeric = async (key: keyof typeof declarations) =>
     Number(await state.getTyped(`lookups.${key}`));
   const limits = async () => ({
@@ -217,11 +178,9 @@ export async function createLookupRunner(options: {
       settings[key] = await state.getTyped(`${prefix}.settings.${key}`);
     }
     if (closed || revisions.get(host) !== revision) return;
-    await host.configure(
-      enabled,
-      intersectHosts(manifest.network.hosts, approved),
-      settings,
-    );
+    const granted = intersectHosts(manifest.network.hosts, approved);
+    applied.set(host, { enabled, hosts: granted, settings });
+    await host.configure(enabled, granted, settings);
     if (enabled && !closed && revisions.get(host) === revision) {
       void host.start().catch((error) =>
         log.event('lookup_failed', { plugin: manifest.id, error })
@@ -235,9 +194,16 @@ export async function createLookupRunner(options: {
       error,
     ) => log.event('lookup_failed', { plugin: host.plugin.id, error }))
       // An enabled source may have work waiting; a disabled one stops its timer.
-      .then(() => queues.get(host.plugin.id)?.wake());
+      .then(() => {
+        queues.get(host.plugin.id)?.wake();
+        look();
+      });
   };
   const unsubscribeState = state.onChange((key, value) => {
+    // What counts as missing is another question now.
+    if (key === 'lyrics.maxBytes' || key === 'artwork.maxSourceMegabytes') {
+      look();
+    }
     for (const host of hosts) {
       const prefix = `lookups.plugin.${host.plugin.id}.`;
       if (!key.startsWith(prefix)) continue;
@@ -255,7 +221,7 @@ export async function createLookupRunner(options: {
   // Settings can start hosts during these awaits. The same acquired releases
   // own startup rollback and normal shutdown, including queued configuration.
   const housekeeping = async () => {
-    await store.lookups.purgeDone(
+    await store.lookups.purgeFinished(
       Date.now() - await numeric('doneRetentionDays') * 86400000,
     );
     await store.reference.purgeOrphans();
@@ -271,188 +237,6 @@ export async function createLookupRunner(options: {
   for (const host of hosts) scheduleConfiguration(host);
   await configuration;
 
-  async function enqueue(
-    mode: 'missing' | 'all',
-    target?: { type: 'album' | 'song' | 'library' | 'artist'; id: string },
-  ) {
-    if (closed) return;
-    await configuration;
-    const accepts = (type: 'album' | 'artist' | 'track') =>
-      hosts.some((host) =>
-        host.state !== 'disabled' &&
-        host.plugin.manifest?.capabilities.some((c) =>
-          !isReference(c) && c.accepts === type
-        )
-      );
-    if (!accepts('album') && !accepts('artist') && !accepts('track')) return;
-    let ids: string[];
-    if (!accepts('album') || target?.type === 'artist') ids = [];
-    else if (target?.type === 'album') ids = [target.id];
-    else if (target?.type === 'song') {
-      const song = await library.getSong(target.id);
-      ids = song?.albumId ? [song.albumId] : [];
-    } else {
-      ids = [];
-      for (let offset = 0;; offset += 100) {
-        const page = await library.listAlbums({
-          sort: 'name',
-          offset,
-          size: 100,
-          ...(target ? { folderId: target.id } : {}),
-        });
-        ids.push(...page.map((a) => a.id));
-        if (page.length < 100) break;
-      }
-    }
-    const jobs: LookupInput[] = [];
-    const writable = new Map<string, boolean>();
-    const libraries = await store.catalog.listLibraries();
-    for (const id of ids) {
-      if (closed) return;
-      const facts = await albumFacts(store, id);
-      if (!facts) continue;
-      if (!writable.has(facts.library.id)) {
-        writable.set(
-          facts.library.id,
-          await libraryImagesWritable(
-            libraries.find((l) => l.id === facts.library.id)!,
-          ),
-        );
-      }
-      if (!writable.get(facts.library.id)) continue;
-      if (mode === 'missing') {
-        if (await library.albumCoverPath(id)) continue;
-        let embedded = false;
-        for (const track of facts.tracks) {
-          if (
-            await library.embeddedCover(String(track.id), Infinity, readDirect)
-          ) {
-            embedded = true;
-            break;
-          }
-        }
-        if (embedded) continue;
-      }
-      for (const host of hosts) {
-        if (!host.plugin.manifest || host.state === 'disabled') continue;
-        for (const capability of host.plugin.manifest.capabilities) {
-          // L4 parses dependency vocabulary; chaining is deliberately outside this item.
-          if (
-            isReference(capability) || capability.accepts !== 'album' ||
-            capability.requires.length
-          ) continue;
-          jobs.push({
-            plugin: host.plugin.id,
-            entityType: 'album',
-            entityId: id,
-            factsHash: await factsHash(capability, facts),
-            mode,
-          });
-        }
-      }
-      if (jobs.length >= 100) await store.lookups.enqueue(jobs.splice(0));
-    }
-    const artists = !accepts('artist')
-      ? []
-      : target?.type === 'artist'
-      ? [target.id]
-      : target && target.type !== 'library'
-      ? []
-      : await library.artistIds(target?.id);
-    for (const id of artists) {
-      if (closed) return;
-      const facts = await referenceFacts(store, 'artist', id);
-      if (
-        !facts || (mode === 'missing' && !await library.artistPhotoMissing(id))
-      ) continue;
-      for (const host of hosts) {
-        if (!host.plugin.manifest || host.state === 'disabled') continue;
-        for (const capability of host.plugin.manifest.capabilities) {
-          if (isReference(capability) || capability.accepts !== 'artist') {
-            continue;
-          }
-          if (
-            !capability.requires.every((name) =>
-              name.startsWith('artist.id.') &&
-              Boolean(facts.ids[name.slice('artist.id.'.length)])
-            )
-          ) continue;
-          jobs.push({
-            plugin: host.plugin.id,
-            entityType: 'artist',
-            entityId: id,
-            factsHash: await factsHash(capability, facts),
-            mode,
-          });
-        }
-      }
-    }
-    // Missing means the shared reader has no usable local or strong proposal.
-    // Explicit requests still acquire candidates regardless of displayed lyrics.
-    if (accepts('track') && target?.type !== 'artist') {
-      const tracks = async function* () {
-        if (target?.type === 'song') {
-          yield target.id;
-        } else if (target?.type === 'album') {
-          for (const song of (await library.getAlbum(target.id))?.songs ?? []) {
-            yield song.id;
-          }
-        } else {
-          for (let offset = 0;; offset += 100) {
-            const page = await library.songsPage({
-              sort: 'name',
-              offset,
-              limit: 100,
-              ...(target ? { folderId: target.id } : {}),
-            });
-            for (const song of page.rows) yield song.id;
-            if (page.rows.length < 100) break;
-          }
-        }
-      };
-      for await (const id of tracks()) {
-        if (closed) return;
-        if (mode === 'missing' && (await lyrics.bySongId(id)).length) continue;
-        const facts = await referenceFacts(store, 'track', id);
-        if (!facts || facts.type !== 'track') continue;
-        for (const host of hosts) {
-          if (!host.plugin.manifest || host.state === 'disabled') continue;
-          for (const capability of host.plugin.manifest.capabilities) {
-            if (isReference(capability) || capability.accepts !== 'track') {
-              continue;
-            }
-            if (
-              !capability.requires.every((name) =>
-                name.startsWith('track.id.')
-                  ? Boolean(facts.ids[name.slice('track.id.'.length)])
-                  : name.startsWith('artist.id.') &&
-                    Boolean(facts.artistIds[name.slice('artist.id.'.length)])
-              )
-            ) continue;
-            jobs.push({
-              plugin: host.plugin.id,
-              entityType: 'song',
-              entityId: id,
-              factsHash: await factsHash(capability, facts),
-              mode,
-            });
-          }
-        }
-        if (jobs.length >= 100) await store.lookups.enqueue(jobs.splice(0));
-      }
-    }
-    if (!closed && jobs.length) await store.lookups.enqueue(jobs);
-  }
-  const queueIntake = (
-    mode: 'missing' | 'all',
-    target?: { type: 'album' | 'song' | 'library' | 'artist'; id: string },
-  ) => {
-    const task = intake.then(() => enqueue(mode, target));
-    intake = task.catch((error) =>
-      log.event('lookup_failed', { plugin: 'runner', error })
-    );
-    return task;
-  };
   async function execute(host: LookupHost | undefined, job: LookupJob) {
     const budget = await limits();
     const controller = new AbortController();
@@ -656,7 +440,7 @@ export async function createLookupRunner(options: {
     }
   }
   const unsubscribeNotify = options.notify?.subscribe((types) => {
-    if (types.includes('database')) void queueIntake('missing').catch(() => {});
+    if (types.includes('database')) look();
   });
   if (unsubscribeNotify) releases.add('notify subscription', unsubscribeNotify);
   const reference = createReference({
@@ -664,14 +448,11 @@ export async function createLookupRunner(options: {
     state,
     now: options.now,
     async providers(type) {
+      await configuration;
       const result: ReferenceProvider[] = [];
       for (const host of hosts) {
-        if (
-          !host.plugin.manifest ||
-          await state.getTyped(`lookups.plugin.${host.plugin.id}.enabled`) ===
-            false
-        ) continue;
-        for (const capability of host.plugin.manifest.capabilities) {
+        if (!intake.canWork(host)) continue;
+        for (const capability of host.plugin.manifest!.capabilities) {
           if (isReference(capability) && capability.accepts === type) {
             result.push({ plugin: host.plugin.id, capability });
           }
@@ -736,16 +517,17 @@ export async function createLookupRunner(options: {
   );
   let cleanup = Promise.resolve();
   const daily = setInterval(() => {
-    cleanup = cleanup.then(housekeeping).catch((error) =>
-      log.event('lookup_failed', { plugin: 'runner', error })
-    );
+    cleanup = cleanup.then(housekeeping).then(look, reportFailure);
   }, 86400000);
   releases.add('housekeeping timer', () => clearInterval(daily));
   releases.add('runner work', async () => {
-    await Promise.all([intake, cleanup, closeQueues()]);
+    await Promise.all([requests, intake.settled(), cleanup, closeQueues()]);
   }, 30);
   // Work kept from before the start, and jobs a stop had interrupted.
   for (const queue of queues.values()) queue.wake();
+  started = true;
+  // Whatever a stop has left to look at, or a new source.
+  look();
   let closing: Promise<void> | undefined;
   return {
     hosts,
@@ -797,12 +579,12 @@ export async function createLookupRunner(options: {
       artistByName: reference.artistByName,
       radio: reference.radio,
     },
-    afterScan: () => queueIntake('missing'),
-    request(
-      target: { type: 'album' | 'song' | 'library' | 'artist'; id: string },
-      mode: 'all',
-    ) {
-      return queueIntake(mode, target);
+    /** Looks for what is missing among everything scans and settings changed. */
+    afterScan: intake.look,
+    request(target: LookupTarget, _mode: 'all') {
+      const task = requests.then(() => intake.request(target));
+      requests = task.catch(reportFailure);
+      return task;
     },
     close() {
       if (closing) return closing;

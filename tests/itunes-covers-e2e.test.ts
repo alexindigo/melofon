@@ -123,13 +123,22 @@ for (const approved of [true, false]) {
         offset: 0,
       });
       assertEquals(albums.length, 2);
+      await runner.afterScan();
       await eventually(
         async () =>
-          (await store.lookups.stats('itunes-covers'))[
-            approved ? 'done' : 'failed'
-          ] === 2,
+          !approved ||
+          (await store.lookups.stats('itunes-covers')).done === 2,
         20000,
       );
+      if (!approved) {
+        // Without a host it could only fail, so it isn't even asked.
+        assertEquals(await store.lookups.stats('itunes-covers'), {
+          waiting: 0,
+          active: 0,
+          done: 0,
+          failed: 0,
+        });
+      }
       const app = facade(
         await pathfinder({ roots: ['core/'], app: { store, cfg } }),
         await loadLayers({

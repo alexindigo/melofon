@@ -10,10 +10,16 @@ import type {
   CoverSources,
   LibraryRow,
   LyricsRow,
+  SongFileFacts,
 } from './store/catalog.ts';
 import type { Candidate } from './store/candidates.ts';
 import { inLibrary } from './libraries.ts';
-import { createLyrics, type Lyrics, type LyricsEntry } from './lyrics.ts';
+import {
+  createLyrics,
+  type Lyrics,
+  type LyricsEntry,
+  unchangedFile,
+} from './lyrics.ts';
 import { type CatalogOrder, createCatalogOrder } from './catalog-order.ts';
 import { createState, type State } from './state.ts';
 import type { Notify } from './notify.ts';
@@ -125,6 +131,11 @@ export interface Library extends
     read: ReadArtworkSource<T>,
   ): Promise<T | null>;
   artistPhotoMissing(id: string): Promise<boolean>;
+  /** Which of these artists have no local photo and no accepted one. */
+  artistPhotosMissing(ids: readonly string[]): Promise<Set<string>>;
+  /** Which of these albums have no local cover, neither a file nor embedded in
+   * one of their songs. */
+  albumCoversMissing(ids: readonly string[]): Promise<Set<string>>;
 }
 
 interface ArtistPhotoFacts {
@@ -207,6 +218,17 @@ function artistPhotoReads(facts: ArtistPhotoFacts, dataDir?: string) {
       return paths;
     },
   };
+}
+
+/** Whether a song got a picture since its scan, which found none. */
+async function anyEmbeddedCover(
+  files: readonly SongFileFacts[],
+): Promise<boolean> {
+  for (const file of files) {
+    if (file.scanned && await unchangedFile(file)) continue;
+    if (await embeddedCoverAt(file.path, Infinity, readDirect)) return true;
+  }
+  return false;
 }
 
 interface CoverFacts {
@@ -371,6 +393,25 @@ export function createLibrary(
 ): Library {
   const catalog = store.catalog;
   const state = options.state ?? createState(store);
+  async function artistPhotosMissing(
+    ids: readonly string[],
+  ): Promise<Set<string>> {
+    const maxBytes = await artworkSourceMaxBytes(state);
+    const accepted = await store.candidates.acceptedArtistPhotos(ids);
+    const artists = await catalog.artistCoverSources(
+      ids.filter((id) => !accepted.has(id)),
+    );
+    const photos = artistPhotoReads({
+      artistFolders: (id) => Promise.resolve(artists.get(id)?.folders ?? []),
+      shownArtistPhoto: () => Promise.resolve(null),
+    });
+    const missing = new Set<string>();
+    for (const id of ids) {
+      if (accepted.has(id)) continue;
+      if (!await photos.local(id, maxBytes, readDirect)) missing.add(id);
+    }
+    return missing;
+  }
   const artistPhotos = () =>
     artistPhotoReads({
       artistFolders: catalog.artistFolders,
@@ -412,9 +453,34 @@ export function createLibrary(
       }
     },
     async artistPhotoMissing(id) {
-      const maxBytes = await artworkSourceMaxBytes(state);
-      return !await artistPhotos().local(id, maxBytes, readDirect) &&
-        !await store.candidates.acceptedArtistPhoto(id);
+      return (await artistPhotosMissing([id])).has(id);
+    },
+    artistPhotosMissing,
+    async albumCoversMissing(ids) {
+      const files = Map.groupBy(
+        await catalog.songFileFacts({ albums: ids }),
+        (file) => file.albumId!,
+      );
+      const without = ids.filter((id) =>
+        !files.get(id)?.some((file) => file.hasPicture)
+      );
+      const { albums } = await catalog.coverSources({
+        songs: [],
+        albums: without,
+      });
+      const covers = coverReads({
+        coverSongPath: () => Promise.resolve(null),
+        albumCoverDirectories: (id) =>
+          Promise.resolve(albums.get(id)?.directories ?? []),
+        albumCandidate: () => Promise.resolve(null),
+        libraries: () => Promise.resolve([]),
+      });
+      const missing = new Set<string>();
+      for (const id of without) {
+        if (await covers.albumCoverPath(id)) continue;
+        if (!await anyEmbeddedCover(files.get(id) ?? [])) missing.add(id);
+      }
+      return missing;
     },
     artistPhoto: (id, maxBytes, read) =>
       artistPhotos().artistPhoto(id, maxBytes, read),

@@ -140,7 +140,7 @@ Deno.test('API proposals: durable lyrics publication status, retry admission, an
     assertEquals((await retry.json()).proposal.publication.state, 'pending');
     await eventually(async () => (await read()).publication.state === 'none');
     assertEquals((await read()).state, 'accepted');
-    await f.store.lookups.purgeDone(Date.now() + 1000);
+    await f.store.lookups.purgeFinished(Date.now() + 1000);
     assertEquals((await read()).publication, noPublication);
   } finally {
     fail.resolve();

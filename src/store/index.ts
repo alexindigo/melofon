@@ -93,7 +93,7 @@ export async function openStore(
     playback: createPlaybackStore(engine, speakers),
     players: createPlayersStore(engine),
     speakers,
-    catalog: createCatalogStore(engine, clientQueue),
+    catalog: createCatalogStore(engine, clientQueue, lookups),
     candidates: createCandidatesStore(engine, lookups),
     lookups,
     reference: createReferenceStore(engine),
