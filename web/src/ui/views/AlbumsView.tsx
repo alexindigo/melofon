@@ -68,6 +68,8 @@ function AlbumGrid(props: {
         return (
           <VirtualList
             rows={rows()}
+            // Cards move between rows when an album is added.
+            rowKey={(_row, index) => index}
             rowHeight={size().height}
             overscan={2}
             label='Album artwork'
@@ -80,7 +82,9 @@ function AlbumGrid(props: {
             footer={props.footer}
             row={(row) => (
               <div class='album-card-row'>
-                <For each={row}>{(album) => <AlbumCard album={album} />}</For>
+                <For each={row()} keyed={(album) => album.id}>
+                  {(album) => <AlbumCard album={album()} />}
+                </For>
               </div>
             )}
           />
@@ -143,6 +147,7 @@ function AlbumTable(props: {
         <VirtualList
           class='album-table'
           rows={props.albums}
+          rowKey={(album) => album.id}
           rowHeight={size().height}
           label='Album list'
           rowCount={props.count + 1}
@@ -168,7 +173,7 @@ function AlbumTable(props: {
             </div>
           }
           row={(album, index) => (
-            <AlbumRow album={album} index={index()} offset={props.offset} />
+            <AlbumRow album={album()} index={index()} offset={props.offset} />
           )}
         />
       )}

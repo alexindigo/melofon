@@ -406,6 +406,38 @@ Deno.test('Web catalog: shared albums reader keeps sticky random seed and loaded
   catalog.dispose();
 });
 
+Deno.test('Web catalog: a list does not depend on the server facts of the moment, but each read uses them', async () => {
+  const f = fixture();
+  let features = ['personal'];
+  let asked = 0;
+  const catalog = createCatalog({
+    ...f,
+    artwork: createArtworkCache(f),
+    clock: fakeClock(),
+    seed: () => 'seed',
+    server() {
+      asked++;
+      return { api: { version: 1, features } } as Server;
+    },
+    account: () => null,
+  });
+  for (const key of ['albums', 'artists', 'songs'] as const) {
+    asked = 0;
+    const read = catalog[key]({ isStarred: true, minRating: 3 });
+    assertEquals(asked, 0, 'a view would start the list again with new facts');
+    for (const [offered, filtered] of [[['personal'], true], [[], false]]) {
+      features = offered as string[];
+      const loading = read(0, new AbortController().signal);
+      const call = f.calls.shift()!;
+      assertEquals(call.url.searchParams.has('isStarred'), filtered);
+      assertEquals(call.url.searchParams.has('minRating'), filtered);
+      call.reply(page(key, []));
+      await loading;
+    }
+  }
+  catalog.dispose();
+});
+
 Deno.test('Web catalog: index jump, filter switch and session reset fence stale data', async () => {
   const { catalog, api, take, calls, start } = catalogFixture();
   await start();

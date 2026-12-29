@@ -157,6 +157,9 @@ async function signOutFixture(finalize?: () => Promise<void>) {
     get runningEvents() {
       return runningEvents;
     },
+    moveTo(value: number) {
+      position = value;
+    },
     final() {
       const call = calls.find((call) => call.path.endsWith('/progress'));
       assert(call);
@@ -208,15 +211,8 @@ Deno.test('page return sign-out joins the third cycle receipt, not a pending or 
   f.deliveries[2].resolve(Response.json({ progress: canonical }));
   await flush();
   assertEquals(f.row, canonical);
-  assertEquals(f.order, [
-    'PUT',
-    'PUT',
-    'publish',
-    'PUT',
-    'publish',
-    'publish',
-    'DELETE',
-  ]);
+  // Each newer place ended the unanswered save before it.
+  assertEquals(f.order, ['PUT', 'PUT', 'PUT', 'publish', 'DELETE']);
   assert(f.api.generation > generation);
   assertEquals(f.clock.timers, []);
   f.deleted.resolve(new Response(null, { status: 204 }));
@@ -355,5 +351,28 @@ Deno.test('sign-out progress: DELETE failure retains existing session behavior a
   assertEquals(f.session.state.isSigningOut, false);
   assertEquals(f.runningEvents, true);
   assertEquals(f.clock.timers, []);
+  f.session.dispose();
+});
+
+Deno.test('sign-out progress: waits for the newest place, not for the one it replaced', async () => {
+  const f = await signOutFixture();
+  f.progress.hidden();
+  const replaced = f.final();
+  f.moveTo(31000);
+  const signingOut = f.session.signOut();
+  assertEquals(replaced.init.signal?.aborted, true);
+  const [, newest] = f.calls.filter((call) => call.path.endsWith('/progress'));
+  assertEquals(JSON.parse(String(newest.init.body)), { positionMs: 31000 });
+  assertEquals(newest.init.keepalive, true);
+  await flush();
+  assertEquals(f.order, ['PUT', 'PUT'], 'the replaced one ends no waiting');
+  assert(f.clock.timers.includes(2000));
+  const canonical = { positionMs: 31000, isPlayed: false, changedAtMs: 12345 };
+  f.deliveries[1].resolve(Response.json({ progress: canonical }));
+  await flush();
+  assertEquals(f.order, ['PUT', 'PUT', 'publish', 'DELETE']);
+  assertEquals(f.published, [canonical]);
+  f.deleted.resolve(new Response(null, { status: 204 }));
+  await signingOut;
   f.session.dispose();
 });

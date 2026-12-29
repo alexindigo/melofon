@@ -10,6 +10,7 @@ import { upgradeClientQueues } from './clientqueue.ts';
 import { upgradeNowPlaying } from './nowplaying.ts';
 import { upgradeHatData } from './hat-data.ts';
 import { migrate } from './migrations.ts';
+import { removeLeftoverProgress } from './podcast-progress.ts';
 import { initializeCatalogRevision } from './catalog-revision.ts';
 import { acquireHeartbeat } from '../heartbeat.ts';
 
@@ -425,6 +426,8 @@ async function openNativeEngine(
       await upgradeHatData(q, schema);
       await initializeCatalogRevision(q);
       const conflicts = await migrate(q);
+      // At every start: an older version may have run in between.
+      await removeLeftoverProgress(q);
       // Schema changes never wait in the WAL next to the household's writes.
       await q.run('CHECKPOINT');
       return conflicts;

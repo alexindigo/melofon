@@ -27,6 +27,15 @@ function progressOf(row: PodcastProgressRow): PodcastProgressRow {
   };
 }
 
+/** v0.5.8 and older delete people and podcasts without their places. Only a
+ * deletion ever removes a person or an episode: a feed, download or library
+ * which is missing for now keeps its rows. */
+export async function removeLeftoverProgress(q: Queries): Promise<void> {
+  await q.run(`DELETE FROM podcast_progress p
+    WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id=p.user_id)
+    OR NOT EXISTS (SELECT 1 FROM podcast_episodes e WHERE e.id=p.episode_id)`);
+}
+
 export function createPodcastProgressStore(engine: Engine) {
   return {
     target: (userId: string, episodeId: string) =>

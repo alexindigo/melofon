@@ -11,22 +11,22 @@ export function PlaylistsView() {
     <Screen title='Playlists'>
       <div class='catalog-scroll detail-body'>
         <ul class='collection-list'>
-          <For each={list.state.data?.items}>
+          <For each={list.state.data?.items} keyed={(playlist) => playlist.id}>
             {(playlist) => (
               <li class='collection-row'>
-                <ArtworkImage artwork={playlist.artwork} size={64} />
+                <ArtworkImage artwork={playlist().artwork} size={64} />
                 <div class='collection-row-facts'>
                   <RouteLink
                     class='line-label'
-                    title={playlist.name}
-                    route={{ section: 'playlists', id: playlist.id }}
+                    title={playlist().name}
+                    route={{ section: 'playlists', id: playlist().id }}
                   >
-                    {playlist.name}
+                    {playlist().name}
                   </RouteLink>
                   <p class='line-label tnum'>
-                    {playlist.songCount} songs,{' '}
-                    {durationText(playlist.durationMs)} ·{' '}
-                    {playlist.owner.username}
+                    {playlist().songCount} songs,{' '}
+                    {durationText(playlist().durationMs)} ·{' '}
+                    {playlist().owner.username}
                   </p>
                 </div>
               </li>

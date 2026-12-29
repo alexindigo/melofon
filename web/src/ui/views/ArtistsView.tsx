@@ -23,14 +23,14 @@ export function ArtistsView() {
     <Screen title='Artists' tools={<CatalogScope />}>
       <Show when={artists.state.data?.index?.length}>
         <nav aria-label='Artist index' class='artist-index'>
-          <For each={artists.state.data?.index}>
+          <For each={artists.state.data?.index} keyed={(entry) => entry.key}>
             {(entry) => (
               <Button
-                aria-label={`Jump to ${entry.label}`}
+                aria-label={`Jump to ${entry().label}`}
                 disabled={artists.state.busy}
-                onClick={() => jump(entry.offset)}
+                onClick={() => jump(entry().offset)}
               >
-                {entry.label}
+                {entry().label}
               </Button>
             )}
           </For>
@@ -38,8 +38,8 @@ export function ArtistsView() {
       </Show>
       <div class='catalog-scroll' ref={list}>
         <div class='artist-grid'>
-          <For each={artists.state.data?.items}>
-            {(artist) => <ArtistCard artist={artist} />}
+          <For each={artists.state.data?.items} keyed={(artist) => artist.id}>
+            {(artist) => <ArtistCard artist={artist()} />}
           </For>
         </div>
         <PageFooter

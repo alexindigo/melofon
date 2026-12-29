@@ -1,5 +1,7 @@
 import {
+  type ComponentProps,
   createEffect,
+  createMemo,
   createSignal,
   createUniqueId,
   onCleanup,
@@ -43,8 +45,9 @@ export function PlaylistDetailView(props: { id: string }) {
   let tableArea: HTMLDivElement | undefined;
   const instructions = createUniqueId();
   const grips = new Map<() => number, HTMLButtonElement>();
-  const editable = () =>
-    !!detail.state.data && playlists.canEdit(detail.state.data);
+  const editable = createMemo(() =>
+    !!detail.state.data && playlists.canEdit(detail.state.data)
+  );
   const rowBusy = () => writing() || songs.state.busy || !!songs.state.error;
 
   function playPlaylist(action: MediaAction, playlist: Playlist) {
@@ -108,7 +111,7 @@ export function PlaylistDetailView(props: { id: string }) {
     }
   }
 
-  function rowActions(song: Song, index: () => number) {
+  function rowActions(song: () => Song, index: () => number) {
     onCleanup(() => grips.delete(index));
     return (
       <>
@@ -116,7 +119,7 @@ export function PlaylistDetailView(props: { id: string }) {
           ref={(button) => grips.set(index, button)}
           class='icon-button playlist-grip'
           type='button'
-          aria-label={`Reorder ${song.label} at position ${index() + 1}`}
+          aria-label={`Reorder ${song().label} at position ${index() + 1}`}
           aria-describedby={instructions}
           title='Drag, or use Up and Down arrows to move'
           aria-disabled={rowBusy() ? 'true' : 'false'}
@@ -142,7 +145,7 @@ export function PlaylistDetailView(props: { id: string }) {
           class='icon-button'
           type='button'
           disabled={rowBusy()}
-          aria-label={`Remove ${song.label} at position ${index() + 1}`}
+          aria-label={`Remove ${song().label} at position ${index() + 1}`}
           title='Remove from playlist'
           onClick={() => void changeOrder(index())}
         >
@@ -151,6 +154,24 @@ export function PlaylistDetailView(props: { id: string }) {
       </>
     );
   }
+
+  // One object for all refreshes: another one would draw the buttons again.
+  const occurrence: ComponentProps<typeof SongTable>['occurrence'] = {
+    target: (index) => over() === index,
+    over(event, index) {
+      if (from() === undefined || rowBusy()) return;
+      event.preventDefault();
+      setOver(index);
+    },
+    drop(event, index) {
+      const previous = from();
+      if (previous === undefined) return;
+      event.preventDefault();
+      resetDrag();
+      void changeOrder(previous, index);
+    },
+    actions: rowActions,
+  };
 
   return (
     <DetailScreen
@@ -262,24 +283,7 @@ export function PlaylistDetailView(props: { id: string }) {
                   songs={songs.state.data?.items ?? []}
                   label='Playlist tracks'
                   scope={[]}
-                  occurrence={editable()
-                    ? {
-                      target: (index) => over() === index,
-                      over(event, index) {
-                        if (from() === undefined || rowBusy()) return;
-                        event.preventDefault();
-                        setOver(index);
-                      },
-                      drop(event, index) {
-                        const previous = from();
-                        if (previous === undefined) return;
-                        event.preventDefault();
-                        resetDrag();
-                        void changeOrder(previous, index);
-                      },
-                      actions: rowActions,
-                    }
-                    : undefined}
+                  occurrence={editable() ? occurrence : undefined}
                 />
               </div>
               <PageFooter

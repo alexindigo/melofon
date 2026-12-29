@@ -13,6 +13,8 @@ export function createAudio(
   let volume = 1;
   let multiplier = 1;
   let requestedPosition = 0;
+  // Who paused or played the element? Its events don't say, and come later.
+  let askedToPlay = false;
   let wantsGraph = false;
   let opening: AudioContext | undefined;
 
@@ -27,10 +29,33 @@ export function createAudio(
     audio.addEventListener('error', () => {
       if (audio === element && audio.error) listener?.('error');
     });
+    audio.addEventListener('pause', () => {
+      // An element also pauses at its end, just before `ended`.
+      if (audio === element && audio.paused && !audio.ended) pausedOutside();
+    });
+    audio.addEventListener('playing', () => {
+      if (audio !== element || audio.paused || askedToPlay) return;
+      askedToPlay = true;
+      listener?.('playing');
+    });
     document.body.append(audio);
     return audio;
   }
   element = makeElement();
+
+  function pausedOutside() {
+    if (!askedToPlay) return;
+    askedToPlay = false;
+    listener?.('paused');
+  }
+  function play() {
+    askedToPlay = true;
+    return element.play();
+  }
+  function pause() {
+    askedToPlay = false;
+    element.pause();
+  }
 
   function applyGain() {
     element.volume = graph ? volume : volume * Math.min(1, multiplier);
@@ -96,7 +121,13 @@ export function createAudio(
         if (graph?.context !== context || context.state === 'running') return;
         const playing = !element.paused;
         ungained();
-        if (playing) void element.play().catch(() => listener?.('error'));
+        if (playing) {
+          void play().catch(() => {
+            // Without a media error, the browser only doesn't let it play now.
+            if (element.error) listener?.('error');
+            else if (element.paused) pausedOutside();
+          });
+        } else pausedOutside(); // The replaced element can't tell it anymore.
       };
     }).catch(() => context.close().catch(() => {})).finally(() => {
       if (opening === context) opening = undefined;
@@ -120,11 +151,11 @@ export function createAudio(
       element.readyState ? element.currentTime * 1000 : requestedPosition,
     load,
     seek,
-    play: () => element.play(),
-    pause: () => element.pause(),
+    play,
+    pause,
     clear() {
       requestedPosition = 0;
-      element.pause();
+      pause();
       element.removeAttribute('src');
       element.load();
     },

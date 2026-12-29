@@ -162,18 +162,21 @@ export function FoldersView(props: { libraryId?: string; path?: string }) {
           {(data) => (
             <>
               <ul class='catalog-directory folder-entries'>
-                <For each={data().folders.folders}>
+                <For
+                  each={data().folders.folders}
+                  keyed={(folder) => `${folder.libraryId}/${folder.path}`}
+                >
                   {(folder) => (
                     <li>
                       <RouteLink
-                        route={folderRoute(folder.libraryId, folder.path)}
+                        route={folderRoute(folder().libraryId, folder().path)}
                         class='folder-link'
-                        title={folder.name}
+                        title={folder().name}
                       >
                         <Icon name='folders' />
-                        <span class='line-label'>{folder.name}</span>
+                        <span class='line-label'>{folder().name}</span>
                       </RouteLink>
-                      <FolderActions folder={folder} />
+                      <FolderActions folder={folder()} />
                     </li>
                   )}
                 </For>

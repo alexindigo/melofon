@@ -1025,7 +1025,7 @@ Deno.test('older own ack advances newer fact timestamp floor without replacing i
   f.owner.reset();
 });
 
-Deno.test('hidden captures keepalive once; close concurrently flushes all waiting episodes', () => {
+Deno.test('hidden sends all waiting episodes with keepalive once; close repeats only the ordinary request', () => {
   const f = fixture();
   const a = f.start();
   a.seek(1000);
@@ -1037,14 +1037,15 @@ Deno.test('hidden captures keepalive once; close concurrently flushes all waitin
   const c = f.start('c');
   c.seek(3000);
   f.owner.hidden();
+  const waitingB = f.save('b');
+  const waitingC = f.save('c');
+  assertEquals(f.calls, []);
   f.owner.close();
   assertEquals(
     f.save().options.keepalive,
     true,
     'inflight normal A needs final delivery',
   );
-  const waitingB = f.save('b');
-  const waitingC = f.save('c');
   assertEquals(waitingB.options.keepalive, true);
   assertEquals(waitingC.options.keepalive, true);
   assertEquals(waitingC.options.body, { positionMs: 3000 });
@@ -1331,4 +1332,259 @@ Deno.test('both delivery failures settle a manual receipt only after its final a
   assertEquals(f.owner.close(), closing);
   assertEquals(f.calls, []);
   f.owner.reset();
+});
+
+Deno.test('a newer place ends the earlier unanswered request before it is sent', async () => {
+  const f = fixture();
+  const run = f.start();
+  run.playing();
+  f.setPosition(7000);
+  f.owner.hidden();
+  const old = f.save();
+  assertEquals(old.options.keepalive, true);
+  const order: string[] = [];
+  old.options.signal?.addEventListener('abort', () => {
+    order.push(`ended before ${f.calls.length} newer`);
+    old.reject(old.options.signal?.reason);
+  });
+  f.setPosition(9000);
+  const closing = f.owner.close();
+  const latest = f.save();
+  assertEquals(order, ['ended before 0 newer']);
+  assertEquals(latest.options.body, { positionMs: 9000 });
+  assertEquals(latest.options.signal?.aborted, false);
+  await settled();
+  f.reconnect();
+  await settled();
+  assertEquals(f.reads, 0, 'a replaced place has not failed');
+  latest.reply({ progress: place(9000, 6000) });
+  await closing;
+  await settled();
+  assertEquals(f.calls, [], 'a replaced place is never sent again');
+  f.row(episode('a', place(9000, 6000)));
+  assertEquals(
+    (await f.owner.prepare(episode(), new AbortController().signal)).positionMs,
+    9000,
+  );
+  f.owner.reset();
+});
+
+Deno.test('a replaced place which the server had already stored does not hide the newer one', async () => {
+  for (const seen of ['before', 'after'] as const) {
+    const f = fixture();
+    const run = f.start();
+    run.seek(7000);
+    const old = f.save();
+    old.options.signal?.addEventListener(
+      'abort',
+      () => old.reject(old.options.signal?.reason),
+    );
+    run.seek(9000);
+    if (seen === 'before') f.owner.observe('a', place(7000, 5000));
+    const closing = f.owner.close();
+    const latest = f.save();
+    await settled();
+    if (seen === 'after') f.owner.observe('a', place(7000, 5000));
+    latest.reply({ progress: place(9000, 6000) });
+    await closing;
+    f.row(episode('a', place(9000, 6000)));
+    assertEquals(
+      (await f.owner.prepare(episode(), new AbortController().signal))
+        .positionMs,
+      9000,
+      seen,
+    );
+    assertEquals(f.calls, []);
+    f.owner.reset();
+  }
+});
+
+Deno.test('a manual place which a newer one replaces settles as cancelled', async () => {
+  const f = fixture();
+  const run = f.start();
+  run.playing();
+  const outcomes: string[] = [];
+  const manual = f.owner.mutate(episode(), { positionMs: 0 }).then(
+    () => outcomes.push('written'),
+    (error) => outcomes.push(error.name),
+  );
+  const old = f.save();
+  old.options.signal?.addEventListener(
+    'abort',
+    () => old.reject(old.options.signal?.reason),
+  );
+  f.setPosition(3000);
+  const closing = f.owner.close();
+  f.save().reply({ progress: place(3000, 6000) });
+  await closing;
+  await manual;
+  assertEquals(outcomes, ['AbortError']);
+  f.owner.reset();
+});
+
+Deno.test('only a newer place of the same episode ends an earlier request', () => {
+  const f = fixture();
+  const a = f.start();
+  a.seek(7000);
+  a.takeover();
+  const held = f.save();
+  f.start('b').seek(2000);
+  // The server keeps the place under a mark, so both have to arrive.
+  const marking = f.owner.mutate(episode(), { isPlayed: false });
+  marking.catch(() => {});
+  f.owner.close();
+  assertEquals(f.save().options.body, { isPlayed: false });
+  assertEquals(f.save('b').options.body, { positionMs: 2000 });
+  assertEquals(held.options.signal?.aborted, false);
+  f.owner.reset();
+  assertEquals(held.options.signal?.aborted, true);
+});
+
+Deno.test('an earlier mark is never ended by a newer place', () => {
+  const f = fixture();
+  const run = f.start();
+  run.playing();
+  const marking = f.owner.mutate(episode(), { isPlayed: true });
+  marking.catch(() => {});
+  const mark = f.save();
+  f.setPosition(9000);
+  f.owner.close();
+  assertEquals(f.save().options.body, { positionMs: 9000 });
+  assertEquals(mark.options.signal?.aborted, false);
+  f.owner.reset();
+});
+
+Deno.test('hidden again while the first save is unanswered sends the newest place at once', async () => {
+  const f = fixture();
+  const run = f.start();
+  run.playing();
+  f.setPosition(7000);
+  f.owner.hidden();
+  const first = f.save();
+  f.setPosition(9000);
+  f.owner.hidden();
+  const second = f.save();
+  assertEquals(second.options.body, { positionMs: 9000 });
+  assertEquals(second.options.keepalive, true);
+  assertEquals(first.options.signal?.aborted, true);
+  f.owner.hidden();
+  const closing = f.owner.close();
+  assertEquals(f.calls, [], 'the same place is not sent twice');
+  second.reply({ progress: place(9000, 6000) });
+  await closing;
+  f.owner.reset();
+});
+
+Deno.test('hidden while an ordinary save is unanswered sends only a newer place', () => {
+  const f = fixture();
+  const run = f.start();
+  run.playing();
+  f.setPosition(7000);
+  f.clock.tick(15000);
+  const ordinary = f.save();
+  f.owner.hidden();
+  assertEquals(f.calls, [], 'a hidden page still waits for its own request');
+  f.setPosition(9000);
+  f.owner.hidden();
+  assertEquals(f.save().options.body, { positionMs: 9000 });
+  assertEquals(ordinary.options.signal?.aborted, true);
+  f.owner.reset();
+});
+
+for (const answered of [false, true]) {
+  Deno.test(`a page which returns and plays on is left again like the first time, answered=${answered}`, async () => {
+    const f = fixture();
+    f.start().playing();
+    f.setPosition(7000);
+    f.owner.hidden();
+    const first = f.save();
+    const left = f.owner.close();
+    if (answered) {
+      first.reply({ progress: place(7000, 5000) });
+      await left;
+    }
+    f.owner.hidden();
+    f.owner.close();
+    assertEquals(f.calls, [], 'an idle page which returned sends nothing');
+    f.start('a', 7000).playing();
+    f.setPosition(9000);
+    let joined = false;
+    const closing = f.owner.close().then(() => joined = true);
+    const second = f.save();
+    assertEquals(second.options.body, { positionMs: 9000 });
+    assertEquals(second.options.keepalive, true);
+    assertEquals(first.options.signal?.aborted, !answered);
+    await settled();
+    assertEquals(joined, false, 'closing waits for the newest place');
+    second.reply({ progress: place(9000, 6000) });
+    await closing;
+    assertEquals(f.calls, []);
+    f.owner.reset();
+  });
+}
+
+Deno.test('a failed place recovers after the page returned and is used again', async () => {
+  const f = fixture();
+  f.start().playing();
+  f.setPosition(7000);
+  const left = f.owner.close();
+  f.save().reply({ progress: place(7000, 5000) });
+  await left;
+  const run = f.start('a', 7000);
+  run.playing();
+  f.setPosition(9000);
+  run.pause();
+  f.save().reject(new Error('Offline'));
+  await settled();
+  await settled();
+  f.reconnect();
+  await settled();
+  await settled();
+  assertEquals(f.save().options.body, { positionMs: 9000 });
+  f.owner.reset();
+});
+
+Deno.test('after a hidden save a mark still waits for its answer', async () => {
+  const f = fixture();
+  const run = f.start();
+  run.playing();
+  f.setPosition(7000);
+  f.clock.tick(15000);
+  const old = f.save();
+  old.options.signal?.addEventListener(
+    'abort',
+    () => old.reject(old.options.signal?.reason),
+  );
+  f.setPosition(9000);
+  f.owner.hidden();
+  const latest = f.save();
+  const marking = f.owner.mutate(episode(), { isPlayed: true });
+  await settled();
+  assertEquals(f.calls, []);
+  latest.reply({ progress: place(9000, 6000) });
+  await settled();
+  await settled();
+  f.save().reply({ progress: place(9000, 7000, true) });
+  await marking;
+  f.owner.reset();
+});
+
+Deno.test('a place sought during a start is saved once, by leaving or by playing', async () => {
+  for (const hidden of [true, false]) {
+    const f = fixture();
+    const run = f.start();
+    f.setPosition(9000);
+    run.sought();
+    assertEquals(f.calls, []);
+    if (hidden) f.owner.hidden();
+    run.playing();
+    const save = f.save();
+    assertEquals(save.options.body, { positionMs: 9000 });
+    assertEquals(!!save.options.keepalive, hidden);
+    save.reply({ progress: place(9000, 6000) });
+    await settled();
+    f.clock.tick(15000);
+    assertEquals(f.calls, []);
+    f.owner.reset();
+  }
 });

@@ -23,6 +23,7 @@ function PluginList() {
         <ul class='settings-list settings-library-list'>
           <For
             each={list.state.data}
+            keyed={(plugin) => plugin.id}
             fallback={<li>No plugins discovered.</li>}
           >
             {(plugin) => (
@@ -32,18 +33,20 @@ function PluginList() {
                     route={{
                       section: 'settings',
                       view: 'plugins',
-                      id: plugin.id,
+                      id: plugin().id,
                     }}
                   >
-                    {plugin.name}
+                    {plugin().name}
                   </RouteLink>
                 </h3>
                 <p>
-                  {plugin.state} /{' '}
-                  {plugin.origin === 'builtin' ? 'Built-in' : 'Local override'}
-                  {plugin.version ? ` / ${plugin.version}` : ''}
+                  {plugin().state} /{' '}
+                  {plugin().origin === 'builtin'
+                    ? 'Built-in'
+                    : 'Local override'}
+                  {plugin().version ? ` / ${plugin().version}` : ''}
                 </p>
-                <SettingsError message={plugin.error ?? undefined} />
+                <SettingsError message={plugin().error ?? undefined} />
               </li>
             )}
           </For>

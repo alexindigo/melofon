@@ -44,13 +44,13 @@ export function Select<T extends string>(props: {
         onChange={change}
         disabled={props.disabled}
       >
-        <For each={props.options}>
+        <For each={props.options} keyed={(option) => option.value}>
           {(option) => (
             <option
-              value={option.value}
-              selected={option.value === props.value}
+              value={option().value}
+              selected={option().value === props.value}
             >
-              {option.label}
+              {option().label}
             </option>
           )}
         </For>

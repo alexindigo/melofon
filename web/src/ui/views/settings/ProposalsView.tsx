@@ -363,25 +363,25 @@ function ProposalDecision(props: {
           disabled={disabled() || !canAccept()}
         >
           <legend>Lyrics variants</legend>
-          <For each={variants()}>
+          <For each={variants()} keyed={(variant) => variant.index}>
             {(variant) => (
               <div class='proposal-variant'>
                 <label class='settings-action-row'>
                   <input
                     type='checkbox'
-                    checked={!excluded().includes(variant.index)}
+                    checked={!excluded().includes(variant().index)}
                     onChange={(event) => {
                       setExcluded((current) =>
                         event.currentTarget.checked
-                          ? current.filter((index) => index !== variant.index)
-                          : [...current, variant.index]
+                          ? current.filter((index) => index !== variant().index)
+                          : [...current, variant().index]
                       );
                     }}
                   />
-                  {variant.language} / {variant.kind} /{' '}
-                  {variant.synced ? 'Synced' : 'Plain text'}
+                  {variant().language} / {variant().kind} /{' '}
+                  {variant().synced ? 'Synced' : 'Plain text'}
                 </label>
-                <p>{variant.text}</p>
+                <p>{variant().text}</p>
               </div>
             )}
           </For>

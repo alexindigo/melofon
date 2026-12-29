@@ -173,6 +173,8 @@ export function createLocalPlayer(ports: {
   type Startup = {
     positionMs: number;
     revision: number;
+    /** The revision which the audio already has. */
+    applied: number;
     owns(): boolean;
   };
   let startup: Startup | undefined;
@@ -260,6 +262,12 @@ export function createLocalPlayer(ports: {
     const duration = store.state.player?.durationMs;
     return Math.max(0, duration ? Math.min(duration, value) : value);
   }
+  /** The place to save. A seek during a start counts before the audio has it. */
+  function newestPosition(): number {
+    return startup && startup.revision !== startup.applied
+      ? seekPosition(startup.positionMs)
+      : position();
+  }
   function persist(
     critical = false,
     keepalive = false,
@@ -269,7 +277,7 @@ export function createLocalPlayer(ports: {
     const entry = active;
     const at = lifetime;
     const requested = intent;
-    const positionMs = position();
+    const positionMs = newestPosition();
     function savePosition() {
       const selection = saved.state;
       if (
@@ -301,10 +309,19 @@ export function createLocalPlayer(ports: {
       void reporter.report(active.songId, state, position);
     }
   }
+  /** A canceled start leaves the player at the place which was sought last. */
+  function endStartup() {
+    const start = startup;
+    startup = undefined;
+    if (!start || start.revision === start.applied) return;
+    positionStream(seekPosition(start.positionMs));
+    update({ positionMs: position() });
+    if (alone?.source.kind === 'episode') episodeRun?.seek(position());
+  }
   function cancelRead() {
     operation?.abort();
     operation = undefined;
-    startup = undefined;
+    endStartup();
     preparation?.abort();
     preparation = undefined;
   }
@@ -314,11 +331,11 @@ export function createLocalPlayer(ports: {
     cancelSave = undefined;
   }
   function stop(keepalive = false, preserveEpisode = false) {
+    cancelOperation();
     if (!preserveEpisode) {
       episodeRun?.takeover();
       episodeRun = undefined;
     }
-    cancelOperation();
     const at = position();
     audio.clear();
     media = undefined;
@@ -470,11 +487,19 @@ export function createLocalPlayer(ports: {
     else if (load || !media.direct) loadStream(target);
     else audio.seek(target);
   }
+  /** If somebody else pauses the audio, a pending play() fails as well. */
+  async function playAudio(owns: () => boolean) {
+    try {
+      await audio.play();
+    } catch (error) {
+      if (!(error instanceof Error && error.name === 'AbortError')) throw error;
+      if (owns()) pauseOutside();
+    }
+  }
   async function playStartup(start: Startup, load: boolean) {
-    let applied = -1;
     while (start.owns()) {
       const revision = start.revision;
-      if (load || (revision > 0 && revision !== applied)) {
+      if (load || revision !== start.applied) {
         const duration = store.state.player?.durationMs;
         const target = revision === 0 && duration &&
             start.positionMs >= duration
@@ -484,8 +509,8 @@ export function createLocalPlayer(ports: {
         update({ positionMs: position() });
       }
       load = false;
-      applied = revision;
-      await audio.play();
+      start.applied = revision;
+      await playAudio(start.owns);
       if (revision === start.revision) return;
     }
   }
@@ -510,6 +535,7 @@ export function createLocalPlayer(ports: {
     const start = startup = {
       positionMs: selectedPosition ?? position(),
       revision: 0,
+      applied: 0,
       owns,
     };
     try {
@@ -558,10 +584,7 @@ export function createLocalPlayer(ports: {
       }
       await playStartup(start, load);
       if (!owns()) return;
-      update({ state: 'playing' });
-      if (store.state.player?.isShuffleEnabled) shuffle.visited.add(entry.id);
-      report('playing');
-      scheduleSave();
+      showPlaying();
     } catch (error) {
       if (owns()) {
         void stop();
@@ -626,11 +649,11 @@ export function createLocalPlayer(ports: {
         }
         audio.load(url, 0);
         try {
-          await audio.play();
+          await playAudio(owns);
         } catch (error) {
           throw new Error(browserRadioUnavailable, { cause: error });
         }
-        if (owns()) update({ state: 'playing' });
+        if (owns()) showPlaying();
       } catch (error) {
         if (owns()) {
           void stop();
@@ -673,7 +696,12 @@ export function createLocalPlayer(ports: {
       const owns = () =>
         isIntent(at, requested) && !signal?.aborted && !!election?.held &&
         operation === read;
-      const start = startup = { positionMs, revision: 0, owns };
+      const start = startup = {
+        positionMs,
+        revision: 0,
+        applied: 0,
+        owns,
+      };
       function cancelPreparation() {
         if (isIntent(at, requested) && operation === read) {
           void stop();
@@ -722,12 +750,7 @@ export function createLocalPlayer(ports: {
         } catch (error) {
           throw episodePlaybackFailure(error);
         }
-        if (owns()) {
-          update({ state: 'playing' });
-          episodeRun ??= ports.progress.start(episode, position(), position);
-          episodeRun.playing();
-          if (start.revision > 0) episodeRun.seek(position());
-        }
+        if (owns()) showPlaying(start.revision > 0);
       } catch (error) {
         if (owns()) {
           void stop();
@@ -742,6 +765,68 @@ export function createLocalPlayer(ports: {
     }, signal);
   }
 
+  /** The audio is heard: after a start, or because the browser went on. */
+  function showPlaying(sought = false) {
+    update({ state: 'playing' });
+    const source = alone?.source;
+    if (source?.kind === 'station') return;
+    if (source?.kind === 'episode') {
+      if (!episodeRun) {
+        episodeRun = ports.progress.start(
+          source.episode,
+          position(),
+          newestPosition,
+        );
+        if (sought) episodeRun.sought();
+      }
+      episodeRun.playing();
+      return;
+    }
+    if (active && store.state.player?.isShuffleEnabled) {
+      shuffle.visited.add(active.id);
+    }
+    report('playing');
+    scheduleSave();
+  }
+
+  /** A call, another app or the headphones count like the person's Pause. */
+  function pauseOutside() {
+    const state = store.state.player?.state;
+    if (state === 'playing' && alone?.source.kind === 'station') {
+      // Keep the stream: the browser may go on with it by itself.
+      intent++;
+      update({ state: 'paused' });
+      releaseAudio();
+    } else if (state === 'playing' || state === 'starting') {
+      void command('pause').catch(ports.reportError);
+    } else {
+      // It was about to go on, see playOutside.
+      intent++;
+      releaseAudio();
+    }
+  }
+  /** The browser goes on after a call. Another tab may hold the audio now.
+   * This is nobody's choice, so it doesn't cancel what the person chose. */
+  async function playOutside() {
+    const at = lifetime;
+    const requested = intent;
+    let heard = false;
+    try {
+      if (
+        store.state.player?.state === 'paused' &&
+        (media || alone?.source.kind === 'station')
+      ) {
+        await withAudioClaim(at, requested, () => {
+          provisionalClaim = undefined;
+          heard = true;
+          showPlaying();
+          return Promise.resolve();
+        });
+      }
+    } catch { /* Another tab plays: this one stays paused. */ }
+    if (!heard && isIntent(at, requested)) audio.pause();
+  }
+
   function prepareGain() {
     audio.prepareGain(ports.gainMode() !== 'off');
   }
@@ -754,9 +839,9 @@ export function createLocalPlayer(ports: {
       return Promise.resolve();
     }
     if (alone?.source.kind === 'episode') {
+      cancelOperation();
       const at = position();
       episodeRun?.pause();
-      cancelOperation();
       audio.pause();
       update({ state: 'paused', positionMs: at });
       releaseAudio();
@@ -935,6 +1020,7 @@ export function createLocalPlayer(ports: {
       // its caller would cancel the preparation signal that still owns it.
       startup.positionMs = request;
       startup.revision++;
+      if (alone?.source.kind === 'episode') episodeRun?.sought();
       return Promise.resolve();
     }
     return ordered(() => executeSeek(request));
@@ -950,7 +1036,7 @@ export function createLocalPlayer(ports: {
     const playing = store.state.player?.state === 'playing';
     const reload = media && !media.direct;
     positionStream(seekPosition(request));
-    if (reload && playing) await audio.play();
+    if (reload && playing) await playAudio(() => isIntent(at, requested));
     if (!isIntent(at, requested) || (alone?.source ?? active) !== entry) {
       return;
     }
@@ -1084,6 +1170,8 @@ export function createLocalPlayer(ports: {
     ports.reportError(new Error('The radio stream stopped.'), retry);
   }
   audio.listen((event) => {
+    if (event === 'paused') return pauseOutside();
+    if (event === 'playing') return void playOutside();
     if (!election?.held) return;
     if (alone?.source.kind === 'station') {
       // During startup, the play() promise owns error reporting.

@@ -37,18 +37,18 @@ export function AddToPlaylistMenu(props: {
           </p>
         }
       >
-        <For each={editable()}>
+        <For each={editable()} keyed={(playlist) => playlist.id}>
           {(playlist) => (
             <label class='checkbox-field'>
               <input
                 type='radio'
                 name='destination'
                 required
-                value={playlist.id}
-                checked={destination()?.id === playlist.id}
-                onChange={() => setDestination(playlist)}
+                value={playlist().id}
+                checked={destination()?.id === playlist().id}
+                onChange={() => setDestination(playlist())}
               />
-              {playlist.name}
+              {playlist().name}
             </label>
           )}
         </For>

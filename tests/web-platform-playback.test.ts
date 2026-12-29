@@ -200,3 +200,168 @@ Deno.test('Web media session replaces same-track placeholder metadata', async ()
   assertEquals(session.metadata, null);
   assertEquals(enabled(), []);
 });
+
+/** Enough of an `<audio>`: its state changes at once, its events come later. */
+function fakeAudio() {
+  const listeners = new Map<string, () => void>();
+  const queued: string[] = [];
+  const element = {
+    volume: 1,
+    paused: true,
+    ended: false,
+    error: null,
+    readyState: 4,
+    currentTime: 0,
+    src: '',
+    addEventListener(type: string, listener: () => void) {
+      listeners.set(type, listener);
+    },
+    getAttribute: () => element.src || null,
+    removeAttribute() {
+      element.src = '';
+    },
+    // Loading pauses without an event, and drops the ones still to come.
+    load() {
+      element.paused = true;
+      queued.length = 0;
+    },
+    remove() {},
+    play() {
+      if (element.paused) {
+        element.paused = false;
+        element.ended = false;
+        queued.push('play', 'playing');
+      }
+      return Promise.resolve();
+    },
+    pause() {
+      if (!element.paused) {
+        element.paused = true;
+        queued.push('pause');
+      }
+    },
+    end() {
+      element.ended = true;
+      element.paused = true;
+      queued.push('pause', 'ended');
+    },
+    deliver() {
+      for (const type of queued.splice(0)) listeners.get(type)?.();
+    },
+  };
+  return element;
+}
+
+Deno.test('Web audio tells only what somebody else did to the element', async () => {
+  const { createAudio } = await loadAdapter<{
+    createAudio(document: unknown): AudioPort;
+  }>('audio');
+  const element = fakeAudio();
+  const audio = createAudio({
+    createElement: () => element,
+    body: { append() {} },
+  });
+  const heard: string[] = [];
+  audio.listen((event) => heard.push(event));
+  function take() {
+    element.deliver();
+    return heard.splice(0);
+  }
+
+  audio.load('http://melofon.home/one', 5000);
+  void audio.play();
+  assertEquals(take(), [], 'its own start');
+  element.pause();
+  assertEquals(take(), ['paused'], 'a call');
+  void element.play();
+  assertEquals(take(), ['playing'], 'the end of the call');
+  audio.seek(20000);
+  audio.pause();
+  assertEquals(take(), [], 'its own seek and pause');
+  audio.pause();
+  void element.play();
+  assertEquals(take(), ['playing']);
+  // Events come late: the own pause is over when it is told.
+  audio.pause();
+  void audio.play();
+  assertEquals(take(), [], 'its own pause and play in one go');
+  audio.pause();
+  audio.load('http://melofon.home/two', 0);
+  void audio.play();
+  assertEquals(take(), [], 'another source');
+  audio.load('http://melofon.home/three', 0);
+  void audio.play();
+  assertEquals(take(), [], 'another source while it plays');
+  element.pause();
+  void audio.play();
+  assertEquals(take(), [], 'a call which is over when it is told');
+  element.end();
+  assertEquals(take(), ['ended'], 'the end is not a pause');
+  audio.load('http://melofon.home/four', 0);
+  void audio.play();
+  take();
+  audio.clear();
+  assertEquals(take(), [], 'released');
+  audio.load('http://melofon.home/five', 0);
+  void audio.play();
+  element.pause();
+  assertEquals(take(), ['paused'], 'a call during the start');
+});
+
+for (const kind of ['paused first', 'still playing'] as const) {
+  Deno.test(`Web audio tells an outside pause which also takes the volume context, ${kind}`, async () => {
+    const { createAudio } = await loadAdapter<{
+      createAudio(document: unknown): AudioPort;
+    }>('audio');
+    const contexts: { state: string; onstatechange?: () => void }[] = [];
+    const node = () => ({ connect() {}, disconnect() {}, gain: { value: 1 } });
+    const original = Object.getOwnPropertyDescriptor(
+      globalThis,
+      'AudioContext',
+    );
+    Object.defineProperty(globalThis, 'AudioContext', {
+      configurable: true,
+      value: function () {
+        const context = {
+          state: 'running',
+          resume: () => Promise.resolve(),
+          close: () => Promise.resolve(),
+          createGain: node,
+          createMediaElementSource: node,
+        };
+        contexts.push(context);
+        return context;
+      },
+    });
+    try {
+      const elements: ReturnType<typeof fakeAudio>[] = [];
+      const audio = createAudio({
+        createElement() {
+          const element = fakeAudio();
+          elements.push(element);
+          return element;
+        },
+        body: { append() {} },
+      });
+      const heard: string[] = [];
+      audio.listen((event) => heard.push(event));
+      audio.prepareGain(true);
+      await new Promise((resolve) => setTimeout(resolve));
+      audio.load('http://melofon.home/one', 0);
+      void audio.play();
+      elements[0].deliver();
+      if (kind === 'paused first') elements[0].pause();
+      contexts[0].state = 'interrupted';
+      contexts[0].onstatechange!();
+      if (kind === 'still playing') elements[1].pause();
+      for (const element of elements) element.deliver();
+      await Promise.resolve();
+      assertEquals(heard, ['paused']);
+      assertEquals(elements[1].src, 'http://melofon.home/one');
+    } finally {
+      if (original) {
+        Object.defineProperty(globalThis, 'AudioContext', original);
+      } else delete (globalThis as { AudioContext?: unknown }).AudioContext;
+    }
+  });
+}

@@ -169,6 +169,18 @@ export async function cleanupBrowserFixture(
   }
 }
 
+// Tests close their browser in `finally`, where an error replaces the one which
+// ended the test. Report a slow exit after the test: its own error comes first.
+let slowExits: unknown[] | undefined;
+Deno.test.beforeEach(function collectSlowExits() {
+  slowExits = [];
+});
+Deno.test.afterEach(function reportSlowExit() {
+  const [error] = slowExits ?? [];
+  slowExits = undefined;
+  if (error) throw error;
+});
+
 /** Skip only an absent browser, not a broken installed browser. */
 export async function browserTestsIgnored() {
   try {
@@ -566,7 +578,10 @@ export async function chromium() {
     } finally {
       if (ws && ws.readyState < WebSocket.CLOSING) ws.close();
     }
-    if (exitError) throw exitError;
+    if (!exitError) return;
+    // The household session has no test which could report it later.
+    if (!slowExits) throw exitError;
+    slowExits.push(exitError);
   }
   try {
     const deadline = Date.now() + 15000;

@@ -42,19 +42,19 @@ export function VideosView() {
             'collection-grid': app.viewMode() === 'grid',
           }]}
         >
-          <For each={page.state.data?.items}>
+          <For each={page.state.data?.items} keyed={(video) => video.id}>
             {(video) => (
               <li class='video-card'>
                 <RouteLink
-                  route={{ section: 'videos', id: video.id }}
+                  route={{ section: 'videos', id: video().id }}
                   class='video-card-link'
                 >
-                  <ArtworkImage artwork={video.artwork} size={320} />
+                  <ArtworkImage artwork={video().artwork} size={320} />
                   <div class='collection-row-facts'>
-                    <strong class='line-label' title={video.label}>
-                      {video.label}
+                    <strong class='line-label' title={video().label}>
+                      {video().label}
                     </strong>
-                    <Show when={video.artistLabel}>
+                    <Show when={video().artistLabel}>
                       {(artist) => (
                         <p class='line-label' title={artist()}>{artist()}</p>
                       )}
