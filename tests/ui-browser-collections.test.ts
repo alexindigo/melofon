@@ -245,10 +245,13 @@ async function expectOrder(
   );
 }
 
-async function seedTracks(root: string) {
+async function seedTracks(
+  root: string,
+  titles = ['First Light', 'Afterglow'],
+) {
   const media = `${root}/media`;
   await Deno.mkdir(media);
-  for (const [index, title] of ['First Light', 'Afterglow'].entries()) {
+  for (const [index, title] of titles.entries()) {
     const result = await browserCommand('ffmpeg', [
       '-v',
       'error',
@@ -285,8 +288,6 @@ async function addToPlaylist(browser: Browser, label: string) {
 }
 
 async function dragDown(browser: Browser, grip: string, target: string) {
-  // The new order is shown a moment before the handles can be used again.
-  await browser.poll(`document.querySelector(${q(grip)})?.draggable`);
   const start = await point(browser, grip);
   const end = await point(browser, target);
   await browser.send('Input.dispatchMouseEvent', {
@@ -798,6 +799,281 @@ Deno.test({
     );
   }
 });
+Deno.test({
+  name: 'WebUI browser: a playlist keeps drags, steps and removals',
+  ignore,
+}, async (t) => {
+  const root = await Deno.makeTempDir({ prefix: 'melofon-browser-drag-' });
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  let ingress: BrowserIngress | undefined;
+  let browser: Browser | undefined;
+  using ports = reservePorts(3);
+  const [port, own, ws] = ports.ports;
+  try {
+    await seedTracks(root, ['Air', 'Birch', 'Cedar', 'Dune', 'Elm']);
+    ports.release();
+    server = await startServer({
+      exit: (code) => assertEquals(code, 0),
+      env: {
+        MELOFON_DATA: `${root}/data`,
+        MELOFON_SECRET: 'browser-drag-disposable-secret',
+        MELOFON_USER: 'collections-admin',
+        MELOFON_PASSWORD: 'browser-collections-password',
+        MELOFON_LISTEN: `0.0.0.0:${port}`,
+        MELOFON_LISTEN_owntone: `${own},${ws}`,
+        MELOFON_BASE_URL: `${origin}${prefix}`,
+        MELOFON_AIRPLAY_MDNS: 'off',
+      },
+    });
+    const proxy = ingress = browserIngress(`http://127.0.0.1:${port}`, root);
+    await proxy.start();
+    const page = browser = await chromium();
+    await resize(page, 1440, 900);
+    // Holds the answers about the songs of the playlist, and its saves.
+    await page.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(() => {
+        const native = window.fetch;
+        window.waiting = [];
+        window.saves = 0;
+        window.letGo = () => {
+          window.held = '';
+          for (const go of window.waiting.splice(0)) go();
+        };
+        window.fetch = async (input, init) => {
+          const response = await native(input, init);
+          if (!/playlists\\/[^/]+\\/songs$/.test(new URL(response.url).pathname) ||
+            init?.other) return response;
+          const kind = (init?.method ?? 'GET') === 'GET' ? 'reads' : 'saves';
+          if (kind === 'saves') window.saves++;
+          if (window.held === kind) {
+            await new Promise(resolve => window.waiting.push(resolve));
+          }
+          return response;
+        };
+      })()`,
+    });
+    await page.send('Page.navigate', { url: `${origin}${prefix}/` });
+    await fill(page, '.sign-in', 'username', 'collections-admin');
+    await fill(page, '.sign-in', 'password', 'browser-collections-password');
+    await click(page, '.sign-in button[type=submit]');
+    await page.poll(`!!document.querySelector(${q(sidebar)})`);
+    await write(page, '/admin/libraries', 'POST', {
+      name: 'Music',
+      path: `${root}/media`,
+    });
+    await page.poll(
+      `fetch(${
+        q(`${apiRoot}/songs`)
+      }).then(r => r.json()).then(d => d.songs?.length === 5)`,
+    );
+    const { songs } = await read<{ songs: Song[] }>(page, '/songs');
+    const idOf = (letter: string) =>
+      songs.find(({ label }) => label.startsWith(letter))!.id;
+    const { playlist } = await write<{ playlist: Playlist }>(
+      page,
+      '/playlists',
+      'POST',
+      { name: 'Trees', songIds: [...'ABCDE'].map(idOf) },
+    );
+    const songsPath = `${apiRoot}/playlists/${playlist.id}/songs`;
+    await page.evaluate(`location.hash = ${q(`#/playlists/${playlist.id}`)}`);
+    const row = (n: number, action = 'Reorder') =>
+      `[aria-label="Playlist tracks"] tbody tr:nth-child(${n}) button[aria-label^="${action} "]`;
+    const shows = (order: string) =>
+      page.poll(
+        `[...document.querySelectorAll('[aria-label="Playlist tracks"] tbody th')]
+          .map(cell => cell.textContent.trim()[0]).join('') === ${q(order)}`,
+      );
+    const alert = `document.querySelector(${
+      q(`${main} [role="alert"]`)
+    })?.textContent ?? null`;
+    const saved = async function saved(
+      order: string,
+      message: string | null = null,
+    ) {
+      await shows(order);
+      await page.poll(
+        `!window.waiting.length && fetch(${
+          q(songsPath)
+        }, { other: true }).then(r => r.json()).then(d =>
+          JSON.stringify(d.songs.map(s => s.id)) === ${
+          q(JSON.stringify([...order].map(idOf)))
+        })`,
+      );
+      assertEquals(await page.evaluate(alert), message);
+    };
+    /** Another person sets this order. */
+    const others = function others(order: string) {
+      return page.evaluate(`fetch(${q(songsPath)}, {
+        method: 'PATCH', other: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: ${q(JSON.stringify({ songIds: [...order].map(idOf) }))}
+      }).then(r => { if (!r.ok) throw Error('PATCH ' + r.status); })`);
+    };
+    const begin = async function begin() {
+      await page.evaluate(`window.letGo()`);
+      await others('BACDE');
+      await shows('BACDE');
+      await others('ABCDE');
+      await shows('ABCDE');
+      await page.evaluate('window.saves = 0');
+    };
+    const hold = (kind: string) => page.evaluate(`window.held = ${q(kind)}`);
+    const letGo = () => page.evaluate('window.letGo()');
+    const isHeld = () => page.poll('window.waiting.length > 0');
+    /** The page reads the same list again, as after every playlist change. */
+    const startRead = async function startRead() {
+      await hold('reads');
+      await write(page, '/playlists', 'POST', { name: 'Other', songIds: [] });
+      await isHeld();
+    };
+    const finishRead = async function finishRead() {
+      await letGo();
+      await page.poll('!window.waiting.length');
+      await page.evaluate(
+        'new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))',
+      );
+    };
+    const key = async function key(name: string) {
+      for (const type of ['rawKeyDown', 'keyUp']) {
+        await page.send('Input.dispatchKeyEvent', {
+          type,
+          key: name,
+          code: name,
+          windowsVirtualKeyCode: name === 'ArrowUp' ? 38 : 40,
+        });
+      }
+    };
+    /** Drags the first row to the third, with something at each moment. */
+    const drag = async function drag(during: {
+      press?(): Promise<void>;
+      moving?(): Promise<void>;
+      release?(): Promise<void>;
+    } = {}) {
+      const start = await point(page, row(1));
+      const end = await point(page, row(3));
+      const mouse = (type: string, part: number, buttons = 1) =>
+        page.send('Input.dispatchMouseEvent', {
+          x: start.x + (end.x - start.x) * part,
+          y: start.y + (end.y - start.y) * part,
+          type,
+          button: 'left',
+          buttons,
+          clickCount: 1,
+        });
+      await mouse('mousePressed', 0);
+      await during.press?.();
+      for (const part of [0.1, 0.3]) await mouse('mouseMoved', part);
+      await during.moving?.();
+      for (const part of [0.6, 1, 1]) await mouse('mouseMoved', part);
+      await during.release?.();
+      await mouse('mouseReleased', 1, 0);
+    };
+    const scenes: Record<string, () => Promise<void>> = {
+      'A nothing else happens': () => drag(),
+      async 'B a read ends before the first move'() {
+        await startRead();
+        await drag({ press: finishRead });
+      },
+      async 'C a read ends during the drag'() {
+        await startRead();
+        await drag({ moving: finishRead });
+      },
+      async 'D a read ends after the drop'() {
+        await startRead();
+        await drag();
+        assertEquals(await page.evaluate('window.saves'), 0);
+        await shows('ABCDE');
+        await finishRead();
+      },
+      'E the list is read again during the drag': () =>
+        drag({
+          async moving() {
+            await startRead();
+            await finishRead();
+          },
+        }),
+      async 'F a read is under way at the drop'() {
+        await drag({ release: startRead });
+        await finishRead();
+      },
+    };
+    for (const [name, scene] of Object.entries(scenes)) {
+      await t.step(name, async () => {
+        await begin();
+        await scene();
+        await saved('BCADE');
+      });
+    }
+    await t.step('a drag during an own save', async () => {
+      await begin();
+      await hold('saves');
+      await page.evaluate(`document.querySelector(${q(row(5))}).focus()`);
+      await key('ArrowUp');
+      await isHeld();
+      await drag();
+      await letGo();
+      await saved('BCAED');
+      assertEquals(await page.evaluate('window.saves'), 2);
+    });
+    for (const during of ['a save', 'nothing']) {
+      await t.step(`three quick steps during ${during}`, async () => {
+        await begin();
+        if (during === 'a save') await hold('saves');
+        await page.evaluate(`document.querySelector(${q(row(1))}).focus()`);
+        for (let i = 0; i < 3; i++) await key('ArrowDown');
+        if (during === 'a save') {
+          await isHeld();
+          assertEquals(
+            await page.evaluate(
+              `document.querySelector(${q(row(1))}).draggable`,
+            ),
+            true,
+            'the handles do not blink',
+          );
+          await letGo();
+        }
+        await saved('BCDAE');
+        await page.poll(
+          `document.activeElement === document.querySelector(${q(row(4))})`,
+        );
+      });
+    }
+    await t.step('two removals during a save', async () => {
+      await begin();
+      await hold('saves');
+      await click(page, row(1, 'Remove'));
+      await isHeld();
+      await click(page, row(3, 'Remove'));
+      await letGo();
+      await saved('BDE');
+    });
+    await t.step('somebody else changed it during the drag', async () => {
+      await begin();
+      await drag({
+        async moving() {
+          await others('EDCBA');
+          await shows('EDCBA');
+        },
+      });
+      await page.poll(`(${alert}) !== null`);
+      await saved(
+        'EDCBA',
+        'The playlist changed on another device; your change was not applied.',
+      );
+      assertEquals(await page.evaluate('window.saves'), 0);
+    });
+    assertEquals(page.exceptions, []);
+  } finally {
+    await cleanupBrowserFixture(
+      root,
+      ingress,
+      () => browser?.close(),
+      () => server?.shutdown(),
+    );
+  }
+});
+
 Deno.test({
   name:
     'WebUI browser: playlists create, append, reorder, remove, export, edit, save queue and delete',
@@ -1618,12 +1894,13 @@ for (const mount of ['', prefix]) {
               await page.evaluate('window.progressAudioStarts'),
             ),
           );
+          // It may have played a moment when it is saved.
           await page.poll(
             `window.progressRequests.some(r=>r.path===${
               q(`${api}/podcast-episodes/${episode.id}/progress`)
-            } && r.method==='PUT' && JSON.parse(r.body).positionMs===${
+            } && r.method==='PUT' && Math.floor((JSON.parse(r.body).positionMs - ${
               mount === prefix ? 23000 : 23750
-            })`,
+            }) / 1000)===0)`,
           );
         },
       ),
