@@ -166,7 +166,8 @@ export function createLocalPlayer(ports: {
       episode: Episode;
       podcast: Pick<Podcast, 'id' | 'title'>;
     };
-  let alone: { source: StandaloneSource } | undefined;
+  /** `sought`: an episode was sought before it was ever heard. */
+  let alone: { source: StandaloneSource; sought?: boolean } | undefined;
   let media: { url: string; direct: boolean; offset: number } | undefined;
   let operation: AbortController | undefined;
   let preparation: AbortController | undefined;
@@ -679,7 +680,7 @@ export function createLocalPlayer(ports: {
     const at = lifetime;
     const requested = ++intent;
     await withAudioClaim(at, requested, async () => {
-      const handoff = alone ?? {
+      const handoff: typeof alone = alone ?? {
         source: { kind: 'episode' as const, episode, podcast },
       };
       if (media && !alone) {
@@ -689,6 +690,7 @@ export function createLocalPlayer(ports: {
       }
       void stop(false, resume);
       handoff.source = { kind: 'episode', episode, podcast };
+      if (!resume) handoff.sought = false;
       alone = handoff;
       audio.prepareGain(false);
       const read = operation = new AbortController();
@@ -750,7 +752,7 @@ export function createLocalPlayer(ports: {
         } catch (error) {
           throw episodePlaybackFailure(error);
         }
-        if (owns()) showPlaying(start.revision > 0);
+        if (owns()) showPlaying();
       } catch (error) {
         if (owns()) {
           void stop();
@@ -766,7 +768,7 @@ export function createLocalPlayer(ports: {
   }
 
   /** The audio is heard: after a start, or because the browser went on. */
-  function showPlaying(sought = false) {
+  function showPlaying() {
     update({ state: 'playing' });
     const source = alone?.source;
     if (source?.kind === 'station') return;
@@ -777,7 +779,10 @@ export function createLocalPlayer(ports: {
           position(),
           newestPosition,
         );
-        if (sought) episodeRun.sought();
+        if (alone?.sought) {
+          alone.sought = false;
+          episodeRun.sought();
+        }
       }
       episodeRun.playing();
       return;
@@ -1015,6 +1020,7 @@ export function createLocalPlayer(ports: {
       !applies() || !Number.isFinite(request) ||
       alone?.source.kind === 'station' || (!alone && !active)
     ) return Promise.resolve();
+    if (alone && !episodeRun) alone.sought = true;
     if (startup?.owns()) {
       // This belongs to the admitted Play, not a replacement intent. Notifying
       // its caller would cancel the preparation signal that still owns it.
@@ -1091,7 +1097,10 @@ export function createLocalPlayer(ports: {
         if (!selected || !owns()) return;
         if (live) {
           if (alone?.source !== source) return;
-          if (restart) await executeSeek(0);
+          if (restart) {
+            alone.sought = false;
+            await executeSeek(0);
+          }
           if (owns()) {
             if (selected.fresh) {
               // Removal/download readiness replaced the resource, not the live

@@ -60,13 +60,23 @@ function braced(text: string, from: number): string {
   throw new Error('Unclosed brace');
 }
 
+/** The attributes of a tag, without its children. A `>` in braces is code. */
+function openingTag(text: string): string {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '{') depth++;
+    if (text[i] === '}') depth--;
+    if (text[i] === '>' && depth === 0) return text.slice(0, i);
+  }
+  throw new Error('Unclosed tag');
+}
+
 /** Every `<For>` which draws its rows again when their objects are new. */
 function redrawnLists(source: string): string[] {
   return source.split(/<For\b/).slice(1).flatMap((list) => {
-    const at = list.search(/\beach=\{/);
-    const each = braced(list, list.indexOf('{', at));
-    const attributes = list.slice(at).replace(each, '').split('>\n')[0];
-    return /\bkeyed=/.test(attributes)
+    const tag = openingTag(list);
+    const each = braced(tag, tag.indexOf('{', tag.search(/\beach=\{/)));
+    return /\bkeyed=/.test(tag.replace(each, ''))
       ? []
       : [each.replaceAll(/\s+/g, ' ').trim()];
   });
@@ -101,6 +111,14 @@ Deno.test('a list without `keyed` is found, one with it is not', () => {
       </For>
     `),
     ['page.items'],
+  );
+  // The `keyed` of a child is not that of the list.
+  assertEquals(
+    redrawnLists(
+      '<For each={rows()} fallback={<p>a</p>}>{(row) => <Row keyed={row.id} />}</For>' +
+        '<For each={kept()} keyed={(row) => row.id}>{(row) => <Row />}</For>',
+    ),
+    ['rows()'],
   );
 });
 
