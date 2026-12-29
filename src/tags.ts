@@ -78,6 +78,9 @@ export interface TextTagSnapshot {
   wav?: {
     id3?: TextTagSnapshot;
     info: Partial<Record<TextField, { at: number; data: string }[]>>;
+    /** The last chunk was odd and had no padding byte, which RIFF counted or
+     * not. A new ID3 tag behind it needs that byte. */
+    unpadded?: { counted: boolean };
   };
 }
 
@@ -522,14 +525,14 @@ export async function unchangedFileTags(
 }
 
 /** What a new ID3 tag in a WAV repeats from its INFO list. */
-const infoCopies = {
-  INAM: 'TIT2',
-  IART: 'TPE1',
-  IPRD: 'TALB',
-  IGNR: 'TCON',
-  ITRK: 'TRCK',
-  ICRD: 'TDRC',
-} as const;
+const infoCopies: [id: string, names: RegExp][] = [
+  ['TIT2', textInfoKeys.title],
+  ['TPE1', textInfoKeys.artists],
+  ['TALB', textInfoKeys.album],
+  ['TCON', textInfoKeys.genre],
+  ['TRCK', textInfoKeys.trackNumber],
+  ['TDRC', /^ICRD$/],
+];
 
 /** All but the tags, the other INFO entries, and what the scan's reader makes
  * of it all. The writer compares the ID3 tag on its own, since a new one may
@@ -541,7 +544,7 @@ async function unchangedWavFacts(
 ) {
   const { kept, info } = await accountForWav(path);
   const parts = await wavParts(path);
-  const copies: string[] = Object.values(infoCopies);
+  const copies = infoCopies.map(([id]) => id);
   const others = parts.id3
     ? id3TextFrames(currentId3(parts.id3.tag)).filter(({ id }) =>
       !copies.includes(id)
@@ -755,10 +758,13 @@ async function snapshotWavText(
     };
   }
   const entries = [...parts.info?.entries.entries() ?? []];
+  const last = parts.chunks.at(-1);
+  const unpadded = !id3 && !!last && (last.end - last.start) % 2 === 1;
   return {
     values: select(await readWavText(path)),
     wav: {
       ...(id3 ? { id3 } : {}),
+      ...(unpadded ? { unpadded: { counted: parts.missingPadding } } : {}),
       info: Object.fromEntries(fields.map((field) => [
         field,
         entries.filter(([, { id }]) => textInfoKeys[field].test(id))
@@ -802,6 +808,28 @@ function apeSnapshot(
   };
 }
 
+/** Every place is one in the old list, so all that is restored has to be out of
+ * it before the first comes back, and the first in it comes back first. */
+function restored<T>(
+  items: T[],
+  replaced: (item: T) => boolean,
+  saved: { at: number; item: T }[],
+): T[] {
+  const result = items.filter((item) => !replaced(item));
+  for (const { at, item } of saved.toSorted((a, b) => a.at - b.at)) {
+    result.splice(at, 0, item);
+  }
+  return result;
+}
+
+const savedItems = (
+  saved: Partial<Record<TextField, { at: number; data: string }[]>> = {},
+) =>
+  Object.values(saved).flat().map(({ at, data }) => ({
+    at,
+    raw: new Uint8Array(Buffer.from(data, 'base64')),
+  }));
+
 /** Only the items that the change is about. A field that this tag does not have
  * stays out of it, unless it is the song's only tag for text. */
 function editedApeTag(tag: ApeTag, change: TagChange, alone: boolean): ApeTag {
@@ -815,26 +843,32 @@ function editedApeTag(tag: ApeTag, change: TagChange, alone: boolean): ApeTag {
     if (!held.length && !alone) return;
     result = replaceApeItems(result, keys, make(held[0]?.key ?? name));
   };
+  const saved = change.restoreText?.mp3?.ape?.items;
+  if (saved) {
+    const items = restored(
+      tag.items,
+      ({ key }) =>
+        Object.keys(saved).some((field) =>
+          textApeKeys[field as TextField].test(key)
+        ),
+      savedItems(saved).map(({ at, raw }) => ({
+        at,
+        item: {
+          key: Buffer.from(raw.subarray(8, raw.indexOf(0, 8))).toString(),
+          raw,
+        },
+      })),
+    );
+    result = { ...tag, items };
+  }
   for (const field of Object.keys(change.text ?? {}) as TextField[]) {
     const values = change.text![field];
-    const saved = change.restoreText?.mp3?.ape?.items[field];
-    if (!saved) {
-      set(
-        textApeKeys[field],
-        apeNames[field],
-        (key) => values ? [apeTextItem(key, values)] : [],
-      );
-      continue;
-    }
-    const items = result.items.filter(({ key }) =>
-      !textApeKeys[field].test(key)
+    if (saved?.[field]) continue;
+    set(
+      textApeKeys[field],
+      apeNames[field],
+      (key) => values ? [apeTextItem(key, values)] : [],
     );
-    for (const { at, data } of saved) {
-      const raw = new Uint8Array(Buffer.from(data, 'base64'));
-      const key = Buffer.from(raw.subarray(8, raw.indexOf(0, 8))).toString();
-      items.splice(at, 0, { key, raw });
-    }
-    result = { ...result, items };
   }
   if (change.picture) {
     const { bytes, mime } = change.picture;
@@ -864,19 +898,23 @@ function editedInfo(
   alone: boolean,
   id3?: TextTags,
 ): InfoEntry[] {
-  let result = entries;
+  const saved = change.restoreText?.wav?.info;
+  let result = saved
+    ? restored(
+      entries,
+      ({ id }) =>
+        Object.keys(saved).some((field) =>
+          textInfoKeys[field as TextField].test(id)
+        ),
+      savedItems(saved).map(({ at, raw }) => ({
+        at,
+        item: { id: Buffer.from(raw.subarray(0, 4)).toString('latin1'), raw },
+      })),
+    )
+    : entries;
   for (const field of Object.keys(change.text ?? {}) as TextField[]) {
+    if (saved?.[field]) continue;
     const keys = textInfoKeys[field];
-    const saved = change.restoreText?.wav?.info[field];
-    if (saved) {
-      result = result.filter(({ id }) => !keys.test(id));
-      for (const { at, data } of saved) {
-        const raw = new Uint8Array(Buffer.from(data, 'base64'));
-        const id = Buffer.from(raw.subarray(0, 4)).toString('latin1');
-        result.splice(at, 0, { id, raw });
-      }
-      continue;
-    }
     const values = change.text![field];
     const held = result.some(({ id }) => keys.test(id));
     if (!held && !(alone && values && infoNames[field])) continue;
@@ -906,14 +944,15 @@ function editedInfo(
 /** Players that take the first tag they find would miss the old text beside a
  * new ID3 tag, so that repeats it. */
 function id3FromInfo(entries: InfoEntry[], change: TagChange): Uint8Array {
-  const frames = Object.entries(infoCopies).flatMap(([name, id]) => {
-    const texts = entries.filter((entry) => entry.id === name).map(infoText);
-    const [text] = texts;
+  const frames = infoCopies.flatMap(([id, names]) => {
+    const held = entries.filter((entry) => names.test(entry.id));
+    const [text, ...others] = held.map(infoText);
     if (
-      changedInfo(name, change) || texts.length !== 1 || !text ||
+      !text || others.some((other) => other !== text) ||
+      changedInfo(held[0].id, change) ||
       // Numbers stand for other names there, and dates have one form.
-      name === 'IGNR' && /^\d+$|\(/.test(text) ||
-      name === 'ICRD' && !/^\d{4}(-\d\d(-\d\d)?)?$/.test(text)
+      id === 'TCON' && /^\d+$|\(/.test(text) ||
+      id === 'TDRC' && !/^\d{4}(-\d\d(-\d\d)?)?$/.test(text)
     ) return [];
     return [{ id, flags: 0, data: Buffer.from(`\x03${text}`) }];
   });
@@ -1369,7 +1408,7 @@ export function createTagWriter(options: {
     await (options.assemble ?? assemble)(
       target,
       path,
-      wavWithTags(parts, { id3, info }),
+      wavWithTags(parts, { id3, info }, restoreText?.wav?.unpadded),
     );
     if (
       !onlyTagsDiffer(
@@ -1377,6 +1416,7 @@ export function createTagWriter(options: {
         await accountForWav(target),
         (id) => changedInfo(id, change),
         id3 ? id3.length > 0 : !!parts.id3,
+        restoreText?.wav?.unpadded?.counted ? 1 : 0,
       )
     ) throw new Error('Tag write changed more than the tags of this WAV');
   }

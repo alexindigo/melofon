@@ -583,6 +583,23 @@ Deno.test('WAV: a new ID3 tag repeats the text, but nothing that would read diff
       'TPE1 Artist',
     ]);
   });
+  // Also under the other names that INFO has for the same.
+  const alias = wavInfo([
+    ['TITL', 'Song'],
+    ['IRPD', 'Album'],
+    ['GNRE', 'Rock'],
+    ['IPRT', '4/12'],
+  ]);
+  await inFile(wavFile([['LIST', alias]]), async (path) => {
+    await writeTags(path, changes.cover);
+    assertEquals(await idsOf(path), [
+      'APIC',
+      'TALB Album',
+      'TCON Rock',
+      'TIT2 Song',
+      'TRCK 4/12',
+    ]);
+  });
   const other = wavInfo([['INAM', 'Song'], ['IGNR', '17'], ['ICRD', 'May']]);
   await inFile(wavFile([['LIST', other]]), async (path) => {
     await writeTags(path, changes.cover);
@@ -605,6 +622,56 @@ Deno.test('WAV: a save that loses anything on the way is not published', async (
     await inFile(song, async (path, bytes) => {
       await assertRejects(() => write(path, changes.title), Error);
       assertEquals(await Deno.readFile(path), bytes, `part ${lost}`);
+    });
+  }
+});
+
+Deno.test('WAV: undo of several fields brings back the file, whatever order they had', async () => {
+  const orders = [
+    ['IART', 'INAM', 'ICMT', 'IPRD'],
+    ['IPRD', 'ICMT', 'INAM', 'IART'],
+    ['INAM', 'IPRD', 'IART', 'ICMT'],
+  ];
+  for (const order of orders) {
+    const file = wavFile([[
+      'LIST',
+      wavInfo(order.map((id) => [id, `Old ${id}`])),
+    ]]);
+    for (const value of [null, ['New']]) {
+      await inFile(file, async (path, bytes) => {
+        const fields = ['title', 'artists', 'album'] as const;
+        const snapshot = await snapshotTextTags(path, fields);
+        await writeTags(path, {
+          text: { title: value, artists: value, album: value },
+        });
+        await writeTags(path, {
+          text: snapshot.values,
+          restoreText: snapshot,
+        });
+        assertEquals(await Deno.readFile(path), bytes, order.join());
+      });
+    }
+  }
+});
+
+Deno.test('WAV: undo also takes back the padding byte that a new ID3 tag needed', async () => {
+  const counted = unpadded([]);
+  const uncounted = Buffer.from(counted);
+  uncounted.writeUInt32LE(uncounted.length - 8, 4);
+  for (
+    const file of [
+      counted,
+      uncounted,
+      behind(uncounted, 'left here'),
+      wavFile([['xyz2', latin1('abc')]]),
+    ]
+  ) {
+    await inFile(file, async (path, bytes) => {
+      const snapshot = await snapshotTextTags(path, ['title']);
+      await writeTags(path, changes.title);
+      assertEquals((await parseFile(path)).common.title, 'Šong');
+      await writeTags(path, { text: snapshot.values, restoreText: snapshot });
+      assertEquals(await Deno.readFile(path), bytes);
     });
   }
 });

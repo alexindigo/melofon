@@ -103,17 +103,19 @@ export async function accountForWav(path: string): Promise<Account> {
 }
 
 /** `changed` names the INFO entries that the save was about, `hasId3` tells
- * whether there must be an ID3 tag now. */
+ * whether there must be an ID3 tag now, and `sizeError` how wrong the size may
+ * be, since an undo brings that back too. */
 export function onlyTagsDiffer(
   before: Account,
   after: Account,
   changed: (id: string) => boolean,
   hasId3: boolean,
+  sizeError = 0,
 ): boolean {
   const others = ({ info }: Account) =>
     info?.filter(({ id }) => !changed(id)) ?? null;
   return isDeepStrictEqual(before.kept, after.kept) &&
     isDeepStrictEqual(others(before), others(after)) &&
     after.hasId3 === hasId3 &&
-    after.sizeError <= before.sizeError;
+    after.sizeError <= Math.max(before.sizeError, sizeError);
 }

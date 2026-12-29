@@ -210,10 +210,12 @@ export function wavForTrial(parts: WavParts): (Uint8Array | Stretch)[] | null {
 
 /** The file with these tags instead of its own, as stretches of the old file
  * and new bytes. The tags stay where they are; a new one comes last, and an ID3
- * tag without any content goes. */
+ * tag without any content goes. `unpadded` tells how the file ended before that
+ * one came in. */
 export function wavWithTags(
   parts: WavParts,
   tags: { id3: Uint8Array | null; info: InfoEntry[] | null },
+  unpadded?: { counted: boolean },
 ): (Uint8Array | Stretch)[] {
   const pieces: (Uint8Array | Stretch)[] = [];
   for (const chunk of parts.chunks) {
@@ -231,11 +233,19 @@ export function wavWithTags(
   }
   // Only a copied chunk can lack its padding, and only at the end of RIFF.
   const last = pieces.at(-1);
-  const unpadded = !!last && !(last instanceof Uint8Array) &&
-    (last.end - last.start) % 2 === 1;
-  let missing = unpadded && parts.missingPadding ? 1 : 0;
+  const copied = !!last && !(last instanceof Uint8Array);
+  const odd = copied && (last.end - last.start) % 2 === 1;
+  let missing = odd && parts.missingPadding ? 1 : 0;
+  if (unpadded && parts.id3 && tags.id3?.length === 0 && copied && !odd) {
+    // The tag goes that had needed the byte.
+    const { size } = parts.chunks.filter(({ id }) => !isId3(id)).at(-1)!;
+    if (size % 2) {
+      last.end--;
+      missing = unpadded.counted ? 1 : 0;
+    }
+  }
   if (tags.id3?.length && !parts.id3) {
-    if (unpadded) pieces.push(new Uint8Array(1));
+    if (odd) pieces.push(new Uint8Array(1));
     missing = 0;
     pieces.push(chunkBytes('id3 ', tags.id3));
   }
