@@ -67,6 +67,9 @@ export async function coverFiles(
   }]));
 }
 
+/** Not an answer about a change, only the note that a scan was here. */
+const FIRST_LOOK = 'first-look';
+
 export function createSavesStore(engine: Engine) {
   return {
     answer(songId: string, change: string): Promise<SaveAnswer | null> {
@@ -112,6 +115,34 @@ export function createSavesStore(engine: Engine) {
           )).map((row) => row.id),
         )
       );
+    },
+    /** WAV files from before this writer could save them: no scan has offered
+     * them any fix, and an unchanged file gives none a reason to look. */
+    wavsToLookAt(): Promise<Set<string>> {
+      return engine.exclusive(async (q) =>
+        new Set(
+          (await q.all<{ id: string }>(
+            `SELECT id FROM files WHERE lower(path) LIKE '%.wav'
+              AND id NOT IN (SELECT song_id FROM save_answers
+                WHERE change = '${FIRST_LOOK}')`,
+          )).map((row) => row.id),
+        )
+      );
+    },
+    lookedAt(songIds: readonly string[]): Promise<void> {
+      return atomic(engine, async (q) => {
+        await (await rowSets(q, ['save_answers'])).append(
+          'save_answers',
+          songIds.map((song_id) => ({
+            song_id,
+            change: FIRST_LOOK,
+            size: 0,
+            mtime_ms: 0,
+            writer: 0,
+            reason: null,
+          })),
+        );
+      });
     },
     forget(songId: string, change: string): Promise<void> {
       return engine.exclusive((q) =>

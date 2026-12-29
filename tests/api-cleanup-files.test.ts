@@ -227,6 +227,7 @@ for (
     'm4a',
     'ogg',
     'opus',
+    'wav',
   ]
 ) {
   Deno.test(`cleanup files API: ${variant} comes back clean and identical to a library's own fix`, async () => {

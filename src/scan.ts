@@ -982,6 +982,8 @@ export async function scanLibrary(
   const openFixes = await store.candidates.openFieldSongs();
   // This version may save what an earlier one refused, in unchanged files too.
   const askAgain = await store.saves.songsToAskAgain(tagWriterVersion);
+  const firstLook = await store.saves.wavsToLookAt();
+  const lookedAt: string[] = [];
   const openLyrics = await store.candidates.openLocal('lyrics', 'song');
   let songVersions: LocalVersions[] = [];
   const reconcileLyrics = async () => {
@@ -1014,7 +1016,9 @@ export async function scanLibrary(
     // after a setting/rule change; incomplete observations never withdraw it.
     const preview = cleanupPreviews.get(file.path);
     if (
-      !file.isVideo && (rereadFiles.has(file) || askAgain.has(file.id)) &&
+      !file.isVideo &&
+      (rereadFiles.has(file) || askAgain.has(file.id) ||
+        firstLook.has(file.id)) &&
       cleanup.concerns(file, preview, openFixes.has(file.id))
     ) {
       // Proposals are numbered in the order of the songs.
@@ -1041,9 +1045,11 @@ export async function scanLibrary(
         options.notify?.emit(['proposals'], { proposals: changed }, 'admins');
       }
     }
+    if (firstLook.has(file.id)) lookedAt.push(file.id);
   }
   check();
   await reconcileLyrics();
+  if (lookedAt.length) await store.saves.lookedAt(lookedAt);
   await store.saves.forgetMissing();
   const withdrawn = await store.candidates.withdrawMissingFields();
   if (withdrawn.length) {
