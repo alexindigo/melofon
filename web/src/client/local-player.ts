@@ -169,6 +169,13 @@ export function createLocalPlayer(ports: {
   let alone: { source: StandaloneSource } | undefined;
   let media: { url: string; direct: boolean; offset: number } | undefined;
   let operation: AbortController | undefined;
+  let preparation: AbortController | undefined;
+  type Startup = {
+    positionMs: number;
+    revision: number;
+    owns(): boolean;
+  };
+  let startup: Startup | undefined;
   let intent = 0;
   let reads = new Map<string, Promise<Song>>();
   let cancelSave: (() => void) | undefined;
@@ -297,6 +304,9 @@ export function createLocalPlayer(ports: {
   function cancelRead() {
     operation?.abort();
     operation = undefined;
+    startup = undefined;
+    preparation?.abort();
+    preparation = undefined;
   }
   function cancelOperation() {
     cancelRead();
@@ -451,6 +461,35 @@ export function createLocalPlayer(ports: {
     audio.load(url.href, media.direct ? positionMs : 0);
   }
 
+  function seekPosition(request: number) {
+    const duration = store.state.player?.durationMs || Infinity;
+    return Math.max(0, Math.min(request, duration - 1));
+  }
+  function positionStream(target: number, load = false) {
+    if (!media) update({ positionMs: target });
+    else if (load || !media.direct) loadStream(target);
+    else audio.seek(target);
+  }
+  async function playStartup(start: Startup, load: boolean) {
+    let applied = -1;
+    while (start.owns()) {
+      const revision = start.revision;
+      if (load || (revision > 0 && revision !== applied)) {
+        const duration = store.state.player?.durationMs;
+        const target = revision === 0 && duration &&
+            start.positionMs >= duration
+          ? 0
+          : seekPosition(start.positionMs);
+        positionStream(target, load);
+        update({ positionMs: position() });
+      }
+      load = false;
+      applied = revision;
+      await audio.play();
+      if (revision === start.revision) return;
+    }
+  }
+
   async function play(selectedPosition?: number) {
     const at = lifetime;
     if (!active || !applies(at) || !election?.held) return;
@@ -468,10 +507,15 @@ export function createLocalPlayer(ports: {
       return applies(at) && !!election?.held && active === entry &&
         operation === read;
     }
-    const positionMs = selectedPosition ?? position();
+    const start = startup = {
+      positionMs: selectedPosition ?? position(),
+      revision: 0,
+      owns,
+    };
     try {
       update({ state: 'starting' });
       report('starting');
+      const load = !media;
       if (!media) {
         await ports.capabilitiesReady();
         if (!owns()) return;
@@ -511,9 +555,8 @@ export function createLocalPlayer(ports: {
         };
         audio.gain(replayGain(track, ports.gainMode()));
         update({ durationMs });
-        loadStream(durationMs && positionMs >= durationMs ? 0 : positionMs);
       }
-      await audio.play();
+      await playStartup(start, load);
       if (!owns()) return;
       update({ state: 'playing' });
       if (store.state.player?.isShuffleEnabled) shuffle.visited.add(entry.id);
@@ -527,6 +570,7 @@ export function createLocalPlayer(ports: {
       }
     } finally {
       if (operation === read) operation = undefined;
+      if (startup === start) startup = undefined;
     }
   }
 
@@ -629,6 +673,7 @@ export function createLocalPlayer(ports: {
       const owns = () =>
         isIntent(at, requested) && !signal?.aborted && !!election?.held &&
         operation === read;
+      const start = startup = { positionMs, revision: 0, owns };
       function cancelPreparation() {
         if (isIntent(at, requested) && operation === read) {
           void stop();
@@ -672,9 +717,8 @@ export function createLocalPlayer(ports: {
         );
         media = { url: head.url, direct, offset: 0 };
         update({ durationMs });
-        loadStream(durationMs && positionMs >= durationMs ? 0 : positionMs);
         try {
-          await audio.play();
+          await playStartup(start, true);
         } catch (error) {
           throw episodePlaybackFailure(error);
         }
@@ -682,6 +726,7 @@ export function createLocalPlayer(ports: {
           update({ state: 'playing' });
           episodeRun ??= ports.progress.start(episode, position(), position);
           episodeRun.playing();
+          if (start.revision > 0) episodeRun.seek(position());
         }
       } catch (error) {
         if (owns()) {
@@ -692,6 +737,7 @@ export function createLocalPlayer(ports: {
       } finally {
         signal?.removeEventListener('abort', cancelPreparation);
         if (operation === read) operation = undefined;
+        if (startup === start) startup = undefined;
       }
     }, signal);
   }
@@ -880,6 +926,17 @@ export function createLocalPlayer(ports: {
     return advance(command === 'previous');
   }
   function seek(request: number) {
+    if (
+      !applies() || !Number.isFinite(request) ||
+      alone?.source.kind === 'station' || (!alone && !active)
+    ) return Promise.resolve();
+    if (startup?.owns()) {
+      // This belongs to the admitted Play, not a replacement intent. Notifying
+      // its caller would cancel the preparation signal that still owns it.
+      startup.positionMs = request;
+      startup.revision++;
+      return Promise.resolve();
+    }
     return ordered(() => executeSeek(request));
   }
   async function executeSeek(request: number) {
@@ -890,17 +947,10 @@ export function createLocalPlayer(ports: {
     const at = lifetime;
     const requested = intent;
     const entry = alone?.source ?? active;
-    const duration = store.state.player?.durationMs || Infinity;
-    const target = Math.max(0, Math.min(request, duration - 1));
-    if (!media) {
-      update({ positionMs: target });
-    } else if (media.direct) {
-      audio.seek(target);
-    } else {
-      const playing = store.state.player?.state === 'playing';
-      loadStream(target);
-      if (playing) await audio.play();
-    }
+    const playing = store.state.player?.state === 'playing';
+    const reload = media && !media.direct;
+    positionStream(seekPosition(request));
+    if (reload && playing) await audio.play();
     if (!isIntent(at, requested) || (alone?.source ?? active) !== entry) {
       return;
     }
@@ -987,7 +1037,7 @@ export function createLocalPlayer(ports: {
       true,
       async (owns, combined) => {
         try {
-          if (restart && !live) {
+          if (restart && (!live || !episodeRun)) {
             await ports.progress.mutate(episode, { positionMs: 0 });
             if (!owns()) return;
           }
@@ -997,7 +1047,7 @@ export function createLocalPlayer(ports: {
           return;
         }
         if (!selected || !owns() || live) return;
-        const read = operation = new AbortController();
+        const read = preparation = new AbortController();
         try {
           selection = await ports.progress.prepare(
             selected.episode,
@@ -1008,7 +1058,7 @@ export function createLocalPlayer(ports: {
         } catch (error) {
           if (owns() && !read.signal.aborted) throw error;
         } finally {
-          if (operation === read) operation = undefined;
+          if (preparation === read) preparation = undefined;
         }
       },
     );
@@ -1016,11 +1066,11 @@ export function createLocalPlayer(ports: {
 
   function pageHide(keepalive = true) {
     intent++;
-    ports.progress.close();
+    const progress = ports.progress.close();
     const persistence = election?.held ? persist(true, keepalive) : undefined;
     const stopping = stop(keepalive);
     releaseAudio();
-    return Promise.allSettled([persistence, stopping]).then(() => {});
+    return Promise.allSettled([progress, persistence, stopping]).then(() => {});
   }
   function interruptLive() {
     const at = lifetime;

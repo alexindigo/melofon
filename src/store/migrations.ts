@@ -3,7 +3,11 @@ import { seedMelofonHat, seedShippedHats, seedUiHat } from './hats.ts';
 import { migrateUserNames } from './users.ts';
 import { migrateSettings } from './state.ts';
 import { migrateAdoptedSpeakers } from './speakers.ts';
-import { migrateProgressOwner, migrateQueueReferences } from './playback.ts';
+import {
+  initializeProgressOwnerEntry,
+  migrateProgressOwner,
+  migrateQueueReferences,
+} from './playback.ts';
 import {
   migrateCrossfade,
   migrateEpisodeReferences,
@@ -77,5 +81,6 @@ export async function migrate(q: Queries): Promise<string[]> {
       throw error;
     }
   }
+  await initializeProgressOwnerEntry(q);
   return conflicts;
 }

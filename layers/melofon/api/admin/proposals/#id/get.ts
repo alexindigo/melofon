@@ -10,7 +10,7 @@ export default async function getProposal(
 ) {
   browseQuery(request);
   const proposal = await core(() =>
-    context.app.decisions.get(request.params.id)
+    context.app.decisions.view(request.params.id)
   );
   return {
     proposal: await proposalPayload(proposal, context, ''),

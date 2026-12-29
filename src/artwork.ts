@@ -113,7 +113,7 @@ export interface ArtworkService {
     options?: Pick<Options, 'username'>,
   ): Promise<ArtworkDescription>;
   /** The same descriptions in the same order, for everything one reply shows.
-   * Songs and albums are resolved together, whatever their number. */
+   * Songs, albums and artists are resolved together, whatever their number. */
   describePage(
     refs: readonly ArtworkRef[],
     options?: Pick<Options, 'username'>,
@@ -278,13 +278,21 @@ export function createArtwork(library: Library, options: {
     }
     const asSong = !kind || kind === 'song';
     const asAlbum = !kind || kind === 'album';
+    if (!page && asSong) {
+      const song = await library.songCover(id, maxBytes, reader.file);
+      if (song) {
+        if (song.image !== null) {
+          return { ...song.image, sourceKind: 'embedded' };
+        }
+        return song.albumId === null
+          ? null
+          : await resolve(song.albumId, maxBytes, reader, 'album');
+      }
+      if (kind === 'song') return 'unknown';
+    }
     // The same facts as for a page, never the album with all its songs.
-    const covers = page ?? (asSong || asAlbum
-      ? await library.pageCovers({
-        songs: asSong ? [id] : [],
-        albums: asAlbum ? [id] : [],
-      })
-      : null);
+    const covers = page ??
+      (asAlbum ? await library.pageCovers({ albums: [id] }) : null);
     const song = covers && asSong ? await covers.getSong(id) : null;
     if (covers && song) {
       const own = await covers.embeddedCover(
@@ -336,17 +344,19 @@ export function createArtwork(library: Library, options: {
       );
       return candidate && { ...candidate, sourceKind: 'album-candidate' };
     }
-    if ((!kind || kind === 'artist') && await library.artistById(id) !== null) {
-      const photo = await library.artistPhoto(
-        id,
-        maxBytes,
-        reader.file,
-      );
+    if (!kind || kind === 'artist') {
+      const artists = page ?? await library.pageCovers({ artists: [id] });
+      const artist = await artists.getArtist(id);
+      if (!artist) return 'unknown';
+      const photo = await artists.artistPhoto(id, maxBytes, reader.file);
       if (photo) return { ...photo, sourceKind: 'artist-photo' };
-      const albums = await library.albumsByArtist(id);
-      return albums.length
-        ? await resolve(albums[0].id, maxBytes, reader, 'album')
-        : null;
+      return artist.firstAlbumId === null ? null : await resolve(
+        artist.firstAlbumId,
+        maxBytes,
+        reader,
+        'album',
+        artists,
+      );
     }
     return 'unknown';
   }
@@ -530,18 +540,33 @@ export function createArtwork(library: Library, options: {
       descriptor: await previewed(await describeSource(source, rules)),
     };
   }
-  /** Songs and albums only: their whole chain can be read in sets. */
+  /** Songs, albums and artists: their whole chain can be read in sets. */
   async function describeCovers(
     refs: readonly ArtworkRef[],
   ): Promise<ArtworkDescription[]> {
     const rules = await policy();
-    const songs = refs.filter((ref) => ref.kind === 'song').map((r) => r.id);
-    const albums = refs.filter((ref) => ref.kind === 'album').map((r) => r.id);
-    const covers = await library.pageCovers({ songs, albums });
+    const ids = (kind: ArtworkRef['kind']) =>
+      refs.filter((ref) => ref.kind === kind).map((ref) => ref.id);
+    const albums = ids('album');
+    const covers = await library.pageCovers({
+      songs: ids('song'),
+      albums,
+      artists: ids('artist'),
+    });
     const page = sources.page(rules.maxBytes);
     await page.know('embedded-v1', covers.songPaths());
-    // Only an album which is shown, itself or for a song without its own
-    // picture, is worth a look into its folders.
+    const photos = await covers.artistPhotoPaths();
+    await page.know('image-v1', [...photos.values()].flat());
+    const withoutPhoto = [...photos].flatMap(([id, paths]) =>
+      paths.some((path) => page.hasImage('image-v1', path)) ? [] : [id]
+    );
+    const firstAlbums = await Promise.all(
+      withoutPhoto.map(async (id) =>
+        (await covers.getArtist(id))?.firstAlbumId ?? []
+      ),
+    );
+    // Only an album which is shown, itself or for a song or artist without a
+    // picture of their own, is worth a look into its folders.
     await page.know(
       'image-v1',
       await covers.imagePaths([
@@ -550,6 +575,7 @@ export function createArtwork(library: Library, options: {
           ...covers.albumsOfSongs((path) =>
             !page.hasImage('embedded-v1', path)
           ),
+          ...firstAlbums.flat(),
         ]),
       ]),
     );
@@ -590,7 +616,7 @@ export function createArtwork(library: Library, options: {
     const key = (ref: ArtworkRef) => `${ref.kind}:${ref.id}`;
     const unique = new Map(refs.map((ref) => [key(ref), ref]));
     const covers = [...unique.values()].filter((ref) =>
-      ref.kind === 'song' || ref.kind === 'album'
+      ref.kind === 'song' || ref.kind === 'album' || ref.kind === 'artist'
     );
     const described = new Map<string, ArtworkDescription>();
     if (covers.length) {

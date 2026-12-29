@@ -1,5 +1,4 @@
-// tests/emptyok.test.ts — M3 empty-ok stubs: features melofon is not
-// building (podcasts, chat, shares, album infos) return the
+// tests/emptyok.test.ts: empty catalogs and unsupported features return the
 // correct empty payload, golden-tested in BOTH JSON and XML — never the
 // dispatch fallback's "Not implemented" envelope, never an uncaught 500.
 // getAvatar serves the same placeholder tile as a missing cover.
@@ -20,6 +19,8 @@ import { createRadio } from '../src/radio.ts';
 import { createPodcasts } from '../src/podcasts.ts';
 import { createPlaylists } from '../src/playlists.ts';
 import { createShares } from '../src/shares.ts';
+import { createNotify } from '../src/notify.ts';
+import { createPodcastProgress } from '../src/podcast-progress.ts';
 
 const AUTH = 'u=admin&p=test&v=1.16.1&c=melofon-test';
 
@@ -45,10 +46,12 @@ async function setup() {
   const shares = createShares(store, state, library, createPlaylists(store));
   await state.set('sharing.enabled', 'true');
   const podcasts = await createPodcasts({ store, state, dataDir: dir });
+  const podcastProgress = createPodcastProgress(store, createNotify());
   const bag = {
     state,
     shares,
     podcasts,
+    podcastProgress,
     radio: createRadio(store),
     reference: createReference({
       store,
@@ -69,6 +72,7 @@ async function setup() {
     db,
     app,
     close: async () => {
+      await podcastProgress.close();
       await podcasts.close();
       await db.close();
       await Deno.remove(dir, { recursive: true });

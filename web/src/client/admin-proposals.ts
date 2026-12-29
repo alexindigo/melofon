@@ -1,5 +1,6 @@
 import type {
   Proposal as WireProposal,
+  ProposalFiles,
   PublicationStatus,
   TagField,
 } from '../protocol/admin.ts';
@@ -58,6 +59,30 @@ export function proposalLyrics(proposal: Pick<Proposal, 'kind' | 'details'>) {
   });
 }
 
+/** What became of an accepted cover in the songs themselves. */
+export function coverFilesText(files: ProposalFiles): string {
+  const songs = files.songCount === 1 ? 'song has' : 'songs have';
+  const refused = files.refused.length;
+  return [
+    `${files.changedCount} of ${files.songCount} ${songs} this cover`,
+    ...(refused ? [`${refused} can't be changed`] : []),
+    ...(files.waitingCount ? [`${files.waitingCount} not saved yet`] : []),
+  ].join(', ') + '.';
+}
+
+/** What accepting a cover would leave undone. */
+export function coverForecastText(
+  proposal: Pick<Proposal, 'imageExt' | 'forecast'>,
+): string | null {
+  const { forecast, imageExt } = proposal;
+  if (!forecast?.refused.length) return null;
+  const refused = forecast.refused.length;
+  if (refused === forecast.songCount) {
+    return `This cover can be saved as cover.${imageExt}, but not into the files.`;
+  }
+  return `${refused} of ${forecast.songCount} songs can't be changed. The others get this cover, and it is saved as cover.${imageExt}.`;
+}
+
 /** Servers that lack the proposals right gate proposals on plugins. */
 export function proposalsRight(account: Me | null): ApiRight {
   return hasRight(account, 'admin.proposals')
@@ -66,6 +91,7 @@ export function proposalsRight(account: Me | null): ApiRight {
 }
 export const proposalsFeature = 'proposals' as const;
 const publicationFeature = 'proposal-publication-status';
+export const refusalsFeature = 'proposal-refusals' as const;
 const root = '/admin/proposals';
 
 function proposalImageUrl(proposal: WireProposal, responseUrl: string) {
@@ -115,13 +141,14 @@ export function createAdminProposals(
     signal?: AbortSignal,
   ) {
     const params = new URLSearchParams({ offset: String(offset) });
-    if (openOnly) params.set('state', 'open');
+    if (filter === 'refused') params.set('refused', 'true');
+    else if (openOnly) params.set('state', 'open');
     if (filter === 'covers' || filter === 'photos') {
       params.set('kind', 'cover');
       params.set('entityType', filter === 'covers' ? 'album' : 'artist');
     }
     if (filter === 'lyrics') params.set('kind', 'lyrics');
-    if (filter === 'tags') params.set('kind', 'fields');
+    if (filter === 'tags' || filter === 'refused') params.set('kind', 'fields');
     const { data, url } = await request<
       ApiResponse<'GET /admin/proposals'>
     >(
@@ -142,6 +169,23 @@ export function createAdminProposals(
       ports,
       (signal) => readPage(offset, openOnly, filter, signal),
       (changes) => !!changes.proposals,
+    );
+  }
+
+  /** How many tag fixes are left out of the list because their file can't take
+   * them. The list with the reasons is a filter of its own. */
+  function refusedCount() {
+    return createSettingsRead(
+      ports,
+      async (signal) => {
+        if (!hasFeature(ports.server(), refusalsFeature)) return 0;
+        const { data } = await request<ApiResponse<'GET /admin/proposals'>>(
+          `${root}?refused=true&limit=1`,
+          { signal },
+        );
+        return data.total;
+      },
+      (changes) => !!changes.proposals || !!changes.libraries,
     );
   }
 
@@ -233,5 +277,5 @@ export function createAdminProposals(
       id,
     );
   }
-  return { list, detail, decide, revert, acceptBatch, review };
+  return { list, refusedCount, detail, decide, revert, acceptBatch, review };
 }

@@ -101,7 +101,7 @@ async function boot(dataDir: string, extra: Record<string, string> = {}) {
   return { base, stop };
 }
 
-Deno.test('boot: health is ok and ping reports 1.16.1 with the fixture login', async () => {
+Deno.test('boot: health, login and newest podcasts with no subscriptions or credentials', async () => {
   const data = await Deno.makeTempDir({ prefix: 'melofon-smoke-' });
   const server = await boot(data);
   try {
@@ -110,6 +110,36 @@ Deno.test('boot: health is ok and ping reports 1.16.1 with the fixture login', a
     const ping = await fetch(`${server.base}/rest/ping?${AUTH_QUERY}&f=json`);
     const body = (await ping.json())['subsonic-response'];
     assertEquals([body.status, body.version], ['ok', '1.16.1']);
+    for (const format of ['json', 'xml']) {
+      const newest = await fetch(
+        `${server.base}/rest/getNewestPodcasts?${AUTH_QUERY}&f=${format}`,
+      );
+      assertEquals(newest.status, 200);
+      if (format === 'json') {
+        const empty = (await newest.json())['subsonic-response'];
+        assertEquals([empty.status, empty.newestPodcasts], [
+          'ok',
+          { episode: [] },
+        ]);
+      } else {
+        const text = await newest.text();
+        assert(
+          text.includes('status="ok"') && text.includes('<newestPodcasts/>'),
+          text,
+        );
+      }
+    }
+    for (const credentials of ['', '&u=unknown&p=wrong']) {
+      const anonymous = await fetch(
+        `${server.base}/rest/getNewestPodcasts?v=1.16.1&c=smoke&f=json${credentials}`,
+      );
+      assertEquals(anonymous.status, 200);
+      const rejected = (await anonymous.json())['subsonic-response'];
+      assertEquals([rejected.status, rejected.error.code], [
+        'failed',
+        credentials ? 40 : 10,
+      ]);
+    }
   } finally {
     await server.stop();
     await Deno.remove(data, { recursive: true });

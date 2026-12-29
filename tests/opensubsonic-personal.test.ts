@@ -23,6 +23,8 @@ import { createPlayback } from '../src/playback.ts';
 import { loadLayers } from '../src/layers.ts';
 import { createHatData } from '../src/hat-data.ts';
 import { createState } from '../src/state.ts';
+import { createPodcastProgress } from '../src/podcast-progress.ts';
+import { createNotify } from '../src/notify.ts';
 import { facade } from '../src/facade.ts';
 
 type Envelope = Record<string, unknown> & {
@@ -70,6 +72,7 @@ async function setup(split = false) {
   const library = createLibrary(store);
   const player = createPlayer();
   const nowPlaying = createNowPlaying(store);
+  const podcastProgress = createPodcastProgress(store, createNotify());
   const bag = {
     hatData: createHatData(store, cfg),
     state: createState(store),
@@ -81,6 +84,7 @@ async function setup(split = false) {
     annotation: createAnnotation(store),
     listens: createListens(store),
     bookmarks: createBookmarks(store),
+    podcastProgress,
     playlists: createPlaylists(store),
     nowPlaying,
     player,
@@ -162,6 +166,7 @@ async function setup(split = false) {
     okGet,
     xml,
     close: async () => {
+      await podcastProgress.close();
       await db.close();
       await Deno.remove(dir, { recursive: true });
     },

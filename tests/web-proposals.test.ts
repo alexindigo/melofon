@@ -1,5 +1,7 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import {
+  coverFilesText,
+  coverForecastText,
   createAdminProposals,
   type Proposal,
 } from '../web/src/client/admin-proposals.ts';
@@ -11,7 +13,9 @@ import {
   proposalFields,
   proposalSongHeading,
   reasonText,
+  refusedFixesText,
   tagFix,
+  tagFixCanApply,
   tagFixCanDecide,
   tagFixChoiceLocked,
   tagFixSongLabel,
@@ -21,6 +25,8 @@ import {
 } from '../web/src/client/proposal-fields.ts';
 import {
   formatProposalQuery,
+  offeredProposalFilters,
+  offeredProposalQuery,
   parseProposalQuery,
   proposalDetailRoute,
   proposalFilters,
@@ -369,12 +375,15 @@ Deno.test('Suggestion query round trips through address, including detail and Ba
     await read.refresh();
     read.dispose();
     const params = new URLSearchParams(calls.at(-1)!.path.split('?')[1]);
-    assertEquals(params.get('state'), 'open');
+    const refused = filter.value === 'refused';
+    assertEquals(params.get('refused'), refused ? 'true' : null);
+    // Refused fixes are always open ones.
+    assertEquals(params.get('state'), refused ? null : 'open');
     assertEquals(
       params.get('kind'),
       filter.value === 'all'
         ? null
-        : filter.value === 'tags'
+        : ['tags', 'refused'].includes(filter.value)
         ? 'fields'
         : filter.value === 'lyrics'
         ? 'lyrics'
@@ -865,4 +874,91 @@ Deno.test('Fresh suggestions at a nonzero offset navigate to the first page, nev
   } finally {
     review.dispose();
   }
+});
+
+Deno.test('proposals: a cover says how many songs have it and how many cannot', () => {
+  const song = { songId: 's', title: 'Song', code: 'ape_tag', message: 'No' };
+  const files = {
+    songCount: 12,
+    changedCount: 10,
+    refused: [song, { ...song, songId: 't' }],
+    waitingCount: 0,
+  };
+  assertEquals(
+    coverFilesText(files),
+    "10 of 12 songs have this cover, 2 can't be changed.",
+  );
+  assertEquals(
+    coverFilesText({ ...files, refused: [], waitingCount: 2 }),
+    '10 of 12 songs have this cover, 2 not saved yet.',
+  );
+  assertEquals(
+    coverFilesText({
+      songCount: 1,
+      changedCount: 1,
+      refused: [],
+      waitingCount: 0,
+    }),
+    '1 of 1 song has this cover.',
+  );
+});
+
+Deno.test('proposals: a fix that its file cannot take can only be dismissed', () => {
+  const refused = {
+    ...fix(),
+    refusal: { code: 'ape_tag', message: 'It has an APE tag.' },
+  };
+  assertEquals([tagFixCanApply(refused), tagFixCanDecide(refused)], [
+    false,
+    true,
+  ]);
+  assertEquals(tagFixCanApply(fix()), true);
+  assertEquals(refusedFixesText(1), "1 song has a fix that can't be saved.");
+  assertEquals(
+    refusedFixesText(12),
+    "12 songs have fixes that can't be saved.",
+  );
+  assertEquals(
+    proposalError(new ApiError(409, { code: 'file_refused', message: 'Why' })),
+    'Why',
+  );
+});
+
+Deno.test('proposals: a server that does not tell refused fixes apart shows all of them, under their name', () => {
+  const query = parseProposalQuery(
+    new URLSearchParams('filter=refused&decided=1&offset=50'),
+  );
+  assertEquals(offeredProposalFilters(true), [...proposalFilters]);
+  assertEquals(
+    offeredProposalFilters(false).map(({ value }) => value),
+    ['all', 'covers', 'photos', 'lyrics', 'tags'],
+  );
+  assertEquals(offeredProposalQuery(query, true), query);
+  assertEquals(offeredProposalQuery(query, false), {
+    filter: 'tags',
+    openOnly: false,
+    offset: 0,
+  });
+  const tags = { ...query, filter: 'tags' } as const;
+  assertEquals(offeredProposalQuery(tags, false), tags);
+});
+
+Deno.test('proposals: a cover tells before Accept which songs it cannot reach', () => {
+  const song = { songId: 's', title: 'Song', code: 'ape_tag', message: 'Why' };
+  const text = (songCount: number, refused: number) =>
+    coverForecastText({
+      imageExt: 'png',
+      forecast: { songCount, refused: Array(refused).fill(song) },
+    });
+  assertEquals(
+    text(2, 2),
+    'This cover can be saved as cover.png, but not into the files.',
+  );
+  assertEquals(
+    text(12, 2),
+    "2 of 12 songs can't be changed. The others get this cover, and it is saved as cover.png.",
+  );
+  assertEquals(text(12, 0), null);
+  // Older servers don't tell.
+  assertEquals(coverForecastText({ imageExt: 'png' }), null);
 });

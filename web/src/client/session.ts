@@ -7,6 +7,8 @@ import type { Clock, EventBus } from './events.ts';
 import { createSettingsRead } from './settings-resource.ts';
 import { createState, type StateFactory } from './state.ts';
 
+const SIGN_OUT_FINAL_SAVE_TIMEOUT_MS = 2000;
+
 interface SessionState {
   status: 'booting' | 'signed-out' | 'signed-in' | 'unavailable';
   me: Me | null;
@@ -27,7 +29,7 @@ export function estimateClockOffset(
 export function createSession(ports: {
   api: ApiClient;
   events: Pick<EventBus, 'start' | 'stop' | 'onChanged' | 'onReconnect'>;
-  clock: Pick<Clock, 'now'>;
+  clock: Pick<Clock, 'now' | 'after'>;
   clearPersonal?: () => void;
   beforeSignOut?: () => Promise<void>;
   factory?: StateFactory;
@@ -171,12 +173,29 @@ export function createSession(ports: {
     }
   }
 
+  function joinFinalSave(): Promise<void> {
+    if (!ports.beforeSignOut) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const cancel = ports.clock.after(SIGN_OUT_FINAL_SAVE_TIMEOUT_MS, finish);
+      function finish() {
+        cancel();
+        resolve();
+      }
+      try {
+        // Both outcomes are best effort, including rejection after expiry.
+        ports.beforeSignOut!().then(finish, finish);
+      } catch {
+        finish();
+      }
+    });
+  }
+
   async function signOut(): Promise<void> {
     if (cookieWrite || store.state.status !== 'signed-in') return;
     cookieWrite = true;
     store.update({ isSigningOut: true });
     try {
-      if (ports.beforeSignOut) await ports.beforeSignOut();
+      await joinFinalSave();
       api.advanceGeneration();
       events.stop();
       await api.request('/session', {

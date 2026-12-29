@@ -809,7 +809,7 @@ Deno.test('changedArtwork: only a scan, artwork settings and unnamed covers ask 
   }
 });
 
-Deno.test('artworkPages: songs and albums share pages, everything else stands alone', () => {
+Deno.test('artworkPages: songs, albums and artists share pages, everything else stands alone', () => {
   const refs = (kind: ArtworkRef['kind'], count: number) =>
     Array.from({ length: count }, (_, i) => ({
       kind,
@@ -818,8 +818,9 @@ Deno.test('artworkPages: songs and albums share pages, everything else stands al
     }));
   const all = [
     ...refs('song', 40),
-    ...refs('artist', 2),
-    ...refs('album', 15),
+    ...refs('radio', 2),
+    ...refs('album', 9),
+    ...refs('artist', 6),
   ];
   const pages = artworkPages(all);
   assertEquals(pages.map((page) => page.length), [25, 25, 5, 1, 1]);

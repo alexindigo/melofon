@@ -47,6 +47,7 @@ import {
   AVSEEK_SIZE,
   Codec,
   Decoder,
+  type DecoderOptions,
   Demuxer,
   Encoder,
   FF_ENCODER_AAC,
@@ -60,6 +61,7 @@ import {
   FF_QP2LAMBDA,
   FFmpegError,
   FilterAPI,
+  type FilterOptions,
   Frame,
   Log as FFmpegLog,
   Muxer,
@@ -473,6 +475,45 @@ function audioCodecToken(codecId: number): string | null {
   }
 }
 
+/** Without a number FFmpeg takes one thread per processor core, up to 16, for
+ * every open song or cover. Where threads are limited, the next song then
+ * cannot start one. Sound and single pictures are fast enough with one. */
+const DECODER_THREADS = {
+  audio: 1,
+  picture: 1,
+  /** One per core, up to 16: a film must be decoded faster than it plays. */
+  video: 0,
+};
+
+/** The only way to a decoder here, so that none takes threads by omission. */
+function createDecoder(
+  stream: AvStream,
+  kind: keyof typeof DECODER_THREADS,
+  options: Pick<DecoderOptions, 'resample' | 'signal'> = {},
+): Promise<Decoder> {
+  return Decoder.create(stream, {
+    ...options,
+    context: { threadCount: DECODER_THREADS[kind] },
+  });
+}
+
+/** Sound needs one; scaling a picture is split between two. */
+const FILTER_THREADS = { audio: 1, video: 2 };
+
+/** The only way to a filter graph here, for the same reason. node-av calls
+ * `threads` deprecated, but its successor `graph.nbThreads` has no effect: it
+ * is set after the graph has started one thread per processor core. */
+function createFilter(
+  description: string,
+  kind: keyof typeof FILTER_THREADS,
+  options: Pick<FilterOptions, 'signal'> = {},
+): FilterAPI {
+  return FilterAPI.create(description, {
+    ...options,
+    threads: FILTER_THREADS[kind],
+  });
+}
+
 const EMPTY: Probe = {
   durationMs: null,
   hasVideo: false,
@@ -667,11 +708,8 @@ async function progressiveAudioSurvives(
   const audio = input.audio();
   if (!video || !audio) return false;
   await progressiveVideoStart(input, video, start);
-  using decoder = await Decoder.create(audio, { signal });
-  using filter = FilterAPI.create(filterExpression, {
-    signal,
-    graph: { nbThreads: 1 },
-  });
+  using decoder = await createDecoder(audio, 'audio', { signal });
+  using filter = createFilter(filterExpression, 'audio', { signal });
   const tracks = new Map([[audio.index, { decoder, filter }]]);
   // A single surviving frame is sufficient; iterator return frees it and
   // stops reading. If none survives, progressiveFrames drains both stages.
@@ -727,7 +765,7 @@ async function muxProgressiveFrames(
 function pcmDecoder(input: Demuxer, signal?: AbortSignal): Promise<Decoder> {
   const audio = input.audio();
   if (!audio) throw new Error('Media input has no audio');
-  return Decoder.create(audio, {
+  return createDecoder(audio, 'audio', {
     signal,
     resample: {
       sampleRate: PCM_RATE,
@@ -950,9 +988,15 @@ async function encodeImage(
       format === 'png' ? FF_ENCODER_PNG : FF_ENCODER_MJPEG,
     )!,
     {
-      context: format === 'jpeg'
-        ? { flags: AV_CODEC_FLAG_QSCALE, globalQuality: qscale * FF_QP2LAMBDA }
-        : {},
+      context: {
+        threadCount: 1, // else one per processor core, for a single picture
+        ...(format === 'jpeg'
+          ? {
+            flags: AV_CODEC_FLAG_QSCALE,
+            globalQuality: qscale * FF_QP2LAMBDA,
+          }
+          : {}),
+      },
     },
   );
   const chunks: Buffer[] = [];
@@ -1000,7 +1044,7 @@ export async function imagePixels(
   await using input = await Demuxer.open(Buffer.from(bytes));
   const stream = input.video();
   if (!stream) throw new Error('Image has no video stream');
-  await using decoder = await Decoder.create(stream);
+  await using decoder = await createDecoder(stream, 'picture');
   for await (const frame of decoder.frames(input.packets(stream.index))) {
     if (!frame) continue;
     try {
@@ -1035,7 +1079,7 @@ export async function resizeImage(
   await using input = await Demuxer.open(Buffer.from(bytes));
   const stream = input.video();
   if (!stream) throw new Error('Image has no video stream');
-  await using decoder = await Decoder.create(stream);
+  await using decoder = await createDecoder(stream, 'picture');
   for await (const frame of decoder.frames(input.packets(stream.index))) {
     if (!frame) continue;
     try {
@@ -1066,7 +1110,7 @@ export async function playlistImage(
         await using input = await Demuxer.open(Buffer.from(bytes));
         const stream = input.video();
         if (!stream) continue;
-        await using decoder = await Decoder.create(stream);
+        await using decoder = await createDecoder(stream, 'picture');
         for await (const frame of decoder.frames(input.packets(stream.index))) {
           if (!frame) continue;
           try {
@@ -1147,7 +1191,7 @@ export async function animatedImage(
   await using input = await Demuxer.open(Buffer.from(bytes));
   const stream = input.video();
   if (!stream) throw new Error('No GIF stream');
-  await using decoder = await Decoder.create(stream);
+  await using decoder = await createDecoder(stream, 'picture');
   await using encoder = await Encoder.create(codec, {
     options: { quality },
     autoFormat: true,
@@ -1448,8 +1492,10 @@ export function createMedia(
         );
       }
       const forceKeyFrame = plannedHlsFrame(plan?.cuts, config.segmentSeconds);
-      using vd = encode ? await Decoder.create(video) : undefined;
-      using ad = encode && audio ? await Decoder.create(audio) : undefined;
+      using vd = encode ? await createDecoder(video, 'video') : undefined;
+      using ad = encode && audio
+        ? await createDecoder(audio, 'audio')
+        : undefined;
       using ve = encode
         ? await Encoder.create(FF_ENCODER_LIBX264, {
           context: {
@@ -2049,7 +2095,7 @@ export function createMedia(
           );
           trimStart = Number(target) * audio.timeBase.num / audio.timeBase.den;
         }
-        decoder = await Decoder.create(audio);
+        decoder = await createDecoder(audio, 'audio');
         // autoResample: decoded frames arrive in whatever rate/format/layout
         // the source carries; the encoder converts to what the codec accepts
         // (ffmpeg's implicit aresample). context.bitRate = the clamped value.
@@ -2151,7 +2197,7 @@ export function createMedia(
             : []),
         ];
         const filter = filters.length
-          ? FilterAPI.create(filters.join(','))
+          ? createFilter(filters.join(','), 'audio')
           : undefined;
         try {
           // NB: pipeline owns addStream on the muxer — adding one ourselves
@@ -2251,16 +2297,13 @@ export function createMedia(
         const target = await progressiveVideoStart(input, video, start);
         const audio = input.audio();
         const filters = progressiveVideoFilters(dimensions, target, start > 0);
-        using videoDecoder = await Decoder.create(video, { signal });
-        using videoFilter = FilterAPI.create(filters.video, {
-          signal,
-          graph: { nbThreads: 2 },
-        });
+        using videoDecoder = await createDecoder(video, 'video', { signal });
+        using videoFilter = createFilter(filters.video, 'video', { signal });
         using audioDecoder = audio
-          ? await Decoder.create(audio, { signal })
+          ? await createDecoder(audio, 'audio', { signal })
           : undefined;
         using audioFilter = audio
-          ? FilterAPI.create(filters.audio, { signal, graph: { nbThreads: 1 } })
+          ? createFilter(filters.audio, 'audio', { signal })
           : undefined;
         const inputs = new Map<number, ProgressiveInputTrack>([
           [video.index, { decoder: videoDecoder, filter: videoFilter }],

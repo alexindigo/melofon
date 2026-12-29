@@ -574,7 +574,7 @@ Deno.test('Web session: boot, cookie sign-in/out, current-account invalidation, 
   const session = createSession({
     api,
     events: f.bus,
-    clock: { now: () => now },
+    clock: { now: () => now, after: f.clock.after },
     clearPersonal() {
       clears++;
     },

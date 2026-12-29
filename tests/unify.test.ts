@@ -24,6 +24,7 @@ import { eventually } from './helpers/lookup.ts';
 import { vorbisVendor } from './helpers/vorbis-vendor.ts';
 import { olderMp3 } from './helpers/text-tags.ts';
 import { lyricsCollectionHash } from '../src/lyrics.ts';
+import { oldTagFile } from './helpers/old-tags.ts';
 
 const MP3 =
   'tests/fixtures/library/Fixture Artist/Fixture Album/01 - First Song.mp3';
@@ -907,3 +908,53 @@ for (const damage of ['audio', 'tags', 'id3v1']) {
     });
   });
 }
+
+Deno.test('unify: lyrics for a file that would lose tags fail at once with the reason', async () => {
+  const { extension, bytes } = await oldTagFile('ape');
+  await setup(async ({ store, root, dir, albumId }) => {
+    const song = (await store.catalog.getAlbum(albumId))!.songs[0];
+    const entries = [{
+      language: 'eng',
+      synced: false as const,
+      lines: [{ text: 'Chosen words' }],
+    }];
+    const [{ id }] = await store.candidates.addCandidates([{
+      entityType: 'song',
+      entityId: song.id,
+      kind: 'lyrics',
+      source: 'fixture',
+      confidence: 'strong',
+      imageHash: await lyricsCollectionHash(entries),
+      imageExt: 'lyrics',
+      libraryId: song.libraryId,
+      origin: 'fixture',
+      details: { lyrics: { entries } },
+    }]);
+    await createDecisions(store).accept(id);
+    const runner = await start(store, dir);
+    try {
+      const read = async () =>
+        (await store.candidates.proposal(id))!.publication;
+      await eventually(async () =>
+        (await read()).state === 'failed' || (await stats(store)).waiting > 0
+      );
+      assertEquals([(await read()).state, (await read()).attempts], [
+        'failed',
+        1,
+      ]);
+      assertEquals(
+        (await read()).error?.message,
+        'The file was not changed. It has an APE tag that saving would alter.',
+      );
+      assertEquals(
+        await Deno.readFile(`${root}/Album/song.${extension}`),
+        new Uint8Array(bytes),
+      );
+    } finally {
+      await runner.close();
+    }
+  }, async (root) => {
+    await Deno.mkdir(`${root}/Album`);
+    await Deno.writeFile(`${root}/Album/song.${extension}`, bytes);
+  });
+});

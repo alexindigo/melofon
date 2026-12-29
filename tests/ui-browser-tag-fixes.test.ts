@@ -165,6 +165,12 @@ for (
       order: [4, 2, 0, 5, 1, 3],
       name: 'varied encoding-first',
     },
+    {
+      variant: 'varied',
+      order: [4, 2, 0, 5, 1, 3],
+      name: 'varied encoding-first reconciliation after selection',
+      reconciliationOrder: 'before-batch',
+    },
   ]
 ) {
   const { variant } = scenario;
@@ -185,6 +191,31 @@ for (
     let store!: Awaited<ReturnType<typeof openStore>>;
     const held = new Map<string, PromiseWithResolvers<void>>();
     const failing = new Set<string>();
+    const scanEntered = Promise.withResolvers<void>();
+    const scanRelease = Promise.withResolvers<void>();
+    let holdScan = false;
+    function armFollowupScan() {
+      holdScan = true;
+    }
+    async function waitForFollowupScanEntry() {
+      await waitForBrowser(
+        'publication follow-up scan held',
+        scanEntered.promise,
+      );
+    }
+    function releaseFollowupScan() {
+      holdScan = false;
+      scanRelease.resolve();
+    }
+    async function holdFollowupScan() {
+      if (!holdScan) return;
+      scanEntered.resolve();
+      await waitForBrowser(
+        'release publication follow-up scan',
+        scanRelease.promise,
+        60_000,
+      );
+    }
     async function step(name: string, run: () => Promise<void>) {
       const passed = await t.step(name, run);
       if (!passed && browser) {
@@ -292,6 +323,14 @@ for (
           store = await openStore(...args);
           return {
             ...store,
+            catalog: {
+              ...store.catalog,
+              async scanFilesSnapshot(...args) {
+                // Hold before the store acquires its database slot.
+                await holdFollowupScan();
+                return await store.catalog.scanFilesSnapshot(...args);
+              },
+            },
             candidates: {
               ...store.candidates,
               async stageFieldPublication(...args) {
@@ -587,47 +626,106 @@ for (
           await see(web, `${row(0)} [role=alert]`, 'left alone');
           assertEquals(await Deno.readFile(`${source}/0.mp3`), changed);
           await writeTags(`${source}/0.mp3`, { text: { title: [titles[0]] } });
+          // Undone proves publication, not completion of its follow-up scan.
+          armFollowupScan();
           await web.click(`${row(0)} button`, 'Undo');
           await see(web, `${row(0)} [role=status]`, 'Undone');
           assertEquals(await readTextTags(`${source}/0.mp3`), originals[0]);
         },
       );
       await step(
-        'batch applies independent rows and keeps one failed row selected with its reason',
+        scenario.reconciliationOrder === 'before-batch'
+          ? 'reconciliation withdraws a selected stale row before the remaining batch applies'
+          : 'batch applies independent rows and keeps one failed row selected with its reason',
         async () => {
-          await writeTags(`${source}/2.mp3`, {
-            text: { title: ['Changed outside Melofon'] },
-          });
-          await web.click(`${row(1)} input[aria-label="Select tag fix"]`);
-          await see(web, '.proposal-batch-actions', 'Apply 1 fix');
-          assertEquals(
-            await web.evaluate(
-              `document.querySelector('.proposal-batch-actions button').textContent.trim()`,
-            ),
-            'Apply 1 fix',
-          );
-          await web.click(`${row(2)} input[aria-label="Select tag fix"]`);
-          await web.click('.proposal-batch-actions button', 'Apply 2 fixes');
-          await see(web, `${row(1)} [role=status]`, 'Applied');
-          await see(web, `${row(2)} [role=alert]`, 'left alone');
-          assertEquals(
-            await web.evaluate(
-              `document.querySelector('${row(2)} input').checked`,
-            ),
-            true,
-          );
-          assertEquals(
-            await web.evaluate(
-              `document.querySelector('${row(1)} input').checked`,
-            ),
-            false,
-          );
-          assertEquals((await readTextTags(`${source}/1.mp3`)).title, [
-            titles[1],
-          ]);
-          assertEquals((await readTextTags(`${source}/2.mp3`)).title, [
-            'Changed outside Melofon',
-          ]);
+          try {
+            await waitForFollowupScanEntry();
+            await writeTags(`${source}/2.mp3`, {
+              text: { title: ['Changed outside Melofon'] },
+            });
+            const changedBytes = await Deno.readFile(`${source}/2.mp3`);
+            const changedTags = await readTextTags(`${source}/2.mp3`);
+            await web.click(`${row(1)} input[aria-label="Select tag fix"]`);
+            await see(web, '.proposal-batch-actions', 'Apply 1 fix');
+            assertEquals(
+              await web.evaluate(
+                `document.querySelector('.proposal-batch-actions button').textContent.trim()`,
+              ),
+              'Apply 1 fix',
+            );
+            await web.click(`${row(2)} input[aria-label="Select tag fix"]`);
+            if (scenario.reconciliationOrder === 'before-batch') {
+              await see(web, '.proposal-batch-actions', 'Apply 2 fixes');
+              assertEquals(
+                await web.evaluate(
+                  `document.querySelector('${row(2)} input').checked`,
+                ),
+                true,
+              );
+              releaseFollowupScan();
+              await see(
+                web,
+                `${row(2)} [role=status]`,
+                'Suggestion no longer available',
+              );
+              assertEquals(
+                await web.evaluate(`({
+                  checked: document.querySelector('${row(2)} input').checked,
+                  disabled: document.querySelector('${row(2)} input').disabled,
+                  remainingSelected: document.querySelector('${
+                  row(1)
+                } input').checked,
+                  apply: [...document.querySelectorAll('.proposal-batch-actions button')]
+                    .map(el => el.textContent.trim()).filter(label => label.startsWith('Apply ')),
+                })`),
+                {
+                  checked: false,
+                  disabled: true,
+                  remainingSelected: true,
+                  apply: ['Apply 1 fix'],
+                },
+              );
+              await web.click('.proposal-batch-actions button', 'Apply 1 fix');
+              await see(web, `${row(1)} [role=status]`, 'Applied');
+              await see(
+                web,
+                `${row(2)} [role=status]`,
+                'Suggestion no longer available',
+              );
+              assertEquals(
+                await Deno.readFile(`${source}/2.mp3`),
+                changedBytes,
+              );
+              assertEquals(await readTextTags(`${source}/2.mp3`), changedTags);
+            } else {
+              await web.click(
+                '.proposal-batch-actions button',
+                'Apply 2 fixes',
+              );
+              await see(web, `${row(1)} [role=status]`, 'Applied');
+              await see(web, `${row(2)} [role=alert]`, 'left alone');
+              assertEquals(
+                await web.evaluate(
+                  `document.querySelector('${row(2)} input').checked`,
+                ),
+                true,
+              );
+            }
+            assertEquals(
+              await web.evaluate(
+                `document.querySelector('${row(1)} input').checked`,
+              ),
+              false,
+            );
+            assertEquals((await readTextTags(`${source}/1.mp3`)).title, [
+              titles[1],
+            ]);
+            assertEquals((await readTextTags(`${source}/2.mp3`)).title, [
+              'Changed outside Melofon',
+            ]);
+          } finally {
+            releaseFollowupScan();
+          }
         },
       );
       await step(
@@ -769,6 +867,7 @@ for (
         );
       }
     } finally {
+      releaseFollowupScan();
       for (const gate of held.values()) gate.resolve();
       await cleanupBrowserFixture(
         root,

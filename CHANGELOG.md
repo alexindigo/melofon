@@ -1,5 +1,61 @@
 # Changelog
 
+## [0.5.9] - 2026-12-29
+
+**Upgrade if you listen to podcasts, or if Melofon stops reacting while a disk is asleep or busy.** Coming from v0.3.0 to v0.5.5, also read the [0.5.6 notes](https://github.com/alexindigo/melofon/releases/tag/v0.5.6) first.
+
+### Your place in podcasts (#143, #145, #157, #158, #161, #162)
+
+- Melofon remembers for each person where they stopped in an episode and what they have played: on speakers, in the web app and in apps that speak OpenSubsonic. Play continues there, on every device.
+- The episode list shows how much is left. The menu of an episode has "Start over", "Mark as played" and "Mark as not played".
+- When the queue goes on by itself, or somebody else presses Next, the place stays with the person who started the episode. Whoever chooses the episode themselves starts at their own place.
+- For OpenSubsonic apps, places travel through bookmarks and playback reports. Removing a bookmark marks the episode as played. The calls of Tempus, DSub and Ultrasonic are tested after their source code, not on a phone yet.
+- For apps: advertised as `podcast-progress`.
+
+### The buttons work while a disk is stuck (#144, #147, #148, #151)
+
+- A sleeping or busy disk can hold up a write for many seconds. Pause, Play, Next, seeking, volume, speakers, the player page and the queue no longer wait for it.
+- Play was refused with "The selected output is not available" if the disk needed more than 5 seconds. Melofon now uses the speaker at once and saves afterwards.
+- The health address always answers. A slow disk no longer counts as an error, so Docker doesn't restart a server that is still playing. A save that has failed still does.
+- After Pause or Stop, the position shown is exactly the one that is saved.
+
+### Reliability (#155, #163)
+
+- The server could end without a message when a song started and the system limits threads, for example in a container. A song, app or browser stream, or cover now takes one thread instead of up to 41.
+- If a speaker refused the connection, for example because it was switched off, the AirPlay library read memory it had already freed.
+- If the AirPlay library ends the server, the server log now says why.
+- An expired sign-in that could not be deleted is deleted later. Before, it could work again after a restart with idle expiry switched off.
+
+### Web app (#145, #148, #158, #159)
+
+- Next, Previous and seeking are no longer lost while a song or episode is still loading.
+- Clicks on a speaker or a podcast are no longer lost while the list loads.
+- A replaced cover, and a podcast's new cover, reach open pages by themselves.
+
+### Faster artist lists (#152)
+
+- A page of 24 artists needs 30 instead of 377 database queries. In our test it took 62 instead of 494 ms.
+
+### Going back to an older version
+
+- You can go back to v0.5.8 with the same data. It doesn't show or save places in podcasts; after upgrading again they are as they were before.
+- v0.5.7 and older can't read a saved queue that contains podcast episodes. Remove the episodes from all queues before you go back.
+
+### Known limits
+
+- While a disk holds up a write, these still wait for it: adding to a queue, browsing and searching, starting a stream in an app or in the browser, a new sign-in, and the overview of all players.
+- If you limit processes or threads (`--pids-limit`), allow at least 512. If the system refuses a thread, the audio library still ends the server without a message.
+- Memory grows with use, in a library below Melofon, no faster than in v0.5.8. A test household with constant activity went from 380 MB to 1 GB in 3 hours. A restart frees it.
+- If a damaged music file makes the tag reader loop forever, the scan skips it after 30 seconds, but one processor core stays busy until the next restart. We don't know of such a file.
+- Changing what plays next in the last 4 to 6 seconds of a song can cause about 2.5 seconds of silence, because the next song was already sent to the speakers.
+- An app that loaded a playlist while a song was missing, and replaces it after the song is back, still removes that song. This affects OpenSubsonic apps.
+- After a library change, the collage of a playlist can lack its blurred preview until the next scan. The cover itself is always shown.
+- MP3 files with APEv2 or ID3v2.2 tags can't be changed yet. Suggested fixes for them are refused and the files stay as they are.
+- If a speaker change or queue edit cancels a Next that is still loading, playback stops after the tracks already prepared. Play continues from the next track.
+- A podcast host that keeps sending very small amounts of data can hold up other episode downloads until the size limit is reached or the episode is deleted.
+
+[Full changes since 0.5.8](https://github.com/alexindigo/melofon/compare/v0.5.8...v0.5.9)
+
 ## [0.5.8] - 2026-12-27
 
 **Upgrade if Melofon is slow to come back after a restart, or stops answering during a library scan.** Coming from v0.3.0 to v0.5.5, also read the [0.5.6 notes](https://github.com/alexindigo/melofon/releases/tag/v0.5.6) first.

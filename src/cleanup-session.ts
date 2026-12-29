@@ -26,6 +26,7 @@ import { createOperationScope } from './operations.ts';
 import { ownResponseBody } from './response-body.ts';
 import { scannerSupportsMedia } from './scan.ts';
 import type { State } from './state.ts';
+import { tagRefusalText, TagWriteRefusedError } from './tag-refusal.ts';
 import { readTextTags, writeTags } from './tags.ts';
 
 type CleanupCode =
@@ -212,10 +213,13 @@ function cleanupClosed() {
   return new CleanupSessionError('closed', 'File cleanup is closed');
 }
 
-function cleanupRefused(reason: RefusalReason) {
+function cleanupRefused(
+  reason: RefusalReason,
+  message = 'The song cannot be cleaned',
+) {
   return new CleanupSessionError(
     'cleanup_refused',
-    'The song cannot be cleaned',
+    message,
     undefined,
     reason,
   );
@@ -389,7 +393,12 @@ export async function createCleanupFiles(options: {
       }, signal);
     } catch (error) {
       if (signal.aborted || error instanceof CleanupSessionError) throw error;
-      throw cleanupStorageError(error) ?? cleanupRefused('writer_refused');
+      throw cleanupStorageError(error) ?? cleanupRefused(
+        'writer_refused',
+        error instanceof TagWriteRefusedError
+          ? tagRefusalText(error.reason)
+          : undefined,
+      );
     }
   }
 

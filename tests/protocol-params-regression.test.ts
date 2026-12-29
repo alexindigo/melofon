@@ -27,6 +27,7 @@ import { createShares } from '../src/shares.ts';
 import { createPublicAddress } from '../src/public-address.ts';
 import { hlsSegmentSignal } from '../src/hls-cache.ts';
 import { createBookmarks } from '../src/bookmarks.ts';
+import { createPodcastProgress } from '../src/podcast-progress.ts';
 import { createClientQueue } from '../src/clientqueue.ts';
 import { createListens } from '../src/listens.ts';
 import { createNowPlaying } from '../src/nowplaying.ts';
@@ -247,6 +248,7 @@ async function setup() {
   const sessionTime = Date.now();
   const nowPlaying = createNowPlaying(store, { now: () => sessionTime });
   const notify = createNotify();
+  const podcastProgress = createPodcastProgress(store, notify);
   const player = createPlayer();
   const playback = createPlayback({ player, library, nowPlaying, cfg, notify });
   const outputs = createOutputs({ notify });
@@ -301,6 +303,7 @@ async function setup() {
       },
     },
     bookmarks,
+    podcastProgress,
     clientQueue,
     listens: createListens(store),
     nowPlaying,
@@ -407,6 +410,7 @@ async function setup() {
     calls,
     recordSearchOnly: () => recordSearchOnly = true,
     close: async () => {
+      await podcastProgress.close();
       playback.close();
       await db.close();
       await Deno.remove(dir, { recursive: true });

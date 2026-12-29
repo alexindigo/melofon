@@ -17,6 +17,7 @@ Deno.test('language edits accept a tag or an explicit reset', () => {
 import { createApiClient } from '../web/src/client/api.ts';
 import { createBookmarks } from '../web/src/client/bookmarks.ts';
 import type { Invalidations } from '../web/src/client/events.ts';
+import { playbackClock } from './helpers/local-playback.ts';
 import { createRouter } from '../web/src/client/router.ts';
 import { createSession } from '../web/src/client/session.ts';
 import {
@@ -79,7 +80,7 @@ function fixture() {
       return () => reconnected.delete(listener);
     },
   };
-  const session = createSession({ api, events, clock: { now: () => 0 } });
+  const session = createSession({ api, events, clock: playbackClock() });
   return {
     api,
     events,

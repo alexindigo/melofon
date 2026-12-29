@@ -66,6 +66,13 @@ export async function migrateProgressOwner(q: Queries): Promise<void> {
   );
 }
 
+/** Initialize unreleased owner schemas too, without inferring an old binding. */
+export async function initializeProgressOwnerEntry(q: Queries): Promise<void> {
+  await q.run(
+    'ALTER TABLE player_state ADD COLUMN IF NOT EXISTS owner_entry_id BIGINT',
+  );
+}
+
 export async function savePlayerState(
   q: Queries,
   playerId: number,
@@ -81,7 +88,7 @@ export async function savePlayerState(
   }
   await q.run(
     `INSERT INTO player_state (player_id, state, current_index, position_ms,
-       repeat, shuffle, consume, random_upcoming, shuffle_history, shuffle_history_cursor, owner_user_id, updated_at)
+       repeat, shuffle, consume, random_upcoming, shuffle_history, shuffle_history_cursor, owner_user_id, owner_entry_id, updated_at)
      VALUES (${playerId}, ${esc(snapshot.state)},
        ${
       snapshot.currentIndex === null
@@ -94,6 +101,11 @@ export async function savePlayerState(
       encodePicks(snapshot.shuffleHistory)
     }, ${cursor ?? 'NULL'}, ${
       snapshot.ownerUserId == null ? 'NULL' : esc(snapshot.ownerUserId)
+    }, ${
+      snapshot.ownerUserId == null || snapshot.currentIndex === null
+        ? 'NULL'
+        : `(SELECT entry_id FROM server_queue WHERE player_id = ${playerId}
+            AND pos = ${Math.trunc(snapshot.currentIndex)})`
     }, now())
      ON CONFLICT (player_id) DO UPDATE SET
        state = excluded.state, current_index = excluded.current_index,
@@ -102,7 +114,8 @@ export async function savePlayerState(
         random_upcoming = excluded.random_upcoming,
         shuffle_history = excluded.shuffle_history,
          shuffle_history_cursor = excluded.shuffle_history_cursor,
-         owner_user_id = excluded.owner_user_id,
+          owner_user_id = excluded.owner_user_id,
+          owner_entry_id = excluded.owner_entry_id,
        updated_at = excluded.updated_at`,
   );
 }
@@ -271,7 +284,13 @@ export function createPlaybackStore(
           owner_user_id: string | null;
           updated_ms: number | null;
         }>(
-          `SELECT state, current_index, position_ms, repeat, shuffle, consume, random_upcoming, shuffle_history, shuffle_history_cursor, owner_user_id,
+          `SELECT state, current_index, position_ms, repeat, shuffle, consume, random_upcoming, shuffle_history, shuffle_history_cursor,
+                CASE WHEN EXISTS (
+                  SELECT 1 FROM server_queue q
+                  WHERE q.player_id = player_state.player_id
+                    AND q.pos = player_state.current_index
+                    AND q.entry_id = player_state.owner_entry_id
+                ) THEN owner_user_id ELSE NULL END AS owner_user_id,
                 epoch_ms(updated_at)::BIGINT AS updated_ms
          FROM player_state WHERE player_id = ${playerId}`,
         );

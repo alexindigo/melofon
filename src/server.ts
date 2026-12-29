@@ -7,6 +7,8 @@ import { pathfinder } from '@pathfinder/pathfinder';
 import { loadConfig } from './config.ts';
 import { openStore } from './store/index.ts';
 import { seedFirstUser } from './users.ts';
+import { createProposalCheck } from './proposal-check.ts';
+import { createSaveCheck } from './save-check.ts';
 import { createScan } from './scan.ts';
 import { createAuthentication } from './authentication.ts';
 import { createLibraries } from './libraries.ts';
@@ -27,6 +29,7 @@ import { createPlaybackSource } from './playback-source.ts';
 import { createShares } from './shares.ts';
 import { createPodcasts } from './podcasts.ts';
 import { createPodcastProgress } from './podcast-progress.ts';
+import { createPodcastReports } from './podcast-reports.ts';
 import { createNetwork } from './lookups/net.ts';
 import { createClientQueue } from './clientqueue.ts';
 import { createBookmarks } from './bookmarks.ts';
@@ -222,13 +225,24 @@ async function startServerRuntime(
     releaseCredentials: credentials.release,
   });
   await outputs.ready();
+  // Tries on private copies whether a file can take what is suggested for it.
+  const saveCheck = createSaveCheck({ store, dataDir: cfg.dataDir });
+  await saveCheck.start();
   const scan = createScan(store, media, {
+    saveCheck,
     notify,
     lyrics,
     state,
     last: await store.scan.last(),
   });
   own('scan', () => scan.close(), 10, scan.cancel);
+  const proposalCheck = createProposalCheck({ store, saveCheck, notify });
+  own(
+    'proposal check',
+    () => proposalCheck.close(),
+    10,
+    proposalCheck.cancel,
+  );
   const libraries = createLibraries(store, {
     dataDir: cfg.dataDir,
     scan,
@@ -338,6 +352,13 @@ async function startServerRuntime(
     getEpisode: podcasts.queueFacts,
   });
   const nowPlaying = createNowPlaying(store, { state });
+  const podcastReports = createPodcastReports({
+    progress: podcastProgress,
+    sessions: authentication.sessions,
+    notify,
+    state,
+  });
+  own('podcast reports', () => podcastReports.close(), 20, 'finishes');
   const speakers = createSpeakers({
     outputs,
     state,
@@ -551,7 +572,11 @@ async function startServerRuntime(
       : {}),
     settings,
     plugins: createPlugins(store, lookups, settings),
-    decisions: createDecisions(store, { dataDir: cfg.dataDir, notify }),
+    decisions: createDecisions(store, {
+      dataDir: cfg.dataDir,
+      notify,
+      check: proposalCheck,
+    }),
     preferences: createPreferences(store, state, notify),
     hats: createHatServices(store, () => hats!),
     hatData,
@@ -591,6 +616,7 @@ async function startServerRuntime(
     clientQueue: createClientQueue(store, notify),
     podcastProgress,
     bookmarks: createBookmarks(store, notify),
+    podcastReports,
     nowPlaying,
     playback,
     players,

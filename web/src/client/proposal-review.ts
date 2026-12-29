@@ -9,7 +9,7 @@ import {
   proposalFieldChecked,
   proposalFields,
   tagFix,
-  tagFixCanDecide,
+  tagFixCanApply,
   tagFixChoiceLocked,
 } from './proposal-fields.ts';
 import type { ProposalFilter, ProposalQuery } from './proposal-query.ts';
@@ -237,7 +237,7 @@ export function createProposalReview(
     return (resource.state.data?.ids ?? []).filter((id) => {
       const proposal = resource.state.data!.rows[id].proposal;
       return !resource.state.data!.rows[id].unavailable && enabled() &&
-        tagFix(proposal) && tagFixCanDecide(proposal) &&
+        tagFix(proposal) && tagFixCanApply(proposal) &&
         proposalFields(proposal).length > 0;
     });
   }

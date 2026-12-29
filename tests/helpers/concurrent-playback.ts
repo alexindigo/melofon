@@ -139,6 +139,7 @@ export async function concurrentFixture(
     /** Hold a source's completion from the players: their cursor stays on it. */
     completionPublication?(): Promise<void>;
     hats?: NonNullable<Parameters<typeof apiFixture>[0]>['hats'];
+    allLayers?: boolean;
     /** More real services for this graph, e.g. podcasts with their sources. */
     services?(
       fixture: { store: Store; state: State; notify: Notify },
@@ -210,6 +211,7 @@ export async function concurrentFixture(
     const f = await apiFixture({
       storeDir: `${dir}/db`,
       hats: hooks.hats,
+      allLayers: hooks.allLayers,
       services: async (f) => {
         assert(f.notify);
         const libraries = createLibraries(f.store);

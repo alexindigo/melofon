@@ -839,6 +839,20 @@ async function verifyLocalPlayback(
       source: `{
         const fetchOriginal = window.fetch.bind(window);
         window.streamRanges = [];
+        window.startupAudioStarts = [];
+        window.mediaSessionHandlers = new Map();
+        const registerAction = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
+        navigator.mediaSession.setActionHandler = (name, callback) => {
+          window.mediaSessionHandlers.set(name, callback);
+          return registerAction(name, callback);
+        };
+        document.addEventListener('playing', event => {
+          if (event.target instanceof HTMLAudioElement) {
+            window.startupAudioStarts.push({
+              source:event.target.currentSrc, position:event.target.currentTime
+            });
+          }
+        }, true);
         window.fetch = async (input, init) => {
           const url = new URL(input instanceof Request ? input.url : input, location.href);
           if (!url.pathname.startsWith(${
@@ -850,8 +864,9 @@ async function verifyLocalPlayback(
             window.holdStreamHead = false;
             init.signal.throwIfAborted();
             await (${browserHold})('abort of local playback stream HEAD',
-              new Promise((_resolve, reject) => {
+              new Promise((resolve, reject) => {
                 window.streamHeadPending = true;
+                window.releaseStreamHead = resolve;
                 init.signal.addEventListener('abort', () => {
                   window.streamHeadAborted = true;
                   reject(init.signal.reason);
@@ -875,10 +890,33 @@ async function verifyLocalPlayback(
     await text(browser, grid, albumTitle);
     assertEquals(await browser.evaluate('isSecureContext'), false);
     await selectLocal(browser);
+    await browser.evaluate('window.holdStreamHead = true');
     await click(browser, opener);
     await menuAction(browser, 'Play now (replaces queue)');
     await text(browser, '.playback-title', firstSong);
-    await browser.poll(`${audio}.currentTime > 0 && !${audio}.paused`);
+    await browser.poll(
+      `window.streamHeadPending && !!window.mediaSessionHandlers.get('seekto')`,
+    );
+    await browser.evaluate(`(() => {
+      const seek = window.mediaSessionHandlers.get('seekto');
+      seek({action:'seekto',seekTime:12.75});
+      seek({action:'seekto',seekTime:23.75});
+      window.releaseStreamHead();
+    })()`);
+    await browser.poll(
+      `${audio}.currentTime > 0 && !${audio}.paused && window.startupAudioStarts.length > 0`,
+    );
+    assertEquals(
+      await browser.evaluate(`(() => {
+        const first=window.startupAudioStarts[0];
+        if (!first || window.streamHeadAborted) return false;
+        const source=new URL(first.source);
+        const position=first.position*1000 + +(source.searchParams.get('startMs') ?? 0);
+        return position >= ${transcode ? 23000 : 23750} && position < 25000 &&
+          source.pathname.startsWith(${q(`${base}/songs/`)});
+      })()`),
+      true,
+    );
     assertEquals(await browser.evaluate('window.streamRanges'), [
       transcode ? 'none' : 'bytes',
     ]);
