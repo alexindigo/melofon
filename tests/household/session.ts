@@ -30,7 +30,12 @@ import {
 import { createHouseholdPodcasts } from './podcasts.ts';
 import { podcastLosses } from './podcast-checks.ts';
 import { createPlaceWatch, type PlaceReading } from './place-watch.ts';
-import { ActionFailure, actionProblem, expectedRefusal } from './lifecycle.ts';
+import {
+  ActionFailure,
+  actionProblem,
+  expectedRefusal,
+  restartReadFailure,
+} from './lifecycle.ts';
 
 function option(name: string, fallback: string) {
   const prefix = `--${name}=`;
@@ -55,6 +60,7 @@ const placeFault = option('place-fault', '');
 let placeTimer: ReturnType<typeof setInterval> | undefined,
   placePending: Promise<void> | undefined;
 let placeWrites = 0, placeVersion = 0;
+const consumeCounts = { comparisons: 0, skipped: 0 };
 let friendKey = '';
 const only = option('only', '').split(',').filter(Boolean);
 const directory = option(
@@ -343,6 +349,7 @@ async function scanFinished() {
 // --- API -----------------------------------------------------------------
 let key = '';
 let restarting = false;
+let restartVersion = 0;
 async function api<T = Record<string, unknown>>(
   method: string,
   path: string,
@@ -354,6 +361,7 @@ async function api<T = Record<string, unknown>>(
   }
   const started = Date.now();
   const stalled = probe.stalledMs;
+  const restartAtRead = restartVersion;
   try {
     const response = await fetch(`${base}/api/v1${path}`, {
       method,
@@ -411,6 +419,12 @@ async function api<T = Record<string, unknown>>(
     }
     return text ? JSON.parse(text) : {} as T;
   } catch (error) {
+    const classified = restartReadFailure(
+      error,
+      method === 'GET' &&
+        (restarting || restartAtRead !== restartVersion),
+    );
+    if (classified !== error) throw classified;
     if (!(error instanceof ActionFailure) && !restarting && server) {
       problem('no-answer', {
         method,
@@ -877,17 +891,46 @@ const podcasts = withPodcasts
       if (!placeFault) return;
       await pause(17000);
       const { users } = await api<Json>('GET', '/admin/users');
+      const p = await details(players[0]);
+      const episode = p.current.episode.id;
+      const path = `${directory}/place-fault`;
+      if (placeFault === 'historical') {
+        await command(players[0], 'pause', 'quiet');
+        await command(players[0], 'next', 'play');
+        await pause(3500);
+      }
       await Deno.writeTextFile(
-        `${directory}/place-fault`,
+        path,
         JSON.stringify({
           mode: placeFault,
+          user: users.find((u: Json) => u.username === 'admin').id,
+          episode,
+          player: players[0],
+          key,
           other: users.find((u: Json) => u.username === 'friend').id,
         }),
       );
-      write('fault-injected', { fault: placeFault });
-      await command(players[0], 'pause', 'quiet');
+      write('fault-armed', { fault: placeFault, episode });
+      if (placeFault !== 'historical') {
+        await command(players[0], 'pause', 'quiet');
+      }
       await pause(2500);
-      await command(players[0], 'play', 'play');
+      const receipt = await Deno.readTextFile(`${path}.applied`).then(
+        JSON.parse,
+        () => null,
+      );
+      if (!receipt) {
+        throw new Error(`Place qualification missed ${placeFault} pause save`);
+      }
+      write('fault-applied', { ...receipt, key: undefined });
+      if (placeFault !== 'historical') {
+        await command(players[0], 'play', 'play');
+      } else {
+        // Return to the existing scenario only after the no-action fault was read.
+        await command(players[0], 'play', 'play', {
+          entryId: p.current.entryId,
+        });
+      }
     },
   })
   : undefined;
@@ -1388,6 +1431,7 @@ async function restart(
   held = false,
 ) {
   if (restarting) return;
+  restartVersion++;
   restarting = true;
   publishProbeState();
   try {
@@ -1474,6 +1518,9 @@ async function restart(
       await verifyRestore('first-held-start');
       // Stop again while traversal is held. The fixture releases on SIGTERM;
       // production owns cancellation and cleanup.
+      await pollPlaces(true);
+      const placeBefore = { ...placeWatch?.counts.restart };
+      placeWatch?.restarting('SIGTERM');
       expectExit = true;
       server!.kill('SIGTERM');
       await Promise.race([
@@ -1486,6 +1533,11 @@ async function restart(
       startServer();
       if (!await ready()) throw new Error('Second held startup did not answer');
       await signIn();
+      await pollPlaces(true);
+      write('place-held-restart-checked', {
+        before: placeBefore,
+        after: placeWatch?.counts.restart,
+      });
       await waitForScanGate(gate);
       await verifyRestore('second-held-start');
       await Deno.remove(gate);
@@ -1515,7 +1567,13 @@ async function restart(
     async function verifyRestore(phase: string) {
       if (compare) {
         const after = await Promise.all(players.map(saved));
-        const lost = restartLosses(before, after, Date.now() - started, 4000);
+        const lost = restartLosses(
+          before,
+          after,
+          Date.now() - started,
+          4000,
+          consumeCounts,
+        );
         write('restored', {
           phase,
           signal,
@@ -1920,6 +1978,7 @@ try {
     maxNoAnswerMs: (probe as Json).maxNoAnswerMs ?? 0,
     cpuWatch,
     placeWatch: placeWatch?.counts,
+    consumeCounts,
     placeWatchDisabled: placeWatch?.disabled,
   };
   write('summary', summary);

@@ -12,7 +12,7 @@ From a prepared checkout on the approved project container host:
 ```sh
 tests/household/run --qualify --minutes=2 --seed=2810
 tests/household/run --minutes=30 --seed=2811
-tests/household/run --podcasts --minutes=30 --seed=2811
+tests/household/run --podcasts --place --minutes=30 --seed=2811
 ```
 
 The independent probe records process CPU throughout the session. A
@@ -98,11 +98,15 @@ position; Play must then resume it. Seeded actions also mix, download, delete
 and refresh episodes during the remaining session. No per-person podcast
 progress API is assumed by the original scenarios.
 
-Add `--place` to observe both people's saved episode places once a second.
+Add `--podcasts --place` to observe both people's saved episode places once a second.
+`--place` alone has no episode source and performs no place comparisons.
 Its active rules and skipped comparisons are counted in `summary.json`;
 alarms retain the preceding actions in the trace and stop nothing.
-`--place-fault=drop`, `other` or `old` injects one server-side save fault
-at the existing speaker episode pause, for manual qualification only.
+For manual qualification only, `--place-fault=drop`, `other` or `old` injects one server-side save fault
+only at the target speaker's paused position; a receipt proves it was applied,
+and a missed injection fails the qualification. `--place-fault=historical`
+changes a previously played episode after the player leaves it and after two
+clean readings, without a person acting on that episode.
 Seeded mixed queues start with their downloaded episode so existing random
 pauses can exercise saved episode places; there are no extra pause scenes.
 The backwards-only rule was withdrawn after two false alarms (natural replay

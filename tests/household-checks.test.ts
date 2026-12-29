@@ -303,8 +303,10 @@ Deno.test('household: restart comparisons keep mixed media and duplicate episode
   const consumed = {
     ...before,
     isConsumeEnabled: true,
-    entries: ['2', '3'],
-    references: snapshot.references.slice(1),
+    entries: ['1', '3'],
+    current: '3',
+    positionMs: 0,
+    references: [snapshot.references[0], snapshot.references[2]],
   };
   assertEquals(
     restartLosses(
@@ -334,7 +336,7 @@ Deno.test('household: growth ignores one odd sample', () => {
   assertEquals(growthPerHour([at(0, 5)]), 0);
 });
 
-Deno.test('household: consume retains a suffix, or an ordered shuffled part containing current', () => {
+Deno.test('household: consume keeps history and only removes a leading run from current', () => {
   const old = { ...saved, isConsumeEnabled: true };
   assertEquals(
     consumedEntriesSurvive({ ...old, entries: [], current: null }, {
@@ -349,8 +351,9 @@ Deno.test('household: consume retains a suffix, or an ordered shuffled part cont
     entries,
     current,
   });
-  assertEquals(consumedEntriesSurvive(old, now(['2', '3'])), true);
-  assertEquals(consumedEntriesSurvive(old, now(['3'], '3')), true);
+  assertEquals(consumedEntriesSurvive(old, now(['1', '3'], '3')), true);
+  assertEquals(consumedEntriesSurvive(old, now(['2', '3'])), false);
+  assertEquals(consumedEntriesSurvive(old, now(['3'], '3')), false);
   for (
     const changed of [now([]), now(['2']), now(['3', '2']), now(['2', '4'])]
   ) {
@@ -362,10 +365,55 @@ Deno.test('household: consume retains a suffix, or an ordered shuffled part cont
     );
   }
   const shuffled = { ...old, isShuffleEnabled: true };
-  assertEquals(consumedEntriesSurvive(shuffled, now(['1', '3'], '3')), true);
+  assertEquals(consumedEntriesSurvive(shuffled, now(['1', '3'], '3')), null);
   assertEquals(consumedEntriesSurvive(shuffled, now(['3', '1'], '3')), false);
   assertEquals(consumedEntriesSurvive(shuffled, now(['1'], '2')), false);
   assertEquals(consumedEntriesSurvive(shuffled, now([], null)), false);
+});
+
+Deno.test('household: traversal keeps entries, repeat/shuffle ambiguity is counted', () => {
+  const old = { ...saved, isConsumeEnabled: true };
+  for (const current of ['1', '2', '3']) {
+    assertEquals(consumedEntriesSurvive(old, { ...old, current }), true);
+  }
+  const counts = { comparisons: 0, skipped: 0 };
+  const ambiguous = { ...old, isShuffleEnabled: true, repeat: 'all' };
+  assertEquals(
+    restartLosses(
+      [ambiguous],
+      [{
+        ...ambiguous,
+        entries: ['3', '1', '2'],
+        current: '3',
+      }],
+      9000,
+      3000,
+      counts,
+    ),
+    [],
+  );
+  assertEquals(counts, { comparisons: 0, skipped: 1 });
+});
+
+Deno.test('household: consume exhaustion without a surviving current is a counted skip', () => {
+  const old = { ...saved, isConsumeEnabled: true };
+  const counts = { comparisons: 0, skipped: 0 };
+  assertEquals(
+    restartLosses(
+      [old],
+      [{
+        ...old,
+        entries: ['1'],
+        current: null,
+        positionMs: 0,
+      }],
+      9000,
+      3000,
+      counts,
+    ),
+    [],
+  );
+  assertEquals(counts, { comparisons: 0, skipped: 1 });
 });
 
 Deno.test('household: growth uses at least three samples of one actual server process', () => {

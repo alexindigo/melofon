@@ -33,6 +33,15 @@ export function actionProblem(error: unknown) {
     !error.reported && !expectedRefusal(error.status, error.code);
 }
 
+export function restartReadFailure(error: unknown, interrupted: boolean) {
+  const transport = error instanceof TypeError ||
+    error instanceof DOMException &&
+      ['AbortError', 'TimeoutError'].includes(error.name);
+  return interrupted && transport
+    ? new ActionFailure(0, 'restart_interrupted', true, error)
+    : error;
+}
+
 /** Each owner is released even if another owner or the ingress stop fails. */
 export async function closeHousehold(
   pages: readonly { close(): Promise<unknown> }[],

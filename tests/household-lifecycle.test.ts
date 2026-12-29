@@ -4,6 +4,7 @@ import {
   actionProblem,
   closeHousehold,
   expectedRefusal,
+  restartReadFailure,
 } from './household/lifecycle.ts';
 
 Deno.test('household: assertions and unknown refusals count, known refusals and reported failures do not', () => {
@@ -27,6 +28,16 @@ Deno.test('household: assertions and unknown refusals count, known refusals and 
   assertEquals(actionProblem(new ActionFailure(404, 'not_found')), false);
   assertEquals(actionProblem(new ActionFailure(500, 'internal', true)), false);
   assertEquals(actionProblem(new ActionFailure(0, 'no_answer', true)), false);
+});
+
+Deno.test('household: own restart interruption is expected, assertions remain problems', () => {
+  const transport = new TypeError('fetch failed');
+  assertEquals(actionProblem(restartReadFailure(transport, true)), false);
+  assertEquals(actionProblem(restartReadFailure(transport, false)), true);
+  assertEquals(
+    actionProblem(restartReadFailure(new Error('assertion'), true)),
+    true,
+  );
 });
 
 Deno.test('household: browser cleanup closes every page then stops and joins ingress', async () => {

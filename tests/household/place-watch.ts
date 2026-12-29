@@ -58,6 +58,16 @@ export function createPlaceWatch() {
       actions: PlaceAction[];
     }[] = [];
     const active = new Set<string>();
+    const prior = previous?.players ?? [];
+    function unknownEpisode(episode: string) {
+      return [...now.players, ...prior].some((p) =>
+        p.episode === episode && !owners.has(p.id)
+      );
+    }
+    for (const player of prior) {
+      const owner = owners.get(player.id);
+      if (owner && player.episode) touched.add(key(owner, player.episode));
+    }
     for (const player of now.players) {
       const owner = owners.get(player.id);
       if (owner && player.episode) {
@@ -97,9 +107,7 @@ export function createPlaceWatch() {
         if (!before) continue;
         const changed = before.positionMs !== after.positionMs ||
           before.isPlayed !== after.isPlayed;
-        const unknown = now.players.some((p) =>
-          p.episode === episode && !owners.has(p.id)
-        );
+        const unknown = unknownEpisode(episode);
         compare(
           'nobody',
           person,
@@ -107,7 +115,8 @@ export function createPlaceWatch() {
           before,
           after,
           !touched.has(key(person, episode)) && changed,
-          ambiguous || unknown || resets.has(person),
+          ambiguous || unknown || resets.has(person) ||
+            browserPerson === person,
         );
         if (restart) {
           const tolerance = restart === 'SIGKILL' ? 15000 : 0;
@@ -126,7 +135,7 @@ export function createPlaceWatch() {
               (!playing &&
                 (after.positionMs > before.positionMs ||
                   after.isPlayed !== before.isPlayed)),
-            ambiguous || resets.has(person),
+            ambiguous || unknown || resets.has(person),
           );
         }
       }
@@ -158,7 +167,8 @@ export function createPlaceWatch() {
             ? after.positionMs !== player.positionMs
             : after.positionMs !== before.positionMs ||
               after.isPlayed !== before.isPlayed,
-          ambiguous || browserPerson === owner ||
+          ambiguous || unknownEpisode(player.episode) ||
+            browserPerson === owner ||
             active.has(key(owner, player.episode)) ||
             now.players.some((other) =>
               other.id !== player.id &&
@@ -168,6 +178,18 @@ export function createPlaceWatch() {
       } else counts.pause.skipped++;
     }
     if (ambiguous) return findings;
+    touched.clear();
+    // The departure can be read before its queued save. Carry only that
+    // observed transition into the next interval, never a time-based lease.
+    for (const player of prior) {
+      const owner = owners.get(player.id);
+      if (
+        owner && player.episode &&
+        now.players.find((p) => p.id === player.id)?.episode !== player.episode
+      ) {
+        touched.add(key(owner, player.episode));
+      }
+    }
     previous = now;
     actions.length = 0;
     resets.clear();

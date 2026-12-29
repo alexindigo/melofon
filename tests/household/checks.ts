@@ -224,23 +224,34 @@ export function queueReferenceLosses(before: Saved, after: Saved): string[] {
 
 export function consumedEntriesSurvive(old: Saved, now: Saved) {
   if (
-    old.current === now.current &&
     JSON.stringify(old.entries) === JSON.stringify(now.entries)
-  ) return true;
-  if (!now.current || !now.entries.includes(now.current)) return false;
-  if (!old.isShuffleEnabled) {
-    const expected = old.entries.slice(
-      Math.max(0, old.entries.indexOf(old.current ?? '')),
-    );
-    const kept = expected.length - now.entries.length;
-    return kept >= 0 &&
-      JSON.stringify(expected.slice(kept)) === JSON.stringify(now.entries);
+  ) return now.current === null || now.entries.includes(now.current);
+  if (now.entries.some((entry) => !old.entries.includes(entry))) return false;
+  const from = old.entries.indexOf(old.current ?? '');
+  if (
+    now.current === null && from >= 0 &&
+    JSON.stringify(now.entries) === JSON.stringify(old.entries.slice(0, from))
+  ) {
+    return null; // Exhaustion has no next current to compare in this snapshot.
   }
+  if (!now.current || !now.entries.includes(now.current)) return false;
+  if (old.repeat !== 'off') return null; // Failure fallthrough or a new round.
   let index = -1;
-  return now.entries.every((entry) => {
-    index = old.entries.indexOf(entry, index + 1);
-    return index >= 0;
-  });
+  if (
+    !now.entries.every((entry) => {
+      index = old.entries.indexOf(entry, index + 1);
+      return index >= 0;
+    })
+  ) return false;
+  if (old.isShuffleEnabled) return null; // The traversal history is not public.
+  const removed = old.entries.length - now.entries.length;
+  return from >= 0 && removed > 0 &&
+    now.current === old.entries[from + removed] &&
+    JSON.stringify(now.entries) ===
+      JSON.stringify([
+        ...old.entries.slice(0, from),
+        ...old.entries.slice(from + removed),
+      ]);
 }
 
 export function restartLosses(
@@ -248,6 +259,7 @@ export function restartLosses(
   after: Saved[],
   elapsedMs: number,
   toleranceMs: number,
+  consumeCounts?: { comparisons: number; skipped: number },
 ): string[] {
   const lost: string[] = [];
   for (const old of before) {
@@ -275,8 +287,15 @@ export function restartLosses(
     const from = old.entries.indexOf(old.current ?? '');
     const moved = old.entries.indexOf(now.current ?? '');
     if (!old.isConsumeEnabled) same('entries');
-    else if (!consumedEntriesSurvive(old, now)) {
-      lost.push(`player ${old.id} consumed entries lost or reordered`);
+    else {
+      const survives = consumedEntriesSurvive(old, now);
+      if (consumeCounts) {
+        consumeCounts[survives === null ? 'skipped' : 'comparisons']++;
+      }
+      if (survives === null) continue;
+      if (!survives) {
+        lost.push(`player ${old.id} consumed entries lost or reordered`);
+      }
     }
     if (old.current === now.current) {
       if ((now.positionMs ?? 0) < (old.positionMs ?? 0) - toleranceMs) {

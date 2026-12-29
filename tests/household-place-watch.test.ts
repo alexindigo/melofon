@@ -93,3 +93,56 @@ Deno.test('place watch: two paused players sharing one private place are ambiguo
     assertEquals(w.counts.pause.skipped, shared ? 2 : 0);
   }
 });
+
+Deno.test('place watch: an old episode is not authorized forever; one late departure save is', () => {
+  const w = createPlaceWatch();
+  w.action({ person: 'admin', player: '1', kind: 'start' });
+  w.read(reading());
+  const left = reading();
+  left.players[0].episode = null;
+  assertEquals(w.read(left), []);
+  assertEquals(w.read({ ...left, places: reading(8100).places }), []);
+  assertEquals(
+    w.read({ ...left, places: reading(8200).places }).map((f) => f.rule),
+    ['nobody'],
+  );
+});
+
+Deno.test('place watch: direct touches survive ambiguous reads and expire after a clean comparison', () => {
+  const w = createPlaceWatch(), idle = reading(0);
+  idle.players = [];
+  w.read(idle);
+  w.action({ person: 'friend', episode: 'e', kind: 'reset' });
+  const changed = { ...idle, places: reading(0, 1000).places };
+  assertEquals(w.read(changed, true), []);
+  assertEquals(w.read(changed), []);
+  assertEquals(
+    w.read({ ...idle, places: reading(0, 2000).places }).map((f) => f.rule),
+    ['nobody'],
+  );
+});
+
+Deno.test('place watch: unknown ownership skips restart and pause, including outgoing players', () => {
+  const w = createPlaceWatch();
+  w.read(reading());
+  w.restarting('SIGTERM');
+  assertEquals(w.read(reading(6000)), []);
+  assertEquals(w.counts.restart.skipped, 2);
+});
+Deno.test('place watch: unknown outgoing ownership skips pause comparisons', () => {
+  const p = createPlaceWatch(), paused = reading(8000, 0, 'paused');
+  p.action({ person: 'admin', player: '1', kind: 'start' });
+  p.read(paused);
+  paused.players.push({
+    ...paused.players[0],
+    id: 'unknown',
+    state: 'playing',
+  });
+  p.read(paused);
+  const after = structuredClone(paused);
+  after.players.pop();
+  after.places.admin.e.positionMs = 9000;
+  const skipped = p.counts.pause.skipped;
+  assertEquals(p.read(after), []);
+  assertEquals(p.counts.pause.skipped, skipped + 1);
+});
