@@ -278,7 +278,7 @@ function TargetQueueList(props: {
       requestAnimationFrame(() => done?.cancel());
     },
   });
-  createEffect(() => [rows(), settled()], () => {
+  function keepFocus() {
     const active = document.activeElement;
     const lost = focus?.destination(
       active === document.body ? null : active,
@@ -286,6 +286,12 @@ function TargetQueueList(props: {
       heading,
     );
     if (lost instanceof HTMLElement) lost.focus({ preventScroll: true });
+  }
+  // Another control takes the focus for good, even if it gives it up again.
+  document.addEventListener('focusin', keepFocus);
+  onCleanup(() => document.removeEventListener('focusin', keepFocus));
+  createEffect(() => [rows(), settled()], () => {
+    keepFocus();
     if (!queue.state.page) refuse(false);
     void edits.resume();
   });

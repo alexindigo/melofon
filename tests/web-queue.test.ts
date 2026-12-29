@@ -340,6 +340,28 @@ Deno.test('Web queue went on only if another entry plays, not if somebody change
   assertEquals(queueWentOn(page('a', 1), page('a', 1)), false);
   assertEquals(queueWentOn(page('a', 1), null), false);
   assertEquals(queueWentOn(null, page('a', 1)), false);
+
+  const [item] = page().items;
+  function rows(current: string, entries: string, view: 'upNext' | 'all') {
+    const items = [...entries].map((entryId) => ({ ...item, entryId }));
+    return { ...page(current), view, items };
+  }
+  for (
+    const [view, before, now, expected] of [
+      ['upNext', 'abcde', 'bcde', true],
+      ['upNext', 'abcde', 'bcdef', true], // one more row is loaded
+      ['upNext', 'abcde', 'bdce', false], // somebody swapped c and d
+      ['all', 'abcde', 'abcde', true],
+      ['all', 'abcde', 'bcde', true], // the played one is removed
+      ['all', 'abcde', 'abdce', false],
+    ] as const
+  ) {
+    assertEquals(
+      queueWentOn(rows('a', before, view), rows('b', now, view)),
+      expected,
+      `${view} ${before} -> ${now}`,
+    );
+  }
 });
 
 for (const advertised of [false, true]) {

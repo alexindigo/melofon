@@ -63,7 +63,13 @@ export function queueMovePosition(
 /** Only then a refused move is worth another try: nobody has changed the order,
  * the queue has gone on to its next entry. */
 export function queueWentOn(before: QueuePage | null, now: QueuePage | null) {
-  return !!before && !!now && before.currentEntryId !== now.currentEntryId;
+  function shared(page: QueuePage, other: QueuePage) {
+    const ids = new Set(queueRows(other).map(({ entryId }) => entryId));
+    return queueRows(page).map(({ entryId }) => entryId)
+      .filter((id) => ids.has(id)).join();
+  }
+  return !!before && !!now && before.currentEntryId !== now.currentEntryId &&
+    shared(before, now) === shared(now, before);
 }
 
 function sameSnapshot(left: QueuePage, right: QueuePage): boolean {

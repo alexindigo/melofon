@@ -164,6 +164,26 @@ Deno.test('more rows of the same list are no change', async () => {
   assertEquals([f.shown, f.messages], ['deaf', []], 'the next row moves up');
 });
 
+for (
+  const [changed, rows] of [['abcdefg', 3], ['abcde', 3], [
+    'abcdefg',
+    5,
+  ]] as const
+) {
+  Deno.test(`somebody else made "${changed}" of it below the ${rows} loaded rows: nothing waiting is done`, async () => {
+    const f = fixture('abcdef', 3);
+    f.startRead();
+    f.edits.step(0, 1);
+    f.others(changed);
+    await f.finishRead(rows);
+    assertEquals([f.sent, f.messages], [[], ['changed']]);
+    f.edits.remove(0);
+    f.edits.step(1, 1);
+    await settle();
+    assertEquals([f.sent.length, f.messages.length], [2, 1], 'own ones go on');
+  });
+}
+
 for (const changed of ['abc', 'abcde', 'bacd', 'xbcd']) {
   Deno.test(`somebody else made "${changed}" of it: nothing waiting is done, one message`, async () => {
     const f = fixture('abcd');

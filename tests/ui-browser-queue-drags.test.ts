@@ -502,6 +502,32 @@ for (const target of ['a speaker', 'This browser'] as const) {
           );
         });
       }
+      await t.step(
+        'the focus stays away if the person left the handle',
+        async () => {
+          await begin();
+          await hold('saves');
+          await focus('e');
+          await key('ArrowUp');
+          await isHeld();
+          if (!local) await shows('abced');
+          await page.evaluate(`(() => {
+          const other = document.querySelector(
+            'button[aria-label="Collapse now playing"]');
+          other.focus();
+          if (document.activeElement !== other) throw Error('No focus');
+          other.blur();
+        })()`);
+          await letGo();
+          await ends('abced');
+          assertEquals(
+            await page.evaluate(`new Promise(resolve =>
+            requestAnimationFrame(() => requestAnimationFrame(() =>
+              resolve(document.activeElement === document.body))))`),
+            true,
+          );
+        },
+      );
       await t.step('two removals during a save', async () => {
         await begin();
         await hold('saves');

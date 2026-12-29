@@ -22,14 +22,14 @@ export function createListEdits(ports: {
   let expected = entries; // after the last save
   let planned = entries; // after everything which waits
   let waiting: Edit[] = [];
-  let partial = false;
+  let total = 0; // with the rows which are not loaded
   let running: Edit | undefined;
 
   /** Is the shown list one of those it may be? */
   function follow(...likely: Entry[][]) {
-    const { items, total } = ports.shown() ?? { items: [], total: 0 };
+    const { items, total: now } = ports.shown() ?? { items: [], total: 0 };
     const known = likely.find((list) =>
-      (partial || list.length === items.length) &&
+      now - total === list.length - entries.length &&
       list.every(({ id }, i) => id === items[i]?.id)
     );
     const added = items.slice(known?.length ?? 0).map(({ id }) =>
@@ -38,7 +38,7 @@ export function createListEdits(ports: {
     [entries, expected, planned] = [known, known && expected, known && planned]
       .map((list) => [...list ?? [], ...added]);
     if (!known) replan();
-    partial = entries.length < total;
+    total = now;
   }
   /** What waits goes on from the shown list, if it still can. */
   function replan() {
