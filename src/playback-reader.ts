@@ -568,6 +568,14 @@ export function createPlaybackReader(deps: {
         part = await nextPart(() => pcm.next());
       }
       if (!owns(source)) return null;
+      if (
+        pcm.eof && source.startMs > 0 && !body.written && !body.hold.frames
+      ) {
+        // Nothing is left at this place: the entry ends here. A source needs a
+        // frame to reach its end at the speakers, so one silent frame carries
+        // it through the same boundary as any other ending.
+        if (!await append(body, new Uint8Array(4))) return null;
+      }
       if (!pcm.eof || !(body.written + Number(body.hold.frames) * 4)) {
         throw new Error('Empty or incomplete decoder stream');
       }

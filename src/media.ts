@@ -787,6 +787,39 @@ function pcmTimestamp(pts: bigint, timeBase: { num: number; den: number }) {
   return numerator % denominator === 0n ? numerator / denominator : null;
 }
 
+/** How far before its place a FLAC start is tried again. */
+const FLAC_SEEK_LEAD = 5n * BigInt(AV_TIME_BASE);
+
+/** Seek to a stream timestamp or, where that fails for FLAC, before it: the
+ * caller skips up to its exact place. FFmpeg guesses a file position for a FLAC
+ * timestamp and gives up when the guess lands behind the last packet header it
+ * can read, so healthy files fail near their end. The start always works. */
+async function seekAudio(
+  input: Demuxer,
+  audio: AvStream,
+  target: bigint,
+  operation: string,
+) {
+  const start = audio.startTime === AV_NOPTS_VALUE ? 0n : audio.startTime;
+  const targets = [target];
+  if (audio.codecpar.codecId === AV_CODEC_ID_FLAC) {
+    const before = target -
+      avRescaleQ(FLAC_SEEK_LEAD, AV_TIME_BASE_Q, audio.timeBase);
+    if (before > start) targets.push(before);
+    targets.push(start);
+  }
+  let result = 0;
+  for (const timestamp of targets) {
+    result = await input.getFormatContext().seekFrame(
+      audio.index,
+      timestamp,
+      AVSEEK_FLAG_BACKWARD,
+    );
+    if (result >= 0) return;
+  }
+  FFmpegError.throwIfError(result, operation);
+}
+
 /** Acquisition ownership is outside the generator, including return-before-next.
  * Stop pending IO first, but queue native disposal behind active iteration. */
 function ownedPcm(
@@ -803,7 +836,7 @@ function ownedPcm(
   const heartbeat = acquireHeartbeat();
   releases.add('heartbeat', () => heartbeat[Symbol.dispose](), 3);
   let skipFrames = originFrame;
-  let eof = false;
+  let eof = false, decoded = false;
   const eofReached = new AbortController();
   const durationMs = inputDuration(input);
   let complete!: () => void;
@@ -836,6 +869,7 @@ function ownedPcm(
           try {
             owner?.check();
             if (frame.nbSamples <= 0) continue;
+            decoded = true;
             const frames = BigInt(frame.nbSamples);
             if (trimming) {
               const timestamp = pcmTimestamp(frame.pts, frame.timeBase);
@@ -872,7 +906,8 @@ function ownedPcm(
             frame.free();
           }
         }
-        if (seek && (retry || trimming)) {
+        // Proven timestamps up to EOF show that nothing is left at the origin.
+        if (seek && (retry || trimming && previousEnd === undefined)) {
           // Nothing was yielded from an unproven origin. Retire this complete
           // native attempt before acquiring a fresh decoder from the beginning.
           const reopened = await seek.restart();
@@ -886,6 +921,8 @@ function ownedPcm(
         break;
       }
       owner?.check();
+      // Only sound before the origin makes an empty rest the natural end.
+      if (originFrame > 0n && !decoded) throw new Error('No decodable audio');
       eof = true;
       eofReached.abort();
     } catch (error) {
@@ -2085,14 +2122,7 @@ export function createMedia(
             AV_TIME_BASE_Q,
             audio.timeBase,
           ) + origin;
-          FFmpegError.throwIfError(
-            await input.getFormatContext().seekFrame(
-              audio.index,
-              target,
-              AVSEEK_FLAG_BACKWARD,
-            ),
-            'Transcode seek',
-          );
+          await seekAudio(input, audio, target, 'Transcode seek');
           trimStart = Number(target) * audio.timeBase.num / audio.timeBase.den;
         }
         decoder = await createDecoder(audio, 'audio');
@@ -2470,12 +2500,7 @@ export function createMedia(
             { num: 1, den: PCM_RATE },
             audio.timeBase,
           );
-          const ret = await input.getFormatContext().seekFrame(
-            audio.index,
-            targetPts,
-            AVSEEK_FLAG_BACKWARD,
-          );
-          FFmpegError.throwIfError(ret, 'PCM seek');
+          await seekAudio(input, audio, targetPts, 'PCM seek');
           signal.throwIfAborted();
         }
         // Allocate only after successful seeking; a failed preflight owns
