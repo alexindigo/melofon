@@ -20,13 +20,6 @@ const ITEMS = [
 ] as const;
 type Kind = ArtworkReference['kind'];
 
-/** Settings which decide what a picture is, apart from its source. */
-export interface ArtworkRules {
-  /** When they change, everything has to be looked at again. */
-  everything: string;
-  playlist: string;
-  radio: string;
-}
 /** Items read at once. Whatever is recorded later is not part of it. */
 export interface ArtworkLooks {
   refs: ArtworkReference[];
@@ -54,24 +47,23 @@ const proposed = `kind = 'cover' AND (
 
 /** What the pictures depend on whose changes no scan reports: a cover which is
  * only proposed, and everything besides songs, albums and artists. A podcast's
- * cover keeps its path when it is replaced. An artist does not show a photo
- * which others claim too. */
-const dependencies = ({ playlist, radio }: ArtworkRules) =>
-  `SELECT 'playlist' AS kind, id,
-    changed_at::VARCHAR || ${esc(` ${playlist}`)} AS facts FROM playlists
+ * cover keeps its path when it is replaced. Only one of the artists who claim
+ * the same photo shows it. */
+const dependencies =
+  `SELECT 'playlist' AS kind, id, changed_at::VARCHAR AS facts FROM playlists
   UNION ALL SELECT 'radio', id, to_json([name, stream_url, uploaded_artwork,
-    stream_artwork, ${esc(radio)}])::VARCHAR FROM radio_stations
+    stream_artwork])::VARCHAR FROM radio_stations
   UNION ALL SELECT 'podcast', id, to_json([image_path, image_source_url,
     last_refresh_ms::VARCHAR])::VARCHAR FROM podcast_channels
-  UNION ALL SELECT entity_type, entity_id,
-    shown.image_hash || ' ' || coalesce(claims, 0) FROM (
-      SELECT entity_type, entity_id, arg_max(image_hash,
-        (state <> 'open', coalesce(decided_at, found_at), seq)) AS image_hash
-      FROM candidates WHERE ${proposed} GROUP BY ALL) shown
-    LEFT JOIN (SELECT image_hash, count(*) AS claims
-      FROM candidates WHERE ${proposed} AND entity_type = 'artist'
-      GROUP BY ALL) photos
-    ON entity_type = 'artist' AND photos.image_hash = shown.image_hash`;
+  UNION ALL SELECT entity_type, entity_id, CASE entity_type
+    WHEN 'artist' THEN image_hash || ' ' || string_agg(
+      CASE WHEN decided THEN '+' ELSE '' END || entity_id, ' '
+      ORDER BY entity_id) OVER (PARTITION BY entity_type, image_hash)
+    ELSE image_hash END FROM (
+      SELECT entity_type, entity_id, bool_or(state <> 'open') AS decided,
+        arg_max(image_hash,
+          (state <> 'open', coalesce(decided_at, found_at), seq)) AS image_hash
+      FROM candidates WHERE ${proposed} GROUP BY ALL)`;
 
 type Told<Args extends unknown[]> = (...args: Args) => Promise<void>;
 /** Tells both the same, whatever that is. The first one decides what that can
@@ -107,7 +99,7 @@ export function createArtworkLooksStore(engine: Engine) {
   }
   async function lookAtEverything(
     q: Queries,
-    rules: ArtworkRules,
+    rules: string,
   ) {
     await q.run('DELETE FROM artwork_looks');
     await q.run(
@@ -117,8 +109,8 @@ export function createArtworkLooksStore(engine: Engine) {
       }`,
     );
     await q.run('DELETE FROM artwork_looked');
-    await q.run(`INSERT INTO artwork_looked ${dependencies(rules)}
-      UNION ALL SELECT 'everything', '', ${esc(rules.everything)}`);
+    await q.run(`INSERT INTO artwork_looked ${dependencies}
+      UNION ALL SELECT 'everything', '', ${esc(rules)}`);
     await followCatalog(q, 'artwork');
   }
   return {
@@ -159,18 +151,18 @@ export function createArtworkLooksStore(engine: Engine) {
     },
     /** Records what else changed since the last time. Everything does under
      * other rules, or when a release wrote the catalog which records nothing. */
-    record(rules: ArtworkRules): Promise<void> {
+    record(rules: string): Promise<void> {
       return engine.exclusive(async (q) => {
         const [{ known }] = await q.all<{ known: boolean }>(
           `SELECT EXISTS (SELECT 1 FROM artwork_looked WHERE kind = 'everything'
-            AND facts = ${esc(rules.everything)}) AS known`,
+            AND facts = ${esc(rules)}) AS known`,
         );
         const everything = !known || await missedCatalogWrites(q, 'artwork');
         const changed = everything ? [] : await q.all<
           { kind: Kind; id: string; facts: string | null }
         >(`SELECT coalesce(now.kind, before.kind) AS kind,
             coalesce(now.id, before.id) AS id, now.facts
-          FROM (${dependencies(rules)}) now FULL JOIN (
+          FROM (${dependencies}) now FULL JOIN (
             SELECT * FROM artwork_looked WHERE kind <> 'everything') before
           ON now.kind = before.kind AND now.id = before.id
           WHERE now.facts IS DISTINCT FROM before.facts`);
@@ -190,11 +182,20 @@ export function createArtworkLooksStore(engine: Engine) {
                   ).join(', ')
                 }`,
               );
-              await q.run(`INSERT INTO artwork_looks (kind, id)
-                SELECT kind, id FROM artwork_looked
-                WHERE kind || ':' || id IN (${keys(here)})`);
             }
-            // Without its proposal an album shows another cover, too.
+            // Without its proposal an item shows another picture, but one which
+            // is gone shows none.
+            const shown = changed.filter(({ kind, facts }) =>
+              facts !== null || kind === 'album' || kind === 'artist'
+            );
+            if (shown.length) {
+              await q.run(
+                `INSERT INTO artwork_looks (kind, id) VALUES ${
+                  shown.map(({ kind, id }) => `(${esc(kind)}, ${esc(id)})`)
+                    .join(', ')
+                }`,
+              );
+            }
             const albums = changed.filter((row) => row.kind === 'album');
             if (albums.length) {
               await lookAtPlaylistsOf(q, albums.map((row) => row.id));

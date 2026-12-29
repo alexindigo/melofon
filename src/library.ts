@@ -30,13 +30,12 @@ import {
 } from './artwork-sources.ts';
 
 import {
-  artistImagePaths,
   artworkSourceMaxBytes,
   candidateImagePath,
   embeddedPictures,
   imageContentType,
   isCoverFile,
-  readCandidateImage,
+  listArtistImages,
   readImage,
 } from './images.ts';
 export type {
@@ -120,12 +119,12 @@ export interface Library extends
     options?: { key?: string; format?: 'srt' | 'vtt' },
   ): Promise<{ text: string; format: 'srt' | 'vtt' } | null>;
   /** The pictures of one reply's songs, albums and artists, from facts read
-   * together. */
+   * together. `unreadable`: a folder could not be listed. */
   pageCovers(ids: {
     songs?: readonly string[];
     albums?: readonly string[];
     artists?: readonly string[];
-  }): Promise<PageCovers>;
+  }, unreadable?: () => void): Promise<PageCovers>;
   /** The albums of these songs, each once. */
   songAlbums(ids: readonly string[]): Promise<string[]>;
   /** A single song's own picture, before any album cover facts are needed. */
@@ -159,6 +158,24 @@ interface ArtistPhotoFacts {
   unreadable?(): void;
 }
 
+/** One which vanished or cannot be read is left out: the reader tells of it. */
+async function pictureAt<T>(
+  path: string,
+  maxBytes: number,
+  read: ReadArtworkSource<T>,
+): Promise<T | null> {
+  try {
+    return await read(path, 'image-v1', async () => {
+      const bytes = await readImage(path, maxBytes);
+      return bytes
+        ? { bytes, format: imageContentType(path.split('.').pop()!) }
+        : null;
+    });
+  } catch {
+    return null;
+  }
+}
+
 /** The file reads behind artist photos, from one artist's facts or a page's. */
 function artistPhotoReads(facts: ArtistPhotoFacts, dataDir?: string) {
   // Artists who share an album folder share one look into it.
@@ -166,7 +183,7 @@ function artistPhotoReads(facts: ArtistPhotoFacts, dataDir?: string) {
   async function list({ directory, libraryPath }: ArtistPhotoFolder) {
     try {
       await inLibrary(directory, libraryPath);
-      return await artistImagePaths(directory);
+      return await listArtistImages(directory);
     } catch {
       // A stale or redirected directory cannot supply artwork.
       facts.unreadable?.();
@@ -189,14 +206,12 @@ function artistPhotoReads(facts: ArtistPhotoFacts, dataDir?: string) {
       for (const path of await imagesIn(folder)) {
         try {
           await inLibrary(path, folder.libraryPath);
-          const image = await read(path, 'image-v1', async () => {
-            const bytes = await readImage(path, maxBytes);
-            return bytes
-              ? { bytes, format: imageContentType(path.split('.').pop()!) }
-              : null;
-          });
-          if (image) return image;
-        } catch { /* A vanished or unreadable picture falls through. */ }
+        } catch {
+          facts.unreadable?.();
+          continue;
+        }
+        const image = await pictureAt(path, maxBytes, read);
+        if (image) return image;
       }
     }
     return null;
@@ -212,17 +227,7 @@ function artistPhotoReads(facts: ArtistPhotoFacts, dataDir?: string) {
       if (image) return image;
       const chosen = await facts.shownArtistPhoto(id);
       if (!chosen || !dataDir) return null;
-      return await read(chosenPath(chosen), 'image-v1', async () => {
-        const bytes = await readCandidateImage(
-          { path: dataDir },
-          chosen.imageHash,
-          chosen.imageExt,
-          maxBytes,
-        );
-        return bytes
-          ? { bytes, format: imageContentType(chosen.imageExt) }
-          : null;
-      });
+      return await pictureAt(chosenPath(chosen), maxBytes, read);
     },
     /** The files which this artist would show first. */
     async paths(id: string): Promise<string[]> {
@@ -318,20 +323,10 @@ function coverReads(facts: CoverFacts): CoverReads {
         l.id === candidate.libraryId
       );
       if (!library) return null;
-      return await read(
+      return await pictureAt(
         candidateImagePath(library, candidate.imageHash, candidate.imageExt),
-        'image-v1',
-        async () => {
-          const bytes = await readCandidateImage(
-            library,
-            candidate.imageHash,
-            candidate.imageExt,
-            maxBytes,
-          );
-          return bytes === null
-            ? null
-            : { bytes, format: imageContentType(candidate.imageExt) };
-        },
+        maxBytes,
+        read,
       );
     },
   };
@@ -345,11 +340,13 @@ function pageCovers(
     artistPhotos: Map<string, Candidate>;
   },
   dataDir?: string,
+  told?: () => void,
 ): PageCovers {
   const { songs, albums, candidates, libraries, artists, artistPhotos } = facts;
   let uncertain = false;
   const unreadable = () => {
     uncertain = true;
+    told?.();
   };
   const photos = artistPhotoReads({
     artistFolders: (id) => Promise.resolve(artists.get(id)?.folders ?? []),
@@ -586,6 +583,7 @@ export function createLibrary(
     },
     async pageCovers(
       { songs: songIds = [], albums: albumIds = [], artists: artistIds = [] },
+      unreadable,
     ) {
       const artists = await catalog.artistCoverSources(artistIds);
       const { songs, albums } = await catalog.coverSources({
@@ -599,16 +597,20 @@ export function createLibrary(
         [...albums.keys()],
       );
       const libraries = candidates.size ? await catalog.listLibraries() : [];
-      return pageCovers({
-        songs,
-        albums,
-        candidates,
-        libraries,
-        artists,
-        artistPhotos: await store.candidates.shownArtistPhotos([
-          ...artists.keys(),
-        ]),
-      }, options.dataDir);
+      return pageCovers(
+        {
+          songs,
+          albums,
+          candidates,
+          libraries,
+          artists,
+          artistPhotos: await store.candidates.shownArtistPhotos([
+            ...artists.keys(),
+          ]),
+        },
+        options.dataDir,
+        unreadable,
+      );
     },
   };
 }

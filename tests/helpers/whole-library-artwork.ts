@@ -20,6 +20,15 @@ export function everyArtwork(store: Store): Promise<ArtworkReference[]> {
   );
 }
 
+/** Under a size limit which was there only for a moment, another item found this
+ * file too large. It is read once more when it is shown, and not missing. */
+const tooLargeOnce = (
+  before: { signature: string; facts: unknown } | undefined,
+  signature: string,
+) =>
+  before?.facts === null &&
+  before.signature.split(':')[0] !== signature.split(':')[0];
+
 /** The items for which it would have computed a preview, and the files whose
  * facts are not known or not true any more. It also read files again of which
  * only the change time had moved, and found the same: nothing was missing. */
@@ -33,8 +42,11 @@ export async function missingArtwork(
     const read: string[] = [];
     store.artwork.putAll = async (sources) => {
       const known = await store.artwork.sources(sources.map(({ key }) => key));
-      for (const { key, facts } of sources) {
-        if (!equal(known.get(key)?.facts, facts)) read.push(`read ${key}`);
+      for (const { key, signature, facts } of sources) {
+        const before = known.get(key);
+        if (
+          !equal(before?.facts, facts) && !tooLargeOnce(before, signature)
+        ) read.push(`read ${key}`);
       }
     };
     try {

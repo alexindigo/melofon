@@ -1,6 +1,11 @@
 import { assert, assertEquals } from '@std/assert';
+import { createArtwork } from '../src/artwork.ts';
 import { createArtworkBackground } from '../src/artwork/background.ts';
-import { pictureSignature, writeCandidateImage } from '../src/images.ts';
+import {
+  candidateImagePath,
+  pictureSignature,
+  writeCandidateImage,
+} from '../src/images.ts';
 import { inTurn } from '../src/store/artwork-looks.ts';
 import { rawSql } from '../src/store/testing.ts';
 import {
@@ -250,12 +255,15 @@ Deno.test('artwork inventory: a proposed cover and the end of it reach the album
     );
     assertEquals(
       await after(() => f.store.candidates.setState(id, 'rejected')),
-      ['playlist'],
+      ['album', 'playlist'],
     );
     assertEquals(await after(() => Promise.resolve()), []);
     assertEquals(
       await after(() => f.state.set('artwork.playlistTileSize', '100')),
-      ['playlist', 'playlist'],
+      ['album', 'album', 'artist', 'artist', 'playlist', 'playlist'].concat(
+        ['song', 'song'],
+      ),
+      'after another setting everything is looked at',
     );
   } finally {
     await f.close();
@@ -516,6 +524,341 @@ Deno.test('artwork inventory: other permissions of a song change neither its pic
     await f.song('Artist/Album/1.mp3', picture(2));
     assert((await missingArtwork(f.store, f.artwork)).length > 0);
     assertEquals(await f.computed(f.scanned), 1);
+    await nothingMissing(f);
+  } finally {
+    await f.close();
+  }
+});
+
+/** What a description is unsure about. */
+async function doubts(
+  artwork: ArtworkLibrary['artwork'],
+  ref: Parameters<ArtworkLibrary['artwork']['describe']>[0],
+): Promise<string[]> {
+  const told = new Set<string>();
+  await artwork.describe(ref, {
+    username: 'admin',
+    uncertain: ({ kind }) => told.add(kind),
+  });
+  return [...told];
+}
+
+for (const broken of ['get', 'putAll'] as const) {
+  Deno.test(`artwork inventory: a cover whose facts cannot be ${broken === 'get' ? 'read' : 'kept'} leaves its playlist open`, async () => {
+    const f = await artworkLibrary();
+    try {
+      await f.song('Artist/Album/1.mp3', picture(1));
+      await f.scan();
+      const { id } = await f.playlists.create(
+        'admin',
+        'List',
+        await f.songIds(),
+      );
+      const real = f.store.artwork[broken];
+      f.store.artwork[broken] = () =>
+        Promise.reject(new Error('full')) as never;
+      assertEquals(await doubts(f.artwork, { kind: 'playlist', id }), [
+        'playlist',
+      ]);
+      f.store.artwork[broken] = real as never;
+      assertEquals(await doubts(f.artwork, { kind: 'playlist', id }), []);
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+Deno.test('artwork inventory: also a single description tells of a folder which cannot be listed', async () => {
+  const f = await artworkLibrary();
+  const folders = [`${f.root}/Artist/Album`, `${f.root}/Artist`];
+  try {
+    await f.song('Artist/Album/1.mp3');
+    await f.scan();
+    const [song] = await f.store.catalog.scanFilesSnapshot();
+    const [artist] = await f.store.catalog.artistIds();
+    const refs = [
+      { kind: 'album', id: song.albumId! },
+      { kind: 'song', id: song.id },
+      { kind: 'artist', id: artist },
+    ] as const;
+    for (const ref of refs) assertEquals(await doubts(f.artwork, ref), []);
+    await Deno.chmod(folders[0], 0o300);
+    for (const ref of refs) {
+      assertEquals(await doubts(f.artwork, ref), [ref.kind]);
+    }
+    await Deno.chmod(folders[0], 0o755);
+    await Deno.chmod(folders[1], 0o300);
+    assertEquals(await doubts(f.artwork, refs[2]), ['artist']);
+  } finally {
+    for (const folder of folders.toReversed()) await Deno.chmod(folder, 0o755);
+    await f.close();
+  }
+});
+
+Deno.test('artwork inventory: an artist folder which cannot be listed is not one without a photo', async () => {
+  const f = await artworkLibrary();
+  const folder = `${f.root}/Artist`;
+  try {
+    const time = queueClock();
+    await f.song('Artist/Album/1.mp3');
+    await f.write('Artist/artist.png', picture(1));
+    await f.scan();
+    await Deno.chmod(folder, 0o300);
+    assertEquals(await f.computed(() => f.start({ clock: time.clock })), 0);
+    assert((await f.open()).includes('artist'));
+    await Deno.chmod(folder, 0o755);
+    time.advance(DAY);
+    assertEquals(await f.computed(f.idle), 1);
+    await nothingMissing(f);
+  } finally {
+    await Deno.chmod(folder, 0o755);
+    await f.close();
+  }
+});
+
+/** Two albums with the same picture, which are looked at together. */
+async function twins(f: ArtworkLibrary) {
+  for (const artist of ['One', 'Two']) {
+    await f.song(`${artist}/${artist}/1.mp3`);
+    await f.write(`${artist}/${artist}/cover.png`, picture(1));
+  }
+  await f.scan();
+}
+
+for (const event of ['is replaced', 'is gone'] as const) {
+  Deno.test(`artwork inventory: a picture is not done for others because one item with it ${event}`, async () => {
+    const f = await artworkLibrary();
+    try {
+      await twins(f);
+      let first = true;
+      await f.start({
+        artwork: {
+          ...f.artwork,
+          async pixels(ref, options) {
+            if (!first) return await f.artwork.pixels(ref, options);
+            first = false;
+            if (event === 'is gone') return { kind: 'unknown' };
+            const [name] = await rawSql(f.store).all<{ name: string }>(
+              `SELECT name FROM albums WHERE id = '${ref.id}'`,
+            );
+            await f.write(`${name.name}/${name.name}/cover.png`, picture(2));
+            return await f.artwork.pixels(ref, options);
+          },
+        },
+      });
+      await nothingMissing(f);
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+Deno.test('artwork inventory: another picture shown only for a moment does not finish the described one', async () => {
+  const f = await artworkLibrary();
+  const cover = `${f.root}/Artist/Album/cover.png`;
+  try {
+    const time = queueClock();
+    await f.song('Artist/Album/1.mp3', picture(1));
+    await f.write('Artist/Album/cover.png', picture(2));
+    await f.scan();
+    await f.start({
+      clock: time.clock,
+      artwork: {
+        ...f.artwork,
+        async pixels(ref, options) {
+          await Deno.chmod(cover, 0);
+          try {
+            return await f.artwork.pixels(ref, options);
+          } finally {
+            await Deno.chmod(cover, 0o644);
+          }
+        },
+      },
+    });
+    assert((await f.open()).includes('album'));
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('artwork inventory: a setting which changes while the rules are read is read again', async () => {
+  const f = await artworkLibrary();
+  try {
+    await twins(f);
+    let changed = false;
+    await f.start({
+      state: {
+        ...f.state,
+        async getTyped(key: string) {
+          const value = await f.state.getTyped(key);
+          if (key === 'artwork.maxPixels' && !changed) {
+            changed = true;
+            await f.state.set('artwork.maxPixels', '1000');
+          }
+          return value;
+        },
+      } as typeof f.state,
+    });
+    const [{ facts }] = await rawSql(f.store).all<{ facts: string }>(
+      `SELECT facts FROM artwork_looked WHERE kind = 'everything'`,
+    );
+    assert(facts.includes('1000'), facts);
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('artwork inventory: nothing is done under a setting which was there only for a moment', async () => {
+  const f = await artworkLibrary();
+  try {
+    await twins(f);
+    let first = true;
+    await f.start({
+      artwork: {
+        ...f.artwork,
+        async describePage(refs, options) {
+          if (!first) return await f.artwork.describePage(refs, options);
+          first = false;
+          // With this limit nothing has a picture.
+          await f.state.set('artwork.maxSourceMegabytes', '0');
+          const described = await f.artwork.describePage(refs, options);
+          await f.state.set('artwork.maxSourceMegabytes', '20');
+          return described;
+        },
+      },
+    });
+    await nothingMissing(f);
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('artwork inventory: a proposed cover which cannot be read is not one which is not there', async () => {
+  const f = await artworkLibrary();
+  try {
+    await f.song('Artist/Album/1.mp3');
+    await f.scan();
+    const [song] = await f.store.catalog.scanFilesSnapshot();
+    const image = await writeCandidateImage(
+      { path: f.root },
+      picture(1),
+      'png',
+    );
+    const path = candidateImagePath({ path: f.root }, image!.hash, image!.ext);
+    await f.store.candidates.addCandidates([{
+      entityType: 'album',
+      entityId: song.albumId!,
+      kind: 'cover',
+      source: 'fixture',
+      confidence: 'strong',
+      imageHash: image!.hash,
+      imageExt: image!.ext,
+      libraryId: f.libraryId,
+      origin: 'https://fixture.test/image',
+    }]);
+    await Deno.chmod(path, 0);
+    await f.start();
+    assert((await f.open()).includes('album'));
+    await Deno.chmod(path, 0o644);
+    await f.start();
+    assertEquals(await f.open(), []);
+    await nothingMissing(f);
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('artwork inventory: a station whose cover cannot be read is not done with its drawn one', async () => {
+  const f = await artworkLibrary();
+  try {
+    const station = await f.radio.create({
+      name: 'Station',
+      streamUrl: 'http://fixture.test/live',
+      homePageUrl: null,
+    });
+    assert(!('invalid' in station));
+    await f.radio.putArtwork(station.id, picture(1));
+    const [file] = await Array.fromAsync(Deno.readDir(`${f.dir}/radio-images`));
+    const path = `${f.dir}/radio-images/${file.name}`;
+    await Deno.chmod(path, 0);
+    await f.start();
+    assertEquals(await f.open(), ['radio']);
+    await Deno.chmod(path, 0o600);
+    await f.start();
+    assertEquals(await f.open(), []);
+    await nothingMissing(f);
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('artwork inventory: a collage tells of a folder which cannot be listed any more while it is drawn', async () => {
+  const f = await artworkLibrary();
+  const folder = `${f.root}/One/One`;
+  try {
+    await twins(f);
+    await f.write('Two/Two/cover.png', picture(2));
+    await f.scan();
+    const { id } = await f.playlists.create('admin', 'List', await f.songIds());
+    let reads = 0;
+    const artwork = createArtwork({
+      ...f.library,
+      async pageCovers(...args) {
+        if (++reads === 2) await Deno.chmod(folder, 0o300);
+        return await f.library.pageCovers(...args);
+      },
+    }, {
+      state: f.state,
+      dataDir: f.dir,
+      playlists: f.playlists,
+      facts: f.store.artwork,
+    });
+    assertEquals(await doubts(artwork, { kind: 'playlist', id }), ['playlist']);
+    assertEquals(reads, 2);
+  } finally {
+    await Deno.chmod(folder, 0o755);
+    await f.close();
+  }
+});
+
+Deno.test('artwork inventory: a photo is looked at when another artist shows it, whatever the number of claims', async () => {
+  const f = await artworkLibrary();
+  try {
+    for (const name of ['One', 'Two', 'Six']) {
+      await f.song(`${name}/${name}/1.mp3`);
+    }
+    await f.scan();
+    const artists = await rawSql(f.store).all<{ id: string; name: string }>(
+      'SELECT id, name FROM artists ORDER BY id',
+    );
+    // The first one may have the photo, but shows one from its folder.
+    await f.write(`${artists[0].name}/artist.png`, picture(2));
+    await f.scan();
+    const image = await writeCandidateImage({ path: f.dir }, picture(1), 'png');
+    const claims: string[] = [];
+    for (const { id: entityId } of artists) {
+      const [{ id }] = await f.store.candidates.addCandidates([{
+        entityType: 'artist',
+        entityId,
+        kind: 'cover',
+        source: 'fixture',
+        confidence: 'strong',
+        imageHash: image!.hash,
+        imageExt: image!.ext,
+        libraryId: null,
+        origin: 'https://fixture.test/photo',
+      }]);
+      claims.push(id);
+      await f.store.candidates.setState(id, 'rejected');
+    }
+    const [first, second, third] = claims;
+    await f.store.candidates.setState(first, 'open');
+    await f.store.candidates.setState(second, 'open');
+    await f.start();
+    await nothingMissing(f);
+    await f.store.candidates.setState(first, 'rejected');
+    await f.store.candidates.setState(third, 'open');
+    await f.look();
     await nothingMissing(f);
   } finally {
     await f.close();

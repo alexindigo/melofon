@@ -110,7 +110,8 @@ export function createRadio(store: Store, options: {
     page: store.radio.page,
     get: (id: string) => store.radio.get(id),
     artworkMaxBytes: () => setting('maxArtworkBytes'),
-    cover(id: string, maxBytes: number) {
+    /** `unavailable`: its cover cannot be read now, but it has one. */
+    cover(id: string, maxBytes: number, unavailable?: () => void) {
       return serial(async () => {
         const upload = await store.radio.artwork(id);
         if (upload === undefined) return 'unknown' as const;
@@ -127,6 +128,7 @@ export function createRadio(store: Store, options: {
           };
         } catch (error) {
           if (!(error instanceof ImageFileUnavailable)) throw error;
+          if (error.reason !== 'too_large') unavailable?.();
           log.event('radio_artwork_unavailable', {
             station: id,
             reason: error.reason,
