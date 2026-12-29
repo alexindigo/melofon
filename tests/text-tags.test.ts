@@ -370,7 +370,7 @@ Deno.test('older MP3: a second ID3 text tag cannot be silently lost', async () =
     await assertRejects(
       () => writeTags(path, { text: { title: ['Song'] } }),
       Error,
-      'unrelated tag',
+      'a second ID3v2 tag',
     );
     assertEquals(await Deno.readFile(path), before);
   } finally {

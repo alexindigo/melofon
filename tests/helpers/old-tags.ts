@@ -326,6 +326,15 @@ export async function tagStructures(repeatAudio = 1): Promise<
   mp3('ID3v2.4 and APE', tag, audio, apeTag(gainItems));
   mp3('ID3v2.4, APE and ID3v1', tag, audio, apeTag(gainItems), legacyTrailer());
   mp3('two ID3v2 tags', tag, id3Tag(4, [['TCOM', id3Text('Two')]]), audio);
+  for (const version of [3, 4] as const) {
+    const filled = Buffer.concat([id3Tag(version, base), Buffer.alloc(100)]);
+    filled.set(syncSafe(filled.length - 10), 6);
+    mp3(`ID3v2.${version}, empty space`, filled, audio);
+    const left = Buffer.from(filled);
+    left.write('left over', left.length - 30);
+    mp3(`ID3v2.${version}, data in the empty space`, left, audio);
+  }
+  mp3('ID3v2.2 and ID3v2.4', old, tag, audio);
   mp3('ID3v2 at the end', tag, audio, id3Tag(4, [['TCOM', id3Text('Two')]]));
   mp3('junk behind the tag', tag, Buffer.alloc(300), audio);
   mp3('junk at the end', tag, audio, latin1('trailing data'));

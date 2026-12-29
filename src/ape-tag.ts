@@ -66,7 +66,15 @@ export function parseApeTag(bytes: Uint8Array): ApeTag {
   if (items.length !== view(footer).readUInt32LE(16)) {
     throw new Error('Damaged APE tag');
   }
-  return { version: view(footer).readUInt32LE(8), header, footer, items };
+  const tag = {
+    version: view(footer).readUInt32LE(8),
+    header,
+    footer,
+    items,
+  };
+  // Nothing in it was passed over.
+  if (!view(apeTagBytes(tag)).equals(bytes)) throw new Error('Damaged APE tag');
+  return tag;
 }
 
 export function apeTagBytes(tag: ApeTag): Uint8Array {

@@ -581,7 +581,7 @@ Deno.test('API tag fixes: a lost unrelated tag reports a clear failed publicatio
     );
     assertEquals(failed.state, 'open');
     assertEquals(failed.publication.error.code, 'publication_failed');
-    assert(failed.publication.error.message.includes('unrelated tag'));
+    assert(failed.publication.error.message.includes('a second tag'));
     // Another attempt gives the same answer, so nobody waits for the retries.
     assertEquals(failed.publication.attempts, 1);
     assertEquals(await Deno.readFile(path), before);

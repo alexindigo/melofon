@@ -14,6 +14,8 @@ const refusals = {
     'Its tag has an old version (ID3v2.2), and parts of it cannot be saved without loss.',
   wav_tags: 'Saving would alter other tags in this WAV file.',
   chapters: 'Its chapters have pictures or links that saving would remove.',
+  unknown_data:
+    'It has a second tag, or data beside its tags, that Melofon does not know.',
   unrelated_tag: 'Saving would alter an unrelated tag.',
   empty_tag: 'One of its tags is empty, and Undo could not bring that back.',
   audio: 'Saving would alter its audio data.',

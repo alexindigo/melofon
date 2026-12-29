@@ -3253,7 +3253,8 @@ An MP3 can have an APE tag beside ID3. Melofon shows the APE value first, and a
 fix starts from it. A save changes the field in every tag that has it and leaves
 all other APE items as they are. Where the two tags differ, there is no fix for
 that field. A song whose text is only in an APE tag gets no ID3v2 tag. A damaged
-APE tag is refused.
+APE tag is refused, and so is a song with a second ID3v2 tag or with data beside
+its tags that Melofon does not know.
 
 ID3v2.2, the tag of early iTunes, becomes ID3v2.4 when a song is saved. All of
 its values are kept, or the song is refused. Undo restores the value of the

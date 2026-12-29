@@ -2,6 +2,7 @@
 // it calls plain has been seen to survive a save. Anything else is asked of the
 // writer itself, so a wrong "not plain" costs time and nothing more.
 import { Buffer } from 'node:buffer';
+import { unknownBytes } from './mp3-account.ts';
 import { upgradeId3v22 } from './id3v22.ts';
 import { mp3Parts } from './mp3-parts.ts';
 import { type TagRefusal, TagWriteRefusedError } from './tag-refusal.ts';
@@ -181,6 +182,7 @@ export async function hasPlainTags(
     return plainEnd(tail, false) && values.every((value) => value !== '');
   }
   if (text.slice(4, 8) === 'ftyp') return true;
+  if (await unknownBytes(path)) return false;
   if (isFrameSync(head)) return plainEnd(tail, true);
   try {
     const length = id3TagSize(head);

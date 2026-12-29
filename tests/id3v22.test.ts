@@ -221,6 +221,16 @@ Deno.test('ID3v2.2: year, date and time become one date', async () => {
 });
 
 const title: StoredFrame = ['TT2', id3Text('Artist - Song')];
+/** Empty space at its end, then optionally something that should not be there. */
+const padded = (behind = '') => {
+  const tag = Buffer.concat([
+    id3Tag(2, [title]),
+    Buffer.alloc(64),
+    latin1(behind),
+  ]);
+  tag[9] = tag.length - 10;
+  return tag;
+};
 const packed = (flag: number) => {
   const tag = Buffer.from(id3Tag(2, [title]));
   tag[5] = flag;
@@ -228,6 +238,15 @@ const packed = (flag: number) => {
 };
 for (
   const [name, reason, tag] of [
+    [
+      'another tag behind it',
+      'unknown_data',
+      Buffer.concat([
+        padded(),
+        id3Tag(4, [['PRIV', latin1('example.invalid\0data')]]),
+      ]),
+    ],
+    ['data behind its empty space', 'unknown_data', padded('TP1 lost')],
     ['an unsynchronized tag', 'id3v22', packed(0x80)],
     ['a compressed tag', 'id3v22', packed(0x40)],
     ['an encrypted part', 'id3v22', id3Tag(2, [title, ['CRM', id3Text('x')]])],
@@ -286,4 +305,11 @@ Deno.test('ID3v2.2: a reader that knows the old tag must find the same under the
       'lyricist',
     );
   }
+});
+
+Deno.test('ID3v2.2: empty space behind the frames is no obstacle', async () => {
+  await inFile([padded(), audio], async (path) => {
+    await writeTags(path, { text: { title: ['Song'] } });
+    assertEquals((await readTextTags(path)).title, ['Song']);
+  });
 });

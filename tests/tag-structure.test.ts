@@ -50,6 +50,8 @@ Deno.test('tag structure: whatever looks plain can be saved, for every kind of f
         'ID3v2.3, year',
         'ID3v2.4, recording time',
         'ID3v2.4 and ID3v1',
+        'ID3v2.3, empty space',
+        'ID3v2.4, empty space',
         'no tags',
         'flac',
         'm4a',

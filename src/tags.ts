@@ -35,6 +35,7 @@ import {
 } from './ape-tag.ts';
 import { upgradeId3v22 } from './id3v22.ts';
 import { putFramesBack, setFramesAside } from './id3-aside.ts';
+import { sameContents, sameFrames, unknownBytes } from './mp3-account.ts';
 import { assemble, type Mp3Parts, mp3Parts, readRange } from './mp3-parts.ts';
 import { lostTagReason, TagWriteRefusedError } from './tag-refusal.ts';
 import { brokenTags } from './tag-structure.ts';
@@ -170,8 +171,14 @@ const apeAlone = ({ id3Version, ape }: Mp3Parts) =>
   );
 
 /** TagLib gets, and every comparison starts from, ID3v2.3 or newer. */
-const currentFront = ({ id3Version, front }: Mp3Parts) =>
-  id3Version === 2 ? upgradeId3v22(front) : front;
+function currentFront({ id3Version, front }: Mp3Parts): Uint8Array {
+  if (id3Version !== 2) return front;
+  const renamed = upgradeId3v22(front);
+  if (!sameContents(front, renamed)) {
+    throw new TagWriteRefusedError('ID3v2.2 lost a frame', 'id3v22');
+  }
+  return renamed;
+}
 
 /** ID3v2 with a piece of the sound, as if there were no other tag. */
 async function id3View(
@@ -935,6 +942,14 @@ async function sameSound(a: string, b: string): Promise<boolean> {
   return await hash(a) === await hash(b);
 }
 
+/** What the comparison before and after a save never sees could be lost. */
+async function assertAllKnown(path: string) {
+  const unknown = await unknownBytes(path);
+  if (unknown) {
+    throw new TagWriteRefusedError(`The song has ${unknown}`, 'unknown_data');
+  }
+}
+
 /** The change is in ID3, and wherever the APE tag tells the same. */
 async function verifyBothTags(
   path: string,
@@ -1054,7 +1069,10 @@ export function createTagWriter(options: {
       isDeepStrictEqual(a.fingerprint, b.fingerprint) &&
       isDeepStrictEqual(a.properties, b.properties) &&
       isDeepStrictEqual(a.facts, b.facts);
-    const before = await readOrRefuse(path, () => observe(path));
+    const before = await readOrRefuse(path, async () => {
+      if (await readTextTagFormat(path) === 'MP3') await assertAllKnown(path);
+      return await observe(path);
+    });
     if (!before.fingerprint.fingerprint) {
       throw new Error('No afp/1 fingerprint');
     }
@@ -1095,6 +1113,10 @@ export function createTagWriter(options: {
         // program has added an ID3 tag since.
         !parts.id3Version && !!change.restoreText?.mp3?.ape?.alone);
     const ape = parts?.ape ? editedApeTag(parts.ape, change, alone) : undefined;
+    const legacy = editedLegacyTrailer(
+      parts?.legacy ?? new Uint8Array(),
+      change,
+    );
     const beforeHash = await textTagFileHash(path);
     if (
       change.restoreText &&
@@ -1112,10 +1134,14 @@ export function createTagWriter(options: {
     async function saveMp3(target: string, parts: Mp3Parts) {
       let { front } = parts;
       if (!alone) {
+        const whole = currentFront(parts);
         const { rest, aside } = setFramesAside(
-          currentFront(parts),
+          whole,
           (id) => changed(id, change),
         );
+        if (aside.length && !sameFrames(whole, rest, aside)) {
+          throw new TagWriteRefusedError('A frame was lost', 'unrelated_tag');
+        }
         await Deno.writeFile(
           target,
           await id3View(path, parts, { front: rest }),
@@ -1123,13 +1149,17 @@ export function createTagWriter(options: {
         await Deno.chmod(target, 0o600);
         signal?.throwIfAborted();
         await edit(target, change, beforeMeta);
-        front = putFramesBack((await mp3Parts(target)).front, aside);
+        const edited = (await mp3Parts(target)).front;
+        front = putFramesBack(edited, aside);
+        if (aside.length && !sameFrames(front, edited, aside)) {
+          throw new Error('Tag write lost a frame');
+        }
       }
       await assemble(target, path, [
         front,
         parts.sound,
         ape ? apeTagBytes(ape) : new Uint8Array(),
-        editedLegacyTrailer(parts.legacy, change),
+        legacy,
       ]);
     }
     try {
@@ -1141,8 +1171,20 @@ export function createTagWriter(options: {
         await edit(temporary, change, beforeMeta);
       }
       signal?.throwIfAborted();
-      if (parts && !await sameSound(path, temporary)) {
-        throw new TagWriteRefusedError('Tag write changed the sound', 'audio');
+      if (parts) {
+        if (!await sameSound(path, temporary)) {
+          throw new TagWriteRefusedError(
+            'Tag write changed the sound',
+            'audio',
+          );
+        }
+        await assertAllKnown(temporary);
+        const saved = await mp3Parts(temporary);
+        const same = (a: Uint8Array, b: Uint8Array) => Buffer.from(a).equals(b);
+        if (
+          !same(saved.legacy, legacy) || !!saved.ape !== !!ape ||
+          ape && !same(apeTagBytes(saved.ape!), apeTagBytes(ape))
+        ) throw new Error('Tag write lost a tag behind the sound');
       }
       const after = await observe(temporary, beforeProperties.format);
       if (!same(before, after)) {
