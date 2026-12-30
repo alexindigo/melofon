@@ -68,9 +68,18 @@ export function covered(coverage: ScanCoverage, library: string, path: string) {
       )) &&
     (!coverage.folder || (coverage.folder.library === library &&
       withinScanPath(path, coverage.folder.path))) &&
-    !coverage.excluded.some((e) =>
-      e.library === library && withinScanPath(path, e.path)
-    );
+    !excluded(coverage, library, path);
+}
+
+/** Whether something on the way to this place could not be read. */
+export function excluded(
+  coverage: ScanCoverage,
+  library: string,
+  path: string,
+): boolean {
+  return coverage.excluded.some((e) =>
+    e.library === library && withinScanPath(path, e.path)
+  );
 }
 
 /** Whether the scan was meant for everything, whatever it could then read. */

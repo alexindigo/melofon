@@ -40,8 +40,11 @@ Deno.test('scoped scans: one library preserves other songs, stars, identities an
     const before = await f.songs();
     const b = before.find((s: { title: string }) => s.title === 'B');
     await f.rest('star', { id: b.id });
-    // Same audio appears in the scanned library, but B was not observed absent.
-    await Deno.rename(`${f.root}/B/one/song.mp3`, `${f.root}/A/one/copy.mp3`);
+    // Same audio appears in the scanned library, but B still has its own.
+    await Deno.copyFile(
+      `${f.root}/B/one/song.mp3`,
+      `${f.root}/A/one/copy.mp3`,
+    );
     await f.write('A', 'one/song.mp3', 'Changed A');
     const identity = await f.store.catalog.identitySnapshot();
     const events = await f.store.catalog.events({ limit: 100 });
