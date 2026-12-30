@@ -297,6 +297,15 @@ export function createRelocationsStore(engine: Engine, owners: Owners) {
         );
       });
     },
+    /** Whether some move has begun and not ended. While nobody has the turn for
+     * writing, that is an interrupted one. */
+    isInterrupted(): Promise<boolean> {
+      return engine.exclusive(async (q) =>
+        (await q.all(
+          `SELECT 1 FROM relocations WHERE state = 'moving' LIMIT 1`,
+        )).length > 0
+      );
+    },
     /** All files are on this side. A problem says why it is not the one that
      * somebody wanted. */
     finish(

@@ -53,8 +53,22 @@ export function createTidyFiles(options: {
     log,
   });
   return {
-    /** For saves into the library's files. */
-    writes,
+    /** For saves into files of a library. After a stop they go on before the
+     * first scan does, which would finish an interrupted move otherwise. */
+    async save<T>(
+      libraryId: string | null,
+      work: () => Promise<T>,
+    ): Promise<T> {
+      const saved = await writes.run(async () =>
+        await store.relocations.isInterrupted()
+          ? null
+          : { result: await work() }
+      );
+      if (saved) return saved.result;
+      return await scans.run(() =>
+        relocations.afterInterrupted(libraryId, work)
+      );
+    },
     /** For the scan, which finishes interrupted moves before it reads. */
     relocations: { scans, settle: relocations.settle },
     moves,

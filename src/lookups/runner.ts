@@ -43,7 +43,7 @@ import { imageHeader } from '../image-header.ts';
 import { LookupHost, LookupRevoked } from './host.ts';
 import { createJobQueue, type QueueClock, systemClock } from './queue.ts';
 import { createLyrics, lyricsCollectionHash } from '../lyrics.ts';
-import { createTurn, type Turn } from '../turn.ts';
+import { createTurn } from '../turn.ts';
 import {
   createLookupNetwork,
   intersectHosts,
@@ -61,15 +61,16 @@ export async function createLookupRunner(options: {
   log?: Log;
   unify?: UnifyHandler;
   scan?: Pick<ScanService, 'request'>;
-  /** Saves into the library's files take turns with their moves. */
-  writes?: Turn;
+  /** Saves into files of a library, one at a time and in turn with moves. */
+  save?: <T>(libraryId: string | null, work: () => Promise<T>) => Promise<T>;
   now?: () => number;
   /** Decides when a waiting job may run. */
   clock?: QueueClock;
 }) {
   const { store, state } = options;
   const clock = options.clock ?? systemClock;
-  const writes = options.writes ?? createTurn();
+  const ownTurn = createTurn();
+  const save = options.save ?? ((_library, work) => ownTurn.run(work));
   declareImageDownload(state);
   const lyrics = createLyrics(store, state);
   const log = options.log ?? scopedLog('lookups');
@@ -496,6 +497,11 @@ export async function createLookupRunner(options: {
       if (!closed) await store.lookups.enqueue(jobs);
     },
   });
+  /** Jobs of the core save what somebody accepted. */
+  async function saveFor(job: LookupJob) {
+    const candidate = await store.candidates.byId(job.factsHash);
+    await save(candidate?.libraryId ?? null, () => execute(undefined, job));
+  }
   for (const host of [undefined, ...hosts]) {
     const plugin = host?.plugin.id ?? 'core.unify';
     queues.set(
@@ -508,8 +514,7 @@ export async function createLookupRunner(options: {
             host.state !== 'stopping'),
         claim: (nowMs) => store.lookups.claimNext(plugin, nowMs),
         nextDue: () => store.lookups.nextDue(plugin),
-        execute: (job) =>
-          host ? execute(host, job) : writes.run(() => execute(host, job)),
+        execute: (job) => host ? execute(host, job) : saveFor(job),
         failed: (error) => log.event('lookup_failed', { plugin, error }),
         clock,
       }),

@@ -45,7 +45,7 @@ async function startServices(
       dataDir: cfg.dataDir,
       notify,
       scan,
-      writes: tidyFiles.writes,
+      save: tidyFiles.save,
       builtin: `${cfg.dataDir}/no-plugins`,
     })
     : null;

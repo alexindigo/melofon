@@ -696,6 +696,21 @@ export function createRelocations(options: {
       }
       return null;
     },
+    /** Does this in a library where no file is between two names, once what was
+     * interrupted has come to an end. A save would replace one of the names and
+     * leave the other behind. The caller has the turn of the scans. */
+    afterInterrupted<T>(
+      libraryId: string | null,
+      work: () => Promise<T>,
+    ): Promise<T> {
+      return options.writes.run(async () => {
+        const unclear = await finishInterrupted();
+        if (unclear.some((row) => row.libraryId === libraryId)) {
+          throw new Error('Files of this library are still moving');
+        }
+        return await work();
+      });
+    },
     /** Lets the folders of these moves be scanned, each library once. */
     announce,
     /** Before a scan reads anything, and within its turn: what was interrupted

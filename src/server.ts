@@ -319,7 +319,7 @@ async function startServerRuntime(
     notify,
     network,
     scan,
-    writes: tidyFiles.writes,
+    save: tidyFiles.save,
   });
   own('lookups', () => lookups.close(), 5, begin(lookups.close));
   const mapping = createPortMapping(env);

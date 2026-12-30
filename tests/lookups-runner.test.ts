@@ -685,7 +685,7 @@ Deno.test('a job that changes library files waits while files are being moved', 
     state: createState(store),
     dataDir: `${dir}/data`,
     builtin: `${dir}/none`,
-    writes,
+    save: (_library, work) => writes.run(work),
     unify: () => {
       order.push('saved');
       return Promise.resolve();
