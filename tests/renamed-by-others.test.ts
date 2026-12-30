@@ -1,6 +1,7 @@
 import { assertEquals, assertNotEquals } from '@std/assert';
 import { dirname } from 'node:path';
 import { createAnnotation } from '../src/annotation.ts';
+import { createGoneCheck } from '../src/gone-files.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { createMedia } from '../src/media.ts';
 import { scanLibrary } from '../src/scan.ts';
@@ -216,3 +217,56 @@ for (
     },
   );
 }
+
+Deno.test('a library that goes away during a scan says nothing about its files any more', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'melofon-gone-' });
+  try {
+    await Deno.mkdir(`${dir}/one/A`, { recursive: true });
+    await Deno.writeTextFile(`${dir}/one/A/there.mp3`, '');
+    const isGone = createGoneCheck([{ id: 'one', path: `${dir}/one` }]);
+    assertEquals(await isGone('one', 'A/there.mp3'), false);
+    assertEquals(await isGone('one', 'A/gone.mp3'), true);
+    assertEquals(await isGone('unknown', 'A/gone.mp3'), false);
+    // The disk is not mounted any more, and its folder is empty.
+    await Deno.rename(`${dir}/one`, `${dir}/away`);
+    await Deno.mkdir(`${dir}/one`);
+    assertEquals(await isGone('one', 'A/there.mp3'), false);
+    assertEquals(await isGone('one', 'A/gone.mp3'), false);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+renameTest(
+  'a song whose library goes away during the scan keeps its ID and its place',
+  async (t) => {
+    await t.song('one/A/there.mp3', 'Two');
+    // Shorter, so that it has a sound of its own.
+    const path = t.place('one/A/there.mp3');
+    await Deno.truncate(path, (await Deno.stat(path)).size - 420);
+    await t.scan();
+    const { 'one/A/there.mp3': there } = await t.songs();
+    // One song has moved, and of the other one there is only a copy.
+    await t.rename('one/A/a.mp3', 'two/B/moved.mp3');
+    await Deno.copyFile(t.place('one/A/there.mp3'), t.place('two/B/copy.mp3'));
+    const { lstat } = Deno;
+    let isAway = false;
+    Deno.lstat = async (file) => {
+      if (!isAway && String(file) === path) {
+        isAway = true;
+        await Deno.rename(t.place('one'), t.place('away'));
+        await Deno.mkdir(t.place('one'));
+      }
+      return await lstat(file);
+    };
+    try {
+      await t.look('two', 'B');
+    } finally {
+      Deno.lstat = lstat;
+    }
+    assertEquals(isAway, true);
+    const songs = await t.songs();
+    assertEquals(songs['one/A/there.mp3'], there);
+    assertNotEquals(songs['two/B/copy.mp3'], there);
+  },
+);
