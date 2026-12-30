@@ -124,6 +124,23 @@ export function createArtworkLooksStore(engine: Engine) {
     lookAtIn,
     /** Called whenever somebody other than a scan had a reason. */
     onLook: looks.listen,
+    /** A picture was saved for this album or artist, in its folder and for an
+     * album in its songs. The next scan would find the same. */
+    lookAtSaved(type: 'album' | 'artist', id: string): Promise<void> {
+      return atomic(engine, async (q) => {
+        if (type === 'artist') return await lookAtIn(q, { artists: [id] });
+        const songs = await q.all<{ id: string; artist: string | null }>(
+          `SELECT f.id, unnest([f.artist_id, al.album_artist_id]) AS artist
+          FROM files f JOIN albums al ON al.id = f.album_id
+          WHERE f.album_id = ${esc(id)}`,
+        );
+        await lookAtIn(q, {
+          albums: [id],
+          songs: [...new Set(songs.map((song) => song.id))],
+          artists: [...new Set(songs.flatMap((song) => song.artist ?? []))],
+        });
+      });
+    },
     /** Picture files which the catalog is about to remember without a scan. The
      * next one will not report those which none has seen, since it knows them
      * by then. Whatever lies below their folders may show them. */
