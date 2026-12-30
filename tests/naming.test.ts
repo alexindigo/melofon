@@ -134,6 +134,23 @@ Deno.test('long names are cut between characters and keep number, year and suffi
   }
 });
 
+Deno.test('a field that is there as often as it can be never leaves a name empty', () => {
+  const template = parseNamingTemplate(
+    `${'{album}'.repeat(16)}${'a'.repeat(60)}/${'{title}'.repeat(16)}${
+      'b'.repeat(60)
+    }`,
+  );
+  const long = '\u{20000}'.repeat(300);
+  const named = nameAlbum(template, album({ name: long }), [song({
+    title: long,
+    suffixes: ['.mp3', `.lyrics-${'0'.repeat(64)}.lrc`],
+  })]);
+  assert('folder' in named);
+  for (const name of [named.folder, ...named.stems.values()]) {
+    assert(name.startsWith('\u{20000}'), name);
+  }
+});
+
 Deno.test('one character that is too long is still cut to fit', () => {
   const [stem] = files([
     song({ title: `e${'\u0301'.repeat(300)}` }),
@@ -301,6 +318,8 @@ Deno.test('templates that could mix or split albums are refused', () => {
     ['{album}\ud800/{title}', 'characters'],
     [`${'a'.repeat(61)}{album}/{title}`, 'too_long'],
     [`${'a/'.repeat(8)}{album}/{title}`, 'too_long'],
+    [`${'{album}'.repeat(17)}/{title}`, 'too_long'],
+    [`{album}/${'{title}'.repeat(17)}`, 'too_long'],
   ];
   for (const [template, code] of cases) {
     const error = assertThrows(

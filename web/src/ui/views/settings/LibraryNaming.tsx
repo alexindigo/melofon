@@ -161,6 +161,9 @@ export function LibraryNaming(
           </div>
         )}
       </Show>
+      <Show when={editor.state.saveError}>
+        {(error) => <SettingsError message={settingsError(error())} />}
+      </Show>
       <div class='settings-action-row'>
         <Button disabled={editor.state.busy} onClick={props.cancel}>
           Cancel

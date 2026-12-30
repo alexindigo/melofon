@@ -140,6 +140,10 @@ export function namesRows(names: AlbumNames, all: boolean, moved = false) {
   };
 }
 
+/** Whether it stays in the album's folder, which has its name already. */
+const isBeside = ({ to }: AlbumNames, { path }: { path: string }) =>
+  path.slice(0, path.lastIndexOf('/')) === to;
+
 function stayNotes(names: AlbumNames, moved: boolean): string[] {
   const hidden = names.stayingCount - names.staying.length;
   const folders = joined(names.sharedFolders.map(folderText));
@@ -147,7 +151,7 @@ function stayNotes(names: AlbumNames, moved: boolean): string[] {
     ...(hidden > 0
       ? [`And ${count(hidden, 'other file', 'other files')}.`]
       : []),
-    ...(names.stayingCount
+    ...(hidden > 0 || names.staying.some((file) => !isBeside(names, file))
       ? [
         moved
           ? 'Their folder stayed, because it was not empty.'
@@ -201,14 +205,20 @@ export function namesState(
   }
 }
 
-/** How far many albums got. Nothing for a single one, whose row says it. */
+/** How far many albums got. A single one tells it in its row, and is only here
+ * while it can still be stopped. */
 export function movesText(moves: FileMoves | null): string | null {
-  if (!moves || moves.albumCount < 2) return null;
+  if (!moves) return null;
+  if (moves.albumCount < 2) {
+    return moves.waitingFor === 'scan'
+      ? '1 album is waiting for the scan.'
+      : null;
+  }
   const waiting = {
     scan: ' Waiting for the scan.',
     interrupted: ' Waiting. An earlier move has to be finished first.',
   };
-  return `${moves.doneCount} of ${moves.albumCount} albums moved.${
+  return `${moves.doneCount} of ${moves.albumCount} albums done.${
     moves.waitingFor ? waiting[moves.waitingFor] : ''
   }`;
 }

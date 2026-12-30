@@ -152,6 +152,22 @@ function surroundingsOf(
   };
 }
 
+/** Cue sheets and playlists beside files that get other names. */
+function listsOfOldNames(
+  folder: string,
+  entries: readonly Deno.DirEntry[],
+  moving: ReadonlySet<string>,
+): NameDetails['staying'] {
+  if (![...moving].some((path) => dirname(path) === folder)) return [];
+  return entries.filter(({ name, isFile }) =>
+    isFile && namesOldFiles.test(name)
+  )
+    .map(({ name }) => ({
+      path: `${folder}/${name}`,
+      reason: 'names_old_files',
+    }));
+}
+
 type Renamed = Extract<AlbumPlan, { state: 'renamed' }>;
 
 /** The files of one album with their new places, or why it can't have them. */
@@ -223,7 +239,10 @@ export async function albumFiles(
   ]);
   const sharedFolders: string[] = [];
   for (const folder of folders) {
-    if (folder === to) continue;
+    if (folder === to) {
+      staying.push(...listsOfOldNames(folder, entries.get(folder)!, moving));
+      continue;
+    }
     if (songsIn.get(folder)?.some(({ albumId }) => albumId !== album.id)) {
       sharedFolders.push(folder);
       continue;

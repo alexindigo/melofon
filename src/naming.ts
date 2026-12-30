@@ -45,6 +45,8 @@ const longestSegment = 255;
 /** Leaves room for the values, whatever the longest suffix of a file is. */
 const longestLiteral = 60;
 const deepestFolder = 8;
+/** So many can lose all but one character and still fit. */
+const mostFields = 16;
 
 const encoder = new TextEncoder();
 const byteLength = (text: string) => encoder.encode(text).length;
@@ -71,6 +73,9 @@ function parseSegment(text: string): Part[] {
   const literal = parts.map((part) => 'text' in part ? part.text : '').join('');
   if (byteLength(literal) > longestLiteral) {
     throw new NamingTemplateError('too_long', 'A name has too much fixed text');
+  }
+  if (usedFields(parts).length > mostFields) {
+    throw new NamingTemplateError('too_long', 'A name has too many fields');
   }
   return parts;
 }

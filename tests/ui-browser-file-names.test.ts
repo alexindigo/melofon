@@ -370,9 +370,11 @@ Deno.test({
     held = Promise.withResolvers();
     await scan();
     await press(web, cedarRow, 'Move files');
-    await press(web, row('Winter Cities'), 'Move files');
     await web.poll(sees(cedarRow, 'Waiting for the scan.'));
-    await web.poll(sees(page, '0 of 2 albums moved. Waiting for the scan.'));
+    await web.poll(sees(page, '1 album is waiting for the scan.'));
+    await web.poll(sees(page, 'Stop'));
+    await press(web, row('Winter Cities'), 'Move files');
+    await web.poll(sees(page, '0 of 2 albums done. Waiting for the scan.'));
     assertEquals(await tree(music), before);
     await capture(web, 'names-waiting');
     held.resolve();

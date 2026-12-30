@@ -180,6 +180,29 @@ Deno.test('file names: a short list is whole, a long one opens with a button', (
   ]);
 });
 
+Deno.test('file names: a cue sheet beside its album does not keep an old folder', () => {
+  const to = 'Mira/Tide (2011)';
+  const lists = (...folders: string[]) =>
+    folders.map((folder) => ({
+      path: `${folder}/tide.cue`,
+      reason: 'names_old_files' as const,
+    }));
+  const notes = (...folders: string[]) =>
+    namesRows(
+      names({
+        from: folders,
+        to,
+        staying: lists(...folders),
+        stayingCount: folders.length,
+      }),
+      true,
+    ).stayNotes;
+  assertEquals(notes(to), []);
+  assertEquals(notes(to, 'In'), [
+    'Their folder stays, because it is not empty.',
+  ]);
+});
+
 Deno.test('file names: several folders are named by what differs', () => {
   const discs = names({
     from: ['Mira/Tide/CD1', 'Mira/Tide/CD2'],
@@ -252,13 +275,20 @@ Deno.test('file names: the state says what an album waits for', () => {
     'Undone. The files have their old names again.',
   );
 
-  assertEquals(movesText(moves), '41 of 198 albums moved.');
+  assertEquals(movesText(moves), '41 of 198 albums done.');
   assertEquals(
     movesText({ ...moves, waitingFor: 'scan' }),
-    '41 of 198 albums moved. Waiting for the scan.',
+    '41 of 198 albums done. Waiting for the scan.',
   );
   // One album says it in its own row.
-  assertEquals(movesText({ ...moves, albumCount: 1, doneCount: 0 }), null);
+  const one = { albumCount: 1, doneCount: 0, waitingFor: null };
+  assertEquals(movesText(one), null);
+  // Until the scan ends, it can still be stopped.
+  assertEquals(
+    movesText({ ...one, waitingFor: 'scan' }),
+    '1 album is waiting for the scan.',
+  );
+  assertEquals(movesText({ ...one, waitingFor: 'interrupted' }), null);
   assertEquals(movesText(null), null);
 });
 
@@ -266,7 +296,16 @@ Deno.test('file names: a day is found in the calendar of this browser', () => {
   const { from, to } = dayRange('2026-12-30')!;
   assertEquals(new Date(from), new Date(2026, 11, 30));
   assertEquals(new Date(to), new Date(2026, 11, 31));
-  for (const wrong of ['', 'today', '2026-02-30', '2026-13-01', '0001-01-01']) {
+  for (
+    const wrong of [
+      '',
+      'today',
+      '2026-02-30',
+      '2026-13-01',
+      '0001-01-01',
+      '0099-06-15',
+    ]
+  ) {
     assertEquals(dayRange(wrong), null, wrong);
   }
   const parse = (text: string) => parseProposalQuery(new URLSearchParams(text));
@@ -552,6 +591,32 @@ Deno.test('file names: examples follow the template, and only Save keeps it', as
   assertEquals(await editor.save(), true);
   assertEquals(saved, { isEnabled: true, template: '{album}/{track}' });
   assertEquals(editor.changed(), false);
+  editor.dispose();
+});
+
+Deno.test('file names: a failed save stays told until the next one', async () => {
+  const saved = { isEnabled: false, template: '{album}/{title}' };
+  const failed = new ApiError(500, { code: 'internal', message: 'No.' });
+  let isBroken = true;
+  const t = fixture(({ path, method, body }) => {
+    if (path.endsWith('/preview')) return { preview: { examples: [] } };
+    if (method !== 'PATCH') return { naming: saved };
+    if (isBroken) throw failed;
+    return { naming: body };
+  });
+  const editor = createAdminFileNames(t.ports).editor('a');
+  await settle();
+  editor.write('{album}/{track}');
+  assertEquals(await editor.save(), false);
+  t.tick();
+  await settle();
+  assertEquals([editor.state.isLooking, editor.state.saveError], [
+    false,
+    failed,
+  ]);
+  isBroken = false;
+  assertEquals(await editor.save(), true);
+  assertEquals(editor.state.saveError, null);
   editor.dispose();
 });
 

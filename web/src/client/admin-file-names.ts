@@ -91,7 +91,9 @@ export function createAdminFileNames(ports: SettingsPorts & { clock: Clock }) {
       isLooking: false,
       /** What is wrong with the template. */
       templateError: null as string | null,
+      /** Why it can't be shown. */
       error: null as unknown,
+      saveError: null as unknown,
       busy: false,
     });
     const closed = new AbortController();
@@ -128,7 +130,7 @@ export function createAdminFileNames(ports: SettingsPorts & { clock: Clock }) {
       }
     }
     async function load(): Promise<void> {
-      state.update({ error: null });
+      state.update({ error: null, saveError: null });
       try {
         const { naming } = await request<
           ApiResponse<'GET /admin/libraries/{id}/naming'>
@@ -163,7 +165,7 @@ export function createAdminFileNames(ports: SettingsPorts & { clock: Clock }) {
       async save(): Promise<boolean> {
         const { isEnabled, template, busy } = state.state;
         if (busy) return false;
-        state.update({ busy: true, error: null });
+        state.update({ busy: true, saveError: null });
         try {
           const { naming } = await request<
             ApiResponse<'PATCH /admin/libraries/{id}/naming'>
@@ -172,7 +174,7 @@ export function createAdminFileNames(ports: SettingsPorts & { clock: Clock }) {
           state.update({ saved: naming, busy: false });
           return true;
         } catch (error) {
-          if (current()) state.update({ error, busy: false });
+          if (current()) state.update({ saveError: error, busy: false });
           return false;
         }
       },

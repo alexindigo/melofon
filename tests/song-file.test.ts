@@ -112,3 +112,18 @@ Deno.test('names are followed through several moves and back', () => {
   assertEquals([follow('a'), follow('b'), follow('c')], ['b', 'b', 'b']);
   assertEquals(follow('x'), 'x');
 });
+
+Deno.test('a file that another program gave its former name back is found there', async () => {
+  const renames = createRenames();
+  renames.add('song', 'old', 'new');
+  const tried: string[] = [];
+  const opened = await openSong(
+    { renamed: renames.follow, songPath: () => Promise.resolve('old') },
+    song,
+    (path) => {
+      tried.push(path);
+      return Promise.resolve(path === 'old' ? path : null);
+    },
+  );
+  assertEquals([opened, tried], ['old', ['new', 'old']]);
+});

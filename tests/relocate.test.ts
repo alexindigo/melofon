@@ -10,6 +10,7 @@ import { writeTags } from '../src/tags.ts';
 import {
   belongings,
   engineFor,
+  FIRST,
   places,
   relocationLibrary,
   SECOND,
@@ -375,6 +376,76 @@ libraryTest(
       path: 'Inbox/in/a.mp3',
     }]);
     assertEquals(await tree(root), now);
+  },
+);
+
+libraryTest(
+  'another song that takes a place in the middle does not get the ID',
+  async ({ root, store, plan }) => {
+    const own = await belongings(store);
+    const before = await tree(root);
+    const place = 'Inbox/in/b.mp3';
+    let begun = 0;
+    const engine = engineFor(store, {
+      async step(step) {
+        if (step !== 'begun' || begun++) return;
+        await Deno.rename(`${root}/${place}`, `${root}/kept.mp3`);
+        await Deno.copyFile(FIRST, `${root}/${place}`);
+      },
+    });
+    await engine.add(plan);
+    assertEquals(outcome(await engine.move('plan')), ['done', 'old', {
+      code: 'file_changed',
+      path: place,
+    }]);
+    assertEquals(await tree(root), {
+      ...before,
+      files: {
+        ...before.files,
+        [place]: before.files['Inbox/in/a.mp3'],
+        'kept.mp3': before.files[place],
+      },
+    });
+    assertEquals(await belongings(store), own);
+  },
+);
+
+libraryTest(
+  'a song that somebody tags in the middle is still the same',
+  async ({ root, store, plan }) => {
+    const engine = engineFor(store, {
+      async step(step) {
+        if (step !== 'begun') return;
+        await writeTags(`${root}/Inbox/in/b.mp3`, {
+          text: { title: ['Two, retagged'] },
+        });
+      },
+    });
+    await engine.add(plan);
+    assertEquals(outcome(await engine.move('plan')), ['done', 'new', null]);
+  },
+);
+
+libraryTest(
+  'on the way back every file goes along, also one that was replaced',
+  async ({ root, store, plan }) => {
+    const before = await tree(root);
+    let named = 0;
+    const engine = engineFor(store, {
+      async step(step) {
+        if (step !== 'removed' || named++) return;
+        await Deno.copyFile(SECOND, `${root}/${newFolder}/01 One.mp3`);
+        await write(`${root}/${song}`, 'other');
+      },
+    });
+    await engine.add(plan);
+    assertEquals(outcome(await engine.move('plan')), ['done', 'old', {
+      code: 'file_exists',
+      path: song,
+    }]);
+    const { files } = await tree(root);
+    assertEquals(files['Inbox/in/a.mp3'], before.files['Inbox/in/b.mp3']);
+    assertEquals(files['Inbox/in/b.mp3'], before.files['Inbox/in/b.mp3']);
   },
 );
 

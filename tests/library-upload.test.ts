@@ -1227,22 +1227,39 @@ Deno.test('cancel aborts an upload that is still being received', async () => {
 Deno.test('folders for an upload are made only while nobody else changes folders', async () => {
   const f = await fixture();
   const turns = createTurns();
-  const service = await createLibraryUpload({ ...f.settings, turns });
+  const held = Promise.withResolvers<void>();
+  const asked = Promise.withResolvers<void>();
+  let isHeld = false;
+  const service = await createLibraryUpload({
+    ...f.settings,
+    turns: (root, work) => {
+      if (isHeld) asked.resolve();
+      return turns(root, work);
+    },
+  });
   try {
-    const held = Promise.withResolvers<void>();
-    const other = turns(f.root, () => held.promise);
+    let other: Promise<void> | undefined;
     const upload = service.put({
       libraryId: 'music',
       path: 'new folder/song.mp3',
-      body: body(),
+      // It is read once the upload has been let in, before any folder is made.
+      body: body().pipeThrough(
+        new TransformStream({
+          flush() {
+            other = turns(f.root, () => held.promise);
+            isHeld = true;
+          },
+        }),
+      ),
     });
     // The other work sees no folder come up under its hands.
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await Promise.race([asked.promise, upload]);
     assert(!await Deno.lstat(`${f.root}/new folder`).catch(() => null));
     held.resolve();
     await other;
     assertEquals((await upload).created, true);
   } finally {
+    held.resolve();
     await service.close();
     await f.close();
   }

@@ -96,6 +96,25 @@ const pairs = (names: NameDetails) =>
   Object.fromEntries(names.files.map((file) => [file.old, file.new]));
 
 namesTest(
+  'a cue sheet is told also when its folder keeps its name',
+  async (t) => {
+    const to = 'Mira/Tide (2011)';
+    await t.song(`${to}/a.mp3`);
+    await t.file(`${to}/album.cue`);
+    await t.file(`${to}/notes.xyz`);
+    await t.file(`${to}/cover.jpg`);
+    await t.scan();
+    const { names } = (await t.suggested())[to];
+    assertEquals(pairs(names), { [`${to}/a.mp3`]: `${to}/01 One.mp3` });
+    // Everything else is where it belongs.
+    assertEquals([names.staying, names.stayingCount], [[{
+      path: `${to}/album.cue`,
+      reason: 'names_old_files',
+    }], 1]);
+  },
+);
+
+namesTest(
   'a suggestion lists everything that moves and everything that stays',
   async (t) => {
     await t.song('In/a.mp3');

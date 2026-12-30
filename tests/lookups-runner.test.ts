@@ -684,12 +684,16 @@ Deno.test('a job that changes library files waits while files are being moved', 
   const moving = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();
   const order: string[] = [];
+  let asked = false;
   const runner = await createLookupRunner({
     store,
     state: createState(store),
     dataDir: `${dir}/data`,
     builtin: `${dir}/none`,
-    save: ({ work }) => writes.run(work),
+    save: ({ work }) => {
+      asked = true;
+      return writes.run(work);
+    },
     unify: () => {
       order.push('saved');
       return Promise.resolve();
@@ -709,9 +713,7 @@ Deno.test('a job that changes library files waits while files are being moved', 
       factsHash: 'proposal',
       mode: 'all',
     }]);
-    await eventually(async () =>
-      (await store.lookups.stats('core.unify')).active === 1
-    );
+    await eventually(() => asked);
     assertEquals(order, []);
     moving.resolve();
     await move;

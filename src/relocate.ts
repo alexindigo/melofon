@@ -337,12 +337,14 @@ export function createRelocations(options: {
   const label = (id: string, position: number) => `${id}~${position}`;
 
   /** The name on the wanted side, for the file system and then for the catalog.
-   * False when the file is gone: another program has it now, or nobody. */
+   * False when the file is gone: another program has it now, or nobody. With
+   * `known` a song has to be the one that the catalog knows at its place. */
   async function giveName(
     relocation: Relocation,
     position: number,
     root: string,
     safe: Set<string>,
+    known: ReadonlyMap<string, KnownFile> | null,
   ): Promise<boolean> {
     const { id, target, folders } = relocation;
     const file = relocation.files[position];
@@ -364,6 +366,17 @@ export function createRelocations(options: {
           throw new Blocked('file_changed', file[file.side]);
         }
         continue;
+      }
+      if (known && file.kind === 'song') {
+        // Another program can have put another song there since the check. The
+        // new name stays with this one, so it is the one to look at.
+        const info = await look(to);
+        if (!info) continue;
+        const place = file[file.side];
+        if (!await isKnownSong(to, info, file.songId, known.get(place))) {
+          await removeName(root, to, from, label(id, position));
+          throw new Blocked('file_changed', place);
+        }
       }
       // The way to the new name comes first. An earlier attempt can have made
       // these folders, and nobody knows whether they are on disk.
@@ -457,13 +470,20 @@ export function createRelocations(options: {
     root: string,
     signal?: AbortSignal,
   ) {
-    const { target, files, folders } = relocation;
+    const { libraryId, target, wanted, files, folders } = relocation;
     const safe = new Set<string>();
     await tidyNames(relocation, root);
+    // On the way back all files go along, so that the album is in one place.
+    const known = target === wanted
+      ? await store.catalog.songsAt(
+        libraryId,
+        pendingFiles(relocation).map((file) => file[file.side]),
+      )
+      : null;
     for (const [position, file] of files.entries()) {
       signal?.throwIfAborted();
       if (file.side === target) continue;
-      if (await giveName(relocation, position, root, safe)) {
+      if (await giveName(relocation, position, root, safe, known)) {
         await takeName(relocation, position, root);
       }
     }

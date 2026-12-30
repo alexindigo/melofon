@@ -33,7 +33,8 @@ export function offeredProposalFilters(offered: OfferedFilters) {
 /** A day of this browser's calendar, as the server's half-open range. */
 export function dayRange(day: string): { from: number; to: number } | null {
   const [, year, month, date] = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day) ?? [];
-  if (!year) return null;
+  // Nothing was decided before 1970, and Date takes 99 for 1999.
+  if (!year || Number(year) < 1970) return null;
   const from = new Date(Number(year), Number(month) - 1, Number(date));
   if (from.getMonth() !== Number(month) - 1) return null;
   // The next midnight, also when a day has 23 or 25 hours.

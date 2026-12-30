@@ -71,6 +71,8 @@ export async function openSong<T>(
       Promise.resolve(places?.songPath(song.id)),
       signal,
     );
+    // Not through `renamed`: another program can have given the file its former
+    // name back.
     if (!now || now === path) {
       if (failure) throw failure.error;
       return null;

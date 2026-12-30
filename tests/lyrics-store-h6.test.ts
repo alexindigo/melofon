@@ -286,6 +286,18 @@ for (
         },
       }]);
       assert(lyrics);
+      const [names] = await store.candidates.addCandidates([{
+        entityType: 'album',
+        entityId: 'new-album',
+        kind: 'path',
+        source: 'naming',
+        confidence: 'medium',
+        imageHash: 'new-names',
+        imageExt: 'path',
+        libraryId: 'kept',
+        origin: 'In',
+        details: { names: { to: 'Kept' } },
+      }]);
       assertEquals(
         (await rawSql(store).all<{ seq: bigint }>(
           `SELECT seq FROM candidates WHERE id = '${lyrics.id}'`,
@@ -299,9 +311,13 @@ for (
         lyrics.details,
       );
       assertEquals(
+        (await store.candidates.byId(names.id))!.details,
+        names.details,
+      );
+      assertEquals(
         (await rawSql(store).all('SELECT * FROM candidates ORDER BY seq'))
           .length,
-        5,
+        6,
       );
     } finally {
       await store.close();
