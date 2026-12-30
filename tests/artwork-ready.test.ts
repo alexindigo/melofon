@@ -178,3 +178,73 @@ Deno.test('a finished picture makes apps read the playlists or stations again, a
   assertEquals(concernsArtwork(['playlists'], keys), false);
   assertEquals(concernsArtwork(['library'], keys), true);
 });
+
+/** The owners of playlists cannot be read from now on. Returns how often they
+ * were asked for, and a way to end that. */
+function ownersFail(f: ArtworkLibrary) {
+  const { owners } = f.store.playlists;
+  const failure = {
+    asked: 0,
+    end: () => void (f.store.playlists.owners = owners),
+  };
+  f.store.playlists.owners = () => {
+    failure.asked++;
+    return Promise.reject(new Error('disk'));
+  };
+  return failure;
+}
+
+Deno.test('a notice whose readers cannot be found comes with the next pass, and nothing comes twice', async () => {
+  const f = await artworkLibrary();
+  try {
+    const [song] = await songs(f, 1);
+    const { id } = await f.playlists.create('admin', 'List', [song], true);
+    const station = await f.radio.create({
+      name: 'Station',
+      streamUrl: 'https://radio.test/1',
+      homePageUrl: null,
+    });
+    assert(!('invalid' in station));
+    const failure = ownersFail(f);
+    assertEquals(await announced(f, () => start(f)), [
+      { types: ['radioStations'], ids: [station.id], audience: 'all' },
+    ]);
+    assertEquals(failure.asked, 1);
+    assertEquals(await f.open(), [], 'the pictures themselves are done');
+    failure.end();
+    // Nothing is left to draw, so the notice is all that this pass does.
+    assertEquals(await announced(f, f.look), [
+      { types: ['playlists'], ids: [id], audience: 'all' },
+    ]);
+    assertEquals(await announced(f, f.look), []);
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('notices which cannot be sent are tried again with new ones, not for every picture', async () => {
+  const f = await artworkLibrary();
+  try {
+    const [song] = await songs(f, 1);
+    await start(f);
+    const ids: string[] = [];
+    for (let n = 0; n < 23; n++) {
+      const { after } = await f.store.playlists.create(
+        'admin',
+        'List',
+        [song],
+        true,
+      );
+      ids.push(after.id);
+    }
+    const failure = ownersFail(f);
+    assertEquals(await announced(f, f.look), []);
+    assertEquals(failure.asked, 2, 'after 20 pictures and at the end');
+    failure.end();
+    assertEquals(await announced(f, f.look), [
+      { types: ['playlists'], ids: ids.toSorted(), audience: 'all' },
+    ]);
+  } finally {
+    await f.close();
+  }
+});

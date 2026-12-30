@@ -106,6 +106,8 @@ export function createArtworkBackground(options: {
   let retry = false;
   /** Drawn and previewed, but not announced yet. */
   const ready = { playlist: new Set<string>(), radio: new Set<string>() };
+  /** So many of them could not be announced the last time. */
+  let kept = 0;
   let scanning = false;
   /** The settings, and which of their changes they were read after. */
   let rules: { values: string; after: number } | undefined;
@@ -151,19 +153,24 @@ export function createArtworkBackground(options: {
   }
 
   /** Playlists and stations are drawn. A list which was read before shows them
-   * without a picture. */
+   * without a picture. Playlists whose readers cannot be found now are kept for
+   * the next pass, which every scan and every change of a picture brings. After
+   * a restart nobody waits for them: apps read their lists again anyway. */
   async function announce(): Promise<void> {
-    const [playlists, radioStations] = [ready.playlist, ready.radio].map(
-      (ids) => {
-        const taken = [...ids];
-        ids.clear();
-        return taken;
-      },
-    );
+    const radioStations = [...ready.radio];
     if (radioStations.length) {
+      ready.radio.clear();
       options.notify.emit(['radioStations'], { radioStations }, 'all');
     }
-    if (playlists.length) await options.pictured?.(playlists).catch(failed);
+    const playlists = [...ready.playlist];
+    if (!playlists.length) return;
+    try {
+      await options.pictured?.(playlists);
+      ready.playlist.clear();
+    } catch (error) {
+      failed(error);
+    }
+    kept = ready.playlist.size;
   }
 
   /** Looks at a page. Returns the items which are not finished. Only those are
@@ -247,35 +254,31 @@ export function createArtworkBackground(options: {
         await store.artworkLooks.waitFor(away);
       }
       const stored = new Map<string, boolean>();
-      try {
-        for (;;) {
-          const { refs, upTo } = await store.artworkLooks.due(
-            clock.now(),
-            TOGETHER,
-          );
-          for (const page of artworkPages(refs)) {
-            if (closed || scanning) return;
-            const unfinished = await look(page, stored);
-            // Under another setting it may have been another picture.
-            if (closed || changes !== after) return;
-            if (unfinished.length) {
-              const now = await awayLibraries();
-              if (now.join() !== away.join()) {
-                await store.artworkLooks.waitFor(away = now);
-              }
-            }
-            await store.artworkLooks.finish(page, upTo, unfinished, {
-              notBeforeMs: clock.now() + RETRY_AFTER_MS,
-              library: away[0] ?? null,
-            });
-            if (ready.playlist.size + ready.radio.size >= ANNOUNCED) {
-              await announce();
+      for (;;) {
+        const { refs, upTo } = await store.artworkLooks.due(
+          clock.now(),
+          TOGETHER,
+        );
+        for (const page of artworkPages(refs)) {
+          if (closed || scanning) return;
+          const unfinished = await look(page, stored);
+          // Under another setting it may have been another picture.
+          if (closed || changes !== after) return;
+          if (unfinished.length) {
+            const now = await awayLibraries();
+            if (now.join() !== away.join()) {
+              await store.artworkLooks.waitFor(away = now);
             }
           }
-          if (refs.length < TOGETHER) break;
+          await store.artworkLooks.finish(page, upTo, unfinished, {
+            notBeforeMs: clock.now() + RETRY_AFTER_MS,
+            library: away[0] ?? null,
+          });
+          if (ready.playlist.size + ready.radio.size - kept >= ANNOUNCED) {
+            await announce();
+          }
         }
-      } finally {
-        if (!closed) await announce();
+        if (refs.length < TOGETHER) break;
       }
       open = await store.artworkLooks.open(clock.now());
     }
@@ -290,7 +293,11 @@ export function createArtworkBackground(options: {
       await Promise.resolve();
       while (again && !closed && !scanning) {
         again = false;
-        await pass();
+        try {
+          await pass();
+        } finally {
+          if (!closed) await announce();
+        }
       }
     } catch (error) {
       failed(error);
