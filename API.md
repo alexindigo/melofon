@@ -3239,6 +3239,13 @@ the response that contains it. `details` contains source-specific evidence and p
 data. For lyrics, index `details.lyrics.entries` in its stored order, or use
 index 0 for a single local `details.lyrics.entry`.
 
+Scans propose lyrics when a song's file and the files beside it say different
+things. Timing, language labels and line breaks alone make no difference. The
+texts of one place, such as several languages in the song, are one proposal with
+`details.lyrics.entries`. What only repeats a part of another place is not
+proposed, and neither is what was accepted last for this song, nor a part of it.
+What another program writes later is.
+
 Local tag cleanup uses `kind: "fields"`, `source: "cleanup"`, and `confidence:
 "medium"`. These proposals never change listener labels or files on their own.
 `details.ruleVersion` identifies the rules; `details.fields` maps `title`,

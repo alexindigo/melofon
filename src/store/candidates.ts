@@ -759,15 +759,56 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
     assertLyricsSelectionCurrent(expected: Candidate): Promise<void> {
       return engine.exclusive((q) => requireLyricsSelection(q, expected));
     },
-    /** Publication cannot resurrect a withdrawn or replaced lyrics selection. */
-    finishLyricsSelection(expected: Candidate): Promise<void> {
+    /** Publication cannot resurrect a withdrawn or replaced lyrics selection.
+     * The file had some of the chosen `texts` before, and they were archived one
+     * by one: they are decided too, and only what was replaced stays open. */
+    finishLyricsSelection(
+      expected: Candidate,
+      texts: readonly { imageHash: string; entry: unknown }[] = [],
+    ): Promise<void> {
       return atomic(engine, async (q) => {
         await requireLyricsSelection(q, expected);
+        const archived = await read(
+          q,
+          `WHERE ${openLocal('lyrics', 'song')}
+          AND entity_id = ${esc(expected.entityId)}
+          AND image_hash IN (${idSet(texts.map((text) => text.imageHash))})
+          AND NOT ${runningPublication}`,
+        );
+        const kept = archived.filter(({ imageHash, details }) =>
+          texts.some((text) =>
+            text.imageHash === imageHash &&
+            isDeepStrictEqual(
+              (details.lyrics as { entry?: unknown } | undefined)?.entry,
+              text.entry,
+            )
+          )
+        );
+        const ids = [expected.id, ...kept.map(({ id }) => id)];
         await q.run(
           `UPDATE candidates SET state = 'accepted', decided_at = now()
-          WHERE id = ${esc(expected.id)}`,
+          WHERE id IN (${idSet(ids)})`,
         );
       });
+    },
+    /** What was chosen last for each of these songs, with the texts of it which
+     * the song had before. */
+    chosenLyrics(
+      songIds: readonly string[],
+    ): Promise<Map<string, Candidate[]>> {
+      if (songIds.length === 0) return Promise.resolve(new Map());
+      return engine.exclusive(async (q) =>
+        Map.groupBy(
+          await read(
+            q,
+            `WHERE entity_type = 'song' AND kind = 'lyrics' AND ${accepted}
+            AND entity_id IN (${idSet(songIds)})
+            QUALIFY rank() OVER (PARTITION BY entity_id
+              ORDER BY decided_at DESC) = 1`,
+          ),
+          (candidate) => candidate.entityId,
+        )
+      );
     },
     /** The photo which each artist shows unless a folder has one: the accepted
      * one, else the strongest open proposal. Artists without one have no entry. */

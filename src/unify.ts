@@ -619,7 +619,13 @@ async function unifyLyrics(
       }
     }
     signal.throwIfAborted();
-    await store.candidates.finishLyricsSelection(candidate);
+    await store.candidates.finishLyricsSelection(
+      candidate,
+      await Promise.all(entries.map(async (entry) => ({
+        imageHash: await lyricsHash(entry),
+        entry,
+      }))),
+    );
   } catch (error) {
     const errors = await restoreFiles();
     if (errors.length) {

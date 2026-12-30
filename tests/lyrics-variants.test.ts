@@ -8,14 +8,19 @@ import {
 import { Buffer } from 'node:buffer';
 import {
   createLyrics,
+  differingPlaces,
   embeddedLyrics,
   lyricsCollectionHash,
   type LyricsEntry,
   lyricsHash,
+  lyricsPlaces,
   lyricsSidecarPath,
   lyricsSidecars,
+  type LyricsSource,
   lyricsTagValue,
   lyricsVariantHash,
+  lyricsVersion,
+  lyricsWords,
   managedLyricsSidecarHash,
   normalizeLyricsProposal,
   parseLyrics,
@@ -453,4 +458,117 @@ Deno.test('lyrics generated SYLT pairs only with its matching USLT; legacy alter
     ['melofon-v1:0', 'melofon-v1:1'],
   );
   assertThrows(() => tagLyricsVariants([]));
+});
+
+const source = (
+  origin: string,
+  text: string,
+  more: Partial<LyricsSource> = {},
+): LyricsSource => ({
+  origin,
+  entry: {
+    language: 'xxx',
+    synced: false,
+    lines: text.split('|').map((text) => ({ text })),
+  },
+  ...more,
+});
+
+Deno.test('lyrics words ignore timing, language and line breaks, and nothing else', () => {
+  assertEquals(lyricsWords(timed), lyricsWords(plain));
+  const { entry } = source('a', 'One  two||three |');
+  assertEquals(lyricsWords(entry), 'One two three');
+  assertEquals(
+    lyricsWords(source('a', 'One|two three').entry),
+    'One two three',
+  );
+  assertEquals(
+    lyricsWords(source('a', 'Cafe\u0301').entry),
+    lyricsWords(source('a', 'Caf\u00e9').entry),
+  );
+  assertNotEquals(
+    lyricsWords(source('a', 'one two three').entry),
+    lyricsWords(entry),
+  );
+});
+
+Deno.test('lyrics places come in the order in which they are shown', () => {
+  const loose = source('song.lrc', 'loose');
+  const other = source('song.txt', 'other');
+  const own = ['one', 'two'].map((text) =>
+    source(`song.lyrics-${text}.txt`, text, { managed: true })
+  );
+  const embedded = ['one', 'two'].map((text) => source('embedded', text));
+  assertEquals(lyricsPlaces([]), []);
+  assertEquals(lyricsPlaces([loose, own[0], other, own[1]]), [
+    own,
+    [loose],
+    [other],
+  ]);
+  assertEquals(lyricsPlaces([...embedded, loose, ...own]), [
+    embedded,
+    own,
+    [loose],
+  ]);
+});
+
+Deno.test('lyrics places differ only where one says what is not shown', () => {
+  const place = (name: string, ...texts: string[]) =>
+    texts.map((text) => source(name, text));
+  const differing = (...places: LyricsSource[][]) =>
+    differingPlaces(places).map((place) => place[0].origin);
+  assertEquals(differing(), []);
+  assertEquals(differing(place('a', 'one', 'two')), []);
+  // Equal, a part, and the same with other line breaks.
+  assertEquals(
+    differing(place('a', 'one', 'two'), place('b', 'two', 'one')),
+    [],
+  );
+  assertEquals(
+    differing(place('a', 'one', 'two', 'three'), place('b', 'three', 'one')),
+    [],
+  );
+  assertEquals(differing(place('a', 'one|two'), place('b', 'one||two')), []);
+  // Something else, beside a repetition of either of them.
+  assertEquals(
+    differing(place('a', 'one', 'two'), place('b', 'one'), place('c', 'new')),
+    ['a', 'c'],
+  );
+  assertEquals(
+    differing(place('a', 'one'), place('b', 'new'), place('c', 'new')),
+    ['a', 'c'],
+  );
+  // More than what is shown.
+  assertEquals(differing(place('a', 'one'), place('b', 'one', 'two')), ['b']);
+});
+
+Deno.test('lyrics of one place become one version that can be chosen', async () => {
+  const one = source('embedded', 'one');
+  const two = source('embedded', 'two');
+  assertEquals(await lyricsVersion([one]), {
+    imageHash: await lyricsHash(one.entry),
+    details: { lyrics: one },
+  });
+  // Several forms of the same words stay one text, as it was always stored.
+  const again = source('embedded', 'one', { native: 'another tag' });
+  assertEquals((await lyricsVersion([one, again])).details, { lyrics: again });
+  const both = await lyricsVersion([one, two, one]);
+  assertEquals(both.details, {
+    lyrics: { origin: 'embedded', entries: [one.entry, two.entry] },
+  });
+  assertEquals(
+    await normalizeLyricsProposal({
+      source: 'local',
+      imageHash: both.imageHash,
+      details: both.details!,
+    }, 10000),
+    [one.entry, two.entry],
+  );
+  // A text which nobody could choose doesn't spoil the others.
+  const empty = source('embedded', ' ');
+  assertEquals((await lyricsVersion([one, two, empty])).details, {
+    lyrics: { origin: 'embedded', entries: [one.entry, two.entry] },
+  });
+  assertEquals((await lyricsVersion([one, empty])).details, { lyrics: one });
+  assertEquals((await lyricsVersion([empty])).details, { lyrics: empty });
 });

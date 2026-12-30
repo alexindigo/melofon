@@ -992,7 +992,7 @@ export async function scanLibrary(
     await store.candidates.reconcileLocal(
       'lyrics',
       'song',
-      songs,
+      await lyrics.withoutChosen(songs),
       options.signal,
     );
   };
