@@ -43,6 +43,7 @@ import { imageHeader } from '../image-header.ts';
 import { LookupHost, LookupRevoked } from './host.ts';
 import { createJobQueue, type QueueClock, systemClock } from './queue.ts';
 import { createLyrics, lyricsCollectionHash } from '../lyrics.ts';
+import { createTurn, type Turn } from '../turn.ts';
 import {
   createLookupNetwork,
   intersectHosts,
@@ -60,12 +61,15 @@ export async function createLookupRunner(options: {
   log?: Log;
   unify?: UnifyHandler;
   scan?: Pick<ScanService, 'request'>;
+  /** Saves into the library's files take turns with their moves. */
+  writes?: Turn;
   now?: () => number;
   /** Decides when a waiting job may run. */
   clock?: QueueClock;
 }) {
   const { store, state } = options;
   const clock = options.clock ?? systemClock;
+  const writes = options.writes ?? createTurn();
   declareImageDownload(state);
   const lyrics = createLyrics(store, state);
   const log = options.log ?? scopedLog('lookups');
@@ -503,7 +507,8 @@ export async function createLookupRunner(options: {
             host.state !== 'stopping'),
         claim: (nowMs) => store.lookups.claimNext(plugin, nowMs),
         nextDue: () => store.lookups.nextDue(plugin),
-        execute: (job) => execute(host, job),
+        execute: (job) =>
+          host ? execute(host, job) : writes.run(() => execute(host, job)),
         failed: (error) => log.event('lookup_failed', { plugin, error }),
         clock,
       }),

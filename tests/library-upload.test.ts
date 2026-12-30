@@ -1223,3 +1223,27 @@ Deno.test('cancel aborts an upload that is still being received', async () => {
     await f.close();
   }
 });
+
+Deno.test('folders for an upload are made only while nobody else changes folders', async () => {
+  const f = await fixture();
+  const turns = createTurns();
+  const service = await createLibraryUpload({ ...f.settings, turns });
+  try {
+    const held = Promise.withResolvers<void>();
+    const other = turns(f.root, () => held.promise);
+    const upload = service.put({
+      libraryId: 'music',
+      path: 'new folder/song.mp3',
+      body: body(),
+    });
+    // The other work sees no folder come up under its hands.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert(!await Deno.lstat(`${f.root}/new folder`).catch(() => null));
+    held.resolve();
+    await other;
+    assertEquals((await upload).created, true);
+  } finally {
+    await service.close();
+    await f.close();
+  }
+});

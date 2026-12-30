@@ -12,7 +12,9 @@ import { createSaveCheck } from './save-check.ts';
 import { createScan } from './scan.ts';
 import { createAuthentication } from './authentication.ts';
 import { createLibraries } from './libraries.ts';
-import { createLibraryUpload } from './library-upload.ts';
+import { createLibraryUpload, createTurns } from './library-upload.ts';
+import { createRelocations } from './relocate.ts';
+import { createTurn } from './turn.ts';
 import { createCleanupFiles } from './cleanup-session.ts';
 import { createLibrary } from './library.ts';
 import { createFolders } from './folders.ts';
@@ -228,7 +230,24 @@ async function startServerRuntime(
   // Tries on private copies whether a file can take what is suggested for it.
   const saveCheck = createSaveCheck({ store, dataDir: cfg.dataDir });
   await saveCheck.start();
+  // An interrupted move is finished before the first scan reads the library.
+  const scans = createTurn();
+  const writes = createTurn();
+  const folderTurns = createTurns();
+  const relocations = createRelocations({
+    store,
+    media,
+    scans,
+    writes,
+    folders: folderTurns,
+    moved: (libraryId, folders) =>
+      scan.request({
+        mode: 'quick',
+        scopes: folders.map((path) => ({ folder: { libraryId, path } })),
+      }),
+  });
   const scan = createScan(store, media, {
+    relocations: { scans, settle: relocations.settle },
     saveCheck,
     notify,
     lyrics,
@@ -253,6 +272,7 @@ async function startServerRuntime(
     state,
     media,
     scan,
+    turns: folderTurns,
   });
   // Upload publication/cleanup settles while scan and media are still available.
   own('library uploads', () => libraryUpload.close(), 5, libraryUpload.cancel);
@@ -305,6 +325,7 @@ async function startServerRuntime(
     notify,
     network,
     scan,
+    writes,
   });
   own('lookups', () => lookups.close(), 5, begin(lookups.close));
   const mapping = createPortMapping(env);

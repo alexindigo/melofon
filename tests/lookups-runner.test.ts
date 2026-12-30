@@ -15,6 +15,7 @@ import { createArtwork } from '../src/artwork.ts';
 import { albumFacts, factsHash } from '../src/lookups/album-facts.ts';
 import { createLookupRunner } from '../src/lookups/runner.ts';
 import { createLookupNetwork } from '../src/lookups/net.ts';
+import { createTurn } from '../src/turn.ts';
 import { discoverLookups } from '../src/lookups/manifest.ts';
 import { candidateImagePath, imageHash } from '../src/images.ts';
 import { eventually, lookupPlugin } from './helpers/lookup.ts';
@@ -670,4 +671,54 @@ Deno.test('closing the runner leaves waiting work in the database and no timer',
     ]);
     assertEquals(time.delays(), []);
   });
+});
+
+Deno.test('a job that changes library files waits while files are being moved', async () => {
+  const dir = await Deno.makeTempDir();
+  const store = await openStore(`${dir}/data`);
+  const writes = createTurn();
+  const moving = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const order: string[] = [];
+  const runner = await createLookupRunner({
+    store,
+    state: createState(store),
+    dataDir: `${dir}/data`,
+    builtin: `${dir}/none`,
+    writes,
+    unify: () => {
+      order.push('saved');
+      return Promise.resolve();
+    },
+  });
+  try {
+    const move = writes.run(async () => {
+      started.resolve();
+      await moving.promise;
+      order.push('moved');
+    });
+    await started.promise;
+    await store.lookups.enqueue([{
+      plugin: 'core.unify',
+      entityType: 'album',
+      entityId: 'album',
+      factsHash: 'proposal',
+      mode: 'all',
+    }]);
+    await eventually(async () =>
+      (await store.lookups.stats('core.unify')).active === 1
+    );
+    assertEquals(order, []);
+    moving.resolve();
+    await move;
+    await eventually(async () =>
+      (await store.lookups.stats('core.unify')).done === 1
+    );
+    assertEquals(order, ['moved', 'saved']);
+  } finally {
+    moving.resolve();
+    await runner.close();
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
 });

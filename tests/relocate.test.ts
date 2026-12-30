@@ -1,0 +1,593 @@
+import { assert, assertEquals } from '@std/assert';
+import { createMedia } from '../src/media.ts';
+import { scanLibrary } from '../src/scan.ts';
+import { openStore, type Store } from '../src/store/index.ts';
+import type {
+  Relocation,
+  RelocationProblem,
+} from '../src/store/relocations.ts';
+import { writeTags } from '../src/tags.ts';
+import { createTurn } from '../src/turn.ts';
+import {
+  belongings,
+  engineFor,
+  places,
+  relocationLibrary,
+  SECOND,
+  tree,
+} from './helpers/relocation-library.ts';
+
+interface Library {
+  root: string;
+  store: Store;
+  plan: Awaited<ReturnType<typeof relocationLibrary>>['plan'];
+  /** The songs in the order of the plan. */
+  ids: string[];
+}
+function libraryTest(name: string, work: (t: Library) => Promise<void>) {
+  Deno.test(name, async () => {
+    const dir = await Deno.makeTempDir({ prefix: 'melofon-relocate-' });
+    try {
+      const { root, plan } = await relocationLibrary(dir);
+      const store = await openStore(`${dir}/db`);
+      try {
+        const ids = plan.files.flatMap(({ kind, songId }) =>
+          kind === 'song' ? [songId!] : []
+        );
+        await work({ root, store, plan, ids });
+      } finally {
+        await store.close();
+      }
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+}
+const sides = (relocation: Relocation | null) =>
+  relocation?.files.map(({ side }) => side);
+const outcome = (relocation: Relocation | null) => [
+  relocation?.state,
+  relocation?.target,
+  relocation?.problem,
+];
+const write = (path: string, text: string) => Deno.writeTextFile(path, text);
+const newFolder = 'Mira/Tide (2011)';
+
+libraryTest(
+  'an album moves with everything that belongs to it, and back',
+  async ({ root, store, plan, ids }) => {
+    await write(`${root}/Inbox/in/notes.xyz`, 'nobody knows this');
+    await write(`${root}/other.txt`, 'elsewhere');
+    const before = await tree(root);
+    const own = await belongings(store);
+    const engine = engineFor(store);
+    await engine.add(plan);
+    assertEquals(outcome(await engine.move('plan')), ['done', 'new', null]);
+
+    const after = await tree(root);
+    assertEquals(after.files, {
+      'Inbox/in/notes.xyz': before.files['Inbox/in/notes.xyz'],
+      'other.txt': before.files['other.txt'],
+      ...Object.fromEntries(
+        plan.files.map((file) => [file.new, before.files[file.old]]),
+      ),
+    });
+    // The new folders are like the one the songs came from.
+    assertEquals(after.folders, {
+      ...before.folders,
+      'Mira': 0o2750,
+      [newFolder]: 0o2750,
+    });
+    assertEquals(after.own, []);
+    assertEquals(await belongings(store), own);
+    assertEquals(await places(store, root), {
+      [ids[0]]: `${newFolder}/01 One.mp3`,
+      [ids[1]]: `${newFolder}/02 Two.mp3`,
+    });
+    await scanLibrary(store, createMedia());
+    assertEquals(await belongings(store), own);
+
+    await engine.addUndo('plan');
+    assertEquals(outcome(await engine.move('plan')), ['done', 'old', null]);
+    assertEquals(await tree(root), before);
+    await scanLibrary(store, createMedia());
+    assertEquals(await belongings(store), own);
+    assertEquals(await places(store, root), {
+      [ids[0]]: 'Inbox/in/a.mp3',
+      [ids[1]]: 'Inbox/in/b.mp3',
+    });
+  },
+);
+
+libraryTest(
+  'a folder that became empty comes back with its permissions',
+  async ({ root, store, plan }) => {
+    const before = await tree(root);
+    const engine = engineFor(store);
+    await engine.add(plan);
+    await engine.move('plan');
+    assertEquals((await tree(root)).folders, {
+      'Mira': 0o2750,
+      [newFolder]: 0o2750,
+    });
+    await engine.addUndo('plan');
+    await engine.move('plan');
+    assertEquals(await tree(root), before);
+  },
+);
+
+const song = `${newFolder}/02 Two.mp3`;
+const refusals: {
+  name: string;
+  change: (root: string) => Promise<unknown>;
+  problem: RelocationProblem;
+  after?: (root: string) => Promise<unknown>;
+}[] = [
+  {
+    name: 'another file has the name',
+    change: async (root) => {
+      await Deno.mkdir(`${root}/${newFolder}`, { recursive: true });
+      await write(`${root}/${song}`, 'other');
+    },
+    problem: { code: 'file_exists', path: song },
+  },
+  {
+    name: 'a file has the name in another case',
+    change: async (root) => {
+      await Deno.mkdir(`${root}/${newFolder}`, { recursive: true });
+      await write(`${root}/${newFolder}/02 TWO.mp3`, 'other');
+    },
+    problem: { code: 'file_exists', path: `${newFolder}/02 TWO.mp3` },
+  },
+  {
+    name: 'a folder has the name in another case',
+    change: (root) => Deno.mkdir(`${root}/mira`),
+    problem: { code: 'file_exists', path: 'mira' },
+  },
+  {
+    name: 'a file is where a folder has to be',
+    change: (root) => write(`${root}/Mira`, 'other'),
+    problem: { code: 'file_exists', path: 'Mira' },
+  },
+  {
+    name: 'a link is where a folder has to be',
+    change: (root) => Deno.symlink('Inbox', `${root}/Mira`),
+    problem: { code: 'file_exists', path: 'Mira' },
+  },
+  {
+    name: 'a song is gone',
+    change: (root) => Deno.remove(`${root}/Inbox/in/b.mp3`),
+    problem: { code: 'file_missing', path: 'Inbox/in/b.mp3' },
+  },
+  {
+    name: 'a song has another sound',
+    change: (root) =>
+      Deno.copyFile(`${root}/Inbox/in/a.mp3`, `${root}/Inbox/in/b.mp3`),
+    problem: { code: 'file_changed', path: 'Inbox/in/b.mp3' },
+  },
+  {
+    name: 'a song is a link now',
+    change: async (root) => {
+      await Deno.rename(`${root}/Inbox/in/b.mp3`, `${root}/Inbox/real.mp3`);
+      await Deno.symlink('../real.mp3', `${root}/Inbox/in/b.mp3`);
+    },
+    problem: { code: 'file_changed', path: 'Inbox/in/b.mp3' },
+  },
+  {
+    name: 'the folder of the songs is a link now',
+    change: async (root) => {
+      await Deno.rename(`${root}/Inbox/in`, `${root}/Inbox/real`);
+      await Deno.symlink('real', `${root}/Inbox/in`);
+    },
+    problem: { code: 'file_changed', path: 'Inbox/in/a.mp3' },
+  },
+  {
+    name: 'the folder of the songs is read-only',
+    change: (root) => Deno.chmod(`${root}/Inbox/in`, 0o550),
+    problem: { code: 'library_read_only', path: 'Inbox/in' },
+    after: (root) => Deno.chmod(`${root}/Inbox/in`, 0o750),
+  },
+  {
+    name: 'the library is read-only',
+    change: (root) => Deno.chmod(root, 0o550),
+    problem: { code: 'library_read_only', path: null },
+    after: (root) => Deno.chmod(root, 0o750),
+  },
+  {
+    name: 'the library is away',
+    change: (root) => Deno.rename(root, `${root}-away`),
+    problem: { code: 'library_unavailable', path: null },
+    after: (root) => Deno.rename(`${root}-away`, root),
+  },
+];
+for (const { name, change, problem, after } of refusals) {
+  libraryTest(`nothing moves when ${name}`, async ({ root, store, plan }) => {
+    const known = await places(store, root);
+    await change(root);
+    const here = await Deno.lstat(root).then(() => root, () => `${root}-away`);
+    const before = await tree(here);
+    const engine = engineFor(store);
+    await engine.add(plan);
+    const refused = await engine.move('plan');
+    assertEquals(outcome(refused), ['done', 'old', problem]);
+    assertEquals(sides(refused), ['old', 'old', 'old', 'old']);
+    assertEquals(await tree(here), before);
+    assertEquals(await places(store, root), known);
+    await after?.(root);
+  });
+}
+
+libraryTest(
+  'nothing moves where files cannot have two names',
+  async ({ root, store, plan }) => {
+    const before = await tree(root);
+    const engine = engineFor(store, {
+      trials: {
+        canAddName: () => Promise.resolve(false),
+        canGiveAccess: () => Promise.resolve(true),
+      },
+    });
+    await engine.add(plan);
+    assertEquals(outcome(await engine.move('plan')), ['done', 'old', {
+      code: 'links_unsupported',
+      path: 'Inbox/in/a.mp3',
+    }]);
+    assertEquals(await tree(root), before);
+  },
+);
+
+libraryTest(
+  'new folders without their owner need a yes before the first move',
+  async ({ root, store, plan }) => {
+    const before = await tree(root);
+    const engine = engineFor(store, {
+      trials: {
+        canAddName: () => Promise.resolve(true),
+        canGiveAccess: () => Promise.resolve(false),
+      },
+    });
+    await engine.add(plan);
+    assertEquals(outcome(await engine.move('plan')), ['done', 'old', {
+      code: 'folder_access',
+      path: 'Mira',
+    }]);
+    assertEquals(await tree(root), before);
+    await engine.add({ ...plan, id: 'agreed', otherAccess: true });
+    assertEquals(outcome(await engine.move('agreed')), ['done', 'new', null]);
+  },
+);
+
+libraryTest(
+  'a name that is taken in the middle sends every file back',
+  async ({ root, store, plan }) => {
+    const before = await tree(root);
+    const known = await places(store, root);
+    let recorded = 0;
+    const engine = engineFor(store, {
+      async step(step) {
+        if (step === 'recorded' && ++recorded === 2) {
+          await write(`${root}/${song}`, 'from another program');
+        }
+      },
+    });
+    await engine.add(plan);
+    assertEquals(outcome(await engine.move('plan')), ['done', 'old', {
+      code: 'file_exists',
+      path: song,
+    }]);
+    const after = await tree(root);
+    assertEquals(
+      await Deno.readTextFile(`${root}/${song}`),
+      'from another program',
+    );
+    delete after.files[song];
+    // Only the other program's file keeps its folder.
+    assertEquals(after.files, before.files);
+    assertEquals(after.own, []);
+    assertEquals(await places(store, root), known);
+  },
+);
+
+libraryTest(
+  'with both ways blocked every file has one known name, and it goes on later',
+  async ({ root, store, plan, ids }) => {
+    const before = await tree(root);
+    let recorded = 0;
+    const engine = engineFor(store, {
+      async step(step) {
+        if (step === 'removed' && ++recorded === 2) {
+          await write(`${root}/${song}`, 'new one');
+          await write(`${root}/Inbox/in/a.lrc`, 'old one');
+        }
+      },
+    });
+    await engine.add(plan);
+    const stuck = await engine.move('plan');
+    assertEquals(outcome(stuck), ['moving', 'old', {
+      code: 'file_exists',
+      path: 'Inbox/in/a.lrc',
+    }]);
+    const between = await tree(root);
+    assertEquals(between.own, []);
+    assertEquals(Object.keys(between.files).length, 6);
+    for (const file of stuck!.files) {
+      assertEquals(between.files[file[file.side]], before.files[file.old]);
+    }
+    assertEquals(await places(store, root), {
+      [ids[0]]: 'Inbox/in/a.mp3',
+      [ids[1]]: 'Inbox/in/b.mp3',
+    });
+    // Every file has one name, so scans have nothing to leave alone.
+    assertEquals(await engine.settle(), []);
+    await Deno.remove(`${root}/Inbox/in/a.lrc`);
+    await Deno.remove(`${root}/${song}`);
+    assertEquals(await engine.settle(), []);
+    // It ends where somebody wanted it, now that nothing is in the way.
+    assertEquals(outcome(await store.relocations.get('plan')), [
+      'done',
+      'new',
+      null,
+    ]);
+    const { files, own } = await tree(root);
+    assertEquals(own, []);
+    assertEquals(
+      files,
+      Object.fromEntries(
+        plan.files.map((file) => [file.new, before.files[file.old]]),
+      ),
+    );
+  },
+);
+
+libraryTest(
+  'files of another program are never taken away',
+  async ({ root, store, plan }) => {
+    const before = await tree(root);
+    let recorded = 0;
+    const engine = engineFor(store, {
+      async step(step) {
+        if (step !== 'recorded' || ++recorded !== 1) return;
+        // A program that saves by replacing the file, just before its old name goes.
+        await write(`${root}/Inbox/in/new version`, 'edited');
+        await Deno.rename(
+          `${root}/Inbox/in/new version`,
+          `${root}/Inbox/in/a.mp3`,
+        );
+        await write(`${root}/${newFolder}/extra.txt`, 'extra');
+      },
+    });
+    await engine.add(plan);
+    assertEquals(outcome(await engine.move('plan')), ['done', 'new', null]);
+    const { files, own } = await tree(root);
+    assertEquals(own, []);
+    assertEquals(await Deno.readTextFile(`${root}/Inbox/in/a.mp3`), 'edited');
+    assert(files[`${newFolder}/extra.txt`]);
+    for (const file of plan.files) {
+      assertEquals(files[file.new], before.files[file.old]);
+    }
+    // Undo meets the edited file, says so and changes nothing.
+    await engine.addUndo('plan');
+    const now = await tree(root);
+    assertEquals(outcome(await engine.move('plan')), ['done', 'new', {
+      code: 'file_exists',
+      path: 'Inbox/in/a.mp3',
+    }]);
+    assertEquals(await tree(root), now);
+  },
+);
+
+libraryTest(
+  'a file that vanishes in the middle does not stop the others',
+  async ({ root, store, plan }) => {
+    const engine = engineFor(store, {
+      async step(step) {
+        if (step === 'begun') await Deno.remove(`${root}/Inbox/in/b.mp3`);
+      },
+    });
+    await engine.add(plan);
+    const done = await engine.move('plan');
+    assertEquals(outcome(done), ['done', 'new', null]);
+    assertEquals(sides(done), ['new', 'new', 'old', 'new']);
+    assertEquals(Object.keys((await tree(root)).files).sort(), [
+      `${newFolder}/01 One.lrc`,
+      `${newFolder}/01 One.mp3`,
+      `${newFolder}/cover.jpg`,
+    ]);
+  },
+);
+
+libraryTest(
+  'undo works after tag fixes, and takes new lyrics and covers along',
+  async ({ root, store, plan, ids }) => {
+    const engine = engineFor(store);
+    await engine.add(plan);
+    await engine.move('plan');
+    // Saved by Melofon, and no scan has seen it since.
+    await writeTags(`${root}/${song}`, { text: { title: ['Other title'] } });
+    await write(`${root}/${newFolder}/02 Two.lrc`, '[00:00.00]Two\n');
+    await Deno.remove(`${root}/${newFolder}/cover.jpg`);
+    await write(`${root}/${newFolder}/cover.png`, 'another cover');
+    await engine.addUndo('plan');
+    assertEquals(outcome(await engine.move('plan')), ['done', 'old', null]);
+    const { files, folders, own } = await tree(root);
+    assertEquals(Object.keys(files).sort(), [
+      'Inbox/in/a.lrc',
+      'Inbox/in/a.mp3',
+      'Inbox/in/b.lrc',
+      'Inbox/in/b.mp3',
+      'Inbox/in/cover.png',
+    ]);
+    assertEquals(Object.keys(folders).sort(), ['Inbox', 'Inbox/in']);
+    assertEquals(own, []);
+    assertEquals(await places(store, root), {
+      [ids[0]]: 'Inbox/in/a.mp3',
+      [ids[1]]: 'Inbox/in/b.mp3',
+    });
+  },
+);
+
+libraryTest(
+  'undo is refused when a song is another file now',
+  async ({ root, store, plan }) => {
+    const engine = engineFor(store);
+    await engine.add(plan);
+    await engine.move('plan');
+    await Deno.copyFile(SECOND, `${root}/${newFolder}/01 One.mp3`);
+    const before = await tree(root);
+    await engine.addUndo('plan');
+    assertEquals(outcome(await engine.move('plan')), ['done', 'new', {
+      code: 'file_changed',
+      path: `${newFolder}/01 One.mp3`,
+    }]);
+    assertEquals(await tree(root), before);
+    // The next attempt is as good as the first.
+    await engine.addUndo('plan');
+    assertEquals((await engine.move('plan'))!.state, 'done');
+  },
+);
+
+libraryTest(
+  'a move waits for a running scan, and the next one does it first',
+  async ({ root, store, plan }) => {
+    const scans = createTurn();
+    const moved: string[][] = [];
+    const engine = engineFor(store, {
+      scans,
+      moved: (_library, folders) => {
+        moved.push(folders);
+        return Promise.resolve();
+      },
+    });
+    await engine.add(plan);
+    const before = await tree(root);
+    const scan = Promise.withResolvers<void>();
+    const running = scans.run(() => scan.promise);
+    assertEquals(await engine.move('plan'), null);
+    assertEquals(await tree(root), before);
+    scan.resolve();
+    await running;
+    await scans.run(async () => {
+      assertEquals(await engine.settle(), []);
+    });
+    assertEquals((await store.relocations.get('plan'))!.target, 'new');
+    assertEquals(moved, [[newFolder]]);
+    // Whoever asks later finds it done.
+    assertEquals(outcome(await engine.move('plan')), ['done', 'new', null]);
+  },
+);
+
+libraryTest(
+  'a stop between two files goes on where it was',
+  async ({ root, store, plan }) => {
+    const before = await tree(root);
+    const abort = new AbortController();
+    const engine = engineFor(store, {
+      step(step) {
+        if (step === 'removed') abort.abort();
+        return Promise.resolve();
+      },
+    });
+    await engine.add(plan);
+    const stopped = await engine.move('plan', abort.signal)
+      .then(() => false, () => true);
+    assert(stopped);
+    assertEquals(sides(await store.relocations.get('plan')), [
+      'new',
+      'old',
+      'old',
+      'old',
+    ]);
+    assertEquals(await engineFor(store).settle(), []);
+    const after = await tree(root);
+    for (const file of plan.files) {
+      assertEquals(after.files[file.new], before.files[file.old]);
+    }
+    assertEquals(Object.keys(after.files).length, 4);
+  },
+);
+
+libraryTest(
+  'while a library is away its unfinished files are left alone',
+  async ({ root, store, plan }) => {
+    const abort = new AbortController();
+    const engine = engineFor(store, {
+      step(step) {
+        if (step === 'named') abort.abort();
+        return Promise.resolve(abort.signal.throwIfAborted());
+      },
+    });
+    await engine.add(plan);
+    await engine.move('plan', abort.signal).catch(() => {});
+    await Deno.rename(root, `${root}-away`);
+    const left = await engineFor(store).settle();
+    // Its disk is not mounted: the folder is there, and empty.
+    await Deno.mkdir(root);
+    assertEquals(await engineFor(store).settle(), left);
+    assertEquals(outcome(await store.relocations.get('plan')), [
+      'moving',
+      'new',
+      { code: 'library_unavailable', path: null },
+    ]);
+    await Deno.remove(root);
+    assertEquals(
+      left.map(({ path }) => path).sort(),
+      plan.files.flatMap((file) => [file.old, file.new]).sort(),
+    );
+    await Deno.rename(`${root}-away`, root);
+    assertEquals(await engineFor(store).settle(), []);
+    assertEquals(outcome(await store.relocations.get('plan')), [
+      'done',
+      'new',
+      null,
+    ]);
+    assertEquals((await tree(root)).own, []);
+  },
+);
+
+libraryTest(
+  'an interrupted move is finished before another one begins',
+  async ({ root, store, plan }) => {
+    const before = await tree(root);
+    const abort = new AbortController();
+    const engine = engineFor(store, {
+      step(step) {
+        if (step === 'named') abort.abort();
+        return Promise.resolve(abort.signal.throwIfAborted());
+      },
+    });
+    await engine.add(plan);
+    await engine.move('plan', abort.signal).catch(() => {});
+    const next = {
+      ...plan,
+      id: 'next',
+      files: plan.files.map((file) => ({
+        ...file,
+        old: file.new,
+        new: file.new.replace('Mira/', 'Other/'),
+      })),
+    };
+    const later = engineFor(store);
+    await later.add(next);
+    // Its library is away, so nobody knows about the names in it.
+    await Deno.rename(root, `${root}-away`);
+    assertEquals(await later.move('next'), null);
+    await Deno.rename(`${root}-away`, root);
+    assertEquals(outcome(await later.move('next')), ['done', 'new', null]);
+    assertEquals(outcome(await store.relocations.get('plan')), [
+      'done',
+      'new',
+      null,
+    ]);
+    const { files, own } = await tree(root);
+    assertEquals(own, []);
+    assertEquals(
+      files,
+      Object.fromEntries(
+        next.files.map((file, n) => [
+          file.new,
+          before.files[plan.files[n].old],
+        ]),
+      ),
+    );
+  },
+);
