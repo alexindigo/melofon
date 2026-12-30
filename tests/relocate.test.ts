@@ -591,3 +591,181 @@ libraryTest(
     );
   },
 );
+
+/** Leaves the tree as a power failure can: the database says `done`, and names
+ * which had gone are there again. */
+async function afterPowerFailure(
+  { root, plan }: Library,
+  positions: number[],
+) {
+  for (const position of positions) {
+    const file = plan.files[position];
+    await Deno.link(
+      `${root}/${file.new}`,
+      `${root}/.melofon/moving/plan~${position}~${crypto.randomUUID()}`,
+    );
+  }
+}
+
+libraryTest(
+  'names aside of a finished move go away or back before the next scan',
+  async (t) => {
+    const { root, store, plan } = t;
+    const engine = engineFor(store);
+    await engine.add(plan);
+    await engine.move('plan');
+    const moved = await tree(root);
+    await afterPowerFailure(t, [0, 3]);
+    // This one is no name of the song: another program had put it there.
+    await write(
+      `${root}/.melofon/moving/plan~2~${crypto.randomUUID()}`,
+      'from another program',
+    );
+    await write(`${root}/.melofon/moving/unknown`, 'nobody knows this');
+    assertEquals(await engine.settle(), []);
+    const { files, own } = await tree(root);
+    assertEquals(own, ['.melofon/moving/unknown']);
+    assertEquals(
+      await Deno.readTextFile(`${root}/Inbox/in/b.mp3`),
+      'from another program',
+    );
+    delete files['Inbox/in/b.mp3'];
+    assertEquals(files, moved.files);
+  },
+);
+
+libraryTest(
+  'every folder that changed is on disk before a move counts as done',
+  async ({ root, store, plan }) => {
+    const calls: string[] = [];
+    const place = (path: string) => path.slice(root.length + 1) || '.';
+    const finish = store.relocations.finish;
+    store.relocations.finish = async (...args) => {
+      calls.push('done');
+      await finish(...args);
+    };
+    const engine = engineFor(store, {
+      sync: (path) => {
+        calls.push(place(path));
+        return Promise.resolve();
+      },
+      step: (step) => {
+        calls.push(`- ${step}`);
+        return Promise.resolve();
+      },
+    });
+    await engine.add(plan);
+    await engine.move('plan');
+    const last = (step: string) =>
+      calls.slice(calls.lastIndexOf(`- ${step}`) + 1, calls.indexOf('done'));
+    // `Inbox` is gone too, so the library's own folder has changed.
+    assertEquals(last('folders removed').sort(), [
+      '.',
+      '.melofon/moving',
+      'Mira',
+      newFolder,
+    ]);
+    // No song is known at its new place before that place is on disk.
+    const first = calls.slice(0, calls.indexOf('- recorded'));
+    for (const folder of ['.', 'Mira', newFolder]) {
+      assert(first.includes(folder), `${folder} in ${first}`);
+    }
+
+    calls.length = 0;
+    await write(`${root}/other.txt`, 'keeps nothing');
+    await engine.addUndo('plan');
+    await engine.move('plan');
+    assertEquals(last('folders removed').sort(), [
+      '.',
+      '.melofon/moving',
+      'Inbox',
+      'Inbox/in',
+    ]);
+  },
+);
+
+libraryTest(
+  'folders made before a stop are on disk before a song is known there',
+  async ({ root, store, plan }) => {
+    const abort = new AbortController();
+    const stopped = engineFor(store, {
+      step(step) {
+        if (step === 'folders made') abort.abort();
+        return Promise.resolve(abort.signal.throwIfAborted());
+      },
+    });
+    await stopped.add(plan);
+    await stopped.move('plan', abort.signal).catch(() => {});
+    assert((await Deno.lstat(`${root}/${newFolder}`)).isDirectory);
+    const calls: string[] = [];
+    const engine = engineFor(store, {
+      sync: (path) => {
+        calls.push(path.slice(root.length + 1) || '.');
+        return Promise.resolve();
+      },
+      step: (step) => {
+        if (step === 'recorded') calls.push('recorded');
+        return Promise.resolve();
+      },
+    });
+    await engine.settle();
+    const first = calls.slice(0, calls.indexOf('recorded'));
+    for (const folder of ['.', 'Mira', newFolder]) {
+      assert(first.includes(folder), `${folder} in ${first}`);
+    }
+  },
+);
+
+libraryTest(
+  'an interrupted move goes on when somebody deleted its hidden folder',
+  async ({ root, store, plan }) => {
+    const before = await tree(root);
+    for (const step of ['begun', 'named', 'recorded', 'aside']) {
+      const id = `plan ${step}`;
+      const abort = new AbortController();
+      const stopped = engineFor(store, {
+        step(now) {
+          if (now === step) abort.abort();
+          return Promise.resolve(abort.signal.throwIfAborted());
+        },
+      });
+      await stopped.add({ ...plan, id });
+      await stopped.move(id, abort.signal).catch(() => {});
+      assertEquals((await store.relocations.get(id))!.state, 'moving');
+      await Deno.remove(`${root}/.melofon`, { recursive: true });
+      const engine = engineFor(store);
+      assertEquals(await engine.settle(), [], step);
+      assertEquals(outcome(await store.relocations.get(id)), [
+        'done',
+        'new',
+        null,
+      ]);
+      assertEquals(
+        (await tree(root)).files,
+        Object.fromEntries(
+          plan.files.map((file) => [file.new, before.files[file.old]]),
+        ),
+      );
+      await engine.addUndo(id);
+      await engine.move(id);
+      assertEquals(await tree(root), before);
+    }
+  },
+);
+
+libraryTest(
+  'a move with nothing left to move is finished at once',
+  async ({ root, store, plan }) => {
+    await Deno.remove(`${root}/Inbox/in/a.lrc`);
+    const steps: string[] = [];
+    const engine = engineFor(store, {
+      step(step) {
+        steps.push(step);
+        return Promise.resolve();
+      },
+    });
+    await engine.add({ ...plan, files: [plan.files[1]] });
+    assertEquals(outcome(await engine.move('plan')), ['done', 'new', null]);
+    assertEquals(steps, []);
+  },
+);

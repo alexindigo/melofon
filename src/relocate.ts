@@ -13,9 +13,11 @@ import {
   errorCode,
   foldersOf,
   hasMovingFolder,
+  labelsAside,
   look,
   makeFolders,
   mayRemove,
+  movingFolder,
   removeEmptyFolders,
   removeName,
   syncFolder,
@@ -61,7 +63,10 @@ export type RelocationStep =
   | 'folders removed'
   | 'turned back';
 
-type Checked = { folders: MovedFolders } | { problem: RelocationProblem };
+type Checked =
+  | { folders: MovedFolders }
+  | { problem: RelocationProblem }
+  | 'nothing to move';
 
 /** Something in the way is only met with all names in order. Any other failure
  * can have come between two names of a file. */
@@ -95,6 +100,8 @@ export function createRelocations(options: {
   moved?: (libraryId: string, folders: string[]) => Promise<void>;
   log?: Log;
   step?: (step: RelocationStep) => Promise<void>;
+  /** Keeps a folder's entries through a power failure. */
+  sync?: (folder: string) => Promise<void>;
   /** What the file system and this process can do, found out by trying. */
   trials?: {
     canAddName: typeof canAddName;
@@ -104,13 +111,25 @@ export function createRelocations(options: {
   const { store } = options;
   const log = options.log ?? scopedLog('relocate');
   const trials = options.trials ?? { canAddName, canGiveAccess };
+  const sync = options.sync ?? syncFolder;
   const step = options.step ?? (() => Promise.resolve());
 
+  const libraries = store.catalog.listLibraries;
   async function libraryRoot(id: string): Promise<string | null> {
-    const library = (await store.catalog.listLibraries()).find((row) =>
-      row.id === id
-    );
-    return library?.path ?? null;
+    return (await libraries()).find((row) => row.id === id)?.path ?? null;
+  }
+
+  /** A disk that is not mounted leaves an empty folder behind. What has begun
+   * here left its own folder, and its files have one of their names. */
+  async function isHere({ state, files }: Relocation, root: string) {
+    if (!(await look(root).catch(() => null))?.isDirectory) return false;
+    if (state === 'waiting' || await hasMovingFolder(root)) return true;
+    for (const file of files) {
+      for (const path of [file.old, file.new]) {
+        if (await look(join(root, path)).catch(() => null)) return true;
+      }
+    }
+    return false;
   }
 
   /** Files which are not on the wanted side yet. */
@@ -259,7 +278,7 @@ export function createRelocations(options: {
         await checkFree(root, wanted);
         files.push(file);
       }
-      if (!files.length) return { folders: { old: [], new: [] } };
+      if (!files.length) return 'nothing to move';
       const existing = async (path: string) => {
         let at = dirname(path);
         while (!await look(join(root, at))) at = dirname(at);
@@ -306,6 +325,7 @@ export function createRelocations(options: {
     relocation: Relocation,
     position: number,
     root: string,
+    safe: Set<string>,
   ): Promise<boolean> {
     const { id, target, folders } = relocation;
     const file = relocation.files[position];
@@ -317,9 +337,8 @@ export function createRelocations(options: {
       const added = await options.folders(root, async () => {
         const made = await makeFolders(root, folders[target]);
         if (made.length) await step('folders made');
-        const added = await addName(from, to);
-        for (const folder of made) await syncFolder(folder);
-        return added;
+        for (const folder of made) safe.delete(folder);
+        return await addName(from, to);
       });
       if (added === 'taken') throw new Blocked('file_exists', file[target]);
       if (added === 'changed') {
@@ -329,7 +348,14 @@ export function createRelocations(options: {
         }
         continue;
       }
-      await syncFolder(dirname(to));
+      // The way to the new name comes first. An earlier attempt can have made
+      // these folders, and nobody knows whether they are on disk.
+      for (const folder of [root, ...foldersOf(root, to)]) {
+        if (safe.has(folder)) continue;
+        await sync(folder);
+        safe.add(folder);
+      }
+      await sync(dirname(to));
       await step('named');
       await store.relocations.fileMoved(id, position, root);
       await step('recorded');
@@ -352,20 +378,60 @@ export function createRelocations(options: {
 
   /** After a stop a file can have two names. The recorded one stays, and this
    * attempt starts like the first. */
-  async function tidyNames({ id, files }: Relocation, root: string) {
-    const places = files.map((file) => ({
-      path: join(root, file[otherSide(file.side)]),
-      keep: join(root, file[file.side]),
-    }));
-    const back = await clearLeftAside(
-      root,
-      new Map(places.map((place, position) => [label(id, position), place])),
-    );
-    for (const [position, { path, keep }] of places.entries()) {
-      const placed = await removeName(root, path, keep, label(id, position));
+  async function tidyNames(relocation: Relocation, root: string) {
+    const places = twoNames(relocation, root);
+    const back = await clearLeftAside(root, places);
+    for (const [label, { path, keep }] of places) {
+      const placed = await removeName(root, path, keep, label);
       if (placed) back.push(placed);
     }
     for (const path of back) log.event('file_put_back', { path });
+  }
+
+  /** The recorded name of each file, and the one which it must not have. */
+  function twoNames({ id, files }: Relocation, root: string) {
+    return new Map(files.map((file, position) => [label(id, position), {
+      path: join(root, file[otherSide(file.side)]),
+      keep: join(root, file[file.side]),
+    }]));
+  }
+
+  /** After a power failure a name can be aside again although its move was
+   * done. Nobody else would ever look there. */
+  async function clearFinished() {
+    for (const { id: libraryId, path: root } of await libraries()) {
+      try {
+        const labels = await labelsAside(root);
+        if (!labels.length) continue;
+        const back: string[] = [];
+        for (const id of new Set(labels.map((name) => name.split('~')[0]))) {
+          const relocation = await store.relocations.get(id);
+          if (
+            relocation?.state !== 'done' || relocation.libraryId !== libraryId
+          ) continue;
+          back.push(...await clearLeftAside(root, twoNames(relocation, root)));
+        }
+        await sync(await movingFolder(root));
+        for (const path of back) {
+          await sync(dirname(path));
+          log.event('file_put_back', { path });
+        }
+      } catch (error) {
+        log.event('relocation_failed', { error });
+      }
+    }
+  }
+
+  /** Names went, others came. All of that is on disk before anybody calls the
+   * move done, since nobody looks at a finished one again. */
+  async function syncPlaces({ files }: Relocation, root: string) {
+    const places = [
+      root,
+      ...relativeFolders(root, files.flatMap((file) => [file.old, file.new]))
+        .map((folder) => join(root, folder)),
+      await movingFolder(root),
+    ];
+    for (const folder of places) if (await look(folder)) await sync(folder);
   }
 
   /** Brings all files to the target. Repeating it does no harm. */
@@ -375,11 +441,12 @@ export function createRelocations(options: {
     signal?: AbortSignal,
   ) {
     const { target, files, folders } = relocation;
+    const safe = new Set<string>();
     await tidyNames(relocation, root);
     for (const [position, file] of files.entries()) {
       signal?.throwIfAborted();
       if (file.side === target) continue;
-      if (await giveName(relocation, position, root)) {
+      if (await giveName(relocation, position, root, safe)) {
         await takeName(relocation, position, root);
       }
     }
@@ -388,6 +455,7 @@ export function createRelocations(options: {
       () => removeEmptyFolders(root, folders[otherSide(target)]),
     );
     await step('folders removed');
+    await syncPlaces(relocation, root);
   }
 
   function problemOf(error: unknown): RelocationProblem {
@@ -408,14 +476,15 @@ export function createRelocations(options: {
     if (relocation.state === 'done') return relocation;
     signal?.throwIfAborted();
     const root = await libraryRoot(relocation.libraryId);
-    const available = root !== null &&
-      !!(await look(root).catch(() => null))?.isDirectory &&
-      // Whatever began here left its folder. Without it this is another place.
-      (relocation.state === 'waiting' || await hasMovingFolder(root));
+    const available = root !== null && await isHere(relocation, root);
     if (relocation.state === 'waiting') {
       const checked = available
         ? await check(relocation, root)
         : { problem: { code: 'library_unavailable', path: null } as const };
+      if (checked === 'nothing to move') {
+        await store.relocations.finish(id, relocation.target, null);
+        return (await store.relocations.get(id))!;
+      }
       if ('problem' in checked) {
         await store.relocations.finish(
           id,
@@ -584,6 +653,7 @@ export function createRelocations(options: {
     settle(signal?: AbortSignal): Promise<{ library: string; path: string }[]> {
       return options.writes.run(async () => {
         const left = await finishInterrupted(signal);
+        await clearFinished();
         for (const id of await store.relocations.unfinished()) {
           const relocation = (await store.relocations.get(id))!;
           if (

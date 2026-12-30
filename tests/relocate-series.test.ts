@@ -41,7 +41,7 @@ for (let seed = from; seed <= to; seed++) {
      * scan takes that for the song, as it always did. */
     const replaced = new Set<string>();
     async function keyOf(path: string): Promise<string> {
-      if (!path.endsWith('.mp3')) return await Deno.readTextFile(path);
+      if (/\.(lrc|txt)$/.test(path)) return await Deno.readTextFile(path);
       // The other program calls some of its texts songs.
       const sound = await media.fingerprint(path).catch(() => null);
       return sound?.fingerprint ?? await Deno.readTextFile(path);
@@ -117,6 +117,15 @@ for (let seed = from; seed <= to; seed++) {
         if (!files.length) return;
         const path = pick([pick(files).new, pick(files).old]);
         if (await free(path)) await addText(path);
+      },
+      async cleans() {
+        const moving = `${root}/.melofon/moving`;
+        if (await free('.melofon/moving')) return;
+        for await (const { name } of Deno.readDir(moving)) {
+          const path = `${moving}/${name}`;
+          if ((await Deno.lstat(path)).nlink === 1) gone.add(await keyOf(path));
+        }
+        await Deno.remove(`${root}/.melofon`, { recursive: true });
       },
     };
     /** At most one thing happens at a step, so that a kill meets every order. */

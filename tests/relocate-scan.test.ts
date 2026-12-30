@@ -187,3 +187,34 @@ libraryTest(
     }
   },
 );
+
+libraryTest(
+  'an old name that is back after a finished move is a song of its own',
+  async ({ root, store, plan }) => {
+    const own = await belongings(store);
+    const engine = engineFor(store);
+    await engine.add(plan);
+    await engine.move('plan');
+    const known = await places(store, root);
+    // As after a power failure, or a link which somebody made on purpose: nobody
+    // can tell them apart, so nothing is taken away.
+    await Deno.mkdir(`${root}/Inbox/in`, { recursive: true });
+    await Deno.link(
+      `${root}/${plan.files[0].new}`,
+      `${root}/${plan.files[0].old}`,
+    );
+    for (const mode of ['quick', 'full'] as const) {
+      assertEquals(await engine.settle(), []);
+      await scanLibrary(store, createMedia(), undefined, undefined, { mode });
+      const now = await places(store, root);
+      for (const [id, path] of Object.entries(known)) {
+        assertEquals(now[id], path);
+      }
+      assertEquals(Object.keys(now).length, 3);
+    }
+    await Deno.remove(`${root}/${plan.files[0].old}`);
+    await scanLibrary(store, createMedia());
+    assertEquals(await places(store, root), known);
+    assertEquals(await belongings(store), own);
+  },
+);

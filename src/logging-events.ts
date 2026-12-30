@@ -95,7 +95,7 @@ export interface EventFacts {
   lookup_plugin_log: { plugin: string; payload: unknown };
   lookup_failed: { plugin: string } & ErrorFacts;
   lyrics_cleanup_failed: { path: string } & ErrorFacts;
-  relocation_failed: { relocation: string } & ErrorFacts;
+  relocation_failed: { relocation?: string } & ErrorFacts;
   file_put_back: { path: string };
   podcast_failed: ErrorFacts;
   artwork_facts_failed: { sourceHash?: string } & ErrorFacts;

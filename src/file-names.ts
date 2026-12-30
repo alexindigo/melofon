@@ -52,8 +52,7 @@ export async function movingFolder(root: string): Promise<string> {
   return path;
 }
 
-/** A disk that is not mounted leaves an empty folder behind. Its library has
- * this one ever since something moved there. */
+/** Something has moved in this library before. */
 export async function hasMovingFolder(root: string): Promise<boolean> {
   return (await look(join(root, ownFolder)))?.isDirectory ?? false;
 }
@@ -104,7 +103,8 @@ async function isEmpty(path: string): Promise<boolean> {
   return true;
 }
 
-/** Makes what is missing. Paths are relative, the outermost folder first. */
+/** Makes what is missing. Paths are relative, the outermost folder first.
+ * Returns every folder that has another entry or other permissions now. */
 export async function makeFolders(
   root: string,
   folders: readonly MovedFolder[],
@@ -120,6 +120,7 @@ export async function makeFolders(
       if (!(await Deno.lstat(folder)).isDirectory) throw error;
       // It was made just before a stop, or nobody uses it yet.
       if (!await isEmpty(folder)) continue;
+      changed.add(folder);
     }
     await setAccess(folder, access);
   }
@@ -269,6 +270,16 @@ async function clearAside(
     return null;
   }
   return await putBack(aside, path);
+}
+
+/** The labels of the names that are aside, without the folder being made. */
+export async function labelsAside(root: string): Promise<string[]> {
+  if (!await hasMovingFolder(root)) return [];
+  const labels = new Set<string>();
+  for await (const { name } of Deno.readDir(join(root, ownFolder))) {
+    if (name.includes('~')) labels.add(name.slice(0, name.lastIndexOf('~')));
+  }
+  return [...labels];
 }
 
 /** What a stop left aside goes away, or back to its place if another program had
