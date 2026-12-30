@@ -32,6 +32,7 @@ export function browseArtwork(
     albums?: AlbumRow[];
     artists?: ArtistGroupRow[];
     episodes?: PodcastEpisode[];
+    playlists?: PlaylistRow[];
   } = {},
 ) {
   const artwork = artworkFacts(context, undefined, [
@@ -40,6 +41,10 @@ export function browseArtwork(
     ...(rows.artists ?? []).flatMap(({ kind, id }) =>
       kind === 'artist' ? [{ kind, id: id! }] : []
     ),
+    ...(rows.playlists ?? []).map(({ id }) => ({
+      kind: 'playlist' as const,
+      id,
+    })),
   ]);
   let prefix: Promise<string> | undefined;
   let personal: ReturnType<typeof loadPersonal> | undefined;

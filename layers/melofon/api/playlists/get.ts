@@ -14,7 +14,9 @@ export default async function (request: HatRequest, context: HatContext) {
   return Response.json(
     {
       playlists: await Promise.all(
-        page.rows.map(browseArtwork(context).playlist),
+        page.rows.map(
+          browseArtwork(context, { playlists: page.rows }).playlist,
+        ),
       ),
       ...query,
       total: page.total,

@@ -6,6 +6,7 @@ import { type PageWindow, pageWindowSql } from './paging.ts';
 import { PlaylistConflictError } from '../playlist-errors.ts';
 import { replaceVisibleTracks, type StoredEntry } from '../stored-order.ts';
 import { bumpPlaylistVersion } from './playlist-versions.ts';
+import { idSet } from './row-sets.ts';
 
 export interface PlaylistPageOptions {
   offset: number;
@@ -34,6 +35,13 @@ export interface PlaylistRow {
 
 export interface PlaylistWithTracks extends PlaylistRow {
   trackIds: string[];
+}
+
+/** What the collage of a playlist is made of. */
+export interface CollageSource {
+  changedAtMs: number;
+  /** Of its songs, each once and in no order. */
+  albumIds: string[];
 }
 
 /** Publication facts captured before commit in the exclusive store slot. */
@@ -114,9 +122,10 @@ async function visiblePlaylists(
   return `(p.user_id = ${esc(id)}${includePublic ? ' OR p.public' : ''})`;
 }
 
-async function playlistSummary(q: Queries, id: string) {
+async function playlistSummary(q: Queries, id: string, username?: string) {
+  const where = await visiblePlaylists(q, username, true);
   const [row] = await q.all<PlaylistSqlRow>(
-    `${PLAYLIST_SELECT} WHERE p.id = ${esc(id)} ${PLAYLIST_GROUP}`,
+    `${PLAYLIST_SELECT} WHERE p.id = ${esc(id)} AND ${where} ${PLAYLIST_GROUP}`,
   );
   return row ? playlistOf(row) : null;
 }
@@ -279,7 +288,40 @@ export function createPlaylistsStore(engine: Engine) {
         return { rows: rows.map(playlistOf), total: Number(total) };
       });
     },
-    summary: (id: string) => engine.exclusive((q) => playlistSummary(q, id)),
+    /** `username`: only if this person may see it. */
+    summary: (id: string, username?: string) =>
+      engine.exclusive((q) => playlistSummary(q, id, username)),
+    /** Unknown playlists have no entry, nor have those which this person may
+     * not see: nothing more is read of them. */
+    collageSources(
+      ids: readonly string[],
+      username?: string,
+    ): Promise<Map<string, CollageSource>> {
+      if (ids.length === 0) return Promise.resolve(new Map());
+      return engine.exclusive(async (q) => {
+        const visible = await q.all<{ id: string; changedAtMs: number }>(
+          `SELECT p.id, epoch_ms(p.changed_at)::BIGINT AS "changedAtMs"
+           FROM playlists p WHERE p.id IN (${idSet(ids)})
+           AND ${await visiblePlaylists(q, username, true)}`,
+        );
+        const sources = new Map<string, CollageSource>(
+          visible.map(({ id, changedAtMs }) => [
+            id,
+            { changedAtMs: Number(changedAtMs), albumIds: [] },
+          ]),
+        );
+        if (sources.size === 0) return sources;
+        for (
+          const { id, albumId } of await q.all<{ id: string; albumId: string }>(
+            `SELECT DISTINCT pt.playlist_id AS id, f.album_id AS "albumId"
+             FROM playlist_tracks pt JOIN files f ON f.id = pt.track_id
+             WHERE pt.playlist_id IN (${idSet([...sources.keys()])})
+             AND f.album_id IS NOT NULL`,
+          )
+        ) sources.get(id)!.albumIds.push(albumId);
+        return sources;
+      });
+    },
     songPage(id: string, pageWindow: PageWindow, username?: string) {
       return engine.exclusive(async (q) => {
         const where = await visiblePlaylists(q, username, true);
@@ -301,9 +343,9 @@ export function createPlaylistsStore(engine: Engine) {
         return { rows, total: Number(total), version: playlist.version };
       });
     },
-    find(id: string): Promise<PlaylistWithTracks | null> {
+    find(id: string, username?: string): Promise<PlaylistWithTracks | null> {
       return engine.exclusive(async (q) => {
-        const row = await playlistSummary(q, id);
+        const row = await playlistSummary(q, id, username);
         return row && { ...row, trackIds: await trackIdsOf(q, id) };
       });
     },

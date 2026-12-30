@@ -530,7 +530,7 @@ Deno.test('artwork inventory: other permissions of a song change neither its pic
   }
 });
 
-/** What a description is unsure about. */
+/** What a description is unsure about. One which fails is not finished either. */
 async function doubts(
   artwork: ArtworkLibrary['artwork'],
   ref: Parameters<ArtworkLibrary['artwork']['describe']>[0],
@@ -539,12 +539,12 @@ async function doubts(
   await artwork.describe(ref, {
     username: 'admin',
     uncertain: ({ kind }) => told.add(kind),
-  });
+  }).catch(() => told.add(ref.kind));
   return [...told];
 }
 
-for (const broken of ['get', 'putAll'] as const) {
-  Deno.test(`artwork inventory: a cover whose facts cannot be ${broken === 'get' ? 'read' : 'kept'} leaves its playlist open`, async () => {
+for (const broken of ['sources', 'putAll'] as const) {
+  Deno.test(`artwork inventory: a cover whose facts cannot be ${broken === 'sources' ? 'read' : 'kept'} leaves its playlist open`, async () => {
     const f = await artworkLibrary();
     try {
       await f.song('Artist/Album/1.mp3', picture(1));
@@ -792,7 +792,7 @@ Deno.test('artwork inventory: a station whose cover cannot be read is not done w
   }
 });
 
-Deno.test('artwork inventory: a collage tells of a folder which cannot be listed any more while it is drawn', async () => {
+Deno.test('artwork inventory: a collage is described and drawn from one look at its folders, and tells of one which cannot be listed', async () => {
   const f = await artworkLibrary();
   const folder = `${f.root}/One/One`;
   try {
@@ -804,7 +804,7 @@ Deno.test('artwork inventory: a collage tells of a folder which cannot be listed
     const artwork = createArtwork({
       ...f.library,
       async pageCovers(...args) {
-        if (++reads === 2) await Deno.chmod(folder, 0o300);
+        if (++reads === 1) await Deno.chmod(folder, 0o300);
         return await f.library.pageCovers(...args);
       },
     }, {
@@ -814,7 +814,12 @@ Deno.test('artwork inventory: a collage tells of a folder which cannot be listed
       facts: f.store.artwork,
     });
     assertEquals(await doubts(artwork, { kind: 'playlist', id }), ['playlist']);
-    assertEquals(reads, 2);
+    assertEquals(reads, 1);
+    assertEquals(await doubts(f.artwork, { kind: 'playlist', id }), [
+      'playlist',
+    ]);
+    await Deno.chmod(folder, 0o755);
+    assertEquals(await doubts(artwork, { kind: 'playlist', id }), []);
   } finally {
     await Deno.chmod(folder, 0o755);
     await f.close();

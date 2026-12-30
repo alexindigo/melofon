@@ -4,6 +4,7 @@ import type { Store } from './store/index.ts';
 import type { Notify } from './notify.ts';
 import type { PageWindow } from './store/paging.ts';
 import type {
+  CollageSource,
   PlaylistPage,
   PlaylistPageOptions,
   PlaylistPublication,
@@ -32,6 +33,12 @@ export interface Playlists {
   get(username: string, id: string): Promise<PlaylistWithTracks | null>;
   summary(username: string, id: string): Promise<PlaylistRow | null>;
   page(username: string, pageWindow: PageWindow): Promise<PlaylistPage | null>;
+  /** What the collages of these playlists are made of. Those which this person
+   * may not see have no entry. */
+  collageSources(
+    username: string,
+    ids: readonly string[],
+  ): Promise<Map<string, CollageSource>>;
   songPage(username: string, id: string, pageWindow: PageWindow): ReturnType<
     Store['playlists']['songPage']
   >;
@@ -79,18 +86,15 @@ export function createPlaylists(store: Store, notify?: Notify): Playlists {
     notify.emit(['library'], keys, { userId: row.ownerId });
     notify.emit(['library'], keys, 'admins');
   }
+  /** Asks with the rights of this person: admins see everything. */
   async function visibleRow<T extends PlaylistRow>(
     username: string,
     id: string,
-    find: (id: string) => Promise<T | null>,
+    find: (id: string, username?: string) => Promise<T | null>,
   ): Promise<T | null> {
     const user = await store.users.profile(username);
     if (user === null) return null;
-    const row = await find(id);
-    return row &&
-        (row.owner === username || row.public || user.role === 'admin')
-      ? row
-      : null;
+    return await find(id, user.role === 'admin' ? undefined : username);
   }
   function get(username: string, id: string) {
     return visibleRow(username, id, store.playlists.find);
@@ -142,6 +146,13 @@ export function createPlaylists(store: Store, notify?: Notify): Playlists {
       const user = await store.users.profile(username);
       return user && store.playlists.page(
         pageWindow,
+        user.role === 'admin' ? undefined : username,
+      );
+    },
+    async collageSources(username, ids) {
+      const user = await store.users.profile(username);
+      return user === null ? new Map() : await store.playlists.collageSources(
+        ids,
         user.role === 'admin' ? undefined : username,
       );
     },

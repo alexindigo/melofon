@@ -90,8 +90,9 @@ export interface PageCovers extends CoverReads {
   artistPhotoPaths(): Promise<Map<string, string[]>>;
   /** Image files which these albums would show. */
   imagePaths(albumIds: readonly string[]): Promise<string[]>;
-  /** Whether a folder could not be read, so that a picture may be missed. */
-  uncertain(): boolean;
+  /** Whether a folder of this album or artist could not be read, so that a
+   * picture may be missed. */
+  uncertain(id: string): boolean;
 }
 
 export interface Library extends
@@ -125,8 +126,6 @@ export interface Library extends
     albums?: readonly string[];
     artists?: readonly string[];
   }, unreadable?: () => void): Promise<PageCovers>;
-  /** The albums of these songs, each once. */
-  songAlbums(ids: readonly string[]): Promise<string[]>;
   /** A single song's own picture, before any album cover facts are needed. */
   songCover<T>(
     id: string,
@@ -155,7 +154,7 @@ export interface MissingPictures {
 interface ArtistPhotoFacts {
   artistFolders(id: string): Promise<ArtistPhotoFolder[]>;
   shownArtistPhoto(id: string): Promise<Candidate | null>;
-  unreadable?(): void;
+  unreadable?(directory: string): void;
 }
 
 /** One which vanished or cannot be read is left out: the reader tells of it. */
@@ -186,7 +185,7 @@ function artistPhotoReads(facts: ArtistPhotoFacts, dataDir?: string) {
       return await listArtistImages(directory);
     } catch {
       // A stale or redirected directory cannot supply artwork.
-      facts.unreadable?.();
+      facts.unreadable?.(directory);
       return [];
     }
   }
@@ -207,7 +206,7 @@ function artistPhotoReads(facts: ArtistPhotoFacts, dataDir?: string) {
         try {
           await inLibrary(path, folder.libraryPath);
         } catch {
-          facts.unreadable?.();
+          facts.unreadable?.(folder.directory);
           continue;
         }
         const image = await pictureAt(path, maxBytes, read);
@@ -263,7 +262,7 @@ interface CoverFacts {
   albumCoverDirectories(id: string): Promise<string[]>;
   albumCandidate(id: string): Promise<Candidate | null>;
   libraries(): Promise<LibraryRow[]>;
-  unreadable?(): void;
+  unreadable?(directory: string): void;
 }
 
 async function embeddedCoverAt<T>(
@@ -311,7 +310,7 @@ function coverReads(facts: CoverFacts): CoverReads {
           if (names.length > 0) return `${dir}/${names[0]}`;
         } catch {
           // Missing/unreadable folder: try the remaining eligible directories.
-          facts.unreadable?.();
+          facts.unreadable?.(dir);
         }
       }
       return null;
@@ -343,9 +342,9 @@ function pageCovers(
   told?: () => void,
 ): PageCovers {
   const { songs, albums, candidates, libraries, artists, artistPhotos } = facts;
-  let uncertain = false;
-  const unreadable = () => {
-    uncertain = true;
+  const unread = new Set<string>();
+  const unreadable = (directory: string) => {
+    unread.add(directory);
     told?.();
   };
   const photos = artistPhotoReads({
@@ -371,7 +370,11 @@ function pageCovers(
   };
   return {
     ...reads,
-    uncertain: () => uncertain,
+    uncertain: (id) =>
+      [
+        ...albums.get(id)?.directories ?? [],
+        ...(artists.get(id)?.folders ?? []).map(({ directory }) => directory),
+      ].some((directory) => unread.has(directory)),
     albumCoverPath,
     getSong: (id) => Promise.resolve(songs.get(id) ?? null),
     getAlbum: (id) => Promise.resolve(albums.get(id) ?? null),
@@ -566,12 +569,6 @@ export function createLibrary(
         store.candidates.strongestOpen('album', id, 'cover'),
       libraries: catalog.listLibraries,
     }),
-    async songAlbums(ids) {
-      const songs = await catalog.songCoverSources(ids);
-      return [
-        ...new Set([...songs.values()].flatMap((song) => song.albumId ?? [])),
-      ];
-    },
     async songCover(id, maxBytes, read) {
       const song = (await catalog.songCoverSources([id])).get(id);
       return song
