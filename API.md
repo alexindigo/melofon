@@ -267,7 +267,7 @@ resume tokens: reconnect and refetch, even if the new `bootId` matches.
 | `speakers`         | None            | All                 | Broad output invalidation, e.g. discovery, configuration, membership, pairing or preparation changes.                         |
 | `now-playing`      | None            | All                 | Broad household view invalidation: client reports, expiry, current item/clock/attribution or displayed speaker changes.       |
 | `libraries`        | `catalog`       | Affected readers    | Broad catalog invalidation: committed catalog, library source, order, reference facts, radio, playlist or podcast changes.    |
-| `playlists`        | None            | Visible readers     | Playlist IDs after creation, edits or deletion. Public before or after the write: all. Otherwise: owner and admins.           |
+| `playlists`        | None            | Visible readers     | Playlist IDs after creation, edits, deletion, or when a picture is ready. Public before or after: all. Else: owner, admins.   |
 | `radio-stations`   | None            | All                 | Station IDs on creation, edits, deletion or artwork changes.                                                                  |
 | `podcasts`         | None            | All                 | Channel IDs on subscription, refresh completion or failure, download status or artwork changes, and removal.                  |
 | `podcast-episodes` | None            | All                 | Episode IDs for download or deletion changes; broad invalidation for channel-wide changes.                                    |
@@ -795,6 +795,10 @@ any path prefix or query. Never construct a media URL from an ID or a route
 template. Artwork dimensions are in pixels; `thumbHash` is base64
 and `dominantColor` is a hex color. These optional facts may become
 available after the image URL first appears. Use the returned `url`.
+The pictures of playlists, and of stations without a cover, are drawn by the
+server. A list doesn't wait until all of them are drawn: those which are missing
+yet have `artwork: null`. As soon as they or their optional facts are ready, a
+`playlists` or `radio-stations` event names them. Refetch them then.
 `personal` belongs to the calling account. Unstarred items have
 `starredAtMs: null`, unrated items have `rating: null`, and unplayed items
 have `playCount: 0` and `lastPlayedAtMs: null`. The `personal` feature

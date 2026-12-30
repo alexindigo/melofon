@@ -93,6 +93,8 @@ interface DescribeOptions extends Pick<Options, 'username'> {
   /** Told of items for which something could not be read, so that another
    * picture may belong to them. */
   uncertain?: (ref: ArtworkRef) => void;
+  /** Told of items whose picture was drawn just now, for the first time. */
+  drawn?: (ref: ArtworkRef) => void;
 }
 type Image = ArtworkImage;
 interface Collage {
@@ -125,7 +127,8 @@ export interface ArtworkService {
     options?: DescribeOptions,
   ): Promise<ArtworkDescription>;
   /** The same descriptions in the same order, for everything one reply shows.
-   * They are resolved together, whatever their number. */
+   * They are resolved together, whatever their number. Only the first few
+   * collages which were never drawn are drawn, the others are missing yet. */
   describePage(
     refs: readonly ArtworkRef[],
     options?: DescribeOptions,
@@ -155,6 +158,9 @@ const PLACEHOLDER_PNG = decodeBase64(
 );
 
 const playlistKey = (id: string) => `playlist:${id}`;
+/** Collages which one page draws, its first ones. Each takes a while, and nobody
+ * waits for more: the background draws the others and announces them. */
+const DRAWN_ON_PAGE = 4;
 
 function placeholder(): Response {
   return new Response(PLACEHOLDER_PNG as unknown as BodyInit, {
@@ -632,10 +638,11 @@ export function createArtwork(library: Library, options: {
     return covers;
   }
   /** The same reader and covers, which tell afterwards whether something was in
-   * doubt that this item asked them for. */
+   * doubt that this item asked them for, and whether its picture was drawn. */
   function followed(id: string, page: ArtworkSourcePage, covers: PageCovers) {
     const keys = new Set([id]);
     const owners = new Set<string>();
+    let drawn = false;
     const follow = <T extends DescribedImage>(
       reader: ArtworkReader<T>,
     ): ArtworkReader<T> => ({
@@ -646,7 +653,11 @@ export function createArtwork(library: Library, options: {
       },
       generated(key, stamp, read) {
         keys.add(key);
-        return reader.generated(key, stamp, read);
+        return reader.generated(key, stamp, async () => {
+          const image = await read();
+          drawn ||= image !== null;
+          return image;
+        });
       },
     });
     return {
@@ -663,6 +674,7 @@ export function createArtwork(library: Library, options: {
           return covers.getArtist(id);
         },
       },
+      drawn: () => drawn,
       uncertain: () =>
         [...owners].some((id) => covers.uncertain(id)) ||
         [...keys].some((key) => page.uncertain(key)),
@@ -672,7 +684,7 @@ export function createArtwork(library: Library, options: {
    * number. */
   async function describeSets(
     refs: readonly ArtworkRef[],
-    { username, uncertain }: DescribeOptions,
+    { username, uncertain, drawn: told }: DescribeOptions,
   ): Promise<ArtworkDescription[]> {
     const rules = await policy();
     const ids = (kind: ArtworkRef['kind']) =>
@@ -692,8 +704,8 @@ export function createArtwork(library: Library, options: {
     const items = refs.map(({ id }) => followed(id, page, covers));
     async function find(
       { kind, id }: ArtworkRef,
-      { reader, images, covers }: ReturnType<typeof followed>,
-    ): Promise<Source<DescribedImage> | null | 'unknown'> {
+      { reader, covers }: ReturnType<typeof followed>,
+    ): Promise<Source<DescribedImage> | null | 'unknown' | 'not drawn'> {
       if (kind === 'radio') {
         const station = radio.get(id);
         return station
@@ -715,13 +727,22 @@ export function createArtwork(library: Library, options: {
       const wanted = await collageOf(list, rules, reader, covers);
       if (wanted === null) return null;
       const before = page.generatedBefore(playlistKey(id), wanted.key);
-      // Reads the covers themselves only if this collage was never made.
-      return before
-        ? { ...before, sourceKind: 'playlist' }
-        : await drawnCollage(list, rules, images, covers);
+      return before ? { ...before, sourceKind: 'playlist' } : 'not drawn';
     }
+    const looked = await Promise.all(refs.map((ref, i) => find(ref, items[i])));
+    const drawn = new Set(
+      refs.filter((_, i) => looked[i] === 'not drawn').slice(0, DRAWN_ON_PAGE),
+    );
     const found = await Promise.all(refs.map(async (ref, i) => {
-      const source = await find(ref, items[i]);
+      let source = looked[i];
+      if (source === 'not drawn') {
+        const { reader, images, covers } = items[i];
+        // Only this reads the covers themselves.
+        source = drawn.has(ref)
+          ? await drawnCollage(lists.get(ref.id)!, rules, images, covers)
+          : null;
+        if (!drawn.has(ref)) reader.uncertain(ref.id);
+      }
       return source && source !== 'unknown'
         ? await describeSource(source, rules)
         : source;
@@ -741,6 +762,7 @@ export function createArtwork(library: Library, options: {
     ]);
     for (const [i, ref] of refs.entries()) {
       if (!saved || items[i].uncertain()) uncertain?.(ref);
+      if (items[i].drawn()) told?.(ref);
     }
     return found.map((image) =>
       image === 'unknown'

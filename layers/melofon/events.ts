@@ -12,6 +12,8 @@ const collections = {
   outputs: ['speakers'],
   nowPlaying: ['now-playing'],
   library: ['libraries', 'catalog'],
+  playlists: ['playlists'],
+  radioStations: ['radio-stations'],
   podcasts: ['podcasts'],
   episodes: ['podcast-episodes'],
   'podcast-progress': ['podcast-progress'],

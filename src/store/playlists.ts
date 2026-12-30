@@ -291,6 +291,15 @@ export function createPlaylistsStore(engine: Engine) {
     /** `username`: only if this person may see it. */
     summary: (id: string, username?: string) =>
       engine.exclusive((q) => playlistSummary(q, id, username)),
+    /** Whose these playlists are, and whether everybody sees them. */
+    owners(
+      ids: readonly string[],
+    ): Promise<{ id: string; ownerId: string; public: boolean }[]> {
+      return engine.exclusive((q) =>
+        q.all(`SELECT id, user_id AS "ownerId", public FROM playlists
+          WHERE id IN (${idSet(ids)}) ORDER BY id`)
+      );
+    },
     /** Unknown playlists have no entry, nor have those which this person may
      * not see: nothing more is read of them. */
     collageSources(

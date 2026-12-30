@@ -33,6 +33,9 @@ export interface Playlists {
   get(username: string, id: string): Promise<PlaylistWithTracks | null>;
   summary(username: string, id: string): Promise<PlaylistRow | null>;
   page(username: string, pageWindow: PageWindow): Promise<PlaylistPage | null>;
+  /** Tells everybody who sees them that the pictures of these playlists, which a
+   * list may have left out, are ready. */
+  pictured(ids: readonly string[]): Promise<void>;
   /** What the collages of these playlists are made of. Those which this person
    * may not see have no entry. */
   collageSources(
@@ -148,6 +151,27 @@ export function createPlaylists(store: Store, notify?: Notify): Playlists {
         pageWindow,
         user.role === 'admin' ? undefined : username,
       );
+    },
+    async pictured(ids) {
+      if (!notify) return;
+      const tell = (
+        rows: { id: string }[] = [],
+        audience: Parameters<Notify['emit']>[2],
+      ) => {
+        const playlists = rows.map(({ id }) => id);
+        if (playlists.length) {
+          notify.emit(['playlists'], { playlists }, audience);
+        }
+      };
+      const { open, hidden = [] } = Object.groupBy(
+        await store.playlists.owners(ids),
+        (row) => row.public ? 'open' : 'hidden',
+      );
+      tell(open, 'all');
+      for (const [userId, own] of Map.groupBy(hidden, (row) => row.ownerId)) {
+        tell(own, { userId });
+      }
+      tell(hidden, 'admins');
     },
     async collageSources(username, ids) {
       const user = await store.users.profile(username);

@@ -133,12 +133,8 @@ type Setup = Awaited<ReturnType<typeof setup>>;
 
 /** Reads a short and a long page whose pictures are known, and compares. */
 async function sameQueries(t: Setup, short: string, long: string) {
-  const { rows } = await t.read(long);
-  assertEquals(
-    rows.filter((row) => row.artwork === null).length,
-    0,
-    'the first reply shows every picture',
-  );
+  // Each reply draws a few collages of those which were never drawn.
+  while ((await t.read(long)).rows.some((row) => row.artwork === null));
   const [few, many] = [await t.read(short), await t.read(long)];
   assertEquals([few.rows.length, many.rows.length], [3, 12]);
   assertEquals(many.queries, few.queries, long);
@@ -174,18 +170,23 @@ Deno.test('playlists whose collages were never drawn take as many queries, whate
         role: 'user',
       });
       for (let n = 0; n < count; n++) {
-        await t.playlists.create(user, `List ${n}`, t.songs.slice(n, n + 9));
+        await t.playlists.create(
+          user,
+          `${String(20 - count).padStart(2, '0')} ${n}`,
+          t.songs.slice(n, n + 9),
+        );
       }
       return await t.read(`/playlists?limit=${count}`);
     };
-    // The covers themselves are known from the first list.
+    // The covers themselves are known from the first list. An admin sees them
+    // all, and later ones come first.
     await first(1);
     const few = await first(3);
     const many = await first(12);
     assertEquals(
-      many.rows.filter((row) => row.artwork === null).length,
-      0,
-      'the first reply shows every collage',
+      [few, many].map(({ rows }) => rows.map((row) => row.artwork !== null)),
+      [Array(3).fill(true), Array.from({ length: 12 }, (_, n) => n < 4)],
+      'the first four are drawn',
     );
     assertEquals(many.queries, few.queries);
   } finally {
