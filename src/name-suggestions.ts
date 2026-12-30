@@ -16,6 +16,7 @@ import { isLyricsSidecar } from './lyrics.ts';
 import {
   type AlbumPlan,
   groupedReasons,
+  type Neighbour,
   placeAlbum,
   type PlacedAlbum,
   planNames,
@@ -134,14 +135,18 @@ function surroundingsOf(
   root: string,
   template: NamingTemplate,
   albums: readonly PlacedAlbum[],
+  neighbours: readonly Neighbour[] = [],
 ): Surroundings {
   return {
     root,
     template,
     songs: Map.groupBy(
-      albums.flatMap(({ id, songs }) =>
-        songs.map(({ place }) => ({ albumId: id, place }))
-      ),
+      [
+        ...albums.flatMap(({ id, songs }) =>
+          songs.map(({ place }) => ({ albumId: id, place }))
+        ),
+        ...neighbours,
+      ],
       ({ place }) => dirname(place),
     ),
   };
@@ -348,7 +353,7 @@ export function createNameSuggestions(options: {
   async function planLibrary(library: LibraryRow, template: string) {
     const parsed = parseNamingTemplate(template);
     const albums = await store.catalog.placedAlbums(library.id);
-    const plans = planNames(
+    const plans = await planNames(
       parsed,
       albums,
       await store.candidates.openFieldChanges(),
@@ -595,18 +600,38 @@ export function createNameSuggestions(options: {
         row.id === relocation.libraryId
       );
       if (!naming || !library) return 'changed';
-      const { albums, plans, around } = await planLibrary(
-        library,
-        naming.template,
+      // Many albums move one after the other, so this looks at one of them and
+      // at the folders that it touches.
+      const template = parseNamingTemplate(naming.template);
+      const [album] = await store.catalog.placedAlbums(
+        library.id,
+        relocation.albumId,
       );
-      const album = albums.find(({ id }) => id === relocation.albumId);
-      const plan = album && plans.get(album.id);
+      if (!album) return 'changed';
+      const placed = placeAlbum(template, album);
+      if ('reason' in placed) return 'changed';
+      const neighbours = await store.catalog.neighbours(library.id, album.id, [
+        `${placed.folder}/`,
+        ...album.songs.map(({ place }) => place),
+      ]);
+      const plan = (await planNames(
+        template,
+        [album],
+        await store.candidates.openFieldChanges(),
+        neighbours,
+      )).get(album.id);
       if (plan?.state !== 'renamed') return 'changed';
+      const around = surroundingsOf(
+        library.path,
+        template,
+        [album],
+        neighbours,
+      );
       const now = await albumFiles(
         around,
-        album!,
+        album,
         plan,
-        await albumFolders(library.path, album!.id),
+        await albumFolders(library.path, album.id),
       );
       if ('reason' in now) return 'changed';
       const key = (file: Pick<MovedFile, 'old' | 'new'>) =>

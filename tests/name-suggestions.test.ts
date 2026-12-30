@@ -424,3 +424,43 @@ Deno.test('no library gets suggestions before somebody asks for them', async () 
     await t.close();
   }
 });
+
+namesTest(
+  'before a move only the folders it touches are looked at, in any spelling',
+  async (t) => {
+    await t.song('In/a.mp3');
+    await t.song('mira/Ebb (2011)/01 One.mp3', { TALB: 'Ebb' });
+    await t.song('b.mp3', { TALB: 'Flood', TPE2: 'Nika' });
+    await t.song('Else/x.mp3', { TALB: 'Drift', TPE2: 'Elisa' });
+    await t.scan();
+    const { In } = await t.suggested();
+    const near = async (...places: string[]) =>
+      (await t.store.catalog.neighbours(t.library.id, In.entityId, places))
+        .map(({ place }) => place);
+    assertEquals(await near('In/a.mp3', 'Mira/Tide (2011)/'), [
+      'mira/Ebb (2011)/01 One.mp3',
+    ]);
+    assertEquals(await near('new.mp3'), ['b.mp3']);
+    assertEquals(await near('None/new.mp3'), []);
+
+    const engine = engineFor(t.store, { current: t.names.current });
+    const move = async () => {
+      await engine.add({
+        id: In.id,
+        albumId: In.entityId,
+        libraryId: t.library.id,
+        otherAccess: false,
+        files: In.names.files,
+      });
+      const { target, problem } = (await engine.move(In.id))!;
+      return [target, problem?.code];
+    };
+    // Since the yes, songs of another album have come to its new folder.
+    await t.song('mira/Tide (2011)/09 Else.mp3', { TALB: 'Other' });
+    await t.scan();
+    assertEquals(await move(), ['old', 'suggestion_changed']);
+    await Deno.remove(`${t.root}/mira/Tide (2011)/09 Else.mp3`);
+    await t.scan();
+    assertEquals(await move(), ['new', undefined]);
+  },
+);

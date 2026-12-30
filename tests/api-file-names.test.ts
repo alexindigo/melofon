@@ -398,3 +398,24 @@ apiTest(
     ]);
   },
 );
+
+apiTest(
+  'API file names: whoever asks twice at once gets one move, and one undo',
+  async (t) => {
+    await t.song('In/a.mp3');
+    const [proposal] = await suggested(t, 1);
+    const twice = async (action: string) => {
+      const path = `${proposalsPath}/${proposal.id}/${action}`;
+      const answers = await Promise.all([
+        t.call(path, 'POST'),
+        t.call(path, 'POST'),
+      ]);
+      return answers.map(({ status, code }) => `${status} ${code ?? ''}`.trim())
+        .sort();
+    };
+    assertEquals(await twice('accept'), ['200', '409 publication_pending']);
+    assertEquals((await settled(t, proposal.id)).state, 'accepted');
+    assertEquals(await twice('revert'), ['200', '409 publication_pending']);
+    assertEquals((await settled(t, proposal.id)).state, 'rejected');
+  },
+);

@@ -2,6 +2,7 @@ import { assertEquals } from '@std/assert';
 import {
   type AlbumPlan,
   groupedReasons,
+  type Neighbour,
   type PlacedAlbum,
   type PlacedSong,
   planNames,
@@ -32,17 +33,20 @@ const album = (
   year: 2011,
   ...facts,
 });
-const plan = (
+const plan = async (
   albums: PlacedAlbum[],
   template = defaultNamingTemplate,
   fixes?: Map<string, string[]>,
+  neighbours?: Neighbour[],
 ) =>
-  Object.fromEntries(planNames(parseNamingTemplate(template), albums, fixes));
+  Object.fromEntries(
+    await planNames(parseNamingTemplate(template), albums, fixes, neighbours),
+  );
 const unnamed = (reason: Unnamed): AlbumPlan => ({ state: 'unnamed', reason });
 
-Deno.test('plans tell tidy albums from those that get other names', () => {
+Deno.test('plans tell tidy albums from those that get other names', async () => {
   assertEquals(
-    plan([
+    await plan([
       album('tidy', [song('Mira/Tide (2011)/01 One.mp3')]),
       album('new', [
         song('Inbox/a.mp3'),
@@ -72,8 +76,8 @@ Deno.test('plans tell tidy albums from those that get other names', () => {
   );
 });
 
-Deno.test('songs that have their name already stay while others move', () => {
-  const plans = plan([
+Deno.test('songs that have their name already stay while others move', async () => {
+  const plans = await plan([
     album('a', [
       song('Mira/Tide (2011)/01 One.mp3'),
       song('Mira/Tide (2011)/2.mp3', { title: 'Two', track: 2 }),
@@ -85,11 +89,11 @@ Deno.test('songs that have their name already stay while others move', () => {
   );
 });
 
-Deno.test('two albums never get one folder', () => {
+Deno.test('two albums never get one folder', async () => {
   const shared = unnamed({ code: 'shared_folder', path: 'Mira/Tide (2011)' });
   // Copies in two formats, and names that only some systems tell apart.
   assertEquals(
-    plan([
+    await plan([
       album('flac', [song('FLAC/1.flac')]),
       album('mp3', [song('MP3/1.mp3')], { artistName: 'MIRA' }),
     ]),
@@ -100,21 +104,24 @@ Deno.test('two albums never get one folder', () => {
   );
   // The folder has songs of another album, even one that will leave it.
   assertEquals(
-    plan([
+    (await plan([
       album('a', [song('Inbox/1.mp3')]),
       album('b', [song('Mira/Tide (2011)/x.mp3')], { name: 'Ebb' }),
-    ]).a,
+    ])).a,
     shared,
   );
 });
 
-Deno.test('a difference in case or Unicode form alone is told and not offered', () => {
+Deno.test('a difference in case or Unicode form alone is told and not offered', async () => {
   const only = unnamed({ code: 'only_case' });
-  assertEquals(plan([album('a', [song('mira/tide (2011)/01 one.mp3')])]), {
-    a: only,
-  });
   assertEquals(
-    plan([
+    await plan([album('a', [song('mira/tide (2011)/01 one.mp3')])]),
+    {
+      a: only,
+    },
+  );
+  assertEquals(
+    await plan([
       album('a', [song('Mira/E\u0301te\u0301 (2011)/01 One.mp3')], {
         name: '\u00c9t\u00e9',
       }),
@@ -123,43 +130,43 @@ Deno.test('a difference in case or Unicode form alone is told and not offered', 
   );
 });
 
-Deno.test('a name that another song has is not offered', () => {
+Deno.test('a name that another song has is not offered', async () => {
   assertEquals(
-    plan([
+    (await plan([
       album('a', [
         song('Mira/Tide (2011)/02 One.mp3'),
         song('Mira/Tide (2011)/03 One.mp3', { track: 2 }),
       ]),
-    ]).a,
+    ])).a,
     unnamed({ code: 'name_taken', path: 'Mira/Tide (2011)/02 One.mp3' }),
   );
 });
 
-Deno.test('an open tag fix comes first if the names depend on it', () => {
+Deno.test('an open tag fix comes first if the names depend on it', async () => {
   const albums = [album('a', [song('x.mp3')])];
-  const state = (field: string, template?: string) =>
-    plan(albums, template, new Map([['x.mp3', [field]]])).a.state;
+  const state = async (field: string, template?: string) =>
+    (await plan(albums, template, new Map([['x.mp3', [field]]]))).a.state;
   for (
     const field of ['title', 'artists', 'album', 'albumArtists', 'trackNumber']
-  ) assertEquals(state(field), 'unnamed', field);
-  assertEquals(state('genre'), 'renamed');
-  assertEquals(state('title', '{album}/{track}'), 'renamed');
+  ) assertEquals(await state(field), 'unnamed', field);
+  assertEquals(await state('genre'), 'renamed');
+  assertEquals(await state('title', '{album}/{track}'), 'renamed');
 });
 
-Deno.test('a folder for the artist is only one that holds nothing else', () => {
-  const folder = (template: string, facts?: Partial<PlacedAlbum>) => {
-    const { a } = plan([album('a', [song('x.mp3')], facts)], template);
+Deno.test('a folder for the artist is only one that holds nothing else', async () => {
+  const folder = async (template: string, facts?: Partial<PlacedAlbum>) => {
+    const { a } = await plan([album('a', [song('x.mp3')], facts)], template);
     return a.state === 'renamed' && a.artistFolder;
   };
-  assertEquals(folder('{albumArtist}/{album}/{title}'), 'Mira');
+  assertEquals(await folder('{albumArtist}/{album}/{title}'), 'Mira');
   assertEquals(
-    folder('Music/{albumArtist}/{year}/{album}/{title}'),
+    await folder('Music/{albumArtist}/{year}/{album}/{title}'),
     'Music/Mira',
   );
-  assertEquals(folder('{albumArtist} - {album}/{title}'), null);
-  assertEquals(folder('{album}/{title}'), null);
+  assertEquals(await folder('{albumArtist} - {album}/{title}'), null);
+  assertEquals(await folder('{album}/{title}'), null);
   assertEquals(
-    folder('{albumArtist}/{album}/{title}', {
+    await folder('{albumArtist}/{album}/{title}', {
       artistKind: 'various',
       artistName: null,
     }),
@@ -167,7 +174,7 @@ Deno.test('a folder for the artist is only one that holds nothing else', () => {
   );
 });
 
-Deno.test('every reason is a sentence', () => {
+Deno.test('every reason is a sentence', async () => {
   assertEquals(
     [
       unnamedText({ code: 'missing_tag', field: 'year', songs: 3 }),
@@ -183,7 +190,7 @@ Deno.test('every reason is a sentence', () => {
     ],
   );
   assertEquals(
-    plan([album('a', [song('x.mp3')], { year: null })]).a,
+    (await plan([album('a', [song('x.mp3')], { year: null })])).a,
     unnamed({ code: 'missing_tag', field: 'year', songs: 1 }),
   );
 });
@@ -208,4 +215,21 @@ Deno.test('names: reasons are counted, the most frequent one first', () => {
     ],
   );
   assertEquals(groupedReasons([]), []);
+});
+
+Deno.test('names: a neighbour counts like an album of which only the places are known', async () => {
+  const one = album('a', [song('in/x.mp3')]);
+  const names = await plan([one]);
+  assertEquals(names.a.state, 'renamed');
+  const [{ new: wanted }] =
+    (names.a as Extract<AlbumPlan, { state: 'renamed' }>)
+      .names;
+  const folder = wanted.slice(0, wanted.lastIndexOf('/'));
+  const beside = (place: string) =>
+    plan([one], undefined, undefined, [{ albumId: 'b', id: 'y', place }]);
+  assertEquals(
+    (await beside(`${folder.toUpperCase()}/y.mp3`)).a,
+    unnamed({ code: 'shared_folder', path: folder }),
+  );
+  assertEquals(await beside('in/y.mp3'), names);
 });

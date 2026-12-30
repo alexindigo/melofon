@@ -212,6 +212,7 @@ const mappings: Record<string, Record<string, Mapping>> = {
   PublicationPendingError: {
     publication_pending: 'publication_pending',
   },
+  RelocationBusyError: { publication_pending: 'publication_pending' },
   ProposalChangedError: { proposal_changed: 'proposal_changed' },
   ProposalAppliedError: { proposal_applied: 'proposal_applied' },
   FieldPublicationUnreadableError: {

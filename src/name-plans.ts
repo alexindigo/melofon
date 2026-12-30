@@ -92,12 +92,31 @@ export function placeAlbum(
   };
 }
 
-export function planNames(
+/** A song of another album, of which only the place matters. */
+export interface Neighbour {
+  albumId: string;
+  id: string;
+  place: string;
+}
+
+/** Work on a large library makes room now and then, so that sound goes on. */
+function createPace(longestMs = 8): () => Promise<void> {
+  let since = performance.now();
+  return async () => {
+    if (performance.now() - since < longestMs) return;
+    await new Promise((resolve) => setTimeout(resolve));
+    since = performance.now();
+  };
+}
+
+export async function planNames(
   template: NamingTemplate,
   albums: readonly PlacedAlbum[],
   /** Fields that an open tag fix would change, by song. */
   openFixes: ReadonlyMap<string, readonly string[]> = new Map(),
-): Map<string, AlbumPlan> {
+  neighbours: readonly Neighbour[] = [],
+): Promise<Map<string, AlbumPlan>> {
+  const pace = createPace();
   const used = new Set(
     usedFields([...template.folders.flat(), ...template.file]),
   );
@@ -109,6 +128,7 @@ export function planNames(
     { folder: string; stems: Map<string, string> }
   >();
   for (const album of albums) {
+    await pace();
     const open = album.songs.some(({ id }) =>
       openFixes.get(id)?.some((field) =>
         fixedFields[field]?.some((name) => used.has(name))
@@ -126,14 +146,18 @@ export function planNames(
   /** Whose songs are in each folder, and which song has each place now. */
   const owners = new Map<string, Set<string>>();
   const taken = new Map<string, string>();
-  for (const { id, songs } of albums) {
-    for (const song of songs) {
-      const folder = pathKey(dirname(song.place));
-      owners.set(folder, (owners.get(folder) ?? new Set()).add(id));
-      taken.set(pathKey(song.place), song.id);
-    }
+  function know({ albumId, id, place }: Neighbour) {
+    const folder = pathKey(dirname(place));
+    owners.set(folder, (owners.get(folder) ?? new Set()).add(albumId));
+    taken.set(pathKey(place), id);
   }
+  for (const { id: albumId, songs } of albums) {
+    await pace();
+    for (const { id, place } of songs) know({ albumId, id, place });
+  }
+  for (const neighbour of neighbours) know(neighbour);
   for (const album of albums) {
+    await pace();
     const placed = wanted.get(album.id);
     if (!placed) continue;
     const { folder, stems } = placed;

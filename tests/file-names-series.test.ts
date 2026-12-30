@@ -1,5 +1,7 @@
 import { assert, assertEquals } from '@std/assert';
+import { decodeBase64 } from '@std/encoding/base64';
 import type { Proposal } from '../web/src/protocol/admin.ts';
+import { candidateImagePath, writeCandidateImage } from '../src/images.ts';
 import { createMedia } from '../src/media.ts';
 import type { RelocationStep } from '../src/relocate.ts';
 import { rawSql } from '../src/store/testing.ts';
@@ -14,8 +16,13 @@ const [from, to] = (Deno.env.get('FILE_NAMES_SEEDS') ?? '1-4').split('-').map(
   Number,
 );
 const media = createMedia();
+const PNG = decodeBase64(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+);
 /** Answers that say no and change nothing. */
 const refusals = [
+  'file_refused',
+  'library_unavailable',
   'not_found',
   'proposal_changed',
   'publication_pending',
@@ -34,7 +41,10 @@ for (let seed = from; seed <= to; seed++) {
     let busy = false, uploading = false, isKilled = false;
     let killed = Promise.withResolvers<void>();
     let onStep = (_step: RelocationStep) => Promise.resolve();
-    const t = await tidyFilesApi({ step: (step) => onStep(step) });
+    const t = await tidyFilesApi({
+      saves: true,
+      step: (step) => onStep(step),
+    });
     const { store } = t.f;
     const albums = [
       { artist: 'Mira', name: 'Tide', year: '2011' },
@@ -65,9 +75,7 @@ for (let seed = from; seed <= to; seed++) {
     const { pick, place, free, addText } = other;
     onStep = async (step) => {
       if (busy && random() < 0.08) {
-        const name = pick(Object.keys(other.actions));
-        log.push(`  ${step}: another program ${name}`);
-        await other.actions[name]();
+        log.push(`  ${step}: another program ${await other.act()}`);
       }
       // A request that waits for a killed server would never end here.
       if (busy && !uploading && random() < 0.02) {
@@ -83,7 +91,8 @@ for (let seed = from; seed <= to; seed++) {
       track: number,
       disc: number,
     ): [string, string][] => [
-      ['TIT2', `Title ${other.next()}`],
+      // Some with a character that a tag fix takes out.
+      ['TIT2', `Title ${other.next()}${random() < 0.15 ? '\u200b' : ''}`],
       ['TPE1', album.artist],
       ['TPE2', album.artist],
       ['TALB', album.name],
@@ -127,6 +136,18 @@ for (let seed = from; seed <= to; seed++) {
         log.push(`  ${result.code}`);
       }
       return result;
+    }
+    /** Moves that should have come to an end. One stays open while other files
+     * have both the new and the old name of a file. */
+    async function left() {
+      const open = [];
+      for (const id of await store.relocations.unfinished()) {
+        const { state, problem } = (await store.relocations.get(id))!;
+        const isBlocked = state === 'moving' &&
+          ['file_exists', 'file_changed'].includes(problem?.code ?? '');
+        if (!isBlocked) open.push({ id, state, problem });
+      }
+      return open;
     }
     const naming = `/api/v1/admin/libraries/${t.library.id}/naming`;
     const wantedNames = (proposals: Proposal[]) =>
@@ -180,7 +201,52 @@ for (let seed = from; seed <= to; seed++) {
           },
         );
         uploading = false;
-        assertEquals(response.status, 201, await response.text());
+        const receipt = await response.json();
+        if (receipt.code === 'library_unavailable') {
+          // The other program took the folder where it was arriving.
+          other.doubtNewest();
+        } else assertEquals(response.status, 201, JSON.stringify(receipt));
+      },
+      async 'tag fix'() {
+        const { proposals } = await t.call(`${proposalsPath}?kind=fields`);
+        const { id, state } = pick(
+          (proposals as Proposal[]).sort((a, b) => a.id < b.id ? -1 : 1),
+        ) ?? {};
+        if (!id || state === 'rejected') return;
+        await answer(
+          `${proposalsPath}/${id}/${
+            state === 'accepted' ? 'revert' : pick(['accept', 'reject'])
+          }`,
+        );
+      },
+      async cover() {
+        const known = await rawSql(store).all<{ id: string }>(
+          'SELECT id FROM albums ORDER BY id',
+        );
+        if (!known.length) return;
+        const [added] = await store.candidates.addCandidates([{
+          entityType: 'album',
+          entityId: pick(known).id,
+          kind: 'cover',
+          source: 'fixture',
+          confidence: 'strong',
+          imageHash: image.hash,
+          imageExt: image.ext,
+          libraryId: t.library.id,
+          origin: `https://covers.example.invalid/${other.next()}`,
+        }]);
+        // Another program may have taken the picture away.
+        await writeCandidateImage(t.library, PNG, 'png');
+        // An album is offered the same picture only once.
+        if (!added) return;
+        const result = await t.call(
+          `${proposalsPath}/${added.id}/accept`,
+          'POST',
+        );
+        // A scan can have regrouped the album since. That is an internal error
+        // for covers, with or without moves.
+        assert([200, 409, 500].includes(result.status), JSON.stringify(result));
+        log.push(`  ${result.code ?? 'accepted'}`);
       },
       async save() {
         // Saves take turns with moves.
@@ -195,13 +261,13 @@ for (let seed = from; seed <= to; seed++) {
         }).catch(() => {});
       },
       async another() {
-        const name = pick(Object.keys(other.actions));
-        log.push(`  another program ${name}`);
-        await other.actions[name]();
+        log.push(`  another program ${await other.act()}`);
       },
     };
 
     const { credential } = await t.f.login('bearer');
+    const image = (await writeCandidateImage(t.library, PNG, 'png'))!;
+    await other.addPicture(candidateImagePath(t.library, image.hash, 'png'));
     try {
       let track = 0;
       for (const album of albums) {
@@ -260,12 +326,14 @@ for (let seed = from; seed <= to; seed++) {
       }
       busy = false;
       log.push('end');
+      await quiet();
+      await t.endSaves();
       for (let n = 0; n < 9; n++) {
         await quiet();
-        if (!(await store.relocations.unfinished()).length) break;
+        if (!(await left()).length) break;
         t.tidyFiles.moves.wake();
       }
-      assertEquals(await store.relocations.unfinished(), []);
+      assertEquals(await left(), []);
       await quiet();
 
       await other.check(identities);

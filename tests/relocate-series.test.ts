@@ -56,9 +56,7 @@ for (let seed = from; seed <= to; seed++) {
       engineFor(store, {
         async step(step: RelocationStep) {
           if (busy && random() < 0.15) {
-            const name = pick(Object.keys(other.actions));
-            log.push(`  ${step}: another program ${name}`);
-            await other.actions[name]();
+            log.push(`  ${step}: another program ${await other.act()}`);
           }
           if (busy && random() < 0.06) {
             log.push(`  ${step}: killed`);
@@ -151,9 +149,7 @@ for (let seed = from; seed <= to; seed++) {
         if (await free(path)) await addSong(path);
       },
       async another() {
-        const name = pick(Object.keys(other.actions));
-        log.push(`  another program ${name}`);
-        await other.actions[name]();
+        log.push(`  another program ${await other.act()}`);
       },
     };
 

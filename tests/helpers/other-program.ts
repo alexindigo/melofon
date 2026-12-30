@@ -6,7 +6,7 @@ import type { Media } from '../../src/media.ts';
 import type { Store } from '../../src/store/index.ts';
 import { rawSql } from '../../src/store/testing.ts';
 import { pictured } from './pictured.ts';
-import { places, tree } from './relocation-library.ts';
+import { ignoreGone, places, tree } from './relocation-library.ts';
 
 export function otherProgram(options: {
   root: string;
@@ -19,7 +19,7 @@ export function otherProgram(options: {
   suffixes: readonly string[];
 }) {
   const { root, store, media, random } = options;
-  let count = 0, songs = 0;
+  let count = 0, songs = 0, newest = '';
   /** What each file is, whatever its name: the sound of a song, or a text. */
   const alive = new Set<string>();
   /** Another program deleted these, or saved something else over them. They
@@ -28,9 +28,14 @@ export function otherProgram(options: {
   /** The other program renamed one of two names a file had just then. It has
    * both from now on, as two entries of one file. */
   const twice = new Set<string>();
+  /** The other program gave these another name. */
+  const renamed = new Set<string>();
   /** Something else has the place at which the catalog knows these songs. A
    * scan takes that for the song, as it always did. */
   const replaced = new Set<string>();
+
+  /** Melofon saves these itself, with any albums. */
+  const pictures = new Set<string>();
 
   const pick = <T>(values: readonly T[]): T =>
     values[Math.floor(random() * values.length)];
@@ -38,10 +43,17 @@ export function otherProgram(options: {
     folder ? `${folder}/${name}` : name;
   const free = async (path: string) =>
     !await Deno.lstat(`${root}/${path}`).catch(() => null);
-  const everything = async () => Object.keys((await tree(root)).files);
+  /** Its own files and those of the library, not what a save works on. */
+  const everything = async () =>
+    Object.keys((await tree(root)).files).filter((path) =>
+      !path.split('/').at(-1)!.startsWith('.')
+    );
+  const isMoving = (path: string) => path.startsWith('.melofon/moving/');
 
   async function keyOf(path: string): Promise<string> {
-    if (/\.(lrc|txt|cue|jpg)$/.test(path)) return await Deno.readTextFile(path);
+    if (/\.(lrc|txt|cue|jpg|png)$/.test(path)) {
+      return await Deno.readTextFile(path);
+    }
     // The other program calls some of its texts songs.
     const sound = await media.fingerprint(path).catch(() => null);
     return sound?.fingerprint ?? await Deno.readTextFile(path);
@@ -56,6 +68,7 @@ export function otherProgram(options: {
     const key = await keyOf(path);
     assert(!alive.has(key), 'a song of its own');
     alive.add(key);
+    newest = key;
     return await Deno.readFile(path);
   }
   async function addSong(path: string, tags: [string, string][]) {
@@ -91,16 +104,18 @@ export function otherProgram(options: {
       );
       if (!path) return;
       await Deno.mkdir(dirname(`${root}/${to}`), { recursive: true });
-      if ((await Deno.lstat(`${root}/${path}`)).nlink! > 1) {
-        twice.add(await keyOf(`${root}/${path}`));
-      }
+      const key = await keyOf(`${root}/${path}`);
+      const { nlink } = await Deno.lstat(`${root}/${path}`);
       await Deno.rename(`${root}/${path}`, `${root}/${to}`);
+      renamed.add(key);
+      if (nlink! > 1) twice.add(key);
     },
     async deletes() {
       const path = pick(await everything());
       if (!path) return;
-      gone.add(await keyOf(`${root}/${path}`));
+      const key = await keyOf(`${root}/${path}`);
       await Deno.remove(`${root}/${path}`);
+      gone.add(key);
     },
     async takes() {
       const [wanted] = await store.relocations.unfinished();
@@ -111,13 +126,17 @@ export function otherProgram(options: {
       if (await free(path)) await addText(path);
     },
     async cleans() {
-      const moving = `${root}/.melofon/moving`;
-      if (await free('.melofon/moving')) return;
-      for await (const { name } of Deno.readDir(moving)) {
-        const path = `${moving}/${name}`;
-        if ((await Deno.lstat(path)).nlink === 1) gone.add(await keyOf(path));
+      if (await free('.melofon')) return;
+      const last: string[] = [];
+      for (const place of (await tree(root)).own) {
+        const path = `${root}/${place}`;
+        const info = await Deno.lstat(path).catch(ignoreGone);
+        if (info?.nlink !== 1) continue;
+        const key = await keyOf(path).catch(ignoreGone);
+        if (key !== null) last.push(key);
       }
       await Deno.remove(`${root}/.melofon`, { recursive: true });
+      for (const key of last) gone.add(key);
     },
   };
 
@@ -136,9 +155,20 @@ export function otherProgram(options: {
     free,
     next: () => ++count,
     newSong,
+    /** The newest song was refused. It can have arrived all the same. */
+    doubtNewest: () => gone.add(newest),
     addSong,
     addText,
-    actions,
+    /** One thing at random. What is gone by then, it leaves alone. */
+    async act(): Promise<string> {
+      const name = pick(Object.keys(actions));
+      await actions[name]().catch(ignoreGone);
+      return name;
+    },
+    /** A picture that Melofon puts beside as many albums as it is asked to. */
+    async addPicture(path: string) {
+      pictures.add(await keyOf(path));
+    },
     songKeys,
     /** Whether nothing but Melofon had its hands on this song. */
     isKept: (id: string, key: string) =>
@@ -146,7 +176,10 @@ export function otherProgram(options: {
     /** Every file exactly once, nothing aside, and every song with its ID. */
     async check(identities: Map<string, string>) {
       const { files, own } = await tree(root);
-      assertEquals(own, [], 'nothing is left aside');
+      assertEquals(own.filter(isMoving), [], 'nothing is left aside');
+      // A saved cover takes the place of the old one, which is kept there.
+      const archived = new Set<string>();
+      for (const path of own) archived.add(await keyOf(`${root}/${path}`));
       const found = new Map<string, string[]>();
       for (const path of Object.keys(files)) {
         const key = await keyOf(`${root}/${path}`);
@@ -155,18 +188,22 @@ export function otherProgram(options: {
       for (const key of alive) {
         const paths = found.get(key) ?? [];
         if (gone.has(key)) continue;
-        assert(paths.length >= 1, `${key} is lost`);
+        assert(paths.length >= 1 || archived.has(key), `${key} is lost`);
         assert(
-          paths.length === 1 || twice.has(key),
+          paths.length <= 1 || twice.has(key),
           `${key} is there twice: ${paths}`,
         );
       }
-      for (const key of found.keys()) assert(alive.has(key), `${key} is new`);
+      for (const [key, paths] of found) {
+        assert(alive.has(key) || pictures.has(key), `${paths} is new`);
+      }
       const now = await songKeys();
       for (const [id, key] of identities) {
-        if (this.isKept(id, key)) {
-          assertEquals(now.get(id), key, `song ${id}`);
-        }
+        if (!this.isKept(id, key)) continue;
+        // A scan of only the folder where a renamed song arrived takes it for
+        // a new one, since it can't tell that the old place is empty.
+        if (renamed.has(key) && !now.has(id)) continue;
+        assertEquals(now.get(id), key, `song ${id}`);
       }
     },
   };

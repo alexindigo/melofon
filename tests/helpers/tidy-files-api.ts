@@ -6,6 +6,7 @@ import { createDecisions } from '../../src/decisions.ts';
 import { createLibraries } from '../../src/libraries.ts';
 import { createLibraryUpload, createTurns } from '../../src/library-upload.ts';
 import { createLibrary } from '../../src/library.ts';
+import { createLookupRunner } from '../../src/lookups/runner.ts';
 import { createMedia } from '../../src/media.ts';
 import { createScan } from '../../src/scan.ts';
 import { createStream } from '../../src/stream.ts';
@@ -36,7 +37,20 @@ async function startServices(
   });
   tidyFiles.follow(scan);
   const libraries = createLibraries(store, { scan, notify });
+  // Saves tags and covers, one job at a time and in turn with the moves.
+  const saves = options.saves
+    ? await createLookupRunner({
+      store,
+      state,
+      dataDir: cfg.dataDir,
+      notify,
+      scan,
+      writes: tidyFiles.writes,
+      builtin: `${cfg.dataDir}/no-plugins`,
+    })
+    : null;
   return {
+    saves,
     tidyFiles,
     scan,
     libraries,
@@ -55,7 +69,10 @@ async function startServices(
     }),
   };
 }
-type Options = Partial<Parameters<typeof createTidyFiles>[0]>;
+type Options = Partial<Parameters<typeof createTidyFiles>[0]> & {
+  /** Accepted tag fixes and covers are saved too. */
+  saves?: boolean;
+};
 type Services = Awaited<ReturnType<typeof startServices>>;
 type Fixture = Parameters<
   NonNullable<NonNullable<Parameters<typeof apiFixture>[0]>['services']>
@@ -82,7 +99,8 @@ export async function tidyFilesApi(options: Options = {}) {
       };
     },
   });
-  async function stop({ tidyFiles, scan, libraryUpload }: Services) {
+  async function stop({ tidyFiles, scan, libraryUpload, saves }: Services) {
+    await saves?.close();
     await libraryUpload.close();
     await tidyFiles.names.close();
     await scan.close();
@@ -114,6 +132,7 @@ export async function tidyFilesApi(options: Options = {}) {
     async restartAfterKill() {
       // Nothing waits for what will never end.
       void now.tidyFiles.moves.close();
+      void now.saves?.close();
       now.libraryUpload.cancel();
       now.scan.cancel();
       await now.tidyFiles.names.close();
@@ -122,6 +141,8 @@ export async function tidyFilesApi(options: Options = {}) {
       await now.scan.request({ mode: 'full' });
       now.tidyFiles.moves.wake();
     },
+    /** Whatever is not saved by now stays as it is. */
+    endSaves: () => now.saves?.close(),
     call,
     async song(path: string, tags: Record<string, string> = {}) {
       const place = `${root}/${path}`;

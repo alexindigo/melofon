@@ -19,6 +19,12 @@ const album = 'tests/fixtures/library/Fixture Artist/Fixture Album';
 export const FIRST = `${album}/01 - First Song.mp3`;
 export const SECOND = `${album}/02 - Second Song.mp3`;
 
+/** For whoever works on files that somebody else moves or deletes. */
+export function ignoreGone(error: unknown): null {
+  if (error instanceof Deno.errors.NotFound) return null;
+  throw error;
+}
+
 /** Every file below a folder with its content, and every folder with its
  * permissions. What Melofon keeps for itself is told apart. */
 export async function tree(root: string) {
@@ -28,15 +34,18 @@ export async function tree(root: string) {
   async function visit(path: string) {
     for await (const entry of Deno.readDir(`${root}/${path}`)) {
       const place = `${path}${entry.name}`;
-      const info = await Deno.lstat(`${root}/${place}`);
+      // Files can go while this looks.
+      const info = await Deno.lstat(`${root}/${place}`).catch(ignoreGone);
+      if (!info) continue;
       if (info.isDirectory) {
         if (place !== '.melofon') folders[place] = info.mode! & 0o7777;
-        await visit(`${place}/`);
+        await visit(`${place}/`).catch(ignoreGone);
       } else if (place.startsWith('.melofon/')) own.push(place);
       else {
         const bytes = info.isSymlink
           ? new TextEncoder().encode(await Deno.readLink(`${root}/${place}`))
-          : await Deno.readFile(`${root}/${place}`);
+          : await Deno.readFile(`${root}/${place}`).catch(ignoreGone);
+        if (!bytes) continue;
         files[place] = encodeHex(
           new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
         );

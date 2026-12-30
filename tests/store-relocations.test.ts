@@ -4,7 +4,10 @@ import { createLibraries } from '../src/libraries.ts';
 import { createMedia } from '../src/media.ts';
 import { scanLibrary } from '../src/scan.ts';
 import { openStore } from '../src/store/index.ts';
-import type { NewRelocation } from '../src/store/relocations.ts';
+import {
+  type NewRelocation,
+  RelocationBusyError,
+} from '../src/store/relocations.ts';
 import { rawSql } from '../src/store/testing.ts';
 
 const album = 'tests/fixtures/library/Fixture Artist/Fixture Album';
@@ -180,8 +183,7 @@ Deno.test('a moved song keeps its ID and album through the next scan', async () 
     ]);
     await assertRejects(
       () => relocations.addReturn('plan', 'new', false),
-      Error,
-      'still moving',
+      RelocationBusyError,
     );
   } finally {
     await t.close();

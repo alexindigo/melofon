@@ -139,15 +139,24 @@ async function addFiles(
 
 /** Nothing has moved, and nothing will before the files were checked. An
  * earlier attempt that moved nothing makes room. */
+/** Somebody else's yes or undo came first. */
+export class RelocationBusyError extends Error {
+  override name = 'RelocationBusyError';
+  readonly code = 'publication_pending';
+  constructor() {
+    super('These files have moved or are moving');
+  }
+}
+
 export async function addRelocationIn(
   q: Queries,
   { id, albumId, libraryId, otherAccess, files }: NewRelocation,
 ): Promise<void> {
   const earlier = await read(q, id);
-  if (
-    earlier &&
-    (earlier.state !== 'done' || earlier.files.some((f) => f.side === 'new'))
-  ) throw new Error('These files have moved or are moving');
+  // One that turned back can have a file which vanished on the new side.
+  if (earlier && (earlier.state !== 'done' || earlier.target === 'new')) {
+    throw new RelocationBusyError();
+  }
   await removeIn(q, id);
   await q.run(
     `INSERT INTO relocations (id, album_id, library_id, wanted, target,
@@ -215,7 +224,7 @@ export function createRelocationsStore(engine: Engine, owners: Owners) {
     ): Promise<void> {
       return atomic(engine, async (q) => {
         const { state, files } = await required(q, id);
-        if (state !== 'done') throw new Error('The files are still moving');
+        if (state !== 'done') throw new RelocationBusyError();
         await q.run(
           `UPDATE relocations SET wanted = ${esc(target)},
             target = ${esc(target)}, state = 'waiting',

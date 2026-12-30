@@ -22,8 +22,9 @@ import type { VideoDetails } from '../video.ts';
 import type { LyricsSource } from '../lyrics.ts';
 import type { LocalVersion } from './candidates.ts';
 import type { AlbumInput } from '../albums.ts';
+import { pathKey } from '../naming.ts';
 import { createRenames } from '../song-file.ts';
-import type { PlacedAlbum, PlacedSong } from '../name-plans.ts';
+import type { Neighbour, PlacedAlbum, PlacedSong } from '../name-plans.ts';
 import { covered, coversLibraries, type ScanCoverage } from '../scan-scope.ts';
 import { type ScanResult, writeScanResult } from './scan.ts';
 import { advanceCatalogRevision, catalogRevision } from './catalog-revision.ts';
@@ -2914,7 +2915,7 @@ export function createCatalogStore(
       }
     },
     /** Everything that can name the files of a library, as it is shown. */
-    placedAlbums(libraryId: string): Promise<PlacedAlbum[]> {
+    placedAlbums(libraryId: string, albumId?: string): Promise<PlacedAlbum[]> {
       return engine.exclusive(async (q) => {
         const rows = await q.all<
           PlacedSong & {
@@ -2933,7 +2934,9 @@ export function createCatalogStore(
           JOIN albums al ON al.id = f.album_id
           LEFT JOIN artists ar ON ar.id = f.artist_id
           LEFT JOIN artists owner ON owner.id = al.album_artist_id
-          WHERE f.library_id = ${esc(libraryId)}
+          WHERE f.library_id = ${esc(libraryId)}${
+            albumId === undefined ? '' : ` AND al.id = ${esc(albumId)}`
+          }
           ORDER BY lower(owner.name), lower(al.name), al.id,
             f.disc, f.track, i.rel_path`,
         );
@@ -2956,6 +2959,35 @@ export function createCatalogStore(
               })),
             };
           },
+        );
+      });
+    },
+    /** Songs of other albums below the topmost folders of these places, in any
+     * spelling. An empty one stands for the library's own folder. */
+    neighbours(
+      libraryId: string,
+      albumId: string,
+      places: readonly string[],
+    ): Promise<Neighbour[]> {
+      const wanted = new Set(
+        places.map((place) =>
+          pathKey(place.includes('/') ? place.split('/', 1)[0] : '')
+        ),
+      );
+      const top = `CASE WHEN contains(i.rel_path, '/')
+        THEN split_part(i.rel_path, '/', 1) ELSE '' END`;
+      const others = `FROM files f JOIN file_identity i ON i.id = f.id
+        WHERE f.library_id = ${esc(libraryId)}
+          AND f.album_id <> ${esc(albumId)}`;
+      return engine.exclusive(async (q) => {
+        const tops = (await q.all<{ name: string }>(
+          `SELECT DISTINCT ${top} AS name ${others}`,
+        )).filter(({ name }) => wanted.has(pathKey(name)));
+        if (!tops.length) return [];
+        return await q.all<Neighbour>(
+          `SELECT f.album_id AS "albumId", f.id, i.rel_path AS place ${others}
+            AND ${top} IN (${tops.map(({ name }) => esc(name)).join(', ')})
+          ORDER BY i.rel_path`,
         );
       });
     },

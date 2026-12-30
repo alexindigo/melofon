@@ -1,4 +1,4 @@
-import { assert, assertEquals } from '@std/assert';
+import { assert, assertEquals, assertRejects } from '@std/assert';
 import { createMedia } from '../src/media.ts';
 import { scanLibrary } from '../src/scan.ts';
 import { openStore, type Store } from '../src/store/index.ts';
@@ -51,6 +51,9 @@ const outcome = (relocation: Relocation | null) => [
 ];
 const write = (path: string, text: string) => Deno.writeTextFile(path, text);
 const newFolder = 'Mira/Tide (2011)';
+
+const exists = async (path: string) =>
+  !!await Deno.lstat(path).catch(() => null);
 
 libraryTest(
   'an album moves with everything that belongs to it, and back',
@@ -736,5 +739,39 @@ libraryTest(
     await engine.add({ ...plan, files: [plan.files[1]] });
     assertEquals(outcome(await engine.move('plan')), ['done', 'new', null]);
     assertEquals(steps, []);
+  },
+);
+
+libraryTest(
+  'a move that turned back without a file which vanished can be asked for again',
+  async ({ root, store, plan }) => {
+    const place = (path: string) => `${root}/${path}`;
+    const lyrics = plan.files.find(({ kind }) => kind === 'lyrics')!;
+    const last = plan.files.at(-1)!;
+    const engine = engineFor(store, {
+      async step(step) {
+        if (step !== 'removed' || await exists(place(last.new))) return;
+        if (!await exists(place(lyrics.new))) return;
+        // The lyrics have moved. Now they vanish, and the last name is taken.
+        await Deno.remove(place(lyrics.new));
+        await Deno.writeTextFile(place(last.new), 'other');
+      },
+    });
+    await engine.add(plan);
+    const refused = (await engine.move('plan'))!;
+    assertEquals([refused.state, refused.target, refused.problem?.code], [
+      'done',
+      'old',
+      'file_exists',
+    ]);
+    await Deno.remove(place(last.new));
+    await engineFor(store).add({
+      ...plan,
+      files: plan.files.filter((file) => file !== lyrics),
+    });
+    const moved = (await engineFor(store).move('plan'))!;
+    assertEquals([moved.state, moved.target], ['done', 'new']);
+    // What has moved is only brought back by Undo.
+    await assertRejects(() => engineFor(store).add(plan));
   },
 );
