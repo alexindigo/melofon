@@ -3,6 +3,7 @@
 // it was. An item leaves the list once it was looked at, so a stop at any time
 // loses nothing.
 import { dirname } from 'node:path';
+import { createAnnouncer } from './announcer.ts';
 import type { ArtworkReference } from './artwork.ts';
 import type { CatalogChanges } from './catalog-changes.ts';
 import { followCatalog, missedCatalogWrites } from './catalog-revision.ts';
@@ -76,6 +77,7 @@ export const inTurn =
   };
 
 export function createArtworkLooksStore(engine: Engine) {
+  const looks = createAnnouncer();
   /** The collages which may show one of these albums. */
   const lookAtPlaylistsOf = (q: Queries, albums: readonly string[]) =>
     q.run(look(
@@ -83,11 +85,16 @@ export function createArtworkLooksStore(engine: Engine) {
       `SELECT DISTINCT t.playlist_id FROM playlist_tracks t
       JOIN files f ON f.id = t.track_id WHERE f.album_id IN (${idSet(albums)})`,
     ));
-  /** These items changed, in the caller's slot and transaction. */
+  /** These items changed, in the caller's slot and transaction. A scan names
+   * the table of what it has `read`, and tells of its end itself. */
   async function lookAtIn(
     q: Queries,
     { songs = [], albums = [], artists = [] }: Partial<CatalogChanges>,
+    read?: string,
   ): Promise<void> {
+    if (read === undefined && songs.length + albums.length + artists.length) {
+      looks.announce(q);
+    }
     for (
       const [kind, ids] of [
         ['album', albums],
@@ -115,6 +122,25 @@ export function createArtworkLooksStore(engine: Engine) {
   }
   return {
     lookAtIn,
+    /** Called whenever somebody other than a scan had a reason. */
+    onLook: looks.listen,
+    /** A picture was saved for this album or artist, in its folder and for an
+     * album in its songs. The next scan would find the same. */
+    lookAtSaved(type: 'album' | 'artist', id: string): Promise<void> {
+      return atomic(engine, async (q) => {
+        if (type === 'artist') return await lookAtIn(q, { artists: [id] });
+        const songs = await q.all<{ id: string; artist: string | null }>(
+          `SELECT f.id, unnest([f.artist_id, al.album_artist_id]) AS artist
+          FROM files f JOIN albums al ON al.id = f.album_id
+          WHERE f.album_id = ${esc(id)}`,
+        );
+        await lookAtIn(q, {
+          albums: [id],
+          songs: [...new Set(songs.map((song) => song.id))],
+          artists: [...new Set(songs.flatMap((song) => song.artist ?? []))],
+        });
+      });
+    },
     /** Picture files which the catalog is about to remember without a scan. The
      * next one will not report those which none has seen, since it knows them
      * by then. Whatever lies below their folders may show them. */

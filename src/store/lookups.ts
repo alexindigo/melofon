@@ -1,3 +1,4 @@
+import { createAnnouncer } from './announcer.ts';
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import type { EntityType } from './candidates.ts';
 import type { CatalogChanges } from './catalog-changes.ts';
@@ -152,6 +153,7 @@ export function completeFailedLookup(q: Queries, id: string): Promise<void> {
 
 export function createLookupsStore(engine: Engine) {
   const listeners = new Set<(plugin: string) => void>();
+  const looks = createAnnouncer();
   /** Store-internal composition: the queue remains the sole lookup_jobs writer,
    * so no caller can add work without announcing it. */
   async function enqueueIn(
@@ -169,11 +171,16 @@ export function createLookupsStore(engine: Engine) {
     }
     return ids;
   }
+  /** A scan names the table of what it has `read`. It tells of its end itself:
+   * only then everything which it found is stored. */
   async function lookAtIn(
     q: Queries,
     { songs = [], albums = [], artists = [] }: Partial<CatalogChanges>,
     read?: string,
   ): Promise<void> {
+    if (read === undefined && songs.length + albums.length + artists.length) {
+      looks.announce(q);
+    }
     for (
       const [type, ids] of [
         ['album', albums],
@@ -199,6 +206,8 @@ export function createLookupsStore(engine: Engine) {
     lookAtIn,
     /** At the whole library, also at songs which a scan could not read. */
     lookAtAllIn,
+    /** Called whenever somebody other than a scan had a reason. */
+    onLook: looks.listen,
     /** At the songs in `table`, and at their albums and artists. */
     async lookAtScannedIn(q: Queries, table: string): Promise<void> {
       const albums = `SELECT DISTINCT album_id FROM ${table}
@@ -220,6 +229,7 @@ export function createLookupsStore(engine: Engine) {
       await q.run(
         look('album', `SELECT id FROM albums WHERE library_id = ${esc(id)}`),
       );
+      looks.announce(q);
     },
     /** The items which have waited longest. */
     looks(type: LookType, limit: number): Promise<LookBatch> {

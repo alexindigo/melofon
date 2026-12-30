@@ -443,6 +443,7 @@ export async function createLookupRunner(options: {
     if (types.includes('database')) look();
   });
   if (unsubscribeNotify) releases.add('notify subscription', unsubscribeNotify);
+  releases.add('new looks', store.lookups.onLook(look));
   const reference = createReference({
     store,
     state,
