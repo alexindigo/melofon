@@ -4,6 +4,7 @@ import type { Store } from './store/index.ts';
 import type { Notify } from './notify.ts';
 import type { PageWindow } from './store/paging.ts';
 import type {
+  CollageSource,
   PlaylistPage,
   PlaylistPageOptions,
   PlaylistPublication,
@@ -32,6 +33,15 @@ export interface Playlists {
   get(username: string, id: string): Promise<PlaylistWithTracks | null>;
   summary(username: string, id: string): Promise<PlaylistRow | null>;
   page(username: string, pageWindow: PageWindow): Promise<PlaylistPage | null>;
+  /** Tells everybody who sees them that the pictures of these playlists, which a
+   * list may have left out, are ready. */
+  pictured(ids: readonly string[]): Promise<void>;
+  /** What the collages of these playlists are made of. Those which this person
+   * may not see have no entry. */
+  collageSources(
+    username: string,
+    ids: readonly string[],
+  ): Promise<Map<string, CollageSource>>;
   songPage(username: string, id: string, pageWindow: PageWindow): ReturnType<
     Store['playlists']['songPage']
   >;
@@ -79,18 +89,15 @@ export function createPlaylists(store: Store, notify?: Notify): Playlists {
     notify.emit(['library'], keys, { userId: row.ownerId });
     notify.emit(['library'], keys, 'admins');
   }
+  /** Asks with the rights of this person: admins see everything. */
   async function visibleRow<T extends PlaylistRow>(
     username: string,
     id: string,
-    find: (id: string) => Promise<T | null>,
+    find: (id: string, username?: string) => Promise<T | null>,
   ): Promise<T | null> {
     const user = await store.users.profile(username);
     if (user === null) return null;
-    const row = await find(id);
-    return row &&
-        (row.owner === username || row.public || user.role === 'admin')
-      ? row
-      : null;
+    return await find(id, user.role === 'admin' ? undefined : username);
   }
   function get(username: string, id: string) {
     return visibleRow(username, id, store.playlists.find);
@@ -142,6 +149,34 @@ export function createPlaylists(store: Store, notify?: Notify): Playlists {
       const user = await store.users.profile(username);
       return user && store.playlists.page(
         pageWindow,
+        user.role === 'admin' ? undefined : username,
+      );
+    },
+    async pictured(ids) {
+      if (!notify) return;
+      const tell = (
+        rows: { id: string }[] = [],
+        audience: Parameters<Notify['emit']>[2],
+      ) => {
+        const playlists = rows.map(({ id }) => id);
+        if (playlists.length) {
+          notify.emit(['playlists'], { playlists }, audience);
+        }
+      };
+      const { open, hidden = [] } = Object.groupBy(
+        await store.playlists.owners(ids),
+        (row) => row.public ? 'open' : 'hidden',
+      );
+      tell(open, 'all');
+      for (const [userId, own] of Map.groupBy(hidden, (row) => row.ownerId)) {
+        tell(own, { userId });
+      }
+      tell(hidden, 'admins');
+    },
+    async collageSources(username, ids) {
+      const user = await store.users.profile(username);
+      return user === null ? new Map() : await store.playlists.collageSources(
+        ids,
         user.role === 'admin' ? undefined : username,
       );
     },

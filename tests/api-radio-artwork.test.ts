@@ -584,13 +584,13 @@ Deno.test('radio artwork HTTP: invalid references, unsafe storage and store faul
       await Deno.remove(directory);
       await Deno.rename(`${directory}-saved`, directory);
     }
-    const read = t.f.store.radio.artwork;
-    t.f.store.radio.artwork = () =>
+    const read = t.f.store.radio.coverSources;
+    t.f.store.radio.coverSources = () =>
       Promise.reject(new TypeError('fixture store fault'));
     try {
       await assertFault();
     } finally {
-      t.f.store.radio.artwork = read;
+      t.f.store.radio.coverSources = read;
     }
     assertEquals(t.logs.records(), []);
   } finally {

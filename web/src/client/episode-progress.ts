@@ -15,6 +15,8 @@ interface Fact {
   failed: boolean;
   acknowledged?: PodcastProgress;
   competing: boolean;
+  /** Older saves of this page which were ended. The server may have them. */
+  ended: Body[];
   ownRows: PodcastProgress[];
   observations: PodcastProgress[];
   place: Pick<PodcastProgress, 'positionMs' | 'isPlayed'>;
@@ -143,12 +145,15 @@ export function createEpisodeProgress(ports: {
     progress: PodcastProgress,
     receipt?: PodcastProgress,
     settling?: Attempt,
-  ): 'own' | 'pending' | 'competing' | 'older' {
+  ): 'own' | 'ended' | 'pending' | 'competing' | 'older' {
     if (
       (receipt && sameProgress(receipt, progress)) ||
       fact.ownRows.some((row) => sameProgress(row, progress))
     ) return 'own';
     if (progress.changedAtMs < fact.floor) return 'older';
+    if (fact.ended.some((body) => compatibleProgress(body, progress))) {
+      return 'ended';
+    }
     if (
       [...attempts].some((attempt) =>
         attempt !== settling && attempt.fact.id === fact.id &&
@@ -167,7 +172,8 @@ export function createEpisodeProgress(ports: {
     settling?: Attempt,
   ) {
     const kind = classifyObservation(fact, progress, receipt, settling);
-    if (kind === 'pending') {
+    if (kind === 'ended') ownFloor(fact, progress);
+    else if (kind === 'pending') {
       if (!fact.observations.some((row) => sameProgress(row, progress))) {
         fact.observations.push(progress);
       }
@@ -275,6 +281,7 @@ export function createEpisodeProgress(ports: {
       const older = attempt.fact;
       if (older === fact || older.id !== fact.id) continue;
       if (!('positionMs' in older.body)) continue;
+      fact.ended.push(older.body);
       attempt.controller.abort(
         new DOMException('A newer place replaced this one', 'AbortError'),
       );
@@ -421,6 +428,8 @@ export function createEpisodeProgress(ports: {
       ),
       failed: false,
       competing: false,
+      // Once a later save has arrived, they do not matter any more.
+      ended: previous && !previous.acknowledged ? [...previous.ended] : [],
       ownRows: [],
       observations: [],
       authority: 'isPlayed' in body ? 'explicit-mark' : 'pending-position',

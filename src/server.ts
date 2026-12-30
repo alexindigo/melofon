@@ -567,6 +567,7 @@ async function startServerRuntime(
     state,
     notify,
     scanning: async () => (await scan.status()).scanning,
+    pictured: playlists.pictured,
   });
   own(
     'artwork background',

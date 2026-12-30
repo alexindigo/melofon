@@ -36,8 +36,12 @@ export async function coverFiles(
 ): Promise<Map<string, ProposalFiles>> {
   if (!candidateIds.length) return new Map();
   const results = (await q.all<{ id: string; result: string }>(
-    `SELECT candidate_id AS id, result::VARCHAR AS result FROM cover_results
-    WHERE candidate_id IN (${candidateIds.map(esc).join(', ')})`,
+    // An older release saves again without a result of its own.
+    `SELECT c.id, r.result::VARCHAR AS result
+    FROM cover_results r JOIN candidates c ON c.id = r.candidate_id
+    WHERE c.id IN (${candidateIds.map(esc).join(', ')})
+      AND coalesce(r.result->>'jobId', c.publication_job_id)
+        IS NOT DISTINCT FROM c.publication_job_id`,
   )).map(({ id, result }) => ({
     id,
     result: JSON.parse(result) as CoverResult,
@@ -173,12 +177,18 @@ export function createSavesStore(engine: Engine) {
         )
       );
     },
+    /** Together with the save it is about: a later one makes it outdated. */
     recordCover(candidateId: string, result: CoverResult): Promise<void> {
       return atomic(engine, async (q) => {
         await q.run(`DELETE FROM cover_results
           WHERE candidate_id = ${esc(candidateId)}`);
+        const [candidate] = await q.all<{ jobId: string | null }>(
+          `SELECT publication_job_id AS "jobId" FROM candidates
+          WHERE id = ${esc(candidateId)}`,
+        );
+        const saved = JSON.stringify({ ...result, jobId: candidate?.jobId });
         await q.run(`INSERT INTO cover_results (candidate_id, result)
-          VALUES (${esc(candidateId)}, ${esc(JSON.stringify(result))})`);
+          VALUES (${esc(candidateId)}, ${esc(saved)})`);
       });
     },
   };

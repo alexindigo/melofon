@@ -22,12 +22,13 @@ import type { Podcasts } from './podcasts.ts';
 import {
   type ArtworkImage,
   type ArtworkReader,
+  type ArtworkSourcePage,
   createArtworkSources,
   type DescribedImage,
 } from './artwork-sources.ts';
 import type { Store } from './store/index.ts';
 import type { ArtworkPreview } from './store/artwork.ts';
-import type { createRadio } from './radio.ts';
+import type { createRadio, StationCover } from './radio.ts';
 import { createRadioArtwork, RADIO_TILE_REVISION } from './radio-artwork.ts';
 import { type ArtworkQueue, createArtworkViews } from './artwork-views.ts';
 import type { Notify } from './notify.ts';
@@ -92,8 +93,16 @@ interface DescribeOptions extends Pick<Options, 'username'> {
   /** Told of items for which something could not be read, so that another
    * picture may belong to them. */
   uncertain?: (ref: ArtworkRef) => void;
+  /** Told of items whose picture was drawn just now, for the first time. */
+  drawn?: (ref: ArtworkRef) => void;
 }
 type Image = ArtworkImage;
+interface Collage {
+  id: string;
+  changedAtMs: number;
+  /** The albums whose covers it shows, in their order. */
+  albumIds: string[];
+}
 type Source<T> = T & { sourceKind: ArtworkDescriptor['sourceKind'] };
 interface Policy {
   maxBytes: number;
@@ -118,7 +127,8 @@ export interface ArtworkService {
     options?: DescribeOptions,
   ): Promise<ArtworkDescription>;
   /** The same descriptions in the same order, for everything one reply shows.
-   * Songs, albums and artists are resolved together, whatever their number. */
+   * They are resolved together, whatever their number. Only the first few
+   * collages which were never drawn are drawn, the others are missing yet. */
   describePage(
     refs: readonly ArtworkRef[],
     options?: DescribeOptions,
@@ -147,6 +157,11 @@ const PLACEHOLDER_PNG = decodeBase64(
   'iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAIAAABMXPacAAAACXBIWXMAAAABAAAAAQBPJcTWAAABL0lEQVR4nO3RQQ0AIAzAQEhQNf/CJuMe9BQ06Z2ZE+fpgN81AGsA1gCsAVgDsAZgDcAagDUAawDWAKwBWAOwBmANwBqANQBrANYArAFYA7AGYA3AGoA1AGsA1gCsAVgDsAZgDcAagDUAawDWAKwBWAOwBmANwBqANQBrANYArAFYA7AGYA3AGoA1AGsA1gCsAVgDsAZgDcAagDUAawDWAKwBWAOwBmANwBqANQBrANYArAFYA7AGYA3AGoA1AGsA1gCsAVgDsAZgDcAagDUAawDWAKwBWAOwBmANwBqANQBrANYArAFYA7AGYA3AGoA1AGsA1gCsAVgDsAZgC2iRAqzfkgj2AAAAAElFTkSuQmCC',
 );
 
+const playlistKey = (id: string) => `playlist:${id}`;
+/** Collages which one page draws, its first ones. Each takes a while, and nobody
+ * waits for more: the background draws the others and announces them. */
+const DRAWN_ON_PAGE = 4;
+
 function placeholder(): Response {
   return new Response(PLACEHOLDER_PNG as unknown as BodyInit, {
     headers: { 'content-type': 'image/png' },
@@ -157,8 +172,8 @@ export function createArtwork(library: Library, options: {
   state?: Pick<State, 'declare' | 'getTyped'>;
   dataDir?: string;
   playlists?: Playlists;
-  podcasts?: Pick<Podcasts, 'cover'>;
-  radio?: Pick<ReturnType<typeof createRadio>, 'cover' | 'get'>;
+  podcasts?: Pick<Podcasts, 'cover' | 'coverPaths'>;
+  radio?: Pick<ReturnType<typeof createRadio>, 'covers'>;
   facts?: Store['artwork'];
   /** Native processing port, also lets admission be exercised deterministically. */
   resize?: typeof resizeImage;
@@ -225,6 +240,63 @@ export function createArtwork(library: Library, options: {
     }
   }
 
+  /** Unknown stations have no entry. */
+  async function stations<T extends DescribedImage>(
+    ids: readonly string[],
+    maxBytes: number,
+    reader: ArtworkReader<T>,
+  ): Promise<Map<string, StationCover<Source<T>>>> {
+    return !ids.length || !options.radio
+      ? new Map()
+      : await options.radio.covers(
+        ids,
+        maxBytes,
+        async (image) => ({
+          ...await reader.held(image),
+          sourceKind: image.sourceKind,
+        }),
+        reader.uncertain,
+      );
+  }
+  /** Its own cover, or else a tile with its name. */
+  async function stationImage<T extends DescribedImage>(
+    id: string,
+    { name, streamUrl, cover }: StationCover<Source<T>>,
+    maxBytes: number,
+    reader: ArtworkReader<T>,
+  ): Promise<Source<T> | null> {
+    if (cover) return cover;
+    const size = await setting('radioTileSize');
+    const characters = await setting('radioTileCharacters');
+    if (size * size > await setting('maxPixels')) return null;
+    const stamp = JSON.stringify([
+      RADIO_TILE_REVISION,
+      name,
+      streamUrl,
+      size,
+      characters,
+    ]);
+    const generated = await reader.generated(
+      `radio-name:${id}`,
+      stamp,
+      async () => {
+        try {
+          const bytes = await admitted(() =>
+            radioTile(name, streamUrl, size, characters)
+          );
+          return bytes && bytes.length <= maxBytes
+            ? { bytes, format: 'image/png' }
+            : null;
+        } catch {
+          return null;
+        }
+      },
+    );
+    return generated && generated.facts.byteLength <= maxBytes
+      ? { ...generated, sourceKind: 'radio-name' }
+      : null;
+  }
+
   /** The reader decides whether the result has the image or describes it. */
   async function resolve<T extends DescribedImage>(
     id: string,
@@ -232,51 +304,21 @@ export function createArtwork(library: Library, options: {
     reader: ArtworkReader<T>,
     kind?: ArtworkRef['kind'],
     page?: PageCovers,
+    podcasts?: ReadonlyMap<string, string | null>,
   ): Promise<Source<T> | null | 'unknown'> {
     const unreadable = () => reader.uncertain(id);
     if (kind === 'radio' || !kind && id.startsWith('radio-')) {
-      const image = await options.radio?.cover(id, maxBytes, unreadable);
-      if (image === undefined || image === 'unknown') return 'unknown';
-      if (image) {
-        return { ...await reader.held(image), sourceKind: image.sourceKind };
-      }
-      const station = await options.radio?.get(id);
-      if (!station) return 'unknown';
-      const size = await setting('radioTileSize');
-      const characters = await setting('radioTileCharacters');
-      if (size * size > await setting('maxPixels')) return null;
-      const stamp = JSON.stringify([
-        RADIO_TILE_REVISION,
-        station.name,
-        station.streamUrl,
-        size,
-        characters,
-      ]);
-      const generated = await reader.generated(
-        `radio-name:${id}`,
-        stamp,
-        async () => {
-          try {
-            const bytes = await admitted(() =>
-              radioTile(station.name, station.streamUrl, size, characters)
-            );
-            return bytes && bytes.length <= maxBytes
-              ? { bytes, format: 'image/png' }
-              : null;
-          } catch {
-            return null;
-          }
-        },
-      );
-      return generated && generated.facts.byteLength <= maxBytes
-        ? { ...generated, sourceKind: 'radio-name' }
-        : null;
+      const station = (await stations([id], maxBytes, reader)).get(id);
+      return station
+        ? await stationImage(id, station, maxBytes, reader)
+        : 'unknown';
     }
     if (!kind || kind === 'podcast') {
       const podcast = await options.podcasts?.cover(
         id,
         maxBytes,
         reader.file,
+        podcasts,
       );
       if (podcast !== undefined && podcast !== 'unknown') {
         return podcast && { ...podcast, sourceKind: 'podcast' };
@@ -376,33 +418,39 @@ export function createArtwork(library: Library, options: {
         ...(cacheStatus ? { 'x-artwork-cache': cacheStatus } : {}),
       },
     });
-  /** The covers of a playlist's collage, and the key of that collage. */
-  async function collage<T extends DescribedImage>(
-    id: string,
+  /** The playlists of these which this person may see, with the albums which
+   * their collages show. Nothing is read of any other. */
+  async function collages(
+    ids: readonly string[],
     username: string | undefined,
+  ): Promise<Map<string, Collage>> {
+    if (!username || !options.playlists) return new Map();
+    const lists = await options.playlists.collageSources(username, ids);
+    return new Map(
+      await Promise.all([...lists].map(async ([id, list]) => {
+        // Hash-based random sampling is stable for this revision (and across
+        // restarts).
+        const ranked = await Promise.all(list.albumIds.map(async (albumId) => ({
+          id: albumId,
+          rank: await imageHash(
+            new TextEncoder().encode(`${id}:${list.changedAtMs}:${albumId}`),
+          ),
+        })));
+        ranked.sort((a, b) => a.rank.localeCompare(b.rank));
+        const albumIds = ranked.slice(0, 4).map((album) => album.id);
+        return [id, { ...list, id, albumIds }] as const;
+      })),
+    );
+  }
+  /** The covers in this collage, and its key. */
+  async function collageOf<T extends DescribedImage>(
+    { id, changedAtMs, albumIds }: Collage,
     { maxBytes, maxPixels }: Policy,
     reader: ArtworkReader<T>,
+    covers: PageCovers,
   ) {
-    // Always authorize BEFORE resolving any bytes or reading any cached cover.
-    if (!username || !options.playlists) return 'unknown';
-    const list = await options.playlists.get(username, id);
-    if (!list) return 'unknown';
-    const albums = await library.songAlbums(list.trackIds);
-    // Hash-based random sampling is stable for this revision (and across restarts).
-    const ranked = await Promise.all(albums.map(async (albumId) => ({
-      id: albumId,
-      rank: await imageHash(
-        new TextEncoder().encode(`${id}:${list.changedAtMs}:${albumId}`),
-      ),
-    })));
-    ranked.sort((a, b) => a.rank.localeCompare(b.rank));
-    const shown = ranked.slice(0, 4).map((album) => album.id);
-    const covers = await library.pageCovers(
-      { albums: shown },
-      () => reader.uncertain(id),
-    );
     const images: T[] = [];
-    for (const album of shown) {
+    for (const album of albumIds) {
       const image = await resolve(album, maxBytes, reader, 'album', covers);
       if (
         image && image !== 'unknown' && withinPixels(image.facts, maxPixels)
@@ -414,57 +462,56 @@ export function createArtwork(library: Library, options: {
     const hashes = images.map((image) => image.facts.sourceHash);
     const key = `${await imageHash(
       new TextEncoder().encode(
-        `playlist-v1:${id}:${list.changedAtMs}:${tileSize}:${hashes.join(':')}`,
+        `playlist-v1:${id}:${changedAtMs}:${tileSize}:${hashes.join(':')}`,
       ),
     )}.png`;
     return { images, tileSize, key };
+  }
+  async function drawnCollage(
+    list: Collage,
+    rules: Policy,
+    reader: ArtworkReader<Image & DescribedImage>,
+    covers: PageCovers,
+  ): Promise<Source<Image & DescribedImage> | null> {
+    const wanted = await collageOf(list, rules, reader, covers);
+    if (wanted === null) return null;
+    const { images, tileSize, key } = wanted;
+    const limit = await setting('cacheMegabytes') * 1024 * 1024;
+    const image = await reader.generated(
+      playlistKey(list.id),
+      key,
+      async () => {
+        let bytes = await cache.get(key, limit);
+        if (!bytes) {
+          try {
+            bytes = await admitted(() =>
+              playlistImage(images.map((image) => image.bytes), tileSize)
+            );
+          } catch {
+            return null;
+          }
+          if (!bytes) return null;
+          await cache.put(key, bytes, limit);
+        }
+        return { bytes, format: 'image/png' };
+      },
+    );
+    return image && { ...image, sourceKind: 'playlist' };
   }
   async function playlist(
     id: string,
     username: string | undefined,
     rules: Policy,
-    uncertain?: () => void,
   ): Promise<Source<Image & DescribedImage> | null | 'unknown'> {
-    const reader = sources.images(rules.maxBytes, uncertain);
-    const wanted = await collage(id, username, rules, reader);
-    if (wanted === null || wanted === 'unknown') return wanted;
-    const { images, tileSize, key } = wanted;
-    const limit = await setting('cacheMegabytes') * 1024 * 1024;
-    const image = await reader.generated(`playlist:${id}`, key, async () => {
-      let bytes = await cache.get(key, limit);
-      if (!bytes) {
-        try {
-          bytes = await admitted(() =>
-            playlistImage(images.map((image) => image.bytes), tileSize)
-          );
-        } catch {
-          return null;
-        }
-        if (!bytes) return null;
-        await cache.put(key, bytes, limit);
-      }
-      return { bytes, format: 'image/png' };
-    });
-    return image && { ...image, sourceKind: 'playlist' };
-  }
-  /** Reads the covers themselves only if this collage was never made. */
-  async function describePlaylist(
-    id: string,
-    username: string | undefined,
-    rules: Policy,
-    uncertain: () => void,
-  ): Promise<Source<DescribedImage> | null | 'unknown'> {
-    const wanted = await collage(
-      id,
-      username,
+    const list = (await collages([id], username)).get(id);
+    if (!list) return 'unknown';
+    const covers = await library.pageCovers({ albums: list.albumIds });
+    return await drawnCollage(
+      list,
       rules,
-      sources.descriptions(rules.maxBytes, uncertain),
+      sources.images(rules.maxBytes),
+      covers,
     );
-    if (wanted === null || wanted === 'unknown') return wanted;
-    const image = await sources.generatedBefore(`playlist:${id}`, wanted.key);
-    return image
-      ? { ...image, sourceKind: 'playlist' }
-      : await playlist(id, username, rules, uncertain);
   }
 
   async function policy(): Promise<Policy> {
@@ -535,16 +582,17 @@ export function createArtwork(library: Library, options: {
     ref: ArtworkRef,
     opts: DescribeOptions = {},
   ): Promise<ArtworkDescription> {
+    // A single song, album or artist needs less than a page of one.
+    if (!['song', 'album', 'artist'].includes(ref.kind)) {
+      return (await describePage([ref], opts))[0];
+    }
     const rules = await policy();
-    const uncertain = () => opts.uncertain?.(ref);
-    const source = ref.kind === 'playlist'
-      ? await describePlaylist(ref.id, opts.username, rules, uncertain)
-      : await resolve(
-        ref.id,
-        rules.maxBytes,
-        sources.descriptions(rules.maxBytes, uncertain),
-        ref.kind,
-      );
+    const source = await resolve(
+      ref.id,
+      rules.maxBytes,
+      sources.descriptions(rules.maxBytes, () => opts.uncertain?.(ref)),
+      ref.kind,
+    );
     if (source === 'unknown') return { kind: 'unknown' };
     if (source === null) return { kind: 'missing' };
     return {
@@ -552,21 +600,16 @@ export function createArtwork(library: Library, options: {
       descriptor: await previewed(await describeSource(source, rules)),
     };
   }
-  /** Songs, albums and artists: their whole chain can be read in sets. */
-  async function describeCovers(
-    refs: readonly ArtworkRef[],
-    uncertain?: DescribeOptions['uncertain'],
-  ): Promise<ArtworkDescription[]> {
-    const rules = await policy();
-    const ids = (kind: ArtworkRef['kind']) =>
-      refs.filter((ref) => ref.kind === kind).map((ref) => ref.id);
-    const albums = ids('album');
-    const covers = await library.pageCovers({
-      songs: ids('song'),
-      albums,
-      artists: ids('artist'),
-    });
-    const page = sources.page(rules.maxBytes);
+  /** Looks up together what is known about the pictures of these covers.
+   * `collageAlbums` are shown in collages, `files` as they are. */
+  async function knowCovers(
+    page: ArtworkSourcePage,
+    ids: { songs: string[]; albums: string[]; artists: string[] },
+    collageAlbums: readonly string[],
+    files: readonly string[],
+  ): Promise<PageCovers> {
+    const albums = [...new Set([...ids.albums, ...collageAlbums])];
+    const covers = await library.pageCovers({ ...ids, albums });
     await page.know('embedded-v1', covers.songPaths());
     const photos = await covers.artistPhotoPaths();
     await page.know('image-v1', [...photos.values()].flat());
@@ -580,9 +623,9 @@ export function createArtwork(library: Library, options: {
     );
     // Only an album which is shown, itself or for a song or artist without a
     // picture of their own, is worth a look into its folders.
-    await page.know(
-      'image-v1',
-      await covers.imagePaths([
+    await page.know('image-v1', [
+      ...files,
+      ...await covers.imagePaths([
         ...new Set([
           ...albums,
           ...covers.albumsOfSongs((path) =>
@@ -591,22 +634,115 @@ export function createArtwork(library: Library, options: {
           ...firstAlbums.flat(),
         ]),
       ]),
-    );
-    const files: [string, string][][] = refs.map(() => []);
-    const found = await Promise.all(refs.map(async (ref, i) => {
-      const source = await resolve(
-        ref.id,
-        rules.maxBytes,
-        {
-          ...page.reader,
-          file(path, kind, read) {
-            files[i].push([kind, path]);
-            return page.reader.file(path, kind, read);
-          },
+    ]);
+    return covers;
+  }
+  /** The same reader and covers, which tell afterwards whether something was in
+   * doubt that this item asked them for, and whether its picture was drawn. */
+  function followed(id: string, page: ArtworkSourcePage, covers: PageCovers) {
+    const keys = new Set([id]);
+    const owners = new Set<string>();
+    let drawn = false;
+    const follow = <T extends DescribedImage>(
+      reader: ArtworkReader<T>,
+    ): ArtworkReader<T> => ({
+      ...reader,
+      file(path, kind, read) {
+        keys.add(`${kind}:${path}`);
+        return reader.file(path, kind, read);
+      },
+      generated(key, stamp, read) {
+        keys.add(key);
+        return reader.generated(key, stamp, async () => {
+          const image = await read();
+          drawn ||= image !== null;
+          return image;
+        });
+      },
+    });
+    return {
+      reader: follow(page.reader),
+      images: follow(page.images),
+      covers: {
+        ...covers,
+        getAlbum(id: string) {
+          owners.add(id);
+          return covers.getAlbum(id);
         },
-        ref.kind,
-        covers,
-      );
+        getArtist(id: string) {
+          owners.add(id);
+          return covers.getArtist(id);
+        },
+      },
+      drawn: () => drawn,
+      uncertain: () =>
+        [...owners].some((id) => covers.uncertain(id)) ||
+        [...keys].some((key) => page.uncertain(key)),
+    };
+  }
+  /** Different items. Their whole chain is read in sets, whatever their
+   * number. */
+  async function describeSets(
+    refs: readonly ArtworkRef[],
+    { username, uncertain, drawn: told }: DescribeOptions,
+  ): Promise<ArtworkDescription[]> {
+    const rules = await policy();
+    const ids = (kind: ArtworkRef['kind']) =>
+      refs.filter((ref) => ref.kind === kind).map((ref) => ref.id);
+    const page = sources.page(rules.maxBytes);
+    const lists = await collages(ids('playlist'), username);
+    await page.know('playlist', [...lists.keys()]);
+    const radio = await stations(ids('radio'), rules.maxBytes, page.reader);
+    await page.know('radio-name', [...radio.keys()]);
+    const podcasts = await options.podcasts?.coverPaths(ids('podcast'));
+    const covers = await knowCovers(
+      page,
+      { songs: ids('song'), albums: ids('album'), artists: ids('artist') },
+      [...lists.values()].flatMap((list) => list.albumIds),
+      [...podcasts?.values() ?? []].flatMap((path) => path ?? []),
+    );
+    const items = refs.map(({ id }) => followed(id, page, covers));
+    async function find(
+      { kind, id }: ArtworkRef,
+      { reader, covers }: ReturnType<typeof followed>,
+    ): Promise<Source<DescribedImage> | null | 'unknown' | 'not drawn'> {
+      if (kind === 'radio') {
+        const station = radio.get(id);
+        return station
+          ? await stationImage(id, station, rules.maxBytes, reader)
+          : 'unknown';
+      }
+      if (kind !== 'playlist') {
+        return await resolve(
+          id,
+          rules.maxBytes,
+          reader,
+          kind,
+          covers,
+          podcasts,
+        );
+      }
+      const list = lists.get(id);
+      if (!list) return 'unknown';
+      const wanted = await collageOf(list, rules, reader, covers);
+      if (wanted === null) return null;
+      const before = page.generatedBefore(playlistKey(id), wanted.key);
+      return before ? { ...before, sourceKind: 'playlist' } : 'not drawn';
+    }
+    const looked = await Promise.all(refs.map((ref, i) => find(ref, items[i])));
+    const drawn = new Set(
+      refs.filter((_, i) => looked[i] === 'not drawn').slice(0, DRAWN_ON_PAGE),
+    );
+    const found = await Promise.all(refs.map(async (ref, i) => {
+      let source = looked[i];
+      if (source === 'not drawn') {
+        const { reader, images, covers } = items[i];
+        // Only this reads the covers themselves.
+        source = drawn.has(ref)
+          ? await drawnCollage(lists.get(ref.id)!, rules, images, covers)
+          : null;
+        if (!drawn.has(ref)) reader.uncertain(ref.id);
+      }
       return source && source !== 'unknown'
         ? await describeSource(source, rules)
         : source;
@@ -625,10 +761,8 @@ export function createArtwork(library: Library, options: {
       ),
     ]);
     for (const [i, ref] of refs.entries()) {
-      if (
-        !saved || covers.uncertain() ||
-        files[i].some((file) => page.uncertain(...file))
-      ) uncertain?.(ref);
+      if (!saved || items[i].uncertain()) uncertain?.(ref);
+      if (items[i].drawn()) told?.(ref);
     }
     return found.map((image) =>
       image === 'unknown'
@@ -645,19 +779,13 @@ export function createArtwork(library: Library, options: {
     refs: readonly ArtworkRef[],
     opts: DescribeOptions = {},
   ): Promise<ArtworkDescription[]> {
+    if (!refs.length) return [];
     const key = (ref: ArtworkRef) => `${ref.kind}:${ref.id}`;
     const unique = new Map(refs.map((ref) => [key(ref), ref]));
-    const covers = [...unique.values()].filter((ref) =>
-      ref.kind === 'song' || ref.kind === 'album' || ref.kind === 'artist'
+    const descriptions = await describeSets([...unique.values()], opts);
+    const described = new Map(
+      [...unique.keys()].map((key, i) => [key, descriptions[i]]),
     );
-    const described = new Map<string, ArtworkDescription>();
-    if (covers.length) {
-      const descriptions = await describeCovers(covers, opts.uncertain);
-      covers.forEach((ref, i) => described.set(key(ref), descriptions[i]));
-    }
-    await Promise.all([...unique].map(async ([key, ref]) => {
-      if (!described.has(key)) described.set(key, await describe(ref, opts));
-    }));
     return refs.map((ref) => described.get(key(ref))!);
   }
   async function get(
@@ -756,7 +884,11 @@ export function createArtwork(library: Library, options: {
     async cachedCover(ref) {
       const maxBytes = await artworkSourceMaxBytes(options.state);
       const image = ref.kind === 'radio'
-        ? await options.radio?.cover(ref.id, maxBytes)
+        ? (await options.radio?.covers(
+          [ref.id],
+          maxBytes,
+          (image) => Promise.resolve(image),
+        ))?.get(ref.id)?.cover
         : ref.kind === 'podcast'
         ? await options.podcasts?.cover(
           ref.id,

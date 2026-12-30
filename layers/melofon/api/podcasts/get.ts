@@ -6,8 +6,9 @@ import { onePage } from '#melofon/list.ts';
 
 export default async function (request: HatRequest, context: HatContext) {
   browseQuery(request, []);
+  const rows = await context.app.podcasts.channels();
   const podcasts = await Promise.all(
-    (await context.app.podcasts.channels()).map(browseArtwork(context).podcast),
+    rows.map(browseArtwork(context, { podcasts: rows }).podcast),
   );
   return catalogResponse<'GET /podcasts'>(request, '', ['podcasts', 2], {
     podcasts,
