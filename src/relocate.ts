@@ -96,6 +96,8 @@ export function createRelocations(options: {
   folders: <T>(root: string, work: () => Promise<T>) => Promise<T>;
   /** Files arrived in or left these folders of a library. */
   moved?: (libraryId: string, folders: string[]) => Promise<void>;
+  /** These interrupted moves have come to an end. */
+  finished?: (ids: string[]) => void;
   /** Looks again at what somebody said yes to. `changed` when it would be
    * another suggestion now; otherwise what has to go along by now. */
   current?: (
@@ -605,17 +607,37 @@ export function createRelocations(options: {
     }
   }
 
-  /** One that fails must not stop the others, nor the scan. */
-  async function finish(id: string, signal?: AbortSignal): Promise<Relocation> {
+  /** One that fails must not stop the others, nor the scan. Null when nothing
+   * can be said about it, not even that it failed. */
+  async function finish(
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<Relocation | null> {
     try {
       return await run(id, signal);
     } catch (error) {
       signal?.throwIfAborted();
       log.event('relocation_failed', { relocation: id, error });
-      // Nobody knows how far it came.
       const problem = { code: 'failed', path: null } as const;
-      return { ...(await store.relocations.get(id))!, problem };
+      return await endFailed(id, problem).catch((error) => {
+        signal?.throwIfAborted();
+        // Not even that can be stored. Whoever asked has to come back later.
+        log.event('relocation_failed', { relocation: id, error });
+        return null;
+      });
     }
+  }
+
+  /** Before a move has begun, every file has its old name, so it can end. After
+   * that nobody knows how far it came, and it stays open. */
+  async function endFailed(id: string, problem: RelocationProblem) {
+    const { state, target } = (await store.relocations.get(id))!;
+    if (state === 'waiting') {
+      await store.relocations.finish(id, otherSide(target), problem);
+    } else if (state === 'moving') {
+      await store.relocations.stopped(id, problem);
+    }
+    return (await store.relocations.get(id))!;
   }
 
   /** An interrupted move comes before any other: its files may have two names.
@@ -625,12 +647,17 @@ export function createRelocations(options: {
     const ended: Relocation[] = [];
     for (const id of await store.relocations.unfinished()) {
       signal?.throwIfAborted();
-      if ((await store.relocations.get(id))!.state !== 'moving') continue;
+      const before = (await store.relocations.get(id))!;
+      if (before.state !== 'moving') continue;
       const relocation = await finish(id, signal);
-      if (isUnclear(relocation)) unclear.push(relocation);
+      if (!relocation) unclear.push(before);
+      else if (isUnclear(relocation)) unclear.push(relocation);
       else if (relocation.state === 'done') ended.push(relocation);
     }
-    if (ended.length) await announce(ended);
+    if (ended.length) {
+      options.finished?.(ended.map(({ id }) => id));
+      await announce(ended);
+    }
     return unclear;
   }
 
@@ -649,17 +676,23 @@ export function createRelocations(options: {
         root ? await newCompanions(relocation, root) : [],
       );
     },
-    /** Moves the album that has waited longest, after whatever was interrupted.
-     * Null when none can go: there is none, or an interrupted move of its
-     * library can't be finished yet. The caller has both turns. */
+    /** Moves the album that has waited longest, after whatever was interrupted,
+     * and returns it when it is done, so that one less is left. Null when no
+     * other can go now: there is none, an interrupted move of its library can't
+     * be finished yet, or the database fails. The caller has both turns. */
     async next(signal?: AbortSignal): Promise<Relocation | null> {
       const unclear = await finishInterrupted(signal);
       for (const id of await store.relocations.unfinished()) {
         const { state, libraryId } = (await store.relocations.get(id))!;
         if (
-          state === 'waiting' &&
-          !unclear.some((other) => other.libraryId === libraryId)
-        ) return await finish(id, signal);
+          state !== 'waiting' ||
+          unclear.some((other) => other.libraryId === libraryId)
+        ) continue;
+        const relocation = await finish(id, signal);
+        if (!relocation || relocation.state === 'done') return relocation;
+        // It has begun and stays open. Others can go unless its files are
+        // between two names.
+        if (isUnclear(relocation)) unclear.push(relocation);
       }
       return null;
     },

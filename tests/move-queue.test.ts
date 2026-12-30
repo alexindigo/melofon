@@ -1,4 +1,5 @@
 import { assertEquals } from '@std/assert';
+import type { Log } from '../src/logging.ts';
 import { createMoveQueue } from '../src/move-queue.ts';
 import { openStore, type Store } from '../src/store/index.ts';
 import type { NewRelocation } from '../src/store/relocations.ts';
@@ -14,7 +15,13 @@ import {
 type Engine = Parameters<typeof engineFor>[1];
 
 /** The songs of the album as albums of their own, so that there are several. */
-async function setup(options: Engine = {}) {
+async function setup(
+  options: Engine = {},
+  /** What the engine and the queue see of the store. */
+  seen: (store: Store) => Pick<Store, 'catalog' | 'relocations'> = (store) =>
+    store,
+  log?: Log,
+) {
   const dir = await Deno.makeTempDir({ prefix: 'melofon-move-queue-' });
   const { root, plan } = await relocationLibrary(dir);
   const store = await openStore(`${dir}/db`);
@@ -26,6 +33,8 @@ async function setup(options: Engine = {}) {
   const scans = createTurn(), writes = createTurn();
   const moved: string[][] = [];
   const relocations = engineFor(store, {
+    store: seen(store),
+    log,
     writes,
     moved: (_library, folders) => {
       moved.push(folders);
@@ -34,9 +43,23 @@ async function setup(options: Engine = {}) {
     ...options,
   });
   const time = queueClock();
+  /** How many moves were left before and after each pass that went on. */
+  const passes: [number, number][] = [];
+  const left = async () => (await store.relocations.unfinished()).length;
   const moves = createMoveQueue({
-    store,
-    relocations,
+    store: seen(store),
+    log,
+    relocations: {
+      ...relocations,
+      async next(signal) {
+        const before = await left();
+        const relocation = await relocations.next(signal);
+        if (relocation) passes.push([before, await left()]);
+        // Or a queue that never ends would never end this test.
+        if (passes.length > 20) throw new Error('The queue goes in circles');
+        return relocation;
+      },
+    },
     scans,
     writes,
     clock: time.clock,
@@ -49,6 +72,7 @@ async function setup(options: Engine = {}) {
     moved,
     relocations,
     moves,
+    passes,
     time,
     async close() {
       await moves.close();
@@ -194,3 +218,215 @@ async function time(t: Awaited<ReturnType<typeof setup>>) {
   await eventually(() => t.time.delays().length > 0);
   t.time.advance(60_000);
 }
+
+/** Everything that a move asks before it changes the first name. */
+const questions = [
+  'the row',
+  'the libraries',
+  'the suggestion',
+  'more files',
+  'known songs',
+  'a trial link',
+  'a trial folder',
+  'the beginning',
+] as const;
+type Question = typeof questions[number];
+
+/** The first album meets a failing disk or database at this question. */
+async function failing(question: Question, isStored = true) {
+  let broken = true, album = '';
+  const fail = <T>(at: Question, work: () => Promise<T>): Promise<T> =>
+    broken && album === 'plan 0' && at === question
+      ? Promise.reject(new Error('EIO: i/o error'))
+      : work();
+  const errors: string[] = [];
+  const t = await setup(
+    {
+      current: ({ id, files }) =>
+        fail('the suggestion', () =>
+          Promise.resolve(
+            id === 'plan 0' && files.length === 1
+              ? [{
+                kind: 'picture',
+                songId: null,
+                old: 'Inbox/in/back.jpg',
+                new: 'Mira/Tide (2011)/back.jpg',
+              }]
+              : [],
+          )),
+      trials: {
+        canAddName: () => fail('a trial link', () => Promise.resolve(true)),
+        canGiveAccess: () =>
+          fail('a trial folder', () => Promise.resolve(true)),
+      },
+    },
+    (store) => ({
+      ...store,
+      catalog: {
+        ...store.catalog,
+        listLibraries: () =>
+          fail('the libraries', () => store.catalog.listLibraries()),
+        songsAt: (...args) =>
+          fail('known songs', () => store.catalog.songsAt(...args)),
+      },
+      relocations: {
+        ...store.relocations,
+        get(id) {
+          album = id;
+          return fail('the row', () => store.relocations.get(id));
+        },
+        addFiles: (...args) =>
+          fail('more files', () => store.relocations.addFiles(...args)),
+        begin: (...args) =>
+          fail('the beginning', () => store.relocations.begin(...args)),
+        finish: (...args) =>
+          broken && !isStored && args[0] === 'plan 0'
+            ? Promise.reject(new Error('IO Error: no space left'))
+            : store.relocations.finish(...args),
+      },
+    }),
+    { event: (name: string) => void errors.push(name) } as unknown as Log,
+  );
+  await Deno.writeTextFile(`${t.root}/Inbox/in/back.jpg`, 'back');
+  for (const plan of t.plans) await t.relocations.add(plan);
+  return { ...t, errors, repair: () => broken = false };
+}
+/** Nothing is left, or the queue waits for a better time. */
+const rest = (t: Awaited<ReturnType<typeof setup>>) =>
+  eventually(async () => {
+    const { total, waitingFor } = await t.moves.progress();
+    return !total || waitingFor === 'interrupted';
+  });
+const ends = async (t: { store: Store }) => {
+  const rows = [];
+  for (const n of [0, 1, 2, 3]) {
+    const row = (await t.store.relocations.get(`plan ${n}`))!;
+    rows.push([row.state, row.target, row.problem?.code ?? null]);
+  }
+  return rows;
+};
+const moved = ['done', 'new', null];
+
+for (const question of questions) {
+  Deno.test(`an error at ${question} ends this move or the pass, never repeats it`, async () => {
+    const t = await failing(question);
+    const before = await tree(t.root);
+    try {
+      t.moves.wake();
+      await rest(t);
+      if (question === 'the row') {
+        // Then the database can't even tell what to move.
+        assertEquals(t.passes, []);
+        t.repair();
+        t.time.advance(60_000);
+        await idle(t);
+        assertEquals(await ends(t), [moved, moved, moved, moved]);
+      } else {
+        // Nothing of the first album moved, and the others went on.
+        assertEquals(await ends(t), [
+          ['done', 'old', 'failed'],
+          moved,
+          moved,
+          moved,
+        ]);
+        const { files } = await tree(t.root);
+        assertEquals(files['Inbox/in/a.mp3'], before.files['Inbox/in/a.mp3']);
+        assertEquals(files['Inbox/in/back.jpg'] !== undefined, true);
+      }
+      await eventually(async () => (await t.moves.progress()).total === 0);
+      assertEquals(t.passes, [[4, 3], [3, 2], [2, 1], [1, 0]]);
+      assertEquals(t.errors.length, 1);
+    } finally {
+      t.repair();
+      await t.close();
+    }
+  });
+
+  if (question === 'the row') continue;
+  Deno.test(`an error at ${question} that can't be stored either waits for another attempt`, async () => {
+    const t = await failing(question, false);
+    try {
+      t.moves.wake();
+      await eventually(async () =>
+        (await t.moves.progress()).waitingFor === 'interrupted'
+      );
+      assertEquals(await t.moves.progress(), {
+        total: 4,
+        done: 0,
+        waitingFor: 'interrupted',
+      });
+      assertEquals(t.passes, []);
+      assertEquals(t.time.delays(), [60_000]);
+      t.repair();
+      t.time.advance(60_000);
+      await idle(t);
+      assertEquals(await ends(t), [moved, moved, moved, moved]);
+    } finally {
+      t.repair();
+      await t.close();
+    }
+  });
+}
+
+Deno.test('a move that has begun and stays open is not counted, and the others go on', async () => {
+  let removed = 0;
+  const t = await setup({
+    async step(step) {
+      if (step !== 'removed' || ++removed !== 1) return;
+      // Another program has a new name of this album, and then an old one.
+      const [song, lyrics] = both.files;
+      await Deno.writeTextFile(`${t.root}/${lyrics.new}`, 'other');
+      await Deno.writeTextFile(`${t.root}/${song.old}`, 'other');
+    },
+  });
+  const both = {
+    ...t.plans[0],
+    files: [...t.plans[0].files, ...t.plans[1].files],
+  };
+  try {
+    for (const plan of [both, t.plans[2], t.plans[3]]) {
+      await t.relocations.add(plan);
+    }
+    t.moves.wake();
+    await rest(t);
+    assertEquals(await t.moves.progress(), {
+      total: 3,
+      done: 2,
+      waitingFor: 'interrupted',
+    });
+    assertEquals(t.passes, [[3, 2], [2, 1]]);
+    const { state, problem } = (await t.store.relocations.get('plan 0'))!;
+    assertEquals([state, problem?.code], ['moving', 'file_exists']);
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('an error in the middle of a move is kept with it, and its library waits', async () => {
+  let broken = true;
+  const finished: string[][] = [];
+  const t = await setup({
+    step: (step) =>
+      broken && step === 'begun'
+        ? Promise.reject(new Error('EIO: i/o error'))
+        : Promise.resolve(),
+    finished: (ids) => finished.push(ids),
+  });
+  try {
+    for (const plan of t.plans) await t.relocations.add(plan);
+    t.moves.wake();
+    await rest(t);
+    assertEquals(t.passes, []);
+    const { state, problem } = (await t.store.relocations.get('plan 0'))!;
+    assertEquals([state, problem?.code], ['moving', 'failed']);
+    broken = false;
+    t.time.advance(60_000);
+    await idle(t);
+    assertEquals(await ends(t), [moved, moved, moved, moved]);
+    // The pages hear of the one that no pass returned.
+    assertEquals(finished, [['plan 0']]);
+  } finally {
+    broken = false;
+    await t.close();
+  }
+});

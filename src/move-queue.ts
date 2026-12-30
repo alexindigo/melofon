@@ -65,6 +65,7 @@ export function createMoveQueue(options: {
   async function drain(signal: AbortSignal): Promise<boolean> {
     const ended: Relocation[] = [];
     try {
+      // Each pass leaves one less, or is the last.
       while ((await store.relocations.unfinished()).length) {
         const relocation = await moveNext(signal);
         if (!relocation) break;
@@ -78,7 +79,10 @@ export function createMoveQueue(options: {
       // One scan for all of them. After a stop the next start scans anyway.
       if (ended.length && !signal.aborted) await relocations.announce(ended);
     }
-    return (await store.relocations.unfinished()).length > 0;
+    // What stays open can have a new reason.
+    const left = await store.relocations.unfinished();
+    if (left.length) announceProposals(left);
+    return left.length > 0;
   }
 
   function wake(): void {

@@ -33,6 +33,8 @@ export function createTidyFiles(options: {
     log,
     step: options.step,
     current: names.current,
+    finished: (ids) =>
+      notify?.emit(['proposals'], { proposals: ids }, 'admins'),
     async moved(libraryId, folders) {
       // Others may have waited for this one.
       moves.wake();
