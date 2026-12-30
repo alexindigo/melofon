@@ -42,6 +42,17 @@ function validate(input: StationInput): StationInput | InvalidStation {
   return { ...input, name };
 }
 
+export interface StationImage {
+  bytes: Uint8Array;
+  format: string;
+  sourceKind: 'radio-upload' | 'radio-stream';
+}
+export interface StationCover<T> {
+  name: string;
+  streamUrl: string;
+  cover: T | null;
+}
+
 export function createRadio(store: Store, options: {
   dataDir?: string;
   state?: Pick<State, 'declare' | 'getTyped'>;
@@ -110,31 +121,42 @@ export function createRadio(store: Store, options: {
     page: store.radio.page,
     get: (id: string) => store.radio.get(id),
     artworkMaxBytes: () => setting('maxArtworkBytes'),
-    /** `unavailable`: its cover cannot be read now, but it has one. */
-    cover(id: string, maxBytes: number, unavailable?: () => void) {
+    /** Each of these stations with its own cover as `use` makes it, or null.
+     * Unknown ones have no entry. Covers are read one after the other, so that
+     * a page holds one at a time. `unavailable`: its cover cannot be read now,
+     * but it has one. */
+    covers<T>(
+      ids: readonly string[],
+      maxBytes: number,
+      use: (image: StationImage) => Promise<T>,
+      unavailable?: (id: string) => void,
+    ): Promise<Map<string, StationCover<T>>> {
       return serial(async () => {
-        const upload = await store.radio.artwork(id);
-        if (upload === undefined) return 'unknown' as const;
-        const payload = upload ?? await store.radio.streamArtwork(id);
-        if (!payload || !files) return null;
-        try {
-          const image = await files.read(payload, maxBytes);
-          return {
-            bytes: image.value,
-            format: image.contentType,
-            sourceKind: upload
-              ? 'radio-upload' as const
-              : 'radio-stream' as const,
-          };
-        } catch (error) {
-          if (!(error instanceof ImageFileUnavailable)) throw error;
-          if (error.reason !== 'too_large') unavailable?.();
-          log.event('radio_artwork_unavailable', {
-            station: id,
-            reason: error.reason,
-          });
-          return null;
+        const found = new Map<string, StationCover<T>>();
+        for (const row of await store.radio.coverSources(ids)) {
+          const { id, name, streamUrl, upload, stream } = row;
+          const payload = upload ?? stream;
+          let cover: T | null = null;
+          if (payload && files) {
+            try {
+              const image = await files.read(payload, maxBytes);
+              cover = await use({
+                bytes: image.value,
+                format: image.contentType,
+                sourceKind: upload ? 'radio-upload' : 'radio-stream',
+              });
+            } catch (error) {
+              if (!(error instanceof ImageFileUnavailable)) throw error;
+              if (error.reason !== 'too_large') unavailable?.(id);
+              log.event('radio_artwork_unavailable', {
+                station: id,
+                reason: error.reason,
+              });
+            }
+          }
+          found.set(id, { name, streamUrl, cover });
         }
+        return found;
       });
     },
     /** Only the elected source opens this capability. Metadata remains external

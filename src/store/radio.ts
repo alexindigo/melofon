@@ -1,5 +1,6 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { type PageWindow, pageWindowSql } from './paging.ts';
+import { idSet } from './row-sets.ts';
 
 export interface StationInput {
   name: string;
@@ -11,6 +12,15 @@ export interface StationRow extends StationInput {
   id: string;
   createdAtMs: number;
   updatedAtMs: number;
+}
+
+/** What the picture of a station is made of. */
+export interface StationCoverSource {
+  id: string;
+  name: string;
+  streamUrl: string;
+  upload: string | null;
+  stream: string | null;
 }
 
 const SELECT = `SELECT id, name, stream_url AS "streamUrl",
@@ -39,6 +49,15 @@ export function createRadioStore(engine: Engine) {
         return { rows, total: Number(total) };
       }),
     get: (id: string) => engine.exclusive((q) => get(q, id)),
+    /** Unknown stations have no entry. */
+    coverSources: (ids: readonly string[]): Promise<StationCoverSource[]> =>
+      engine.exclusive((q) =>
+        q.all<StationCoverSource>(
+          `SELECT id, name, stream_url AS "streamUrl",
+            uploaded_artwork AS upload, stream_artwork AS stream
+          FROM radio_stations WHERE id IN (${idSet(ids)})`,
+        )
+      ),
     create(input: StationInput): Promise<StationRow> {
       return atomic(engine, async (q) => {
         // Catalog identities are unprefixed hashes; station ids have their own namespace.

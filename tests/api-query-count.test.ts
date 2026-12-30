@@ -119,6 +119,7 @@ async function setup() {
         playlists,
         radio: createRadio(f.store, { state: f.state }),
         podcasts: {
+          coverPaths: () => Promise.resolve(new Map()),
           cover: async (id, _maxBytes, read) =>
             id === 'podcast'
               ? await read(

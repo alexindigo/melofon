@@ -1,8 +1,10 @@
-import { assertEquals } from '@std/assert';
+import { assert, assertEquals } from '@std/assert';
 import { createArtwork } from '../src/artwork.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { createLibrary } from '../src/library.ts';
 import { createPlaylists } from '../src/playlists.ts';
+import { createPodcasts } from '../src/podcasts.ts';
+import { createRadio } from '../src/radio.ts';
 import { scanLibrary } from '../src/scan.ts';
 import { engineForTesting } from '../src/store/engine.ts';
 import { apiFixture } from './helpers/api.ts';
@@ -12,13 +14,15 @@ import { pictured } from './helpers/pictured.ts';
 const ALBUMS = 12;
 const SONGS_EACH = 2;
 
-/** Real playlists behind the API, and a count of what
+/** Real playlists, podcasts and stations behind the API, and a count of what
  * the database is asked for one reply. */
 async function setup() {
   const root = await Deno.realPath(
     await Deno.makeTempDir({ prefix: 'melofon-list-queries-' }),
   );
   let playlists!: ReturnType<typeof createPlaylists>;
+  let podcasts!: Awaited<ReturnType<typeof createPodcasts>>;
+  let radio!: ReturnType<typeof createRadio>;
   const f = await apiFixture({
     services: async ({ store, state, cfg, notify }) => {
       await createLibraries(store).add('Music', root);
@@ -36,14 +40,20 @@ async function setup() {
       await scanLibrary(store);
       const library = createLibrary(store);
       playlists = createPlaylists(store, notify);
+      podcasts = await createPodcasts({ store, state, dataDir: cfg.dataDir });
+      radio = createRadio(store, { state, dataDir: cfg.dataDir, notify });
       return {
         library,
         playlists,
+        podcasts,
+        radio,
         artwork: createArtwork(library, {
           state,
           dataDir: cfg.dataDir,
           facts: store.artwork,
           playlists,
+          podcasts,
+          radio,
         }),
       };
     },
@@ -70,6 +80,8 @@ async function setup() {
     f,
     songs,
     playlists,
+    podcasts,
+    radio,
     /** The rows of this list, and how many queries they took. */
     async read(path: string) {
       const before = queries;
@@ -81,7 +93,37 @@ async function setup() {
       ) as { artwork: { version: string } | null }[];
       return { rows, queries: queries - before };
     },
+    /** A podcast with a cover, as after its download. */
+    async podcast(n: number, episodes = 1) {
+      const { id } = await f.store.podcasts.add(`https://pod.test/${n}.xml`);
+      await f.store.podcasts.saveFeed(id, {
+        title: `Podcast ${n}`,
+        description: null,
+        imageUrl: null,
+        episodes: Array.from({ length: episodes }, (_, at) => ({
+          guid: `${n}-${at}`,
+          title: `Episode ${at}`,
+          description: null,
+          publishDate: null,
+          enclosureUrl: `https://pod.test/${n}/${at}.mp3`,
+          contentType: 'audio/mpeg',
+          enclosureLength: 1,
+          duration: 1,
+        })),
+      }, 1);
+      const directory = `${f.cfg.dataDir}/podcasts/${id}`;
+      await Deno.mkdir(directory, { recursive: true });
+      await Deno.writeFile(`${directory}/cover.png`, picture(100 + n));
+      await engine.exclusive((q) =>
+        q.run(
+          `UPDATE podcast_channels SET image_path = '${directory}/cover.png'
+          WHERE id = '${id}'`,
+        )
+      );
+      return id;
+    },
     async close() {
+      await podcasts.close();
       await f.close();
       await Deno.remove(root, { recursive: true });
     },
@@ -146,6 +188,56 @@ Deno.test('playlists whose collages were never drawn take as many queries, whate
       'the first reply shows every collage',
     );
     assertEquals(many.queries, few.queries);
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('a page of stations takes as many queries as a short one', async () => {
+  const t = await setup();
+  try {
+    for (let n = 0; n < 12; n++) {
+      await t.radio.create({
+        name: `Station ${n}`,
+        streamUrl: `https://radio.test/${n}`,
+        homePageUrl: null,
+      });
+    }
+    await sameQueries(
+      t,
+      '/radio-stations?limit=3',
+      '/radio-stations?limit=12',
+    );
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('a list of podcasts takes as many queries as a short one', async () => {
+  const t = await setup();
+  try {
+    const counted = async (count: number) => {
+      const known = (await t.podcasts.channels()).length;
+      for (let n = known; n < count; n++) await t.podcast(n);
+      await t.read('/podcasts');
+      const { rows, queries } = await t.read('/podcasts');
+      assertEquals(rows.length, count);
+      assert(rows.every((row) => row.artwork !== null), 'each has a picture');
+      return queries;
+    };
+    const few = await counted(3);
+    const many = await counted(12);
+    assertEquals(many, few);
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('a page of episodes looks once for the cover which they share', async () => {
+  const t = await setup();
+  try {
+    const path = `/podcasts/${await t.podcast(0, 12)}/episodes`;
+    await sameQueries(t, `${path}?limit=3`, `${path}?limit=12`);
   } finally {
     await t.close();
   }

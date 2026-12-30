@@ -28,7 +28,7 @@ import {
 } from './artwork-sources.ts';
 import type { Store } from './store/index.ts';
 import type { ArtworkPreview } from './store/artwork.ts';
-import type { createRadio } from './radio.ts';
+import type { createRadio, StationCover } from './radio.ts';
 import { createRadioArtwork, RADIO_TILE_REVISION } from './radio-artwork.ts';
 import { type ArtworkQueue, createArtworkViews } from './artwork-views.ts';
 import type { Notify } from './notify.ts';
@@ -125,8 +125,7 @@ export interface ArtworkService {
     options?: DescribeOptions,
   ): Promise<ArtworkDescription>;
   /** The same descriptions in the same order, for everything one reply shows.
-   * Songs, albums, artists and playlists are resolved together, whatever their
-   * number. */
+   * They are resolved together, whatever their number. */
   describePage(
     refs: readonly ArtworkRef[],
     options?: DescribeOptions,
@@ -167,8 +166,8 @@ export function createArtwork(library: Library, options: {
   state?: Pick<State, 'declare' | 'getTyped'>;
   dataDir?: string;
   playlists?: Playlists;
-  podcasts?: Pick<Podcasts, 'cover'>;
-  radio?: Pick<ReturnType<typeof createRadio>, 'cover' | 'get'>;
+  podcasts?: Pick<Podcasts, 'cover' | 'coverPaths'>;
+  radio?: Pick<ReturnType<typeof createRadio>, 'covers'>;
   facts?: Store['artwork'];
   /** Native processing port, also lets admission be exercised deterministically. */
   resize?: typeof resizeImage;
@@ -235,6 +234,63 @@ export function createArtwork(library: Library, options: {
     }
   }
 
+  /** Unknown stations have no entry. */
+  async function stations<T extends DescribedImage>(
+    ids: readonly string[],
+    maxBytes: number,
+    reader: ArtworkReader<T>,
+  ): Promise<Map<string, StationCover<Source<T>>>> {
+    return !ids.length || !options.radio
+      ? new Map()
+      : await options.radio.covers(
+        ids,
+        maxBytes,
+        async (image) => ({
+          ...await reader.held(image),
+          sourceKind: image.sourceKind,
+        }),
+        reader.uncertain,
+      );
+  }
+  /** Its own cover, or else a tile with its name. */
+  async function stationImage<T extends DescribedImage>(
+    id: string,
+    { name, streamUrl, cover }: StationCover<Source<T>>,
+    maxBytes: number,
+    reader: ArtworkReader<T>,
+  ): Promise<Source<T> | null> {
+    if (cover) return cover;
+    const size = await setting('radioTileSize');
+    const characters = await setting('radioTileCharacters');
+    if (size * size > await setting('maxPixels')) return null;
+    const stamp = JSON.stringify([
+      RADIO_TILE_REVISION,
+      name,
+      streamUrl,
+      size,
+      characters,
+    ]);
+    const generated = await reader.generated(
+      `radio-name:${id}`,
+      stamp,
+      async () => {
+        try {
+          const bytes = await admitted(() =>
+            radioTile(name, streamUrl, size, characters)
+          );
+          return bytes && bytes.length <= maxBytes
+            ? { bytes, format: 'image/png' }
+            : null;
+        } catch {
+          return null;
+        }
+      },
+    );
+    return generated && generated.facts.byteLength <= maxBytes
+      ? { ...generated, sourceKind: 'radio-name' }
+      : null;
+  }
+
   /** The reader decides whether the result has the image or describes it. */
   async function resolve<T extends DescribedImage>(
     id: string,
@@ -242,51 +298,21 @@ export function createArtwork(library: Library, options: {
     reader: ArtworkReader<T>,
     kind?: ArtworkRef['kind'],
     page?: PageCovers,
+    podcasts?: ReadonlyMap<string, string | null>,
   ): Promise<Source<T> | null | 'unknown'> {
     const unreadable = () => reader.uncertain(id);
     if (kind === 'radio' || !kind && id.startsWith('radio-')) {
-      const image = await options.radio?.cover(id, maxBytes, unreadable);
-      if (image === undefined || image === 'unknown') return 'unknown';
-      if (image) {
-        return { ...await reader.held(image), sourceKind: image.sourceKind };
-      }
-      const station = await options.radio?.get(id);
-      if (!station) return 'unknown';
-      const size = await setting('radioTileSize');
-      const characters = await setting('radioTileCharacters');
-      if (size * size > await setting('maxPixels')) return null;
-      const stamp = JSON.stringify([
-        RADIO_TILE_REVISION,
-        station.name,
-        station.streamUrl,
-        size,
-        characters,
-      ]);
-      const generated = await reader.generated(
-        `radio-name:${id}`,
-        stamp,
-        async () => {
-          try {
-            const bytes = await admitted(() =>
-              radioTile(station.name, station.streamUrl, size, characters)
-            );
-            return bytes && bytes.length <= maxBytes
-              ? { bytes, format: 'image/png' }
-              : null;
-          } catch {
-            return null;
-          }
-        },
-      );
-      return generated && generated.facts.byteLength <= maxBytes
-        ? { ...generated, sourceKind: 'radio-name' }
-        : null;
+      const station = (await stations([id], maxBytes, reader)).get(id);
+      return station
+        ? await stationImage(id, station, maxBytes, reader)
+        : 'unknown';
     }
     if (!kind || kind === 'podcast') {
       const podcast = await options.podcasts?.cover(
         id,
         maxBytes,
         reader.file,
+        podcasts,
       );
       if (podcast !== undefined && podcast !== 'unknown') {
         return podcast && { ...podcast, sourceKind: 'podcast' };
@@ -550,7 +576,10 @@ export function createArtwork(library: Library, options: {
     ref: ArtworkRef,
     opts: DescribeOptions = {},
   ): Promise<ArtworkDescription> {
-    if (ref.kind === 'playlist') return (await describePage([ref], opts))[0];
+    // A single song, album or artist needs less than a page of one.
+    if (!['song', 'album', 'artist'].includes(ref.kind)) {
+      return (await describePage([ref], opts))[0];
+    }
     const rules = await policy();
     const source = await resolve(
       ref.id,
@@ -566,11 +595,12 @@ export function createArtwork(library: Library, options: {
     };
   }
   /** Looks up together what is known about the pictures of these covers.
-   * `collageAlbums` are shown in collages. */
+   * `collageAlbums` are shown in collages, `files` as they are. */
   async function knowCovers(
     page: ArtworkSourcePage,
     ids: { songs: string[]; albums: string[]; artists: string[] },
     collageAlbums: readonly string[],
+    files: readonly string[],
   ): Promise<PageCovers> {
     const albums = [...new Set([...ids.albums, ...collageAlbums])];
     const covers = await library.pageCovers({ ...ids, albums });
@@ -587,9 +617,9 @@ export function createArtwork(library: Library, options: {
     );
     // Only an album which is shown, itself or for a song or artist without a
     // picture of their own, is worth a look into its folders.
-    await page.know(
-      'image-v1',
-      await covers.imagePaths([
+    await page.know('image-v1', [
+      ...files,
+      ...await covers.imagePaths([
         ...new Set([
           ...albums,
           ...covers.albumsOfSongs((path) =>
@@ -598,13 +628,13 @@ export function createArtwork(library: Library, options: {
           ...firstAlbums.flat(),
         ]),
       ]),
-    );
+    ]);
     return covers;
   }
   /** The same reader and covers, which tell afterwards whether something was in
    * doubt that this item asked them for. */
-  function followed(page: ArtworkSourcePage, covers: PageCovers) {
-    const keys = new Set<string>();
+  function followed(id: string, page: ArtworkSourcePage, covers: PageCovers) {
+    const keys = new Set([id]);
     const owners = new Set<string>();
     const follow = <T extends DescribedImage>(
       reader: ArtworkReader<T>,
@@ -638,7 +668,8 @@ export function createArtwork(library: Library, options: {
         [...keys].some((key) => page.uncertain(key)),
     };
   }
-  /** Items whose whole chain can be read in sets, whatever their number. */
+  /** Different items. Their whole chain is read in sets, whatever their
+   * number. */
   async function describeSets(
     refs: readonly ArtworkRef[],
     { username, uncertain }: DescribeOptions,
@@ -649,18 +680,35 @@ export function createArtwork(library: Library, options: {
     const page = sources.page(rules.maxBytes);
     const lists = await collages(ids('playlist'), username);
     await page.know('playlist', [...lists.keys()]);
+    const radio = await stations(ids('radio'), rules.maxBytes, page.reader);
+    await page.know('radio-name', [...radio.keys()]);
+    const podcasts = await options.podcasts?.coverPaths(ids('podcast'));
     const covers = await knowCovers(
       page,
       { songs: ids('song'), albums: ids('album'), artists: ids('artist') },
       [...lists.values()].flatMap((list) => list.albumIds),
+      [...podcasts?.values() ?? []].flatMap((path) => path ?? []),
     );
-    const items = refs.map(() => followed(page, covers));
+    const items = refs.map(({ id }) => followed(id, page, covers));
     async function find(
       { kind, id }: ArtworkRef,
       { reader, images, covers }: ReturnType<typeof followed>,
     ): Promise<Source<DescribedImage> | null | 'unknown'> {
+      if (kind === 'radio') {
+        const station = radio.get(id);
+        return station
+          ? await stationImage(id, station, rules.maxBytes, reader)
+          : 'unknown';
+      }
       if (kind !== 'playlist') {
-        return await resolve(id, rules.maxBytes, reader, kind, covers);
+        return await resolve(
+          id,
+          rules.maxBytes,
+          reader,
+          kind,
+          covers,
+          podcasts,
+        );
       }
       const list = lists.get(id);
       if (!list) return 'unknown';
@@ -709,19 +757,13 @@ export function createArtwork(library: Library, options: {
     refs: readonly ArtworkRef[],
     opts: DescribeOptions = {},
   ): Promise<ArtworkDescription[]> {
+    if (!refs.length) return [];
     const key = (ref: ArtworkRef) => `${ref.kind}:${ref.id}`;
     const unique = new Map(refs.map((ref) => [key(ref), ref]));
-    const sets = [...unique.values()].filter((ref) =>
-      ref.kind !== 'radio' && ref.kind !== 'podcast'
+    const descriptions = await describeSets([...unique.values()], opts);
+    const described = new Map(
+      [...unique.keys()].map((key, i) => [key, descriptions[i]]),
     );
-    const described = new Map<string, ArtworkDescription>();
-    if (sets.length) {
-      const descriptions = await describeSets(sets, opts);
-      sets.forEach((ref, i) => described.set(key(ref), descriptions[i]));
-    }
-    await Promise.all([...unique].map(async ([key, ref]) => {
-      if (!described.has(key)) described.set(key, await describe(ref, opts));
-    }));
     return refs.map((ref) => described.get(key(ref))!);
   }
   async function get(
@@ -820,7 +862,11 @@ export function createArtwork(library: Library, options: {
     async cachedCover(ref) {
       const maxBytes = await artworkSourceMaxBytes(options.state);
       const image = ref.kind === 'radio'
-        ? await options.radio?.cover(ref.id, maxBytes)
+        ? (await options.radio?.covers(
+          [ref.id],
+          maxBytes,
+          (image) => Promise.resolve(image),
+        ))?.get(ref.id)?.cover
         : ref.kind === 'podcast'
         ? await options.podcasts?.cover(
           ref.id,
