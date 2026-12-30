@@ -325,6 +325,7 @@ export function createArtworkBackground(options: {
     ready[kind].add(id);
     if (!running) wake();
   });
+  const stopLooks = store.artworkLooks.onLook(wake);
   const refresh = () => {
     retry = true;
     wake();
@@ -349,6 +350,7 @@ export function createArtworkBackground(options: {
       closed = true;
       unsubscribe();
       stopDrawn();
+      stopLooks();
       cancelTimer?.();
       await host.close();
       await following;

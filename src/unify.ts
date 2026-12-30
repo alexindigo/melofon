@@ -1060,10 +1060,17 @@ export function createUnify(
       return;
     }
     if (candidate.state !== 'accepted') return;
-    if (candidate.entityType === 'artist') {
-      await unifyArtistPhoto(store, candidate, signal, options.dataDir);
-      return;
+    const { entityType, entityId } = candidate;
+    try {
+      if (entityType === 'artist') {
+        await unifyArtistPhoto(store, candidate, signal, options.dataDir);
+      } else await unifyAlbumCover(store, candidate, signal, write, media);
+    } finally {
+      // Also what was saved before it failed. After a kill the job runs again.
+      await store.artworkLooks.lookAtSaved(
+        entityType === 'artist' ? 'artist' : 'album',
+        entityId,
+      );
     }
-    await unifyAlbumCover(store, candidate, signal, write, media);
   };
 }
