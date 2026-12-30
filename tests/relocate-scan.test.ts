@@ -3,7 +3,9 @@ import { createMedia } from '../src/media.ts';
 import { createScan, scanLibrary } from '../src/scan.ts';
 import { openStore, type Store } from '../src/store/index.ts';
 import type { NewRelocation } from '../src/store/relocations.ts';
+import { createMoveQueue } from '../src/move-queue.ts';
 import { createTurn } from '../src/turn.ts';
+import { eventually } from './helpers/lookup.ts';
 import {
   belongings,
   engineFor,
@@ -37,11 +39,18 @@ const newPaths = (plan: NewRelocation) =>
   plan.files.flatMap((file) => file.kind === 'song' ? [file.new] : []).sort();
 
 libraryTest(
-  'files move between two scans, never during one',
+  'a move that was asked for during a scan starts by itself when it ends',
   async ({ root, store, plan }) => {
     const own = await belongings(store);
     const scans = createTurn();
-    const engine = engineFor(store, { scans });
+    const writes = createTurn();
+    const engine = engineFor(store, { writes });
+    const moves = createMoveQueue({
+      store,
+      relocations: engine,
+      scans,
+      writes,
+    });
     const reading = Promise.withResolvers<void>();
     const goOn = Promise.withResolvers<void>();
     const media = createMedia();
@@ -58,14 +67,23 @@ libraryTest(
       await reading.promise;
       // The scan has read the catalog and the first file of this album.
       await engine.add(plan);
-      assertEquals(await engine.move('plan'), null);
-      goOn.resolve();
-      await first;
+      moves.wake();
+      await eventually(async () =>
+        (await moves.progress()).waitingFor === 'scan'
+      );
+      assertEquals(await moves.progress(), {
+        total: 1,
+        done: 0,
+        waitingFor: 'scan',
+      });
       assertEquals(Object.values(await places(store, root)).sort(), [
         'Inbox/in/a.mp3',
         'Inbox/in/b.mp3',
       ]);
-      await scan.run({ mode: 'quick' });
+      goOn.resolve();
+      await first;
+      // Nobody asks for another scan.
+      await eventually(async () => (await moves.progress()).total === 0);
       assertEquals(
         Object.values(await places(store, root)).sort(),
         newPaths(plan),
@@ -73,6 +91,7 @@ libraryTest(
       assertEquals(await belongings(store), own);
     } finally {
       goOn.resolve();
+      await moves.close();
       await scan.close();
     }
   },
@@ -167,7 +186,7 @@ libraryTest(
     assert(files['Inbox/in/a.mp3'] && files['Mira/Tide (2011)/01 One.mp3']);
     const scans = createTurn();
     const scan = createScan(store, createMedia(), {
-      relocations: { scans, settle: engineFor(store, { scans }).settle },
+      relocations: { scans, settle: engineFor(store).settle },
     });
     try {
       await scan.run({ mode: 'full' });

@@ -12,12 +12,10 @@ Deno.test('turns run one at a time, in order, whatever earlier work did', async 
     throw new Error('failed');
   });
   const b = turn.run(() => Promise.resolve(log.push('b')));
-  assertEquals(turn.tryRun(() => Promise.resolve()), undefined);
   first.resolve();
   await assertRejects(() => a, Error, 'failed');
   await b;
   assertEquals(log, ['a', 'a ends', 'b']);
-  assertEquals(await turn.tryRun(() => Promise.resolve('free')), 'free');
 });
 
 Deno.test('who stops waiting leaves at once and never runs', async () => {

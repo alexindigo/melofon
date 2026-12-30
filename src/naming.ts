@@ -207,7 +207,7 @@ function numberOf(value: number | null, digits: number): string | null {
 const digitsOf = (numbers: (number | null)[]) =>
   String(Math.max(0, ...numbers.map((number) => number ?? 0))).length;
 
-function usedFields(parts: readonly Part[]): NamingField[] {
+export function usedFields(parts: readonly Part[]): NamingField[] {
   return parts.flatMap((part) => 'field' in part ? [part.field] : []);
 }
 

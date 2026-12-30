@@ -261,6 +261,8 @@ for (let seed = from; seed <= to; seed++) {
         await ours[name]();
       }
       log.push('end');
+      const last = engine(false, alone);
+      while (await last.next()) { /* what a kill left waiting */ }
       await scan();
       await scan();
 

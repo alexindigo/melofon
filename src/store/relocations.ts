@@ -3,7 +3,7 @@
 // catalog always has a name that exists. The rows stay, since an undo has no
 // time limit.
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
-import type { createCatalogStore } from './catalog.ts';
+import type { MovedCatalogFile } from './catalog.ts';
 import { rowSets } from './row-sets.ts';
 
 /** Before the move, or after it. */
@@ -42,6 +42,8 @@ export type RelocationProblemCode =
   | 'file_exists'
   | 'links_unsupported'
   | 'folder_access'
+  /** Tags or files changed between the yes and the move. */
+  | 'suggestion_changed'
   | 'failed';
 export interface RelocationProblem {
   code: RelocationProblemCode;
@@ -72,7 +74,13 @@ export type NewRelocation =
   >
   & { files: Omit<MovedFile, 'side'>[] };
 
-type Catalog = Pick<ReturnType<typeof createCatalogStore>, 'moveFileIn'>;
+interface Owners {
+  moveFileIn(q: Queries, file: MovedCatalogFile): Promise<void>;
+  /** The suggestion which a finished move came from. */
+  decideNamesIn(q: Queries, id: string, wanted: Side, reached: Side): Promise<
+    void
+  >;
+}
 
 const text = (value: unknown) =>
   value === null ? 'NULL' : esc(JSON.stringify(value));
@@ -129,27 +137,72 @@ async function addFiles(
   );
 }
 
-export function createRelocationsStore(engine: Engine, catalog: Catalog) {
+/** Nothing has moved, and nothing will before the files were checked. An
+ * earlier attempt that moved nothing makes room. */
+export async function addRelocationIn(
+  q: Queries,
+  { id, albumId, libraryId, otherAccess, files }: NewRelocation,
+): Promise<void> {
+  const earlier = await read(q, id);
+  if (
+    earlier &&
+    (earlier.state !== 'done' || earlier.files.some((f) => f.side === 'new'))
+  ) throw new Error('These files have moved or are moving');
+  await removeIn(q, id);
+  await q.run(
+    `INSERT INTO relocations (id, album_id, library_id, wanted, target,
+      state, folders, other_access, changed_at)
+    VALUES (${esc(id)}, ${esc(albumId)}, ${esc(libraryId)}, 'new',
+      'new', 'waiting', '{"old":[],"new":[]}', ${otherAccess}, now())`,
+  );
+  await addFiles(q, id, 0, files.map((file) => ({ ...file, side: 'old' })));
+}
+
+async function removeIn(q: Queries, id: string) {
+  await q.run(`DELETE FROM file_moves WHERE relocation_id = ${esc(id)}`);
+  await q.run(`DELETE FROM relocations WHERE id = ${esc(id)}`);
+}
+
+export function createRelocationsStore(engine: Engine, owners: Owners) {
   return {
     get(id: string): Promise<Relocation | null> {
       return engine.exclusive((q) => read(q, id));
     },
-    /** Nothing has moved, and nothing will before the files were checked. */
     add(relocation: NewRelocation): Promise<void> {
-      const { id, albumId, libraryId, otherAccess, files } = relocation;
+      return atomic(engine, (q) => addRelocationIn(q, relocation));
+    },
+    /** Files found since somebody said yes. Nothing has moved yet. */
+    addFiles(
+      id: string,
+      also: readonly Omit<MovedFile, 'side'>[],
+    ): Promise<Relocation> {
       return atomic(engine, async (q) => {
-        await q.run(
-          `INSERT INTO relocations (id, album_id, library_id, wanted, target,
-            state, folders, other_access, changed_at)
-          VALUES (${esc(id)}, ${esc(albumId)}, ${esc(libraryId)}, 'new',
-            'new', 'waiting', '{"old":[],"new":[]}', ${otherAccess}, now())`,
-        );
+        const { state, files } = await required(q, id);
+        if (state !== 'waiting') throw new Error('The files are moving');
         await addFiles(
           q,
           id,
-          0,
-          files.map((file) => ({ ...file, side: 'old' })),
+          files.length,
+          also.map((file) => ({ ...file, side: 'old' })),
         );
+        return await required(q, id);
+      });
+    },
+    /** Those which have not begun stay as they are. Returns their ids. */
+    cancelWaiting(): Promise<string[]> {
+      return atomic(engine, async (q) => {
+        const waiting = await q.all<{ id: string; wanted: Side }>(
+          `SELECT id, wanted FROM relocations WHERE state = 'waiting'
+          ORDER BY seq`,
+        );
+        for (const { id, wanted } of waiting) {
+          if (wanted === 'new') await removeIn(q, id);
+          else {
+            await q.run(`UPDATE relocations SET wanted = 'new', target = 'new',
+              state = 'done', changed_at = now() WHERE id = ${esc(id)}`);
+          }
+        }
+        return waiting.map(({ id }) => id);
       });
     },
     /** All files should go to `target` again. `also` are files which came into
@@ -219,7 +272,7 @@ export function createRelocationsStore(engine: Engine, catalog: Catalog) {
         const { libraryId, target, files } = await required(q, id);
         const file = files[position];
         if (file.side === target) return;
-        await catalog.moveFileIn(q, {
+        await owners.moveFileIn(q, {
           libraryId,
           libraryPath,
           songId: file.songId,
@@ -240,12 +293,15 @@ export function createRelocationsStore(engine: Engine, catalog: Catalog) {
       side: Side,
       problem: RelocationProblem | null,
     ): Promise<void> {
-      return atomic(engine, (q) =>
-        q.run(
+      return atomic(engine, async (q) => {
+        const { wanted } = await required(q, id);
+        await q.run(
           `UPDATE relocations SET state = 'done', target = ${esc(side)},
             problem = ${text(problem)},
             changed_at = now() WHERE id = ${esc(id)}`,
-        ));
+        );
+        await owners.decideNamesIn(q, id, wanted, side);
+      });
     },
     /** Still unfinished: it is tried again before the next scan. */
     stopped(id: string, problem: RelocationProblem): Promise<void> {

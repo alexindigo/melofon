@@ -15,6 +15,8 @@ import { createLibraries } from './libraries.ts';
 import { createLibraryUpload, createTurns } from './library-upload.ts';
 import { createRelocations } from './relocate.ts';
 import { createTurn } from './turn.ts';
+import { createMoveQueue } from './move-queue.ts';
+import { createNameSuggestions } from './name-suggestions.ts';
 import { createCleanupFiles } from './cleanup-session.ts';
 import { createLibrary } from './library.ts';
 import { createFolders } from './folders.ts';
@@ -234,18 +236,25 @@ async function startServerRuntime(
   const scans = createTurn();
   const writes = createTurn();
   const folderTurns = createTurns();
+  const names = createNameSuggestions({ store, notify });
+  own('name suggestions', () => names.close(), 10, begin(names.close));
   const relocations = createRelocations({
     store,
     media,
-    scans,
+    current: names.current,
     writes,
     folders: folderTurns,
-    moved: (libraryId, folders) =>
-      scan.request({
+    async moved(libraryId, folders) {
+      // Others may have waited for this one.
+      moves.wake();
+      await scan.request({
         mode: 'quick',
         scopes: folders.map((path) => ({ folder: { libraryId, path } })),
-      }),
+      });
+    },
   });
+  const moves = createMoveQueue({ store, relocations, scans, writes, notify });
+  own('file moves', () => moves.close(), 5, begin(moves.close));
   const scan = createScan(store, media, {
     relocations: { scans, settle: relocations.settle },
     saveCheck,
@@ -255,6 +264,11 @@ async function startServerRuntime(
     last: await store.scan.last(),
   });
   own('scan', () => scan.close(), 10, scan.cancel);
+  scan.onScanned(({ whole, changes }) => {
+    if (whole || changes.songs.length || changes.albums.length) {
+      void names.refresh();
+    }
+  });
   const proposalCheck = createProposalCheck({ store, saveCheck, notify });
   own(
     'proposal check',
@@ -600,6 +614,8 @@ async function startServerRuntime(
       dataDir: cfg.dataDir,
       notify,
       check: proposalCheck,
+      moves,
+      fixDismissed: () => void names.refresh(),
     }),
     preferences: createPreferences(store, state, notify),
     hats: createHatServices(store, () => hats!),
@@ -616,6 +632,13 @@ async function startServerRuntime(
       logger: appLogger(),
     }),
     libraries,
+    names: {
+      settings: names.settings,
+      change: names.change.bind(names),
+      preview: names.preview,
+      progress: moves.progress,
+      stop: moves.stop,
+    },
     scan,
     libraryUpload,
     cleanupFiles,
@@ -706,6 +729,7 @@ async function startServerRuntime(
   // opens, so that the first answer already says that a scan is running.
   void scan.scanned.then((counts) => log.event('scan_complete', counts));
   await scan.request({ mode: 'full' });
+  moves.wake();
   await listens.ensure([cfg.listen?.port ?? 8000]);
   podcasts.start();
   options.acquired?.('serving');

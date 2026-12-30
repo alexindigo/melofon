@@ -23,6 +23,7 @@ import type { LyricsSource } from '../lyrics.ts';
 import type { LocalVersion } from './candidates.ts';
 import type { AlbumInput } from '../albums.ts';
 import { createRenames } from '../song-file.ts';
+import type { PlacedAlbum, PlacedSong } from '../name-plans.ts';
 import { covered, coversLibraries, type ScanCoverage } from '../scan-scope.ts';
 import { type ScanResult, writeScanResult } from './scan.ts';
 import { advanceCatalogRevision, catalogRevision } from './catalog-revision.ts';
@@ -2911,6 +2912,51 @@ export function createCatalogStore(
           .catch(() => {});
         throw error;
       }
+    },
+    /** Everything that can name the files of a library, as it is shown. */
+    placedAlbums(libraryId: string): Promise<PlacedAlbum[]> {
+      return engine.exclusive(async (q) => {
+        const rows = await q.all<
+          PlacedSong & {
+            albumId: string;
+            name: string | null;
+            artistName: string | null;
+            artistKind: ArtistKind;
+            year: number | null;
+          }
+        >(
+          `SELECT f.id, i.rel_path AS place, f.title, ar.name AS artist,
+            f.track, f.disc, al.id AS "albumId", al.name,
+            owner.name AS "artistName", al.artist_kind AS "artistKind",
+            max(f.year) OVER (PARTITION BY al.id) AS year
+          FROM files f JOIN file_identity i ON i.id = f.id
+          JOIN albums al ON al.id = f.album_id
+          LEFT JOIN artists ar ON ar.id = f.artist_id
+          LEFT JOIN artists owner ON owner.id = al.album_artist_id
+          WHERE f.library_id = ${esc(libraryId)}
+          ORDER BY al.id, f.disc, f.track, i.rel_path`,
+        );
+        return [...Map.groupBy(rows, (row) => row.albumId)].map(
+          ([id, songs]) => {
+            const { name, artistName, artistKind, year } = songs[0];
+            return {
+              id,
+              name,
+              artistName,
+              artistKind,
+              year,
+              songs: songs.map(({ id, place, title, artist, track, disc }) => ({
+                id,
+                place,
+                title,
+                artist,
+                track,
+                disc,
+              })),
+            };
+          },
+        );
+      });
     },
     /** For whoever remembers a path: the name that Melofon gave it since. */
     renamed: renames.follow,

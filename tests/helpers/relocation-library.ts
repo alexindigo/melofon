@@ -53,14 +53,24 @@ export async function tree(root: string) {
 type Engine = Parameters<typeof createRelocations>[0];
 
 export function engineFor(store: Store, options: Partial<Engine> = {}) {
-  return createRelocations({
+  const engine = createRelocations({
     store,
     media: createMedia(),
-    scans: createTurn(),
     writes: createTurn(),
     folders: (_root, work) => work(),
     ...options,
   });
+  return {
+    ...engine,
+    /** Moves what waits, up to this one, and tells how it ended. */
+    async move(id: string, signal?: AbortSignal) {
+      for (;;) {
+        const moved = await engine.next(signal);
+        if (!moved || moved.id === id) break;
+      }
+      return await store.relocations.get(id);
+    },
+  };
 }
 
 export async function relocationLibrary(

@@ -90,14 +90,17 @@ function relativeFolders(root: string, paths: readonly string[]): string[] {
 export function createRelocations(options: {
   store: Pick<Store, 'catalog' | 'relocations'>;
   media: Pick<Media, 'fingerprint'>;
-  /** Either a scan runs, or files move. */
-  scans: Turn;
   /** Everything that changes files of the library, one at a time. */
   writes: Turn;
   /** Making and removing folders, shared with uploads, by library folder. */
   folders: <T>(root: string, work: () => Promise<T>) => Promise<T>;
   /** Files arrived in or left these folders of a library. */
   moved?: (libraryId: string, folders: string[]) => Promise<void>;
+  /** Looks again at what somebody said yes to. `changed` when it would be
+   * another suggestion now; otherwise what has to go along by now. */
+  current?: (
+    relocation: Relocation,
+  ) => Promise<'changed' | Omit<MovedFile, 'side'>[]>;
   log?: Log;
   step?: (step: RelocationStep) => Promise<void>;
   /** Keeps a folder's entries through a power failure. */
@@ -477,6 +480,17 @@ export function createRelocations(options: {
     signal?.throwIfAborted();
     const root = await libraryRoot(relocation.libraryId);
     const available = root !== null && await isHere(relocation, root);
+    if (
+      relocation.state === 'waiting' && relocation.wanted === 'new' && available
+    ) {
+      const also = await options.current?.(relocation) ?? [];
+      if (also === 'changed') {
+        const problem = { code: 'suggestion_changed', path: null } as const;
+        await store.relocations.finish(id, 'old', problem);
+        return (await store.relocations.get(id))!;
+      }
+      if (also.length) relocation = await store.relocations.addFiles(id, also);
+    }
     if (relocation.state === 'waiting') {
       const checked = available
         ? await check(relocation, root)
@@ -574,28 +588,27 @@ export function createRelocations(options: {
     return found;
   }
 
-  async function announce({ libraryId, files }: Relocation) {
-    const root = await libraryRoot(libraryId);
-    if (root === null) return;
-    const folders: string[] = [];
-    for (
-      const folder of new Set(
-        files.flatMap((file) => [dirname(file.old), dirname(file.new)]),
-      )
-    ) {
-      if (await look(join(root, folder)).catch(() => null)) {
-        folders.push(folder === '.' ? '' : folder);
+  async function announce(relocations: readonly Relocation[]) {
+    const byLibrary = Map.groupBy(relocations, (row) => row.libraryId);
+    for (const [libraryId, rows] of byLibrary) {
+      const root = await libraryRoot(libraryId);
+      if (root === null) continue;
+      const folders = new Set<string>();
+      for (const { old, new: now } of rows.flatMap(({ files }) => files)) {
+        for (const folder of [dirname(old), dirname(now)]) {
+          if (await look(join(root, folder)).catch(() => null)) {
+            folders.add(folder === '.' ? '' : folder);
+          }
+        }
       }
+      if (folders.size) await options.moved?.(libraryId, [...folders]);
     }
-    await options.moved?.(libraryId, folders);
   }
 
   /** One that fails must not stop the others, nor the scan. */
   async function finish(id: string, signal?: AbortSignal): Promise<Relocation> {
     try {
-      const relocation = await run(id, signal);
-      await announce(relocation);
-      return relocation;
+      return await run(id, signal);
     } catch (error) {
       signal?.throwIfAborted();
       log.event('relocation_failed', { relocation: id, error });
@@ -609,12 +622,15 @@ export function createRelocations(options: {
    * Returns those for which that is still so. */
   async function finishInterrupted(signal?: AbortSignal) {
     const unclear: Relocation[] = [];
+    const ended: Relocation[] = [];
     for (const id of await store.relocations.unfinished()) {
       signal?.throwIfAborted();
       if ((await store.relocations.get(id))!.state !== 'moving') continue;
       const relocation = await finish(id, signal);
       if (isUnclear(relocation)) unclear.push(relocation);
+      else if (relocation.state === 'done') ended.push(relocation);
     }
+    if (ended.length) await announce(ended);
     return unclear;
   }
 
@@ -633,36 +649,29 @@ export function createRelocations(options: {
         root ? await newCompanions(relocation, root) : [],
       );
     },
-    /** Moves the files now, unless a scan runs or an interrupted move of this
-     * library can't be finished. Then the next scan does it first. The caller
-     * has the turn for writing. */
-    async move(id: string, signal?: AbortSignal): Promise<Relocation | null> {
-      return await options.scans.tryRun(async () => {
-        const waiting = await store.relocations.get(id);
-        for (const { libraryId } of await finishInterrupted(signal)) {
-          if (libraryId === waiting?.libraryId) return null;
-        }
-        const relocation = await run(id, signal);
-        await announce(relocation);
-        return relocation;
-      }) ?? null;
+    /** Moves the album that has waited longest, after whatever was interrupted.
+     * Null when none can go: there is none, or an interrupted move of its
+     * library can't be finished yet. The caller has both turns. */
+    async next(signal?: AbortSignal): Promise<Relocation | null> {
+      const unclear = await finishInterrupted(signal);
+      for (const id of await store.relocations.unfinished()) {
+        const { state, libraryId } = (await store.relocations.get(id))!;
+        if (
+          state === 'waiting' &&
+          !unclear.some((other) => other.libraryId === libraryId)
+        ) return await finish(id, signal);
+      }
+      return null;
     },
+    /** Lets the folders of these moves be scanned, each library once. */
+    announce,
     /** Before a scan reads anything, and within its turn: what was interrupted
-     * or waits comes to an end. Returns the places which it must leave alone,
-     * because a file there may still have two names. */
+     * comes to an end. Returns the places which it must leave alone, because a
+     * file there may still have two names. */
     settle(signal?: AbortSignal): Promise<{ library: string; path: string }[]> {
       return options.writes.run(async () => {
         const left = await finishInterrupted(signal);
         await clearFinished();
-        for (const id of await store.relocations.unfinished()) {
-          const relocation = (await store.relocations.get(id))!;
-          if (
-            relocation.state !== 'waiting' ||
-            left.some(({ libraryId }) => libraryId === relocation.libraryId)
-          ) continue;
-          const now = await finish(id, signal);
-          if (isUnclear(now)) left.push(now);
-        }
         return left.flatMap(({ libraryId, files }) =>
           files.flatMap((file) =>
             [file.old, file.new].map((path) => ({ library: libraryId, path }))

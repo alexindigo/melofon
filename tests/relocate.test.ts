@@ -7,7 +7,6 @@ import type {
   RelocationProblem,
 } from '../src/store/relocations.ts';
 import { writeTags } from '../src/tags.ts';
-import { createTurn } from '../src/turn.ts';
 import {
   belongings,
   engineFor,
@@ -447,36 +446,6 @@ libraryTest(
 );
 
 libraryTest(
-  'a move waits for a running scan, and the next one does it first',
-  async ({ root, store, plan }) => {
-    const scans = createTurn();
-    const moved: string[][] = [];
-    const engine = engineFor(store, {
-      scans,
-      moved: (_library, folders) => {
-        moved.push(folders);
-        return Promise.resolve();
-      },
-    });
-    await engine.add(plan);
-    const before = await tree(root);
-    const scan = Promise.withResolvers<void>();
-    const running = scans.run(() => scan.promise);
-    assertEquals(await engine.move('plan'), null);
-    assertEquals(await tree(root), before);
-    scan.resolve();
-    await running;
-    await scans.run(async () => {
-      assertEquals(await engine.settle(), []);
-    });
-    assertEquals((await store.relocations.get('plan'))!.target, 'new');
-    assertEquals(moved, [[newFolder]]);
-    // Whoever asks later finds it done.
-    assertEquals(outcome(await engine.move('plan')), ['done', 'new', null]);
-  },
-);
-
-libraryTest(
   'a stop between two files goes on where it was',
   async ({ root, store, plan }) => {
     const before = await tree(root);
@@ -570,7 +539,7 @@ libraryTest(
     await later.add(next);
     // Its library is away, so nobody knows about the names in it.
     await Deno.rename(root, `${root}-away`);
-    assertEquals(await later.move('next'), null);
+    assertEquals((await later.move('next'))!.state, 'waiting');
     await Deno.rename(`${root}-away`, root);
     assertEquals(outcome(await later.move('next')), ['done', 'new', null]);
     assertEquals(outcome(await store.relocations.get('plan')), [

@@ -519,7 +519,7 @@ CREATE TABLE IF NOT EXISTS candidates (
   seq BIGINT DEFAULT nextval('candidate_seq'),
   entity_type VARCHAR NOT NULL CHECK (entity_type IN ('album', 'song', 'artist')),
   entity_id VARCHAR NOT NULL,
-  kind VARCHAR NOT NULL CHECK (kind IN ('cover', 'fields', 'lyrics')),
+  kind VARCHAR NOT NULL CHECK (kind IN ('cover', 'fields', 'lyrics', 'path')),
   source VARCHAR NOT NULL,
   confidence VARCHAR CHECK (confidence IN ('strong', 'medium', 'low')),
   state VARCHAR NOT NULL CHECK (state IN ('open', 'accepted', 'rejected', 'edited')),
@@ -544,6 +544,12 @@ CREATE TABLE IF NOT EXISTS save_answers (
 CREATE TABLE IF NOT EXISTS cover_results (
   candidate_id VARCHAR PRIMARY KEY,
   result JSON NOT NULL
+);
+-- Libraries whose files may get tidy names, and the template for them.
+CREATE TABLE IF NOT EXISTS library_naming (
+  library_id VARCHAR PRIMARY KEY,
+  enabled BOOLEAN NOT NULL,
+  template VARCHAR NOT NULL
 );
 -- Albums whose files get other names, with the side on which each file is now.
 -- Kept forever, since an undo has no time limit. Paths are library-relative.
