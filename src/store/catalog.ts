@@ -3039,19 +3039,21 @@ export function createCatalogStore(
      * finds nothing changed after that, so it is said here. */
     async lookAtMovedIn(q: Queries, songIds: readonly string[]): Promise<void> {
       if (!songIds.length) return;
-      const rows = await q.all<{ album: string | null; artist: string | null }>(
+      const rows = await q.all<
+        { song: string; album: string | null; artist: string | null }
+      >(
         `WITH moved AS (
-          SELECT f.album_id, f.artist_id, al.album_artist_id, f.tag_details
+          SELECT f.id, f.album_id, f.artist_id, al.album_artist_id, f.tag_details
           FROM files f LEFT JOIN albums al ON al.id = f.album_id
           WHERE f.id IN (${idSet(songIds)}))
-        SELECT DISTINCT album_id AS album,
+        SELECT DISTINCT id AS song, album_id AS album,
           unnest([artist_id, album_artist_id]) AS artist FROM moved
-        UNION SELECT album_id, json_extract_string(credit, '$.artist.id')
+        UNION SELECT id, album_id, json_extract_string(credit, '$.artist.id')
           FROM moved, UNNEST(json_extract(tag_details, '$.credits[*]'))
             AS c(credit)`,
       );
       await lookups?.lookAtIn(q, {
-        songs: [...songIds],
+        songs: [...new Set(rows.map(({ song }) => song))],
         albums: [...new Set(rows.flatMap(({ album }) => album ?? []))],
         artists: [...new Set(rows.flatMap(({ artist }) => artist ?? []))],
       });

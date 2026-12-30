@@ -26,6 +26,7 @@ import type { CoverForecast, ProposalCheck } from './proposal-check.ts';
 import { knownAnswer, savedFile } from './save-check.ts';
 import { fieldsChange, SaveRefusedError } from './tag-refusal.ts';
 import type { MoveQueue } from './move-queue.ts';
+import { RelocationBusyError } from './store/relocations.ts';
 import type { NameDetails } from './name-suggestions.ts';
 
 /** New folders would belong to somebody else than the old ones. */
@@ -244,7 +245,14 @@ export function createDecisions(
           },
         );
         return notifyDecision(selected);
-      } else await materializeCandidate(store, candidate);
+      } else {
+        // Its album can lie in two folders just now.
+        const albumId = candidate.entityId;
+        if (await store.relocations.isMoving({ albumId })) {
+          throw new RelocationBusyError();
+        }
+        await materializeCandidate(store, candidate);
+      }
       return notifyDecision(await store.candidates.accept(candidateId));
     },
     async reject(candidateId: string): Promise<CandidateWithPublication> {

@@ -3407,7 +3407,9 @@ durable fields, lyrics, cover art, or artist photo job for this proposal. `pendi
 covers queued, active, and retry-scheduled work; `attempts` is the number of
 attempts started for the current job and `updatedAtMs` is its last update time.
 `failed` is terminal, with error code `publication_failed`; the server logs
-contain diagnostic details. With no job or after success, status is `none`
+contain diagnostic details. With `file-names`, `pending` can have the error
+`files_moving`: files of this library are still moving, and the save goes on by
+itself after that. With no job or after success, status is `none`
 with zero attempts and null error and timestamp. Proposals that do not queue
 publication always report `none`.
 

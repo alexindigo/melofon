@@ -52,6 +52,18 @@ class Blocked extends Error {
   }
 }
 
+/** A save into files of a library. */
+export interface LibrarySave {
+  /** None for what can be in any library. */
+  libraryId: string | null;
+  /** Only for what belongs to a whole album. */
+  albumId: string | null;
+  work(): Promise<void>;
+  /** Files are still between two places, and nothing was saved. It is told in
+   * the same turn, so that the end of the move can't slip in between. */
+  refused(): Promise<void>;
+}
+
 /** Points at which a test can stop the process. */
 export type RelocationStep =
   | 'begun'
@@ -481,7 +493,13 @@ export function createRelocations(options: {
     if (relocation.state === 'done') return relocation;
     signal?.throwIfAborted();
     const root = await libraryRoot(relocation.libraryId);
-    const available = root !== null && await isHere(relocation, root);
+    if (root === null) {
+      // Somebody removed the library. Its files are nobody's business any more.
+      const problem = { code: 'library_unavailable', path: null } as const;
+      await store.relocations.finish(id, otherSide(relocation.wanted), problem);
+      return (await store.relocations.get(id))!;
+    }
+    const available = await isHere(relocation, root);
     if (
       relocation.state === 'waiting' && relocation.wanted === 'new' && available
     ) {
@@ -696,19 +714,19 @@ export function createRelocations(options: {
       }
       return null;
     },
-    /** Does this in a library where no file is between two names, once what was
+    /** Saves in a library where no file is between two names, once what was
      * interrupted has come to an end. A save would replace one of the names and
-     * leave the other behind. The caller has the turn of the scans. */
-    afterInterrupted<T>(
-      libraryId: string | null,
-      work: () => Promise<T>,
-    ): Promise<T> {
+     * leave the other behind. What is for a whole album also waits while that
+     * lies in two folders. The caller has the turn of the scans. */
+    saveAfterInterrupted(
+      { libraryId, albumId, work, refused }: LibrarySave,
+    ): Promise<void> {
       return options.writes.run(async () => {
         const unclear = await finishInterrupted();
-        if (unclear.some((row) => row.libraryId === libraryId)) {
-          throw new Error('Files of this library are still moving');
-        }
-        return await work();
+        const mustWait = unclear.some((row) => row.libraryId === libraryId) ||
+          albumId !== null &&
+            await store.relocations.isMoving({ albumId });
+        await (mustWait ? refused() : work());
       });
     },
     /** Lets the folders of these moves be scanned, each library once. */

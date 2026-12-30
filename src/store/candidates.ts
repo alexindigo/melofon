@@ -1,7 +1,11 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { idSet, rowSets } from './row-sets.ts';
 import { coverFiles, type ProposalFiles } from './saves.ts';
-import { completeFailedLookup, type createLookupsStore } from './lookups.ts';
+import {
+  completeFailedLookup,
+  type createLookupsStore,
+  FILES_MOVING,
+} from './lookups.ts';
 import { type PageWindow, pageWindowSql } from './paging.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { relocationText } from '../relocation-text.ts';
@@ -317,7 +321,9 @@ async function withPublication(
       ...candidate,
       publication: moves.get(candidate.id) ?? {
         state: failed ? 'failed' : job ? 'pending' : 'none',
-        error: failed
+        error: job?.state === 'waiting' && job.lastError === FILES_MOVING
+          ? { code: 'files_moving', message: `${FILES_MOVING}.` }
+          : failed
           ? {
             code: 'publication_failed',
             message: publicationFailure(

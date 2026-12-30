@@ -394,7 +394,9 @@ Deno.test('retry-later persists not-before without counting an attempt and then 
   await setup(async ({ store, state, root, scan, start }) => {
     await state.set('lookups.plugin.fixture.settings.behavior', 'retry');
     await pictured(`${root}/Album/song.mp3`);
-    await start();
+    // The time to look at the waiting job is as long as the test needs.
+    const time = queueClock();
+    await start(time.clock);
     await scan.run();
     await eventually(async () =>
       (await rawSql(store).all<{ state: string; last_error: string }>(
@@ -406,7 +408,9 @@ Deno.test('retry-later persists not-before without counting an attempt and then 
     >('SELECT attempts, epoch_ms(not_before) AS not_before, last_error FROM lookup_jobs');
     assertEquals(waiting.attempts, 0);
     assertEquals(waiting.last_error, 'busy');
-    assert(Number(waiting.not_before) > Date.now());
+    assert(Number(waiting.not_before) > time.clock.now());
+    await eventually(() => time.delays().length > 0);
+    time.advance(200);
     await eventually(async () => (await stats(store)).done === 1);
     const [job] = await rawSql(store).all<{ attempts: number }>(
       'SELECT attempts FROM lookup_jobs',
@@ -685,7 +689,7 @@ Deno.test('a job that changes library files waits while files are being moved', 
     state: createState(store),
     dataDir: `${dir}/data`,
     builtin: `${dir}/none`,
-    save: (_library, work) => writes.run(work),
+    save: ({ work }) => writes.run(work),
     unify: () => {
       order.push('saved');
       return Promise.resolve();

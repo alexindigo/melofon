@@ -4,6 +4,7 @@ import type { Proposal } from '../web/src/protocol/admin.ts';
 import { candidateImagePath, writeCandidateImage } from '../src/images.ts';
 import { createMedia } from '../src/media.ts';
 import type { RelocationStep } from '../src/relocate.ts';
+import { FILES_MOVING } from '../src/store/lookups.ts';
 import { rawSql } from '../src/store/testing.ts';
 import { writeTags } from '../src/tags.ts';
 import { otherProgram } from './helpers/other-program.ts';
@@ -16,6 +17,7 @@ const [from, to] = (Deno.env.get('FILE_NAMES_SEEDS') ?? '1-4').split('-').map(
   Number,
 );
 const media = createMedia();
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const PNG = decodeBase64(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
 );
@@ -39,6 +41,8 @@ for (let seed = from; seed <= to; seed++) {
     const random = randomFrom(seed);
     const log: string[] = [];
     let busy = false, uploading = false, isKilled = false;
+    /** Steps of a move fail for a while, wherever it is just then. */
+    let isDiskBad = false;
     let killed = Promise.withResolvers<void>();
     let onStep = (_step: RelocationStep) => Promise.resolve();
     const t = await tidyFilesApi({
@@ -74,11 +78,22 @@ for (let seed = from; seed <= to; seed++) {
     });
     const { pick, place, free, addText } = other;
     onStep = async (step) => {
+      if (isDiskBad && random() < 0.95) {
+        log.push(`  ${step}: i/o error`);
+        throw new Error('EIO: i/o error');
+      }
       if (busy && random() < 0.08) {
         log.push(`  ${step}: another program ${await other.act()}`);
       }
       // A request that waits for a killed server would never end here.
       if (busy && !uploading && random() < 0.02) {
+        // What is accepted in the last moment waits for the next start.
+        for (const last of ['cover', 'tag fix']) {
+          if (random() < 0.5) {
+            log.push(`  ${last}`);
+            await ours[last]();
+          }
+        }
         log.push(`  ${step}: killed`);
         isKilled = true;
         killed.resolve();
@@ -101,6 +116,20 @@ for (let seed = from; seed <= to; seed++) {
       ...(album.year ? [['TDRC', album.year] as [string, string]] : []),
     ];
 
+    /** Every save is done, is worked on, or waits for a time or a move that is
+     * really there. One that nobody would take again never gets fine. */
+    async function areSavesFine(): Promise<boolean> {
+      const [jobs] = await rawSql(store).all<
+        { active: number; waiting: number }
+      >(
+        `SELECT count(*) FILTER (state = 'active')::INTEGER AS active,
+          count(*) FILTER (state = 'waiting' AND
+            last_error = '${FILES_MOVING}')::INTEGER AS waiting
+        FROM lookup_jobs`,
+      );
+      return !jobs.active &&
+        (!jobs.waiting || (await store.relocations.unfinished()).length > 0);
+    }
     /** The moves have ended or can't, and a scan has seen it. A kill in between
      * ends the wait, and everything starts again. */
     async function quiet(): Promise<void> {
@@ -111,11 +140,12 @@ for (let seed = from; seed <= to; seed++) {
           while (!stopped) {
             const { total, waitingFor } = await tidyFiles.moves.progress();
             if (!total || waitingFor === 'interrupted') break;
-            await new Promise((resolve) => setTimeout(resolve, 5));
+            await pause(5);
           }
           if (stopped) return;
           await scan.run({ mode: 'quick' });
           await tidyFiles.names.refresh();
+          while (!stopped && !await areSavesFine()) await pause(20);
         })();
         const end = await Promise.race([
           work.then(() => 'done'),
@@ -149,9 +179,41 @@ for (let seed = from; seed <= to; seed++) {
       }
       return open;
     }
+    function repairDisk() {
+      log.push('good disk');
+      isDiskBad = false;
+      // Nobody waits here for the next look by itself.
+      t.tidyFiles.moves.wake();
+    }
     const naming = `/api/v1/admin/libraries/${t.library.id}/naming`;
     const wantedNames = (proposals: Proposal[]) =>
       proposals.map(({ id }) => id).sort();
+
+    async function acceptCover(entityId: string) {
+      const [added] = await store.candidates.addCandidates([{
+        entityType: 'album',
+        entityId,
+        kind: 'cover',
+        source: 'fixture',
+        confidence: 'strong',
+        imageHash: image.hash,
+        imageExt: image.ext,
+        libraryId: t.library.id,
+        origin: `https://covers.example.invalid/${other.next()}`,
+      }]);
+      // Another program may have taken the picture away.
+      await writeCandidateImage(t.library, PNG, 'png');
+      // An album is offered the same picture only once.
+      if (!added) return;
+      const result = await t.call(
+        `${proposalsPath}/${added.id}/accept`,
+        'POST',
+      );
+      // A scan can have regrouped the album since. That is an internal error
+      // for covers, with or without moves.
+      assert([200, 409, 500].includes(result.status), JSON.stringify(result));
+      log.push(`  ${result.code ?? 'accepted'}`);
+    }
 
     const ours: Record<string, () => Promise<void>> = {
       async accept() {
@@ -177,6 +239,13 @@ for (let seed = from; seed <= to; seed++) {
       async dismiss() {
         const open = wantedNames(await t.proposals());
         if (open.length) await answer(`${proposalsPath}/${pick(open)}/reject`);
+      },
+      async 'bad disk'() {
+        isDiskBad = true;
+        await ours['cover and names']();
+        // The move is stuck by now, and people go on accepting things.
+        await quiet();
+        for (const name of ['cover', 'tag fix', 'cover']) await ours[name]();
       },
       async stop() {
         const { stoppedCount } = await answer('/api/v1/admin/moves/stop');
@@ -228,29 +297,15 @@ for (let seed = from; seed <= to; seed++) {
           'SELECT id FROM albums ORDER BY id',
         );
         if (!known.length) return;
-        const [added] = await store.candidates.addCandidates([{
-          entityType: 'album',
-          entityId: pick(known).id,
-          kind: 'cover',
-          source: 'fixture',
-          confidence: 'strong',
-          imageHash: image.hash,
-          imageExt: image.ext,
-          libraryId: t.library.id,
-          origin: `https://covers.example.invalid/${other.next()}`,
-        }]);
-        // Another program may have taken the picture away.
-        await writeCandidateImage(t.library, PNG, 'png');
-        // An album is offered the same picture only once.
-        if (!added) return;
-        const result = await t.call(
-          `${proposalsPath}/${added.id}/accept`,
-          'POST',
-        );
-        // A scan can have regrouped the album since. That is an internal error
-        // for covers, with or without moves.
-        assert([200, 409, 500].includes(result.status), JSON.stringify(result));
-        log.push(`  ${result.code ?? 'accepted'}`);
+        await acceptCover(pick(known).id);
+      },
+      /** Its cover waits behind the move of the same album. */
+      async 'cover and names'() {
+        const open = (await t.proposals()).sort((a, b) => a.id < b.id ? -1 : 1);
+        if (!open.length) return;
+        const { id, entityId } = pick(open);
+        await acceptCover(entityId);
+        await answer(`${proposalsPath}/${id}/accept`);
       },
       async save() {
         // Saves take turns with moves.
@@ -321,8 +376,10 @@ for (let seed = from; seed <= to; seed++) {
           'accept all',
           'accept all',
           'undo',
+          'bad disk',
           ...Object.keys(ours),
         ]);
+        if (isDiskBad && random() < 0.4) repairDisk();
         log.push(name);
         await ours[name]();
         // Sometimes the next request comes while files move.
@@ -330,8 +387,10 @@ for (let seed = from; seed <= to; seed++) {
       }
       busy = false;
       log.push('end');
+      repairDisk();
       await quiet();
       await t.endSaves();
+      assert(await areSavesFine(), 'a save that nobody would take again');
       for (let n = 0; n < 9; n++) {
         await quiet();
         if (!(await left()).length) break;

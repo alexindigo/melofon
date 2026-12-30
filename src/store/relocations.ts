@@ -78,6 +78,8 @@ interface Owners {
   moveFileIn(q: Queries, file: MovedCatalogFile): Promise<void>;
   /** Songs whose files have moved, or have been brought back. */
   lookAtMovedIn(q: Queries, songIds: readonly string[]): Promise<void>;
+  /** Saves which waited for the end of a move. */
+  releaseSavesIn(q: Queries): Promise<void>;
   /** The suggestion which a finished move came from. */
   decideNamesIn(q: Queries, id: string, wanted: Side, reached: Side): Promise<
     void
@@ -297,12 +299,19 @@ export function createRelocationsStore(engine: Engine, owners: Owners) {
         );
       });
     },
-    /** Whether some move has begun and not ended. While nobody has the turn for
-     * writing, that is an interrupted one. */
-    isInterrupted(): Promise<boolean> {
+    /** Whether a move in this library, or of this album, has begun and not ended.
+     * While nobody has the turn for writing, that is an interrupted one. */
+    isMoving(
+      where: { libraryId: string } | { albumId: string } | null,
+    ): Promise<boolean> {
+      const only = !where
+        ? ''
+        : 'libraryId' in where
+        ? `AND library_id = ${esc(where.libraryId)}`
+        : `AND album_id = ${esc(where.albumId)}`;
       return engine.exclusive(async (q) =>
         (await q.all(
-          `SELECT 1 FROM relocations WHERE state = 'moving' LIMIT 1`,
+          `SELECT 1 FROM relocations WHERE state = 'moving' ${only} LIMIT 1`,
         )).length > 0
       );
     },
@@ -322,6 +331,7 @@ export function createRelocationsStore(engine: Engine, owners: Owners) {
         );
         await owners.decideNamesIn(q, id, wanted, side);
         if (state !== 'moving') return;
+        await owners.releaseSavesIn(q);
         await owners.lookAtMovedIn(
           q,
           [...new Set(files.flatMap(({ songId }) => songId ?? []))],

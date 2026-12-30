@@ -60,7 +60,7 @@ export type Forgotten = 'nothing' | 'failures' | 'answers';
 
 /** These jobs publish a decision. They are no lookups, and their outcome is
  * shown with the proposal. */
-const PUBLISHER = 'core.unify';
+export const PUBLISHER = 'core.unify';
 
 const projection =
   `id, plugin, entity_type AS entityType, entity_id AS entityId,
@@ -144,6 +144,10 @@ async function removeLookups(q: Queries, where: string): Promise<void> {
   await q.run(`DELETE FROM lookup_jobs WHERE ${lookups}`);
 }
 
+/** Why a save waits without having been tried. Shown with its proposal. */
+export const FILES_MOVING =
+  'Waiting until the files of this library have finished moving';
+
 /** The work of a failed job turned out to be done. */
 export function completeFailedLookup(q: Queries, id: string): Promise<void> {
   return q.run(`UPDATE lookup_jobs SET state = 'done', last_error = NULL,
@@ -161,15 +165,15 @@ export function createLookupsStore(engine: Engine) {
     jobs: LookupInput[],
   ): Promise<string[]> {
     const ids = await insertJobs(q, jobs);
-    if (ids.length) {
-      const plugins = new Set(jobs.map((job) => job.plugin));
-      q.afterCommit(() => {
-        for (const plugin of plugins) {
-          for (const listener of [...listeners]) listener(plugin);
-        }
-      });
-    }
+    if (ids.length) announceDue(q, new Set(jobs.map((job) => job.plugin)));
     return ids;
+  }
+  function announceDue(q: Queries, plugins: Iterable<string>) {
+    q.afterCommit(() => {
+      for (const plugin of plugins) {
+        for (const listener of [...listeners]) listener(plugin);
+      }
+    });
   }
   /** A scan names the table of what it has `read`. It tells of its end itself:
    * only then everything which it found is stored. */
@@ -364,7 +368,16 @@ export function createLookupsStore(engine: Engine) {
     enqueue(jobs: LookupInput[]): Promise<string[]> {
       return atomic(engine, (q) => enqueueIn(q, jobs));
     },
-    /** Called with the plugin whenever committed jobs were added for it. */
+    /** Files have finished moving: saves which waited for that may run now. */
+    async releaseSavesIn(q: Queries): Promise<void> {
+      const released = await q.all(
+        `UPDATE lookup_jobs SET not_before = now(), updated_at = now()
+        WHERE plugin = ${esc(PUBLISHER)} AND state = 'waiting'
+          AND last_error = ${esc(FILES_MOVING)} RETURNING id`,
+      );
+      if (released.length) announceDue(q, [PUBLISHER]);
+    },
+    /** Called with the plugin whenever committed jobs of it became due. */
     onEnqueued(listener: (plugin: string) => void): () => void {
       listeners.add(listener);
       return () => {

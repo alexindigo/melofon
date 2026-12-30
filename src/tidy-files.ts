@@ -5,7 +5,7 @@ import type { Media } from './media.ts';
 import { createMoveQueue } from './move-queue.ts';
 import { createNameSuggestions } from './name-suggestions.ts';
 import type { Notify } from './notify.ts';
-import { createRelocations } from './relocate.ts';
+import { createRelocations, type LibrarySave } from './relocate.ts';
 import type { ScanService } from './scan.ts';
 import type { Store } from './store/index.ts';
 import { createTurn } from './turn.ts';
@@ -55,19 +55,17 @@ export function createTidyFiles(options: {
   return {
     /** For saves into files of a library. After a stop they go on before the
      * first scan does, which would finish an interrupted move otherwise. */
-    async save<T>(
-      libraryId: string | null,
-      work: () => Promise<T>,
-    ): Promise<T> {
-      const saved = await writes.run(async () =>
-        await store.relocations.isInterrupted()
-          ? null
-          : { result: await work() }
-      );
-      if (saved) return saved.result;
-      return await scans.run(() =>
-        relocations.afterInterrupted(libraryId, work)
-      );
+    async save(save: LibrarySave): Promise<void> {
+      const { libraryId } = save;
+      const isDone = await writes.run(async () => {
+        const where = libraryId === null ? null : { libraryId };
+        if (await store.relocations.isMoving(where)) return false;
+        await save.work();
+        return true;
+      });
+      if (!isDone) {
+        await scans.run(() => relocations.saveAfterInterrupted(save));
+      }
     },
     /** For the scan, which finishes interrupted moves before it reads. */
     relocations: { scans, settle: relocations.settle },

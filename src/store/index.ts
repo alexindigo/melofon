@@ -122,6 +122,7 @@ export async function openStore(
     relocations: createRelocationsStore(engine, {
       moveFileIn: catalog.moveFileIn,
       lookAtMovedIn: catalog.lookAtMovedIn,
+      releaseSavesIn: lookups.releaseSavesIn,
       decideNamesIn,
     }),
     naming: createNamingStore(engine),
