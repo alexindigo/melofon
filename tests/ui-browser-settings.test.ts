@@ -831,7 +831,7 @@ for (const prefix of ['', '/music']) {
               `document.querySelector('[data-scan-state="idle"]') && Number(document.querySelector('[data-last-scan]').dataset.lastScan) > ${firstCompletion}`,
             );
             await see(web, problems, 'Renamed library');
-            await click(web, `${libraries} button:nth-of-type(2)`);
+            await click(web, `${libraries} button:last-of-type`);
             await click(web, `${libraries} button.settings-danger`);
             await see(web, libraries, 'No libraries configured');
             assert((await Deno.stat(`${source}/broken.mp3`)).isFile);

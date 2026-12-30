@@ -1,6 +1,7 @@
 import { render } from '@solidjs/web';
 import { createMemo, createSignal, flush } from 'solid-js';
 import { createAdminHats } from './client/admin-hats.ts';
+import { createAdminFileNames } from './client/admin-file-names.ts';
 import { createAdminLibraries } from './client/admin-libraries.ts';
 import { createAdminLog } from './client/admin-log.ts';
 import { createAdminPlugins } from './client/admin-plugins.ts';
@@ -168,6 +169,7 @@ function mountApp(): void {
   };
   const adminUsers = createAdminUsers(settingsPorts);
   const adminLibraries = createAdminLibraries(settingsPorts);
+  const adminFileNames = createAdminFileNames({ ...settingsPorts, clock });
   const adminSettings = createAdminSettings(settingsPorts);
   const adminPlugins = createAdminPlugins(settingsPorts);
   const adminProposals = createAdminProposals({
@@ -517,6 +519,7 @@ function mountApp(): void {
       featureAvailable: (feature) => hasFeature(session.state.server, feature),
       adminUsers,
       adminLibraries,
+      adminFileNames,
       adminSettings,
       adminPlugins,
       adminProposals,

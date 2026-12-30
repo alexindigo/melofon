@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import {
   coverFilesText,
@@ -7,10 +8,16 @@ import {
   proposalLyrics,
   refusalsFeature,
 } from '../../../client/admin-proposals.ts';
+import { fileNamesFeature } from '../../../client/admin-file-names.ts';
+import {
+  accessText,
+  movesFiles,
+  needsAccess,
+} from '../../../client/proposal-names.ts';
 import { refusedFixesText, tagFix } from '../../../client/proposal-fields.ts';
 import {
   allProposalsSelected,
-  applyFixesLabel,
+  batchLabel,
 } from '../../../client/proposal-review.ts';
 import {
   offeredProposalFilters,
@@ -19,12 +26,13 @@ import {
   proposalDetailRoute,
   type ProposalQuery,
 } from '../../../client/proposal-query.ts';
-import type { ProposalFiles } from '../../../protocol/admin.ts';
+import type { FileMoves, ProposalFiles } from '../../../protocol/admin.ts';
 import { absoluteHttpUrl } from '../../../protocol/urls.ts';
 import { RouteLink } from '../../components/LibraryParts.tsx';
 import { useApp } from '../../context.ts';
 import { Button } from '../../primitives/Button.tsx';
 import { Select } from '../../primitives/Select.tsx';
+import { MovesProgress, NamesRow, useMoves } from './FileNamesParts.tsx';
 import {
   TagFixActions,
   TagFixFields,
@@ -41,7 +49,11 @@ import {
 const route = { section: 'settings', view: 'proposals' } as const;
 
 function ProposalPage(
-  props: { query: ProposalQuery; go(offset: number): void },
+  props: {
+    query: ProposalQuery;
+    moves: FileMoves | null;
+    go(offset: number): void;
+  },
 ) {
   const app = useApp();
   const headings = new Map<string, HTMLHeadingElement>();
@@ -51,6 +63,12 @@ function ProposalPage(
     (id) => headings.get(id)?.focus({ preventScroll: true }),
   );
   onCleanup(review.dispose);
+  const selected = () =>
+    review.state.selected.flatMap((id) =>
+      review.read.data?.rows[id]?.proposal ?? []
+    );
+  const accessWanted = () =>
+    selected().filter(needsAccess).map((proposal) => proposal.id);
   return (
     <>
       <SettingsReadStatus state={review.read} retry={review.refresh} />
@@ -64,7 +82,12 @@ function ProposalPage(
           props.query.filter !== 'photos' &&
           props.query.filter !== 'lyrics' && props.query.filter !== 'refused'}
       >
-        <div class='proposal-batch-bar' aria-label='Selected tag fixes'>
+        <div
+          class='proposal-batch-bar'
+          aria-label={props.query.filter === 'names'
+            ? 'Selected albums'
+            : 'Selected tag fixes'}
+        >
           <label class='settings-action-row'>
             <input
               type='checkbox'
@@ -84,11 +107,12 @@ function ProposalPage(
               <Button
                 disabled={!review.state.selected.length || review.state.busy ||
                   review.read.busy || !!review.read.error ||
-                  review.state.selected.every(review.readOnlyFor)}
+                  review.state.selected.every(review.readOnlyFor) ||
+                  review.accessMissing(review.state.selected).length > 0}
                 onClick={() =>
                   void review.run('accept', [...review.state.selected])}
               >
-                {applyFixesLabel(review.state.selected.length)}
+                {batchLabel(selected())}
               </Button>
               <Button
                 disabled={!review.state.selected.length || review.state.busy ||
@@ -100,6 +124,24 @@ function ProposalPage(
               </Button>
             </Show>
           </div>
+          <Show when={accessWanted().length}>
+            <div class='settings-notice path-access'>
+              <p>{accessText}</p>
+              <label class='settings-action-row'>
+                <input
+                  type='checkbox'
+                  checked={!review.accessMissing(accessWanted()).length}
+                  disabled={review.state.busy}
+                  onChange={(event) =>
+                    review.allowAccess(
+                      accessWanted(),
+                      event.currentTarget.checked,
+                    )}
+                />
+                Move the selected albums anyway
+              </label>
+            </div>
+          </Show>
         </div>
       </Show>
       <Show when={review.read.data}>
@@ -114,16 +156,27 @@ function ProposalPage(
                   const proposal = () => page().rows[id].proposal;
                   return (
                     <li data-proposal={id}>
+                      <Show when={movesFiles(proposal())}>
+                        <NamesRow
+                          id={id}
+                          review={review}
+                          moves={props.moves}
+                          isSelectable
+                          heading={(element) => headings.set(id, element)}
+                        />
+                      </Show>
                       <Show
                         when={tagFix(proposal()) && review.enabled()}
                         fallback={
-                          <h3>
-                            <RouteLink
-                              route={{ ...route, id, proposals: props.query }}
-                            >
-                              {proposalKind(proposal())}
-                            </RouteLink>
-                          </h3>
+                          <Show when={!movesFiles(proposal())}>
+                            <h3>
+                              <RouteLink
+                                route={{ ...route, id, proposals: props.query }}
+                              >
+                                {proposalKind(proposal())}
+                              </RouteLink>
+                            </h3>
+                          </Show>
                         }
                       >
                         <div class='tag-fix-top'>
@@ -147,7 +200,10 @@ function ProposalPage(
                         <TagFixFields proposal={proposal()} review={review} />
                         <TagFixStatus id={id} review={review} />
                       </Show>
-                      <Show when={!tagFix(proposal()) || !review.enabled()}>
+                      <Show
+                        when={!movesFiles(proposal()) &&
+                          (!tagFix(proposal()) || !review.enabled())}
+                      >
                         <p>{proposal().origin}</p>
                         <p class='settings-secondary'>
                           {proposal().source} / {proposal().state} /{' '}
@@ -208,15 +264,32 @@ function RefusedFixes(props: { show(): void }) {
   );
 }
 
+/** The moves are read once for the page, whichever filter shows it. */
+function MovingAlbums(
+  props: { children: (moves: () => FileMoves | null) => JSX.Element },
+) {
+  const moves = useMoves();
+  return (
+    <>
+      <MovesProgress moves={moves} />
+      {props.children(() => moves.state.data)}
+    </>
+  );
+}
+
 function ProposalList() {
   const app = useApp();
+  const offered = () => ({
+    refused: app.featureAvailable(refusalsFeature),
+    names: app.featureAvailable(fileNamesFeature),
+  });
   const page = createMemo(() => {
     const current = app.route();
     return offeredProposalQuery(
       current.section === 'settings' && current.proposals
         ? current.proposals
         : parseProposalQuery(new URLSearchParams()),
-      app.featureAvailable(refusalsFeature),
+      offered(),
     );
   });
   function setPage(query: ProposalQuery) {
@@ -225,19 +298,15 @@ function ProposalList() {
   return (
     <section class='settings-card' aria-label='Suggestions'>
       <p>
-        Review artwork, metadata, and lyrics proposed by providers or found in
-        your library.
+        Review artwork, metadata, lyrics and file names proposed by providers or
+        found in your library.
       </p>
       <Select
         label='Suggestion type'
-        options={offeredProposalFilters(app.featureAvailable(refusalsFeature))}
+        options={offeredProposalFilters(offered())}
         value={page().filter}
         onChange={(filter) =>
-          setPage({
-            ...page(),
-            offset: 0,
-            filter,
-          })}
+          setPage({ filter, offset: 0, openOnly: page().openOnly })}
       />
       <label class='settings-action-row'>
         <input
@@ -246,25 +315,49 @@ function ProposalList() {
           checked={!page().openOnly}
           onChange={(event) =>
             setPage({
-              ...page(),
+              filter: page().filter,
               offset: 0,
               openOnly: !event.currentTarget.checked,
             })}
         />
         Include decided proposals
       </label>
+      <Show when={page().filter === 'names' && !page().openOnly}>
+        <label class='settings-action-row'>
+          Moved on
+          <input
+            type='date'
+            name='day'
+            value={page().day ?? ''}
+            onChange={(event) =>
+              setPage({
+                filter: 'names',
+                offset: 0,
+                openOnly: false,
+                day: event.currentTarget.value || undefined,
+              })}
+          />
+        </label>
+      </Show>
       <Show when={page().filter === 'all' || page().filter === 'tags'}>
         <RefusedFixes
           show={() => setPage({ ...page(), offset: 0, filter: 'refused' })}
         />
       </Show>
       <Show when={page()} keyed>
-        {(page) => (
-          <ProposalPage
-            query={page}
-            go={(offset) => setPage({ ...page, offset })}
-          />
-        )}
+        {(page) => {
+          const show = (moves: () => FileMoves | null) => (
+            <ProposalPage
+              query={page}
+              moves={moves()}
+              go={(offset) => setPage({ ...page, offset })}
+            />
+          );
+          return offered().names && (page.filter === 'names' ||
+              page.filter === 'all')
+            ? <MovingAlbums>{show}</MovingAlbums>
+            : show(() => null);
+        }}
       </Show>
     </section>
   );
@@ -321,6 +414,40 @@ function TagFixPanel(props: { id: string }) {
             <TagFixStatus id={props.id} review={review} />
           </section>
         )}
+      </Show>
+    </>
+  );
+}
+
+function NamesPanel(props: { id: string }) {
+  const app = useApp();
+  const moves = useMoves();
+  let heading: HTMLHeadingElement | undefined;
+  const review = app.adminProposals.review(
+    parseProposalQuery(new URLSearchParams()),
+    props.id,
+    () => heading?.focus({ preventScroll: true }),
+  );
+  onCleanup(review.dispose);
+  return (
+    <>
+      <SettingsReadStatus state={review.read} retry={review.refresh} />
+      <Show when={review.read.data}>
+        <section
+          class='settings-card'
+          aria-label='Proposal details'
+          data-proposal={props.id}
+        >
+          <h2>File names</h2>
+          <NamesRow
+            id={props.id}
+            review={review}
+            moves={moves.state.data}
+            isSelectable={false}
+            open
+            heading={(element) => heading = element}
+          />
+        </section>
       </Show>
     </>
   );
@@ -557,7 +684,8 @@ function ProposalDetail(
       <Show when={detail.state.data}>
         {(proposal) => (
           <Show
-            when={tagFix(proposal()) && app.featureAvailable('tag-fixes')}
+            when={(tagFix(proposal()) || movesFiles(proposal())) &&
+              app.featureAvailable('tag-fixes')}
             fallback={
               <section class='settings-card' aria-label='Proposal details'>
                 <h2>{proposalKind(proposal())}</h2>
@@ -627,7 +755,12 @@ function ProposalDetail(
               </section>
             }
           >
-            <TagFixPanel id={props.id} />
+            <Show
+              when={movesFiles(proposal())}
+              fallback={<TagFixPanel id={props.id} />}
+            >
+              <NamesPanel id={props.id} />
+            </Show>
           </Show>
         )}
       </Show>

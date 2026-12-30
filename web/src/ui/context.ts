@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'solid-js';
 import type { createAdminHats } from '../client/admin-hats.ts';
+import type { createAdminFileNames } from '../client/admin-file-names.ts';
 import type { createAdminLibraries } from '../client/admin-libraries.ts';
 import type { createAdminLog } from '../client/admin-log.ts';
 import type { createAdminPlugins } from '../client/admin-plugins.ts';
@@ -67,6 +68,7 @@ export interface AppBindings {
   featureAvailable(feature: ApiFeature): boolean;
   adminUsers: ReturnType<typeof createAdminUsers>;
   adminLibraries: ReturnType<typeof createAdminLibraries>;
+  adminFileNames: ReturnType<typeof createAdminFileNames>;
   adminSettings: ReturnType<typeof createAdminSettings>;
   adminPlugins: ReturnType<typeof createAdminPlugins>;
   adminProposals: ReturnType<typeof createAdminProposals>;
