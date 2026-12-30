@@ -16,7 +16,12 @@ import {
   cleanupBrowserFixture,
 } from './helpers/browser.ts';
 import { waitForBrowser } from './helpers/browser-wait.ts';
-import { eventually, lookupManifest, lookupPlugin } from './helpers/lookup.ts';
+import {
+  eventually,
+  lookupManifest,
+  lookupPlugin,
+  scansEnded,
+} from './helpers/lookup.ts';
 import { lookupLyrics } from './helpers/lyrics-lookup.ts';
 import { lyricMp3 } from './helpers/lyrics.ts';
 import { reservePorts } from './helpers/ports.ts';
@@ -935,6 +940,13 @@ for (const prefix of ['', '/music']) {
             const dataFolder = `${root}/data`;
             await Deno.mkdir(sampleFolder);
             await lyricMp3(`${sampleFolder}/song.mp3`);
+            await scansEnded(() =>
+              web.evaluate(
+                `fetch(${
+                  JSON.stringify(`${base}admin/scans/current`)
+                }).then(r => r.json())`,
+              )
+            );
             const library = await createLibraries(fixtureStore).add(
               'Proposal music',
               sampleFolder,
