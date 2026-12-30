@@ -1,7 +1,7 @@
 // Starting near the end of a file: everything still there is decoded from the
 // exact frame, and a place behind the last sound is an empty, natural end.
 import { assert, assertEquals, assertRejects } from '@std/assert';
-import { Demuxer } from 'node-av';
+import { AV_NOPTS_VALUE, Demuxer } from 'node-av';
 import { createMedia } from '../src/media.ts';
 
 const SECONDS = 10;
@@ -11,7 +11,10 @@ const NOISE =
 const QUIET_END = `anoisesrc=d=${SECONDS - 4}:c=pink:r=44100:a=0.3:s=7,` +
   'aformat=channel_layouts=stereo,apad=pad_dur=4';
 
-const formats: Record<string, { args: string[]; sound?: string }> = {
+const formats: Record<
+  string,
+  { args: string[]; sound?: string; left?: number[] }
+> = {
   'FLAC.flac': { args: ['-c:a', 'flac'] },
   'FLAC-large-blocks.flac': {
     args: ['-c:a', 'flac', '-frame_size', '16384'],
@@ -20,6 +23,13 @@ const formats: Record<string, { args: string[]; sound?: string }> = {
   'FLAC-largest-blocks-quiet-end.flac': {
     args: ['-c:a', 'flac', '-frame_size', '65535'],
     sound: QUIET_END,
+  },
+  'FLAC-in-Ogg.oga': { args: ['-c:a', 'flac', '-f', 'ogg'] },
+  // Nearly all of it is on the last page, whose times are wrong after a seek.
+  'FLAC-in-Ogg-long-page.oga': {
+    args: ['-c:a', 'flac', '-page_duration', '20000000', '-f', 'ogg'],
+    sound: `${NOISE.replace('d=10', 'd=70')},apad=pad_dur=20`,
+    left: [872298, 818496, 806148],
   },
   'MP3.mp3': { args: ['-c:a', 'libmp3lame', '-b:a', '192k'] },
   // Its length can only be guessed, and the guess is longer than the sound.
@@ -61,7 +71,16 @@ for (const name of Object.keys(formats)) {
       const whole = await decode(path, 0n);
       const frames = whole.length / 4;
       assert(frames >= TOTAL, 'the fixture has its full sound');
-      const left = [frames - 1, 88200, 44100, 22050, 13000, 12000, 11000];
+      const left = [
+        frames - 1,
+        ...(formats[name].left ?? []),
+        88200,
+        44100,
+        22050,
+        13000,
+        12000,
+        11000,
+      ];
       left.push(10000, 9000, 5953, 4096, 1152, 441, 1, 0, -1, -900, -88200);
       for (const rest of left) {
         const start = frames - rest;
@@ -97,18 +116,62 @@ Deno.test('a place behind the end does not decode the whole file again', () =>
     assertEquals(opens, 1);
   }));
 
+/** A WAV file whose data chunk is empty. */
+async function withoutSound(path: string) {
+  const { success } = await new Deno.Command('ffmpeg', {
+    args: ['-v', 'error', '-f', 'lavfi', '-i', NOISE, '-t', '0.1', path],
+  }).output();
+  assert(success);
+  const bytes = await Deno.readFile(path);
+  const data = new TextDecoder('latin1').decode(bytes).indexOf('data');
+  new DataView(bytes.buffer).setUint32(data + 4, 0, true);
+  await Deno.writeFile(path, bytes.subarray(0, data + 8));
+}
+
+Deno.test('a start which is tried again from the beginning and finds no sound is a failure, not an end', () =>
+  encoded('ALAC.m4a', async (path) => {
+    const silent = `${path}.wav`;
+    await withoutSound(silent);
+    const open = Object.getOwnPropertyDescriptor(Demuxer, 'open')!;
+    let opens = 0;
+    try {
+      Object.defineProperty(Demuxer, 'open', {
+        ...open,
+        async value(file: string, ...rest: unknown[]) {
+          // By then the file is another one.
+          const again = file === path && ++opens === 2;
+          const input = await Reflect.apply(open.value, Demuxer, [
+            again ? silent : file,
+            ...rest,
+          ]) as Demuxer;
+          if (file !== path || again) return input;
+          // Without its times nothing shows where the first attempt landed.
+          const packets = input.packets.bind(input);
+          input.packets = async function* (index) {
+            for await (const packet of packets(index)) {
+              if (packet) packet.pts = AV_NOPTS_VALUE;
+              yield packet;
+            }
+          };
+          return input;
+        },
+      });
+      await assertRejects(
+        () => decode(path, 44100n),
+        Error,
+        'No decodable audio',
+      );
+    } finally {
+      Object.defineProperty(Demuxer, 'open', open);
+    }
+    assertEquals(opens, 2);
+  }));
+
 Deno.test('a file without any sound is a failure at every place, not an end', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'end-place-' });
   try {
     const path = `${dir}/silent.wav`;
-    const { success } = await new Deno.Command('ffmpeg', {
-      args: ['-v', 'error', '-f', 'lavfi', '-i', NOISE, '-t', '0.1', path],
-    }).output();
-    assert(success);
-    const bytes = await Deno.readFile(path);
-    const data = new TextDecoder('latin1').decode(bytes).indexOf('data');
-    new DataView(bytes.buffer).setUint32(data + 4, 0, true);
-    await Deno.writeFile(path, bytes.subarray(0, data + 8));
+    await withoutSound(path);
     await assertRejects(() => decode(path, 44100n), Error);
   } finally {
     await Deno.remove(dir, { recursive: true });

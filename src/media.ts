@@ -790,6 +790,21 @@ function pcmTimestamp(pts: bigint, timeBase: { num: number; den: number }) {
 /** How far before its place a FLAC start is tried again. */
 const FLAC_SEEK_LEAD = 5n * BigInt(AV_TIME_BASE);
 
+/** FFmpeg gives wrong times to a FLAC in Ogg after a seek to its last page. A
+ * page has at most 255 packets, 27 s with usual blocks, and that many only in
+ * silence. From well before that page the times are right. */
+const OGG_FLAC_END_MS = 60000;
+
+/** The latest place from which a FLAC in Ogg has right times. */
+function beforeOggFlacEnd(input: Demuxer, audio: AvStream, start: bigint) {
+  const ms = Math.max(0, (inputDuration(input) ?? 0) - OGG_FLAC_END_MS);
+  return start + avRescaleQ(
+    BigInt(ms),
+    { num: 1, den: 1000 },
+    audio.timeBase,
+  );
+}
+
 /** Seek to a stream timestamp or, where that fails for FLAC, before it: the
  * caller skips up to its exact place. FFmpeg guesses a file position for a FLAC
  * timestamp and gives up when the guess lands behind the last packet header it
@@ -801,6 +816,12 @@ async function seekAudio(
   operation: string,
 ) {
   const start = audio.startTime === AV_NOPTS_VALUE ? 0n : audio.startTime;
+  if (
+    audio.codecpar.codecId === AV_CODEC_ID_FLAC && input.formatName === 'ogg'
+  ) {
+    const latest = beforeOggFlacEnd(input, audio, start);
+    if (latest < target) target = latest;
+  }
   const targets = [target];
   if (audio.codecpar.codecId === AV_CODEC_ID_FLAC) {
     const before = target -
@@ -915,6 +936,7 @@ function ownedPcm(
           decoder = reopened.decoder;
           seek = undefined;
           skipFrames = originFrame;
+          decoded = false;
           owner?.check();
           continue;
         }

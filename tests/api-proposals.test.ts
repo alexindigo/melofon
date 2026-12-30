@@ -10,6 +10,7 @@ import { createLibrary } from '../src/library.ts';
 import { createLookupRunner } from '../src/lookups/runner.ts';
 import { lyricsCollectionHash } from '../src/lyrics.ts';
 import { scanLibrary } from '../src/scan.ts';
+import { rawSql } from '../src/store/testing.ts';
 import type { CandidateInput } from '../src/store/candidates.ts';
 import { createUnify } from '../src/unify.ts';
 import { apiFixture, error, unixMs } from './helpers/api.ts';
@@ -327,6 +328,42 @@ Deno.test('API proposals: a cover tells which songs kept their own picture and w
       }],
       waitingCount: 1,
     });
+  } finally {
+    await f.close();
+  }
+});
+
+Deno.test('API proposals: a cover does not tell how far an earlier save got', async () => {
+  const f = await apiFixture();
+  try {
+    const [cover] = await f.store.candidates.addCandidates([input()]);
+    const { credential } = await f.login('bearer');
+    const changed = async () =>
+      (await (await f.get(`${path}/${cover.id}`, credential)).json()).proposal
+        .files?.changedCount ?? null;
+    // Every release gives each save its own job, but v0.5.9 knows no results.
+    const savedBy = (job: string) =>
+      rawSql(f.store).run(
+        `UPDATE candidates SET publication_job_id = '${job}'
+        WHERE id = '${cover.id}'`,
+      );
+    const result = { changed: ['one', 'two'], refused: [], waiting: ['three'] };
+    await savedBy('first');
+    await f.store.saves.recordCover(cover.id, result);
+    assertEquals(await changed(), 2);
+    await savedBy('second, on v0.5.9');
+    assertEquals(await changed(), null);
+    await f.store.saves.recordCover(cover.id, {
+      ...result,
+      changed: ['one', 'two', 'three'],
+      waiting: [],
+    });
+    assertEquals(await changed(), 3);
+    // v0.5.10 did not note the job.
+    await rawSql(f.store).run(
+      `UPDATE cover_results SET result = '${JSON.stringify(result)}'`,
+    );
+    assertEquals(await changed(), 2);
   } finally {
     await f.close();
   }

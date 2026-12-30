@@ -291,6 +291,17 @@ export async function readTogether<
   }
 }
 
+/** Whether all of these snapshots are of one moment each. If not, there is
+ * nothing to compare, and that is counted. */
+export function comparable(
+  counts: { mixed?: number } | undefined,
+  ...snapshots: Pick<Saved, 'isMixed'>[]
+): boolean {
+  if (!snapshots.some(({ isMixed }) => isMixed)) return true;
+  if (counts?.mixed !== undefined) counts.mixed++;
+  return false;
+}
+
 /** Occurrence identity and media identity are independent, including episodes. */
 export function savedEntries(
   items: Pick<QueueItem, 'entryId' | 'reference'>[],
@@ -383,10 +394,7 @@ export function restartLosses(
         'speakers',
       ] as const
     ) same(name);
-    if (old.isMixed || now.isMixed) {
-      if (consumeCounts?.mixed !== undefined) consumeCounts.mixed++;
-      continue;
-    }
+    if (!comparable(consumeCounts, old, now)) continue;
     // Playback continues around the restart, so songs may have finished.
     const from = old.entries.indexOf(old.current ?? '');
     const moved = old.entries.indexOf(now.current ?? '');

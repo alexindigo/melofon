@@ -1,6 +1,7 @@
 // A household using Melofon for hours, from one printed seed. Run by hand with
 // `tests/household/run`; neither the test suite nor CI starts it.
 import {
+  comparable,
   createHolds,
   createRandom,
   createStandstills,
@@ -1125,7 +1126,7 @@ const actions = {
     const at = before.entries.indexOf(before.current ?? '');
     const expected = at < 0 ? [] : before.entries.slice(0, at + 1);
     if (
-      !before.isMixed && !after.isMixed &&
+      comparable(consumeCounts, before, after) &&
       JSON.stringify(after.entries) !== JSON.stringify(expected)
     ) {
       problem('data-loss:clear-next', { before, after, expected });
@@ -1936,7 +1937,7 @@ async function scenarioPass() {
   await command(id, 'play', 'play', { entryId: chosen });
   const selected = await saved(id);
   if (
-    !selected.isMixed && (selected.current !== chosen ||
+    comparable(consumeCounts, selected) && (selected.current !== chosen ||
       JSON.stringify(selected.entries) !==
         JSON.stringify(first.items.map((item: Json) => item.entryId)))
   ) {
