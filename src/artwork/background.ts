@@ -104,10 +104,11 @@ export function createArtworkBackground(options: {
   let again = false;
   /** Failures may be tried again, as after every start. */
   let retry = false;
-  /** Drawn and previewed, but not announced yet. */
+  /** Drawn or previewed, but not announced yet. */
   const ready = { playlist: new Set<string>(), radio: new Set<string>() };
   /** So many of them could not be announced the last time. */
   let kept = 0;
+  const waiting = () => ready.playlist.size + ready.radio.size - kept;
   let scanning = false;
   /** The settings, and which of their changes they were read after. */
   let rules: { values: string; after: number } | undefined;
@@ -163,14 +164,17 @@ export function createArtworkBackground(options: {
       options.notify.emit(['radioStations'], { radioStations }, 'all');
     }
     const playlists = [...ready.playlist];
+    kept = 0;
     if (!playlists.length) return;
+    // More may be drawn while their readers are looked up.
+    ready.playlist.clear();
     try {
       await options.pictured?.(playlists);
-      ready.playlist.clear();
     } catch (error) {
       failed(error);
+      for (const id of playlists) ready.playlist.add(id);
+      kept = playlists.length;
     }
-    kept = ready.playlist.size;
   }
 
   /** Looks at a page. Returns the items which are not finished. Only those are
@@ -187,11 +191,9 @@ export function createArtworkBackground(options: {
     try {
       const username = page[0].username ?? undefined;
       const uncertain = new Set<unknown>();
-      const drawn = new Set<unknown>();
       const described = await artwork.describePage(page, {
         username,
         uncertain: (ref) => uncertain.add(ref),
-        drawn: (ref) => drawn.add(ref),
       });
       const wanted = described.map((item) =>
         item.kind === 'image' && !item.descriptor.thumbHash
@@ -211,8 +213,10 @@ export function createArtworkBackground(options: {
       for (const hash of previews.keys()) stored.set(hash, saved);
       for (const [i, ref] of page.entries()) {
         const { kind, id } = ref;
+        const item = described[i];
         if (kind !== 'playlist' && kind !== 'radio') continue;
-        if (drawn.has(ref) || wanted[i] !== null && stored.get(wanted[i]!)) {
+        // Another item with the same picture may have brought its preview.
+        if (item.kind === 'image' && stored.get(item.descriptor.sourceHash)) {
           ready[kind].add(id);
         }
       }
@@ -274,7 +278,7 @@ export function createArtworkBackground(options: {
             notBeforeMs: clock.now() + RETRY_AFTER_MS,
             library: away[0] ?? null,
           });
-          if (ready.playlist.size + ready.radio.size - kept >= ANNOUNCED) {
+          if (waiting() >= ANNOUNCED) {
             await announce();
           }
         }
@@ -303,6 +307,8 @@ export function createArtworkBackground(options: {
       failed(error);
     } finally {
       running = undefined;
+      // Drawn while the last ones were announced. The end of a scan wakes, too.
+      if (!scanning && waiting() > 0) wake();
     }
   }
   function wake() {
@@ -314,6 +320,11 @@ export function createArtworkBackground(options: {
     scanning = await options.scanning?.().catch(() => false) ?? false;
     wake();
   }
+  // Requests draw, too. Those who read a list before that are told as well.
+  const stopDrawn = artwork.onDrawn(({ kind, id }) => {
+    ready[kind].add(id);
+    if (!running) wake();
+  });
   const refresh = () => {
     retry = true;
     wake();
@@ -337,6 +348,7 @@ export function createArtworkBackground(options: {
     async close() {
       closed = true;
       unsubscribe();
+      stopDrawn();
       cancelTimer?.();
       await host.close();
       await following;

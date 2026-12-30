@@ -248,3 +248,84 @@ Deno.test('notices which cannot be sent are tried again with new ones, not for e
     await f.close();
   }
 });
+
+for (
+  const [who, draw] of [
+    [
+      'a list',
+      (f, refs) => f.artwork.describePage(refs, { username: 'admin' }),
+    ],
+    [
+      'the picture itself',
+      (f, refs) =>
+        Promise.all(
+          refs.map((ref) => f.artwork.get(ref, { username: 'admin' })),
+        ),
+    ],
+  ] as [string, (f: ArtworkLibrary, refs: ArtworkRef[]) => Promise<unknown>][]
+) {
+  Deno.test(`what somebody's request for ${who} draws is announced to the others, too`, async () => {
+    const f = await artworkLibrary();
+    try {
+      const [song] = await songs(f, 1);
+      await f.playlists.create('admin', 'First', [song]);
+      const first = await f.radio.create({
+        name: 'Station',
+        streamUrl: 'https://radio.test/1',
+        homePageUrl: null,
+      });
+      assert(!('invalid' in first));
+      await start(f);
+      // The same cover makes the same collage, so its preview is known.
+      const list = await f.store.playlists.create('admin', 'B', [song], true);
+      const station = await f.store.radio.create({
+        name: 'Station',
+        streamUrl: 'https://radio.test/1',
+        homePageUrl: null,
+      });
+      const refs: ArtworkRef[] = [
+        { kind: 'playlist', id: list.after.id },
+        { kind: 'radio', id: station.id },
+      ];
+      const ask = async () => {
+        await draw(f, refs);
+        await f.idle();
+      };
+      const sorted = (told: Told[]) =>
+        told.toSorted((a, b) => a.types[0] < b.types[0] ? -1 : 1);
+      assertEquals(sorted(await announced(f, ask)), [
+        { types: ['playlists'], ids: [list.after.id], audience: 'all' },
+        { types: ['radioStations'], ids: [station.id], audience: 'all' },
+      ]);
+      assertEquals(await announced(f, ask), [], 'once');
+      // One which only fell out of the cache is no news.
+      await Deno.remove(`${f.dir}/cache/images`, { recursive: true });
+      assertEquals(await announced(f, ask), []);
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+Deno.test('playlists with the same picture are all announced when its preview is ready', async () => {
+  const f = await artworkLibrary();
+  try {
+    const [song] = await songs(f, 1);
+    const refs: ArtworkRef[] = [];
+    for (let n = 0; n < 23; n++) {
+      const { id } = await f.playlists.create('admin', 'List', [song], true);
+      refs.push({ kind: 'playlist', id });
+    }
+    // They were read before the inventory looked at them, in two pages.
+    for (const ref of refs) {
+      await f.artwork.describePage([ref], { username: 'admin' });
+    }
+    const told = await announced(f, () => start(f));
+    assertEquals(
+      told.flatMap(({ ids }) => ids).toSorted(),
+      refs.map(({ id }) => id).toSorted(),
+    );
+  } finally {
+    await f.close();
+  }
+});
