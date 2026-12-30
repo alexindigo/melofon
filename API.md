@@ -282,7 +282,7 @@ resume tokens: reconnect and refetch, even if the new `bootId` matches.
 | `hats`             | None            | Admins              | Broad installed/active hat registry change.                                                                                   |
 | `settings`         | None            | Admins              | Changed setting keys.                                                                                                         |
 | `plugins`          | None            | Admins              | Changed plugin IDs, including lifecycle state changes.                                                                        |
-| `proposals`        | None            | Admins              | Proposal IDs on lookup results, review decisions and terminal publication failure; broad invalidation on publication success. |
+| `proposals`        | None            | Admins              | Proposal IDs on lookup results, decisions, failed publication and scans which changed any; broad after a publication success. |
 | `users`            | None            | Admins              | Changed account IDs.                                                                                                          |
 | `me`               | None            | Affected user       | That user's ID when account facts change.                                                                                     |
 | `sessions`         | None            | Affected user       | Session IDs on login, revocation or detected expiry.                                                                          |
@@ -3310,6 +3310,17 @@ photo, or `null` when there is no servable image. Resolve it against the URL of
 the response that contains it. `details` contains source-specific evidence and payload
 data. For lyrics, index `details.lyrics.entries` in its stored order, or use
 index 0 for a single local `details.lyrics.entry`.
+
+Scans propose lyrics when a song's file and the files beside it say different
+things. Timing, language labels and line breaks alone make no difference. The
+texts of one place, such as several languages in the song, are one proposal with
+`details.lyrics.entries`. What only repeats a part of another place is not
+proposed, and neither is what was accepted last for this song or was rejected, nor
+a part of it. What another program writes later is. `lyrics.maxBytes` limits a
+whole proposal; longer texts of one place are proposed one by one.
+
+A scan sends one `proposals` event when it ends, with the IDs of all proposals
+which it added, changed or withdrew, and none if there were no such changes.
 
 Local tag cleanup uses `kind: "fields"`, `source: "cleanup"`, and `confidence:
 "medium"`. These proposals never change listener labels or files on their own.

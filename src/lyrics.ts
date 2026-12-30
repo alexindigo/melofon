@@ -362,6 +362,99 @@ export async function lyricsHash(entry: LyricsEntry) {
   );
 }
 
+/** What a text says: the same for every timing, language label and way to break
+ * its lines. Unlike `lyricsHash` it is never stored. */
+export function lyricsWords(entry: LyricsEntry): string {
+  return entry.lines.map((line) => line.text).join(' ').normalize('NFC')
+    .replace(/\s+/g, ' ').trim();
+}
+
+/** A song's lyrics by the place that holds them, the shown one first: the song
+ * itself, then the files Melofon wrote beside it, then each other file. The
+ * texts of one place, such as several languages, belong together. */
+export function lyricsPlaces(all: LyricsSource[]): LyricsSource[][] {
+  const embedded = all.filter((source) => source.origin === 'embedded');
+  const managed = all.filter((source) => source.managed);
+  const others = all.filter((source) =>
+    source.origin !== 'embedded' && !source.managed
+  );
+  return [embedded, managed, ...others.map((source) => [source])]
+    .filter((place) => place.length > 0);
+}
+
+/** The places between which someone has to choose. None if the shown place says
+ * everything that the others say; otherwise those which are not just a part of
+ * another one. Of equal ones the last counts. */
+export function differingPlaces(places: LyricsSource[][]): LyricsSource[][] {
+  const words = places.map((place) =>
+    new Set(place.map((source) => lyricsWords(source.entry)))
+  );
+  if (words.every((said) => said.isSubsetOf(words[0]))) return [];
+  return places.filter((_, at) =>
+    !words.some((other, index) =>
+      index !== at && words[at].isSubsetOf(other) &&
+      (words[at].size < other.size || index > at)
+    )
+  );
+}
+
+/** The texts of a stored or new proposal. */
+function lyricsOf(details: Candidate['details'] | undefined): LyricsEntry[] {
+  const { entry, entries } = (details?.lyrics ?? {}) as {
+    entry?: LyricsEntry;
+    entries?: LyricsEntry[];
+  };
+  return entries ?? (entry ? [entry] : []);
+}
+
+/** Whether these texts can be proposed and chosen together. */
+export function fitTogether(entries: LyricsEntry[], maxBytes: number): boolean {
+  return utf8(JSON.stringify({ entries })) <= maxBytes &&
+    serializedBytes(entries) <= maxBytes;
+}
+
+/** What the texts take up in the song. */
+export function serializedBytes(entries: LyricsEntry[]): number {
+  return entries.reduce((sum, entry) => sum + utf8(serializeLyrics(entry)), 0);
+}
+
+type LyricsVersion = Pick<LocalVersion, 'imageHash' | 'details'>;
+
+/** One place as a proposal: its text, or all of its different ones together. If
+ * they are too long for one choice, each is a proposal of its own. */
+export async function lyricsVersions(
+  place: LyricsSource[],
+  maxBytes: number,
+): Promise<LyricsVersion[]> {
+  const usable = place.filter(({ entry }) => {
+    try {
+      return !!parseLyricsEntry(entry);
+    } catch {
+      return false; // Nobody could choose it.
+    }
+  });
+  // Several forms of the same words are one text, and the last of them counts.
+  const texts = new Map(
+    (usable.length ? usable : place.slice(-1)).map((source) => [
+      lyricsWords(source.entry),
+      source,
+    ]),
+  );
+  if (texts.size > 1) {
+    const entries = uniqueLyricsEntries(usable.map(({ entry }) => entry));
+    if (fitTogether(entries, maxBytes)) {
+      return [{
+        imageHash: await lyricsCollectionHash(entries),
+        details: { lyrics: { origin: place[0].origin, entries } },
+      }];
+    }
+  }
+  return await Promise.all([...texts.values()].map(async (source) => ({
+    imageHash: await lyricsHash(source.entry),
+    details: { lyrics: source },
+  })));
+}
+
 /** Exact normalized identity is separate from the local words-only conflict key. */
 export async function lyricsCollectionHash(entries: LyricsEntry[]) {
   return await imageHash(
@@ -729,15 +822,8 @@ export function createLyrics(
     }
     return [...embedded, ...sides];
   };
-  const shown = (all: LyricsSource[]) => {
-    const embedded = all.filter((source) => source.origin === 'embedded');
-    const managed = all.filter((source) => source.managed);
-    return (embedded.length
-      ? embedded
-      : managed.length
-      ? managed
-      : all.slice(0, 1)).map((source) => source.entry);
-  };
+  const shown = (all: LyricsSource[]) =>
+    (lyricsPlaces(all)[0] ?? []).map((source) => source.entry);
   const selected = async (
     id: string,
     path: string,
@@ -825,29 +911,52 @@ export function createLyrics(
       }
       return null;
     },
-    /** The texts between which someone has to choose, if there are several. */
+    /** The versions between which someone has to choose, if there are several. */
     async localVersions(
       songId: string,
       library: { id: string; path: string },
       all: LyricsSource[],
     ): Promise<LocalVersion[]> {
-      if (all.length < 2) return [];
-      const versions = new Map<string, LyricsSource>();
-      for (const source of all) {
-        versions.set(await lyricsHash(source.entry), source);
-      }
-      return versions.size > 1 &&
-          await acquire(library.path, () => libraryImagesWritable(library))
-        ? [...versions].map(([imageHash, source]) => ({
-          imageHash,
-          imageExt: 'lyrics',
-          libraryId: library.id,
-          origin: source.origin === 'embedded'
-            ? songId
-            : source.origin.slice(library.path.length + 1),
-          details: { lyrics: source },
-        }))
-        : [];
+      const places = differingPlaces(lyricsPlaces(all));
+      if (
+        !places.length ||
+        !await acquire(library.path, () => libraryImagesWritable(library))
+      ) return [];
+      const limit = await maxBytes();
+      const versions = await Promise.all(
+        places.map(async (place) =>
+          (await lyricsVersions(place, limit)).map((version) => ({
+            ...version,
+            imageExt: 'lyrics',
+            libraryId: library.id,
+            origin: place[0].origin === 'embedded'
+              ? songId
+              : place[0].origin.slice(library.path.length + 1),
+          }))
+        ),
+      );
+      return versions.flat();
+    },
+    /** What someone chose or dismissed for a song is no suggestion any more, nor
+     * is a part of it, wherever and in whatever order it is found. */
+    async withoutDecided<T extends { id: string; versions: LocalVersion[] }>(
+      songs: T[],
+    ): Promise<T[]> {
+      const decided = await store.candidates.decidedLyrics(
+        songs.filter(({ versions }) => versions.length).map(({ id }) => id),
+      );
+      return songs.map((song) => {
+        const words = new Set(
+          decided.get(song.id)?.flatMap(({ details }) => lyricsOf(details))
+            .map(lyricsWords),
+        );
+        return {
+          ...song,
+          versions: song.versions.filter(({ details }) =>
+            !lyricsOf(details).every((entry) => words.has(lyricsWords(entry)))
+          ),
+        };
+      });
     },
   };
 }

@@ -1,5 +1,56 @@
 # Changelog
 
+## [0.5.11] - 2026-12-30
+
+**Upgrade if you have many playlists, radio stations or podcasts, or FLAC files with old tags.** Coming from v0.3.0 to v0.5.5, also read the [0.5.6 notes](https://github.com/alexindigo/melofon/releases/tag/v0.5.6) first.
+
+After the update from v0.5.10, Melofon checks once more which open or refused tag fixes it can save. Covers and lookups are not checked again. Coming from an older version, all covers, photos and lyrics are checked once in the background.
+
+### Playlists, radio stations and podcasts (#181, #182, #183)
+
+- The lists open much faster. With 5,000 songs and 20 playlists, one request takes about 0.1 s instead of 0.4 s, and eight at once 0.4 s instead of 3 s. The first load of 40 playlists takes about 1 s instead of 3 to 5 s.
+- Playlist covers that are not drawn yet no longer hold up the list. They appear by themselves when they are ready.
+- The songs of a private playlist are no longer read before the right to see it is checked. Nobody saw anything they shouldn't have.
+
+### Tag cleanup (#175, #180)
+
+- FLAC files with old ID3 tags around them can be changed now.
+- Every FLAC is compared before and after a save. Only if the sound and everything else in it are the same does the new file replace the old one. v0.5.10 could drop or move unusual parts of a FLAC without a word, for example data of the original WAV.
+- After going back to v0.5.9 and upgrading again, a suggestion no longer says "2 of 3 songs have this cover" if all have it.
+
+### Playback and web app (#180)
+
+- FLAC in Ogg starts at the exact place near its end. It could start up to 26 s too early.
+- Your newest place in an episode is kept even if an older save of the same page arrives late.
+
+### For app developers (#181, #183)
+
+- A playlist or station whose picture is not drawn yet has `artwork: null`. A `playlists` or `radio-stations` event names it when the picture is ready. See `API.md`.
+
+### Going back to an older version
+
+- You can go back to v0.5.10 with the same data. It refuses some FLAC files with old tags that v0.5.11 can save, and Undo for a few of them has to wait until you upgrade again.
+- For v0.5.9 and older, the [0.5.10 notes](https://github.com/alexindigo/melofon/releases/tag/v0.5.10) apply.
+
+### Known limits
+
+- While a disk holds up a write, these still wait for it: adding to a queue, browsing and searching, starting a stream in an app or in the browser, a new sign-in, and the overview of all players.
+- During a refresh, a line "Loading ..." moves some lists down for a moment, so a click or a dragged song can land in the wrong place. Moves in playlists and the queue can be lost while the page saves or the next song starts.
+- If you limit processes or threads (`--pids-limit`), allow at least 512. If the system refuses a thread, the audio library ends the server without a message.
+- Memory grows with use, in a library below Melofon. A test household with constant activity went from 380 MB to 1 GB in 3 hours with v0.5.8. A restart frees it.
+- FLAC files with an embedded cover, or with comments such as `TOTALTRACKS`, can't get a tag fix or lyrics yet. The fix is offered, refused after Accept, and the file stays as it is. Setting a cover works. Earlier versions do the same.
+- FLAC files with an APE tag behind the sound can't be changed any more, and a fix made there with v0.5.10 or older can't be undone.
+- Saving a FLAC of about 1 GB can take longer than the 60 seconds a job may take, if the machine is very busy. The save then fails and the file stays as it is.
+- Undo of a tag fix brings all values back, but not always the same bytes if the file had an ID3 tag.
+- After a hard crash while a song is being changed, a copy of it (`.tags-...`) can stay in its folder. The song itself is always whole.
+- If a damaged music file makes the tag reader loop forever, the scan skips it after 30 seconds, but one processor core stays busy until the next restart. We don't know of such a file.
+- Changing what plays next in the last 4 to 6 seconds of a song can cause about 2.5 seconds of silence, because the next song was already sent to the speakers.
+- An app that loaded a playlist while a song was missing, and replaces it after the song is back, still removes that song. This affects OpenSubsonic apps.
+- If a speaker change or queue edit cancels a Next that is still loading, playback stops after the tracks already prepared. Play continues from the next track.
+- A podcast host that keeps sending very small amounts of data can hold up other episode downloads until the size limit is reached or the episode is deleted.
+
+[Full changes since 0.5.10](https://github.com/alexindigo/melofon/compare/v0.5.10...v0.5.11)
+
 ## [0.5.10] - 2026-12-29
 
 **Upgrade if your library is large, if you listen in the web app, or if you tidy up tags.** Coming from v0.3.0 to v0.5.5, also read the [0.5.6 notes](https://github.com/alexindigo/melofon/releases/tag/v0.5.6) first.
