@@ -439,3 +439,50 @@ Deno.test('an unread ZIP abort joins the producer and a missing entry errors bot
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test('a ZIP that is under way finds songs that got other names meanwhile', async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    for (const id3v23 of [false, true]) {
+      const places = new Map([['a', `${dir}/a.mp3`], ['b', `${dir}/b.mp3`]]);
+      for (const path of places.values()) await Deno.copyFile(fixture, path);
+      const zip = createZip((id) => Promise.resolve(places.get(id) ?? null));
+      const entries = [...places].map(([songId, path]) => ({
+        name: `${songId}.mp3`,
+        path,
+        songId,
+      }));
+      const archive = zip.stream(entries, { id3v23 });
+      const reader = archive.stream.getReader();
+      const parts = [(await reader.read()).value!];
+      for (const id of ['a', 'b']) {
+        await Deno.rename(places.get(id)!, `${dir}/moved ${id}.mp3`);
+        places.set(id, `${dir}/moved ${id}.mp3`);
+      }
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value);
+      }
+      await archive.completion;
+      const whole = await zip.archive(entries, { id3v23 });
+      for (const blob of [new Blob(parts as BlobPart[]), whole]) {
+        const result = new ZipReader(new BlobReader(blob), {
+          useWebWorkers: false,
+        });
+        const listed = await result.getEntries();
+        assertEquals(listed.map((entry) => entry.filename), ['a.mp3', 'b.mp3']);
+        for (const entry of listed) {
+          assert(!entry.directory);
+          const bytes = await entry.getData(new Uint8ArrayWriter(), {
+            checkSignature: true,
+          });
+          assertEquals(audio(bytes), audio(await Deno.readFile(fixture)));
+        }
+        await result.close();
+      }
+    }
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});

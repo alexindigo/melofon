@@ -1,6 +1,7 @@
 import { convertedMp3Body, openId3v23Mp3 } from './id3v23.ts';
 import { ownResponseBody, ResponseBodyCleanupError } from './response-body.ts';
-import type { ZipService } from './zip.ts';
+import type { SongPath } from './song-file.ts';
+import { openZipEntry, type ZipService } from './zip.ts';
 
 const MAX_UINT16 = 0xffff;
 const MAX_UINT32 = 0xffffffffn;
@@ -188,6 +189,7 @@ async function* archiveChunks(
   entries: Parameters<ZipService['stream']>[0],
   signal: AbortSignal,
   id3v23?: boolean,
+  songPath?: SongPath,
 ) {
   const centralDirectory: Uint8Array[] = [];
   const date = new Date();
@@ -195,11 +197,12 @@ async function* archiveChunks(
   for (const entry of entries) {
     signal.throwIfAborted();
     const name = encoder.encode(entry.name);
-    const { body, size: expectedSize } = await openEntry(
-      entry.path,
+    const { body, size: expectedSize } = (await openZipEntry(
+      entry,
+      songPath,
+      (path) => openEntry(path, signal, id3v23),
       signal,
-      id3v23,
-    );
+    ))!;
     const closeOnAbort = function closeOnAbort() {
       // Start cleanup even if this iterator is suspended at a yield.
       // The finally below joins the same cleanup and propagates its errors.
@@ -248,14 +251,15 @@ async function* archiveChunks(
   );
 }
 
-export const createZipStream: ZipService['stream'] = function createZipStream(
-  entries,
-  options,
-) {
+export function createZipStream(
+  entries: Parameters<ZipService['stream']>[0],
+  options?: Parameters<ZipService['stream']>[1],
+  songPath?: SongPath,
+): ReturnType<ZipService['stream']> {
   const requestSignal = options?.signal;
   const cancellation = new AbortController();
   const { signal } = cancellation;
-  const chunks = archiveChunks(entries, signal, options?.id3v23);
+  const chunks = archiveChunks(entries, signal, options?.id3v23, songPath);
   const completion = Promise.withResolvers<void>();
   void completion.promise.catch(() => {});
   let output: ReadableStreamDefaultController<Uint8Array>;
@@ -307,4 +311,4 @@ export const createZipStream: ZipService['stream'] = function createZipStream(
     cancel,
   }, { highWaterMark: 1 });
   return { stream, completion: completion.promise };
-};
+}

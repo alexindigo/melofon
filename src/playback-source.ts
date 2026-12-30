@@ -12,6 +12,7 @@ import type { createRadioSource } from './radio-source.ts';
 import type { State } from './state.ts';
 import type { SourceOutcome } from './player.ts';
 import type { createRadio } from './radio.ts';
+import { openSong, type SongPath } from './song-file.ts';
 import { createOperationScope } from './operations.ts';
 import { createReleaseSet, releaseOrThrow } from './releases.ts';
 
@@ -284,6 +285,8 @@ export function createPlaybackSource(deps: {
   state?: Pick<State, 'declare' | 'getTyped'>;
   /** Leases an episode's current downloaded copy; null when there is none. */
   acquireEpisode?(id: string): Promise<EpisodeLease | null>;
+  /** Where a song's file is now. A queue entry can remember an earlier place. */
+  songPath?: SongPath;
 }) {
   const limits = {
     prepareBytes: {
@@ -460,15 +463,22 @@ export function createPlaybackSource(deps: {
           finite: true,
           acquire: async (signal, startFrame) => {
             // Every open leases again: a new download moves an episode's file.
-            const file = facts.kind === 'song'
-              ? { path: facts.song.path }
-              : await acquireEpisode(reference);
-            return file && await decodeFile(deps.media, file, {
+            const from = {
               signal,
               ...(options.startFrame === undefined
                 ? { startMs: options.startMs ?? 0 }
                 : { startFrame }),
-            });
+            };
+            if (facts.kind === 'song') {
+              return await openSong(
+                deps.songPath,
+                facts.song,
+                (path) => decodeFile(deps.media, { path }, from),
+                signal,
+              );
+            }
+            const file = await acquireEpisode(reference);
+            return file && await decodeFile(deps.media, file, from);
           },
           close: () => Promise.resolve(),
           failureReason: () => 'decode-error',

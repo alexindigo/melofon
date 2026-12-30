@@ -317,12 +317,19 @@ export async function zipEntriesFor(
   context: HatContext,
   id: string,
 ): Promise<
-  { entries: { name: string; path: string }[]; filename: string } | null
+  {
+    entries: { name: string; path: string; songId: string }[];
+    filename: string;
+  } | null
 > {
   const sanitize = (name: string) =>
     name.replaceAll('"', '').replaceAll(/[/\\]/g, '_');
   const entriesOf = (songs: SongRow[]) =>
-    songs.map((song) => ({ name: relativePathOf(song), path: song.path }));
+    songs.map((song) => ({
+      name: relativePathOf(song),
+      path: song.path,
+      songId: song.id,
+    }));
 
   const album = await context.app.library.getAlbum(id);
   if (album !== null) {

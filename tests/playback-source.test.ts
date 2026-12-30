@@ -4,6 +4,7 @@ import { createNetwork } from '../src/lookups/net.ts';
 import { createRadioSource } from '../src/radio-source.ts';
 import { createPlaybackSource } from '../src/playback-source.ts';
 import { catalogMedia, createQueueResolver } from '../src/queue-source.ts';
+import type { SongRow } from '../src/library.ts';
 import { httpRadio, icyBlock, type RadioReply } from './helpers/http-radio.ts';
 import { until } from './helpers/speaker-consumer.ts';
 import { fixturePcm } from './helpers/decoded-pcm.ts';
@@ -417,4 +418,25 @@ Deno.test('an episode read leases the current copy per open and releases it afte
   copy = null;
   assertEquals(await open(), null);
   assertEquals(taken(), ['lease e']);
+});
+
+Deno.test('a queued song that got another name plays from there', async () => {
+  const decoded: string[] = [];
+  const sources = createPlaybackSource({
+    media: {
+      decodePcm(path) {
+        decoded.push(path);
+        if (path !== 'second.wav') return Promise.reject(new Error('missing'));
+        return Promise.resolve(fixturePcm((async function* () {
+          yield new Uint8Array(8);
+        })()));
+      },
+      decodeInputPcm: () => Promise.reject(new Error('expected a file read')),
+    },
+    songPath: (id) => Promise.resolve(id === 's' ? 'second.wav' : null),
+  });
+  const queued = catalogMedia({ id: 's', path: 'queued.wav' } as SongRow);
+  const pcm = await sources.open(queued, { signal: signal() });
+  assertEquals((await collect(pcm)).length, 8);
+  assertEquals(decoded, ['queued.wav', 'second.wav']);
 });
