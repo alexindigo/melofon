@@ -419,3 +419,77 @@ apiTest(
     assertEquals((await settled(t, proposal.id)).state, 'rejected');
   },
 );
+
+apiTest(
+  'API file names: a dismissed or undone suggestion can be accepted after all',
+  async (t) => {
+    await t.song('In/a.mp3');
+    const [{ id }] = await suggested(t, 1);
+    const before = await tree(t.root);
+    const act = (action: string) =>
+      t.call(`${proposalsPath}/${id}/${action}`, 'POST');
+    assertEquals((await act('reject')).proposal.state, 'rejected');
+    // Lyrics that came since are no new question, but they go along.
+    await t.file('In/a.lrc');
+    await t.tidyFiles.names.refresh();
+    assertEquals(await t.proposals(), []);
+    const accepted = await act('accept');
+    assertEquals(accepted.status, 200);
+    const moved = await settled(t, id);
+    assertEquals([moved.state, moved.publication!.state], ['accepted', 'none']);
+    assertEquals(Object.keys((await tree(t.root)).files).sort(), [
+      'Mira/Tide (2011)/01 One.lrc',
+      'Mira/Tide (2011)/01 One.mp3',
+    ]);
+
+    await act('revert');
+    const undone = await settled(t, id);
+    assertEquals([undone.state, undone.details.isUndone], ['rejected', true]);
+    await t.scan.run();
+    await t.tidyFiles.names.refresh();
+    assertEquals((await one(t, id)).details.isUndone, true);
+    assertEquals((await act('accept')).status, 200);
+    const again = await settled(t, id);
+    assertEquals([again.state, again.details.isUndone], [
+      'accepted',
+      undefined,
+    ]);
+    assertEquals((await act('accept')).code, 'proposal_changed');
+
+    // Refused after all: it stays dismissed, with the reason.
+    await act('revert');
+    await settled(t, id);
+    await t.file('Mira/Tide (2011)/01 One.mp3');
+    assertEquals((await act('accept')).status, 200);
+    const refused = await settled(t, id);
+    assertEquals([refused.state, refused.publication!.error!.code], [
+      'rejected',
+      'suggestion_changed',
+    ]);
+    assertEquals(
+      (await tree(t.root)).files['In/a.mp3'],
+      before.files['In/a.mp3'],
+    );
+  },
+);
+
+apiTest(
+  'API file names: Stop leaves a dismissed suggestion dismissed',
+  async (t) => {
+    await t.song('In/a.mp3');
+    const [{ id }] = await suggested(t, 1);
+    await t.call(`${proposalsPath}/${id}/reject`, 'POST');
+    const held = Promise.withResolvers<void>();
+    const scanning = t.tidyFiles.relocations.scans.run(() => held.promise);
+    await t.call(`${proposalsPath}/${id}/accept`, 'POST');
+    // A look at the library meanwhile does not offer the album anew.
+    await t.tidyFiles.names.refresh();
+    assertEquals(await t.proposals(), []);
+    assertEquals((await one(t, id)).publication!.state, 'pending');
+    await t.call('/api/v1/admin/moves/stop', 'POST');
+    held.resolve();
+    await scanning;
+    const { state, publication } = await one(t, id);
+    assertEquals([state, publication!.state], ['rejected', 'none']);
+  },
+);

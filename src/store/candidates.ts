@@ -256,6 +256,9 @@ async function relocationStatuses(
   return status;
 }
 
+/** Names can be accepted in these states: also after they were dismissed. */
+const undecided: CandidateState[] = ['open', 'rejected'];
+
 /** A move that ended decides the suggestion it came from. One that was refused
  * leaves it as it was. */
 export async function decideNamesIn(
@@ -268,11 +271,9 @@ export async function decideNamesIn(
   await q.run(
     `UPDATE candidates SET state = ${
       esc(reached === 'new' ? 'accepted' : 'rejected')
-    }, decided_at = now()${
-      reached === 'old'
-        ? `, details = json_merge_patch(details, '{"isUndone":true}')`
-        : ''
-    } WHERE id = ${esc(id)} AND kind = 'path'`,
+    }, decided_at = now()${`, details = json_merge_patch(details, '{"isUndone":${
+      reached === 'old' ? true : null
+    }}')`} WHERE id = ${esc(id)} AND kind = 'path'`,
   );
 }
 
@@ -969,7 +970,8 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
       );
     },
     /** The suggested names of a library's albums as they are now. A dismissed
-     * one stays dismissed, and one that is being decided stays as it is. */
+     * one stays dismissed, but says what a yes after all would do. One that is
+     * being decided stays as it is. */
     reconcileNames(
       libraryId: string,
       suggestions: readonly CandidateInput[],
@@ -985,7 +987,9 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
         const wanted = new Map(suggestions.map((s) => [s.entityId, s]));
         const changed: string[] = [];
         for (const row of known) {
-          if (row.state !== 'open' || unknown.has(row.entityId)) continue;
+          if (
+            !undecided.includes(row.state) || unknown.has(row.entityId)
+          ) continue;
           if (moving.get(row.id)?.state === 'pending') {
             wanted.delete(row.entityId);
             continue;
@@ -993,26 +997,21 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
           const now = wanted.get(row.entityId);
           if (now?.imageHash === row.imageHash) {
             wanted.delete(row.entityId);
-            if (isDeepStrictEqual(now.details, row.details)) continue;
+            const details = row.details.isUndone
+              ? { ...now.details, isUndone: true }
+              : now.details;
+            if (isDeepStrictEqual(details, row.details)) continue;
             await q.run(
               `UPDATE candidates SET details = ${
-                esc(JSON.stringify(now.details))
+                esc(JSON.stringify(details))
               }, origin = ${esc(now.origin)} WHERE id = ${esc(row.id)}`,
             );
-          } else {
+          } else if (row.state === 'open') {
             await q.run(`DELETE FROM candidates WHERE id = ${esc(row.id)}`);
-          }
+          } else continue;
           changed.push(row.id);
         }
-        const dismissed = new Set(
-          known.filter(({ state }) => state === 'rejected').map((row) =>
-            JSON.stringify([row.entityId, row.imageHash])
-          ),
-        );
         for (const now of wanted.values()) {
-          if (dismissed.has(JSON.stringify([now.entityId, now.imageHash]))) {
-            continue;
-          }
           changed.push(await insertCandidate(q, now));
         }
         return changed;
@@ -1030,9 +1029,10 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
         if (now.publication.state === 'pending') {
           throw new PublicationPendingError();
         }
-        if (current.state !== 'open' || !isDeepStrictEqual(current, expected)) {
-          throw new ProposalChangedError();
-        }
+        if (
+          !undecided.includes(current.state) ||
+          !isDeepStrictEqual(current, expected)
+        ) throw new ProposalChangedError();
         await addRelocationIn(q, relocation);
         return (await withPublication(q, [current]))[0];
       });

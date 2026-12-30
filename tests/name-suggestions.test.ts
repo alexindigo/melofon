@@ -464,3 +464,25 @@ namesTest(
     assertEquals(await move(), ['new', undefined]);
   },
 );
+
+namesTest(
+  'a dismissed suggestion keeps its list up to date, for whoever wants it after all',
+  async (t) => {
+    await t.song('In/a.mp3');
+    await t.scan();
+    const { In } = await t.suggested();
+    await t.store.candidates.reject(In.id);
+    await t.file('In/a.lrc');
+    assertEquals(await t.suggested(), {});
+    const now = (await t.store.candidates.byId(In.id))!;
+    assertEquals(now.state, 'rejected');
+    assertEquals(Object.keys(pairs(now.details.names as NameDetails)), [
+      'In/a.mp3',
+      'In/a.lrc',
+    ]);
+    // Other names are another suggestion. This one stays what it was.
+    await t.names.change(t.library.id, { template: '{album}/{title}' });
+    await t.suggested();
+    assertEquals(await t.store.candidates.byId(In.id), now);
+  },
+);

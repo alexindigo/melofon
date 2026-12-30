@@ -170,6 +170,10 @@ for (let seed = from; seed <= to; seed++) {
           await answer(`${proposalsPath}/${pick(moved)}/revert`);
         }
       },
+      async 'after all'() {
+        const put = wantedNames(await t.proposals('state=rejected'));
+        if (put.length) await answer(`${proposalsPath}/${pick(put)}/accept`);
+      },
       async dismiss() {
         const open = wantedNames(await t.proposals());
         if (open.length) await answer(`${proposalsPath}/${pick(open)}/reject`);

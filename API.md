@@ -2924,7 +2924,8 @@ type FileMoves = {
 `doneCount` of `albumCount` albums came to an end since there was last nothing to
 move; both are 0 when nothing is left. `scan` means the next album starts by
 itself when the scan ends. `interrupted` means an earlier move could not be
-finished yet, for example because its disk is away; it is tried again.
+finished yet, for example because its disk is away; it is tried again. Every
+change is announced with `proposals`.
 
 #### `POST /api/v1/admin/moves/stop`
 
@@ -3450,12 +3451,13 @@ accepting then takes `isOtherAccessAllowed`.
 
 Nothing is suggested that would be refused, for example when a name is taken, the
 library is read-only, or its disk has no hard links. A rejected suggestion stays
-rejected until the new names are others. The files move in the background, one
-album after the other and never during a scan; `publication` is `pending` until
-then. Songs keep their IDs, plays, ratings and places in playlists. No file is
-ever replaced. When a move is refused, the proposal is open again, its files are
-where they were, and `publication.error` says why. `details.isUndone` is `true`
-on a proposal whose files were moved back.
+rejected until the new names are others, and can still be accepted, also after an
+undo. The files move in the background, one album after the other and never
+during a scan; `publication` is `pending` until then. Songs keep their IDs,
+plays, ratings and places in playlists. No file is ever replaced. When a move is
+refused, the proposal keeps its state, its files are where they were, and
+`publication.error` says why. `details.isUndone` is `true` on a proposal whose
+files were moved back.
 
 #### `GET /api/v1/admin/proposals`
 
