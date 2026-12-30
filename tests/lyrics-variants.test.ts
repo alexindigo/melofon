@@ -8,14 +8,20 @@ import {
 import { Buffer } from 'node:buffer';
 import {
   createLyrics,
+  differingPlaces,
   embeddedLyrics,
+  fitTogether,
   lyricsCollectionHash,
   type LyricsEntry,
   lyricsHash,
+  lyricsPlaces,
   lyricsSidecarPath,
   lyricsSidecars,
+  type LyricsSource,
   lyricsTagValue,
   lyricsVariantHash,
+  lyricsVersions,
+  lyricsWords,
   managedLyricsSidecarHash,
   normalizeLyricsProposal,
   parseLyrics,
@@ -23,6 +29,7 @@ import {
   readLyricsSidecar,
   sameLyricsVariants,
   selectLyricsEntries,
+  serializedBytes,
   serializeLyrics,
   uniqueLyricsEntries,
 } from '../src/lyrics.ts';
@@ -453,4 +460,144 @@ Deno.test('lyrics generated SYLT pairs only with its matching USLT; legacy alter
     ['melofon-v1:0', 'melofon-v1:1'],
   );
   assertThrows(() => tagLyricsVariants([]));
+});
+
+const source = (
+  origin: string,
+  text: string,
+  more: Partial<LyricsSource> = {},
+): LyricsSource => ({
+  origin,
+  entry: {
+    language: 'xxx',
+    synced: false,
+    lines: text.split('|').map((text) => ({ text })),
+  },
+  ...more,
+});
+
+Deno.test('lyrics words ignore timing, language and line breaks, and nothing else', () => {
+  assertEquals(lyricsWords(timed), lyricsWords(plain));
+  const { entry } = source('a', 'One  two||three |');
+  assertEquals(lyricsWords(entry), 'One two three');
+  assertEquals(
+    lyricsWords(source('a', 'One|two three').entry),
+    'One two three',
+  );
+  assertEquals(
+    lyricsWords(source('a', 'Cafe\u0301').entry),
+    lyricsWords(source('a', 'Caf\u00e9').entry),
+  );
+  assertNotEquals(
+    lyricsWords(source('a', 'one two three').entry),
+    lyricsWords(entry),
+  );
+});
+
+Deno.test('lyrics places come in the order in which they are shown', () => {
+  const loose = source('song.lrc', 'loose');
+  const other = source('song.txt', 'other');
+  const own = ['one', 'two'].map((text) =>
+    source(`song.lyrics-${text}.txt`, text, { managed: true })
+  );
+  const embedded = ['one', 'two'].map((text) => source('embedded', text));
+  assertEquals(lyricsPlaces([]), []);
+  assertEquals(lyricsPlaces([loose, own[0], other, own[1]]), [
+    own,
+    [loose],
+    [other],
+  ]);
+  assertEquals(lyricsPlaces([...embedded, loose, ...own]), [
+    embedded,
+    own,
+    [loose],
+  ]);
+});
+
+Deno.test('lyrics places differ only where one says what is not shown', () => {
+  const place = (name: string, ...texts: string[]) =>
+    texts.map((text) => source(name, text));
+  const differing = (...places: LyricsSource[][]) =>
+    differingPlaces(places).map((place) => place[0].origin);
+  assertEquals(differing(), []);
+  assertEquals(differing(place('a', 'one', 'two')), []);
+  // Equal, a part, and the same with other line breaks.
+  assertEquals(
+    differing(place('a', 'one', 'two'), place('b', 'two', 'one')),
+    [],
+  );
+  assertEquals(
+    differing(place('a', 'one', 'two', 'three'), place('b', 'three', 'one')),
+    [],
+  );
+  assertEquals(differing(place('a', 'one|two'), place('b', 'one||two')), []);
+  // Something else, beside a repetition of either of them.
+  assertEquals(
+    differing(place('a', 'one', 'two'), place('b', 'one'), place('c', 'new')),
+    ['a', 'c'],
+  );
+  assertEquals(
+    differing(place('a', 'one'), place('b', 'new'), place('c', 'new')),
+    ['a', 'c'],
+  );
+  // More than what is shown.
+  assertEquals(differing(place('a', 'one'), place('b', 'one', 'two')), ['b']);
+});
+
+Deno.test('lyrics of one place become one version that can be chosen', async () => {
+  const one = source('embedded', 'one');
+  const two = source('embedded', 'two');
+  const details = async (place: LyricsSource[], maxBytes = 10000) =>
+    (await lyricsVersions(place, maxBytes)).map(({ details }) =>
+      details!.lyrics
+    );
+  assertEquals(await lyricsVersions([one], 10000), [{
+    imageHash: await lyricsHash(one.entry),
+    details: { lyrics: one },
+  }]);
+  // Several forms of the same words stay one text, as it was always stored.
+  const again = source('embedded', 'one', { native: 'another tag' });
+  assertEquals(await details([one, again]), [again]);
+  const together = { origin: 'embedded', entries: [one.entry, two.entry] };
+  assertEquals(await details([one, two, one]), [together]);
+  const [both] = await lyricsVersions([one, two], 10000);
+  assertEquals(
+    await normalizeLyricsProposal({
+      source: 'local',
+      imageHash: both.imageHash,
+      details: both.details!,
+    }, 10000),
+    [one.entry, two.entry],
+  );
+  // A text which nobody could choose doesn't spoil the others.
+  const empty = source('embedded', ' ');
+  assertEquals(await details([one, two, empty]), [together]);
+  assertEquals(await details([one, empty]), [one]);
+  assertEquals(await details([empty]), [empty]);
+  // The longest which can be proposed together, and one byte less.
+  const size = new TextEncoder().encode(
+    JSON.stringify({ entries: together.entries }),
+  ).length;
+  assertEquals(await details([one, two], size), [together]);
+  assertEquals(await details([one, two], size - 1), [one, two]);
+});
+
+Deno.test('lyrics fit together when the proposal and the song can take them', () => {
+  const entries = [plain, timed];
+  const proposed = new TextEncoder().encode(JSON.stringify({ entries })).length;
+  assertEquals(
+    serializedBytes(entries),
+    '[lang:eng]\nSame words[lang:eng]\n[00:01.000]Same words'.length,
+  );
+  assert(fitTogether(entries, proposed));
+  assert(!fitTogether(entries, proposed - 1));
+  // Rich facts take up more in the song than in the proposal.
+  const written = serializedBytes([rich]);
+  assert(
+    written > new TextEncoder().encode(
+      JSON.stringify({ entries: [rich] }),
+    ).length,
+  );
+  assert(fitTogether([rich], written));
+  assert(!fitTogether([rich], written - 1));
 });

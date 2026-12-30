@@ -57,6 +57,7 @@ import {
   readLyricsSidecar,
   sameLyricsVariants,
   selectLyricsEntries,
+  serializedBytes,
   serializeLyrics,
 } from './lyrics.ts';
 import type { ScanService } from './scan.ts';
@@ -346,13 +347,9 @@ export async function materializeLyrics(
   const limit = await createLyrics(store).maxBytes();
   const proposal = await normalizeLyricsProposal(candidate, limit);
   const entries = selectLyricsEntries(proposal, indexes);
-  if (
-    entries.reduce(
-      (sum, entry) =>
-        sum + new TextEncoder().encode(serializeLyrics(entry)).length,
-      0,
-    ) > limit
-  ) throw new Error('Chosen lyrics exceed lyrics.maxBytes');
+  if (serializedBytes(entries) > limit) {
+    throw new Error('Chosen lyrics exceed lyrics.maxBytes');
+  }
   await inLibrary(song.path, library.path);
   await access(library.path, constants.W_OK);
   await access(dirname(song.path), constants.W_OK);
@@ -619,7 +616,13 @@ async function unifyLyrics(
       }
     }
     signal.throwIfAborted();
-    await store.candidates.finishLyricsSelection(candidate);
+    await store.candidates.finishLyricsSelection(
+      candidate,
+      await Promise.all(entries.map(async (entry) => ({
+        imageHash: await lyricsHash(entry),
+        entry,
+      }))),
+    );
   } catch (error) {
     const errors = await restoreFiles();
     if (errors.length) {

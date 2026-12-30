@@ -57,6 +57,21 @@ const KNOWN = new Set([
   'proposals',
 ]);
 
+/** The proposals which one piece of work changed: told once, when it ends, also
+ * when it fails halfway. */
+export function proposalNews(notify?: Pick<Notify, 'emit'>) {
+  const changed = new Set<string>();
+  return {
+    add(ids: readonly string[]) {
+      for (const id of ids) changed.add(id);
+    },
+    [Symbol.dispose]() {
+      if (!changed.size) return;
+      notify?.emit(['proposals'], { proposals: [...changed] }, 'admins');
+    },
+  };
+}
+
 export function createNotify(
   log: Log = scopedLog('notify'),
 ): Notify & { readonly bootId: string } {
