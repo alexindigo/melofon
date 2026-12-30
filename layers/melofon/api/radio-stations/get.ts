@@ -12,7 +12,7 @@ export default async function (request: HatRequest, context: HatContext) {
     query,
   ], {
     radioStations: await Promise.all(
-      page.rows.map(browseArtwork(context).station),
+      page.rows.map(browseArtwork(context, { stations: page.rows }).station),
     ),
     ...query,
     total: page.total,

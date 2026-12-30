@@ -12,6 +12,9 @@ import { createArtworkFactsHost } from './facts-host.ts';
 const PAGE = 25;
 /** Items taken from the store at once. */
 const TOGETHER = 200;
+/** Pictures which a list may have left out are announced in groups, since every
+ * announcement makes the apps read their lists again. */
+const ANNOUNCED = 20;
 /** What could not be read or computed is tried again after a day. */
 const RETRY_AFTER_MS = 86400000;
 /** Raise it when previews are computed in another way, together with the
@@ -26,12 +29,15 @@ const SETTINGS = [
   'radioTileCharacters',
 ].map((name) => `artwork.${name}`);
 const NAMED = ['playlists', 'radioStations', 'podcasts'];
+/** These alone tell that a picture is ready. Changes come with `library`. */
+const READY = ['playlists', 'radioStations'];
 
 /** Whether after this change a picture may be missing. */
 export function concernsArtwork(
   types: readonly string[],
   keys: Record<string, string[]> | undefined,
 ): boolean {
+  if (types.every((type) => READY.includes(type))) return false;
   return types.includes('database') || types.includes('proposals') ||
     types.includes('settings') &&
       SETTINGS.some((name) => keys?.settings?.includes(name) ?? true) ||
@@ -81,6 +87,8 @@ export function createArtworkBackground(options: {
   log?: Log;
   workerUrl?: URL;
   onComputing?: () => void;
+  /** Announces the pictures of these playlists to everybody who sees them. */
+  pictured?: (playlists: readonly string[]) => Promise<void>;
 }) {
   const { artwork, store, state } = options;
   const clock = options.clock ?? systemClock;
@@ -96,6 +104,8 @@ export function createArtworkBackground(options: {
   let again = false;
   /** Failures may be tried again, as after every start. */
   let retry = false;
+  /** Drawn and previewed, but not announced yet. */
+  const ready = { playlist: new Set<string>(), radio: new Set<string>() };
   let scanning = false;
   /** The settings, and which of their changes they were read after. */
   let rules: { values: string; after: number } | undefined;
@@ -140,6 +150,22 @@ export function createArtworkBackground(options: {
     }
   }
 
+  /** Playlists and stations are drawn. A list which was read before shows them
+   * without a picture. */
+  async function announce(): Promise<void> {
+    const [playlists, radioStations] = [ready.playlist, ready.radio].map(
+      (ids) => {
+        const taken = [...ids];
+        ids.clear();
+        return taken;
+      },
+    );
+    if (radioStations.length) {
+      options.notify.emit(['radioStations'], { radioStations }, 'all');
+    }
+    if (playlists.length) await options.pictured?.(playlists).catch(failed);
+  }
+
   /** Looks at a page. Returns the items which are not finished. Only those are
    * for whose described picture a preview is stored, or which certainly have no
    * picture: everything of them could be read. One which cannot be described
@@ -154,9 +180,11 @@ export function createArtworkBackground(options: {
     try {
       const username = page[0].username ?? undefined;
       const uncertain = new Set<unknown>();
+      const drawn = new Set<unknown>();
       const described = await artwork.describePage(page, {
         username,
         uncertain: (ref) => uncertain.add(ref),
+        drawn: (ref) => drawn.add(ref),
       });
       const wanted = described.map((item) =>
         item.kind === 'image' && !item.descriptor.thumbHash
@@ -174,6 +202,13 @@ export function createArtworkBackground(options: {
         (error) => (failed(error), false),
       );
       for (const hash of previews.keys()) stored.set(hash, saved);
+      for (const [i, ref] of page.entries()) {
+        const { kind, id } = ref;
+        if (kind !== 'playlist' && kind !== 'radio') continue;
+        if (drawn.has(ref) || wanted[i] !== null && stored.get(wanted[i]!)) {
+          ready[kind].add(id);
+        }
+      }
       return page.filter((ref, i) =>
         uncertain.has(ref) || wanted[i] !== null && !stored.get(wanted[i]!)
       );
@@ -182,6 +217,7 @@ export function createArtworkBackground(options: {
         failed(error);
         return page;
       }
+      if (closed) return page;
       const unfinished: ArtworkReference[] = [];
       for (const ref of page) unfinished.push(...await look([ref], stored));
       return unfinished;
@@ -211,28 +247,35 @@ export function createArtworkBackground(options: {
         await store.artworkLooks.waitFor(away);
       }
       const stored = new Map<string, boolean>();
-      for (;;) {
-        const { refs, upTo } = await store.artworkLooks.due(
-          clock.now(),
-          TOGETHER,
-        );
-        for (const page of artworkPages(refs)) {
-          if (closed || scanning) return;
-          const unfinished = await look(page, stored);
-          // Under another setting it may have been another picture.
-          if (closed || changes !== after) return;
-          if (unfinished.length) {
-            const now = await awayLibraries();
-            if (now.join() !== away.join()) {
-              await store.artworkLooks.waitFor(away = now);
+      try {
+        for (;;) {
+          const { refs, upTo } = await store.artworkLooks.due(
+            clock.now(),
+            TOGETHER,
+          );
+          for (const page of artworkPages(refs)) {
+            if (closed || scanning) return;
+            const unfinished = await look(page, stored);
+            // Under another setting it may have been another picture.
+            if (closed || changes !== after) return;
+            if (unfinished.length) {
+              const now = await awayLibraries();
+              if (now.join() !== away.join()) {
+                await store.artworkLooks.waitFor(away = now);
+              }
+            }
+            await store.artworkLooks.finish(page, upTo, unfinished, {
+              notBeforeMs: clock.now() + RETRY_AFTER_MS,
+              library: away[0] ?? null,
+            });
+            if (ready.playlist.size + ready.radio.size >= ANNOUNCED) {
+              await announce();
             }
           }
-          await store.artworkLooks.finish(page, upTo, unfinished, {
-            notBeforeMs: clock.now() + RETRY_AFTER_MS,
-            library: away[0] ?? null,
-          });
+          if (refs.length < TOGETHER) break;
         }
-        if (refs.length < TOGETHER) break;
+      } finally {
+        if (!closed) await announce();
       }
       open = await store.artworkLooks.open(clock.now());
     }

@@ -257,7 +257,7 @@ Deno.test('radio deletion publishes after durability and before failing file ret
     });
     assert(!('invalid' in row));
     // Initialize file ownership before installing an invalid persisted payload.
-    await radio.cover(row.id, 1024);
+    await radio.covers([row.id], 1024, () => Promise.resolve(null));
     f.events.length = 0;
     f.store.radio.delete = () => Promise.reject(new Error('Store unavailable'));
     await assertRejects(() => radio.delete(row.id));

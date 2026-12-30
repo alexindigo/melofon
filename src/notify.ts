@@ -41,6 +41,8 @@ const KNOWN = new Set([
   'settings',
   'libraries',
   'library',
+  'playlists',
+  'radioStations',
   'scan',
   'users',
   'me',

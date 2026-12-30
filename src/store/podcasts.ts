@@ -1,5 +1,6 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { type PageWindow, pageWindowSql } from './paging.ts';
+import { idSet } from './row-sets.ts';
 
 export type PodcastStatus =
   | 'new'
@@ -70,6 +71,18 @@ export function createPodcastsStore(engine: Engine) {
     channels: () =>
       engine.exclusive((q) => q.all<PodcastChannel>(`${CHANNEL} ORDER BY id`)),
     channel: (id: string) => engine.exclusive((q) => channel(q, id)),
+    /** Unknown podcasts have no entry. */
+    coverPaths(ids: readonly string[]): Promise<Map<string, string | null>> {
+      if (ids.length === 0) return Promise.resolve(new Map());
+      return engine.exclusive(async (q) =>
+        new Map(
+          (await q.all<{ id: string; path: string | null }>(
+            `SELECT id, image_path AS path FROM podcast_channels
+            WHERE id IN (${idSet(ids)})`,
+          )).map(({ id, path }) => [id, path]),
+        )
+      );
+    },
     add(feedUrl: string): Promise<PodcastChannel> {
       return atomic(engine, async (q) => {
         const existing = (await q.all<PodcastChannel>(

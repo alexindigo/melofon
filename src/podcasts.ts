@@ -633,16 +633,20 @@ export async function createPodcasts(
           : Math.round(row.duration * 1000),
       };
     },
+    /** The cover files of these podcasts. Unknown ones have no entry. */
+    coverPaths: store.podcasts.coverPaths,
+    /** `paths` were read before, for everything on a page. */
     async cover<T>(
       id: string,
       maxBytes: number,
       read: ReadArtworkSource<T>,
+      paths?: ReadonlyMap<string, string | null>,
     ) {
       if (!id.startsWith('podcast-')) return 'unknown' as const;
-      const row = await store.podcasts.channel(id);
-      return row
-        ? files.image(id, row.imagePath, maxBytes, read)
-        : 'unknown' as const;
+      const path = (paths ?? await store.podcasts.coverPaths([id])).get(id);
+      return path === undefined
+        ? 'unknown' as const
+        : files.image(id, path, maxBytes, read);
     },
     /** Lifecycle/test drain, including the scheduled work already enqueued. */
     idle: async () => {

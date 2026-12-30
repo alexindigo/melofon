@@ -43,13 +43,19 @@ export interface ArtworkReader<T extends DescribedImage> {
 /** Source facts for one reply, read in sets instead of one by one. */
 export interface ArtworkSourcePage {
   reader: ArtworkReader<DescribedImage>;
-  /** Looks these files up together. Others are looked up when they are read. */
-  know(kind: string, paths: readonly string[]): Promise<void>;
+  /** The images themselves, from the same facts. */
+  images: ArtworkReader<ArtworkImage & DescribedImage>;
+  /** Looks these files or generated images up together. Others are looked up
+   * when they are read. */
+  know(kind: string, names: readonly string[]): Promise<void>;
+  /** The description of a known generated image, if it was made for this
+   * stamp. */
+  generatedBefore(key: string, stamp: string): DescribedImage | null;
   /** Whether a known file had a picture when it was last read. */
   hasImage(kind: string, path: string): boolean;
-  /** Whether nothing certain is known about this file: it could not be read,
+  /** Whether nothing certain is known about this source: it could not be read,
    * or changed meanwhile. */
-  uncertain(kind: string, path: string): boolean;
+  uncertain(key: string): boolean;
   /** Keeps the facts of everything which was read for the first time. */
   save(): Promise<void>;
 }
@@ -209,35 +215,27 @@ export function createArtworkSources(
       reader(whole, maxBytes, undefined, undefined, uncertain),
     descriptions: (maxBytes: number, uncertain?: Uncertain) =>
       reader(described, maxBytes, undefined, undefined, uncertain),
-    /** The description of a generated image, if it was made for this stamp. */
-    async generatedBefore(
-      key: string,
-      stamp: string,
-    ): Promise<DescribedImage | null> {
-      const previous = await store?.get(key);
-      return previous?.signature === stamp && previous.facts
-        ? await described.known(previous.facts)
-        : null;
-    },
     page(maxBytes: number): ArtworkSourcePage {
       const known = new Map<string, ArtworkSource | null>();
       const files = new Map<string, Promise<DescribedImage | null>>();
       const fresh = new Map<string, KeyedArtworkSource>();
       const doubtful = new Set<string>();
-      const each = reader(
-        described,
-        maxBytes,
-        (key) => {
-          const source = known.get(key);
-          return source === undefined
-            ? store?.get(key)
-            : Promise.resolve(source);
-        },
-        (source) => void fresh.set(source.key, source),
-        (key) => {
-          doubtful.add(key);
-        },
-      );
+      const from = <T extends DescribedImage>(form: Form<T>) =>
+        reader(
+          form,
+          maxBytes,
+          (key) => {
+            const source = fresh.get(key) ?? known.get(key);
+            return source === undefined
+              ? store?.get(key)
+              : Promise.resolve(source);
+          },
+          (source) => void fresh.set(source.key, source),
+          (key) => {
+            doubtful.add(key);
+          },
+        );
+      const each = from(described);
       return {
         reader: {
           ...each,
@@ -249,13 +247,20 @@ export function createArtworkSources(
             return image;
           },
         },
-        async know(kind, paths) {
-          const keys = [...new Set(paths)].map((path) => `${kind}:${path}`);
+        images: from(whole),
+        generatedBefore(key, stamp) {
+          const source = known.get(key);
+          return source?.signature === stamp && source.facts
+            ? { format: source.facts.format, facts: source.facts }
+            : null;
+        },
+        async know(kind, names) {
+          const keys = [...new Set(names)].map((name) => `${kind}:${name}`);
           const rows = await store?.sources(keys);
           for (const key of keys) known.set(key, rows?.get(key) ?? null);
         },
         hasImage: (kind, path) => !!known.get(`${kind}:${path}`)?.facts,
-        uncertain: (kind, path) => doubtful.has(`${kind}:${path}`),
+        uncertain: (key) => doubtful.has(key),
         async save() {
           await store?.putAll([...fresh.values()]);
         },
