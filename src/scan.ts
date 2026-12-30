@@ -994,7 +994,7 @@ export async function scanLibrary(
     await store.candidates.reconcileLocal(
       'lyrics',
       'song',
-      await lyrics.withoutChosen(songs),
+      await lyrics.withoutDecided(songs),
       options.signal,
       news.add,
     );

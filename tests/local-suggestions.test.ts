@@ -7,6 +7,7 @@ import {
   lyricsSidecars,
   sameLyricsVariants,
 } from '../src/lyrics.ts';
+import { createState } from '../src/state.ts';
 import type { Candidate } from '../src/store/candidates.ts';
 import { suggestionTest } from './helpers/local-suggestions.ts';
 
@@ -209,7 +210,65 @@ suggestionTest('a dismissed set of languages stays dismissed', async (f) => {
   await createDecisions(f.store).reject(set.id);
   await f.scan();
   assertEquals((await f.suggested()).map(texts), [['Other words']]);
+  // Also in another order, with other line breaks, or only a part of it.
+  for (
+    const lyrics of [
+      ['deu\0Deutsche Worte', 'eng\0English words'],
+      ['eng\0[00:01.000]English\n[00:02.000]words', 'deu\0Deutsche Worte'],
+      ['deu\0Deutsche Worte'],
+    ]
+  ) {
+    await f.embed(...lyrics);
+    await f.scan();
+    assertEquals((await f.suggested()).map(texts), [['Other words']]);
+  }
+  await f.embed('eng\0New words', 'deu\0Deutsche Worte');
+  await f.scan();
+  assertEquals((await f.suggested()).map(texts), [
+    ['Other words'],
+    ['New words', 'Deutsche Worte'],
+  ]);
 });
+
+suggestionTest(
+  'languages which were dismissed one by one stay dismissed',
+  async (f) => {
+    // Earlier versions suggested each of them alone.
+    await f.write('song.txt', 'Other words');
+    for (const text of ['English words', 'Deutsche Worte']) {
+      await f.embed(`eng\0${text}`);
+      await f.scan();
+      const row = (await f.suggested()).find((row) => texts(row)[0] === text)!;
+      await createDecisions(f.store).reject(row.id);
+    }
+    await f.embed('eng\0English words', 'deu\0Deutsche Worte');
+    await f.scan();
+    assertEquals((await f.suggested()).map(texts), [['Other words']]);
+  },
+);
+
+suggestionTest(
+  'what is too long together is suggested text by text',
+  async (f) => {
+    const long = (word: string) => Array(400).fill(word).join('|');
+    const embedded = (word: string) => long(word).replaceAll('|', '\n');
+    // Short lines take up more in a proposal than in the song.
+    await f.embed(`eng\0${embedded('Word')}`, `deu\0${embedded('Wort')}`);
+    await f.write('song.txt', 'Other words');
+    await createState(f.store).set('lyrics.maxBytes', '9000');
+    await f.scan();
+    const rows = await f.suggested();
+    assertEquals(rows.map(texts), [
+      [long('Word')],
+      [long('Wort')],
+      ['Other words'],
+    ]);
+    await f.accept(rows[1].id);
+    assertEquals((await f.shown()).map((entry) => entry.lines[0].text), [
+      'Wort',
+    ]);
+  },
+);
 
 suggestionTest('one language of a file can be chosen alone', async (f) => {
   await f.embed('eng\0English words', 'deu\0Deutsche Worte');

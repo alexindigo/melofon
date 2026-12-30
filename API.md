@@ -3243,8 +3243,9 @@ Scans propose lyrics when a song's file and the files beside it say different
 things. Timing, language labels and line breaks alone make no difference. The
 texts of one place, such as several languages in the song, are one proposal with
 `details.lyrics.entries`. What only repeats a part of another place is not
-proposed, and neither is what was accepted last for this song, nor a part of it.
-What another program writes later is.
+proposed, and neither is what was accepted last for this song or was rejected, nor
+a part of it. What another program writes later is. `lyrics.maxBytes` limits a
+whole proposal; longer texts of one place are proposed one by one.
 
 A scan sends one `proposals` event when it ends, with the IDs of all proposals
 which it added, changed or withdrew, and none if there were no such changes.

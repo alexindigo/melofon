@@ -10,6 +10,7 @@ import {
   createLyrics,
   differingPlaces,
   embeddedLyrics,
+  fitTogether,
   lyricsCollectionHash,
   type LyricsEntry,
   lyricsHash,
@@ -19,7 +20,7 @@ import {
   type LyricsSource,
   lyricsTagValue,
   lyricsVariantHash,
-  lyricsVersion,
+  lyricsVersions,
   lyricsWords,
   managedLyricsSidecarHash,
   normalizeLyricsProposal,
@@ -28,6 +29,7 @@ import {
   readLyricsSidecar,
   sameLyricsVariants,
   selectLyricsEntries,
+  serializedBytes,
   serializeLyrics,
   uniqueLyricsEntries,
 } from '../src/lyrics.ts';
@@ -545,17 +547,20 @@ Deno.test('lyrics places differ only where one says what is not shown', () => {
 Deno.test('lyrics of one place become one version that can be chosen', async () => {
   const one = source('embedded', 'one');
   const two = source('embedded', 'two');
-  assertEquals(await lyricsVersion([one]), {
+  const details = async (place: LyricsSource[], maxBytes = 10000) =>
+    (await lyricsVersions(place, maxBytes)).map(({ details }) =>
+      details!.lyrics
+    );
+  assertEquals(await lyricsVersions([one], 10000), [{
     imageHash: await lyricsHash(one.entry),
     details: { lyrics: one },
-  });
+  }]);
   // Several forms of the same words stay one text, as it was always stored.
   const again = source('embedded', 'one', { native: 'another tag' });
-  assertEquals((await lyricsVersion([one, again])).details, { lyrics: again });
-  const both = await lyricsVersion([one, two, one]);
-  assertEquals(both.details, {
-    lyrics: { origin: 'embedded', entries: [one.entry, two.entry] },
-  });
+  assertEquals(await details([one, again]), [again]);
+  const together = { origin: 'embedded', entries: [one.entry, two.entry] };
+  assertEquals(await details([one, two, one]), [together]);
+  const [both] = await lyricsVersions([one, two], 10000);
   assertEquals(
     await normalizeLyricsProposal({
       source: 'local',
@@ -566,9 +571,33 @@ Deno.test('lyrics of one place become one version that can be chosen', async () 
   );
   // A text which nobody could choose doesn't spoil the others.
   const empty = source('embedded', ' ');
-  assertEquals((await lyricsVersion([one, two, empty])).details, {
-    lyrics: { origin: 'embedded', entries: [one.entry, two.entry] },
-  });
-  assertEquals((await lyricsVersion([one, empty])).details, { lyrics: one });
-  assertEquals((await lyricsVersion([empty])).details, { lyrics: empty });
+  assertEquals(await details([one, two, empty]), [together]);
+  assertEquals(await details([one, empty]), [one]);
+  assertEquals(await details([empty]), [empty]);
+  // The longest which can be proposed together, and one byte less.
+  const size = new TextEncoder().encode(
+    JSON.stringify({ entries: together.entries }),
+  ).length;
+  assertEquals(await details([one, two], size), [together]);
+  assertEquals(await details([one, two], size - 1), [one, two]);
+});
+
+Deno.test('lyrics fit together when the proposal and the song can take them', () => {
+  const entries = [plain, timed];
+  const proposed = new TextEncoder().encode(JSON.stringify({ entries })).length;
+  assertEquals(
+    serializedBytes(entries),
+    '[lang:eng]\nSame words[lang:eng]\n[00:01.000]Same words'.length,
+  );
+  assert(fitTogether(entries, proposed));
+  assert(!fitTogether(entries, proposed - 1));
+  // Rich facts take up more in the song than in the proposal.
+  const written = serializedBytes([rich]);
+  assert(
+    written > new TextEncoder().encode(
+      JSON.stringify({ entries: [rich] }),
+    ).length,
+  );
+  assert(fitTogether([rich], written));
+  assert(!fitTogether([rich], written - 1));
 });

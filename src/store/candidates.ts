@@ -791,9 +791,9 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
         );
       });
     },
-    /** What was chosen last for each of these songs, with the texts of it which
-     * the song had before. */
-    chosenLyrics(
+    /** What was decided for each of these songs: the last choice, with the texts
+     * of it which the song had before, and all local versions dismissed. */
+    decidedLyrics(
       songIds: readonly string[],
     ): Promise<Map<string, Candidate[]>> {
       if (songIds.length === 0) return Promise.resolve(new Map());
@@ -801,10 +801,12 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
         Map.groupBy(
           await read(
             q,
-            `WHERE entity_type = 'song' AND kind = 'lyrics' AND ${accepted}
+            `WHERE entity_type = 'song' AND kind = 'lyrics'
+            AND (${accepted} OR state = 'rejected' AND source = 'local')
             AND entity_id IN (${idSet(songIds)})
-            QUALIFY rank() OVER (PARTITION BY entity_id
-              ORDER BY decided_at DESC) = 1`,
+            QUALIFY state = 'rejected'
+              OR rank() OVER (PARTITION BY entity_id, state = 'rejected'
+                ORDER BY decided_at DESC) = 1`,
           ),
           (candidate) => candidate.entityId,
         )

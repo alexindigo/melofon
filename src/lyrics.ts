@@ -407,10 +407,25 @@ function lyricsOf(details: Candidate['details'] | undefined): LyricsEntry[] {
   return entries ?? (entry ? [entry] : []);
 }
 
-/** One place as a proposal: its text, or all of its different ones together. */
-export async function lyricsVersion(
+/** Whether these texts can be proposed and chosen together. */
+export function fitTogether(entries: LyricsEntry[], maxBytes: number): boolean {
+  return utf8(JSON.stringify({ entries })) <= maxBytes &&
+    serializedBytes(entries) <= maxBytes;
+}
+
+/** What the texts take up in the song. */
+export function serializedBytes(entries: LyricsEntry[]): number {
+  return entries.reduce((sum, entry) => sum + utf8(serializeLyrics(entry)), 0);
+}
+
+type LyricsVersion = Pick<LocalVersion, 'imageHash' | 'details'>;
+
+/** One place as a proposal: its text, or all of its different ones together. If
+ * they are too long for one choice, each is a proposal of its own. */
+export async function lyricsVersions(
   place: LyricsSource[],
-): Promise<Pick<LocalVersion, 'imageHash' | 'details'>> {
+  maxBytes: number,
+): Promise<LyricsVersion[]> {
   const usable = place.filter(({ entry }) => {
     try {
       return !!parseLyricsEntry(entry);
@@ -418,18 +433,26 @@ export async function lyricsVersion(
       return false; // Nobody could choose it.
     }
   });
-  if (new Set(usable.map(({ entry }) => lyricsWords(entry))).size > 1) {
+  // Several forms of the same words are one text, and the last of them counts.
+  const texts = new Map(
+    (usable.length ? usable : place.slice(-1)).map((source) => [
+      lyricsWords(source.entry),
+      source,
+    ]),
+  );
+  if (texts.size > 1) {
     const entries = uniqueLyricsEntries(usable.map(({ entry }) => entry));
-    return {
-      imageHash: await lyricsCollectionHash(entries),
-      details: { lyrics: { origin: place[0].origin, entries } },
-    };
+    if (fitTogether(entries, maxBytes)) {
+      return [{
+        imageHash: await lyricsCollectionHash(entries),
+        details: { lyrics: { origin: place[0].origin, entries } },
+      }];
+    }
   }
-  const source = usable.at(-1) ?? place.at(-1)!;
-  return {
+  return await Promise.all([...texts.values()].map(async (source) => ({
     imageHash: await lyricsHash(source.entry),
     details: { lyrics: source },
-  };
+  })));
 }
 
 /** Exact normalized identity is separate from the local words-only conflict key. */
@@ -894,26 +917,32 @@ export function createLyrics(
         !places.length ||
         !await acquire(library.path, () => libraryImagesWritable(library))
       ) return [];
-      return await Promise.all(places.map(async (place) => ({
-        ...await lyricsVersion(place),
-        imageExt: 'lyrics',
-        libraryId: library.id,
-        origin: place[0].origin === 'embedded'
-          ? songId
-          : place[0].origin.slice(library.path.length + 1),
-      })));
+      const limit = await maxBytes();
+      const versions = await Promise.all(
+        places.map(async (place) =>
+          (await lyricsVersions(place, limit)).map((version) => ({
+            ...version,
+            imageExt: 'lyrics',
+            libraryId: library.id,
+            origin: place[0].origin === 'embedded'
+              ? songId
+              : place[0].origin.slice(library.path.length + 1),
+          }))
+        ),
+      );
+      return versions.flat();
     },
-    /** What someone chose for a song is no suggestion any more, nor is a part of
-     * it, wherever it is found. */
-    async withoutChosen<T extends { id: string; versions: LocalVersion[] }>(
+    /** What someone chose or dismissed for a song is no suggestion any more, nor
+     * is a part of it, wherever and in whatever order it is found. */
+    async withoutDecided<T extends { id: string; versions: LocalVersion[] }>(
       songs: T[],
     ): Promise<T[]> {
-      const chosen = await store.candidates.chosenLyrics(
+      const decided = await store.candidates.decidedLyrics(
         songs.filter(({ versions }) => versions.length).map(({ id }) => id),
       );
       return songs.map((song) => {
         const words = new Set(
-          chosen.get(song.id)?.flatMap(({ details }) => lyricsOf(details))
+          decided.get(song.id)?.flatMap(({ details }) => lyricsOf(details))
             .map(lyricsWords),
         );
         return {
