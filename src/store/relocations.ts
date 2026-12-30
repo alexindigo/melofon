@@ -76,6 +76,8 @@ export type NewRelocation =
 
 interface Owners {
   moveFileIn(q: Queries, file: MovedCatalogFile): Promise<void>;
+  /** Songs whose files have moved, or have been brought back. */
+  lookAtMovedIn(q: Queries, songIds: readonly string[]): Promise<void>;
   /** The suggestion which a finished move came from. */
   decideNamesIn(q: Queries, id: string, wanted: Side, reached: Side): Promise<
     void
@@ -303,13 +305,18 @@ export function createRelocationsStore(engine: Engine, owners: Owners) {
       problem: RelocationProblem | null,
     ): Promise<void> {
       return atomic(engine, async (q) => {
-        const { wanted } = await required(q, id);
+        const { wanted, state, files } = await required(q, id);
         await q.run(
           `UPDATE relocations SET state = 'done', target = ${esc(side)},
             problem = ${text(problem)},
             changed_at = now() WHERE id = ${esc(id)}`,
         );
         await owners.decideNamesIn(q, id, wanted, side);
+        if (state !== 'moving') return;
+        await owners.lookAtMovedIn(
+          q,
+          [...new Set(files.flatMap(({ songId }) => songId ?? []))],
+        );
       });
     },
     /** Still unfinished: it is tried again before the next scan. */
