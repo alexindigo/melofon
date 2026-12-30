@@ -433,7 +433,10 @@ Deno.test('a queued song that got another name plays from there', async () => {
       },
       decodeInputPcm: () => Promise.reject(new Error('expected a file read')),
     },
-    songPath: (id) => Promise.resolve(id === 's' ? 'second.wav' : null),
+    songPlaces: {
+      renamed: (_id, path) => path,
+      songPath: (id) => Promise.resolve(id === 's' ? 'second.wav' : null),
+    },
   });
   const queued = catalogMedia({ id: 's', path: 'queued.wav' } as SongRow);
   const pcm = await sources.open(queued, { signal: signal() });

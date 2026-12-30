@@ -2,7 +2,7 @@
 // collection downloads stream; download.view uses the buffered archive.
 import { BlobWriter, Uint8ArrayReader, ZipWriter } from '@zip-js/zip-js';
 import { convertedMp3Body, openId3v23Mp3 } from './id3v23.ts';
-import { openSong, type SongPath } from './song-file.ts';
+import { openSong, type SongPlaces } from './song-file.ts';
 import { createZipStream } from './zip-stream.ts';
 
 export interface ZipEntry {
@@ -26,24 +26,27 @@ export interface ZipService {
 /** Opens an entry when its turn comes. */
 export function openZipEntry<T>(
   entry: ZipEntry,
-  songPath: SongPath | undefined,
+  songPlaces: SongPlaces | undefined,
   open: (path: string) => Promise<T | null>,
   signal?: AbortSignal,
 ): Promise<T | null> {
-  return entry.songId === undefined
-    ? open(entry.path)
-    : openSong(songPath, { id: entry.songId, path: entry.path }, open, signal);
+  return entry.songId === undefined ? open(entry.path) : openSong(
+    songPlaces,
+    { id: entry.songId, path: entry.path },
+    open,
+    signal,
+  );
 }
 
 async function addEntry(
   writer: ZipWriter<Blob>,
   entry: ZipEntry,
-  songPath?: SongPath,
+  songPlaces?: SongPlaces,
   id3v23?: boolean,
 ) {
   const opened = (await openZipEntry(
     entry,
-    songPath,
+    songPlaces,
     async (path) =>
       (id3v23 ? await openId3v23Mp3(path) : null) ?? await Deno.readFile(path),
   ))!;
@@ -61,13 +64,13 @@ async function addEntry(
   }
 }
 
-export function createZip(songPath?: SongPath): ZipService {
+export function createZip(songPlaces?: SongPlaces): ZipService {
   return {
-    stream: (entries, options) => createZipStream(entries, options, songPath),
+    stream: (entries, options) => createZipStream(entries, options, songPlaces),
     async archive(entries, options) {
       const writer = new ZipWriter(new BlobWriter('application/zip'));
       for (const entry of entries) {
-        await addEntry(writer, entry, songPath, options?.id3v23);
+        await addEntry(writer, entry, songPlaces, options?.id3v23);
       }
       return await writer.close();
     },

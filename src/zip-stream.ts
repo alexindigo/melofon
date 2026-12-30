@@ -1,6 +1,6 @@
 import { convertedMp3Body, openId3v23Mp3 } from './id3v23.ts';
 import { ownResponseBody, ResponseBodyCleanupError } from './response-body.ts';
-import type { SongPath } from './song-file.ts';
+import type { SongPlaces } from './song-file.ts';
 import { openZipEntry, type ZipService } from './zip.ts';
 
 const MAX_UINT16 = 0xffff;
@@ -189,7 +189,7 @@ async function* archiveChunks(
   entries: Parameters<ZipService['stream']>[0],
   signal: AbortSignal,
   id3v23?: boolean,
-  songPath?: SongPath,
+  songPlaces?: SongPlaces,
 ) {
   const centralDirectory: Uint8Array[] = [];
   const date = new Date();
@@ -199,7 +199,7 @@ async function* archiveChunks(
     const name = encoder.encode(entry.name);
     const { body, size: expectedSize } = (await openZipEntry(
       entry,
-      songPath,
+      songPlaces,
       (path) => openEntry(path, signal, id3v23),
       signal,
     ))!;
@@ -254,12 +254,12 @@ async function* archiveChunks(
 export function createZipStream(
   entries: Parameters<ZipService['stream']>[0],
   options?: Parameters<ZipService['stream']>[1],
-  songPath?: SongPath,
+  songPlaces?: SongPlaces,
 ): ReturnType<ZipService['stream']> {
   const requestSignal = options?.signal;
   const cancellation = new AbortController();
   const { signal } = cancellation;
-  const chunks = archiveChunks(entries, signal, options?.id3v23, songPath);
+  const chunks = archiveChunks(entries, signal, options?.id3v23, songPlaces);
   const completion = Promise.withResolvers<void>();
   void completion.promise.catch(() => {});
   let output: ReadableStreamDefaultController<Uint8Array>;

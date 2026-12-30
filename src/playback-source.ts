@@ -12,7 +12,7 @@ import type { createRadioSource } from './radio-source.ts';
 import type { State } from './state.ts';
 import type { SourceOutcome } from './player.ts';
 import type { createRadio } from './radio.ts';
-import { openSong, type SongPath } from './song-file.ts';
+import { openSong, type SongPlaces } from './song-file.ts';
 import { createOperationScope } from './operations.ts';
 import { createReleaseSet, releaseOrThrow } from './releases.ts';
 
@@ -286,7 +286,7 @@ export function createPlaybackSource(deps: {
   /** Leases an episode's current downloaded copy; null when there is none. */
   acquireEpisode?(id: string): Promise<EpisodeLease | null>;
   /** Where a song's file is now. A queue entry can remember an earlier place. */
-  songPath?: SongPath;
+  songPlaces?: SongPlaces;
 }) {
   const limits = {
     prepareBytes: {
@@ -471,7 +471,7 @@ export function createPlaybackSource(deps: {
             };
             if (facts.kind === 'song') {
               return await openSong(
-                deps.songPath,
+                deps.songPlaces,
                 facts.song,
                 (path) => decodeFile(deps.media, { path }, from),
                 signal,

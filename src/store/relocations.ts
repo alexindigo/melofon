@@ -1,0 +1,259 @@
+// Albums whose files get other names: what was planned, and on which side each
+// file is now. A song's row and its path in the catalog change together, so the
+// catalog always has a name that exists. The rows stay, since an undo has no
+// time limit.
+import { atomic, type Engine, esc, type Queries } from './engine.ts';
+import type { createCatalogStore } from './catalog.ts';
+import { rowSets } from './row-sets.ts';
+
+/** Before the move, or after it. */
+export type Side = 'old' | 'new';
+export const otherSide = (side: Side): Side => side === 'old' ? 'new' : 'old';
+
+export type MovedFileKind = 'song' | 'lyrics' | 'picture';
+/** Paths are relative to the library. */
+export interface MovedFile {
+  kind: MovedFileKind;
+  songId: string | null;
+  old: string;
+  new: string;
+  /** Where the file is, as far as the catalog and everybody else know. */
+  side: Side;
+}
+/** Owner, group and permissions of a folder. */
+export interface FolderAccess {
+  uid: number;
+  gid: number;
+  mode: number;
+}
+export interface MovedFolder {
+  path: string;
+  access: FolderAccess;
+}
+/** The folders which exist on one side only. Each is made when files go to its
+ * side, and removed when they leave it, if nothing else is in it. */
+export type MovedFolders = Record<Side, MovedFolder[]>;
+
+export type RelocationProblemCode =
+  | 'library_unavailable'
+  | 'library_read_only'
+  | 'file_changed'
+  | 'file_missing'
+  | 'file_exists'
+  | 'links_unsupported'
+  | 'folder_access'
+  | 'failed';
+export interface RelocationProblem {
+  code: RelocationProblemCode;
+  path: string | null;
+}
+
+export interface Relocation {
+  id: string;
+  albumId: string;
+  libraryId: string;
+  /** The side which somebody asked for. */
+  wanted: Side;
+  /** Where the files go now: there, or back when that is not possible. */
+  target: Side;
+  /** `waiting`: nothing was touched yet. `moving`: files can be on both sides. */
+  state: 'waiting' | 'moving' | 'done';
+  folders: MovedFolders;
+  /** Folders may be made although they can't get the access of their model. */
+  otherAccess: boolean;
+  /** Why the last attempt did not get to its side. */
+  problem: RelocationProblem | null;
+  files: MovedFile[];
+}
+export type NewRelocation =
+  & Pick<
+    Relocation,
+    'id' | 'albumId' | 'libraryId' | 'otherAccess'
+  >
+  & { files: Omit<MovedFile, 'side'>[] };
+
+type Catalog = Pick<ReturnType<typeof createCatalogStore>, 'moveFileIn'>;
+
+const text = (value: unknown) =>
+  value === null ? 'NULL' : esc(JSON.stringify(value));
+
+async function read(q: Queries, id: string): Promise<Relocation | null> {
+  const [row] = await q.all<
+    Omit<Relocation, 'folders' | 'problem' | 'files'> & {
+      folders: string;
+      problem: string | null;
+    }
+  >(
+    `SELECT id, album_id AS "albumId", library_id AS "libraryId", wanted, target,
+      state, folders::VARCHAR AS folders, other_access AS "otherAccess",
+      problem::VARCHAR AS problem
+    FROM relocations WHERE id = ?`,
+    [id],
+  );
+  if (!row) return null;
+  return {
+    ...row,
+    folders: JSON.parse(row.folders),
+    problem: row.problem === null ? null : JSON.parse(row.problem),
+    files: await q.all<MovedFile>(
+      `SELECT kind, song_id AS "songId", old_path AS "old", new_path AS "new",
+        side FROM file_moves WHERE relocation_id = ? ORDER BY position`,
+      [id],
+    ),
+  };
+}
+
+async function required(q: Queries, id: string): Promise<Relocation> {
+  const relocation = await read(q, id);
+  if (!relocation) throw new Error('Unknown relocation');
+  return relocation;
+}
+
+async function addFiles(
+  q: Queries,
+  id: string,
+  first: number,
+  files: readonly MovedFile[],
+) {
+  await (await rowSets(q, ['file_moves'])).append(
+    'file_moves',
+    files.map((file, index) => ({
+      relocation_id: id,
+      position: first + index,
+      kind: file.kind,
+      song_id: file.songId,
+      old_path: file.old,
+      new_path: file.new,
+      side: file.side,
+    })),
+  );
+}
+
+export function createRelocationsStore(engine: Engine, catalog: Catalog) {
+  return {
+    get(id: string): Promise<Relocation | null> {
+      return engine.exclusive((q) => read(q, id));
+    },
+    /** Nothing has moved, and nothing will before the files were checked. */
+    add(relocation: NewRelocation): Promise<void> {
+      const { id, albumId, libraryId, otherAccess, files } = relocation;
+      return atomic(engine, async (q) => {
+        await q.run(
+          `INSERT INTO relocations (id, album_id, library_id, wanted, target,
+            state, folders, other_access, changed_at)
+          VALUES (${esc(id)}, ${esc(albumId)}, ${esc(libraryId)}, 'new',
+            'new', 'waiting', '{"old":[],"new":[]}', ${otherAccess}, now())`,
+        );
+        await addFiles(
+          q,
+          id,
+          0,
+          files.map((file) => ({ ...file, side: 'old' })),
+        );
+      });
+    },
+    /** All files should go to `target` again. `also` are files which came into
+     * the album's folder meanwhile and belong to it. */
+    addReturn(
+      id: string,
+      target: Side,
+      otherAccess: boolean,
+      also: readonly Omit<MovedFile, 'side'>[] = [],
+    ): Promise<void> {
+      return atomic(engine, async (q) => {
+        const { state, files } = await required(q, id);
+        if (state !== 'done') throw new Error('The files are still moving');
+        await q.run(
+          `UPDATE relocations SET wanted = ${esc(target)},
+            target = ${esc(target)}, state = 'waiting',
+            other_access = ${otherAccess}, problem = NULL, changed_at = now()
+          WHERE id = ${esc(id)}`,
+        );
+        await addFiles(
+          q,
+          id,
+          files.length,
+          also.map((file) => ({ ...file, side: otherSide(target) })),
+        );
+      });
+    },
+    /** Those which wait or were interrupted, in the order they came. */
+    unfinished(): Promise<string[]> {
+      return engine.exclusive(async (q) =>
+        (await q.all<{ id: string }>(
+          `SELECT id FROM relocations WHERE state <> 'done' ORDER BY seq`,
+        )).map((row) => row.id)
+      );
+    },
+    /** From now on files can be on both sides. The folders are known before the
+     * first one is made or removed. */
+    begin(id: string, folders: MovedFolders): Promise<Relocation> {
+      return atomic(engine, async (q) => {
+        await q.run(
+          `UPDATE relocations SET state = 'moving', folders = ${text(folders)},
+            changed_at = now() WHERE id = ${esc(id)} AND state = 'waiting'`,
+        );
+        return await required(q, id);
+      });
+    },
+    /** The other side is the one to reach now. */
+    turnBack(id: string, problem: RelocationProblem): Promise<Relocation> {
+      return atomic(engine, async (q) => {
+        const { target } = await required(q, id);
+        await q.run(
+          `UPDATE relocations SET target = ${esc(otherSide(target))},
+            problem = ${text(problem)}, changed_at = now() WHERE id = ${
+            esc(id)
+          }`,
+        );
+        return await required(q, id);
+      });
+    },
+    /** One file has its name on the other side now, for the catalog as well. */
+    fileMoved(
+      id: string,
+      position: number,
+      libraryPath: string,
+    ): Promise<void> {
+      return atomic(engine, async (q) => {
+        const { libraryId, target, files } = await required(q, id);
+        const file = files[position];
+        if (file.side === target) return;
+        await catalog.moveFileIn(q, {
+          libraryId,
+          libraryPath,
+          songId: file.songId,
+          kind: file.kind,
+          from: file[file.side],
+          to: file[target],
+        });
+        await q.run(
+          `UPDATE file_moves SET side = ${esc(target)}
+          WHERE relocation_id = ${esc(id)} AND position = ${position}`,
+        );
+      });
+    },
+    /** All files are on this side. A problem says why it is not the one that
+     * somebody wanted. */
+    finish(
+      id: string,
+      side: Side,
+      problem: RelocationProblem | null,
+    ): Promise<void> {
+      return atomic(engine, (q) =>
+        q.run(
+          `UPDATE relocations SET state = 'done', target = ${esc(side)},
+            problem = ${text(problem)},
+            changed_at = now() WHERE id = ${esc(id)}`,
+        ));
+    },
+    /** Still unfinished: it is tried again before the next scan. */
+    stopped(id: string, problem: RelocationProblem): Promise<void> {
+      return atomic(engine, (q) =>
+        q.run(
+          `UPDATE relocations SET problem = ${text(problem)}, changed_at = now()
+          WHERE id = ${esc(id)}`,
+        ));
+    },
+  };
+}

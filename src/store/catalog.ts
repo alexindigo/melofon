@@ -22,6 +22,7 @@ import type { VideoDetails } from '../video.ts';
 import type { LyricsSource } from '../lyrics.ts';
 import type { LocalVersion } from './candidates.ts';
 import type { AlbumInput } from '../albums.ts';
+import { createRenames } from '../song-file.ts';
 import { covered, coversLibraries, type ScanCoverage } from '../scan-scope.ts';
 import { type ScanResult, writeScanResult } from './scan.ts';
 import { advanceCatalogRevision, catalogRevision } from './catalog-revision.ts';
@@ -2157,7 +2158,8 @@ export interface DuplicateGroup {
 export interface FileEvent {
   seq: number;
   occurredAtMs: number;
-  kind: 'linked' | 'ambiguous' | 'audio_changed';
+  /** `moved`: Melofon gave the file this name itself. */
+  kind: 'linked' | 'ambiguous' | 'audio_changed' | 'moved';
   fileId: string;
   fingerprint: string | null;
   fromLibraryId: string | null;
@@ -2526,6 +2528,70 @@ function libraries(q: Queries): Promise<LibraryRow[]> {
   );
 }
 
+/** A file which Melofon itself gave another name, relative to the library. */
+export interface MovedCatalogFile {
+  libraryId: string;
+  /** The library's folder when the file moved. */
+  libraryPath: string;
+  /** The song, or the one whose lyrics it holds. Pictures have none. */
+  songId: string | null;
+  kind: 'song' | 'lyrics' | 'picture';
+  from: string;
+  to: string;
+}
+
+/** A song's file as the catalog knows it. */
+export interface KnownFile {
+  id: string;
+  size: number | null;
+  mtimeMs: number | null;
+  /** Of its sound, without any tags. */
+  fingerprint: string | null;
+}
+
+/** A place that a song had before it vanished. Scans know a returning file by
+ * its place, but two songs can't share one. */
+const formerPlace = (id: string, path: string) =>
+  `.melofon/former/${id}/${path}`;
+
+/** The song keeps its ID, and with it everything people have attached to it. */
+async function moveSong(
+  q: Queries,
+  { libraryId, libraryPath, songId, from, to }: MovedCatalogFile,
+) {
+  const id = esc(songId!);
+  const root = libraryPath.replace(/\/+$/, '');
+  const others = await q.all<{ id: string; present: boolean }>(
+    `SELECT id, present FROM file_identity
+    WHERE library_id = ? AND rel_path = ? AND id <> ?`,
+    [libraryId, to, songId!],
+  );
+  for (const other of others) {
+    if (other.present) throw new Error('Another song is known at this place');
+    await q.run(
+      `UPDATE file_identity SET rel_path = ${esc(formerPlace(other.id, to))}
+      WHERE id = ${esc(other.id)}`,
+    );
+  }
+  await q.run(`UPDATE file_identity SET rel_path = ${esc(to)}
+    WHERE id = ${id} AND library_id = ${esc(libraryId)}
+      AND rel_path = ${esc(from)}`);
+  await q.run(`UPDATE files SET path = ${esc(`${root}/${to}`)},
+      album_input = json_merge_patch(album_input, ${
+    esc(JSON.stringify({ rel: to }))
+  }::JSON)
+    WHERE id = ${id} AND path = ${esc(`${root}/${from}`)}`);
+  await (await rowSets(q, ['file_events'])).append('file_events', [{
+    kind: 'moved',
+    file_id: songId,
+    from_library_id: libraryId,
+    from_path: from,
+    to_library_id: libraryId,
+    to_path: to,
+    candidates: [],
+  }], { occurred_at: 'now()' });
+}
+
 export function createCatalogStore(
   engine: Engine,
   clientQueues?: Pick<
@@ -2544,6 +2610,7 @@ export function createCatalogStore(
       : playlists();
   }
   let publications = 0;
+  const renames = createRenames();
   /** The pictures after the last write, while the catalog is still the same. */
   let pictures: { revision: string; sources: PictureSources } | undefined;
   /** Runs a catalog write, and leaves its changes to the lookups. */
@@ -2844,6 +2911,50 @@ export function createCatalogStore(
           .catch(() => {});
         throw error;
       }
+    },
+    /** For whoever remembers a path: the name that Melofon gave it since. */
+    renamed: renames.follow,
+    /** The songs which are known at these places of a library, with the file
+     * that the last scan or save saw there. */
+    songsAt(
+      libraryId: string,
+      paths: readonly string[],
+    ): Promise<Map<string, KnownFile>> {
+      if (!paths.length) return Promise.resolve(new Map());
+      return engine.exclusive(async (q) =>
+        new Map(
+          (await q.all<KnownFile & { path: string }>(
+            `SELECT rel_path AS path, id, size, mtime_ms AS "mtimeMs",
+              fingerprint
+            FROM file_identity WHERE present AND library_id = ${esc(libraryId)}
+              AND rel_path IN (${idSet(paths)})`,
+          )).map(({ path, ...file }) => [path, file]),
+        )
+      );
+    },
+    /** In the slot which records the move, so that both tell the same. Albums
+     * and folders follow with the next scan of these places. */
+    async moveFileIn(q: Queries, file: MovedCatalogFile): Promise<void> {
+      const { libraryId, libraryPath, from, to, kind } = file;
+      const [library] = await q.all<{ path: string }>(
+        'SELECT path FROM libraries WHERE id = ?',
+        [libraryId],
+      );
+      if (library?.path !== libraryPath) throw new LibrarySourcesChanged();
+      if (kind === 'song') {
+        await moveSong(q, file);
+        const root = libraryPath.replace(/\/+$/, '');
+        q.afterCommit(() =>
+          renames.add(file.songId!, `${root}/${from}`, `${root}/${to}`)
+        );
+      }
+      if (kind === 'picture') {
+        await q.run(`DELETE FROM catalog_pictures
+          WHERE library_id = ${esc(libraryId)} AND rel_path = ${esc(to)}`);
+        await q.run(`UPDATE catalog_pictures SET rel_path = ${esc(to)}
+          WHERE library_id = ${esc(libraryId)} AND rel_path = ${esc(from)}`);
+      }
+      await advanceCatalogRevision(q);
     },
     libraryCount(): Promise<number> {
       return engine.exclusive(async (q) =>

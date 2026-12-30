@@ -446,7 +446,10 @@ Deno.test('a ZIP that is under way finds songs that got other names meanwhile', 
     for (const id3v23 of [false, true]) {
       const places = new Map([['a', `${dir}/a.mp3`], ['b', `${dir}/b.mp3`]]);
       for (const path of places.values()) await Deno.copyFile(fixture, path);
-      const zip = createZip((id) => Promise.resolve(places.get(id) ?? null));
+      const zip = createZip({
+        renamed: (_id, path) => path,
+        songPath: (id) => Promise.resolve(places.get(id) ?? null),
+      });
       const entries = [...places].map(([songId, path]) => ({
         name: `${songId}.mp3`,
         path,

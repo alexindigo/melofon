@@ -296,7 +296,7 @@ async function startServerRuntime(
     artwork: radio,
     state,
     acquireEpisode: podcasts.acquireEpisode,
-    songPath: store.catalog.songPath,
+    songPlaces: store.catalog,
   });
   const lookups = await createLookupRunner({
     store,
@@ -629,7 +629,7 @@ async function startServerRuntime(
       createFileSource(library, podcasts),
       authentication.sessions,
     ),
-    zip: createZip(store.catalog.songPath),
+    zip: createZip(store.catalog),
     ownResponseBody,
     artwork,
     outputs: players.defaultOutputs,
