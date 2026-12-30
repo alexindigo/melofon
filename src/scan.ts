@@ -49,6 +49,7 @@ import {
   covered,
   coversLibraries,
   currentScanScopes,
+  excluded,
   mergeScanScopes,
   type ScanCoverage,
   type ScanScope,
@@ -64,6 +65,7 @@ import type {
 } from './store/scan.ts';
 import type { LibraryFilter } from './store/catalog-sql.ts';
 import { LibraryError } from './library-errors.ts';
+import { createGoneCheck } from './gone-files.ts';
 import { createOperationScope } from './operations.ts';
 import {
   CleanupAcquisitionError,
@@ -732,10 +734,6 @@ export async function scanLibrary(
     report('walking');
   }
 
-  const preserved = oldFiles.filter((f) =>
-    !covered(coverage, f.libraryId, f.rel)
-  );
-
   // Resolve the whole walk together: linking during the walk would make an
   // ambiguous group depend on filesystem traversal order.
   const seen = new Set<string>();
@@ -774,6 +772,19 @@ export async function scanLibrary(
       ),
     );
   }
+  // Another program can have taken a song from a place that this scan was not
+  // asked to look at. Its sound tells which places are worth a look.
+  const isGone = createGoneCheck(sources);
+  for (const [fp, group] of newByFingerprint) {
+    if (group.length > 1) continue;
+    for (const row of byFingerprint.get(fp) ?? []) {
+      if (
+        !covered(coverage, row.library_id, row.rel_path) &&
+        !excluded(coverage, row.library_id, row.rel_path) &&
+        await isGone(row.library_id, row.rel_path)
+      ) candidates.get(fp)!.push(row);
+    }
+  }
   const reservedIds = new Set(byId.keys());
   for (const file of fresh) {
     const matches = file.fingerprint === null
@@ -803,6 +814,9 @@ export async function scanLibrary(
     seen.add(file.id);
   }
 
+  const preserved = oldFiles.filter((f) =>
+    !covered(coverage, f.libraryId, f.rel) && !seen.has(f.id)
+  );
   const allFiles = [...files, ...preserved];
   for (const file of allFiles) {
     albumInputs.set(file, file.albumInput!);
