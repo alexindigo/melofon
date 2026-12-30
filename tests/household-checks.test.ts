@@ -1,6 +1,7 @@
 // The household session's checking logic; the session itself is run by hand.
 import { assertEquals } from '@std/assert';
 import {
+  comparable,
   consumedEntriesSurvive,
   createHolds,
   createRandom,
@@ -643,4 +644,14 @@ Deno.test('household: a mixed snapshot is a counted skip, a consistent one still
     ['player 1 consumed entries lost or reordered'],
     { comparisons: 1, skipped: 0, mixed: 0 },
   ]);
+});
+
+Deno.test('household: only snapshots of one moment are compared, and every skip is counted', () => {
+  const counts = { mixed: 0 };
+  assertEquals(comparable(counts, {}, { isMixed: false }), true);
+  assertEquals(counts.mixed, 0);
+  assertEquals(comparable(counts, {}, { isMixed: true }), false);
+  assertEquals(comparable(counts, { isMixed: true }, { isMixed: true }), false);
+  assertEquals(counts.mixed, 2, 'one for each comparison');
+  assertEquals(comparable(undefined, { isMixed: true }), false);
 });
