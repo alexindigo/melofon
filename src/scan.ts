@@ -10,7 +10,7 @@ import type {
   CatalogFileStat as FileStat,
   CatalogIdentity as IdentityRow,
 } from './store/catalog.ts';
-import type { Notify } from './notify.ts';
+import { type Notify, proposalNews } from './notify.ts';
 import type { CatalogChanges, PictureFile } from './store/catalog-changes.ts';
 import { type Log, scopedLog } from './logging.ts';
 import {
@@ -954,11 +954,13 @@ export async function scanLibrary(
     }
   }
   check();
+  using news = proposalNews(options.notify);
   await store.candidates.reconcileLocal(
     'cover',
     'album',
     albumVersions,
     options.signal,
+    news.add,
   );
   // Before suggestions are compared with the files: a fix that failed late may
   // be in its file, and is then not a stale suggestion but one to undo.
@@ -967,7 +969,7 @@ export async function scanLibrary(
     try {
       const outcome = await settleFieldPublication(store, id);
       if (outcome === 'written' || outcome === 'unwritten') {
-        options.notify?.emit(['proposals'], { proposals: [id] }, 'admins');
+        news.add([id]);
       }
     } catch (error) {
       check();
@@ -994,6 +996,7 @@ export async function scanLibrary(
       'song',
       await lyrics.withoutChosen(songs),
       options.signal,
+      news.add,
     );
   };
   for (const file of files) {
@@ -1041,9 +1044,7 @@ export async function scanLibrary(
         });
         continue;
       }
-      if (changed.length) {
-        options.notify?.emit(['proposals'], { proposals: changed }, 'admins');
-      }
+      news.add(changed);
     }
     if (firstLook.has(file.id)) lookedAt.push(file.id);
   }
@@ -1051,10 +1052,7 @@ export async function scanLibrary(
   await reconcileLyrics();
   if (lookedAt.length) await store.saves.lookedAt(lookedAt);
   await store.saves.forgetMissing();
-  const withdrawn = await store.candidates.withdrawMissingFields();
-  if (withdrawn.length) {
-    options.notify?.emit(['proposals'], { proposals: withdrawn }, 'admins');
-  }
+  news.add(await store.candidates.withdrawMissingFields());
   const partialArtists = new Set([
     ...preserved.map((file) => file.artistId),
     ...grouped.albums.filter(({ id }) => partial.has(id))
@@ -1082,6 +1080,7 @@ export async function scanLibrary(
     'artist',
     artistVersions,
     options.signal,
+    news.add,
   );
   return {
     files: allFiles.length,

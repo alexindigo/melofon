@@ -274,7 +274,13 @@ async function replaceLocal(
   entityType: EntityType,
   entityId: string,
   versions: LocalVersion[],
-): Promise<void> {
+): Promise<string[]> {
+  const changed = new Set<string>();
+  const change = async (sql: string) => {
+    for (const { id } of await q.all<{ id: string }>(`${sql} RETURNING id`)) {
+      changed.add(id);
+    }
+  };
   const scope = `entity_type = ${esc(entityType)} AND kind = ${
     esc(kind)
   } AND entity_id = ${esc(entityId)} AND source = 'local'`;
@@ -284,18 +290,21 @@ async function replaceLocal(
       AND j.facts_hash = candidates.id AND j.state IN ('waiting', 'active'))`
     : '';
   const hashes = versions.map((v) => esc(v.imageHash));
-  await q.run(`DELETE FROM candidates WHERE ${open} ${unrequested}
+  await change(`DELETE FROM candidates WHERE ${open} ${unrequested}
     AND json_extract_string(details, '$.preserved') IS DISTINCT FROM 'true'
     ${hashes.length ? `AND image_hash NOT IN (${hashes.join(',')})` : ''}`);
   for (const version of versions) {
     const same = `image_hash = ${esc(version.imageHash)}`;
-    await q.run(`UPDATE candidates SET origin = ${esc(version.origin)},
+    await change(`UPDATE candidates SET origin = ${esc(version.origin)},
       library_id = ${nullable(version.libraryId)},
-      image_ext = ${esc(version.imageExt)} WHERE ${open} AND ${same}`);
+      image_ext = ${esc(version.imageExt)} WHERE ${open} AND ${same}
+      AND NOT (origin = ${esc(version.origin)}
+        AND library_id IS NOT DISTINCT FROM ${nullable(version.libraryId)}
+        AND image_ext = ${esc(version.imageExt)})`);
     if (kind === 'lyrics' && version.details) {
-      await q.run(`UPDATE candidates
-        SET details = ${esc(JSON.stringify(version.details))}
-        WHERE ${open} AND ${same} ${unrequested}
+      const details = esc(JSON.stringify(version.details));
+      await change(`UPDATE candidates SET details = ${details}
+        WHERE ${open} AND ${same} ${unrequested} AND details <> ${details}
         AND json_extract_string(details, '$.preserved') IS DISTINCT FROM 'true'`);
     }
   }
@@ -305,7 +314,7 @@ async function replaceLocal(
       (await q.all(`SELECT 1 FROM candidates WHERE ${scope} AND ${same}`))
         .length
     ) continue;
-    await q.run(`INSERT INTO candidates (id, entity_type, entity_id, kind,
+    await change(`INSERT INTO candidates (id, entity_type, entity_id, kind,
         source, state, image_hash, image_ext, library_id, origin, found_at,
         details)
       VALUES (${esc(crypto.randomUUID())}, ${esc(entityType)},
@@ -315,6 +324,7 @@ async function replaceLocal(
         to_timestamp(${Date.now()} / 1000.0),
         ${esc(JSON.stringify(version.details ?? {}))})`);
   }
+  return [...changed];
 }
 
 /** The same store, but scans write it row by row. */
@@ -339,12 +349,13 @@ export function rowByRow(store: Store): Store {
     },
     candidates: {
       ...store.candidates,
-      async reconcileLocal(kind, entityType, entities) {
+      async reconcileLocal(kind, entityType, entities, _signal, changed) {
         for (const { id, versions } of entities) {
-          await atomic(
+          const ids = await atomic(
             engine,
             (q) => replaceLocal(q, kind, entityType, id, versions),
           );
+          changed?.(ids);
         }
       },
     },

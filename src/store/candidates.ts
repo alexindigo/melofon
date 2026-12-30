@@ -1047,19 +1047,22 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
     },
     /** The current local versions of each entity become its open proposals.
      * Other entities and earlier decisions stay as they are. `signal` ends it
-     * between two parts, and after the last one what would follow it. */
+     * between two parts, and after the last one what would follow it. `changed`
+     * gets the proposals which a stored part added, changed or withdrew. */
     async reconcileLocal(
       kind: 'cover' | 'lyrics',
       entityType: EntityType,
       entities: readonly { id: string; versions: LocalVersion[] }[],
       signal?: AbortSignal,
+      changed?: (ids: string[]) => void,
     ): Promise<void> {
       for (let at = 0; at < entities.length; at += LOCAL_ENTITIES) {
         const part = entities.slice(at, at + LOCAL_ENTITIES);
-        await atomic(engine, async (q) => {
+        const ids = await atomic(engine, async (q) => {
           signal?.throwIfAborted();
-          await reconcileLocal(q, kind, entityType, part);
+          return await reconcileLocal(q, kind, entityType, part);
         });
+        changed?.(ids);
       }
       signal?.throwIfAborted();
     },
@@ -1078,7 +1081,11 @@ async function reconcileLocal(
   kind: 'cover' | 'lyrics',
   entityType: EntityType,
   entities: readonly { id: string; versions: LocalVersion[] }[],
-): Promise<void> {
+): Promise<string[]> {
+  const changed = new Set<string>();
+  const change = async (sql: string) => {
+    for (const { id } of await q.all<{ id: string }>(sql)) changed.add(id);
+  };
   const rows = entities.flatMap(({ id, versions }) =>
     versions.filter((version, at) =>
       versions.findIndex((v) => v.imageHash === version.imageHash) === at
@@ -1112,27 +1119,35 @@ async function reconcileLocal(
     ? `EXISTS (SELECT 1 FROM lookup_jobs j WHERE j.plugin = 'core.unify'
         AND j.facts_hash = candidates.id AND j.state IN ('waiting', 'active'))`
     : 'false';
-  await q.run(
+  await change(
     `DELETE FROM candidates WHERE ${openLocal(kind, entityType)}
       AND entity_id IN (${idSet(entities.map(({ id }) => id))})
       AND NOT ${requested} AND NOT (${preserved})
-      AND NOT EXISTS (SELECT 1 FROM local_versions versions WHERE ${same})`,
+      AND NOT EXISTS (SELECT 1 FROM local_versions versions WHERE ${same})
+      RETURNING id`,
   );
   // Refresh live references after a move without changing a decision or its history.
-  await q.run(`UPDATE candidates SET origin = versions.origin,
+  await change(`UPDATE candidates SET origin = versions.origin,
       library_id = versions.library_id, image_ext = versions.image_ext
     FROM local_versions versions
-    WHERE ${openLocal(kind, entityType)} AND ${same}`);
+    WHERE ${openLocal(kind, entityType)} AND ${same}
+      AND (candidates.origin IS DISTINCT FROM versions.origin
+        OR candidates.library_id IS DISTINCT FROM versions.library_id
+        OR candidates.image_ext IS DISTINCT FROM versions.image_ext)
+    RETURNING candidates.id`);
   if (kind === 'lyrics') {
-    await q.run(`UPDATE candidates SET details = versions.details
+    await change(`UPDATE candidates SET details = versions.details
       FROM local_versions versions
       WHERE ${openLocal(kind, entityType)} AND ${same}
         AND NOT ${requested}
         AND json_extract_string(candidates.details, '$.preserved')
-          IS DISTINCT FROM 'true'`);
+          IS DISTINCT FROM 'true'
+        AND candidates.details IS DISTINCT FROM versions.details
+      RETURNING candidates.id`);
   }
   // The same version is one proposal, including remembered rejections.
-  await q.run(`INSERT INTO candidates (id, entity_type, entity_id, kind, source,
+  await change(
+    `INSERT INTO candidates (id, entity_type, entity_id, kind, source,
       state, image_hash, image_ext, library_id, origin, found_at, details)
     SELECT id, ${esc(entityType)}, entity_id, ${esc(kind)}, 'local', 'open',
       image_hash, image_ext, library_id, origin,
@@ -1141,8 +1156,11 @@ async function reconcileLocal(
     WHERE NOT EXISTS (SELECT 1 FROM candidates
       WHERE entity_type = ${esc(entityType)} AND kind = ${esc(kind)}
         AND source = 'local' AND ${same})
-    ORDER BY versions.rowid`);
+    ORDER BY versions.rowid
+    RETURNING id`,
+  );
   await q.run('DROP TABLE local_versions');
+  return [...changed];
 }
 
 /** Link existing durable work on upgrade, then track the exact accepted job.
