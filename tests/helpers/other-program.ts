@@ -28,8 +28,6 @@ export function otherProgram(options: {
   /** The other program renamed one of two names a file had just then. It has
    * both from now on, as two entries of one file. */
   const twice = new Set<string>();
-  /** The other program gave these another name. */
-  const renamed = new Set<string>();
   /** Something else has the place at which the catalog knows these songs. A
    * scan takes that for the song, as it always did. */
   const replaced = new Set<string>();
@@ -107,7 +105,6 @@ export function otherProgram(options: {
       const key = await keyOf(`${root}/${path}`);
       const { nlink } = await Deno.lstat(`${root}/${path}`);
       await Deno.rename(`${root}/${path}`, `${root}/${to}`);
-      renamed.add(key);
       if (nlink! > 1) twice.add(key);
     },
     async deletes() {
@@ -200,9 +197,6 @@ export function otherProgram(options: {
       const now = await songKeys();
       for (const [id, key] of identities) {
         if (!this.isKept(id, key)) continue;
-        // A scan of only the folder where a renamed song arrived takes it for
-        // a new one, since it can't tell that the old place is empty.
-        if (renamed.has(key) && !now.has(id)) continue;
         assertEquals(now.get(id), key, `song ${id}`);
       }
     },

@@ -237,3 +237,58 @@ libraryTest(
     assertEquals(await belongings(store), own);
   },
 );
+
+libraryTest(
+  'while a move is stuck, nobody else gets the ID of a song whose known name went away',
+  async ({ root, store, plan }) => {
+    const own = await belongings(store);
+    let broken = true;
+    const engine = engineFor(store, {
+      step: (step) =>
+        broken && ['recorded', 'folders removed'].includes(step)
+          ? Promise.reject(new Error('EIO: i/o error'))
+          : Promise.resolve(),
+    });
+    const scan = createScan(store, createMedia(), {
+      relocations: { scans: createTurn(), settle: engine.settle },
+    });
+    try {
+      await engine.add(plan);
+      assertEquals((await engine.move('plan'))!.state, 'moving');
+      const [song] = plan.files;
+      const known = (await places(store, root))[song.songId!];
+      // Another program takes the name which the catalog knows. The file still
+      // has its other one.
+      await Deno.mkdir(`${root}/Else`);
+      await Deno.rename(`${root}/${known}`, `${root}/Else/x.mp3`);
+      const look = () =>
+        scan.run({
+          mode: 'quick',
+          folder: { libraryId: plan.libraryId, path: 'Else' },
+        });
+      await look();
+      const during = await places(store, root);
+      assertEquals(during[song.songId!], known);
+      const [other] = Object.entries(during).find(([, path]) =>
+        path === 'Else/x.mp3'
+      )!;
+      assert(other !== song.songId);
+
+      // In the end the song is at a place that exists, with all that is its own.
+      broken = false;
+      assertEquals(await engine.settle(), []);
+      await scan.run({ mode: 'full' });
+      const after = (await places(store, root))[song.songId!];
+      assert(after && (await Deno.lstat(`${root}/${after}`)).isFile);
+      const { stars, ratings, listens, playlist } = await belongings(store);
+      assertEquals({ stars, ratings, listens, playlist }, {
+        stars: own.stars,
+        ratings: own.ratings,
+        listens: own.listens,
+        playlist: own.playlist,
+      });
+    } finally {
+      await scan.close();
+    }
+  },
+);
