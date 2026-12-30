@@ -120,6 +120,8 @@ export interface EventFacts {
   server_failed: { port: number } & ErrorFacts;
   startup_failed: ErrorFacts;
   database_unreadable: { database: string; wal: string } & ErrorFacts;
+  database_view_failed: ErrorFacts;
+  database_checkpoint_failed: ErrorFacts;
   persistence_failed: ErrorFacts;
   persistence_shutdown_failed: ErrorFacts & {
     attempts: number;
@@ -510,6 +512,18 @@ export const events: Record<EventId, EventDefinition> = {
     'fatal',
     'Recent changes in the write-ahead log cannot be read; both files were left unchanged, keep a copy of them',
     'database wal error',
+  ),
+  database_view_failed: definition(
+    'db',
+    'warn',
+    'Reading beside a write is not possible; reads wait for their turn until it is again',
+    'error',
+  ),
+  database_checkpoint_failed: definition(
+    'db',
+    'warn',
+    'The write-ahead log could not be moved into the database; nothing is lost, and it is tried again after a later write',
+    'error',
   ),
   persistence_failed: definition(
     'persistence',

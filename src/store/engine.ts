@@ -1,4 +1,5 @@
-// The single DuckDB owner. Public operations own an entire exclusive slot.
+// The single DuckDB owner. Public operations own an entire exclusive slot,
+// except a `read` which finds that slot taken.
 import * as duckdb from '@duckdb/node-api';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { closeSync, fsyncSync, openSync } from 'node:fs';
@@ -13,6 +14,7 @@ import { migrate } from './migrations.ts';
 import { removeLeftoverProgress } from './podcast-progress.ts';
 import { initializeCatalogRevision } from './catalog-revision.ts';
 import { acquireHeartbeat } from '../heartbeat.ts';
+import { type Ask, createReadViews } from './read-views.ts';
 
 // Debug spans behind MELOFON_DEBUG_LOG_REQUEST (plans/diag-request-trace):
 // [db] begin/end for run + runAndReadAll — sql truncated to the verb plus
@@ -54,13 +56,17 @@ export function esc(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
-export interface Queries {
-  run(sql: string): Promise<void>;
+/** What a `read` may do. */
+export interface Reads {
   all<T = Record<string, unknown>>(
     sql: string,
     values?: duckdb.DuckDBValue[],
   ): Promise<T[]>;
   rawAll<T = Record<string, unknown>>(sql: string): Promise<T[]>;
+}
+
+export interface Queries extends Reads {
+  run(sql: string): Promise<void>;
   prepare(sql: string): ReturnType<duckdb.DuckDBConnection['prepare']>;
   /** Runs once the whole slot has succeeded, never for a rolled-back one. */
   afterCommit(announce: () => void): void;
@@ -68,6 +74,10 @@ export interface Queries {
 
 export interface Engine {
   exclusive<T>(fn: (q: Queries) => Promise<T>): Promise<T>;
+  /** For reads that somebody waits for. While the slot is taken `fn` sees the
+   * last committed state, which includes every write that has resolved. It may
+   * run a second time, in the slot, so it does nothing but read. */
+  read<T>(fn: (q: Reads) => Promise<T>): Promise<T>;
   /** Attempt once now; retain failures for a successful write or final close. */
   retainWrite(write: (q: Queries) => Promise<void>): void;
   ping(): Promise<void>;
@@ -79,6 +89,24 @@ export interface Engine {
 function writesStore(sql: string): boolean {
   return /^\s*(INSERT|UPDATE|DELETE|REPLACE|MERGE|CREATE|ALTER|DROP|TRUNCATE|COPY|COMMIT)\b/i
     .test(sql);
+}
+
+const WRITE_AFTER_WITH =
+  /\b(INSERT\s+INTO|DELETE\s+FROM|MERGE\s+INTO|UPDATE\s+\S+(\s+AS)?(\s+\w+)?\s+SET)\b/i;
+
+/** Told by its first word. Whatever is unknown counts as a write. */
+export function onlyReads(sql: string): boolean {
+  const verb = /^\s*(\w+)/.exec(sql)?.[1].toUpperCase();
+  return verb === 'SELECT' || (verb === 'WITH' && !WRITE_AFTER_WITH.test(sql));
+}
+
+function refuseWrite(sql: string): void {
+  if (!onlyReads(sql)) throw new Error('A read cannot write');
+}
+
+/** Nothing that the views have to follow. */
+function leavesViews(sql: string): boolean {
+  return onlyReads(sql) || /^\s*(BEGIN|ROLLBACK|CHECKPOINT)\b/i.test(sql);
 }
 
 // The test seam resolves an engine without putting raw access on Store.
@@ -103,6 +131,23 @@ function plain(value: unknown): unknown {
     );
   }
   return value;
+}
+
+/** Rows as the store uses them. `check` comes before every query. */
+function reads(
+  ask: Ask<duckdb.DuckDBValue[], duckdb.DuckDBResultReader>,
+  check: (sql: string) => void,
+): Reads {
+  return {
+    async all<T>(sql: string, values?: duckdb.DuckDBValue[]): Promise<T[]> {
+      check(sql);
+      return plain((await ask(sql, values)).getRowObjectsJS()) as T[];
+    },
+    async rawAll<T>(sql: string): Promise<T[]> {
+      check(sql);
+      return (await ask(sql)).getRowObjects() as T[];
+    },
+  };
 }
 
 /** Multi-statement operations commit or roll back while holding one slot. */
@@ -206,6 +251,19 @@ async function attachDatabase(
   await conn.run('USE melofon');
 }
 
+function databasePath(dataDir: string): string {
+  return `${dataDir}/melofon.duckdb`;
+}
+
+async function sizeOf(path: string): Promise<number> {
+  try {
+    return (await Deno.stat(path)).size;
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) return 0;
+    throw error;
+  }
+}
+
 /** Open the household's database, replaying whatever a kill left in its WAL. */
 export async function openDatabase(
   dataDir: string,
@@ -214,7 +272,7 @@ export async function openDatabase(
   { instance: duckdb.DuckDBInstance; conn: duckdb.DuckDBConnection }
 > {
   await Deno.mkdir(dataDir, { recursive: true });
-  const path = `${dataDir}/melofon.duckdb`;
+  const path = databasePath(dataDir);
   const instance = await duckdb.DuckDBInstance.create(':memory:', {
     // Large queries spill beside the database, not into the working directory.
     temp_directory: `${path}.tmp`,
@@ -243,13 +301,17 @@ async function openNativeEngine(
   const { instance, conn } = await openDatabase(dataDir, log);
   // Bind to the unmodified connection: runAndReadAll internally calls this.run.
   // Instrument external entries only, not that driver-internal recursion.
-  const queries = {
-    run: conn.run.bind(conn),
-    runAndReadAll: conn.runAndReadAll.bind(conn),
+  const queriesOf = (conn: duckdb.DuckDBConnection) => {
+    const queries = {
+      run: conn.run.bind(conn),
+      runAndReadAll: conn.runAndReadAll.bind(conn),
+    };
+    if (opts.debugLogQueries === true) {
+      instrumentConn(queries as duckdb.DuckDBConnection, opts.log);
+    }
+    return queries;
   };
-  if (opts.debugLogQueries === true) {
-    instrumentConn(queries as duckdb.DuckDBConnection, opts.log);
-  }
+  const queries = queriesOf(conn);
   let tail: Promise<unknown> = Promise.resolve();
   let closing = false;
   let closed: Promise<void> | undefined;
@@ -261,6 +323,82 @@ async function openNativeEngine(
     active: boolean;
     attempted: Set<RetainedWrite>;
   }>();
+  const enterSlot = () => {
+    const slot = { active: true, attempted: new Set<RetainedWrite>() };
+    const check = () => {
+      if (!slot.active) {
+        throw new Error('Store query used outside its exclusive slot');
+      }
+    };
+    return { slot, check };
+  };
+
+  // Without a reader there are no views, and DuckDB checkpoints by itself.
+  let viewsWanted = false;
+  const reading = new Set<Promise<unknown>>();
+  const views = createReadViews(
+    connectView,
+    (error) => log.event('database_view_failed', { error }),
+  );
+  const walPath = `${databasePath(dataDir)}.wal`;
+  /** The size of the WAL from which on we checkpoint instead of DuckDB. */
+  let walLimit: number | undefined;
+  let checkpointing = false;
+  let checkpointFailing = false;
+
+  /** Beside an open transaction DuckDB's automatic checkpoints either do not
+   * come, or never give space in the file back. Ours follow a renewal. */
+  async function takeOverCheckpoints(): Promise<number> {
+    const setting = await queries.runAndReadAll(
+      `SELECT parse_formatted_bytes(current_setting('checkpoint_threshold'))
+        ::DOUBLE AS size`,
+    );
+    await queries.run("SET GLOBAL checkpoint_threshold = '1TB'");
+    return setting.getRowObjectsJS()[0].size as number;
+  }
+
+  async function connectView() {
+    walLimit ??= await takeOverCheckpoints();
+    const view = await instance.connect();
+    try {
+      await view.run('USE melofon');
+    } catch (error) {
+      view.closeSync();
+      throw error;
+    }
+    return { ...queriesOf(view), closeSync: () => view.closeSync() };
+  }
+
+  /** Once, until one succeeds. Closing the database is a checkpoint, too. */
+  function checkpointFailed(error: unknown): void {
+    if (closing || checkpointFailing) return;
+    checkpointFailing = true;
+    log.event('database_checkpoint_failed', { error });
+  }
+
+  /** In a slot of its own, so that the write before it is answered first. */
+  function checkpoint(): void {
+    if (checkpointing) return;
+    checkpointing = true;
+    void exclusive(async (q) => {
+      // DuckDB refuses beside a transaction which began before an UPDATE.
+      if (!await views.settled()) return;
+      await q.run('CHECKPOINT');
+      checkpointFailing = false;
+    }).catch(checkpointFailed).finally(() => checkpointing = false);
+  }
+
+  /** The end of a slot, before anybody hears of its result. */
+  async function followWrites(changed: boolean): Promise<void> {
+    if (!viewsWanted || closing) return;
+    if (changed || !views.open()) await views.renew();
+    if (!changed || walLimit === undefined) return;
+    try {
+      if (await sizeOf(walPath) > walLimit) checkpoint();
+    } catch (error) {
+      checkpointFailed(error);
+    }
+  }
 
   async function retryRetained(
     q: Queries,
@@ -299,37 +437,34 @@ async function openNativeEngine(
       );
     }
     if (closing) return Promise.reject(new Error('Store is closed'));
+    return takeSlot(fn);
+  }
+
+  function takeSlot<T>(fn: (q: Queries) => Promise<T>): Promise<T> {
     pending++;
     const result = tail.then(() => {
       started = performance.now();
-      const slot = { active: true, attempted: new Set<RetainedWrite>() };
+      const { slot, check } = enterSlot();
       let wrote = false;
+      let changed = false;
       const announcements: (() => void)[] = [];
-      const check = () => {
-        if (!slot.active) {
-          throw new Error('Store query used outside its exclusive slot');
-        }
+      const begin = (sql: string) => {
+        check();
+        changed ||= !leavesViews(sql);
       };
       const q: Queries = {
         async run(sql) {
-          check();
+          begin(sql);
           await queries.run(sql);
           if (writesStore(sql)) wrote = true;
         },
-        async all<T>(sql: string, values?: duckdb.DuckDBValue[]): Promise<T[]> {
-          check();
+        ...reads(async (sql, values) => {
           const result = await queries.runAndReadAll(sql, values);
           if (writesStore(sql)) wrote = true;
-          return plain(result.getRowObjectsJS()) as T[];
-        },
-        async rawAll<T>(sql: string): Promise<T[]> {
-          check();
-          const result = await queries.runAndReadAll(sql);
-          if (writesStore(sql)) wrote = true;
-          return result.getRowObjects() as T[];
-        },
+          return result;
+        }, begin),
         prepare(sql) {
-          check();
+          begin(sql);
           return conn.prepare(sql);
         },
         afterCommit(announce) {
@@ -345,7 +480,7 @@ async function openNativeEngine(
         } finally {
           slot.active = false;
         }
-      }).then((result) => {
+      }).finally(() => followWrites(changed)).then((result) => {
         for (const announce of announcements) announce();
         return result;
       });
@@ -355,6 +490,51 @@ async function openNativeEngine(
     });
     tail = result.catch(() => {});
     return result;
+  }
+
+  function read<T>(fn: (q: Reads) => Promise<T>): Promise<T> {
+    if (slots.getStore()?.active) {
+      return Promise.reject(
+        new Error('Nested store operation inside an exclusive slot'),
+      );
+    }
+    if (closing) return Promise.reject(new Error('Store is closed'));
+    viewsWanted = true;
+    const answer = pending > 0
+      ? readPastSlot(fn)
+      : engine.exclusive((q) => readInSlot(fn, q));
+    const done = answer.catch(() => {}).finally(() => reading.delete(done));
+    reading.add(done);
+    return answer;
+  }
+
+  function readInSlot<T>(
+    fn: (q: Reads) => Promise<T>,
+    q: Queries,
+  ): Promise<T> {
+    return fn({
+      all: async (sql, values) => (refuseWrite(sql), await q.all(sql, values)),
+      rawAll: async (sql) => (refuseWrite(sql), await q.rawAll(sql)),
+    });
+  }
+
+  async function readPastSlot<T>(fn: (q: Reads) => Promise<T>): Promise<T> {
+    const past = await views.read(async (ask) => {
+      const { slot, check } = enterSlot();
+      try {
+        return await slots.run(slot, () =>
+          fn(reads(ask, (sql) => {
+            check();
+            refuseWrite(sql);
+          })));
+      } finally {
+        slot.active = false;
+      }
+    });
+    if (past) return past.value;
+    // It was let in before the store began to close.
+    const enter = closing ? takeSlot : engine.exclusive;
+    return await enter((q) => readInSlot(fn, q));
   }
 
   function closeNative(): void {
@@ -376,7 +556,7 @@ async function openNativeEngine(
       );
     }
     if (!closed) {
-      if (pending === 0 && retained.size === 0) {
+      if (pending === 0 && retained.size === 0 && !viewsWanted) {
         closing = true;
         try {
           closeNative();
@@ -388,7 +568,11 @@ async function openNativeEngine(
         // Admit one final pass behind all accepted work, then fence intake.
         const flushed = engine.exclusive((q) => retryRetained(q));
         closing = true;
-        closed = flushed.finally(closeNative);
+        closed = flushed.finally(async () => {
+          // A connection closed with a query in it ends the process.
+          await Promise.all(reading);
+          await views.close();
+        }).finally(closeNative);
       }
     }
     return closed;
@@ -405,6 +589,7 @@ async function openNativeEngine(
 
   const engine: Engine = {
     exclusive,
+    read,
     retainWrite,
     ping: () => exclusive((q) => q.run('SELECT 1')),
     health,

@@ -1,0 +1,173 @@
+// Read transactions which are already open. While a COMMIT waits for the disk
+// DuckDB lets no transaction begin or end, but one that is open can read on.
+// This module knows connections. When to renew, and who reads here, is the
+// engine's business.
+export type Ask<Values, Rows> = (sql: string, values?: Values) => Promise<Rows>;
+
+/** One connection, as far as views need it. */
+export interface ViewConnection<Values, Rows> {
+  run(sql: string): Promise<unknown>;
+  runAndReadAll: Ask<Values, Rows>;
+  closeSync(): void;
+}
+
+export interface ReadViews<Values, Rows> {
+  /** Whether new readers find a view. */
+  open(): boolean;
+  /** Replaces the view by one of what is committed now. Only while no COMMIT
+   * is running. Never fails and never waits for a reader: without a free
+   * connection there is no view until a later renewal. */
+  renew(): Promise<void>;
+  /** Undefined if no view could answer. Then `fn` may have run in vain. */
+  read<T>(
+    fn: (ask: Ask<Values, Rows>) => Promise<T>,
+  ): Promise<{ value: T } | undefined>;
+  /** Waits for transactions which are ending, not for readers. Tells whether
+   * no replaced view is left. */
+  settled(): Promise<boolean>;
+  /** Once every `read` has returned. */
+  close(): Promise<void>;
+}
+
+interface View<Connection> {
+  connection: Connection;
+  readers: number;
+  /** One query at a time: the connection would only block a thread for each. */
+  asked: Promise<unknown>;
+}
+
+/** The view, one with slow readers, and a spare. */
+const MOST_CONNECTIONS = 3;
+
+export function createReadViews<Values, Rows>(
+  connect: () => Promise<ViewConnection<Values, Rows>>,
+  onFailure: (error: unknown) => void,
+): ReadViews<Values, Rows> {
+  type Connection = ViewConnection<Values, Rows>;
+  const connections = new Set<Connection>();
+  /** Without a transaction. */
+  const free: Connection[] = [];
+  /** Not for new readers any more, but somebody is still inside. */
+  const replaced = new Set<View<Connection>>();
+  const ending = new Set<Promise<void>>();
+  let current: View<Connection> | undefined;
+  let renewing: Promise<void> | undefined;
+  let failing = false;
+
+  /** Once, until a view opens again. */
+  function failed(error: unknown): void {
+    if (!failing) onFailure(error);
+    failing = true;
+  }
+
+  function discard(connection: Connection): void {
+    connections.delete(connection);
+    try {
+      connection.closeSync();
+    } catch (error) {
+      failed(error);
+    }
+  }
+
+  function end(view: View<Connection>): Promise<void> {
+    replaced.delete(view);
+    const ended = view.asked
+      .then(() => view.connection.run('ROLLBACK'))
+      .then(() => {
+        free.push(view.connection);
+      })
+      .catch((error) => {
+        failed(error);
+        discard(view.connection);
+      })
+      .finally(() => ending.delete(ended));
+    ending.add(ended);
+    return ended;
+  }
+
+  /** No new readers. The last one inside ends it, or nobody is. */
+  function retire(view: View<Connection>): Promise<void> | undefined {
+    if (current !== view) return;
+    current = undefined;
+    if (view.readers === 0) return end(view);
+    replaced.add(view);
+  }
+
+  async function freeConnection(): Promise<Connection | undefined> {
+    const connection = free.pop();
+    if (connection || connections.size >= MOST_CONNECTIONS) return connection;
+    const opened = await connect();
+    connections.add(opened);
+    return opened;
+  }
+
+  async function begin(): Promise<View<Connection> | undefined> {
+    let connection: Connection | undefined;
+    try {
+      connection = await freeConnection();
+      if (!connection) return;
+      await connection.run('BEGIN TRANSACTION READ ONLY');
+      // BEGIN alone is lazy: the first statement fixes what the view sees.
+      await connection.runAndReadAll('SELECT txid_current()');
+      failing = false;
+      return { connection, readers: 0, asked: Promise.resolve() };
+    } catch (error) {
+      failed(error);
+      if (connection) discard(connection);
+    }
+  }
+
+  async function replace(): Promise<void> {
+    if (current) await retire(current);
+    current = await begin();
+  }
+
+  function renew(): Promise<void> {
+    const done = replace().finally(() => renewing = undefined);
+    return renewing = done;
+  }
+
+  async function read<T>(
+    fn: (ask: Ask<Values, Rows>) => Promise<T>,
+  ): Promise<{ value: T } | undefined> {
+    while (!current && renewing) await renewing;
+    const view = current;
+    if (!view) return;
+    let broken = false;
+    const ask: Ask<Values, Rows> = (sql, values) => {
+      const answer = view.asked.then(() =>
+        view.connection.runAndReadAll(sql, values)
+      );
+      view.asked = answer.catch((error) => {
+        broken = true;
+        failed(error);
+        void retire(view);
+      });
+      return answer;
+    };
+    view.readers++;
+    try {
+      const value = await fn(ask);
+      return broken ? undefined : { value };
+    } catch (error) {
+      if (!broken) throw error;
+    } finally {
+      view.readers--;
+      // Nobody waits for this end: it needs the same lock as a COMMIT.
+      if (view.readers === 0 && replaced.has(view)) void end(view);
+    }
+  }
+
+  async function settled(): Promise<boolean> {
+    await Promise.all(ending);
+    return replaced.size === 0;
+  }
+
+  async function close(): Promise<void> {
+    if (current) void retire(current);
+    await settled();
+    for (const connection of [...connections]) discard(connection);
+  }
+
+  return { open: () => current !== undefined, renew, read, settled, close };
+}
