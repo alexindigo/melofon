@@ -95,6 +95,8 @@ export function createArtworkSources(
   store: Store['artwork'] | undefined,
   cache: ReturnType<typeof createArtworkCache>,
   limit: () => Promise<number>,
+  /** Told of every new picture which was generated, once its facts are kept. */
+  generated: (key: string) => void = () => {},
 ) {
   /** What a caller gets: from stored facts, or from an image just read. */
   interface Form<T> {
@@ -117,15 +119,25 @@ export function createArtworkSources(
   type Recall = (
     key: string,
   ) => Promise<ArtworkSource | null> | undefined;
-  type Keep = (source: KeyedArtworkSource) => Promise<void> | void;
+  type Keep = (
+    source: KeyedArtworkSource,
+    isNewlyGenerated: boolean,
+  ) => Promise<void> | void;
   type Uncertain = (key: string) => void;
+  async function keepAll(
+    kept: KeyedArtworkSource[],
+    generatedKeys: Iterable<string>,
+  ) {
+    await store?.putAll(kept);
+    for (const key of generatedKeys) generated(key);
+  }
   async function load<T>(
     form: Form<T>,
     key: string,
     stamp: string | null,
     read: () => Promise<ArtworkImage | null>,
     valid: () => Promise<boolean>,
-    cacheMissing: boolean,
+    isGenerated: boolean,
     recall: Recall,
     keep: Keep,
     uncertain: Uncertain,
@@ -138,11 +150,13 @@ export function createArtworkSources(
     const image = await read();
     const facts = image && await sourceFacts(image);
     // Never bind a read racing a replacement to the replacement's stat signature.
-    if (store && stamp !== null && (image || cacheMissing) && await valid()) {
+    if (store && stamp !== null && (image || !isGenerated) && await valid()) {
       if (image && facts) {
         await cache.put(`${facts.sourceHash}.png`, image.bytes, await limit());
       }
-      await keep({ key, signature: stamp, facts });
+      // One which only fell out of the cache is not a new picture.
+      const isNew = isGenerated && previous?.signature !== stamp;
+      await keep({ key, signature: stamp, facts }, isNew);
     } else uncertain(key);
     return image && form.fresh(image, facts!);
   }
@@ -150,7 +164,8 @@ export function createArtworkSources(
     form: Form<T>,
     maxBytes: number,
     recall: Recall = (key) => store?.get(key),
-    keep: Keep = (source) => store?.putAll([source]),
+    keep: Keep = (source, isNew) =>
+      keepAll([source], isNew ? [source.key] : []),
     uncertain: Uncertain = () => {},
   ): ArtworkReader<T> {
     /** Whatever fails, nothing certain is known about this source then. */
@@ -169,7 +184,7 @@ export function createArtworkSources(
           before === null ? null : `${maxBytes}:${before}`,
           read,
           async () => before === await signature(path),
-          true,
+          false,
           recall,
           keep,
           uncertain,
@@ -185,7 +200,7 @@ export function createArtworkSources(
             stamp,
             read,
             () => Promise.resolve(true),
-            false,
+            true,
             recall,
             keep,
             uncertain,
@@ -219,6 +234,7 @@ export function createArtworkSources(
       const known = new Map<string, ArtworkSource | null>();
       const files = new Map<string, Promise<DescribedImage | null>>();
       const fresh = new Map<string, KeyedArtworkSource>();
+      const made = new Set<string>();
       const doubtful = new Set<string>();
       const from = <T extends DescribedImage>(form: Form<T>) =>
         reader(
@@ -230,7 +246,10 @@ export function createArtworkSources(
               ? store?.get(key)
               : Promise.resolve(source);
           },
-          (source) => void fresh.set(source.key, source),
+          (source, isNew) => {
+            fresh.set(source.key, source);
+            if (isNew) made.add(source.key);
+          },
           (key) => {
             doubtful.add(key);
           },
@@ -262,7 +281,7 @@ export function createArtworkSources(
         hasImage: (kind, path) => !!known.get(`${kind}:${path}`)?.facts,
         uncertain: (key) => doubtful.has(key),
         async save() {
-          await store?.putAll([...fresh.values()]);
+          await keepAll([...fresh.values()], made);
         },
       };
     },

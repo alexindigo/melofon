@@ -123,10 +123,11 @@ is there, and a missed injection fails the qualification.
 `--place-fault=historical` changes a previously played episode, without a person
 acting on it, once the watch has read that the player left, and has read once
 more after that. The late save of the player itself is not observed. Should it
-still come after the fault, it undoes that, and the run fails with a missing
-alarm; it never passes by that. Each fault has to raise its own alarms, each
-once: they are `fault-alarm` in the trace. Any other one is a problem, so only a
-run which exits 0 qualifies.
+still come after the fault, it undoes that. If that happens before the watch has
+read the fault, the run fails with a missing alarm. Later it may go unnoticed:
+the next `play` skips the comparison. Each fault has to raise its own alarms,
+each once: they are `fault-alarm` in the trace. Any other one is a problem, so
+only a run which exits 0 qualifies.
 Seeded mixed queues start with their downloaded episode so existing random
 pauses can exercise saved episode places; there are no extra pause scenes.
 The backwards-only rule was withdrawn after two false alarms (natural replay
