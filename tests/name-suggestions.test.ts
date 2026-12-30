@@ -369,6 +369,10 @@ namesTest(
       tidyCount: 1,
       unnamedCount: 1,
       examples: [{ old: 'In/a.mp3', new: 'Mira/Tide (2011)/01 One.mp3' }],
+      reasons: [{
+        albumCount: 1,
+        message: '1 has songs without a track number',
+      }],
       problem: null,
     });
     assertEquals(

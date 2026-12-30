@@ -1,4 +1,5 @@
 // Structural ports only: hats never import core or its store.
+import type { FileMoves, NamingPreview } from '#protocol/admin.ts';
 import type { PathfinderRequest } from '@pathfinder/pathfinder';
 import type { SettingSchema, SettingValue, TagField } from '#protocol/admin.ts';
 import type { JsonValue } from '#protocol/types.ts';
@@ -28,11 +29,15 @@ export interface PersonalFilter {
   isStarred?: boolean;
   minRating?: number;
 }
+export interface LibraryNaming {
+  enabled: boolean;
+  template: string;
+}
 export interface Proposal {
   id: string;
   entityType: 'album' | 'song' | 'artist';
   entityId: string;
-  kind: 'cover' | 'fields' | 'lyrics';
+  kind: 'cover' | 'fields' | 'lyrics' | 'path';
   state: 'open' | 'accepted' | 'rejected' | 'edited';
   source: string;
   confidence: 'strong' | 'medium' | 'low' | null;
@@ -64,7 +69,7 @@ export interface Proposal {
 }
 export type ProposalFilters =
   & Partial<Pick<Proposal, 'state' | 'kind' | 'entityType' | 'entityId'>>
-  & { refused?: boolean };
+  & { refused?: boolean; decidedFromMs?: number; decidedToMs?: number };
 export type ArtworkRef = {
   kind: 'song' | 'album' | 'artist' | 'playlist' | 'podcast' | 'radio';
   id: string;
@@ -450,11 +455,15 @@ export interface HatContext {
       >;
       accept(
         id: string,
-        selection: { lyricsEntries?: number[]; fields?: TagField[] },
+        selection: {
+          lyricsEntries?: number[];
+          fields?: TagField[];
+          otherAccess?: boolean;
+        },
       ): Promise<
         Proposal
       >;
-      revert(id: string): Promise<Proposal>;
+      revert(id: string, otherAccess?: boolean): Promise<Proposal>;
       reject(id: string): Promise<Proposal>;
     };
     preferences: {
@@ -571,6 +580,23 @@ export interface HatContext {
         source?: Source,
       ): Promise<Library>;
       remove(id: string, source?: Source): Promise<boolean>;
+    };
+    tidyFiles: {
+      settings(libraryId: string): Promise<LibraryNaming>;
+      change(
+        libraryId: string,
+        change: Partial<LibraryNaming>,
+      ): Promise<LibraryNaming>;
+      preview(
+        libraryId: string,
+        template: string,
+      ): Promise<NamingPreview>;
+      progress(): Promise<{
+        total: number;
+        done: number;
+        waitingFor: FileMoves['waitingFor'];
+      }>;
+      stop(): Promise<number>;
     };
     libraryUpload: {
       put(input: {

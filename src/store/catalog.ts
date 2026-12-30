@@ -2934,7 +2934,8 @@ export function createCatalogStore(
           LEFT JOIN artists ar ON ar.id = f.artist_id
           LEFT JOIN artists owner ON owner.id = al.album_artist_id
           WHERE f.library_id = ${esc(libraryId)}
-          ORDER BY al.id, f.disc, f.track, i.rel_path`,
+          ORDER BY lower(owner.name), lower(al.name), al.id,
+            f.disc, f.track, i.rel_path`,
         );
         return [...Map.groupBy(rows, (row) => row.albumId)].map(
           ([id, songs]) => {

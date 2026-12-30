@@ -212,7 +212,8 @@ export interface Proposal {
   id: string;
   entityType: 'album' | 'song' | 'artist';
   entityId: string;
-  kind: 'cover' | 'fields' | 'lyrics';
+  /** `path` only on servers with file-names, with `details.names`. */
+  kind: 'cover' | 'fields' | 'lyrics' | 'path';
   state: 'open' | 'accepted' | 'rejected' | 'edited';
   source: string;
   confidence: 'strong' | 'medium' | 'low' | null;
@@ -236,6 +237,74 @@ export interface Proposal {
    * in the detail of one proposal, null when there are none.
    * Absent on servers without proposal-refusals. */
   forecast?: Pick<ProposalFiles, 'songCount' | 'refused'> | null;
+}
+
+/** A file that stays in its folder when an album gets other names. */
+export type StayReason =
+  | 'unknown'
+  | 'folder'
+  | 'names_old_files'
+  | 'unreadable_song'
+  | 'same_name'
+  | 'several_songs';
+
+/** `details.names` of a `path` proposal. All paths are library-relative. */
+export interface AlbumNames {
+  albumName: string | null;
+  artistName: string | null;
+  /** The folders of its songs now. */
+  from: string[];
+  to: string;
+  songCount: number;
+  files: {
+    kind: 'song' | 'lyrics' | 'picture';
+    songId: string | null;
+    old: string;
+    new: string;
+  }[];
+  /** Ends after 200. */
+  staying: { path: string; reason: StayReason }[];
+  stayingCount: number;
+  /** Folders with songs of other albums, whose other files all stay. */
+  sharedFolders: string[];
+  /** The first new folder that can't get the owner, group or permissions of
+   * the old one. Accepting takes `isOtherAccessAllowed` then. */
+  otherAccess: string | null;
+}
+
+export interface LibraryNaming {
+  isEnabled: boolean;
+  template: string;
+}
+
+/** What a template would do to a library. */
+export interface NamingPreview {
+  albumCount: number;
+  renamedCount: number;
+  tidyCount: number;
+  unnamedCount: number;
+  examples: { old: string; new: string }[];
+  /** Why albums get no names, each reason with its count. */
+  reasons: { albumCount: number; message: string }[];
+  /** Those albums, each with its reason. Ends after 200. */
+  unnamed: {
+    albumId: string;
+    name: string | null;
+    artistName: string | null;
+    code: string;
+    message: string;
+  }[];
+  /** Why no album of this library can be moved. */
+  problem: { code: string; message: string } | null;
+}
+
+export interface FileMoves {
+  /** Albums since there was last nothing to move. */
+  albumCount: number;
+  /** Those which came to an end, moved or refused. */
+  doneCount: number;
+  /** Why the next one has not begun. */
+  waitingFor: 'scan' | 'interrupted' | null;
 }
 
 export type TagField =

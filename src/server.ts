@@ -13,10 +13,7 @@ import { createScan } from './scan.ts';
 import { createAuthentication } from './authentication.ts';
 import { createLibraries } from './libraries.ts';
 import { createLibraryUpload, createTurns } from './library-upload.ts';
-import { createRelocations } from './relocate.ts';
-import { createTurn } from './turn.ts';
-import { createMoveQueue } from './move-queue.ts';
-import { createNameSuggestions } from './name-suggestions.ts';
+import { createTidyFiles } from './tidy-files.ts';
 import { createCleanupFiles } from './cleanup-session.ts';
 import { createLibrary } from './library.ts';
 import { createFolders } from './folders.ts';
@@ -232,31 +229,18 @@ async function startServerRuntime(
   // Tries on private copies whether a file can take what is suggested for it.
   const saveCheck = createSaveCheck({ store, dataDir: cfg.dataDir });
   await saveCheck.start();
-  // An interrupted move is finished before the first scan reads the library.
-  const scans = createTurn();
-  const writes = createTurn();
   const folderTurns = createTurns();
-  const names = createNameSuggestions({ store, notify });
-  own('name suggestions', () => names.close(), 10, begin(names.close));
-  const relocations = createRelocations({
+  const tidyFiles = createTidyFiles({
     store,
     media,
-    current: names.current,
-    writes,
+    notify,
     folders: folderTurns,
-    async moved(libraryId, folders) {
-      // Others may have waited for this one.
-      moves.wake();
-      await scan.request({
-        mode: 'quick',
-        scopes: folders.map((path) => ({ folder: { libraryId, path } })),
-      });
-    },
   });
-  const moves = createMoveQueue({ store, relocations, scans, writes, notify });
+  const { moves, names } = tidyFiles;
+  own('name suggestions', () => names.close(), 10, begin(names.close));
   own('file moves', () => moves.close(), 5, begin(moves.close));
   const scan = createScan(store, media, {
-    relocations: { scans, settle: relocations.settle },
+    relocations: tidyFiles.relocations,
     saveCheck,
     notify,
     lyrics,
@@ -264,11 +248,7 @@ async function startServerRuntime(
     last: await store.scan.last(),
   });
   own('scan', () => scan.close(), 10, scan.cancel);
-  scan.onScanned(({ whole, changes }) => {
-    if (whole || changes.songs.length || changes.albums.length) {
-      void names.refresh();
-    }
-  });
+  tidyFiles.follow(scan);
   const proposalCheck = createProposalCheck({ store, saveCheck, notify });
   own(
     'proposal check',
@@ -339,7 +319,7 @@ async function startServerRuntime(
     notify,
     network,
     scan,
-    writes,
+    writes: tidyFiles.writes,
   });
   own('lookups', () => lookups.close(), 5, begin(lookups.close));
   const mapping = createPortMapping(env);
@@ -632,13 +612,7 @@ async function startServerRuntime(
       logger: appLogger(),
     }),
     libraries,
-    names: {
-      settings: names.settings,
-      change: names.change.bind(names),
-      preview: names.preview,
-      progress: moves.progress,
-      stop: moves.stop,
-    },
+    tidyFiles: tidyFiles.service,
     scan,
     libraryUpload,
     cleanupFiles,

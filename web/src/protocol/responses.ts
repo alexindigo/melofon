@@ -2,10 +2,13 @@
 // these types; the server's handlers are checked against them.
 import type {
   AdminLibrary,
+  FileMoves,
   Hat,
   Hats,
+  LibraryNaming,
   LibraryStats,
   LogPage,
+  NamingPreview,
   Plugin,
   PluginDetail,
   Proposal,
@@ -180,6 +183,11 @@ export interface ApiResponses {
     library: AdminLibrary & { stats: LibraryStats | null };
   };
   'PATCH /admin/libraries/{id}': { library: AdminLibrary };
+  'GET /admin/libraries/{id}/naming': { naming: LibraryNaming };
+  'PATCH /admin/libraries/{id}/naming': { naming: LibraryNaming };
+  'POST /admin/libraries/{id}/naming/preview': { preview: NamingPreview };
+  'GET /admin/moves': { moves: FileMoves };
+  'POST /admin/moves/stop': { stoppedCount: number };
   'PUT /admin/libraries/{id}/files': { file: UploadedLibraryFile };
   'POST /admin/scans': { scan: Scan };
   'GET /admin/scans/current': { scan: Scan };

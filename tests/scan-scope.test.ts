@@ -161,3 +161,15 @@ Deno.test('scan scope API validates ids, mutually exclusive scope and canonical 
     await f.close();
   }
 });
+
+Deno.test('a folder inside another one is read once, whoever asked for both', () => {
+  const targets = (...paths: string[]) =>
+    scanTargets(
+      { scopes: paths.map((path) => ({ folder: { libraryId: 'a', path } })) },
+      [{ id: 'a' }, { id: 'b' }],
+    ).map(({ path }) => path);
+  assertEquals(targets('Mira', 'Mira/Ebb'), ['Mira']);
+  assertEquals(targets('Mira/Ebb', 'Mira', 'Mira'), ['Mira']);
+  assertEquals(targets('Mira', 'Mirage', 'Nika'), ['Mira', 'Mirage', 'Nika']);
+  assertEquals(targets('Mira', ''), ['']);
+});

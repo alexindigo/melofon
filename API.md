@@ -123,6 +123,7 @@ embedded status diagnostics are not always API error envelopes.
 | `not_adopted`, `already_adopted`, `speaker_in_use`, `speaker_busy`, `pairing_required`                                                                        | 409         | Speaker state prevents the requested operation.                                                                             |
 | `speaker_owner_conflict`                                                                                                                                      | 409         | The speaker's owner differs from `expectedOwner`; `details.owner` is its current player ID or null.                         |
 | `file_refused`                                                                                                                                                | 409         | The song's file can't take this change without losing other tags; nothing was queued.                                       |
+| `folder_access`                                                                                                                                               | 409         | New folders can't get the owner, group and permissions of the old ones; needs `isOtherAccessAllowed`.                       |
 | `episode_not_downloaded`                                                                                                                                      | 409         | The podcast episode has no downloaded copy.                                                                                 |
 | `pairing_completed`                                                                                                                                           | 409         | The credential committed before pairing could be cancelled; `details.state` is `"complete"`.                                |
 | `hat_failed`, `hat_reserved`, `hat_self`, `activation_failed`                                                                                                 | 409         | Hat in failed state, reserved setup hat, self-deactivation, or listener activation failure.                                 |
@@ -213,6 +214,9 @@ route.
 `"proposal-publication-status"` advertises durable proposal publication status.
 `"tag-fixes"` advertises selected-field tag publication, exact undo and batch acceptance.
 `proposal-refusals` advertises `refusal` in proposals and the `refused` filter.
+`file-names` advertises tidy names for files: the naming routes of libraries,
+`path` proposals, the `decidedFromMs` and `decidedToMs` filters, and the routes
+under `/admin/moves`.
 `songs-batch` advertises batch lookup by song ID; `server.songsBatchMaxIds`
 in `GET /api/v1/server` gives the current request cap.
 `queue-move-relative` advertises relative queue moves and the current-entry
@@ -2859,6 +2863,74 @@ Example from `tests/api-libraries.test.ts`:
 { "name": "Renamed" }
 ```
 
+#### `GET /api/v1/admin/libraries/{id}/naming`
+
+**Admin.** With `file-names`. Returns 200
+`{naming: {isEnabled: boolean, template: string}}`: whether Melofon suggests tidy
+file names for this library, and how they are built. Off by default.
+
+#### `PATCH /api/v1/admin/libraries/{id}/naming`
+
+**Admin.** With `file-names`. Send `isEnabled`, `template`, or both. Returns the
+same as `GET`. No file moves because of it. Suggestions are renewed in the
+background and announced with `proposals`.
+
+The default template is `{albumArtist}/{album} ({year})/{track} {title}`. Names
+are parted by `/`. Folders can have `{albumArtist}`, `{album}` and `{year}`, and
+one of them needs `{album}`. The file name can also have `{disc}`, `{track}`,
+`{title}` and `{artist}`, and needs `{title}` or `{track}`. Anything else returns
+400 `invalid_field` with field `template` and a message to show.
+
+#### `POST /api/v1/admin/libraries/{id}/naming/preview`
+
+**Admin.** With `file-names`. Send `{template: string}`. No music file changes.
+Returns 200 `{preview: NamingPreview}`:
+
+```ts
+type NamingPreview = {
+  albumCount: number;
+  renamedCount: number;
+  tidyCount: number; // already have these names
+  unnamedCount: number;
+  examples: { old: string; new: string }[]; // at most 6
+  reasons: { albumCount: number; message: string }[];
+  unnamed: {
+    albumId: string;
+    name: string | null;
+    artistName: string | null;
+    code: string;
+    message: string;
+  }[]; // at most 200
+  problem: { code: string; message: string } | null;
+};
+```
+
+`unnamed` lists albums that get no names, each with its reason, and `reasons`
+counts them ("19 have no year"). `problem` says
+why no album of this library can be moved.
+
+#### `GET /api/v1/admin/moves`
+
+**Admin.** With `file-names`. Returns 200 `{moves: FileMoves}`:
+
+```ts
+type FileMoves = {
+  albumCount: number;
+  doneCount: number;
+  waitingFor: 'scan' | 'interrupted' | null;
+};
+```
+
+`doneCount` of `albumCount` albums came to an end since there was last nothing to
+move; both are 0 when nothing is left. `scan` means the next album starts by
+itself when the scan ends. `interrupted` means an earlier move could not be
+finished yet, for example because its disk is away; it is tried again.
+
+#### `POST /api/v1/admin/moves/stop`
+
+**Admin.** With `file-names`. Send no body or `{}`. The current album is finished,
+all others stay where they are. Returns 200 `{stoppedCount: number}`.
+
 #### `DELETE /api/v1/admin/libraries/{id}`
 
 **Admin.** Remove the source and its catalog entries, not the media files.
@@ -3199,7 +3271,7 @@ type Proposal = {
   id: string;
   entityType: 'album' | 'song' | 'artist';
   entityId: string;
-  kind: 'cover' | 'fields' | 'lyrics';
+  kind: 'cover' | 'fields' | 'lyrics' | 'path'; // path requires file-names
   state: 'open' | 'accepted' | 'rejected' | 'edited';
   source: string;
   confidence: 'strong' | 'medium' | 'low' | null;
@@ -3327,6 +3399,53 @@ contain diagnostic details. With no job or after success, status is `none`
 with zero attempts and null error and timestamp. Proposals that do not queue
 publication always report `none`.
 
+With `file-names`, a proposal of `kind: "path"` and `source: "naming"` suggests
+tidy names for the files of one album. `entityType` is `album`, `imageExt` is
+`path`, and `details.names` lists everything that would happen:
+
+```ts
+type AlbumNames = {
+  albumName: string | null;
+  artistName: string | null;
+  from: string[]; // folders of its songs now
+  to: string;
+  songCount: number;
+  files: {
+    kind: 'song' | 'lyrics' | 'picture';
+    songId: string | null;
+    old: string;
+    new: string;
+  }[];
+  staying: {
+    path: string;
+    reason:
+      | 'unknown'
+      | 'folder'
+      | 'names_old_files' // a cue sheet or playlist
+      | 'unreadable_song'
+      | 'same_name'
+      | 'several_songs';
+  }[]; // at most 200
+  stayingCount: number;
+  sharedFolders: string[];
+  otherAccess: string | null;
+};
+```
+
+All paths are library-relative. From `sharedFolders`, which have songs of other
+albums, only this album's songs and their lyrics move. `otherAccess` is the first
+new folder that can't get the owner, group and permissions of the old one;
+accepting then takes `isOtherAccessAllowed`.
+
+Nothing is suggested that would be refused, for example when a name is taken, the
+library is read-only, or its disk has no hard links. A rejected suggestion stays
+rejected until the new names are others. The files move in the background, one
+album after the other and never during a scan; `publication` is `pending` until
+then. Songs keep their IDs, plays, ratings and places in playlists. No file is
+ever replaced. When a move is refused, the proposal is open again, its files are
+where they were, and `publication.error` says why. `details.isUndone` is `true`
+on a proposal whose files were moved back.
+
 #### `GET /api/v1/admin/proposals`
 
 **Admin.** Returns 200 `Page & {proposals: Proposal[]}`, newest first.
@@ -3336,6 +3455,9 @@ proposals before pagination. With no `state` filter, includes all states.
 
 With `proposal-refusals`, open tag fixes that their file can't take are left out
 of the list and its `total`. `refused=true` returns only those.
+
+With `file-names`, `decidedFromMs` and `decidedToMs` return proposals that were
+decided at or after the first and before the second time.
 
 #### `GET /api/v1/admin/proposals/{id}`
 
@@ -3364,6 +3486,9 @@ nonempty array of distinct zero-based indexes in range. Publication preserves
 proposal order, regardless of the order of the supplied indexes. Invalid
 selections, including selection on a non-lyrics proposal, return 400
 `invalid_field` with `details.field: "lyricsEntries"`.
+
+For file names, `{isOtherAccessAllowed: true}` is needed when `otherAccess` is
+set, otherwise 409 `folder_access`.
 
 Returns 200 `{proposal: Proposal}` with the decision receipt. Cover proposals
 become `accepted` when their publication job is queued. A lyrics subset can
@@ -3417,13 +3542,20 @@ ID3v2 frames into the current file, not a whole-file backup. Unselected legacy
 slots, audio, cover, lyrics, totals, other properties and unknown frames are
 preserved. In an APE tag, undo restores the exact bytes of the selected items.
 
+With `file-names`, the same route moves the files of an accepted `path` proposal
+back. New folders that can't be like the old ones take
+`{isOtherAccessAllowed: true}` here too. It is refused as a whole, with the
+reason in `publication.error`, when another file has an old name by now or a song
+is no longer the file that Melofon knows.
+
 #### `POST /api/v1/admin/proposals/accept`
 
 **Admin.** With `tag-fixes`, send `{ids: string[]}` with 1 to 200 proposal IDs.
 Returns 200 `{results: {id, proposal: Proposal | null, error:
 {code, message} | null}[]}` in request order. Each ID is independently accepted
 with all its fields; one error does not prevent later results. A successful
-result is a queue receipt, not proof of completed publication.
+result is a queue receipt, not proof of completed publication. With `file-names`,
+`isOtherAccessAllowed` can be sent beside `ids` and counts for all of them.
 
 #### `POST /api/v1/admin/proposals/{id}/reject`
 

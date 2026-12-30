@@ -15,6 +15,7 @@ import { LibraryError } from './library-errors.ts';
 import { isLyricsSidecar } from './lyrics.ts';
 import {
   type AlbumPlan,
+  groupedReasons,
   placeAlbum,
   type PlacedAlbum,
   planNames,
@@ -52,6 +53,8 @@ export type StayReason =
 
 /** What a suggestion shows, and what a yes to it means. */
 export interface NameDetails {
+  albumName: string | null;
+  artistName: string | null;
   from: string[];
   to: string;
   songCount: number;
@@ -78,6 +81,8 @@ export interface NamingPreview {
   tidyCount: number;
   unnamedCount: number;
   examples: { old: string; new: string }[];
+  /** Why albums get no names, each reason with its count. */
+  reasons: { albumCount: number; message: string }[];
   unnamed: UnnamedAlbum[];
   /** Why no album of this library can be moved. */
   problem: { code: string; message: string } | null;
@@ -252,8 +257,15 @@ export async function albumFiles(
       }
     }
   }
+  // What nobody may overlook comes first, also when the list gets cut.
+  staying.sort((a, b) =>
+    Number(b.reason === 'names_old_files') -
+    Number(a.reason === 'names_old_files')
+  );
   files.push(...await artistPictures(root, songsIn, plan, files, folders));
   return {
+    albumName: album.name,
+    artistName: album.artistName,
     from: [...new Set([...own].map((place) => dirname(place)))]
       .map((folder) => folder === '.' ? '' : folder),
     to,
@@ -490,46 +502,50 @@ export function createNameSuggestions(options: {
       { enabled: false, template: defaultNamingTemplate };
   }
 
+  async function change(
+    libraryId: string,
+    changes: Partial<LibraryNaming>,
+  ): Promise<LibraryNaming> {
+    await requireLibrary(libraryId);
+    const now = { ...await settings(libraryId), ...changes };
+    checkTemplate(now.template);
+    await store.naming.set(libraryId, now);
+    options.notify?.emit(
+      ['libraries'],
+      { libraries: [libraryId] },
+      'admins',
+    );
+    void refresh();
+    return now;
+  }
+
+  /** Looks at every library that wants suggestions. Whoever asks meanwhile
+   * gets one more look, which begins after this one. */
+  function refresh(): Promise<void> {
+    if (operations.closed) return Promise.resolve();
+    if (pending) {
+      again = true;
+      return pending;
+    }
+    pending = operations.run(async () => {
+      try {
+        do {
+          again = false;
+          await refreshAll();
+        } while (again && !operations.closed);
+      } catch (error) {
+        if (!operations.closed) log.event('naming_failed', { error });
+      } finally {
+        pending = undefined;
+      }
+    });
+    return pending;
+  }
+
   return {
     settings,
-    async change(
-      libraryId: string,
-      change: Partial<LibraryNaming>,
-    ): Promise<LibraryNaming> {
-      await requireLibrary(libraryId);
-      const now = { ...await settings(libraryId), ...change };
-      checkTemplate(now.template);
-      await store.naming.set(libraryId, now);
-      options.notify?.emit(
-        ['libraries'],
-        { libraries: [libraryId] },
-        'admins',
-      );
-      void this.refresh();
-      return now;
-    },
-    /** Looks at every library that wants suggestions. Whoever asks meanwhile
-     * gets one more look, which begins after this one. */
-    refresh(): Promise<void> {
-      if (operations.closed) return Promise.resolve();
-      if (pending) {
-        again = true;
-        return pending;
-      }
-      pending = operations.run(async () => {
-        try {
-          do {
-            again = false;
-            await refreshAll();
-          } while (again && !operations.closed);
-        } catch (error) {
-          if (!operations.closed) log.event('naming_failed', { error });
-        } finally {
-          pending = undefined;
-        }
-      });
-      return pending;
-    },
+    change,
+    refresh,
     /** What this template would do. Music files are not touched. */
     async preview(libraryId: string, template: string): Promise<NamingPreview> {
       const library = await requireLibrary(libraryId);
@@ -558,6 +574,7 @@ export function createNameSuggestions(options: {
             old: plan.names[0].old,
             new: plan.names[0].new,
           })),
+        reasons: groupedReasons(unnamed.map(({ plan }) => plan.reason)),
         unnamed: unnamed.slice(0, LONGEST_LIST).map(({ album, plan }) => ({
           albumId: album.id,
           name: album.name,

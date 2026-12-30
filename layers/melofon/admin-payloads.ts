@@ -2,6 +2,7 @@ import type {
   Hat,
   HatContext,
   Library,
+  LibraryNaming,
   LibraryStats,
   LogPage,
   Plugin,
@@ -219,4 +220,10 @@ function logRecordPayload(
   { time, ...record }: LogPage['records'][number],
 ): Sent<wire.LogRecord> {
   return { ...record, recordedAtMs: instantMs(time) };
+}
+
+export function namingPayload(
+  { enabled, template }: LibraryNaming,
+): Sent<wire.LibraryNaming> {
+  return { isEnabled: enabled, template };
 }

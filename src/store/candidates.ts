@@ -268,7 +268,11 @@ export async function decideNamesIn(
   await q.run(
     `UPDATE candidates SET state = ${
       esc(reached === 'new' ? 'accepted' : 'rejected')
-    }, decided_at = now() WHERE id = ${esc(id)} AND kind = 'path'`,
+    }, decided_at = now()${
+      reached === 'old'
+        ? `, details = json_merge_patch(details, '{"isUndone":true}')`
+        : ''
+    } WHERE id = ${esc(id)} AND kind = 'path'`,
   );
 }
 

@@ -1,6 +1,7 @@
 import { assertEquals } from '@std/assert';
 import {
   type AlbumPlan,
+  groupedReasons,
   type PlacedAlbum,
   type PlacedSong,
   planNames,
@@ -185,4 +186,26 @@ Deno.test('every reason is a sentence', () => {
     plan([album('a', [song('x.mp3')], { year: null })]).a,
     unnamed({ code: 'missing_tag', field: 'year', songs: 1 }),
   );
+});
+
+Deno.test('names: reasons are counted, the most frequent one first', () => {
+  const year = { code: 'missing_tag', field: 'year', songs: 3 } as const;
+  assertEquals(
+    groupedReasons([
+      { code: 'only_case' },
+      year,
+      { ...year, songs: 9 },
+      { code: 'shared_folder', path: 'A' },
+      { code: 'shared_folder', path: 'B' },
+      { code: 'shared_folder', path: 'C' },
+      { code: 'open_fix' },
+    ]).map(({ message }) => message),
+    [
+      '3 would share a folder with another album',
+      '2 have no year',
+      "1 differs only in capital letters, which Melofon can't change yet",
+      '1 has an open tag fix',
+    ],
+  );
+  assertEquals(groupedReasons([]), []);
 });

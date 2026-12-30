@@ -43,11 +43,17 @@ export function scanTargets(scope: ScanSelection, sources: { id: string }[]) {
     ) {
       return [{ library: source.id, path: '' }];
     }
-    return scopes.flatMap((s) =>
-      s.folder?.libraryId === source.id
-        ? [{ library: source.id, path: s.folder.path }]
-        : []
-    );
+    const folders = [
+      ...new Set(
+        scopes.flatMap((s) =>
+          s.folder?.libraryId === source.id ? [s.folder.path] : []
+        ),
+      ),
+    ];
+    // One inside another would have its files read, and written, twice.
+    return folders.filter((path) =>
+      !folders.some((other) => other !== path && withinScanPath(path, other))
+    ).map((path) => ({ library: source.id, path }));
   });
 }
 export interface ScanCoverage {

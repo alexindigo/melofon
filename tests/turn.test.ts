@@ -48,3 +48,19 @@ Deno.test('a signal does not end work that has begun', async () => {
   go.resolve();
   assertEquals(await work, 'done');
 });
+
+Deno.test('a turn is taken while somebody runs or waits', async () => {
+  const turn = createTurn();
+  assertEquals(turn.taken, false);
+  const go = Promise.withResolvers<void>();
+  const first = turn.run(() => go.promise);
+  const second = turn.run(() => Promise.resolve(turn.taken));
+  assertEquals(turn.taken, true);
+  go.resolve();
+  await first;
+  assertEquals(await second, true);
+  assertEquals(turn.taken, false);
+  // Also after work that failed.
+  await turn.run(() => Promise.reject(new Error('no'))).catch(() => {});
+  assertEquals(turn.taken, false);
+});

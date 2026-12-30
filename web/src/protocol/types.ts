@@ -69,7 +69,8 @@ export type ApiFeature =
   | 'podcast-progress'
   | 'cleanup-files'
   | 'queue-play-entry'
-  | 'queue-episodes';
+  | 'queue-episodes'
+  | 'file-names';
 
 /** Names this contract defines. Received lists stay open: ignore the rest. */
 export type ApiRight =

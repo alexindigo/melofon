@@ -46,10 +46,17 @@ export function createMoveQueue(options: {
   const announceProposals = (ids: string[]) =>
     options.notify?.emit(['proposals'], { proposals: ids }, 'admins');
 
+  /** The pages look again when the reason is another one. */
+  function waitFor(reason: MoveProgress['waitingFor']) {
+    if (waitingFor === reason) return;
+    waitingFor = reason;
+    announceProposals([]);
+  }
+
   async function moveNext(signal: AbortSignal): Promise<Relocation | null> {
-    waitingFor = 'scan';
+    if (scans.taken) waitFor('scan');
     return await scans.run(() => {
-      waitingFor = null;
+      waitFor(null);
       return writes.run(() => relocations.next(signal), signal);
     }, signal);
   }
@@ -94,7 +101,7 @@ export function createMoveQueue(options: {
         retryMs = RETRY_MS;
         return;
       }
-      waitingFor = 'interrupted';
+      waitFor('interrupted');
       // Its disk can be back, or whatever was in the way gone.
       cancelRetry = clock.schedule(wake, retryMs);
       retryMs = Math.min(retryMs * 2, LONGEST_RETRY_MS);

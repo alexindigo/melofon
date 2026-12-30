@@ -202,3 +202,44 @@ export function unnamedText(reason: Unnamed): string {
       return `There is another file already: ${reason.path}`;
   }
 }
+
+const missingInAlbums: Record<NamingField, string> = {
+  albumArtist: 'no artist',
+  album: 'no name',
+  year: 'no year',
+  disc: 'songs without a disc number',
+  track: 'songs without a track number',
+  title: 'songs without a title',
+  artist: 'songs without an artist',
+};
+
+/** Why several albums get no names, each reason once with its count. */
+export function groupedReasons(
+  reasons: readonly Unnamed[],
+): { albumCount: number; message: string }[] {
+  const text = (reason: Unnamed, one: boolean): string => {
+    const have = one ? 'has' : 'have';
+    switch (reason.code) {
+      case 'missing_tag':
+        return `${have} ${missingInAlbums[reason.field]}`;
+      case 'same_name':
+        return `${have} songs that would get the same name`;
+      case 'open_fix':
+        return `${have} an open tag fix`;
+      case 'only_case':
+        return `${
+          one ? 'differs' : 'differ'
+        } only in capital letters, which Melofon can't change yet`;
+      case 'shared_folder':
+        return 'would share a folder with another album';
+      case 'name_taken':
+        return 'would get the name of another file';
+    }
+  };
+  return [...Map.groupBy(reasons, (reason) => text(reason, false)).values()]
+    .sort((a, b) => b.length - a.length)
+    .map((group) => ({
+      albumCount: group.length,
+      message: `${group.length} ${text(group[0], group.length === 1)}`,
+    }));
+}
