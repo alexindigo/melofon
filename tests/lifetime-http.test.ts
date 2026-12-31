@@ -218,6 +218,76 @@ Deno.test('cold startup failure after serving releases real listeners, Workers a
   }
 });
 
+/** What was saved, in this order. */
+const savedRows = async (t: Awaited<ReturnType<typeof boot>>) =>
+  (await t.events()).filter((e) => e.name === 'landed').flatMap((e) =>
+    e.players as { playerId: number; volume?: number; queue?: number[] }[]
+  );
+
+Deno.test('cold HTTP additions and commands overtake a stuck write, and are saved in their order', async () => {
+  const t = await boot('stuck');
+  try {
+    const { player: kitchen } = await t.api('/players', 'POST', {
+      name: 'Kitchen',
+    });
+    const songs = (await t.api('/songs?limit=2')).songs;
+    const entries = async (id: number | string) =>
+      (await t.api(`/players/${id}/queue?view=all`)).items.map((
+        e: { entryId: string },
+      ) => Number(e.entryId));
+    await t.mark('arm');
+    await t.api('/players/1/queue/items', 'POST', {
+      references: [{ kind: 'song', id: songs[0].id }],
+    });
+    await t.wait('save-entered');
+    const home = [await entries(1)];
+    const other: number[][] = [];
+    for (const { id } of [songs[1], songs[0]]) {
+      await t.api(`/players/${kitchen.id}/queue/items`, 'POST', {
+        references: [{ kind: 'song', id }],
+      });
+      other.push(await entries(kitchen.id));
+    }
+    await t.api('/players/1/volume', 'PUT', { volume: 61 });
+    await t.api('/players/1/queue/copy/add', 'POST', {
+      targetPlayerId: kitchen.id,
+    });
+    other.push(await entries(kitchen.id));
+    assertEquals(other.map((ids) => ids.length), [1, 2, 3]);
+    assertEquals(await savedRows(t), []);
+    await t.mark('release');
+    await eventually(
+      async () => (await savedRows(t)).some((row) => row.queue?.length === 3),
+      60000,
+    );
+    const saved = await savedRows(t);
+    const queues = (id: number) =>
+      saved.filter((row) => row.playerId === id && row.queue)
+        .map((row) => row.queue);
+    assertEquals([queues(1), queues(Number(kitchen.id))], [home, other]);
+    // The volume was set after the second addition and before the copy.
+    const at = (found: (row: typeof saved[number]) => boolean) =>
+      saved.findIndex(found);
+    const volume = at((row) => row.volume === 61);
+    assert(at((row) => row.queue?.length === 2) < volume);
+    assert(volume < at((row) => row.queue?.length === 3));
+    t.child.kill('SIGTERM');
+    await t.exited();
+    const store = await openStore(`${t.dir}/db`);
+    try {
+      for (const [id, ids] of [[1, home[0]], [kitchen.id, other[2]]]) {
+        const { items } = await store.playback.loadQueue(Number(id));
+        assertEquals(items.map((e) => e.id), ids);
+      }
+      assertEquals((await store.players.list())[0].volume, 61);
+    } finally {
+      await store.close();
+    }
+  } finally {
+    await t.close();
+  }
+});
+
 Deno.test('cold HTTP two-player command burst succeeds once and saves in publication order after recovery', async () => {
   const t = await boot('saves');
   try {
@@ -231,6 +301,13 @@ Deno.test('cold HTTP two-player command burst succeeds once and saves in publica
     await t.api(`/players/${kitchen.id}/queue/items`, 'POST', {
       references: [{ kind: 'song', id: songs[1].id }],
     });
+    // An addition is answered before it is saved: first its time, then the
+    // queue. Only what follows is to fail.
+    await eventually(
+      async () =>
+        new Set((await savedRows(t)).map((row) => row.playerId)).size === 2,
+      60000,
+    );
     await t.mark('arm');
     await t.api('/players/1/queue/copy/add', 'POST', {
       targetPlayerId: kitchen.id,

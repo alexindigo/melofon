@@ -1,6 +1,7 @@
 // Faults live only in this cold child. HTTP, owners, Workers and storage are real.
 import { assert, assertEquals } from '@std/assert';
 import { startServer } from '../../src/server.ts';
+import { engineForTesting } from '../../src/store/engine.ts';
 import { openStore } from '../../src/store/index.ts';
 import { eventually } from '../helpers/lookup.ts';
 
@@ -103,7 +104,28 @@ Deno.test('cold production lifetime consumer', async () => {
             return result;
           };
           const save = store.players.saveChanges;
+          const { saveQueue } = store.playback;
+          let stuck: Promise<void> | undefined;
+          store.playback.saveQueue = async (playerId, queue, state) => {
+            await saveQueue(playerId, queue, state);
+            event('landed', {
+              players: [{ playerId, queue: queue.items.map((e) => e.id) }],
+            });
+          };
           store.players.saveChanges = async (changes) => {
+            if (mode === 'stuck' && exists('arm')) {
+              // The first save finds the only writer waiting for the disk.
+              stuck ??= engineForTesting(store).exclusive(() => held('save'));
+              await save(changes);
+              event('landed', {
+                players: changes.players?.map((row) => ({
+                  playerId: row.playerId,
+                  volume: row.volume,
+                  queue: row.queue?.items.map((e) => e.id),
+                })),
+              });
+              return;
+            }
             if (mode !== 'saves' || !exists('arm')) return save(changes);
             event('save-attempt', { changes });
             if (!exists('recover')) throw new Error('acceptance save failure');
