@@ -1,6 +1,7 @@
 // Evidence-gated library adaptation of iPut (GPL-3.0-or-later), commit
 // 7fb2b3161fad70680b27dbc4a4c8764fe8e25c27, core/media/cleanup.cpp.
 // No aliases, staging/video policy, inferred performers or semantic corrections.
+import { isUtf8 } from 'node:buffer';
 import { basename, extname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -292,10 +293,8 @@ export function undecodedBytes(text: string): boolean {
     : encodeSingleByte(text, 'windows-1252');
   if (!bytes?.some((byte) => byte >= 128)) return false;
   if (/[\u0080-\u009F]/.test(text)) return true;
-  try {
-    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    return true;
-  } catch { /* Not UTF-8, perhaps another double-byte encoding. */ }
+  if (isUtf8(bytes)) return true;
+  // Not UTF-8, perhaps another double-byte encoding.
   const visible = bytes.filter((byte) => ![0x20, 0xA0, 0xAD].includes(byte));
   const high = visible.filter((byte) => byte >= 128).length;
   return high > 0 && high * 2 >= visible.length;
@@ -346,12 +345,9 @@ function encodingCandidates(text: string): Set<string> {
       : encodeSingleByte(text, source);
     if (!bytes || !bytes.some((b) => b >= 128)) continue;
     for (const target of ['utf-8', 'windows-1251'] as const) {
-      let decoded: string;
-      try {
-        decoded = new TextDecoder(target, { fatal: true }).decode(bytes);
-      } catch {
-        continue;
-      }
+      // Bytes which are not of this encoding fail the way back below. Text with
+      // accents is often such, and an exception for each costs far more.
+      const decoded = new TextDecoder(target).decode(bytes);
       if (
         decoded === text ||
         !ordinaryScript(decoded, target !== 'utf-8')
