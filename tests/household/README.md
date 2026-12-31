@@ -128,6 +128,17 @@ read the fault, the run fails with a missing alarm. Later it may go unnoticed:
 the next `play` skips the comparison. Each fault has to raise its own alarms,
 each once: they are `fault-alarm` in the trace. Any other one is a problem, so
 only a run which exits 0 qualifies.
+`--place-fault=again` restarts the server twice while the admin hears a finished
+episode once more, before its new place is saved. The first restart is as it should be and has to stay silent;
+at the second one the place is set back to 0, which has to raise the alarm.
+
+A restart has to keep the saved place. If a person has started or moved an
+episode to before it, or a finished one has its turn again, it has to keep what
+the player had reached instead, until a new place has been saved.
+
+A request which ran out of time only because the driver itself stood still is
+`driver-stood-still` in the trace and no problem. `driver-standstill` tells how
+long the driver needed for a write of its own trace, `ownWriteMs`.
 Seeded mixed queues start with their downloaded episode so existing random
 pauses can exercise saved episode places; there are no extra pause scenes.
 The backwards-only rule was withdrawn after two false alarms (natural replay

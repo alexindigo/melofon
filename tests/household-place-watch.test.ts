@@ -207,6 +207,101 @@ Deno.test('place watch: a new pause must be saved exactly, also beside a departu
   assertEquals(w.read(now).map((finding) => finding.rule), ['pause']);
 });
 
+/** An episode whose saved place is behind or ahead of what the player plays. */
+function heard(
+  place: { positionMs: number; isPlayed: boolean },
+  positionMs: number,
+  episode: string | null = 'e',
+): PlaceReading {
+  return {
+    places: { admin: { e: place }, friend: { e: { ...finished } } },
+    players: [{ id: '1', episode, positionMs, state: 'playing' }],
+  };
+}
+const finished = { positionMs: 18_000, isPlayed: true };
+/** Player 1 hears the episode to its end, and the rules which a restart breaks
+ * if the place is `after` it. */
+function untilTheEnd() {
+  const w = createPlaceWatch();
+  w.action({ person: 'admin', player: '1', kind: 'start' });
+  w.read(heard({ positionMs: 17_000, isPlayed: false }, 17_500));
+  w.read(heard(finished, 17_990));
+  return {
+    w,
+    restarted(after: number, signal: 'SIGTERM' | 'SIGKILL' = 'SIGTERM') {
+      w.restarting(signal);
+      return w.read(heard({ positionMs: after, isPlayed: false }, after))
+        .map((finding) => `${finding.rule} ${finding.person}`);
+    },
+  };
+}
+
+Deno.test('place watch: whoever hears a finished episode again is followed from there, and no further back', () => {
+  for (const again of ['a person starts it', 'its turn comes again']) {
+    for (
+      const [after, alarms] of [
+        [7000, []],
+        [6999, ['restart admin']],
+        [0, ['restart admin']],
+      ] as const
+    ) {
+      const { w, restarted } = untilTheEnd();
+      if (again === 'a person starts it') {
+        w.action({ person: 'admin', player: '1', kind: 'start' });
+      } else w.read(heard(finished, 0, null));
+      // The old place stays until the first save of the new hearing.
+      w.read(heard(finished, 0));
+      w.read(heard(finished, 7000));
+      assertEquals(restarted(after), [...alarms], `${again}, ${after}`);
+    }
+  }
+});
+
+Deno.test('place watch: whoever seeks back is followed from there, and no further back', () => {
+  for (
+    const [after, alarms] of [[2000, []], [500, ['restart admin']]] as const
+  ) {
+    const w = createPlaceWatch(), far = { positionMs: 9000, isPlayed: false };
+    w.action({ person: 'admin', player: '1', kind: 'start' });
+    w.read(heard(far, 9500));
+    w.action({ person: 'admin', player: '1', kind: 'reset' });
+    w.read(heard(far, 1000));
+    w.read(heard(far, 2000));
+    w.restarting('SIGTERM');
+    assertEquals(
+      w.read(heard({ positionMs: after, isPlayed: false }, after)).map((f) =>
+        `${f.rule} ${f.person}`
+      ),
+      [...alarms],
+    );
+  }
+});
+
+Deno.test('place watch: a player which jumps back by itself excuses no lost place', () => {
+  const w = createPlaceWatch(), far = { positionMs: 9000, isPlayed: false };
+  w.action({ person: 'admin', player: '1', kind: 'start' });
+  w.read(heard(far, 9000));
+  w.read(heard(far, 9500));
+  w.read(heard(far, 1000));
+  w.restarting('SIGTERM');
+  assertEquals(
+    w.read(heard({ positionMs: 1000, isPlayed: false }, 1000)).map((f) =>
+      f.rule
+    ),
+    ['restart'],
+  );
+});
+
+Deno.test('place watch: once the new hearing is saved, that place counts', () => {
+  const { w, restarted } = untilTheEnd();
+  w.action({ person: 'admin', player: '1', kind: 'start' });
+  w.read(heard(finished, 0));
+  w.read(heard({ positionMs: 10_000, isPlayed: false }, 10_000));
+  // The player is read behind its saved place, as after a restart.
+  w.read(heard({ positionMs: 10_000, isPlayed: false }, 9000));
+  assertEquals(restarted(9500), ['restart admin']);
+});
+
 Deno.test('place watch: a setup which could watch nothing is refused', () => {
   const refused = (...args: string[]) => placeSetupFault(args) !== undefined;
   assertEquals(refused('--minutes=30', '--podcasts'), false);
