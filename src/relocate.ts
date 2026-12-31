@@ -174,8 +174,8 @@ export function createRelocations(options: {
     return info;
   }
 
-  /** A save changes the file, and no scan may have seen it since. Its sound
-   * tells that it is still this song. */
+  /** Unchanged by the same signs as for a scan. A save changes the file, and no
+   * scan may have seen it since: then its sound tells that it is this song. */
   async function isKnownSong(
     path: string,
     info: Deno.FileInfo,
@@ -183,9 +183,10 @@ export function createRelocations(options: {
     known?: KnownFile,
   ): Promise<boolean> {
     if (known?.id !== songId) return false;
-    if (known!.size === info.size && known!.mtimeMs === info.mtime?.getTime()) {
-      return true;
-    }
+    if (
+      known!.dev === info.dev && known!.ino === info.ino &&
+      known!.size === info.size && known!.mtimeMs === info.mtime?.getTime()
+    ) return true;
     if (known!.fingerprint === null) return false;
     const now = await options.media.fingerprint(path).catch(() => null);
     return now?.fingerprint === known!.fingerprint;

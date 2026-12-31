@@ -411,6 +411,35 @@ libraryTest(
 );
 
 libraryTest(
+  'another song is told apart when its size and time are the same',
+  async ({ root, store, plan }) => {
+    const path = `${root}/Inbox/in/b.mp3`;
+    const info = await Deno.lstat(path);
+    const other = new Uint8Array(info.size);
+    other.set((await Deno.readFile(FIRST)).subarray(0, info.size));
+    let begun = 0;
+    const engine = engineFor(store, {
+      async step(step) {
+        if (step !== 'begun' || begun++) return;
+        await Deno.writeFile(`${path}.part`, other);
+        await Deno.utime(`${path}.part`, info.atime!, info.mtime!);
+        await Deno.rename(`${path}.part`, path);
+      },
+    });
+    await engine.add(plan);
+    const problem: RelocationProblem = {
+      code: 'file_changed',
+      path: 'Inbox/in/b.mp3',
+    };
+    assertEquals(outcome(await engine.move('plan')), ['done', 'old', problem]);
+    // The check before the next move sees it as well.
+    await engine.add({ ...plan, id: 'again' });
+    assertEquals(outcome(await engine.move('again')), ['done', 'old', problem]);
+    assertEquals(begun, 1);
+  },
+);
+
+libraryTest(
   'a song that somebody tags in the middle is still the same',
   async ({ root, store, plan }) => {
     const engine = engineFor(store, {

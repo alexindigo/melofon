@@ -2545,6 +2545,8 @@ export interface MovedCatalogFile {
 /** A song's file as the catalog knows it. */
 export interface KnownFile {
   id: string;
+  dev: number | null;
+  ino: number | null;
   size: number | null;
   mtimeMs: number | null;
   /** Of its sound, without any tags. */
@@ -3003,11 +3005,15 @@ export function createCatalogStore(
       return engine.exclusive(async (q) =>
         new Map(
           (await q.all<KnownFile & { path: string }>(
-            `SELECT rel_path AS path, id, size, mtime_ms AS "mtimeMs",
-              fingerprint
+            `SELECT rel_path AS path, id, dev, ino, size,
+              mtime_ms AS "mtimeMs", fingerprint
             FROM file_identity WHERE present AND library_id = ${esc(libraryId)}
               AND rel_path IN (${idSet(paths)})`,
-          )).map(({ path, ...file }) => [path, file]),
+          )).map(({ path, ...file }) => [path, {
+            ...file,
+            dev: num(file.dev),
+            ino: num(file.ino),
+          }]),
         )
       );
     },
