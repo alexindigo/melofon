@@ -1478,6 +1478,13 @@ before emitting a priority prefix; redirected pipes get plain logfmt. Separate
 stderr journal sockets/output overrides require review because that environment
 variable does not identify them. Melofon does not manage diagnostic log files.
 
+The server never waits for whoever reads its log. If that reader is stuck, such
+as a container's log driver on a hanging disk, up to 4096 lines or 1 MiB for each
+stream wait for it. Beyond that new lines are dropped, ordinary ones before
+warnings; errors have a stream of their own. Once the reader goes on, one
+`log_lines_lost` line tells how many are missing. The log inside Melofon has them
+as far as `log.ringRecords` allows. A stop waits two seconds for the reader.
+
 Request/header and query tracing retain their existing opt-in controls:
 `MELOFON_DEBUG_LOG_REQUEST=1`, `MELOFON_DEBUG_LOG_HEADERS=1`. HTTP credential
 queries/headers and nested password/PIN/key/token fields are redacted centrally.

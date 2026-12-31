@@ -205,6 +205,7 @@ export interface EventFacts {
   dependency_debug: { namespace: string; args: unknown[] };
   dependency_ffmpeg: { sourceLevel: number; payload: string };
   sink_failed: { failures: number; dropped: number };
+  log_lines_lost: { stream: string; lines: number };
   fixture_info: { payload?: unknown };
   fixture_warn: { payload?: unknown };
   fixture_error: { payload?: unknown };
@@ -734,6 +735,12 @@ export const events: Record<EventId, EventDefinition> = {
     'error',
     'Log sink failure or overflow',
     'failures dropped',
+  ),
+  log_lines_lost: definition(
+    'logging',
+    'warn',
+    'Log lines were lost while their reader was stuck. Recent ones are kept in Melofon',
+    'stream lines',
   ),
   fixture_info: definition(
     'logging',
