@@ -1,5 +1,54 @@
 # Changelog
 
+## [0.5.12] - 2026-12-31
+
+**Upgrade if your song titles have accents, or if your library is large.** After every start, Melofon stood still for several seconds, and the speakers could fall silent. Coming from v0.3.0 to v0.5.5, also read the [0.5.6 notes](https://github.com/alexindigo/melofon/releases/tag/v0.5.6) first.
+
+After the update from v0.5.11, no cover or preview is computed again.
+
+### No more standstill (#188, #190, #189, #191)
+
+- After each start, Melofon checks the tags of all songs. Nothing else got a turn meanwhile: about 6 s with 5,000 songs whose titles have accents, and 3 to 6 s with 50,000 songs. Now requests are answered and music plays on.
+- That check is also much faster for titles with accents, with the same suggestions.
+- Melofon never waits for its log any more. If whoever reads it was stuck, for example the log of a container on a hanging disk, the whole server stood still and couldn't be stopped. Now lines without room are left out, and the log says how many. The log inside Melofon keeps them.
+
+### Your library (#187, #186)
+
+- A song that another program moved or renamed keeps its plays, ratings, bookmarks and places in playlists, also when only its new folder is scanned.
+- After you choose a new cover or artist photo, the small previews are there right away, also in playlists. Before, they came with the next scan.
+- After you decide about lyrics, the song is done at once.
+
+### Suggestions (#185)
+
+- Lyrics you already chose no longer come back as a suggestion after a scan, neither whole nor in part. Wrong suggestions of earlier versions go away after the update.
+- Apps hear of new suggestions for covers, photos and lyrics when a scan ends.
+
+### Going back to an older version
+
+- You can go back to v0.5.11 with the same data. Lyrics you already chose are suggested again there after a scan; that goes away when you upgrade again.
+- For v0.5.10 and older, the notes of [0.5.11](https://github.com/alexindigo/melofon/releases/tag/v0.5.11) and [0.5.10](https://github.com/alexindigo/melofon/releases/tag/v0.5.10) apply.
+
+### Known limits
+
+- While a disk holds up a write, these still wait for it: adding to a queue, browsing and searching, starting a stream in an app or in the browser, a new sign-in, and the overview of all players.
+- During a refresh, a line "Loading ..." moves some lists down for a moment, so a click or a dragged song can land in the wrong place. Moves in playlists and the queue can be lost while the page saves or the next song starts.
+- If you limit processes or threads (`--pids-limit`), allow at least 512. If the system refuses a thread, the audio library ends the server without a message.
+- Memory grows with use, in a library below Melofon. A test household with constant activity went from 380 MB to 1 GB in 3 hours with v0.5.8. A restart frees it.
+- FLAC files with an embedded cover, or with comments such as `TOTALTRACKS`, can't get a tag fix or lyrics yet. The fix is offered, refused after Accept, and the file stays as it is. Setting a cover works. Earlier versions do the same.
+- FLAC files with an APE tag behind the sound can't be changed any more, and a fix made there with v0.5.10 or older can't be undone.
+- Saving a FLAC of about 1 GB can take longer than the 60 seconds a job may take, if the machine is very busy. The save then fails and the file stays as it is.
+- Undo of a tag fix brings all values back, but not always the same bytes if the file had an ID3 tag.
+- After a hard crash while a song is being changed, a copy of it (`.tags-...`) can stay in its folder. The song itself is always whole.
+- If a damaged music file makes the tag reader loop forever, the scan skips it after 30 seconds, but one processor core stays busy until the next restart. We don't know of such a file.
+- Changing what plays next in the last 4 to 6 seconds of a song can cause about 2.5 seconds of silence, because the next song was already sent to the speakers.
+- If a drive is away and a scan finds a copy of one of its songs elsewhere, the copy can take over the plays and ratings. The original starts from nothing once the drive is back. v0.5.11 did this only with a scan of everything.
+- At the start of a scan of a very large library, everything waits for a moment: about 2 s with 50,000 songs, 0.2 s with 5,000.
+- An app that loaded a playlist while a song was missing, and replaces it after the song is back, still removes that song. This affects OpenSubsonic apps.
+- If a speaker change or queue edit cancels a Next that is still loading, playback stops after the tracks already prepared. Play continues from the next track.
+- A podcast host that keeps sending very small amounts of data can hold up other episode downloads until the size limit is reached or the episode is deleted.
+
+[Full changes since 0.5.11](https://github.com/alexindigo/melofon/compare/v0.5.11...v0.5.12)
+
 ## [0.5.11] - 2026-12-30
 
 **Upgrade if you have many playlists, radio stations or podcasts, or FLAC files with old tags.** Coming from v0.3.0 to v0.5.5, also read the [0.5.6 notes](https://github.com/alexindigo/melofon/releases/tag/v0.5.6) first.
