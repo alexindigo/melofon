@@ -341,8 +341,19 @@ export function createLogger(options: LoggerOptions = {}): Logger {
   const lanes = { stdout: lane(), stderr: lane() };
   type Destination = keyof typeof lanes;
   const waiters = new Set<() => void>();
-  const idle = () =>
-    Object.values(lanes).every(({ busy, queue }) => !busy && !queue.length);
+  const atRest = ({ busy, queue }: typeof lanes[Destination]) =>
+    !busy && !queue.length;
+  const idle = () => Object.values(lanes).every(atRest);
+  /** A count is kept until stdout has room for the line which tells it. */
+  const tellLost = (): void => {
+    for (const stream of ['stdout', 'stderr'] as const) {
+      const lane = lanes[stream];
+      if (!lane.lost || !atRest(lane) || !atRest(lanes.stdout)) continue;
+      const lines = lane.lost;
+      lane.lost = 0;
+      intake('log_lines_lost', { stream, lines });
+    }
+  };
   const drain = (destination: Destination): void => {
     const lane = lanes[destination];
     if (lane.busy) return;
@@ -366,17 +377,15 @@ export function createLogger(options: LoggerOptions = {}): Logger {
       }
       lane.busy = false;
     }
-    if (lane.lost) {
-      const lines = lane.lost;
-      lane.lost = 0;
-      intake('log_lines_lost', { stream: destination, lines });
-    }
+    tellLost();
     if (idle()) {
       for (const resolve of waiters) resolve();
       waiters.clear();
     }
   };
-  /** Nobody waits for the reader: what has no room is dropped and counted. */
+  /** Nobody waits for the reader: what has no room to wait is dropped and
+   * counted. A stream at rest takes any line, so a loss always ends with the
+   * lines before it. */
   const send = (level: Level, line: string): void => {
     const destination = level === 'error' || level === 'fatal'
       ? 'stderr'
@@ -387,8 +396,9 @@ export function createLogger(options: LoggerOptions = {}): Logger {
     const ordinary = priorities[level] > priorities.warn;
     const share = ordinary ? ORDINARY_SHARE : 1;
     if (
-      ordinary && lane.lost || lane.queue.length >= maxQueued * share ||
-      lane.bytes + bytes > maxQueuedBytes * share
+      !atRest(lane) &&
+      (ordinary && lane.lost || lane.queue.length >= maxQueued * share ||
+        lane.bytes + bytes > maxQueuedBytes * share)
     ) {
       dropped++;
       lane.lost++;

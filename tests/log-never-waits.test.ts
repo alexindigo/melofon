@@ -8,11 +8,14 @@ import { reservePorts } from './helpers/ports.ts';
 /** A logger whose reader takes nothing until `go`. */
 function stuck(options: { maxQueued?: number; maxQueuedBytes?: number } = {}) {
   const got: Record<'stdout' | 'stderr', string[]> = { stdout: [], stderr: [] };
-  const reader = Promise.withResolvers<void>();
-  let going = false;
+  const readers = {
+    stdout: Promise.withResolvers<void>(),
+    stderr: Promise.withResolvers<void>(),
+  };
+  const going = { stdout: false, stderr: false };
   const sink = (stream: 'stdout' | 'stderr') => (line: string) => {
     got[stream].push(line);
-    if (!going) return reader.promise;
+    if (!going[stream]) return readers[stream].promise;
   };
   const log = createLogger({
     ...options,
@@ -26,9 +29,12 @@ function stuck(options: { maxQueued?: number; maxQueuedBytes?: number } = {}) {
     read,
     payloads: (stream: 'stdout' | 'stderr') =>
       read(stream).map((r) => r.payload ?? r.event),
-    async go() {
-      going = true;
-      reader.resolve();
+    async go(...streams: ('stdout' | 'stderr')[]) {
+      if (!streams.length) streams = ['stdout', 'stderr'];
+      for (const stream of streams) {
+        going[stream] = true;
+        readers[stream].resolve();
+      }
       await new Promise((resolve) => setTimeout(resolve, 0));
     },
   };
@@ -75,6 +81,30 @@ Deno.test('log: the limit counts bytes as well', async () => {
   // One is with the reader, and four wait.
   assertEquals(f.log.stats().dropped, 5);
   await f.go();
+});
+
+Deno.test('log: a line which need not wait is never dropped, whatever its size', async () => {
+  const f = stuck({ maxQueuedBytes: 10000 });
+  await f.go();
+  const large = '\u00e9'.repeat(4096);
+  f.log.event('fixture_info', { payload: large });
+  f.log.event('fixture_info', { payload: 'next' });
+  assertEquals(f.payloads('stdout'), [large, 'next']);
+  assertEquals(f.log.stats().dropped, 0);
+});
+
+Deno.test('log: errors which were lost are told once the other stream has room', async () => {
+  const f = stuck({ maxQueued: 2 });
+  for (let i = 0; i < 3; i++) f.log.event('fixture_warn', { payload: `${i}` });
+  for (let i = 0; i < 5; i++) f.log.event('fixture_error', { payload: `${i}` });
+  assertEquals(f.log.stats().dropped, 2);
+  await f.go('stderr');
+  assertEquals(f.payloads('stderr'), ['0', '1', '2']);
+  await f.go('stdout');
+  assertEquals(f.payloads('stdout'), ['0', '1', '2', 'log_lines_lost']);
+  const told = f.read('stdout')[3];
+  assertEquals([told.lines, told.stream], ['2', 'stderr']);
+  assertEquals(f.log.stats().dropped, 2);
 });
 
 Deno.test('log: ordinary lines are dropped before warnings and errors', async () => {

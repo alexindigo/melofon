@@ -15,6 +15,8 @@
 #include <stdatomic.h>
 #include <time.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <json-c/json.h>
 #include <libavutil/log.h>
@@ -87,6 +89,18 @@ static void capture(struct diagnostic *record)
   }
 }
 
+/* Stderr again, with writes which take what fits now. Others share the flags of
+ * the inherited one. A regular file would start anew, and never waits; a socket
+ * cannot be opened. RWF_NOWAIT does not work for every pipe. */
+static int stderr_without_waiting(void)
+{
+  struct stat stat;
+
+  if (fstat(STDERR_FILENO, &stat) != 0 || !(S_ISFIFO(stat.st_mode) || S_ISCHR(stat.st_mode)))
+    return -1;
+  return open("/proc/self/fd/2", O_WRONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+}
+
 /* The process aborts after this message, so the ring's reader never sees it.
  * Only the stack and write(2): the failing code may hold any lock or the heap.
  * These messages name code and system errors, never user data.
@@ -103,13 +117,20 @@ static void write_fatal(const char *message)
   memcpy(line + sizeof(prefix) - 1, message, length);
   length += sizeof(prefix) - 1;
   line[length++] = '\n';
+  int own = stderr_without_waiting();
+  struct pollfd reader = { .fd = own < 0 ? STDERR_FILENO : own, .events = POLLOUT };
+  /* Room in the last page of a pipe is not worth a POLLOUT: write first. */
+  bool wait = own < 0;
   while (sent < length) {
-    struct pollfd reader = { .fd = STDERR_FILENO, .events = POLLOUT };
-    if (poll(&reader, 1, 1000) == 0) break;
-    ssize_t written = write(STDERR_FILENO, line + sent, length - sent);
-    if (written > 0) sent += (size_t)written;
+    if (wait && poll(&reader, 1, 1000) == 0) break;
+    ssize_t written = write(reader.fd, line + sent, length - sent);
+    if (written > 0) {
+      sent += (size_t)written;
+      wait = own < 0;
+    } else if (written < 0 && errno == EAGAIN && !wait) wait = true;
     else if (written == 0 || errno != EINTR) break;
   }
+  if (own >= 0) close(own);
   errno = saved;
 }
 
