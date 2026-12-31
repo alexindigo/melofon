@@ -1,6 +1,7 @@
 import type { Store } from './store/index.ts';
 import type { LibraryFilter } from './store/catalog-sql.ts';
 import type { State } from './state.ts';
+import { needsAnswer } from './store/reference.ts';
 import {
   type ReferenceName,
   referenceNames,
@@ -41,6 +42,8 @@ export function createReference(options: {
     type: ReferenceType,
     id: string,
     providers: ReferenceProvider[],
+    /** Only for what they have not answered since. */
+    missing?: { names: readonly ReferenceName[]; cutoffMs: number },
   ) => Promise<void>;
   now?: () => number;
   random?: () => number;
@@ -186,21 +189,25 @@ export function createReference(options: {
       const selected: Record<string, unknown> = {};
       const stale: Record<string, unknown> = {};
       for (const provider of available) {
-        let needsFetch = false;
-        for (const name of names) {
-          if (!provider.capability.provides.includes(name)) continue;
+        const asked = names.filter((name) =>
+          provider.capability.provides.includes(name)
+        );
+        for (const name of asked) {
           const fact = facts.find((f) =>
             f.name === name && f.plugin === provider.plugin
           );
-          if (!fact || fact.fetchedAtMs < cutoff) needsFetch = true;
           if (fact?.value == null) continue;
           const destination = fact.fetchedAtMs < cutoff ? stale : selected;
           if (!(name in destination)) destination[name] = fact.value;
         }
-        if (needsFetch) pending.push(provider);
+        if (needsAnswer(facts, provider.plugin, asked, cutoff)) {
+          pending.push(provider);
+        }
       }
       // Only local store intake is awaited, never plugin readiness/network/results.
-      if (pending.length) await options.enqueue(type, id, pending);
+      if (pending.length) {
+        await options.enqueue(type, id, pending, { names, cutoffMs: cutoff });
+      }
       return capLists({ ...stale, ...selected } as ReferenceValues);
     },
     async refresh(type: ReferenceType, id: string): Promise<void> {

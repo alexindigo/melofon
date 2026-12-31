@@ -25,6 +25,7 @@ import type { SpeakerPairingView } from './speakers.ts';
 import { outputPlayerId, playerOutputs } from './player-outputs.ts';
 import type { Notify } from './notify.ts';
 import { scopedLog } from './logging.ts';
+import { createQueueIds } from './queue-ids.ts';
 import {
   createReleaseSet,
   releaseOrThrow,
@@ -123,6 +124,10 @@ export async function createPlayers(deps: {
   const engines = new Map<number, Engine>();
   const releases = createReleaseSet();
   const log = scopedLog('players');
+  const queueIds = createQueueIds(
+    (count) => deps.store.players.reserveQueueIds(count),
+    { onFailure: (error) => log.event('persistence_failed', { error }) },
+  );
   let closed = false;
   let closeWork: Promise<void> | undefined;
   let tail: Promise<unknown> = Promise.resolve();
@@ -275,7 +280,7 @@ export async function createPlayers(deps: {
             persistence.saveCrossfade?.(ms);
           },
         },
-        reserveQueueIds: (count) => deps.store.players.reserveQueueIds(count),
+        reserveQueueIds: queueIds.take,
         targets: deps.targets?.(row.id),
         capacity,
         notify: deps.notify,
@@ -368,6 +373,8 @@ export async function createPlayers(deps: {
         });
       }
     }
+    // Above every number which the restored queues know. Nobody waits for it.
+    void queueIds.fill();
     for (const engine of engines.values()) start(engine);
     releaseCatalog = deps.onCatalogued?.(returnWithheld);
     releases.add('catalog', () => {

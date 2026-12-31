@@ -362,6 +362,38 @@ Deno.test('views: while every connection has a reader who stays, writes go on an
     }
   }));
 
+Deno.test('views: the connection of a reader who has just left carries the next view', async () => {
+  const { run } = DuckDBConnection.prototype;
+  // The engine takes this method when it opens a connection.
+  DuckDBConnection.prototype.run = async function (...args) {
+    if (args[0] === 'ROLLBACK') {
+      await new Promise((done) => setTimeout(done, 50));
+    }
+    return await run.apply(this, args);
+  };
+  try {
+    await views(async (f) => {
+      const staying = [];
+      for (const value of [1, 2, 3]) {
+        const write = await f.hold(value);
+        staying.push(await f.stay());
+        await write.release();
+      }
+      await staying[1].leave();
+      await f.put(4);
+      const write = await f.hold(5);
+      let answer: number | undefined;
+      const asked = f.get().then((value) => answer = value);
+      await new Promise((done) => setTimeout(done, 200));
+      assertEquals(answer, 4);
+      await write.release();
+      await asked;
+    });
+  } finally {
+    DuckDBConnection.prototype.run = run;
+  }
+});
+
 /** DuckDB's own limit, 16 MiB. */
 const LIMIT = 16 * 1024 * 1024;
 /** Puts about a megabyte into the WAL, always in place of the last one. */

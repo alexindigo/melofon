@@ -61,6 +61,8 @@ async function household(
     /** Status and body, as this person. */
     get(path: string, username?: string): Promise<string>;
     json(path: string, username?: string): Promise<Body>;
+    /** POST to the native API. */
+    send(path: string, body: unknown, username?: string): Promise<Body>;
     rest(method: string, extra?: string, username?: string): string;
   }) => Promise<void>,
 ) {
@@ -162,6 +164,7 @@ async function household(
       engine: engineForTesting(store),
       get,
       json,
+      send: (path, body, username = 'alice') => send(path, body, username),
       rest: (method, extra = '', username = 'alice') =>
         `/rest/${method}?u=${username}&p=${PASSWORD}&v=1.16.1&c=held&f=json${extra}`,
     });
@@ -245,7 +248,15 @@ Deno.test('while a write is stuck both APIs answer what they answer otherwise', 
         '/me/preferences',
       ].map((path) => `/api/v1${path}`),
       cover.pathname + cover.search,
-      // Those which give out folder numbers still wait, because they write.
+      `/api/v1/artists/${song.artistId}/info`,
+      `/api/v1/artists/${song.artistId}/top-songs`,
+      rest('getArtistInfo2', `&id=${song.artistId}`),
+      rest('getTopSongs', '&artist=Artist'),
+      rest('getMusicFolders'),
+      rest('getIndexes'),
+      rest('getUser', '&username=alice'),
+      rest('getAlbumList2', '&type=alphabeticalByName&musicFolderId=FOLDER'),
+      rest('search3', '&query=song&musicFolderId=FOLDER'),
       rest('getSong', `&id=${song.id}`),
       rest('getAlbum', `&id=${song.albumId}`),
       rest('getArtists'),
@@ -264,6 +275,12 @@ Deno.test('while a write is stuck both APIs answer what they answer otherwise', 
       rest('getPlayQueue'),
       rest('stream', `&id=${song.id}`),
     ];
+    // Numbers are given out once. Later they are only read.
+    const { musicFolders } =
+      (await json(rest('getMusicFolders')))['subsonic-response'];
+    for (const [i, path] of paths.entries()) {
+      paths[i] = path.replace('FOLDER', musicFolders.musicFolder[0].id);
+    }
     // The first time covers are drawn, and what they are made of is written.
     for (const path of paths) await get(path);
     const calm: Record<string, string> = {};
@@ -294,6 +311,40 @@ Deno.test('while a write is stuck both APIs answer what they answer otherwise', 
     for (const answer of Object.values(own.answers)) {
       assert(answer.includes('Secret'), answer);
     }
+  }));
+
+Deno.test('songs are added to a queue while a write is stuck, each with a number of its own', () =>
+  household(async ({ engine, json, send }) => {
+    const { songs } = await json('/api/v1/songs');
+    const [player] = (await json('/api/v1/players')).players;
+    const path = `/players/${player.id}/queue/items`;
+    const references = songs.map(({ id }: { id: string }) => ({
+      kind: 'song',
+      id,
+    }));
+    const add = async () =>
+      (await send(path, { references })).items.map((
+        { entryId }: { entryId: string },
+      ) => Number(entryId));
+    const first: number[] = await add();
+    const { answers, waiting } = await whileHeld(engine, {
+      second: add,
+      album: async () => {
+        const { items } = await send(path, {
+          references: [{ kind: 'album', id: songs[0].albumId }],
+        });
+        return items.map(({ entryId }: { entryId: string }) => Number(entryId));
+      },
+    });
+    assertEquals(waiting, []);
+    const given = [...first, ...answers.second, ...answers.album];
+    assertEquals(new Set(given).size, 5);
+    for (const [a, b] of [first, answers.second]) assertEquals(b, a + 1);
+    const queue = await json(`/api/v1/players/${player.id}/queue?view=all`);
+    assertEquals(
+      new Set(queue.items.map(({ entryId }: Body) => Number(entryId))),
+      new Set(given),
+    );
   }));
 
 Deno.test('what an event has just announced is found while the next write is stuck', async () => {

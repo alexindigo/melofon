@@ -38,7 +38,7 @@ import {
   type SourceSettings,
 } from './intake.ts';
 import { createReference, type ReferenceProvider } from '../reference.ts';
-import type { ReferenceType } from '../reference-types.ts';
+import type { ReferenceName, ReferenceType } from '../reference-types.ts';
 import { imageHeader } from '../image-header.ts';
 import { LookupHost, LookupRevoked } from './host.ts';
 import { createJobQueue, type QueueClock, systemClock } from './queue.ts';
@@ -471,11 +471,12 @@ export async function createLookupRunner(options: {
       type: ReferenceType,
       id: string,
       providers: ReferenceProvider[],
+      missing,
     ) {
       if (closed || !providers.length) return;
       const facts = await referenceFacts(store, type, id);
       if (!facts) return;
-      const jobs: LookupInput[] = [];
+      const jobs: (LookupInput & { names: ReferenceName[] })[] = [];
       for (const { plugin, capability } of providers) {
         if (
           await state.getTyped(`lookups.plugin.${plugin}.enabled`) === false
@@ -492,9 +493,16 @@ export async function createLookupRunner(options: {
           entityId: id,
           factsHash: await factsHash(capability, facts),
           mode: 'all',
+          names: capability.provides.filter((name) =>
+            !missing || missing.names.includes(name)
+          ),
         });
       }
-      if (!closed) await store.lookups.enqueue(jobs);
+      if (closed) return;
+      if (!missing) await store.lookups.enqueue(jobs);
+      else {
+        await store.lookups.enqueueReference(type, id, jobs, missing.cutoffMs);
+      }
     },
   });
   for (const host of [undefined, ...hosts]) {

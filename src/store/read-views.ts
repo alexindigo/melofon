@@ -50,6 +50,8 @@ export function createReadViews<Values, Rows>(
   /** Not for new readers any more, but somebody is still inside. */
   const replaced = new Set<View<Connection>>();
   const ending = new Set<Promise<void>>();
+  /** Those of them whose last query is through. */
+  const rollingBack = new Set<Promise<void>>();
   let current: View<Connection> | undefined;
   let renewing: Promise<void> | undefined;
   let failing = false;
@@ -69,18 +71,24 @@ export function createReadViews<Values, Rows>(
     }
   }
 
+  async function rollBack(connection: Connection): Promise<void> {
+    try {
+      await connection.run('ROLLBACK');
+      free.push(connection);
+    } catch (error) {
+      failed(error);
+      discard(connection);
+    }
+  }
+
   function end(view: View<Connection>): Promise<void> {
     replaced.delete(view);
-    const ended = view.asked
-      .then(() => view.connection.run('ROLLBACK'))
-      .then(() => {
-        free.push(view.connection);
-      })
-      .catch((error) => {
-        failed(error);
-        discard(view.connection);
-      })
-      .finally(() => ending.delete(ended));
+    const ended = view.asked.then(() => {
+      const done = rollBack(view.connection)
+        .finally(() => rollingBack.delete(done));
+      rollingBack.add(done);
+      return done;
+    }).finally(() => ending.delete(ended));
     ending.add(ended);
     return ended;
   }
@@ -95,7 +103,13 @@ export function createReadViews<Values, Rows>(
 
   async function freeConnection(): Promise<Connection | undefined> {
     const connection = free.pop();
-    if (connection || connections.size >= MOST_CONNECTIONS) return connection;
+    if (connection) return connection;
+    if (connections.size >= MOST_CONNECTIONS) {
+      // No COMMIT runs now, so this takes no longer than a renewal. A reader
+      // who is still inside is not waited for.
+      await Promise.all(rollingBack);
+      return free.pop();
+    }
     const opened = await connect();
     connections.add(opened);
     return opened;

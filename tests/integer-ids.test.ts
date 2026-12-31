@@ -7,6 +7,7 @@ import {
 import { allocateIntegerIds, INTEGER_IDS_PREFIX } from '../src/integer-ids.ts';
 import { createHatData } from '../src/hat-data.ts';
 import { openStore } from '../src/store/index.ts';
+import { engineForTesting } from '../src/store/engine.ts';
 
 const candidates = [
   { id: '00000001000000000000000000000000', preferred: 1 },
@@ -163,6 +164,36 @@ Deno.test('hat integer IDs publish atomically, isolate hats/namespaces and survi
     await assertRejects(() => one.integerIds('track', candidates, 7));
     await store.hatData.put(before!);
     assertEquals(await one.integerIds('track', candidates, 7), forward);
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('hat integer IDs which are known are told while a write is stuck, and new ones once', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'melofon-integer-ids-held-' });
+  const store = await openStore(dir);
+  try {
+    await store.openViews();
+    const data = createHatData(store, {})('one');
+    const ask = (id: string) =>
+      data.integerIds('folder', [{ id, preferred: 5 }], 7);
+    assertEquals(await ask('a'), { a: 5 });
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const slot = engineForTesting(store).exclusive(() => promise);
+    assertEquals(await ask('a'), { a: 5 });
+    assertEquals(await data.integerIdOwner('folder', 5), 'a');
+    let isNewKnown = false;
+    const both = Promise.all([ask('b'), ask('b'), ask('c')]).then((ids) => {
+      isNewKnown = true;
+      return ids;
+    });
+    // A number counts only once it is stored.
+    await new Promise((done) => setTimeout(done, 20));
+    assertEquals(isNewKnown, false);
+    resolve();
+    await slot;
+    assertEquals(await both, [{ b: 0 }, { b: 0 }, { c: 1 }]);
   } finally {
     await store.close();
     await Deno.remove(dir, { recursive: true });

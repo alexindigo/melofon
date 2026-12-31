@@ -1,4 +1,10 @@
-import { atomic, type Engine, esc, type Queries } from './engine.ts';
+import {
+  atomic,
+  type Engine,
+  esc,
+  type Queries,
+  type Reads,
+} from './engine.ts';
 import { readUser } from './users.ts';
 import {
   allocateIntegerIds,
@@ -60,37 +66,55 @@ export function deleteHatRecordsForUser(
   );
 }
 
+/** The numbers of these candidates, and what has to be stored if some of them
+ * are new. */
+async function readIntegerIds(
+  q: Reads,
+  hat: string,
+  key: string,
+  candidates: readonly IntegerIdCandidate[],
+  maximum: number,
+): Promise<{ ids: Record<string, number>; changed: string | null }> {
+  const previous = (await q.all<HatDataRow>(
+    `SELECT ${fields} FROM hat_records WHERE ${scope(hat, '')} AND key = ${
+      esc(key)
+    }`,
+  ))[0];
+  if (previous && previous.kind !== 'data') {
+    throw new Error('Invalid persisted integer IDs');
+  }
+  const persisted: unknown = previous ? JSON.parse(previous.payload) : null;
+  if (previous && persisted === null) {
+    throw new Error('Invalid persisted integer IDs');
+  }
+  const { state, ids } = allocateIntegerIds(persisted, candidates, maximum);
+  const payload = JSON.stringify(state);
+  return { ids, changed: payload === previous?.payload ? null : payload };
+}
+
 export function createHatDataStore(engine: Engine) {
   return {
-    integerIds: (
+    /** Only a number which nobody has yet is written and takes the slot. */
+    async integerIds(
       hat: string,
       namespace: string,
       candidates: readonly IntegerIdCandidate[],
       maximum: number,
-    ) =>
-      atomic(engine, async (q) => {
-        const key = integerIdsKey(namespace);
-        const previous = (await q.all<HatDataRow>(
-          `SELECT ${fields} FROM hat_records WHERE ${
-            scope(hat, '')
-          } AND key = ${esc(key)}`,
-        ))[0];
-        if (previous && previous.kind !== 'data') {
-          throw new Error('Invalid persisted integer IDs');
-        }
-        const persisted: unknown = previous
-          ? JSON.parse(previous.payload)
-          : null;
-        if (previous && persisted === null) {
-          throw new Error('Invalid persisted integer IDs');
-        }
-        const { state, ids } = allocateIntegerIds(
-          persisted,
+    ): Promise<Record<string, number>> {
+      const key = integerIdsKey(namespace);
+      const known = await engine.read((q) =>
+        readIntegerIds(q, hat, key, candidates, maximum)
+      );
+      if (known.changed === null) return known.ids;
+      return await atomic(engine, async (q) => {
+        const { ids, changed: payload } = await readIntegerIds(
+          q,
+          hat,
+          key,
           candidates,
           maximum,
         );
-        const payload = JSON.stringify(state);
-        if (payload !== previous?.payload) {
+        if (payload !== null) {
           await q.run(
             `INSERT INTO hat_records (hat, owner_scope, key, kind, payload)
           VALUES (${esc(hat)}, '', ${esc(key)}, 'data', ${esc(payload)})
@@ -98,9 +122,10 @@ export function createHatDataStore(engine: Engine) {
           );
         }
         return ids;
-      }),
+      });
+    },
     integerIdOwner: (hat: string, namespace: string, wireId: number) =>
-      engine.exclusive(async (q) => {
+      engine.read(async (q) => {
         const key = integerIdsKey(namespace);
         const [row] = await q.all<{ id: string }>(
           `WITH allocation AS MATERIALIZED (

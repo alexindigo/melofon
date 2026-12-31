@@ -1830,11 +1830,9 @@ Deno.test('queue copy HTTP acknowledges applied changes and retries both command
       assertEquals(failedSave.version, savedBefore.version);
       // Household ids are reserved before publication and never reused, even
       // when the later multi-player transaction must be retried.
-      assertEquals(
-        failedSave.nextId,
-        Math.max(...target.queueView().items.map((e) => e.id)) + 1,
-      );
-      assert(failedSave.nextId > savedBefore.nextId);
+      const [largest] = target.queueView().items.map((entry) => entry.id)
+        .toSorted((a, b) => b - a);
+      assert(failedSave.nextId > largest);
       assertEquals(
         (await t.f.store.players.list()).map((p) => p.commandedAtMs),
         commandsBefore,
