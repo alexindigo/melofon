@@ -2,6 +2,7 @@
 import {
   atomic,
   bothWays,
+  convertInTurns,
   type Engine,
   esc,
   type Queries,
@@ -2702,7 +2703,8 @@ export function createCatalogStore(
           (SELECT name FROM artists WHERE id = al.album_artist_id) AS album_artist_name, f.id,`,
           )
         }`);
-        return rows.map((row) => {
+        return await convertInTurns(rows.length, (at) => {
+          const row = rows[at];
           const song = songOf(row);
           const libraryId = row.library_id!;
           const rel = row.rel_path ??

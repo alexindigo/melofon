@@ -283,7 +283,13 @@ export async function scanLibrary(
     options.progress?.({ ...progress });
   };
   report();
-  const oldFiles = await store.catalog.scanFilesSnapshot();
+  // Asked at once they take their turns in the store one right after the other,
+  // so that no write comes between them.
+  const [oldFiles, retained, retainedAlbums] = await Promise.all([
+    store.catalog.scanFilesSnapshot(),
+    store.catalog.identitySnapshot(),
+    store.catalog.albumIdentitySnapshot(),
+  ]);
   const oldByPath = new Map(
     oldFiles.map((f) => [pathKey(f.libraryId, f.rel), f]),
   );
@@ -318,8 +324,6 @@ export async function scanLibrary(
     }
   };
   // Read-only preparation: previous rows remain unchanged until the transaction.
-  const retained = await store.catalog.identitySnapshot();
-  const retainedAlbums = await store.catalog.albumIdentitySnapshot();
   const byId = new Map(retained.map((row) => [row.id, row]));
   const byPath = new Map<string, IdentityRow>();
   const byStat = new Map<string, IdentityRow>();

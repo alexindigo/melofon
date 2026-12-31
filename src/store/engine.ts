@@ -14,6 +14,7 @@ import { migrate } from './migrations.ts';
 import { removeLeftoverProgress } from './podcast-progress.ts';
 import { initializeCatalogRevision } from './catalog-revision.ts';
 import { acquireHeartbeat } from '../heartbeat.ts';
+import { createTurns } from '../turns.ts';
 import { type Ask, createReadViews } from './read-views.ts';
 
 // Debug spans behind MELOFON_DEBUG_LOG_REQUEST (plans/diag-request-trace):
@@ -151,6 +152,46 @@ function plain(value: unknown): unknown {
   return value;
 }
 
+/** So many rows are converted before others get a turn. */
+const ROWS_AT_ONCE = 1000;
+
+/** Converts rows which are there already. For many of them that takes longer
+ * than their query, and nobody else could do anything meanwhile. */
+export async function convertInTurns<T>(
+  count: number,
+  row: (at: number) => T,
+): Promise<T[]> {
+  const turn = createTurns(ROWS_AT_ONCE);
+  const rows: T[] = [];
+  for (let at = 0; at < count; at++) {
+    rows.push(row(at));
+    await turn();
+  }
+  return rows;
+}
+
+/** The answer is complete, so a write in between changes nothing in it. */
+async function plainRows(
+  answer: duckdb.DuckDBResultReader,
+): Promise<unknown[]> {
+  const count = answer.currentRowCount;
+  if (count <= ROWS_AT_ONCE) {
+    return plain(answer.getRowObjectsJS()) as unknown[];
+  }
+  const convert = duckdb.JSDuckDBValueConverter;
+  const names = answer.deduplicatedColumnNames();
+  const types = answer.columnTypes();
+  return await convertInTurns(count, (at) => {
+    const row: Record<string, unknown> = {};
+    for (const [column, name] of names.entries()) {
+      row[name] = plain(
+        convert(answer.value(column, at), types[column], convert),
+      );
+    }
+    return row;
+  });
+}
+
 /** Rows as the store uses them. `check` comes before every query. */
 function reads(
   ask: Ask<duckdb.DuckDBValue[], duckdb.DuckDBResultReader>,
@@ -159,7 +200,7 @@ function reads(
   return {
     async all<T>(sql: string, values?: duckdb.DuckDBValue[]): Promise<T[]> {
       check(sql);
-      return plain((await ask(sql, values)).getRowObjectsJS()) as T[];
+      return await plainRows(await ask(sql, values)) as T[];
     },
     async rawAll<T>(sql: string): Promise<T[]> {
       check(sql);
