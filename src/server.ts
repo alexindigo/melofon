@@ -684,6 +684,8 @@ async function startServerRuntime(
   // opens, so that the first answer already says that a scan is running.
   void scan.scanned.then((counts) => log.event('scan_complete', counts));
   await scan.request({ mode: 'full' });
+  // Whoever can open /setup has to find its code in the log.
+  if (setupMode) await appLogger().flush();
   await listens.ensure([cfg.listen?.port ?? 8000]);
   podcasts.start();
   options.acquired?.('serving');

@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <time.h>
@@ -88,7 +89,8 @@ static void capture(struct diagnostic *record)
 
 /* The process aborts after this message, so the ring's reader never sees it.
  * Only the stack and write(2): the failing code may hold any lock or the heap.
- * These messages name code and system errors, never user data. */
+ * These messages name code and system errors, never user data.
+ * A stuck reader of stderr must not keep the process from its end. */
 static void write_fatal(const char *message)
 {
   static const char prefix[] = "melofon native fatal: ";
@@ -102,6 +104,8 @@ static void write_fatal(const char *message)
   length += sizeof(prefix) - 1;
   line[length++] = '\n';
   while (sent < length) {
+    struct pollfd reader = { .fd = STDERR_FILENO, .events = POLLOUT };
+    if (poll(&reader, 1, 1000) == 0) break;
     ssize_t written = write(STDERR_FILENO, line + sent, length - sent);
     if (written > 0) sent += (size_t)written;
     else if (written == 0 || errno != EINTR) break;

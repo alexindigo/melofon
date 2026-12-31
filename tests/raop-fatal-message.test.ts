@@ -47,6 +47,19 @@ Deno.test('a fatal native message reaches stderr before the process aborts', asy
         if (mode !== 'standalone') assert(!stderr.includes('CANARY'), stderr);
       });
     }
+    await t.step('and it aborts if nobody reads stderr', async () => {
+      // `cat` fills the pipe until nothing fits any more, and is ended then.
+      const running = new Deno.Command('sh', {
+        args: [
+          '-c',
+          'timeout 1 cat /dev/zero >&2; exec "$0" library',
+          binary,
+        ],
+        stderr: 'piped',
+      }).spawn();
+      assertEquals((await running.status).signal, 'SIGABRT');
+      await running.stderr.cancel();
+    });
   } finally {
     await Deno.remove(directory, { recursive: true });
   }

@@ -11,6 +11,7 @@ import {
   priorities,
   severity,
 } from './logging-events.ts';
+import { createLogOutput } from './log-output.ts';
 import type { State } from './state.ts';
 export type { EventFacts, EventId, Level } from './logging-events.ts';
 export interface Log {
@@ -19,6 +20,7 @@ export interface Log {
 export interface Logger extends Log {
   scope(source: string): Log;
   registerSecrets(values: readonly (string | undefined)[]): void;
+  /** Until all lines are out, but no longer than a stuck reader may take. */
   flush(): Promise<void>;
   setRingCapacity(capacity: number): void;
   records(query: LogQuery): { records: LogRecord[]; next: number | null };
@@ -51,7 +53,10 @@ export interface LoggerOptions {
   clock?: () => Date;
   sinks?: { stdout: Sink; stderr: Sink };
   journal?: { stdout: boolean; stderr: boolean };
+  /** What may wait for a slow reader, for each stream. */
   maxQueued?: number;
+  maxQueuedBytes?: number;
+  flushMs?: number;
 }
 const SENSITIVE =
   /^(?:u|p|t|s|user|username|password|passwd|pwd|pin|secret|token|transcodeparams|accesstoken|refreshtoken|apikey|key|privatekey|authorization|proxyauthorization|cookie|setcookie|xapikey|xpin)$/;
@@ -303,24 +308,13 @@ function journalDescriptors(): { stdout: boolean; stderr: boolean } {
   return result;
 }
 const encoder = new TextEncoder();
-function write(
-  writer: { writeSync(bytes: Uint8Array): number },
-  line: string,
-): void {
-  const bytes = encoder.encode(line);
-  for (let offset = 0; offset < bytes.length;) {
-    const n = writer.writeSync(bytes.subarray(offset));
-    if (n <= 0) throw new Error('Log sink made no progress');
-    offset += n;
-  }
-}
+/** Ordinary lines leave the rest of the room to warnings. */
+const ORDINARY_SHARE = 0.75;
+
 export function createLogger(options: LoggerOptions = {}): Logger {
   const clock = options.clock ?? (() => new Date());
   const sinks = options.sinks ??
-    {
-      stdout: (line: string) => write(Deno.stdout, line),
-      stderr: (line: string) => write(Deno.stderr, line),
-    };
+    { stdout: createLogOutput('stdout'), stderr: createLogOutput('stderr') };
   const journal = options.journal ??
     (options.sinks ? { stdout: false, stderr: false } : journalDescriptors());
   const secrets = new Set<string>();
@@ -334,21 +328,35 @@ export function createLogger(options: LoggerOptions = {}): Logger {
     else head = (head + 1) % capacity;
   };
   let sequence = 0, sinkFailures = 0, normalizationFailures = 0, dropped = 0;
-  const queues = { stdout: [] as string[], stderr: [] as string[] };
-  const busy = { stdout: false, stderr: false };
+  const maxQueued = options.maxQueued ?? 4096;
+  const maxQueuedBytes = options.maxQueuedBytes ?? 1024 * 1024;
+  const flushMs = options.flushMs ?? 2000;
+  const lane = () => ({
+    queue: [] as { line: string; bytes: number }[],
+    bytes: 0,
+    busy: false,
+    /** Dropped since the last time that a line told how many. */
+    lost: 0,
+  });
+  const lanes = { stdout: lane(), stderr: lane() };
+  type Destination = keyof typeof lanes;
   const waiters = new Set<() => void>();
-  const drain = (destination: 'stdout' | 'stderr'): void => {
-    if (busy[destination]) return;
-    while (queues[destination].length) {
-      const line = queues[destination].shift()!;
-      busy[destination] = true;
+  const idle = () =>
+    Object.values(lanes).every(({ busy, queue }) => !busy && !queue.length);
+  const drain = (destination: Destination): void => {
+    const lane = lanes[destination];
+    if (lane.busy) return;
+    while (lane.queue.length) {
+      const { line, bytes } = lane.queue.shift()!;
+      lane.bytes -= bytes;
+      lane.busy = true;
       try {
         const result = sinks[destination](line);
         if (result) {
           void Promise.resolve(result).catch(() => {
             sinkFailures++;
           }).finally(() => {
-            busy[destination] = false;
+            lane.busy = false;
             drain(destination);
           });
           return;
@@ -356,15 +364,39 @@ export function createLogger(options: LoggerOptions = {}): Logger {
       } catch {
         sinkFailures++;
       }
-      busy[destination] = false;
+      lane.busy = false;
     }
-    if (
-      !busy.stdout && !busy.stderr && !queues.stdout.length &&
-      !queues.stderr.length
-    ) {
+    if (lane.lost) {
+      const lines = lane.lost;
+      lane.lost = 0;
+      intake('log_lines_lost', { stream: destination, lines });
+    }
+    if (idle()) {
       for (const resolve of waiters) resolve();
       waiters.clear();
     }
+  };
+  /** Nobody waits for the reader: what has no room is dropped and counted. */
+  const send = (level: Level, line: string): void => {
+    const destination = level === 'error' || level === 'fatal'
+      ? 'stderr'
+      : 'stdout';
+    const lane = lanes[destination];
+    const text = (journal[destination] ? `<${priorities[level]}>` : '') + line;
+    const bytes = encoder.encode(text).length;
+    const ordinary = priorities[level] > priorities.warn;
+    const share = ordinary ? ORDINARY_SHARE : 1;
+    if (
+      ordinary && lane.lost || lane.queue.length >= maxQueued * share ||
+      lane.bytes + bytes > maxQueuedBytes * share
+    ) {
+      dropped++;
+      lane.lost++;
+      return;
+    }
+    lane.queue.push({ line: text, bytes });
+    lane.bytes += bytes;
+    drain(destination);
   };
   function intake(id: EventId, input: unknown, source?: string): void {
     const metadata: Metadata = {
@@ -702,17 +734,7 @@ export function createLogger(options: LoggerOptions = {}): Logger {
         message,
         fields,
       }, line);
-      const destination = level === 'error' || level === 'fatal'
-        ? 'stderr'
-        : 'stdout';
-      if (queues[destination].length >= (options.maxQueued ?? 1024)) {
-        dropped++;
-        return;
-      }
-      queues[destination].push(
-        (journal[destination] ? `<${priorities[level]}>` : '') + line,
-      );
-      drain(destination);
+      send(level, line);
     } catch {
       normalizationFailures++;
       // Last-resort schema-independent diagnostic. No original object is
@@ -730,14 +752,7 @@ export function createLogger(options: LoggerOptions = {}): Logger {
         message: 'Event normalization failed',
         fields: { failedEvent, normalization_failures: 1, sequence },
       }, line);
-      if (queues.stderr.length >= (options.maxQueued ?? 1024)) {
-        dropped++;
-        return;
-      }
-      queues.stderr.push(
-        (journal.stderr ? `<${priorities.error}>` : '') + line,
-      );
-      drain('stderr');
+      send('error', line);
     }
   }
   return {
@@ -788,11 +803,16 @@ export function createLogger(options: LoggerOptions = {}): Logger {
       }
     },
     flush() {
-      if (
-        !busy.stdout && !busy.stderr && !queues.stdout.length &&
-        !queues.stderr.length
-      ) return Promise.resolve();
-      return new Promise((resolve) => waiters.add(resolve));
+      if (idle()) return Promise.resolve();
+      return new Promise((resolve) => {
+        const timer = setTimeout(done, flushMs);
+        function done() {
+          clearTimeout(timer);
+          waiters.delete(done);
+          resolve();
+        }
+        waiters.add(done);
+      });
     },
     stats: () => ({
       failures: sinkFailures + normalizationFailures,
