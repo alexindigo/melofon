@@ -24,6 +24,7 @@ async function setup() {
   let playlists!: ReturnType<typeof createPlaylists>;
   let podcasts!: Awaited<ReturnType<typeof createPodcasts>>;
   let radio!: ReturnType<typeof createRadio>;
+  let artwork!: ReturnType<typeof createArtwork>;
   const f = await apiFixture({
     services: async ({ store, state, cfg, notify }) => {
       await createLibraries(store).add('Music', root);
@@ -43,20 +44,15 @@ async function setup() {
       playlists = createPlaylists(store, notify);
       podcasts = await createPodcasts({ store, state, dataDir: cfg.dataDir });
       radio = createRadio(store, { state, dataDir: cfg.dataDir, notify });
-      return {
-        library,
+      artwork = createArtwork(library, {
+        state,
+        dataDir: cfg.dataDir,
+        facts: store.artwork,
         playlists,
         podcasts,
         radio,
-        artwork: createArtwork(library, {
-          state,
-          dataDir: cfg.dataDir,
-          facts: store.artwork,
-          playlists,
-          podcasts,
-          radio,
-        }),
-      };
+      });
+      return { library, playlists, podcasts, radio, artwork };
     },
   });
   const engine = engineForTesting(f.store);
@@ -79,6 +75,8 @@ async function setup() {
       const response = await f.get(`/api/v1${path}`, credential);
       const body = await response.json();
       assertEquals(response.status, 200, JSON.stringify(body));
+      // New facts are stored after the answer, and count for this one.
+      await artwork.idle();
       const rows = Object.values(body).find((value) =>
         Array.isArray(value)
       ) as { artwork: { version: string } | null }[];

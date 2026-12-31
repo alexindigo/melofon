@@ -90,9 +90,13 @@ interface Options {
   username?: string;
 }
 interface DescribeOptions extends Pick<Options, 'username'> {
-  /** Told of items for which something could not be read, so that another
-   * picture may belong to them. */
+  /** For whoever acts on the answer. Told of items for which something could
+   * not be read, so that another picture may belong to them, or could not be
+   * stored. The answer waits until what was read is stored. */
   uncertain?: (ref: ArtworkRef) => void;
+  /** For whoever announces the answer: settles once it is stored, or could not
+   * be. The answer does not wait for it. */
+  stored?: (done: Promise<void>) => void;
 }
 type Image = ArtworkImage;
 interface Collage {
@@ -144,7 +148,8 @@ export interface ArtworkService {
   /** Lifecycle/test synchronization, never a request's freshness barrier. */
   idle(): Promise<void>;
   close(): Promise<void>;
-  /** First-frame aspect fit, no upscale; never encoded bytes or a stand-in tile. */
+  /** First-frame aspect fit, no upscale; never encoded bytes or a stand-in tile.
+   * For previews: waits until the facts of the picture are stored. */
   pixels(
     ref: ArtworkRef,
     options: Options & { size: number },
@@ -231,6 +236,7 @@ export function createArtwork(library: Library, options: {
     (key) => {
       for (const listener of drawn) listener(drawnRef(key));
     },
+    (error) => log.event('artwork_facts_failed', { error }),
   );
   const radioTile = createRadioArtwork();
   let active = 0;
@@ -516,16 +522,12 @@ export function createArtwork(library: Library, options: {
     id: string,
     username: string | undefined,
     rules: Policy,
+    reader: ArtworkReader<Image & DescribedImage>,
   ): Promise<Source<Image & DescribedImage> | null | 'unknown'> {
     const list = (await collages([id], username)).get(id);
     if (!list) return 'unknown';
     const covers = await library.pageCovers({ albums: list.albumIds });
-    return await drawnCollage(
-      list,
-      rules,
-      sources.images(rules.maxBytes),
-      covers,
-    );
+    return await drawnCollage(list, rules, reader, covers);
   }
 
   async function policy(): Promise<Policy> {
@@ -539,18 +541,20 @@ export function createArtwork(library: Library, options: {
     ref: string | ArtworkRef,
     opts: Options,
     rules: Policy,
+    rely?: (stored: Promise<void>) => void,
   ): Promise<ArtworkSnapshot> {
+    const reader = sources.images(rules.maxBytes, undefined, rely);
     const typed = typeof ref === 'string'
       ? ref.startsWith('pl-')
         ? { kind: 'playlist' as const, id: ref.slice(3) }
         : null
       : ref;
     const source = typed?.kind === 'playlist'
-      ? await playlist(typed.id, opts.username, rules)
+      ? await playlist(typed.id, opts.username, rules, reader)
       : await resolve(
         typed?.id ?? ref as string,
         rules.maxBytes,
-        sources.images(rules.maxBytes),
+        reader,
         typed?.kind,
       );
     if (source === 'unknown') return { kind: 'unknown' };
@@ -596,15 +600,19 @@ export function createArtwork(library: Library, options: {
     ref: ArtworkRef,
     opts: DescribeOptions = {},
   ): Promise<ArtworkDescription> {
-    // A single song, album or artist needs less than a page of one.
-    if (!['song', 'album', 'artist'].includes(ref.kind)) {
+    // A single song, album or artist needs less than a page of one. Only a page
+    // tells when it is stored.
+    if (
+      opts.uncertain || opts.stored ||
+      !['song', 'album', 'artist'].includes(ref.kind)
+    ) {
       return (await describePage([ref], opts))[0];
     }
     const rules = await policy();
     const source = await resolve(
       ref.id,
       rules.maxBytes,
-      sources.descriptions(rules.maxBytes, () => opts.uncertain?.(ref)),
+      sources.descriptions(rules.maxBytes),
       ref.kind,
     );
     if (source === 'unknown') return { kind: 'unknown' };
@@ -692,12 +700,12 @@ export function createArtwork(library: Library, options: {
    * number. */
   async function describeSets(
     refs: readonly ArtworkRef[],
-    { username, uncertain }: DescribeOptions,
+    { username, uncertain, stored }: DescribeOptions,
   ): Promise<ArtworkDescription[]> {
     const rules = await policy();
     const ids = (kind: ArtworkRef['kind']) =>
       refs.filter((ref) => ref.kind === kind).map((ref) => ref.id);
-    const page = sources.page(rules.maxBytes);
+    using page = sources.page(rules.maxBytes);
     const lists = await collages(ids('playlist'), username);
     await page.know('playlist', [...lists.keys()]);
     const radio = await stations(ids('radio'), rules.maxBytes, page.reader);
@@ -755,12 +763,13 @@ export function createArtwork(library: Library, options: {
         ? await describeSource(source, rules)
         : source;
     }));
-    // Without them the pictures are only read once more.
+    // Nobody else waits for it. If it fails the pictures are only read again.
     let saved = true;
-    await page.save().catch((error) => {
+    const saving = page.save().catch(() => {
       saved = false;
-      log.event('artwork_facts_failed', { error });
     });
+    stored?.(saving);
+    if (uncertain) await saving;
     const previews = await options.facts?.previews([
       ...new Set(
         found.flatMap((image) =>
@@ -935,11 +944,25 @@ export function createArtwork(library: Library, options: {
       viewNotify = notify;
       views.followQueues(readQueues, notify);
     },
-    idle: views.idle,
-    close: views.close,
+    async idle() {
+      await views.idle();
+      await sources.idle();
+      await views.idle();
+    },
+    async close() {
+      await views.close();
+      await sources.idle();
+    },
     async pixels(ref, opts) {
       const rules = await policy();
-      const selected = await snapshot(ref, opts, rules);
+      const relied: Promise<void>[] = [];
+      const selected = await snapshot(
+        ref,
+        opts,
+        rules,
+        (stored) => relied.push(stored),
+      );
+      await Promise.all(relied);
       if (selected.kind === 'unknown') return selected;
       if (selected.kind === 'missing') return { kind: 'unavailable' };
       const header = imageHeader(selected.bytes);

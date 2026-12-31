@@ -187,6 +187,10 @@ async function setup() {
   watchOpenEngine(engine, { before: () => void queries++ });
   const { credential } = await f.login('bearer');
   const read = async (path: string) => {
+    // What was answered before is stored later, and does not count for this one.
+    await artwork.idle();
+    await persistence.drain();
+    await engine.exclusive(() => Promise.resolve());
     const before = queries;
     const response = await f.get(`/api/v1${path}`, credential);
     const body = await response.json();
@@ -469,6 +473,7 @@ Deno.test('a single cover reads as much from the store whatever the size of its 
         ) {
           // The first look at a picture stores its facts; later ones only read.
           await t.artwork.get(ref);
+          await t.artwork.idle();
           read = { statements: 0, rows: 0 };
           const { kind: result } = await t.artwork.get(ref);
           assertEquals(result, kind === 'no picture' ? 'placeholder' : 'image');

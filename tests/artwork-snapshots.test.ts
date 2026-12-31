@@ -417,6 +417,7 @@ Deno.test('HTTP artwork reuses source facts across restart and invalidates every
   let seeded = false;
   let library!: ReturnType<typeof createLibrary>;
   let playlists!: ReturnType<typeof createPlaylists>;
+  let artwork!: ReturnType<typeof createArtwork>;
   let podcasts: Podcasts | undefined;
   let channelId = '';
   const songPath = `${music}/Artist/Album/song.mp3`;
@@ -470,15 +471,14 @@ Deno.test('HTTP artwork reuses source facts across restart and invalidates every
           state: f.state,
           dataDir: data,
         });
-        return {
-          artwork: createArtwork(library, {
-            state: f.state,
-            dataDir: data,
-            playlists,
-            podcasts,
-            facts: f.store.artwork,
-          }),
-        };
+        artwork = createArtwork(library, {
+          state: f.state,
+          dataDir: data,
+          playlists,
+          podcasts,
+          facts: f.store.artwork,
+        });
+        return { artwork };
       },
     });
   let f: Awaited<ReturnType<typeof apiFixture>> | undefined;
@@ -544,6 +544,7 @@ Deno.test('HTTP artwork reuses source facts across restart and invalidates every
     await body(podcastRef, images[1]);
     assertEquals([reads, hashesComputed], beforeRepeat);
     // Close the actual HTTP/store owners; no in-memory facts can survive this restart.
+    await artwork.close();
     await podcasts!.close();
     await f.close();
     f = await start();
@@ -658,11 +659,13 @@ Deno.test('HTTP artwork reuses source facts across restart and invalidates every
     await f.state.set('artwork.maxSourceMegabytes', '20');
     await body(songRef, images[0]);
     // Existing installations acquire the new disposable table during normal open.
+    await artwork.idle();
     await rawSql(f.store).run('DROP TABLE artwork_sources');
     await podcasts!.close();
     await f.close();
     f = await start();
     await body(songRef, images[0]);
+    await artwork.idle();
     assert(await f.store.artwork.get(`embedded-v1:${songPath}`));
   } finally {
     Deno.open = open;
