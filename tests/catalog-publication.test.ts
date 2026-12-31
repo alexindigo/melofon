@@ -173,7 +173,7 @@ for (
 ) {
   Deno.test(`playlist ${operation} publication uses the atomic prior row after a stale ${initiallyPublic ? 'public' : 'private'} facade read`, async () => {
     const f = await fixture();
-    const find = f.store.playlists.find;
+    const { find } = f.store.playlists.forWriting;
     const held = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     try {
@@ -184,7 +184,7 @@ for (
         initiallyPublic,
       );
       f.events.length = 0;
-      f.store.playlists.find = async (id) => {
+      f.store.playlists.forWriting.find = async (id) => {
         const snapshot = await find(id);
         held.resolve();
         await release.promise;
@@ -215,7 +215,7 @@ for (
       );
     } finally {
       release.resolve();
-      f.store.playlists.find = find;
+      f.store.playlists.forWriting.find = find;
       await f.close();
     }
   });

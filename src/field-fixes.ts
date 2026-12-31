@@ -149,9 +149,9 @@ async function readSong<T>(path: string, read: () => Promise<T>): Promise<T> {
 
 export async function fieldTarget(store: Store, candidate: Candidate) {
   proposalFieldFixes(candidate);
-  const song = await store.catalog.getSong(candidate.entityId);
+  const song = await store.catalog.forWriting.getSong(candidate.entityId);
   // The song's own library, not the one it was in when this was suggested.
-  const library = (await store.catalog.listLibraries()).find((row) =>
+  const library = (await store.catalog.forWriting.listLibraries()).find((row) =>
     row.id === song?.libraryId
   );
   if (!song || !library) throw new ProposalChangedError();
@@ -324,7 +324,9 @@ export async function settleFieldPublication(
     const seen = await store.candidates.unsettledFieldPublication(id);
     if (typeof seen === 'string') return seen;
     const payload = fieldPublication(seen.candidate)!;
-    const song = await store.catalog.getSong(seen.candidate.entityId);
+    const song = await store.catalog.forWriting.getSong(
+      seen.candidate.entityId,
+    );
     let outcome: 'written' | 'unwritten' | 'changed' | 'missing' = 'missing';
     if (song) {
       try {

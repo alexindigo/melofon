@@ -169,6 +169,23 @@ Deno.test('views: a read takes the slot while that is free', () =>
     assertEquals(f.slots(), taken + 1);
   }));
 
+Deno.test('views: no read overtakes another one, with or without a write behind them', () =>
+  views(async (f) => {
+    for (const isWritten of [false, true]) {
+      const order: string[] = [];
+      const first = await f.stay();
+      const write = isWritten ? f.put(1) : undefined;
+      const second = f.get().then(() => order.push('second'));
+      const third = f.get().then(() => order.push('third'));
+      await new Promise((done) => setTimeout(done, 20));
+      assertEquals(order, []);
+      order.push('first');
+      await first.leave();
+      await Promise.all([second, third, write]);
+      assertEquals(order, ['first', 'second', 'third']);
+    }
+  }));
+
 /** Proved with 5,000. */
 const ROUNDS = 300;
 
@@ -450,6 +467,8 @@ Deno.test('views: without a view everything answers through the slot, and it is 
     (sql) => broken && sql.includes('READ ONLY'),
     () =>
       views(async (f) => {
+        // Neither does this stop the start of the server.
+        await f.engine.openViews();
         assertEquals(f.logged, ['database_view_failed']);
         const write = await f.hold(1);
         const waiting = f.get();

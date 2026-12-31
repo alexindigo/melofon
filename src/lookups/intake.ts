@@ -127,7 +127,7 @@ export function createLookupIntake(options: {
   const crashed = new Set<LookupHost>();
 
   async function writable(id: string): Promise<boolean> {
-    const found = (await store.catalog.listLibraries()).find((l) =>
+    const found = (await store.catalog.forWriting.listLibraries()).find((l) =>
       l.id === id
     );
     try {
@@ -297,7 +297,7 @@ export function createLookupIntake(options: {
   async function resumeLibraries(): Promise<void> {
     const waiting = await store.lookups.waitingLibraries();
     if (!waiting.length) return;
-    const libraries = await store.catalog.listLibraries();
+    const libraries = await store.catalog.forWriting.listLibraries();
     for (const id of waiting) {
       if (!libraries.some((l) => l.id === id) || await writable(id)) {
         await store.lookups.finishWaiting(id);

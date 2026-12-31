@@ -10,6 +10,7 @@ import { engineForTesting } from '../src/store/engine.ts';
 import { apiFixture } from './helpers/api.ts';
 import { picture } from './helpers/artwork-library.ts';
 import { pictured } from './helpers/pictured.ts';
+import { watchOpenEngine } from './helpers/watched-queries.ts';
 
 const ALBUMS = 12;
 const SONGS_EACH = 2;
@@ -59,18 +60,8 @@ async function setup() {
     },
   });
   const engine = engineForTesting(f.store);
-  const { exclusive } = engine;
   let queries = 0;
-  engine.exclusive = (fn) =>
-    exclusive((q) =>
-      fn({
-        ...q,
-        run: (...args) => (queries++, q.run(...args)),
-        all: (...args) => (queries++, q.all(...args)),
-        rawAll: (...args) => (queries++, q.rawAll(...args)),
-        prepare: (...args) => (queries++, q.prepare(...args)),
-      })
-    );
+  watchOpenEngine(engine, { before: () => void queries++ });
   // Room for every collage of a page, also where processors are few.
   await f.state.set('artwork.maxQueuedResizes', '100');
   const { credential } = await f.login('bearer');

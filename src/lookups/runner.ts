@@ -70,7 +70,10 @@ export async function createLookupRunner(options: {
   const lyrics = createLyrics(store, state);
   const log = options.log ?? scopedLog('lookups');
   const library = options.library ??
-    createLibrary(store, undefined, { dataDir: options.dataDir });
+    createLibrary(store, undefined, {
+      dataDir: options.dataDir,
+      forWriting: true,
+    });
   const network = options.network ?? createLookupNetwork({ log, state });
   const unify = options.unify ??
     createUnify(store, { dataDir: options.dataDir, scan: options.scan });
@@ -313,7 +316,9 @@ export async function createLookupRunner(options: {
       for (const candidate of result.candidates) {
         if (capability.accepts === 'track') {
           const value = candidate.values['track.lyrics']!;
-          const song = await store.catalog.getSong(candidate.target.id);
+          const song = await store.catalog.forWriting.getSong(
+            candidate.target.id,
+          );
           if (!song) throw new Error('Candidate target not in catalog');
           candidates.push({
             entityType: 'song',
@@ -343,7 +348,7 @@ export async function createLookupRunner(options: {
         const libraryId = 'library' in target ? target.library.id : null;
         const destination = artist
           ? { path: options.dataDir }
-          : (await store.catalog.listLibraries()).find((l) =>
+          : (await store.catalog.forWriting.listLibraries()).find((l) =>
             l.id === libraryId
           )!;
         if (!await libraryImagesWritable(destination)) continue;

@@ -1,4 +1,4 @@
-import { atomic, type Engine, esc, type Queries } from './engine.ts';
+import { atomic, type Engine, esc, type Reads } from './engine.ts';
 import { requireCaller } from './users.ts';
 import { PreferenceError } from '../preference-errors.ts';
 
@@ -12,7 +12,7 @@ interface PreferenceChange {
   value: string | null;
   revision?: number;
 }
-async function read(q: Queries, userId: string): Promise<PreferenceRow[]> {
+async function read(q: Reads, userId: string): Promise<PreferenceRow[]> {
   return (await q.all<PreferenceRow>(
     `SELECT key, value, revision FROM user_preferences
     WHERE user_id = ${esc(userId)} ORDER BY key`,
@@ -21,7 +21,7 @@ async function read(q: Queries, userId: string): Promise<PreferenceRow[]> {
 export function createPreferencesStore(engine: Engine) {
   return {
     get: (userId: string) =>
-      engine.exclusive(async (q) => {
+      engine.read(async (q) => {
         await requireCaller(q, userId, userId);
         return read(q, userId);
       }),

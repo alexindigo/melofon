@@ -67,7 +67,7 @@ export function createBookmarksStore(engine: Engine) {
       trackIds: string[],
     ): Promise<Record<string, number>> {
       if (trackIds.length === 0) return Promise.resolve({});
-      return engine.exclusive(async (q) => {
+      return engine.read(async (q) => {
         const userId = await requireUserId(q, username);
         const rows = await q.all<{ track_id: string; position_ms: number }>(
           `SELECT track_id, position_ms FROM bookmarks
@@ -81,7 +81,7 @@ export function createBookmarksStore(engine: Engine) {
       });
     },
     list(username: string): Promise<BookmarkRow[]> {
-      return atomic(engine, async (q) => {
+      return engine.read(async (q) => {
         const userId_ = await requireUserId(q, username);
         const rows = await q.all<BookmarkSqlRow>(`SELECT ${BOOKMARK_COLUMNS}
          FROM bookmarks
@@ -108,7 +108,7 @@ export function createBookmarksStore(engine: Engine) {
       });
     },
     page(userId: string, pageWindow: PageWindow) {
-      return engine.exclusive(async (q) => {
+      return engine.read(async (q) => {
         const visible = `FROM bookmarks
           WHERE user_id = ${esc(userId)}
           AND EXISTS (SELECT 1 FROM files WHERE id = bookmarks.track_id)`;

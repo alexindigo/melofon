@@ -172,7 +172,7 @@ export function createRadio(store: Store, options: {
       const publish = (bytes: Uint8Array | null, current: AbortSignal) =>
         serial(async () => {
           if (current.aborted || !generation.isCurrent()) return;
-          const station = await store.radio.get(id);
+          const station = await store.radio.forWriting.get(id);
           if (!station || station.streamUrl !== streamUrl || current.aborted) {
             return;
           }
@@ -276,7 +276,7 @@ export function createRadio(store: Store, options: {
       }
       bytes = bytes.slice();
       return serial(async () => {
-        if (!await store.radio.get(id)) return null;
+        if (!await store.radio.forWriting.get(id)) return null;
         const maxPixels = await setting('maxArtworkPixels');
         if (!withinPixels(imageHeader(bytes), maxPixels)) {
           return { invalid: 'invalid_image' as const };
@@ -335,7 +335,7 @@ export function createRadio(store: Store, options: {
       const checked = validate(input);
       if ('invalid' in checked) return checked;
       return await serial(async () => {
-        const before = await store.radio.get(id);
+        const before = await store.radio.forWriting.get(id);
         return before && await saveStation(before, checked);
       });
     },
@@ -345,7 +345,7 @@ export function createRadio(store: Store, options: {
     ): Promise<StationResult | null> {
       // Merge omitted fields in the same lane as station and artwork writes.
       return serial(async () => {
-        const before = await store.radio.get(id);
+        const before = await store.radio.forWriting.get(id);
         if (!before) return null;
         const checked = validate({
           name: changes.name ?? before.name,

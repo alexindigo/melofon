@@ -6,6 +6,7 @@ import { createLibrary, type SongRow } from '../src/library.ts';
 import { scanLibrary } from '../src/scan.ts';
 import { createCatalogStore } from '../src/store/catalog.ts';
 import { engineForTesting } from '../src/store/engine.ts';
+import { watchQueries } from './helpers/watched-queries.ts';
 
 const base = '/api/v1/songs';
 
@@ -71,24 +72,14 @@ async function songFixture(onSongRead?: () => void) {
         assertEquals(songs.length, 6);
         if (!onSongRead) return { libraries, library };
         const engine = engineForTesting(f.store);
-        const catalog = createCatalogStore({
-          ...engine,
-          exclusive: (fn) =>
-            engine.exclusive((q) =>
-              fn({
-                ...q,
-                all(sql, values) {
-                  // Count song row projections, not revision or artwork reads.
-                  if (
-                    sql.includes('AS file_name') && sql.includes('FROM files f')
-                  ) {
-                    onSongRead();
-                  }
-                  return q.all(sql, values);
-                },
-              })
-            ),
-        });
+        const catalog = createCatalogStore(watchQueries(engine, {
+          // Count song row projections, not revision or artwork reads.
+          before(sql) {
+            if (sql.includes('AS file_name') && sql.includes('FROM files f')) {
+              onSongRead();
+            }
+          },
+        }));
         return { libraries, library: createLibrary({ ...f.store, catalog }) };
       },
     });

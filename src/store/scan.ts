@@ -135,7 +135,7 @@ export async function writeScanResult(q: Queries, result: ScanResult) {
 export function createScanStore(engine: Engine) {
   return {
     stats(libraryId: string): Promise<LibraryStats | null> {
-      return engine.exclusive(async (q) => {
+      return engine.read(async (q) => {
         const [row] = await q.all<{ stats: string }>(
           `SELECT r.stats::VARCHAR AS stats
           FROM scan_libraries s JOIN scan_runs r ON r.run_id = s.run_id AND r.library_id = s.library_id
@@ -156,7 +156,7 @@ export function createScanStore(engine: Engine) {
       });
     },
     problems(libraryId: LibraryFilter | undefined, limit: number) {
-      return engine.exclusive(async (q) => {
+      return engine.read(async (q) => {
         await requireLibraries(q, libraryId);
         const from =
           `FROM scan_problems p JOIN libraries l ON l.id = p.library_id

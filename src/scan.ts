@@ -243,7 +243,7 @@ export async function scanLibrary(
     createTagReader(options.state ?? createState(store));
   let media_: Media | undefined = media;
   const fallbackMedia = () => (media_ ??= createMedia());
-  const sources = await store.catalog.listLibraries();
+  const sources = await store.catalog.forWriting.listLibraries();
   const selected: ScanSelection = options.selection ?? options.scope ?? {};
   const scope: ScanSelection = selected.scopes
     ? { scopes: await currentScanScopes(selected.scopes, sources) }
@@ -931,10 +931,11 @@ export async function scanLibrary(
   for (let at = 0; at < observed.length; at += OBSERVED_ALBUMS) {
     check();
     const part = observed.slice(at, at + OBSERVED_ALBUMS);
-    const { albums: coverSources } = await store.catalog.coverSources({
-      songs: [],
-      albums: part.map(({ id }) => id),
-    });
+    const { albums: coverSources } = await store.catalog.forWriting
+      .coverSources({
+        songs: [],
+        albums: part.map(({ id }) => id),
+      });
     for (const album of part) {
       const versions = picturesByAlbum.get(album.id)!;
       const folders = coverSources.get(album.id)?.directories ?? [];
@@ -1393,7 +1394,7 @@ export function createScan(
         }
         const validated = await validateScanScope(
           scope,
-          await store.catalog.listLibraries(),
+          await store.catalog.forWriting.listLibraries(),
         );
         signal.throwIfAborted();
         if (stop.signal.aborted) return;

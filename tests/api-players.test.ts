@@ -4156,6 +4156,7 @@ Deno.test('players HTTP moves and releases adopted and temporary speakers, retai
     let speaker = (await t.read('/api/v1/speakers/one', a.credential)).speaker;
     assertEquals(speaker.playerId, String(kitchen.id));
     assertEquals(speaker.isLinked, true);
+    await t.persistence.drain();
     assertEquals(
       (await t.f.store.speakers.loadMemberships())[0].playerId,
       kitchen.id,

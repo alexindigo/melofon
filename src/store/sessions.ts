@@ -1,4 +1,10 @@
-import { atomic, type Engine, esc, type Queries } from './engine.ts';
+import {
+  atomic,
+  type Engine,
+  esc,
+  type Queries,
+  type Reads,
+} from './engine.ts';
 import {
   committedUser,
   createUsersStore,
@@ -234,11 +240,13 @@ export function createSessionsStore(engine: Engine) {
           sessionRecord(row)
         );
     },
-    playbackCapabilities(caller: string, id: string) {
-      return engine.exclusive(async (q) => {
-        const row = await ownedSession(q, caller, id);
-        return row.capabilities;
-      });
+    async playbackCapabilities(caller: string, id: string) {
+      await readyToRead();
+      // An expired sign-in is gone here before its row is.
+      if (!snapshot.rows.get(id)) throw new UserError('not_found');
+      return await engine.read(async (q) =>
+        (await ownedSession(q, caller, id)).capabilities
+      );
     },
     replacePlaybackCapabilities(caller: string, id: string, value: string) {
       return atomic(engine, async (q) => {
@@ -286,7 +294,7 @@ export function createSessionsStore(engine: Engine) {
   };
 }
 
-async function ownedSession(q: Queries, caller: string, id: string) {
+async function ownedSession(q: Reads, caller: string, id: string) {
   const row = (await q.all<{ userId: string; capabilities: string | null }>(
     `SELECT user_id AS userId, playback_capabilities AS capabilities
     FROM sessions WHERE id = ${esc(id)}`,

@@ -9,6 +9,7 @@ import { scanLibrary } from '../src/scan.ts';
 import { engineForTesting } from '../src/store/engine.ts';
 import { apiFixture } from './helpers/api.ts';
 import { picture } from './helpers/artwork-library.ts';
+import { watchOpenEngine } from './helpers/watched-queries.ts';
 import { pictured } from './helpers/pictured.ts';
 
 /** Alice asks. Bob has a private playlist and a public one. `leaks` tells what
@@ -68,19 +69,12 @@ async function setup() {
   });
   const { credential } = await f.login('bearer', 'alice', 'password-alice');
   const engine = engineForTesting(f.store);
-  const { exclusive } = engine;
   let rows: unknown[] = [];
-  engine.exclusive = (work) =>
-    exclusive((q) =>
-      work({
-        ...q,
-        async all<T>(sql: string, values?: Parameters<typeof q.all>[1]) {
-          const found = await q.all<T>(sql, values);
-          rows.push(...found);
-          return found;
-        },
-      })
-    );
+  watchOpenEngine(engine, {
+    after: (_sql, found) => {
+      rows.push(...found);
+    },
+  });
   return {
     f,
     secret,

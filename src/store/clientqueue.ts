@@ -1,4 +1,10 @@
-import { atomic, type Engine, esc, type Queries } from './engine.ts';
+import {
+  atomic,
+  type Engine,
+  esc,
+  type Queries,
+  type Reads,
+} from './engine.ts';
 import { readUser, requireUserId } from './users.ts';
 import { UserError } from '../user-errors.ts';
 import { QueueConflictError } from '../playback-errors.ts';
@@ -57,7 +63,7 @@ export async function upgradeClientQueues(
 }
 
 async function readStoredQueue(
-  q: Queries,
+  q: Reads,
   userId: string,
 ): Promise<PlayQueueRow | null> {
   const rows = await q.all<{
@@ -82,7 +88,7 @@ async function readStoredQueue(
 }
 
 async function storedEntries(
-  q: Queries,
+  q: Reads,
   trackIds: string[],
 ): Promise<StoredEntry[]> {
   if (!trackIds.length) return [];
@@ -96,7 +102,7 @@ async function storedEntries(
 }
 
 async function readQueue(
-  q: Queries,
+  q: Reads,
   userId: string,
 ): Promise<PlayQueueRow | null> {
   const stored = await readStoredQueue(q, userId);
@@ -112,7 +118,7 @@ async function readQueue(
   };
 }
 
-async function readQueueVersion(q: Queries, userId: string): Promise<number> {
+async function readQueueVersion(q: Reads, userId: string): Promise<number> {
   const [row] = await q.all<{ version: number }>(
     `SELECT version FROM play_queue_versions WHERE user_id = ${esc(userId)}`,
   );
@@ -120,7 +126,7 @@ async function readQueueVersion(q: Queries, userId: string): Promise<number> {
 }
 
 async function readSnapshot(
-  q: Queries,
+  q: Reads,
   userId: string,
 ): Promise<SavedQueueSnapshot> {
   return {
@@ -231,11 +237,8 @@ export function createClientQueueStore(engine: Engine) {
       };
     },
     get: (username: string) =>
-      atomic(
-        engine,
-        async (q) => readQueue(q, await requireUserId(q, username)),
-      ),
-    getByUserId: (id: string) => atomic(engine, (q) => readSnapshot(q, id)),
+      engine.read(async (q) => readQueue(q, await requireUserId(q, username))),
+    getByUserId: (id: string) => engine.read((q) => readSnapshot(q, id)),
     save: (username: string, queue: QueueInput) =>
       atomic(engine, async (q) => {
         const id = await requireUserId(q, username);

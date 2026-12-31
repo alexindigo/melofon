@@ -419,16 +419,28 @@ function pageCovers(
 export function createLibrary(
   store: Store,
   lyrics: Lyrics = createLyrics(store),
-  options: { dataDir?: string; media?: Media; state?: State; notify?: Notify } =
-    {},
+  options: {
+    dataDir?: string;
+    media?: Media;
+    state?: State;
+    notify?: Notify;
+    /** For somebody who acts on the answers, see `bothWays`. */
+    forWriting?: boolean;
+  } = {},
 ): Library {
-  const catalog = store.catalog;
+  const { forWriting } = options;
+  const catalog = forWriting
+    ? { ...store.catalog, ...store.catalog.forWriting }
+    : store.catalog;
+  const candidates = forWriting
+    ? { ...store.candidates, ...store.candidates.forWriting }
+    : store.candidates;
   const state = options.state ?? createState(store);
   async function artistPhotosMissing(
     ids: readonly string[],
   ): Promise<MissingPictures> {
     const maxBytes = await artworkSourceMaxBytes(state);
-    const accepted = await store.candidates.acceptedArtistPhotos(ids);
+    const accepted = await candidates.acceptedArtistPhotos(ids);
     const artists = await catalog.artistCoverSources(
       ids.filter((id) => !accepted.has(id)),
     );
@@ -457,7 +469,7 @@ export function createLibrary(
     artistPhotoReads({
       artistFolders: catalog.artistFolders,
       shownArtistPhoto: async (id) =>
-        (await store.candidates.shownArtistPhotos([id])).get(id) ?? null,
+        (await candidates.shownArtistPhotos([id])).get(id) ?? null,
     }, options.dataDir);
   return {
     order: createCatalogOrder(state, options.notify),
@@ -565,8 +577,7 @@ export function createLibrary(
     ...coverReads({
       coverSongPath: catalog.coverSongPath,
       albumCoverDirectories: catalog.albumCoverDirectories,
-      albumCandidate: (id) =>
-        store.candidates.strongestOpen('album', id, 'cover'),
+      albumCandidate: (id) => candidates.strongestOpen('album', id, 'cover'),
       libraries: catalog.listLibraries,
     }),
     async songCover(id, maxBytes, read) {
@@ -590,18 +601,18 @@ export function createLibrary(
           ...[...artists.values()].flatMap((a) => a.firstAlbumId ?? []),
         ],
       });
-      const candidates = await store.candidates.strongestOpenCovers(
+      const covers = await candidates.strongestOpenCovers(
         [...albums.keys()],
       );
-      const libraries = candidates.size ? await catalog.listLibraries() : [];
+      const libraries = covers.size ? await catalog.listLibraries() : [];
       return pageCovers(
         {
           songs,
           albums,
-          candidates,
+          candidates: covers,
           libraries,
           artists,
-          artistPhotos: await store.candidates.shownArtistPhotos([
+          artistPhotos: await candidates.shownArtistPhotos([
             ...artists.keys(),
           ]),
         },

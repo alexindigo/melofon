@@ -1,5 +1,5 @@
 import { LibraryError } from '../library-errors.ts';
-import { esc, type Queries } from './engine.ts';
+import { esc, type Reads } from './engine.ts';
 
 export type LibraryFilter = string | readonly string[];
 
@@ -15,7 +15,7 @@ export function libraryPredicate(
   return ids.length ? `${column} IN (${ids.map(esc).join(', ')})` : 'FALSE';
 }
 
-export async function requireLibraries(q: Queries, filter?: LibraryFilter) {
+export async function requireLibraries(q: Reads, filter?: LibraryFilter) {
   if (filter === undefined) return;
   const rows = await q.all(
     `SELECT id FROM libraries WHERE ${libraryPredicate('id', filter)}`,

@@ -1,5 +1,12 @@
-// Catalog data access. Every public operation owns one exclusive engine slot.
-import { atomic, type Engine, esc, type Queries } from './engine.ts';
+// Catalog data access. Every public operation is one operation of the engine.
+import {
+  atomic,
+  bothWays,
+  type Engine,
+  esc,
+  type Queries,
+  type Reads,
+} from './engine.ts';
 import { idSet, type Row, rowSets } from './row-sets.ts';
 import { userIdForName } from './users.ts';
 import {
@@ -346,7 +353,7 @@ export interface CatalogReads {
     revision: string;
   }>;
   getSong(id: string): Promise<SongRow | null>;
-  /** Facts and their persistent revision, read under one exclusive slot. */
+  /** Facts and their persistent revision, read in one state of the catalog. */
   getSongSnapshot(
     id: string,
   ): Promise<{ song: SongRow | null; revision: string }>;
@@ -354,7 +361,7 @@ export interface CatalogReads {
     rows: SongRow[];
     revision: string;
   }>;
-  /** Bounded eligible songs, exact pre-page total and revision in one slot. */
+  /** Bounded eligible songs, exact pre-page total and revision in one state. */
   songsPage(opts: SongPageOptions): Promise<{
     index?: CatalogIndexEntry[];
     rows: SongRow[];
@@ -560,9 +567,9 @@ const SONG_SELECT = `
   LEFT JOIN file_identity fi ON fi.id = f.id`;
 
 /** Store-internal projection shared by bounded catalog and folder reads.
- * Call only with Queries from the current exclusive slot and store-built SQL. */
+ * Call only inside one store operation and with store-built SQL. */
 export async function catalogSongRows(
-  q: Queries,
+  q: Reads,
   tail: string,
   bindings?: string[],
 ): Promise<SongRow[]> {
@@ -640,7 +647,7 @@ export type PersonalAlbumSort = 'starred' | 'highest' | 'frequent' | 'recent';
 /** Both legacy and paged reads share personal eligibility and primary order.
  * The caller supplies its established secondary name policy. */
 async function personalAlbums(
-  q: Queries,
+  q: Reads,
   sort: PersonalAlbumSort,
   username: string | undefined,
   name: string,
@@ -763,7 +770,7 @@ function artistGroupOf(row: ArtistGroupSqlRow): ArtistGroupRow {
 }
 
 async function withArtistRoles(
-  q: Queries,
+  q: Reads,
   artists: ArtistRow[],
 ): Promise<ArtistRow[]> {
   if (artists.length === 0) return artists;
@@ -879,7 +886,7 @@ function namePageKey(column: string, opts: NamePageOptions, tag?: string) {
 }
 
 async function indexRuns(
-  q: Queries,
+  q: Reads,
   ranked: string,
 ): Promise<CatalogIndexEntry[]> {
   const rows = await q.all<{
@@ -924,7 +931,7 @@ const photoArtistCredits = `
     WHERE json_extract_string(credit, '$.role') = 'artist'
   ) ON true`;
 
-async function readArtistFolders(q: Queries) {
+async function readArtistFolders(q: Reads) {
   const rows = await q.all<{
     root: string;
     libraryId: string;
@@ -952,7 +959,7 @@ async function readArtistFolders(q: Queries) {
 }
 
 function catalogReads(
-  q: Queries,
+  q: Reads,
 ): Omit<
   CatalogReads,
   | 'artistFolder'
@@ -1898,7 +1905,7 @@ function catalogReads(
 
 /** The first song in playing order of each album which has one. */
 async function firstSongPaths(
-  q: Queries,
+  q: Reads,
   albumIds: readonly string[],
 ): Promise<Map<string, string>> {
   if (albumIds.length === 0) return new Map();
@@ -1912,7 +1919,7 @@ async function firstSongPaths(
 }
 
 /** Each known artist with the album which `albumsByArtist` lists first. */
-function firstAlbums(q: Queries, artistIds: readonly string[]) {
+function firstAlbums(q: Reads, artistIds: readonly string[]) {
   return q.all<{ id: string; albumId: string | null }>(
     `SELECT ar.id, al.id AS albumId
      FROM artists ar LEFT JOIN albums al ON al.album_artist_id = ar.id
@@ -1924,7 +1931,7 @@ function firstAlbums(q: Queries, artistIds: readonly string[]) {
 
 /** Track directories first, then an eligible album-only root directory. */
 async function coverDirectories(
-  q: Queries,
+  q: Reads,
   albumIds: readonly string[],
 ): Promise<Map<string, string[]>> {
   return albumIds.length === 0 ? new Map() : await findCoverDirectories(
@@ -1935,7 +1942,7 @@ async function coverDirectories(
 
 /** `eligible` spares the search of root directories which don't matter. */
 async function findCoverDirectories(
-  q: Queries,
+  q: Reads,
   where = '',
   eligible: (directory: string) => boolean = () => true,
 ): Promise<Map<string, string[]>> {
@@ -1991,7 +1998,7 @@ async function findCoverDirectories(
 }
 
 /** The picture files behind every album and artist. */
-async function readPictureSources(q: Queries): Promise<PictureSources> {
+async function readPictureSources(q: Reads): Promise<PictureSources> {
   const covers = await pictureFolders(q, isCoverFile);
   const photos = await pictureFolders(q, isArtistFile);
   return {
@@ -2014,100 +2021,108 @@ async function readPictureSources(q: Queries): Promise<PictureSources> {
   };
 }
 
-function createCatalogReadStore(engine: Engine): CatalogReads {
+function createCatalogReadStore(engine: Engine) {
   let folderCache:
     | {
       revision: string;
       byArtist: Awaited<ReturnType<typeof readArtistFolders>>;
     }
     | undefined;
-  async function foldersAtRevision(q: Queries) {
+  async function foldersAtRevision(q: Reads) {
     const revision = await catalogRevision(q);
     if (folderCache?.revision !== revision) {
       folderCache = { revision, byArtist: await readArtistFolders(q) };
     }
     return folderCache.byArtist;
   }
+  const reads = (
+    read: Engine['read'],
+  ):
+    & Omit<CatalogReads, 'artistFolder' | 'dedicatedArtistFolders'>
+    & { listLibraries(): Promise<LibraryRow[]> } => ({
+      artistsPage: (opts) => read((q) => catalogReads(q).artistsPage(opts)),
+      getArtistSnapshot: (...args) =>
+        read((q) => catalogReads(q).getArtistSnapshot(...args)),
+      getArtistSongs: (ref) => read((q) => catalogReads(q).getArtistSongs(ref)),
+      artistAlbumsPage: (...args) =>
+        read((q) => catalogReads(q).artistAlbumsPage(...args)),
+      listArtists: (...args) =>
+        read((q) => catalogReads(q).listArtists(...args)),
+      getArtist: (id) => read((q) => catalogReads(q).getArtist(id)),
+      artistById: (id) => read((q) => catalogReads(q).artistById(id)),
+      artistIds: (folderId) => read((q) => catalogReads(q).artistIds(folderId)),
+      albumsByArtist: (...args) =>
+        read((q) => catalogReads(q).albumsByArtist(...args)),
+      albumsWithoutArtist: (...args) =>
+        read((q) => catalogReads(q).albumsWithoutArtist(...args)),
+      listAlbums: (opts) => read((q) => catalogReads(q).listAlbums(opts)),
+      albumsById: (...args) => read((q) => catalogReads(q).albumsById(...args)),
+      getAlbum: (id) => read((q) => catalogReads(q).getAlbum(id)),
+      albumsPage: (opts) => read((q) => catalogReads(q).albumsPage(opts)),
+      getAlbumSnapshot: (...args) =>
+        read((q) => catalogReads(q).getAlbumSnapshot(...args)),
+      getSong: (id) => read((q) => catalogReads(q).getSong(id)),
+      getSongSnapshot: (id) => read((q) => catalogReads(q).getSongSnapshot(id)),
+      songsSnapshot: (ids) => read((q) => catalogReads(q).songsSnapshot(ids)),
+      songsPage: (opts) => read((q) => catalogReads(q).songsPage(opts)),
+      videosPage: (opts) => read((q) => catalogReads(q).videosPage(opts)),
+      getVideoSnapshot: (id, folderId) =>
+        read((q) => catalogReads(q).getVideoSnapshot(id, folderId)),
+      search3: (...args) => read((q) => catalogReads(q).search3(...args)),
+      searchSongs: (opts) => read((q) => catalogReads(q).searchSongs(opts)),
+      searchPages: (...args) =>
+        read((q) => catalogReads(q).searchPages(...args)),
+      songPath: (id) => read((q) => catalogReads(q).songPath(id)),
+      videos: (folderId) => read((q) => catalogReads(q).videos(folderId)),
+      videoDetails: (id) => read((q) => catalogReads(q).videoDetails(id)),
+      randomSongs: (input: RandomSongOptions | number, folderId?: string) =>
+        read((q) =>
+          catalogReads(q).randomSongs(
+            typeof input === 'number' ? { size: input, folderId } : input,
+          )
+        ),
+      listSongs: (opts) => read((q) => catalogReads(q).listSongs(opts)),
+      listGenres: () => read((q) => catalogReads(q).listGenres()),
+      genresPage: (opts) => read((q) => catalogReads(q).genresPage(opts)),
+      statistics: (folderId) =>
+        read((q) => catalogReads(q).statistics(folderId)),
+      songsByGenre: (...args) =>
+        read((q) => catalogReads(q).songsByGenre(...args)),
+      songsForLyrics: (query, limit) =>
+        read((q) => catalogReads(q).songsForLyrics(query, limit)),
+      songForLyrics: (query) =>
+        read((q) => catalogReads(q).songForLyrics(query)),
+      coverSongPath: (id) => read((q) => catalogReads(q).coverSongPath(id)),
+      songCoverSources: (ids) =>
+        read((q) => catalogReads(q).songCoverSources(ids)),
+      coverSources: (ids) => read((q) => catalogReads(q).coverSources(ids)),
+      albumSongPath: (id) => read((q) => catalogReads(q).albumSongPath(id)),
+      albumCoverDirectories: (id) =>
+        read((q) => catalogReads(q).albumCoverDirectories(id)),
+      artistFolders: (id) =>
+        read(async (q) => {
+          const folders = (await foldersAtRevision(q)).photoFolders.get(id);
+          return folders?.map((folder) => ({ ...folder })) ?? [];
+        }),
+      listLibraries: () => read(libraries),
+      artistCoverSources: (ids) => {
+        if (ids.length === 0) return Promise.resolve(new Map());
+        return read(async (q) => {
+          const { photoFolders } = await foldersAtRevision(q);
+          return new Map(
+            (await firstAlbums(q, ids)).map(({ id, albumId }) => [id, {
+              folders: photoFolders.get(id)?.map((f) => ({ ...f })) ?? [],
+              firstAlbumId: albumId,
+            }]),
+          );
+        });
+      },
+    });
   return {
-    artistsPage: (opts) =>
-      engine.exclusive((q) => catalogReads(q).artistsPage(opts)),
-    getArtistSnapshot: (...args) =>
-      engine.exclusive((q) => catalogReads(q).getArtistSnapshot(...args)),
-    getArtistSongs: (ref) =>
-      engine.exclusive((q) => catalogReads(q).getArtistSongs(ref)),
-    artistAlbumsPage: (...args) =>
-      engine.exclusive((q) => catalogReads(q).artistAlbumsPage(...args)),
-    listArtists: (...args) =>
-      engine.exclusive((q) => catalogReads(q).listArtists(...args)),
-    getArtist: (id) => engine.exclusive((q) => catalogReads(q).getArtist(id)),
-    artistById: (id) => engine.exclusive((q) => catalogReads(q).artistById(id)),
-    artistIds: (folderId) =>
-      engine.exclusive((q) => catalogReads(q).artistIds(folderId)),
-    albumsByArtist: (...args) =>
-      engine.exclusive((q) => catalogReads(q).albumsByArtist(...args)),
-    albumsWithoutArtist: (...args) =>
-      engine.exclusive((q) => catalogReads(q).albumsWithoutArtist(...args)),
-    listAlbums: (opts) =>
-      engine.exclusive((q) => catalogReads(q).listAlbums(opts)),
-    albumsById: (...args) =>
-      engine.exclusive((q) => catalogReads(q).albumsById(...args)),
-    getAlbum: (id) => engine.exclusive((q) => catalogReads(q).getAlbum(id)),
-    albumsPage: (opts) =>
-      engine.exclusive((q) => catalogReads(q).albumsPage(opts)),
-    getAlbumSnapshot: (...args) =>
-      engine.exclusive((q) => catalogReads(q).getAlbumSnapshot(...args)),
-    getSong: (id) => engine.exclusive((q) => catalogReads(q).getSong(id)),
-    getSongSnapshot: (id) =>
-      engine.exclusive((q) => catalogReads(q).getSongSnapshot(id)),
-    songsSnapshot: (ids) =>
-      engine.exclusive((q) => catalogReads(q).songsSnapshot(ids)),
-    songsPage: (opts) =>
-      engine.exclusive((q) => catalogReads(q).songsPage(opts)),
-    videosPage: (opts) =>
-      engine.exclusive((q) => catalogReads(q).videosPage(opts)),
-    getVideoSnapshot: (id, folderId) =>
-      engine.exclusive((q) => catalogReads(q).getVideoSnapshot(id, folderId)),
-    search3: (...args) =>
-      engine.exclusive((q) => catalogReads(q).search3(...args)),
-    searchSongs: (opts) =>
-      engine.exclusive((q) => catalogReads(q).searchSongs(opts)),
-    searchPages: (...args) =>
-      engine.exclusive((q) => catalogReads(q).searchPages(...args)),
-    songPath: (id) => engine.exclusive((q) => catalogReads(q).songPath(id)),
-    videos: (folderId) =>
-      engine.exclusive((q) => catalogReads(q).videos(folderId)),
-    videoDetails: (id) =>
-      engine.exclusive((q) => catalogReads(q).videoDetails(id)),
-    randomSongs: (input: RandomSongOptions | number, folderId?: string) =>
-      engine.exclusive((q) =>
-        catalogReads(q).randomSongs(
-          typeof input === 'number' ? { size: input, folderId } : input,
-        )
-      ),
-    listSongs: (opts) =>
-      engine.exclusive((q) => catalogReads(q).listSongs(opts)),
-    listGenres: () => engine.exclusive((q) => catalogReads(q).listGenres()),
-    genresPage: (opts) =>
-      engine.exclusive((q) => catalogReads(q).genresPage(opts)),
-    statistics: (folderId) =>
-      engine.exclusive((q) => catalogReads(q).statistics(folderId)),
-    songsByGenre: (...args) =>
-      engine.exclusive((q) => catalogReads(q).songsByGenre(...args)),
-    songsForLyrics: (query, limit) =>
-      engine.exclusive((q) => catalogReads(q).songsForLyrics(query, limit)),
-    songForLyrics: (query) =>
-      engine.exclusive((q) => catalogReads(q).songForLyrics(query)),
-    coverSongPath: (id) =>
-      engine.exclusive((q) => catalogReads(q).coverSongPath(id)),
-    songCoverSources: (ids) =>
-      engine.exclusive((q) => catalogReads(q).songCoverSources(ids)),
-    coverSources: (ids) =>
-      engine.exclusive((q) => catalogReads(q).coverSources(ids)),
-    albumSongPath: (id) =>
-      engine.exclusive((q) => catalogReads(q).albumSongPath(id)),
-    albumCoverDirectories: (id) =>
-      engine.exclusive((q) => catalogReads(q).albumCoverDirectories(id)),
-    artistFolder: (id) =>
+    ...bothWays(engine, reads),
+    artistFolder: (
+      id: string,
+    ): Promise<{ directory: string; libraryId: string } | null> =>
       engine.exclusive(async (q) => {
         const folder = (await foldersAtRevision(q)).dedicated.get(id);
         return folder
@@ -2122,23 +2137,6 @@ function createCatalogReadStore(engine: Engine): CatalogReads {
           ) => [id, { directory, libraryId }]),
         )
       ),
-    artistFolders: (id) =>
-      engine.exclusive(async (q) => {
-        const folders = (await foldersAtRevision(q)).photoFolders.get(id);
-        return folders?.map((folder) => ({ ...folder })) ?? [];
-      }),
-    artistCoverSources: (ids) => {
-      if (ids.length === 0) return Promise.resolve(new Map());
-      return engine.exclusive(async (q) => {
-        const { photoFolders } = await foldersAtRevision(q);
-        return new Map(
-          (await firstAlbums(q, ids)).map(({ id, albumId }) => [id, {
-            folders: photoFolders.get(id)?.map((f) => ({ ...f })) ?? [],
-            firstAlbumId: albumId,
-          }]),
-        );
-      });
-    },
   };
 }
 
@@ -2520,7 +2518,7 @@ async function checkLibraryPath(q: Queries, path: string, id?: string) {
   }
 }
 
-function libraries(q: Queries): Promise<LibraryRow[]> {
+function libraries(q: Reads): Promise<LibraryRow[]> {
   return q.all<LibraryRow>(
     'SELECT l.id, l.name, l.path, COALESCE(s.available, true) AS available FROM libraries l LEFT JOIN scan_libraries s ON s.library_id = l.id ORDER BY l.name, l.id',
   );
@@ -2846,14 +2844,14 @@ export function createCatalogStore(
       }
     },
     libraryCount(): Promise<number> {
-      return engine.exclusive(async (q) =>
+      return engine.read(async (q) =>
         (await q.all<{ n: number }>(
           'SELECT COUNT(*) AS n FROM libraries',
         ))[0].n
       );
     },
     duplicates(): Promise<DuplicateGroup[]> {
-      return engine.exclusive(async (q) => {
+      return engine.read(async (q) => {
         const rows = await q.all<{
           id: string;
           library_id: string;
@@ -2886,7 +2884,7 @@ export function createCatalogStore(
       if (!Number.isSafeInteger(limit) || limit < 0) {
         return Promise.reject(new RangeError('invalid event limit'));
       }
-      return engine.exclusive(async (q) => {
+      return engine.read(async (q) => {
         const rows = await q.all<{
           seq: number;
           at_ms: number;
@@ -2917,7 +2915,7 @@ export function createCatalogStore(
       });
     },
     firstSeen(ids: string[]): Promise<Record<string, number>> {
-      return engine.exclusive(async (q) => {
+      return engine.read(async (q) => {
         if (ids.length === 0) return {};
         const rows = await q.all<{ id: string; at_ms: number }>(`
         SELECT id, epoch_ms(first_seen_at)::BIGINT AS at_ms FROM file_identity
@@ -2927,13 +2925,10 @@ export function createCatalogStore(
         return out;
       });
     },
-    listLibraries(): Promise<LibraryRow[]> {
-      return engine.exclusive(libraries);
-    },
     librariesSnapshot(): Promise<
       { libraries: LibraryRow[]; revision: string }
     > {
-      return engine.exclusive(async (q) => ({
+      return engine.read(async (q) => ({
         libraries: await libraries(q),
         revision: await catalogRevision(q),
       }));

@@ -1,4 +1,4 @@
-import { atomic, type Engine, esc, type Queries } from './engine.ts';
+import { atomic, bothWays, type Engine, esc, type Reads } from './engine.ts';
 import { type PageWindow, pageWindowSql } from './paging.ts';
 import { requireUserId } from './users.ts';
 
@@ -27,7 +27,7 @@ const SELECT = `SELECT s.id, u.id AS "ownerId", u.name AS owner, s.description,
   s.expires_ms::DOUBLE AS "expiresAtMs", s.created_ms::DOUBLE AS "createdAtMs",
   s.updated_ms::DOUBLE AS "updatedAtMs", s.last_visited_ms::DOUBLE AS "lastVisitedAtMs",
   s.visit_count::DOUBLE AS "visitCount" FROM shares s JOIN users u ON u.id = s.user_id`;
-async function get(q: Queries, id: string): Promise<ShareRow | null> {
+async function get(q: Reads, id: string): Promise<ShareRow | null> {
   return (await q.all<ShareRow>(`${SELECT} WHERE s.id = ${esc(id)}`))[0] ??
     null;
 }
@@ -40,15 +40,17 @@ function ownerFilter(owner?: string) {
 
 export function createSharesStore(engine: Engine) {
   return {
-    get: (id: string) => engine.exclusive((q) => get(q, id)),
+    ...bothWays(engine, (read) => ({
+      get: (id: string) => read((q) => get(q, id)),
+    })),
     list: (owner?: string): Promise<ShareRow[]> =>
-      engine.exclusive((q) =>
+      engine.read((q) =>
         q.all<ShareRow>(
           `${SELECT} ${ownerFilter(owner)} ORDER BY s.created_ms DESC, s.id`,
         )
       ),
     page(pageWindow: PageWindow, owner?: string) {
-      return engine.exclusive(async (q) => {
+      return engine.read(async (q) => {
         const filter = ownerFilter(owner);
         const [{ total }] = await q.all<{ total: number }>(
           `SELECT count(*)::DOUBLE AS total FROM shares s

@@ -17,7 +17,14 @@ import { authFixture } from './helpers/authentication.ts';
 import { rawSql } from '../src/store/testing.ts';
 import { createPlayback } from '../src/playback.ts';
 import { createPlayer } from '../src/player.ts';
+import type { Store } from '../src/store/index.ts';
 import type { NowPlaying } from '../src/nowplaying.ts';
+
+type ProgressStore = Store['podcastProgress'];
+/** The people and the writers ask the same stand-in. */
+function standIn(store: Omit<ProgressStore, 'forWriting'>): ProgressStore {
+  return Object.assign(store, { forWriting: store });
+}
 
 type LogicalChanges = {
   subscribe(
@@ -37,7 +44,7 @@ for (const delayed of [false, true]) {
     const notify = createNotify();
     notify.subscribe((...args) => events.push(args));
     const service = createPodcastProgress({
-      podcastProgress: {
+      podcastProgress: standIn({
         started: () => Promise.resolve([]),
         target: () => Promise.resolve({ durationMs: 3600000 }),
         getMany: () => Promise.resolve({ episode: row }),
@@ -47,7 +54,7 @@ for (const delayed of [false, true]) {
           await release.promise;
           return row;
         },
-      },
+      }),
     }, notify);
     service.subscribe(({ episodeId }) => changes.push(episodeId));
     let newer: Promise<unknown> | undefined;
@@ -92,7 +99,7 @@ Deno.test('progress conditional movement: delayed accepted capture reserves orde
   const writes: number[] = [], events: string[] = [];
   let durable: PodcastProgressRow | null = null;
   const service = createPodcastProgress({
-    podcastProgress: {
+    podcastProgress: standIn({
       started: () => Promise.resolve([]),
       target: () => Promise.resolve({ durationMs: 3600000 }),
       getMany: (): Promise<Record<string, PodcastProgressRow>> =>
@@ -105,7 +112,7 @@ Deno.test('progress conditional movement: delayed accepted capture reserves orde
         durable = row;
         return Promise.resolve(row);
       },
-    },
+    }),
   }, createNotify());
   service.subscribe(() => events.push('logical'));
   let newer: Promise<unknown> | undefined;
@@ -141,7 +148,7 @@ Deno.test('progress logical subscription: synchronous pending admission, disposa
   const release = Promise.withResolvers<void>();
   const events: string[] = [];
   const service = createPodcastProgress({
-    podcastProgress: {
+    podcastProgress: standIn({
       started: () => Promise.resolve([]),
       target: () => Promise.resolve({ durationMs: 3600000 }),
       getMany: () => Promise.resolve({}),
@@ -150,7 +157,7 @@ Deno.test('progress logical subscription: synchronous pending admission, disposa
         events.push('committed');
         return row;
       },
-    },
+    }),
   }, createNotify());
   const port = service as typeof service & LogicalChanges;
   const pending: Promise<number>[] = [];
@@ -218,7 +225,7 @@ Deno.test('progress logical subscription: listener failures are reported without
   const failures: unknown[] = [], saved: number[] = [], accepted: string[] = [];
   const service = createPodcastProgress(
     {
-      podcastProgress: {
+      podcastProgress: standIn({
         started: () => Promise.resolve([]),
         target: () => Promise.resolve({ durationMs: null }),
         getMany: () => Promise.resolve({}),
@@ -226,7 +233,7 @@ Deno.test('progress logical subscription: listener failures are reported without
           saved.push(row.positionMs);
           return Promise.resolve(row);
         },
-      },
+      }),
     },
     createNotify(),
     { event: (_name, facts) => failures.push(facts) },
@@ -590,9 +597,13 @@ function playedWriteFixture(failedWrites: number) {
       return durable;
     },
   };
-  const progress = createPodcastProgress({ podcastProgress: store }, notify, {
-    event: (_name, facts) => failures.push(facts),
-  });
+  const progress = createPodcastProgress(
+    { podcastProgress: standIn(store) },
+    notify,
+    {
+      event: (_name, facts) => failures.push(facts),
+    },
+  );
   progress.subscribe(({ episodeId }) => changes.push(episodeId));
   return {
     progress,
@@ -792,7 +803,7 @@ function readLifetimeFixture(method: 'get' | 'getMany' | 'resumePosition') {
   const events: string[] = [];
   let readCalls = 0;
   const service = createPodcastProgress({
-    podcastProgress: {
+    podcastProgress: standIn({
       started: () => Promise.resolve([]),
       target: () => Promise.resolve({ durationMs: 1200000 }),
       async getMany() {
@@ -807,7 +818,7 @@ function readLifetimeFixture(method: 'get' | 'getMany' | 'resumePosition') {
         };
       },
       set: (_userId, _episodeId, row) => Promise.resolve(row),
-    },
+    }),
   }, createNotify());
   function read() {
     if (method === 'get') return service.get('user', 'episode');
@@ -864,9 +875,13 @@ function keyedProgressFixture() {
       row: rows.get(`${audience?.userId}/${episodeId}`),
     });
   });
-  const progress = createPodcastProgress({ podcastProgress: store }, notify, {
-    event: (_name, facts) => failures.push(facts),
-  });
+  const progress = createPodcastProgress(
+    { podcastProgress: standIn(store) },
+    notify,
+    {
+      event: (_name, facts) => failures.push(facts),
+    },
+  );
   return { progress, store, rows, writes, events, failures };
 }
 
@@ -1336,7 +1351,7 @@ for (const independent of ['other user', 'other episode'] as const) {
     const cutoff = Promise.withResolvers<number>();
     const writes: string[] = [];
     const progress = createPodcastProgress({
-      podcastProgress: {
+      podcastProgress: standIn({
         started: () => Promise.resolve([]),
         target: () => Promise.resolve({ durationMs: 3600000 }),
         getMany: () => Promise.resolve({}),
@@ -1344,7 +1359,7 @@ for (const independent of ['other user', 'other episode'] as const) {
           writes.push(`${userId}/${episodeId}/${row.positionMs}`);
           return Promise.resolve(row);
         },
-      },
+      }),
     }, createNotify());
     const userId = independent === 'other user' ? 'bob' : 'alice';
     const episodeId = independent === 'other episode' ? 'two' : 'one';
@@ -1441,7 +1456,7 @@ for (const method of ['patch', 'capture'] as const) {
     const release = Promise.withResolvers<void>();
     const events: string[] = [];
     const service = createPodcastProgress({
-      podcastProgress: {
+      podcastProgress: standIn({
         started: () => Promise.resolve([]),
         async target() {
           entered.resolve();
@@ -1456,7 +1471,7 @@ for (const method of ['patch', 'capture'] as const) {
           events.push('saved');
           return Promise.resolve(row);
         },
-      },
+      }),
     }, createNotify());
     const write = method === 'patch'
       ? service.patch('user', 'episode', { positionMs: 321 })

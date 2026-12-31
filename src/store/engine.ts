@@ -74,10 +74,15 @@ export interface Queries extends Reads {
 
 export interface Engine {
   exclusive<T>(fn: (q: Queries) => Promise<T>): Promise<T>;
-  /** For reads that somebody waits for. While the slot is taken `fn` sees the
-   * last committed state, which includes every write that has resolved. It may
-   * run a second time, in the slot, so it does nothing but read. */
+  /** For reads that somebody waits for. While a write has the slot, or waits
+   * for it, `fn` sees the last committed state, which includes every write that
+   * has resolved. It may run a second time, in the slot, so it does nothing but
+   * read. Reads do not overtake each other on the way: requests which arrive
+   * one after the other and read before they write keep their order. */
   read<T>(fn: (q: Reads) => Promise<T>): Promise<T>;
+  /** Without them the first reader beside a stuck write would wait for it.
+   * Never fails: then reads take their turn in the slot. */
+  openViews(): Promise<void>;
   /** Attempt once now; retain failures for a successful write or final close. */
   retainWrite(write: (q: Queries) => Promise<void>): void;
   ping(): Promise<void>;
@@ -107,6 +112,19 @@ function refuseWrite(sql: string): void {
 /** Nothing that the views have to follow. */
 function leavesViews(sql: string): boolean {
   return onlyReads(sql) || /^\s*(BEGIN|ROLLBACK|CHECKPOINT)\b/i.test(sql);
+}
+
+/** Reads which serve people and writers alike. Whoever acts on the answer, for
+ * example writes it back or replaces a file, takes those `forWriting`: they
+ * wait for their turn behind every write that was accepted before. */
+export function bothWays<R extends object>(
+  engine: Engine,
+  reads: (read: Engine['read']) => R,
+): R & { forWriting: R } {
+  return {
+    ...reads((fn) => engine.read(fn)),
+    forWriting: reads((fn) => engine.exclusive(fn)),
+  };
 }
 
 // The test seam resolves an engine without putting raw access on Store.
@@ -335,6 +353,9 @@ async function openNativeEngine(
 
   // Without a reader there are no views, and DuckDB checkpoints by itself.
   let viewsWanted = false;
+  /** Reads which took the slot. No write is ever ahead of them. */
+  let readsInSlot = 0;
+  let lastReadInSlot: Promise<unknown> = Promise.resolve();
   const reading = new Set<Promise<unknown>>();
   const views = createReadViews(
     connectView,
@@ -500,19 +521,34 @@ async function openNativeEngine(
     }
     if (closing) return Promise.reject(new Error('Store is closed'));
     viewsWanted = true;
-    const answer = pending > 0
-      ? readPastSlot(fn)
-      : engine.exclusive((q) => readInSlot(fn, q));
+    const answer = pending === readsInSlot
+      ? readInTurn(fn)
+      : lastReadInSlot.then(() => readPastSlot(fn));
     const done = answer.catch(() => {}).finally(() => reading.delete(done));
     reading.add(done);
     return answer;
   }
 
-  function readInSlot<T>(
+  /** Behind other reads at most. */
+  function readInTurn<T>(fn: (q: Reads) => Promise<T>): Promise<T> {
+    let counts = true;
+    readsInSlot++;
+    // Before the slot is free. Later, the next read could take a write for it.
+    const left = () => {
+      if (counts) readsInSlot--;
+      counts = false;
+    };
+    const answer = engine.exclusive((q) => readInSlot(fn, q).finally(left))
+      .finally(left);
+    lastReadInSlot = answer.catch(() => {});
+    return answer;
+  }
+
+  async function readInSlot<T>(
     fn: (q: Reads) => Promise<T>,
     q: Queries,
   ): Promise<T> {
-    return fn({
+    return await fn({
       all: async (sql, values) => (refuseWrite(sql), await q.all(sql, values)),
       rawAll: async (sql) => (refuseWrite(sql), await q.rawAll(sql)),
     });
@@ -590,6 +626,13 @@ async function openNativeEngine(
   const engine: Engine = {
     exclusive,
     read,
+    async openViews() {
+      try {
+        await engine.read((q) => q.all('SELECT 1'));
+      } catch (error) {
+        log.event('database_view_failed', { error });
+      }
+    },
     retainWrite,
     ping: () => exclusive((q) => q.run('SELECT 1')),
     health,

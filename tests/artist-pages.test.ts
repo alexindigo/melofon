@@ -9,6 +9,7 @@ import { engineForTesting } from '../src/store/engine.ts';
 import { apiFixture } from './helpers/api.ts';
 import { pictured } from './helpers/pictured.ts';
 import { pixelPng } from './helpers/pixel-image.ts';
+import { watchOpenEngine } from './helpers/watched-queries.ts';
 
 /** Every place an artist's picture can come from, or fail to. */
 const kinds = [
@@ -144,18 +145,8 @@ Deno.test('a page of artists takes as many queries as a short one', async () => 
   const t = await setup();
   try {
     const engine = engineForTesting(t.f.store);
-    const { exclusive } = engine;
     let queries = 0;
-    engine.exclusive = (fn) =>
-      exclusive((q) =>
-        fn({
-          ...q,
-          run: (...args) => (queries++, q.run(...args)),
-          all: (...args) => (queries++, q.all(...args)),
-          rawAll: (...args) => (queries++, q.rawAll(...args)),
-          prepare: (...args) => (queries++, q.prepare(...args)),
-        })
-      );
+    watchOpenEngine(engine, { before: () => void queries++ });
     const read = async (limit: number) => {
       queries = 0;
       const { artists } = await t.read(`/artists?limit=${limit}`);

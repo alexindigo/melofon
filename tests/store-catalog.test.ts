@@ -1,3 +1,4 @@
+import { watchQueries } from './helpers/watched-queries.ts';
 import {
   assert,
   assertEquals,
@@ -202,20 +203,7 @@ Deno.test('store.catalog revision advances only on committed publications and so
 Deno.test('store.catalog song and source snapshots cannot pair old facts with a queued mutation revision', async () => {
   let pause: ((sql: string) => Promise<void>) | undefined;
   const t = await domainFixture((engine) =>
-    createCatalogStore({
-      ...engine,
-      exclusive: (fn) =>
-        engine.exclusive((q) =>
-          fn({
-            ...q,
-            async all<T>(sql: string): Promise<T[]> {
-              const rows = await q.all<T>(sql);
-              await pause?.(sql);
-              return rows;
-            },
-          })
-        ),
-    })
+    createCatalogStore(watchQueries(engine, { after: (sql) => pause?.(sql) }))
   );
   try {
     await t.domain.addLibrary({ id: 'lib', name: 'Music', path: '/music' });
@@ -265,20 +253,7 @@ Deno.test('store.catalog song and source snapshots cannot pair old facts with a 
 Deno.test('store.catalog album page counts/rows and detail children share their revision snapshot', async () => {
   let pause: ((sql: string) => Promise<void>) | undefined;
   const t = await domainFixture((engine) =>
-    createCatalogStore({
-      ...engine,
-      exclusive: (fn) =>
-        engine.exclusive((q) =>
-          fn({
-            ...q,
-            async all<T>(sql: string): Promise<T[]> {
-              const rows = await q.all<T>(sql);
-              await pause?.(sql);
-              return rows;
-            },
-          })
-        ),
-    })
+    createCatalogStore(watchQueries(engine, { after: (sql) => pause?.(sql) }))
   );
   try {
     await t.domain.addLibrary({ id: 'lib', name: 'Music', path: '/music' });
@@ -350,20 +325,7 @@ Deno.test('store.catalog album page counts/rows and detail children share their 
 Deno.test('store.catalog video pages and stream details stay atomic across queued publication', async () => {
   let pause: ((sql: string) => Promise<void>) | undefined;
   const t = await domainFixture((engine) =>
-    createCatalogStore({
-      ...engine,
-      exclusive: (fn) =>
-        engine.exclusive((q) =>
-          fn({
-            ...q,
-            async all<T>(sql: string): Promise<T[]> {
-              const rows = await q.all<T>(sql);
-              await pause?.(sql);
-              return rows;
-            },
-          })
-        ),
-    })
+    createCatalogStore(watchQueries(engine, { after: (sql) => pause?.(sql) }))
   );
   try {
     await t.domain.addLibrary({ id: 'lib', name: 'Music', path: '/music' });
@@ -455,20 +417,7 @@ Deno.test('store.catalog video pages and stream details stay atomic across queue
 Deno.test('store.catalog search categories, counts and revision stay atomic across queued publication', async () => {
   let pause: ((sql: string) => Promise<void>) | undefined;
   const t = await domainFixture((engine) =>
-    createCatalogStore({
-      ...engine,
-      exclusive: (fn) =>
-        engine.exclusive((q) =>
-          fn({
-            ...q,
-            async all<T>(sql: string): Promise<T[]> {
-              const rows = await q.all<T>(sql);
-              await pause?.(sql);
-              return rows;
-            },
-          })
-        ),
-    })
+    createCatalogStore(watchQueries(engine, { after: (sql) => pause?.(sql) }))
   );
   try {
     await t.domain.addLibrary({ id: 'lib', name: 'Music', path: '/music' });
@@ -535,20 +484,7 @@ Deno.test('store.catalog search categories, counts and revision stay atomic acro
 Deno.test('store.catalog song page count, rows and revision remain atomic across queued publication', async () => {
   let pause: ((sql: string) => Promise<void>) | undefined;
   const t = await domainFixture((engine) =>
-    createCatalogStore({
-      ...engine,
-      exclusive: (fn) =>
-        engine.exclusive((q) =>
-          fn({
-            ...q,
-            async all<T>(sql: string): Promise<T[]> {
-              const rows = await q.all<T>(sql);
-              await pause?.(sql);
-              return rows;
-            },
-          })
-        ),
-    })
+    createCatalogStore(watchQueries(engine, { after: (sql) => pause?.(sql) }))
   );
   try {
     await t.domain.addLibrary({ id: 'lib', name: 'Music', path: '/music' });
@@ -613,20 +549,7 @@ Deno.test('store.catalog song page count, rows and revision remain atomic across
 Deno.test('store.catalog artist groups, detail counts and memberships keep one snapshot across queued publication', async () => {
   let pause: ((sql: string) => Promise<void>) | undefined;
   const t = await domainFixture((engine) =>
-    createCatalogStore({
-      ...engine,
-      exclusive: (fn) =>
-        engine.exclusive((q) =>
-          fn({
-            ...q,
-            async all<T>(sql: string): Promise<T[]> {
-              const rows = await q.all<T>(sql);
-              await pause?.(sql);
-              return rows;
-            },
-          })
-        ),
-    })
+    createCatalogStore(watchQueries(engine, { after: (sql) => pause?.(sql) }))
   );
   try {
     await t.domain.addLibrary({ id: 'lib', name: 'Music', path: '/music' });
@@ -734,20 +657,7 @@ Deno.test('store.catalog genre reads deduplicate file tags and ignore null or em
 Deno.test('store.catalog genre pages and live statistics keep facts, totals and revision atomic across removal', async () => {
   let pause: ((sql: string) => Promise<void>) | undefined;
   const t = await domainFixture((engine) =>
-    createCatalogStore({
-      ...engine,
-      exclusive: (fn) =>
-        engine.exclusive((q) =>
-          fn({
-            ...q,
-            async all<T>(sql: string): Promise<T[]> {
-              const rows = await q.all<T>(sql);
-              await pause?.(sql);
-              return rows;
-            },
-          })
-        ),
-    })
+    createCatalogStore(watchQueries(engine, { after: (sql) => pause?.(sql) }))
   );
   try {
     for (const operation of ['genres', 'statistics'] as const) {

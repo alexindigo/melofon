@@ -1,6 +1,6 @@
 // What saving into song files gave: the writer's answer for one file as it was
 // then, and how far an accepted album cover got.
-import { atomic, type Engine, esc, type Queries } from './engine.ts';
+import { atomic, type Engine, esc, type Reads } from './engine.ts';
 import { rowSets } from './row-sets.ts';
 import { type TagRefusal, tagRefusalReason } from '../tag-refusal.ts';
 
@@ -31,7 +31,7 @@ export interface ProposalFiles {
 }
 
 export async function coverFiles(
-  q: Queries,
+  q: Reads,
   candidateIds: readonly string[],
 ): Promise<Map<string, ProposalFiles>> {
   if (!candidateIds.length) return new Map();

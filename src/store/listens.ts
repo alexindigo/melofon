@@ -1,4 +1,10 @@
-import { atomic, type Engine, esc, type Queries } from './engine.ts';
+import {
+  atomic,
+  type Engine,
+  esc,
+  type Queries,
+  type Reads,
+} from './engine.ts';
 import { requireUserId } from './users.ts';
 import { knownSong } from './known-song.ts';
 
@@ -8,7 +14,7 @@ export interface Play {
 }
 
 async function plays(
-  q: Queries,
+  q: Reads,
   ids: string[] | undefined,
   select: (inList: string) => string,
 ): Promise<Record<string, Play>> {
@@ -64,7 +70,7 @@ export interface PersonalTargetIds {
 }
 
 async function factsForUser(
-  q: Queries,
+  q: Reads,
   userId: string,
   ids: PersonalTargetIds,
 ) {
@@ -114,13 +120,12 @@ export function createListensStore(engine: Engine) {
       return atomic(engine, (q) => appendListen(q, username, trackId, opts));
     },
     facts(username: string, ids: PersonalTargetIds) {
-      return atomic(
-        engine,
-        async (q) => factsForUser(q, await requireUserId(q, username), ids),
+      return engine.read(async (q) =>
+        factsForUser(q, await requireUserId(q, username), ids)
       );
     },
     factsForUser(userId: string, ids: PersonalTargetIds) {
-      return engine.exclusive((q) => factsForUser(q, userId, ids));
+      return engine.read((q) => factsForUser(q, userId, ids));
     },
   };
 }

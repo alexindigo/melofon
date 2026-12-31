@@ -12,6 +12,7 @@ import { rawSql } from '../../src/store/testing.ts';
 import { eventually, lookupManifest, lookupPlugin } from './lookup.ts';
 import { bringBack } from './random-library.ts';
 import { tagged } from './tagged.ts';
+import { watchOpenEngine } from './watched-queries.ts';
 
 export const TYPES = [
   {
@@ -80,15 +81,7 @@ export async function lookupLibrary() {
   let statements = 0;
   const count = () => {
     const engine = engineForTesting(store);
-    const exclusive = engine.exclusive;
-    engine.exclusive = (work) =>
-      exclusive((q) =>
-        work({
-          ...q,
-          run: (sql) => (statements++, q.run(sql)),
-          all: (sql, values) => (statements++, q.all(sql, values)),
-        })
-      );
+    watchOpenEngine(engine, { before: () => void statements++ });
   };
   count();
   let cut = 0;

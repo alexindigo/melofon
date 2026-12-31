@@ -67,9 +67,11 @@ Deno.test('cold production lifetime consumer', async () => {
         async openStore(...args) {
           const store = await openStore(...args);
           // Observe every store port, not just the publication deliberately held.
-          for (const [groupName, group] of Object.entries(store)) {
-            if (!group || typeof group !== 'object') continue;
+          const observe = (groupName: string, group: object) => {
             for (const [method, fn] of Object.entries(group)) {
+              if (method === 'forWriting') {
+                observe(`${groupName}.${method}`, fn);
+              }
               if (typeof fn !== 'function') continue;
               Object.assign(group, {
                 [method]: (...args: unknown[]) => {
@@ -80,6 +82,9 @@ Deno.test('cold production lifetime consumer', async () => {
                 },
               });
             }
+          };
+          for (const [groupName, group] of Object.entries(store)) {
+            if (group && typeof group === 'object') observe(groupName, group);
           }
           const replace = store.catalog.replaceCatalog;
           store.catalog.replaceCatalog = async (...args) => {

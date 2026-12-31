@@ -177,8 +177,10 @@ export async function createPodcasts(
       ...(episodeIds.length ? { episodes: episodeIds } : {}),
     }, 'all');
   }
+  /** Downloads, refreshes and deletions act on what they read. */
+  const known = store.podcasts.forWriting;
   async function queue(id: string) {
-    const before = await store.podcasts.episode(id);
+    const before = await known.episode(id);
     const row = await store.podcasts.queue(id);
     if (row && before?.status !== 'downloading') {
       changed(row.channelId, [row.id]);
@@ -216,7 +218,7 @@ export async function createPodcasts(
   async function reconcile(row: PodcastEpisode) {
     try {
       // Read before cleanup: a failed read cannot authorize file retirement.
-      const current = await store.podcasts.episode(row.id);
+      const current = await known.episode(row.id);
       await files.reconcile(
         row.channelId,
         row.id,
@@ -227,8 +229,8 @@ export async function createPodcasts(
     }
   }
   async function reconcileAll() {
-    for (const channel of await store.podcasts.channels()) {
-      for (const row of await store.podcasts.episodes(channel.id)) {
+    for (const channel of await known.channels()) {
+      for (const row of await known.episodes(channel.id)) {
         await reconcile(row);
       }
     }
@@ -236,7 +238,7 @@ export async function createPodcasts(
   async function keep(channelId: string) {
     const count = await numeric('keepEpisodes');
     if (!count) return;
-    const committed = (await store.podcasts.episodes(channelId)).filter(
+    const committed = (await known.episodes(channelId)).filter(
       hasAsset,
     );
     let remaining = count;
@@ -272,7 +274,7 @@ export async function createPodcasts(
         const { row, controller } = job;
         const signal = AbortSignal.any([shutdown.signal, controller.signal]);
         try {
-          const channel = await store.podcasts.channel(row.channelId);
+          const channel = await known.channel(row.channelId);
           if (!channel) throw new Error('Podcast channel no longer exists');
           const temporary = await serial(async () => {
             signal.throwIfAborted();
@@ -301,7 +303,7 @@ export async function createPodcasts(
           await serial(async () => {
             signal.throwIfAborted();
             if (
-              (await store.podcasts.episode(row.id))?.status !== 'downloading'
+              (await known.episode(row.id))?.status !== 'downloading'
             ) return;
             const path = await files.publicationPath(
               row.channelId,
@@ -327,7 +329,7 @@ export async function createPodcasts(
           if (!closed && !controller.signal.aborted) {
             await serial(async () => {
               if (
-                (await store.podcasts.episode(row.id))?.status === 'downloading'
+                (await known.episode(row.id))?.status === 'downloading'
               ) {
                 await store.podcasts.finish(row.id, {
                   status: 'error',
@@ -352,7 +354,7 @@ export async function createPodcasts(
     });
   }
   async function refreshImage(id: string) {
-    const row = await store.podcasts.channel(id);
+    const row = await known.channel(id);
     if (!row?.imageUrl) return;
     const maxBytes = Number(await state.getTyped('lookups.imageMaxMegabytes')) *
       1024 * 1024;
@@ -394,7 +396,7 @@ export async function createPodcasts(
     }
   }
   async function refreshOne(id: string) {
-    const channel = await store.podcasts.channel(id);
+    const channel = await known.channel(id);
     if (!channel) return null;
     try {
       const { response, url } = await network.fetchResult(
@@ -418,12 +420,12 @@ export async function createPodcasts(
       const count = await numeric('autoDownloadNewest');
       // Select the newest window first; do not walk back into old episodes
       // merely because a newer one was already downloaded or deleted.
-      for (const row of (await store.podcasts.episodes(id)).slice(0, count)) {
+      for (const row of (await known.episodes(id)).slice(0, count)) {
         if (row.status === 'new') await queue(row.id);
       }
       await keep(id);
       kick();
-      return await store.podcasts.channel(id);
+      return await known.channel(id);
     } catch (error) {
       if (closed) return null;
       const failed = await store.podcasts.fail(
@@ -438,7 +440,7 @@ export async function createPodcasts(
   async function schedule() {
     clock.clearTimeout(timer);
     if (closed) return;
-    const rows = await store.podcasts.channels();
+    const rows = await known.channels();
     if (closed || !rows.length) return;
     const period = await interval();
     const due = Math.min(
@@ -453,7 +455,7 @@ export async function createPodcasts(
   }
   async function refreshDue() {
     const period = await interval();
-    for (const row of await store.podcasts.channels()) {
+    for (const row of await known.channels()) {
       if (closed) break;
       if (
         row.lastRefreshMs === null || row.lastRefreshMs + period <= clock.now()
@@ -463,15 +465,13 @@ export async function createPodcasts(
   }
   function refresh(id?: string) {
     return serial(async () => {
-      const rows = id
-        ? [id]
-        : (await store.podcasts.channels()).map((row) => row.id);
+      const rows = id ? [id] : (await known.channels()).map((row) => row.id);
       for (const key of rows) await refreshOne(key);
       await schedule();
     });
   }
   async function requestRefresh(id?: string) {
-    if (id !== undefined && !await store.podcasts.channel(id)) return false;
+    if (id !== undefined && !await known.channel(id)) return false;
     // The same lifecycle queue owns manual and scheduled refreshes and drains
     // admitted work on close, even after the HTTP caller has returned.
     void refresh(id).catch(scheduledError);
@@ -483,7 +483,7 @@ export async function createPodcasts(
     }
     if (key === 'podcasts.keepEpisodes') {
       void serial(async () => {
-        for (const row of await store.podcasts.channels()) await keep(row.id);
+        for (const row of await known.channels()) await keep(row.id);
       }).catch(scheduledError);
     }
   });
@@ -545,7 +545,7 @@ export async function createPodcasts(
     async addChannel(input: string) {
       const url = podcastFeedUrl(input);
       return await serial(async () => {
-        const existing = (await store.podcasts.channels()).some((row) =>
+        const existing = (await known.channels()).some((row) =>
           row.feedUrl === url
         );
         const row = await store.podcasts.add(url);
@@ -558,9 +558,9 @@ export async function createPodcasts(
     deleteChannel: (id: string) => {
       if (active?.episode.channelId === id) active.controller.abort();
       return serial(async () => {
-        if (!await store.podcasts.channel(id)) return false;
+        if (!await known.channel(id)) return false;
         if (active?.episode.channelId === id) active.controller.abort();
-        const episodes = await store.podcasts.episodes(id);
+        const episodes = await known.episodes(id);
         const deleted = await store.podcasts.delete(id);
         if (deleted) changed(id, episodes.map((row) => row.id));
         await files.deleteChannel(id);
@@ -577,7 +577,7 @@ export async function createPodcasts(
     deleteEpisode: (id: string) => {
       if (active?.episode.id === id) active.controller.abort();
       return serial(async () => {
-        const row = await store.podcasts.episode(id);
+        const row = await known.episode(id);
         if (!row) return false;
         if (active?.episode.id === id) active.controller.abort();
         if (row.status !== 'deleted') {

@@ -35,7 +35,7 @@ export interface FolderPages {
 export function createFoldersStore(engine: Engine) {
   return {
     browse(opts: FolderPageOptions): Promise<FolderPages> {
-      return engine.exclusive(async (q) => {
+      return engine.read(async (q) => {
         const page = async (select: string) => {
           const [count] = await q.all<{ total: number }>(
             `SELECT COUNT(*) AS total FROM (${select}) folder_entries`,

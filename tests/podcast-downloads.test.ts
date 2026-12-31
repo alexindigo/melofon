@@ -830,7 +830,9 @@ Deno.test('podcast bytes switch only after the store publishes the renamed gener
 Deno.test('unreadable podcast publication state defers retirement without changing completed status and recovers on restart', async () => {
   const s = await setup();
   const finish = s.store.podcasts.finish;
-  const episode = s.store.podcasts.episode;
+  // Its answer decides about the older file.
+  const { forWriting } = s.store.podcasts;
+  const { episode } = forWriting;
   let unreadable = false;
   try {
     const channel = await s.add();
@@ -838,7 +840,7 @@ Deno.test('unreadable podcast publication state defers retirement without changi
     await s.podcasts.download(fresh.id);
     await s.podcasts.idle();
     const committed = await assertPlayable(s, fresh.id, s.audio);
-    s.store.podcasts.episode = (id) => {
+    forWriting.episode = (id) => {
       if (unreadable) return Promise.reject(new Error('Injected read failure'));
       return episode(id);
     };
@@ -852,7 +854,7 @@ Deno.test('unreadable podcast publication state defers retirement without changi
     expectPodcastPublication(s, channel.id, [[fresh.id], [fresh.id]]);
     unreadable = false;
     s.store.podcasts.finish = finish;
-    s.store.podcasts.episode = episode;
+    forWriting.episode = episode;
     const published = await assertPlayable(s, fresh.id, s.audio);
     assertEquals(published.status, 'completed');
     assertEquals(published.errorMessage, null);

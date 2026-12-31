@@ -1,25 +1,17 @@
 import { assertEquals, assertNotEquals, assertRejects } from '@std/assert';
 import { createCatalogStore } from '../src/store/catalog.ts';
 import { domainFixture } from './helpers/store.ts';
+import { watchQueries } from './helpers/watched-queries.ts';
 
 Deno.test('catalog index: page, complete index runs, total and revision share one publication snapshot', async () => {
   for (const mode of ['artists', 'albums', 'songs', 'membership'] as const) {
     let pause: (() => Promise<void>) | undefined;
     const t = await domainFixture((engine) =>
-      createCatalogStore({
-        ...engine,
-        exclusive: (fn) =>
-          engine.exclusive((q) =>
-            fn({
-              ...q,
-              async all<T>(sql: string): Promise<T[]> {
-                const rows = await q.all<T>(sql);
-                if (sql.startsWith('WITH ranked AS')) await pause?.();
-                return rows;
-              },
-            })
-          ),
-      })
+      createCatalogStore(watchQueries(engine, {
+        async after(sql) {
+          if (sql.startsWith('WITH ranked AS')) await pause?.();
+        },
+      }))
     );
     try {
       for (const sort of ['artist', 'year', 'newest', 'random'] as const) {

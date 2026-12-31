@@ -22,7 +22,7 @@ export async function albumsFacts(
   ids: readonly string[],
 ): Promise<Map<string, AlbumFacts>> {
   const libraries = new Map(
-    (await store.catalog.listLibraries()).map((l) => [l.id, l]),
+    (await store.catalog.forWriting.listLibraries()).map((l) => [l.id, l]),
   );
   const facts = new Map<string, AlbumFacts>();
   for (const { album, songs } of await store.catalog.albumDetails(ids)) {
