@@ -19,9 +19,12 @@ export function albumNames(
 const waits = (proposal: Proposal) => proposal.publication?.state === 'pending';
 
 /** Whether new folders would belong to somebody else than the old ones, so
- * that it takes a second yes. */
+ * that it takes a second yes. A dismissed suggestion can't be accepted here,
+ * so it asks for nothing. */
 export function needsAccess(proposal: Proposal): boolean {
-  if (!movesFiles(proposal) || waits(proposal)) return false;
+  if (
+    !movesFiles(proposal) || waits(proposal) || proposal.state === 'rejected'
+  ) return false;
   return proposal.publication?.error?.code === 'folder_access' ||
     proposal.state === 'open' && !!albumNames(proposal)?.otherAccess;
 }

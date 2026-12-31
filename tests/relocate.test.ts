@@ -257,6 +257,19 @@ libraryTest(
     assertEquals(await tree(root), before);
     await engine.add({ ...plan, id: 'agreed', otherAccess: true });
     assertEquals(outcome(await engine.move('agreed')), ['done', 'new', null]);
+
+    // The way back asks for its own, and that yes counts once as well.
+    const moved = await tree(root);
+    await engine.addUndo('agreed');
+    const refused = await engine.move('agreed');
+    assertEquals([refused!.state, refused!.target, refused!.problem!.code], [
+      'done',
+      'new',
+      'folder_access',
+    ]);
+    assertEquals(await tree(root), moved);
+    await engine.addUndo('agreed', true);
+    assertEquals(outcome(await engine.move('agreed')), ['done', 'old', null]);
   },
 );
 

@@ -22,6 +22,7 @@ import {
   offeredProposalQuery,
   parseProposalQuery,
 } from '../web/src/client/proposal-query.ts';
+import { tagFixCanDecide } from '../web/src/client/proposal-fields.ts';
 import { batchLabel } from '../web/src/client/proposal-review.ts';
 import type { SettingsPorts } from '../web/src/client/settings-resource.ts';
 import type { AlbumNames } from '../web/src/protocol/admin.ts';
@@ -493,6 +494,66 @@ Deno.test('file names: folders for somebody else take a second yes, and only for
     })),
     true,
   );
+});
+
+Deno.test('file names: a second yes counts once, and Undo asks for its own', async () => {
+  let stored = proposal('shared', names({ otherAccess: 'Mira' }));
+  const t = fixture(({ method }) => {
+    if (method === 'GET') {
+      return { proposals: [stored], total: 1, offset: 0, limit: 50 };
+    }
+    stored = { ...stored, publication: waiting };
+    return { proposal: stored };
+  });
+  const review = createAdminProposals(t.ports).review(
+    parseProposalQuery(new URLSearchParams('filter=names')),
+  );
+  const sent = () =>
+    t.calls.splice(0).filter(({ method }) => method === 'POST')
+      .map(({ path, body }) => [path.split('/').at(-1), body]);
+  await settle();
+  review.allowAccess(['shared'], true);
+  await review.run('accept', ['shared']);
+  assertEquals(sent(), [['accept', { isOtherAccessAllowed: true }]]);
+
+  // Moved. The way back can make other folders, which nobody was asked about.
+  const none = proposal().publication;
+  stored = { ...stored, state: 'accepted', publication: none };
+  await review.refresh();
+  assertEquals(review.accessMissing(['shared']), []);
+  await review.run('revert', ['shared']);
+  assertEquals(sent(), [['revert', {}]]);
+  stored = {
+    ...stored,
+    publication: {
+      ...waiting,
+      state: 'failed',
+      error: { code: 'folder_access', message: 'Why' },
+    },
+  };
+  await review.refresh();
+  assertEquals(review.accessMissing(['shared']), ['shared']);
+  review.allowAccess(['shared'], true);
+  assertEquals(review.accessMissing(['shared']), []);
+  await review.run('revert', ['shared']);
+  assertEquals(sent(), [['revert', { isOtherAccessAllowed: true }]]);
+  review.dispose();
+});
+
+Deno.test('file names: a dismissed or undone suggestion asks for nothing', () => {
+  const shared = names({ otherAccess: 'Mira' });
+  const error = { code: 'folder_access', message: 'Why' };
+  const failed = { ...waiting, state: 'failed', error } as const;
+  assertEquals(
+    needsAccess(proposal('x', names(), { publication: failed })),
+    true,
+  );
+  for (const publication of [proposal().publication, failed]) {
+    const row = proposal('x', shared, { state: 'rejected', publication });
+    // Its row has no button that a yes could be for.
+    assertEquals(tagFixCanDecide(row), false);
+    assertEquals(needsAccess(row), false);
+  }
 });
 
 Deno.test('file names: one yes, Undo and the button for several say what they do', async () => {

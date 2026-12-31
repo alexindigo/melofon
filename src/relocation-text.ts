@@ -20,7 +20,7 @@ function reason({ code, path }: RelocationProblem): string {
     case 'folder_access':
       return "New folders can't get the owner, group and permissions of the old ones. Other programs may not be able to read the music there.";
     case 'suggestion_changed':
-      return 'The tags or files are different now. Look at the new suggestion.';
+      return 'The tags or files are different now. If other names fit, Melofon suggests them.';
     case 'failed':
       return 'See the server log for details.';
   }

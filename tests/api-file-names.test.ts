@@ -227,7 +227,7 @@ apiTest(
     assertEquals([refused.state, refused.publication!.error], ['open', {
       code: 'suggestion_changed',
       message:
-        'Nothing was moved. The tags or files are different now. Look at the new suggestion.',
+        'Nothing was moved. The tags or files are different now. If other names fit, Melofon suggests them.',
     }]);
     assertEquals(await tree(t.root), before);
 
@@ -247,6 +247,33 @@ apiTest(
     assertEquals(await tree(t.root), now);
   },
 );
+
+for (const fits of [false, true]) {
+  apiTest(
+    `API file names: after a refusal the suggestion goes, and ${
+      fits ? 'other names that fit come' : 'nothing comes when no names fit'
+    }`,
+    async (t) => {
+      await t.song('In/a.mp3');
+      const [proposal] = await suggested(t, 1);
+      if (fits) {
+        await t.f.store.naming.set(t.library.id, {
+          enabled: true,
+          template: '{album}/{title}',
+        });
+      } else await t.file('Mira/Tide (2011)/01 One.mp3');
+      await t.call(`${proposalsPath}/${proposal.id}/accept`, 'POST');
+      assertEquals(
+        (await settled(t, proposal.id)).publication!.error!.code,
+        'suggestion_changed',
+      );
+      await t.tidyFiles.names.refresh();
+      const left = await t.proposals();
+      assertEquals(left.map((row) => names(row).to), fits ? ['Tide'] : []);
+      assert(left.every(({ id }) => id !== proposal.id));
+    },
+  );
+}
 
 apiTest(
   'API file names: many albums wait for the scan, move in turn, and Stop leaves the rest',

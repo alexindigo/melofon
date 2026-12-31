@@ -454,7 +454,13 @@ export function createProposalReview(
     }
     try {
       if (!current()) return;
-      const result = proposalBatchResults(state.state.selected, results);
+      const result = {
+        ...proposalBatchResults(state.state.selected, results),
+        // A yes was for this request. Undo can make other folders.
+        accessAllowed: state.state.accessAllowed.filter((id) =>
+          !requested.includes(id)
+        ),
+      };
       for (const item of results) {
         if (item.error?.code === 'library_read_only') {
           readOnlyError(new ApiError(409, item.error), [item.id]);
