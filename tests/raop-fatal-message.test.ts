@@ -4,6 +4,7 @@ async function buildProbe(directory: string) {
   const binary = `${directory}/probe_fatal`;
   const build = await new Deno.Command('cc', {
     args: [
+      '-D_GNU_SOURCE',
       '-Ihelper/raop',
       '-Ihelper/raop/stub',
       'helper/raop/test/probe_fatal.c',
@@ -47,6 +48,21 @@ Deno.test('a fatal native message reaches stderr before the process aborts', asy
         if (mode !== 'standalone') assert(!stderr.includes('CANARY'), stderr);
       });
     }
+    await t.step(
+      'it still comes if only the last page of the pipe has room',
+      async () => {
+        const running = new Deno.Command(binary, {
+          args: ['nearly-full'],
+          stderr: 'piped',
+        }).spawn();
+        // Nobody reads before the process has ended.
+        assertEquals((await running.status).signal, 'SIGABRT');
+        assertStringIncludes(
+          await new Response(running.stderr).text(),
+          'melofon native fatal: ',
+        );
+      },
+    );
     await t.step('and it aborts if nobody reads stderr', async () => {
       // `cat` fills the pipe until nothing fits any more, and is ended then.
       const running = new Deno.Command('sh', {
