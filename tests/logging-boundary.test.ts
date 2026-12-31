@@ -1,7 +1,11 @@
 // The presentation/output boundary is enforced against owned production syntax.
 import { assert, assertEquals } from '@std/assert';
 
-const OWNERS = new Set(['src/logging.ts', 'src/logging-dependencies.ts']);
+const OWNERS = new Set([
+  'src/logging.ts',
+  'src/logging-dependencies.ts',
+  'src/log-output.ts',
+]);
 export const loggingBoundary: Deno.lint.Plugin = {
   name: 'melofon-logging',
   rules: {
