@@ -457,14 +457,21 @@ Deno.test('artwork inventory: a cover which the lookups saw before any scan is l
         path: `${f.root}/${file}`,
         signature: await pictureSignature(`${f.root}/${file}`),
       }))).then((files) => f.store.catalog.rememberPictures(files));
-    await f.write('Artist/Album/cover.png', picture(1));
-    await remember('Artist/Album/cover.png');
-    const { changes } = await f.changes();
-    assertEquals(changes, { songs: [], albums: [], artists: [] });
-    assertEquals(await f.computed(f.look), 1);
-    await f.write('Artist/artist.png', picture(2));
-    await remember('Artist/artist.png');
-    assertEquals(await f.computed(f.scanned), 1);
+    // Remembering wakes the inventory, which may be done before the scan is.
+    const cover = await f.computed(async () => {
+      await f.write('Artist/Album/cover.png', picture(1));
+      await remember('Artist/Album/cover.png');
+      const { changes } = await f.changes();
+      assertEquals(changes, { songs: [], albums: [], artists: [] });
+      await f.look();
+    });
+    assertEquals(cover, 1);
+    const photo = await f.computed(async () => {
+      await f.write('Artist/artist.png', picture(2));
+      await remember('Artist/artist.png');
+      await f.scanned();
+    });
+    assertEquals(photo, 1);
     await nothingMissing(f);
     // The lookups name every cover which they come across, not only new ones.
     await remember('Artist/Album/cover.png', 'Artist/artist.png');
