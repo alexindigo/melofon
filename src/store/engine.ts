@@ -403,7 +403,8 @@ async function openNativeEngine(
     (error) => log.event('database_view_failed', { error }),
   );
   const walPath = `${databasePath(dataDir)}.wal`;
-  /** The size of the WAL from which on we checkpoint instead of DuckDB. */
+  /** The size of the WAL from which on we checkpoint instead of DuckDB. From
+   * twice that on it gives way to nobody. */
   let walLimit: number | undefined;
   let checkpointing = false;
   let checkpointFailing = false;
@@ -443,8 +444,15 @@ async function openNativeEngine(
     if (checkpointing) return;
     checkpointing = true;
     void exclusive(async (q) => {
-      // DuckDB refuses beside a transaction which began before an UPDATE.
-      if (!await views.settled()) return;
+      // DuckDB refuses beside a transaction which began before an UPDATE, as
+      // those of replaced views. The current one is newer than every write.
+      if (!await views.settled()) {
+        // A later write tries again. But with readers who overlap all the time
+        // none would find a gap: then the writes wait for those inside.
+        if (await sizeOf(walPath) <= 2 * walLimit!) return;
+        await views.emptied();
+        await views.settled();
+      }
       await q.run('CHECKPOINT');
       checkpointFailing = false;
     }).catch(checkpointFailed).finally(() => checkpointing = false);

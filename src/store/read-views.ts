@@ -25,6 +25,10 @@ export interface ReadViews<Values, Rows> {
   /** Waits for transactions which are ending, not for readers. Tells whether
    * no replaced view is left. */
   settled(): Promise<boolean>;
+  /** Waits until nobody is left in a replaced view. Nobody can enter one, and
+   * others go on in the current view. Without one, the first connection which
+   * gets free opens it. Like `renew`, only while no COMMIT is running. */
+  emptied(): Promise<void>;
   /** Once every `read` has returned. */
   close(): Promise<void>;
 }
@@ -54,6 +58,8 @@ export function createReadViews<Values, Rows>(
   const rollingBack = new Set<Promise<void>>();
   let current: View<Connection> | undefined;
   let renewing: Promise<void> | undefined;
+  /** Hears of each replaced view which has ended after its last reader. */
+  let onEmptied: (() => void) | undefined;
   let failing = false;
 
   /** Once, until a view opens again. */
@@ -168,7 +174,9 @@ export function createReadViews<Values, Rows>(
     } finally {
       view.readers--;
       // Nobody waits for this end: it needs the same lock as a COMMIT.
-      if (view.readers === 0 && replaced.has(view)) void end(view);
+      if (view.readers === 0 && replaced.has(view)) {
+        void end(view).then(() => onEmptied?.());
+      }
     }
   }
 
@@ -177,11 +185,35 @@ export function createReadViews<Values, Rows>(
     return replaced.size === 0;
   }
 
+  async function emptied(): Promise<void> {
+    // Whoever wants to read while there is no view waits for the next one.
+    const opened = Promise.withResolvers<void>();
+    if (!current) renewing = opened.promise;
+    while (replaced.size) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      onEmptied = resolve;
+      if (!current) {
+        await replace();
+        if (current) opened.resolve();
+      }
+      if (replaced.size) await promise;
+    }
+    onEmptied = renewing = undefined;
+    opened.resolve();
+  }
+
   async function close(): Promise<void> {
     if (current) void retire(current);
     await settled();
     for (const connection of [...connections]) discard(connection);
   }
 
-  return { open: () => current !== undefined, renew, read, settled, close };
+  return {
+    open: () => current !== undefined,
+    renew,
+    read,
+    settled,
+    emptied,
+    close,
+  };
 }

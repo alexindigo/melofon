@@ -396,6 +396,8 @@ Deno.test('views: the connection of a reader who has just left carries the next 
 
 /** DuckDB's own limit, 16 MiB. */
 const LIMIT = 16 * 1024 * 1024;
+/** DuckDB's `1MB`, as a limit which two writes pass. */
+const MEGABYTE = 1e6;
 /** Puts about a megabyte into the WAL, always in place of the last one. */
 const megabyte = (engine: Engine, n: number) =>
   atomic(engine, async (q) => {
@@ -451,6 +453,57 @@ Deno.test('views: the WAL waits for a reader in an old view, and no longer', () 
     assert(f.walSize() < LIMIT / 2);
     assertEquals(f.logged, [], 'waiting is no failure');
   }));
+
+Deno.test('views: from twice the limit on writes wait for the readers in old views, and reads go on', () =>
+  views(async (f) => {
+    const write = await f.hold(1);
+    const old = await f.stay();
+    await write.release();
+    // Up to there every write goes on, and the WAL grows.
+    await megabyte(f.engine, 1);
+    await f.put(2);
+    await f.put(3);
+    assert(f.walSize() > MEGABYTE);
+    while (f.walSize() <= 2 * MEGABYTE) await megabyte(f.engine, 2);
+    const order: string[] = [];
+    const late = f.put(4).then(() => order.push('write'));
+    for (let n = 0; n < 5; n++) assertEquals(await f.get(), 3);
+    order.push('reads');
+    await new Promise((done) => setTimeout(done, 50));
+    order.push('old reader leaves');
+    assertEquals([old.first, await old.leave()], [0, 0]);
+    await late;
+    assertEquals(order, ['reads', 'old reader leaves', 'write']);
+    assert(f.walSize() < MEGABYTE / 2, `the WAL has ${f.walSize()}`);
+    assertEquals(await f.get(), 4);
+    assertEquals(f.logged, []);
+  }, '1MB'));
+
+Deno.test('views: a checkpoint which waits opens a view once the first old reader has left', () =>
+  views(async (f) => {
+    // Each of them has another view, and no connection is left for a new one.
+    const old = [];
+    for (let n = 1; n <= 3; n++) {
+      const write = await f.hold(n);
+      old.push(await f.stay());
+      await write.release();
+    }
+    while (f.walSize() <= 2 * MEGABYTE) await megabyte(f.engine, 1);
+    const order: string[] = [];
+    const late = f.put(4).then(() => order.push('write'));
+    await new Promise((done) => setTimeout(done, 50));
+    const read = f.get().then((value) => order.push(`read ${value}`));
+    await new Promise((done) => setTimeout(done, 50));
+    assertEquals(order, []);
+    await old[1].leave();
+    await read;
+    order.push('the others leave');
+    await Promise.all([old[0].leave(), old[2].leave()]);
+    await late;
+    assertEquals(order, ['read 3', 'the others leave', 'write']);
+    assert(f.walSize() < MEGABYTE / 2, `the WAL has ${f.walSize()}`);
+    assertEquals(f.logged, []);
+  }, '1MB'));
 
 /** Rejects while `fails` says so. The engine takes these methods when it opens
  * a connection, so this has to come first. */
