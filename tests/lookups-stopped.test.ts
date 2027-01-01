@@ -8,14 +8,15 @@ import {
   sourceManifest,
 } from './helpers/lookup-library.ts';
 
-/** A library with one song and one plugin of this code, and the failures which
- * are logged. */
+/** A library with one song and one plugin of this code, the failures which are
+ * logged, and what the plugin was at each of them. */
 async function running(
   code: string,
   run: (
     f: LookupLibrary,
     runner: Awaited<ReturnType<LookupLibrary['start']>>,
     failures: string[],
+    failedAs: unknown[],
   ) => Promise<void>,
 ) {
   const f = await lookupLibrary();
@@ -24,14 +25,20 @@ async function running(
     await f.scan();
     await lookupPlugin(`${f.dir}/lookups`, code, 'fixture', sourceManifest());
     const failures: string[] = [];
+    const failedAs: unknown[] = [];
+    let state: unknown;
     const log: Log = {
       event(id, facts) {
+        if (id === 'lookup_lifecycle') {
+          state = (facts as { state: unknown }).state;
+        }
         if (id === 'lookup_failed') {
           failures.push(String((facts as { error: unknown }).error));
+          failedAs.push(state);
         }
       },
     };
-    await run(f, await f.start(undefined, log), failures);
+    await run(f, await f.start(undefined, log), failures, failedAs);
   } finally {
     await f.close();
   }
@@ -85,10 +92,11 @@ Deno.test('lookups: a job which a stop ends has not failed and is kept', () =>
 Deno.test('lookups: a plugin which fails is a failure, at its start and in a job', async () => {
   await running(
     `throw new Error('broken plugin');`,
-    async (_f, runner, failures) => {
+    async (_f, _runner, failures, failedAs) => {
       await eventually(() => failures.length > 0);
       assertStringIncludes(failures[0], 'broken plugin');
-      assertEquals(runner.hosts[0].state, 'failed');
+      // Not what it is now: its next job starts it again.
+      assertEquals(failedAs[0], 'failed');
     },
   );
   await running(

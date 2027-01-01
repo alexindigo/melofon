@@ -597,6 +597,20 @@ Deno.test('household: an answer is not slow while the driver itself stands still
   });
 });
 
+Deno.test('household: only a standstill at the deadline kept the driver from an answer', () => {
+  const standstills = createStandstills(1000);
+  for (const at of [0, 1000, 3000, 3250, 4000, 4750, 7000]) {
+    standstills.seen(at);
+  }
+  // It ran from 3000 to 4750 and would have seen an answer.
+  assertEquals(standstills.across(3500, 0, 3600), 0);
+  assertEquals(standstills.across(3000, 0, 3600), 0);
+  assertEquals(standstills.across(5000, 0, 7000), 2250);
+  // Only as far as the request itself lasted.
+  assertEquals(standstills.across(5000, 5000, 6000), 1000);
+  assertEquals(standstills.across(8000, 0, 9000), 0);
+});
+
 Deno.test('household: a player and its queue are read again until they belong together', async () => {
   const player = (entryId: string | null, queueVersion: number) => ({
     queueVersion,

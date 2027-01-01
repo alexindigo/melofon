@@ -724,6 +724,7 @@ export async function scanLibrary(
           rereadFiles.add(file);
           files.push(file);
         } catch (error) {
+          check();
           // Permission/mount races can happen after tags, while acquiring audio,
           // captions or lyrics too. Exclude the file at this one I/O boundary;
           // programming/service failures still fail the run atomically.
@@ -1248,9 +1249,11 @@ export function createScan(
     queued = null;
     stop.abort();
   }
-  /** A scan which the shutdown ends is no failure: each start scans again. */
+  /** A scan which the shutdown ends is no failure: each start scans again. What
+   * breaks meanwhile for another reason is one. */
   const logFailure = (error: unknown) => {
-    if (!stop.signal.aborted) log.event('scan_failed', { error });
+    if (stop.signal.aborted && error === stop.signal.reason) return;
+    log.event('scan_failed', { error });
   };
   const enqueue = (request: QueuedScan) => {
     queued = queued
