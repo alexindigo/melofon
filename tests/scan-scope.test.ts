@@ -2,7 +2,12 @@ import { assert, assertEquals } from '@std/assert';
 import { scanFixture } from './helpers/scans.ts';
 import { error } from './helpers/api.ts';
 import { rawSql } from '../src/store/testing.ts';
-import { covered, currentScanScopes, scanTargets } from '../src/scan-scope.ts';
+import {
+  covered,
+  currentScanScopes,
+  currentSelection,
+  scanTargets,
+} from '../src/scan-scope.ts';
 
 Deno.test('queued scopes drop what no longer exists and never widen to everything', async () => {
   const path = await Deno.realPath(await Deno.makeTempDir());
@@ -21,6 +26,10 @@ Deno.test('queued scopes drop what no longer exists and never widen to everythin
     );
     const none = await currentScanScopes([gone, removed], sources);
     assertEquals(none, []);
+    // One alone is treated like several, and everything stays everything.
+    assertEquals(await currentSelection(gone, sources), { scopes: [] });
+    assertEquals(await currentSelection(kept, sources), kept);
+    assertEquals(await currentSelection({}, sources), {});
     const targets = scanTargets({ scopes: none }, sources);
     assertEquals(targets, []);
     assert(!covered({ libraries: [], targets, excluded: [] }, 'a', 'x.mp3'));
@@ -163,4 +172,16 @@ Deno.test('scan scope API validates ids, mutually exclusive scope and canonical 
   } finally {
     await f.close();
   }
+});
+
+Deno.test('a folder inside another one is read once, whoever asked for both', () => {
+  const targets = (...paths: string[]) =>
+    scanTargets(
+      { scopes: paths.map((path) => ({ folder: { libraryId: 'a', path } })) },
+      [{ id: 'a' }, { id: 'b' }],
+    ).map(({ path }) => path);
+  assertEquals(targets('Mira', 'Mira/Ebb'), ['Mira']);
+  assertEquals(targets('Mira/Ebb', 'Mira', 'Mira'), ['Mira']);
+  assertEquals(targets('Mira', 'Mirage', 'Nika'), ['Mira', 'Mirage', 'Nika']);
+  assertEquals(targets('Mira', ''), ['']);
 });

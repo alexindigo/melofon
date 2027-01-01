@@ -545,18 +545,23 @@ class OversizedSidecarError extends Error {
   override name = 'OversizedSidecarError';
 }
 
+const lyricsExtensions = ['elrc', 'lrc', 'txt'];
+
+/** Whether a file of this name in the song's folder holds its lyrics. */
+export function isLyricsSidecar(name: string, songPath: string): boolean {
+  return (basename(name, extname(name)) ===
+      basename(songPath, extname(songPath)) &&
+    lyricsExtensions.includes(extname(name).slice(1).toLowerCase())) ||
+    managedLyricsSidecarHash(name, songPath) !== undefined;
+}
+
 export async function lyricsSidecars(path: string): Promise<string[]> {
-  const stem = basename(path, extname(path));
-  const rank = ['elrc', 'lrc', 'txt'];
+  const rank = lyricsExtensions;
   const paths: string[] = [];
   for await (const entry of Deno.readDir(dirname(path))) {
-    if (
-      entry.isFile && (
-        (basename(entry.name, extname(entry.name)) === stem &&
-          rank.includes(extname(entry.name).slice(1).toLowerCase())) ||
-        managedLyricsSidecarHash(entry.name, path) !== undefined
-      )
-    ) paths.push(`${dirname(path)}/${entry.name}`);
+    if (entry.isFile && isLyricsSidecar(entry.name, path)) {
+      paths.push(`${dirname(path)}/${entry.name}`);
+    }
   }
   return paths.sort((a, b) =>
     rank.indexOf(extname(a).slice(1).toLowerCase()) -

@@ -6,6 +6,7 @@ import { fields } from '#melofon/input.ts';
 import {
   fieldSelection,
   lyricsSelection,
+  otherAccess,
   proposalPayload,
 } from '#melofon/proposals.ts';
 
@@ -16,8 +17,16 @@ export default async function acceptProposal(
   context: HatContext,
 ) {
   browseQuery(request);
-  const body = fields(context, ['lyricsEntries', 'fields']);
-  const selection = { ...lyricsSelection(body), ...fieldSelection(body) };
+  const body = fields(context, [
+    'lyricsEntries',
+    'fields',
+    'isOtherAccessAllowed',
+  ]);
+  const selection = {
+    ...lyricsSelection(body),
+    ...fieldSelection(body),
+    ...otherAccess(body),
+  };
   const proposal = await core(() =>
     context.app.decisions.accept(request.params.id, selection)
   );

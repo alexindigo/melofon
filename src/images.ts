@@ -78,6 +78,13 @@ export function isCoverFile(name: string): boolean {
   return /^cover\.(jpg|jpeg|png|webp)$/i.test(name);
 }
 
+/** Pictures that belong to an album's folder, whether Melofon shows them or
+ * not. */
+export function isAlbumPicture(name: string): boolean {
+  return /^(cover|folder|front|back|booklet|disc|cd)([ _-]?\d+)?\.(jpe?g|png|webp|gif|avif)$/i
+    .test(name);
+}
+
 export function isArtistFile(name: string): boolean {
   return /^artist\.(jpg|jpeg|png|webp)$/i.test(name);
 }

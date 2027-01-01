@@ -12,7 +12,8 @@ import { createSaveCheck } from './save-check.ts';
 import { createScan } from './scan.ts';
 import { createAuthentication } from './authentication.ts';
 import { createLibraries } from './libraries.ts';
-import { createLibraryUpload } from './library-upload.ts';
+import { createLibraryUpload, createTurns } from './library-upload.ts';
+import { createTidyFiles } from './tidy-files.ts';
 import { createCleanupFiles } from './cleanup-session.ts';
 import { createLibrary } from './library.ts';
 import { createFolders } from './folders.ts';
@@ -228,7 +229,18 @@ async function startServerRuntime(
   // Tries on private copies whether a file can take what is suggested for it.
   const saveCheck = createSaveCheck({ store, dataDir: cfg.dataDir });
   await saveCheck.start();
+  const folderTurns = createTurns();
+  const tidyFiles = createTidyFiles({
+    store,
+    media,
+    notify,
+    folders: folderTurns,
+  });
+  const { moves, names } = tidyFiles;
+  own('name suggestions', () => names.close(), 10, begin(names.close));
+  own('file moves', () => moves.close(), 5, begin(moves.close));
   const scan = createScan(store, media, {
+    relocations: tidyFiles.relocations,
     saveCheck,
     notify,
     lyrics,
@@ -236,6 +248,7 @@ async function startServerRuntime(
     last: await store.scan.last(),
   });
   own('scan', () => scan.close(), 10, scan.cancel);
+  tidyFiles.follow(scan);
   const proposalCheck = createProposalCheck({ store, saveCheck, notify });
   own(
     'proposal check',
@@ -253,6 +266,7 @@ async function startServerRuntime(
     state,
     media,
     scan,
+    turns: folderTurns,
   });
   // Upload publication/cleanup settles while scan and media are still available.
   own('library uploads', () => libraryUpload.close(), 5, libraryUpload.cancel);
@@ -296,6 +310,7 @@ async function startServerRuntime(
     artwork: radio,
     state,
     acquireEpisode: podcasts.acquireEpisode,
+    songPlaces: store.catalog,
   });
   const lookups = await createLookupRunner({
     store,
@@ -304,6 +319,7 @@ async function startServerRuntime(
     notify,
     network,
     scan,
+    save: tidyFiles.save,
   });
   own('lookups', () => lookups.close(), 5, begin(lookups.close));
   const mapping = createPortMapping(env);
@@ -578,6 +594,8 @@ async function startServerRuntime(
       dataDir: cfg.dataDir,
       notify,
       check: proposalCheck,
+      moves,
+      fixDismissed: () => void names.refresh(),
     }),
     preferences: createPreferences(store, state, notify),
     hats: createHatServices(store, () => hats!),
@@ -594,6 +612,7 @@ async function startServerRuntime(
       logger: appLogger(),
     }),
     libraries,
+    tidyFiles: tidyFiles.service,
     scan,
     libraryUpload,
     cleanupFiles,
@@ -629,7 +648,7 @@ async function startServerRuntime(
       createFileSource(library, podcasts),
       authentication.sessions,
     ),
-    zip: createZip(),
+    zip: createZip(store.catalog),
     ownResponseBody,
     artwork,
     outputs: players.defaultOutputs,
@@ -685,6 +704,7 @@ async function startServerRuntime(
   // opens, so that the first answer already says that a scan is running.
   void scan.scanned.then((counts) => log.event('scan_complete', counts));
   await scan.request({ mode: 'full' });
+  moves.wake();
   // Whoever can open /setup has to find its code in the log.
   if (setupMode) await appLogger().flush();
   await listens.ensure([cfg.listen?.port ?? 8000]);

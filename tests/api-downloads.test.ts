@@ -28,10 +28,13 @@ Deno.test('download names have safe headers, Unicode filenames and distinct ZIP 
   );
   assertEquals(attachment('..'), 'attachment; filename="download"');
   assertEquals(
-    archiveEntries([{ path: '/a/one.mp3' }, { path: '/a/one.mp3' }]),
+    archiveEntries([
+      { id: 'one', path: '/a/one.mp3' },
+      { id: 'two', path: '/a/one.mp3' },
+    ]),
     [
-      { name: '01 - one.mp3', path: '/a/one.mp3' },
-      { name: '02 - one.mp3', path: '/a/one.mp3' },
+      { name: '01 - one.mp3', path: '/a/one.mp3', songId: 'one' },
+      { name: '02 - one.mp3', path: '/a/one.mp3', songId: 'two' },
     ],
   );
   const headers = new Headers({

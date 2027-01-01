@@ -95,6 +95,9 @@ export interface EventFacts {
   lookup_plugin_log: { plugin: string; payload: unknown };
   lookup_failed: { plugin: string } & ErrorFacts;
   lyrics_cleanup_failed: { path: string } & ErrorFacts;
+  relocation_failed: { relocation?: string } & ErrorFacts;
+  file_put_back: { path: string };
+  naming_failed: ErrorFacts;
   podcast_failed: ErrorFacts;
   artwork_facts_failed: { sourceHash?: string } & ErrorFacts;
   proposal_image_probe_failed: { proposalId: string } & ErrorFacts;
@@ -408,6 +411,24 @@ export const events: Record<EventId, EventDefinition> = {
     'warn',
     'Could not remove lyrics staging file after publication',
     'path error',
+  ),
+  relocation_failed: definition(
+    'relocate',
+    'error',
+    'Could not move the files of an album',
+    'relocation error',
+  ),
+  naming_failed: definition(
+    'relocate',
+    'error',
+    'Could not look for tidy file names',
+    'error',
+  ),
+  file_put_back: definition(
+    'relocate',
+    'warn',
+    'Another program changed a file while it was moved',
+    'path',
   ),
   podcast_failed: definition(
     'podcasts',

@@ -4,11 +4,13 @@ import {
   type ScanScopeKind,
   scanTarget,
 } from '../../../client/admin-libraries.ts';
+import { fileNamesFeature } from '../../../client/admin-file-names.ts';
 import type { AdminLibrary, ScanMode } from '../../../protocol/admin.ts';
 import { hasRight } from '../../../protocol/capabilities.ts';
 import { useApp } from '../../context.ts';
 import { Button } from '../../primitives/Button.tsx';
 import { Select } from '../../primitives/Select.tsx';
+import { LibraryNaming } from './LibraryNaming.tsx';
 import {
   guardSettingsForm,
   settingsDate,
@@ -134,7 +136,7 @@ function LibraryList() {
   const app = useApp();
   const list = app.adminLibraries.list();
   const [selected, select] = createSignal<
-    { id: string; action: 'edit' | 'remove' }
+    { id: string; action: 'edit' | 'naming' | 'remove' }
   >();
   onCleanup(list.dispose);
   createEffect(
@@ -183,6 +185,16 @@ function LibraryList() {
                       </Show>
                       <Show
                         when={selected()?.id === id &&
+                          selected()?.action === 'naming'}
+                      >
+                        <LibraryNaming
+                          library={library()}
+                          saved={saved}
+                          cancel={() => select(undefined)}
+                        />
+                      </Show>
+                      <Show
+                        when={selected()?.id === id &&
                           selected()?.action === 'remove'}
                       >
                         <RemoveLibrary
@@ -198,6 +210,13 @@ function LibraryList() {
                           >
                             Edit library
                           </Button>
+                          <Show when={app.featureAvailable(fileNamesFeature)}>
+                            <Button
+                              onClick={() => select({ id, action: 'naming' })}
+                            >
+                              File names
+                            </Button>
+                          </Show>
                           <Button
                             onClick={() => select({ id, action: 'remove' })}
                           >

@@ -72,6 +72,7 @@ Deno.test('API server: signed-in projection, actual remapped listens and live ha
         'queue-play-entry',
         'podcast-progress',
         'queue-episodes',
+        'file-names',
       ],
     });
     assertEquals(status.api, basic.api);

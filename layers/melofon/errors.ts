@@ -54,6 +54,7 @@ const statuses = {
   proposal_changed: 409,
   proposal_applied: 409,
   file_refused: 409,
+  folder_access: 409,
   file_exists: 409,
   library_unavailable: 409,
   library_read_only: 409,
@@ -211,6 +212,7 @@ const mappings: Record<string, Record<string, Mapping>> = {
   PublicationPendingError: {
     publication_pending: 'publication_pending',
   },
+  RelocationBusyError: { publication_pending: 'publication_pending' },
   ProposalChangedError: { proposal_changed: 'proposal_changed' },
   ProposalAppliedError: { proposal_applied: 'proposal_applied' },
   FieldPublicationUnreadableError: {
@@ -218,6 +220,7 @@ const mappings: Record<string, Record<string, Mapping>> = {
   },
   TagFixLibraryError: { library_read_only: 'library_read_only' },
   SaveRefusedError: { file_refused: 'file_refused' },
+  FolderAccessError: { folder_access: 'folder_access' },
   TagFixSelectionError: {
     invalid_selection: { code: 'invalid_field', field: 'fields' },
   },

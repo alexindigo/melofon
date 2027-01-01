@@ -524,7 +524,7 @@ export interface HatContext {
     };
     zip: {
       archive(
-        entries: { name: string; path: string }[],
+        entries: { name: string; path: string; songId?: string }[],
         options?: { id3v23?: boolean },
       ): Promise<Blob>;
     };

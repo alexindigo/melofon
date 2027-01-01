@@ -1,5 +1,10 @@
 import { assert, assertEquals, assertRejects, assertThrows } from '@std/assert';
-import { createOperationScope, type Operation } from '../src/operations.ts';
+import {
+  createOperationScope,
+  isClosing,
+  isStop,
+  type Operation,
+} from '../src/operations.ts';
 
 Deno.test('operation scope admits synchronously, cancels every identity and joins cleanup', async () => {
   const scope = createOperationScope('Owner');
@@ -114,4 +119,31 @@ Deno.test('operation scope immediate port preserves sync results and owns async 
   await close;
   await rejected;
   assert(cleaned);
+});
+
+Deno.test('only the reason of a stop is the stop', () => {
+  const abort = new AbortController();
+  const early = new Error('before');
+  assertEquals(isStop(early, abort.signal), false);
+  abort.abort();
+  assertEquals(isStop(abort.signal.reason, abort.signal), true);
+  assertEquals(
+    isStop(abort.signal.reason, AbortSignal.any([abort.signal])),
+    true,
+  );
+  assertEquals(isStop(new Error('broken'), abort.signal), false);
+  assertEquals(isStop(undefined, undefined), false);
+});
+
+Deno.test('a service that closes is told from one that breaks', async () => {
+  const scope = createOperationScope('Test');
+  const taken = scope.run(async ({ signal }) => {
+    await Promise.resolve();
+    signal.throwIfAborted();
+  }).catch((error) => error);
+  await scope.close();
+  assertEquals(isClosing(await taken), true);
+  const refused = await scope.run(() => {}).catch((error) => error);
+  assertEquals([refused.message, isClosing(refused)], ['Test is closed', true]);
+  assertEquals(isClosing(new Error('broken')), false);
 });

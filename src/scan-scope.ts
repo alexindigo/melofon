@@ -43,11 +43,17 @@ export function scanTargets(scope: ScanSelection, sources: { id: string }[]) {
     ) {
       return [{ library: source.id, path: '' }];
     }
-    return scopes.flatMap((s) =>
-      s.folder?.libraryId === source.id
-        ? [{ library: source.id, path: s.folder.path }]
-        : []
-    );
+    const folders = [
+      ...new Set(
+        scopes.flatMap((s) =>
+          s.folder?.libraryId === source.id ? [s.folder.path] : []
+        ),
+      ),
+    ];
+    // One inside another would have its files read, and written, twice.
+    return folders.filter((path) =>
+      !folders.some((other) => other !== path && withinScanPath(path, other))
+    ).map((path) => ({ library: source.id, path }));
   });
 }
 export interface ScanCoverage {
@@ -129,6 +135,19 @@ export async function currentScanScopes(
     }
   }));
   return current.flat();
+}
+
+/** The same for what a scan was asked for. It can have waited for its turn, and
+ * without its library or folder nothing is left to do. */
+export async function currentSelection(
+  selection: ScanSelection,
+  sources: { id: string; path: string }[],
+): Promise<ScanSelection> {
+  if (selection.scopes) {
+    return { scopes: await currentScanScopes(selection.scopes, sources) };
+  }
+  const [left] = await currentScanScopes([selection], sources);
+  return left ?? { scopes: [] };
 }
 
 export async function validateScanScope(

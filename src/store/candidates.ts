@@ -1,9 +1,21 @@
 import { atomic, type Engine, esc, type Queries } from './engine.ts';
 import { idSet, rowSets } from './row-sets.ts';
 import { coverFiles, type ProposalFiles } from './saves.ts';
-import { completeFailedLookup, type createLookupsStore } from './lookups.ts';
+import {
+  completeFailedLookup,
+  type createLookupsStore,
+  FILES_MOVING,
+} from './lookups.ts';
 import { type PageWindow, pageWindowSql } from './paging.ts';
 import { isDeepStrictEqual } from 'node:util';
+import { relocationText } from '../relocation-text.ts';
+import {
+  addRelocationIn,
+  type NewRelocation,
+  type Relocation,
+  type RelocationProblem,
+  type Side,
+} from './relocations.ts';
 import {
   markedTagRefusal,
   type TagRefusal,
@@ -16,7 +28,8 @@ export type CandidateState = 'open' | 'accepted' | 'rejected' | 'edited';
 export interface CandidateInput {
   entityType: EntityType;
   entityId: string;
-  kind: 'cover' | 'fields' | 'lyrics';
+  /** `path`: other names for the files of an album. */
+  kind: 'cover' | 'fields' | 'lyrics' | 'path';
   source: string;
   confidence: 'strong' | 'medium' | 'low' | null;
   imageHash: string;
@@ -54,6 +67,10 @@ type CandidateFilters =
   & {
     /** Only tag fixes that can't be saved. They are left out otherwise. */
     refused?: boolean;
+    /** Decided at this time or later, in epoch milliseconds. */
+    decidedFromMs?: number;
+    /** Decided before this time. */
+    decidedToMs?: number;
   };
 
 export class CandidateNotFoundError extends Error {
@@ -210,6 +227,60 @@ function publicationFailure(
 const publicRefusal = (reason?: TagRefusal | null) =>
   reason ? { code: reason, message: tagRefusalReason(reason) } : null;
 
+/** Files that move have their own list instead of a job. */
+async function relocationStatuses(
+  q: Queries,
+  ids: string[],
+): Promise<Map<string, PublicationStatus>> {
+  if (!ids.length) return new Map();
+  const rows = await q.all<
+    & Pick<Relocation, 'id' | 'state' | 'wanted'>
+    & { problem: string | null; updatedAtMs: number }
+  >(
+    `SELECT id, state, wanted, problem::VARCHAR AS problem,
+      epoch_ms(changed_at) AS updatedAtMs
+    FROM relocations WHERE id IN (${idSet(ids)})`,
+  );
+  const status = new Map<string, PublicationStatus>();
+  for (const row of rows) {
+    const problem: RelocationProblem | null = row.problem === null
+      ? null
+      : JSON.parse(row.problem);
+    if (row.state === 'done' && !problem) continue;
+    status.set(row.id, {
+      state: row.state === 'done' ? 'failed' : 'pending',
+      error: problem && {
+        code: problem.code,
+        message: relocationText(row, problem),
+      },
+      attempts: 1,
+      updatedAtMs: row.updatedAtMs,
+    });
+  }
+  return status;
+}
+
+/** Names can be accepted in these states: also after they were dismissed. */
+const undecided: CandidateState[] = ['open', 'rejected'];
+
+/** A move that ended decides the suggestion it came from. One that was refused
+ * leaves it as it was. */
+export async function decideNamesIn(
+  q: Queries,
+  id: string,
+  wanted: Side,
+  reached: Side,
+): Promise<void> {
+  if (wanted !== reached) return;
+  await q.run(
+    `UPDATE candidates SET state = ${
+      esc(reached === 'new' ? 'accepted' : 'rejected')
+    }, decided_at = now()${`, details = json_merge_patch(details, '{"isUndone":${
+      reached === 'old' ? true : null
+    }}')`} WHERE id = ${esc(id)} AND kind = 'path'`,
+  );
+}
+
 async function withPublication(
   q: Queries,
   candidates: Candidate[],
@@ -231,6 +302,10 @@ async function withPublication(
     ids,
   );
   const byCandidate = new Map(jobs.map((job) => [job.id, job]));
+  const moves = await relocationStatuses(
+    q,
+    candidates.filter(({ kind }) => kind === 'path').map(({ id }) => id),
+  );
   const files = await coverFiles(q, ids);
   const refusals = new Map(
     (await q.all<{ id: string; reason: TagRefusal | null }>(
@@ -244,9 +319,11 @@ async function withPublication(
     const failed = job?.state === 'failed';
     return {
       ...candidate,
-      publication: {
+      publication: moves.get(candidate.id) ?? {
         state: failed ? 'failed' : job ? 'pending' : 'none',
-        error: failed
+        error: job?.state === 'waiting' && job.lastError === FILES_MOVING
+          ? { code: 'files_moving', message: `${FILES_MOVING}.` }
+          : failed
           ? {
             code: 'publication_failed',
             message: publicationFailure(
@@ -275,6 +352,12 @@ function candidateWhere(filters: CandidateFilters) {
   const conditions = [
     ...columns.map(([column]) => `${column} = ?`),
     filters.refused ? refusedFix : `NOT ${refusedFix}`,
+    ...(filters.decidedFromMs === undefined
+      ? []
+      : [`epoch_ms(decided_at) >= ${filters.decidedFromMs}`]),
+    ...(filters.decidedToMs === undefined
+      ? []
+      : [`epoch_ms(decided_at) < ${filters.decidedToMs}`]),
   ];
   return {
     where: `WHERE ${conditions.join(' AND ')}`,
@@ -387,23 +470,32 @@ async function add(q: Queries, list: CandidateInput[]): Promise<Candidate[]> {
     const details = collision
       ? { ...input.details, artistPhotoCollision: collision }
       : input.details ?? {};
-    const id = crypto.randomUUID();
-    await q.run(`INSERT INTO candidates
+    const id = await insertCandidate(q, { ...input, confidence, details });
+    added.push(...await read(q, `WHERE id = ${esc(id)}`));
+  }
+  return added;
+}
+
+async function insertCandidate(
+  q: Queries,
+  input: CandidateInput,
+): Promise<string> {
+  const { confidence, details = {} } = input;
+  const id = crypto.randomUUID();
+  await q.run(`INSERT INTO candidates
       (id, entity_type, entity_id, kind, source, confidence, state,
        image_hash, image_ext, library_id, origin, found_at, details)
       VALUES (${esc(id)}, ${esc(input.entityType)}, ${esc(input.entityId)},
         ${esc(input.kind)}, ${esc(input.source)},
         ${confidence === null ? 'NULL' : esc(confidence)}, 'open',
         ${esc(input.imageHash)}, ${esc(input.imageExt)}, ${
-      input.libraryId === null ? 'NULL' : esc(input.libraryId)
-    },
+    input.libraryId === null ? 'NULL' : esc(input.libraryId)
+  },
         ${esc(input.origin)}, to_timestamp(${
-      input.foundAtMs ?? Date.now()
-    } / 1000.0),
+    input.foundAtMs ?? Date.now()
+  } / 1000.0),
         ${esc(JSON.stringify(details))})`);
-    added.push(...await read(q, `WHERE id = ${esc(id)}`));
-  }
-  return added;
+  return id;
 }
 
 type Lookups = Pick<
@@ -578,6 +670,12 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
     reject(id: string): Promise<CandidateWithPublication | null> {
       return atomic(engine, async (q) => {
         const current = await byId(q, id);
+        if (current?.kind === 'path') {
+          if (
+            (await relocationStatuses(q, [id])).get(id)?.state === 'pending'
+          ) throw new PublicationPendingError();
+          if (current.state === 'accepted') throw new ProposalChangedError();
+        }
         if (current?.kind === 'fields') {
           if (
             (await withPublication(q, [current]))[0].publication.state ===
@@ -875,6 +973,86 @@ export function createCandidatesStore(engine: Engine, lookups: Lookups) {
           AND state = 'open'`,
           [songId],
         )).map((row) => row.id)
+      );
+    },
+    /** The suggested names of a library's albums as they are now. A dismissed
+     * one stays dismissed, but says what a yes after all would do. One that is
+     * being decided stays as it is. */
+    reconcileNames(
+      libraryId: string,
+      suggestions: readonly CandidateInput[],
+      /** Albums which could not be looked at. */
+      unknown: ReadonlySet<string> = new Set(),
+    ): Promise<string[]> {
+      return atomic(engine, async (q) => {
+        const known = await read(
+          q,
+          `WHERE kind = 'path' AND library_id = ${esc(libraryId)}`,
+        );
+        const moving = await relocationStatuses(q, known.map(({ id }) => id));
+        const wanted = new Map(suggestions.map((s) => [s.entityId, s]));
+        const changed: string[] = [];
+        for (const row of known) {
+          if (
+            !undecided.includes(row.state) || unknown.has(row.entityId)
+          ) continue;
+          if (moving.get(row.id)?.state === 'pending') {
+            wanted.delete(row.entityId);
+            continue;
+          }
+          const now = wanted.get(row.entityId);
+          if (now?.imageHash === row.imageHash) {
+            wanted.delete(row.entityId);
+            const details = row.details.isUndone
+              ? { ...now.details, isUndone: true }
+              : now.details;
+            if (isDeepStrictEqual(details, row.details)) continue;
+            await q.run(
+              `UPDATE candidates SET details = ${
+                esc(JSON.stringify(details))
+              }, origin = ${esc(now.origin)} WHERE id = ${esc(row.id)}`,
+            );
+          } else if (row.state === 'open') {
+            await q.run(`DELETE FROM candidates WHERE id = ${esc(row.id)}`);
+          } else continue;
+          changed.push(row.id);
+        }
+        for (const now of wanted.values()) {
+          changed.push(await insertCandidate(q, now));
+        }
+        return changed;
+      });
+    },
+    /** The yes and its move are remembered together. */
+    acceptNames(
+      expected: Candidate,
+      relocation: NewRelocation,
+    ): Promise<CandidateWithPublication> {
+      return atomic(engine, async (q) => {
+        const current = await byId(q, expected.id);
+        if (!current) throw new CandidateNotFoundError();
+        const [now] = await withPublication(q, [current]);
+        if (now.publication.state === 'pending') {
+          throw new PublicationPendingError();
+        }
+        if (
+          !undecided.includes(current.state) ||
+          !isDeepStrictEqual(current, expected)
+        ) throw new ProposalChangedError();
+        await addRelocationIn(q, relocation);
+        return (await withPublication(q, [current]))[0];
+      });
+    },
+    /** What the open tag fixes of a library's songs would change. */
+    openFieldChanges(): Promise<Map<string, string[]>> {
+      return engine.exclusive(async (q) =>
+        new Map(
+          (await q.all<{ id: string; fields: string[] }>(
+            `SELECT entity_id AS id, json_keys(details, '$.fields') AS fields
+            FROM candidates WHERE entity_type = 'song' AND kind = 'fields'
+              AND state = 'open'`,
+          )).map(({ id, fields }) => [id, fields ?? []]),
+        )
       );
     },
     /** Songs with an open cleanup proposal, read once for a whole scan. */
@@ -1195,7 +1373,7 @@ export async function upgradeCandidates(q: Queries, schema: string) {
     !constraints.some((row) =>
       (row.constraint_type === 'CHECK' &&
         row.constraint_text.includes('kind') &&
-        !row.constraint_text.includes('lyrics')) ||
+        !row.constraint_text.includes('path')) ||
       (row.constraint_type === 'NOT NULL' &&
         row.constraint_column_names.includes('library_id'))
     )
@@ -1208,8 +1386,19 @@ export async function upgradeCandidates(q: Queries, schema: string) {
   try {
     await q.run('ALTER TABLE candidates RENAME TO candidates_before_lyrics');
     await q.run(definition);
+    // Columns which came with later migrations.
+    const columns = (table: string) =>
+      q.all<{ name: string; type: string }>(
+        `SELECT column_name AS name, data_type AS type FROM duckdb_columns()
+        WHERE table_name = '${table}' ORDER BY column_index`,
+      );
+    const own = new Set((await columns('candidates')).map(({ name }) => name));
+    for (const { name, type } of await columns('candidates_before_lyrics')) {
+      if (own.has(name)) continue;
+      await q.run(`ALTER TABLE candidates ADD COLUMN ${name} ${type}`);
+    }
     await q.run(
-      'INSERT INTO candidates SELECT * FROM candidates_before_lyrics',
+      'INSERT INTO candidates BY NAME SELECT * FROM candidates_before_lyrics',
     );
     await q.run('DROP TABLE candidates_before_lyrics');
     await q.run('COMMIT');

@@ -387,6 +387,8 @@ Deno.test('Suggestion query round trips through address, including detail and Ba
         ? 'fields'
         : filter.value === 'lyrics'
         ? 'lyrics'
+        : filter.value === 'names'
+        ? 'path'
         : 'cover',
     );
     assertEquals(
@@ -928,19 +930,29 @@ Deno.test('proposals: a server that does not tell refused fixes apart shows all 
   const query = parseProposalQuery(
     new URLSearchParams('filter=refused&decided=1&offset=50'),
   );
-  assertEquals(offeredProposalFilters(true), [...proposalFilters]);
+  assertEquals(offeredProposalFilters({ refused: true, names: true }), [
+    ...proposalFilters,
+  ]);
   assertEquals(
-    offeredProposalFilters(false).map(({ value }) => value),
+    offeredProposalFilters({ refused: false, names: false }).map(({ value }) =>
+      value
+    ),
     ['all', 'covers', 'photos', 'lyrics', 'tags'],
   );
-  assertEquals(offeredProposalQuery(query, true), query);
-  assertEquals(offeredProposalQuery(query, false), {
+  assertEquals(
+    offeredProposalQuery(query, { refused: true, names: true }),
+    query,
+  );
+  assertEquals(offeredProposalQuery(query, { refused: false, names: false }), {
     filter: 'tags',
     openOnly: false,
     offset: 0,
   });
   const tags = { ...query, filter: 'tags' } as const;
-  assertEquals(offeredProposalQuery(tags, false), tags);
+  assertEquals(
+    offeredProposalQuery(tags, { refused: false, names: false }),
+    tags,
+  );
 });
 
 Deno.test('proposals: a cover tells before Accept which songs it cannot reach', () => {

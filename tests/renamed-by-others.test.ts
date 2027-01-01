@@ -270,3 +270,23 @@ renameTest(
     assertNotEquals(songs['two/B/copy.mp3'], there);
   },
 );
+
+renameTest(
+  'a place that a scan has to leave alone is not taken for empty',
+  async (t) => {
+    const id = await first(t);
+    await t.rename('one/A/a.mp3', 'one/B/b.mp3');
+    const [{ id: library }] = await t.store.catalog.listLibraries();
+    const look = (leave: { library: string; path: string }[]) =>
+      scanLibrary(t.store, createMedia(), undefined, undefined, {
+        mode: 'quick',
+        selection: { folder: { libraryId: library, path: 'B' } },
+        leave,
+      });
+    // Its file may have two names just now, and this one is not to be judged.
+    await look([{ library, path: 'A/a.mp3' }]);
+    const songs = await t.songs();
+    assertEquals(songs['one/A/a.mp3'], id);
+    assertNotEquals(songs['one/B/b.mp3'], id);
+  },
+);

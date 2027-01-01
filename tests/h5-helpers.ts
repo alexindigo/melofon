@@ -121,6 +121,7 @@ export async function setupH5() {
   assertEquals(tracks.songs.find((s) => s.id === id)!.title, 'H5 Landmarks');
   const videoId = tracks.songs.find((s) => s.isVideo)!.id;
   return {
+    store,
     app,
     id,
     videoId,

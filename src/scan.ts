@@ -49,6 +49,7 @@ import {
   covered,
   coversLibraries,
   currentScanScopes,
+  currentSelection,
   excluded,
   mergeScanScopes,
   type ScanCoverage,
@@ -66,7 +67,9 @@ import type {
 import type { LibraryFilter } from './store/catalog-sql.ts';
 import { LibraryError } from './library-errors.ts';
 import { createGoneCheck } from './gone-files.ts';
-import { createOperationScope } from './operations.ts';
+import { createOperationScope, isStop } from './operations.ts';
+import type { Relocations } from './relocate.ts';
+import { createTurn, type Turn } from './turn.ts';
 import {
   CleanupAcquisitionError,
   createCleanup,
@@ -239,6 +242,9 @@ export async function scanLibrary(
     notify?: Notify;
     signal?: AbortSignal;
     saveCheck?: Pick<SaveCheck, 'ask'>;
+    /** Files whose move could not be finished. They may have two names now, so
+     * the catalog keeps what it knows of them. */
+    leave?: readonly { library: string; path: string }[];
   } = {},
 ): Promise<ScanCounts> {
   const check = () => options.signal?.throwIfAborted();
@@ -249,9 +255,7 @@ export async function scanLibrary(
   const fallbackMedia = () => (media_ ??= createMedia());
   const sources = await store.catalog.listLibraries();
   const selected: ScanSelection = options.selection ?? options.scope ?? {};
-  const scope: ScanSelection = selected.scopes
-    ? { scopes: await currentScanScopes(selected.scopes, sources) }
-    : await validateScanScope(selected, sources);
+  const scope = await currentSelection(selected, sources);
   const mode = options.mode ?? 'full';
   const cleanup = createCleanup(store, options.state ?? createState(store), {
     saveCheck: options.saveCheck,
@@ -262,8 +266,11 @@ export async function scanLibrary(
   const coverage: ScanCoverage = {
     libraries: [...new Set(targets.map((t) => t.library))],
     targets,
-    excluded: [],
+    excluded: [...options.leave ?? []],
   };
+  const left = new Set(
+    options.leave?.map(({ library, path }) => pathKey(library, path)),
+  );
   const progress: ScanProgress = {
     phase: 'walking',
     mode,
@@ -490,6 +497,7 @@ export async function scanLibrary(
           : []
       ) {
         check();
+        if (left.has(pathKey(source.id, rel))) continue;
         try {
           const name = rel.slice(rel.lastIndexOf('/') + 1);
           if (isCoverFile(name) || isArtistFile(name)) {
@@ -1130,6 +1138,12 @@ export interface ScanProgress {
 export interface ScanRequest extends ScanScope {
   mode?: ScanMode;
 }
+/** Several folders in one run, so that a file which went from one to another is
+ * seen in both. */
+export interface FoldersScanRequest {
+  mode?: ScanMode;
+  scopes: ScanScope[];
+}
 export interface QueuedScan {
   mode: ScanMode;
   scope: ScanSelection;
@@ -1166,7 +1180,7 @@ export interface CatalogPublication {
 export interface ScanService {
   /** Foreground scan. Concurrent callers await the same result. */
   run(scope?: ScanRequest): Promise<ScanCounts>;
-  request(scope?: ScanRequest): Promise<void>;
+  request(scope?: ScanRequest | FoldersScanRequest): Promise<void>;
   problems(
     libraryId?: LibraryFilter,
   ): Promise<{
@@ -1208,6 +1222,8 @@ export function createScan(
     lyrics?: Lyrics;
     state?: State;
     saveCheck?: Pick<SaveCheck, 'ask'>;
+    /** Files of the library move only between two scans, never during one. */
+    relocations?: { scans: Turn } & Pick<Relocations, 'settle'>;
     tagReader?: () => TagReader;
     /** What the catalog already holds from an earlier process. */
     last?: LastScan | null;
@@ -1230,6 +1246,7 @@ export function createScan(
     minimum: 1000,
     maximum: 2147483647,
   });
+  const scans = opts?.relocations?.scans ?? createTurn();
   let pending: Promise<ScanCounts> | null = null;
   const scanned = Promise.withResolvers<ScanCounts>();
   const catalogListeners = new Set<
@@ -1252,7 +1269,7 @@ export function createScan(
   /** A scan which the shutdown ends is no failure: each start scans again. What
    * breaks meanwhile for another reason is one. */
   const logFailure = (error: unknown) => {
-    if (stop.signal.aborted && error === stop.signal.reason) return;
+    if (isStop(error, stop.signal)) return;
     log.event('scan_failed', { error });
   };
   const enqueue = (request: QueuedScan) => {
@@ -1305,31 +1322,36 @@ export function createScan(
               () => opts?.notify?.emit(['scan'], undefined, 'admins'),
               interval,
             );
-            counts = await scanLibrary(store, media, log, opts?.lyrics, {
-              state,
-              tagReader: opts?.tagReader?.(),
-              selection: request.scope,
-              mode: request.mode,
-              startedAt: progress.startedAt,
-              progress: (value) => {
-                progress = value;
-              },
-              published: async function catalogPublished(published) {
-                publication = published;
-                catalogScanStartedMs = lastScanStartedMs;
-                if (Object.keys(request.scope).length) return;
-                for (const listener of [...catalogListeners]) {
-                  try {
-                    await listener(published);
-                  } catch (error) {
-                    log.event('notify_listener_failed', { error });
+            const { startedAt } = progress;
+            counts = await scans.run(async () => {
+              const leave = await opts?.relocations?.settle(signal);
+              return await scanLibrary(store, media, log, opts?.lyrics, {
+                leave,
+                state,
+                tagReader: opts?.tagReader?.(),
+                selection: request.scope,
+                mode: request.mode,
+                startedAt,
+                progress: (value) => {
+                  progress = value;
+                },
+                published: async function catalogPublished(published) {
+                  publication = published;
+                  catalogScanStartedMs = lastScanStartedMs;
+                  if (Object.keys(request.scope).length) return;
+                  for (const listener of [...catalogListeners]) {
+                    try {
+                      await listener(published);
+                    } catch (error) {
+                      log.event('notify_listener_failed', { error });
+                    }
                   }
-                }
-              },
-              notify: opts?.notify,
-              saveCheck: opts?.saveCheck,
-              signal,
-            });
+                },
+                notify: opts?.notify,
+                saveCheck: opts?.saveCheck,
+                signal,
+              });
+            }, signal);
             signal.throwIfAborted();
             count = counts.files;
             lastScanMs = Date.now();
@@ -1407,11 +1429,12 @@ export function createScan(
         if (mode !== 'quick' && mode !== 'full') {
           throw new LibraryError('invalid_field', 'Invalid scan mode', 'mode');
         }
-        const validated = await validateScanScope(
-          scope,
-          await store.catalog.listLibraries(),
-        );
+        const sources = await store.catalog.listLibraries();
+        const validated = 'scopes' in scope
+          ? { scopes: await currentScanScopes(scope.scopes, sources) }
+          : await validateScanScope(scope, sources);
         signal.throwIfAborted();
+        if ('scopes' in validated && !validated.scopes.length) return;
         if (stop.signal.aborted) return;
         const request = { scope: validated, mode };
         if (pending !== null) enqueue(request);

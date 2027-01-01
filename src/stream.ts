@@ -20,6 +20,8 @@ import {
 } from './stream-negotiation.ts';
 
 export interface StreamFile {
+  /** The song, whatever its file is called. Episodes and loose files have none. */
+  id?: string;
   path: string;
   isVideo: boolean;
   release?(): Promise<void>;
@@ -158,8 +160,9 @@ export function createStream(
   const secret = cfg?.secret ?? crypto.randomUUID();
   const signature = (payload: string) =>
     createHmac('sha256', secret).update(payload).digest();
-  const fileKey = (path: string) =>
-    createHash('sha256').update(path).digest('hex');
+  /** What a negotiated stream is for. The stamp tells whether it still is. */
+  const fileKey = ({ id, path }: StreamFile) =>
+    createHash('sha256').update(id ?? path).digest('hex');
   const stamp = async (path: string) => {
     const stat = await Deno.stat(path);
     return `${stat.size}:${stat.mtime?.getTime()}:${stat.ino}`;
@@ -433,7 +436,7 @@ export function createStream(
       if (result.selection) {
         const payload = Buffer.from(
           JSON.stringify({
-            file: fileKey(file.path),
+            file: fileKey(file),
             stamp: await stamp(file.path),
             username,
             decision: result.selection,
@@ -522,7 +525,7 @@ export function createStream(
         ) throw new Error('Invalid token');
         const claims = JSON.parse(Buffer.from(payload, 'base64url').toString());
         if (
-          claims.file !== fileKey(file.path) ||
+          claims.file !== fileKey(file) ||
           claims.username !== username ||
           claims.stamp !== await stamp(file.path) ||
           (claims.decision.kind === 'direct' &&

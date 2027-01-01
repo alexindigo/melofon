@@ -6,6 +6,7 @@ import { writeCandidateImage } from '../src/images.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { createUnify } from '../src/unify.ts';
 import { atomic, engineForTesting } from '../src/store/engine.ts';
+import type { Store } from '../src/store/index.ts';
 import {
   type ArtworkLibrary,
   artworkLibrary,
@@ -13,6 +14,7 @@ import {
 } from './helpers/artwork-library.ts';
 import { eventually } from './helpers/lookup.ts';
 import { type LookupLibrary, lookupLibrary } from './helpers/lookup-library.ts';
+import { engineFor } from './helpers/relocation-library.ts';
 import { missingArtwork } from './helpers/whole-library-artwork.ts';
 
 /** Two albums which the source was asked about, and nothing left to look at.
@@ -218,4 +220,74 @@ Deno.test('own changes: whoever follows the lists hears of them after the commit
     for (const end of stop) end();
     await atomic(engine, (q) => artworkLooks.lookAtIn(q, { albums: [ann] }));
     assert(heard.length === 2);
+  }));
+
+/** Somebody accepted tidy names for Ann's album: its files move, or go back. */
+async function move(
+  store: Store,
+  libraryId: string,
+  files: [kind: 'song' | 'picture', old: string, now: string][],
+) {
+  const rows = await store.catalog.scanFilesSnapshot();
+  const known = (rel: string) => rows.find((row) => row.path.endsWith(rel))!;
+  const engine = engineFor(store);
+  await engine.add({
+    id: 'move',
+    albumId: known(files[0][1]).albumId!,
+    libraryId,
+    otherAccess: false,
+    files: files.map(([kind, old, now]) => ({
+      kind,
+      songId: kind === 'song' ? known(old).id : null,
+      old,
+      new: now,
+    })),
+  });
+  assertEquals((await engine.move('move'))!.target, 'new');
+}
+async function moveBack(store: Store) {
+  const engine = engineFor(store);
+  await engine.addUndo('move');
+  assertEquals((await engine.move('move'))!.target, 'old');
+}
+
+Deno.test('own changes: an album whose files moved is asked about at once, and once', () =>
+  lookups(async (f, asked) => {
+    const heard: string[] = [];
+    const stop = f.store.lookups.onLook(() => heard.push('look'));
+    const all = ['album Anns', 'artist Ann', 'song Ann 1', 'song Ann 2'];
+    await f.song('Ann/Anns/Ann 2.mp3');
+    await f.scanned();
+    assertEquals(
+      await asked(() =>
+        move(f.store, f.libraryId, [
+          ['song', 'Ann/Anns/Ann 1.mp3', 'Ann/Tidy/01.mp3'],
+          ['song', 'Ann/Anns/Ann 2.mp3', 'Ann/Tidy/02.mp3'],
+        ])
+      ),
+      all,
+    );
+    assertEquals(heard, ['look']);
+    assertEquals(await asked(() => moveBack(f.store)), all);
+    assertEquals(heard, ['look', 'look']);
+    stop();
+  }));
+
+Deno.test('own changes: a moved cover is known at its new place, without another preview', () =>
+  artwork(async (f) => {
+    const computed = await f.computed(async () => {
+      await move(f.store, f.libraryId, [
+        ['song', 'Ann/Anns/1.mp3', 'Ann/Tidy/01.mp3'],
+        ['song', 'Ann/Anns/2.mp3', 'Ann/Tidy/02.mp3'],
+        ['picture', 'Ann/Anns/cover.png', 'Ann/Tidy/cover.png'],
+      ]);
+      await f.idle();
+    });
+    assertEquals(computed, 0);
+    assertEquals(await f.open(), []);
+    assertEquals(await missing(f), []);
+    await moveBack(f.store);
+    await f.idle();
+    assertEquals(await f.open(), []);
+    assertEquals(await missing(f), []);
   }));

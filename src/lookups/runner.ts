@@ -1,10 +1,12 @@
 import type { Store } from '../store/index.ts';
 import { createReleaseSet, releaseOrThrow } from '../releases.ts';
 import { dirname, resolve } from 'node:path';
-import type {
-  LookupInput,
-  LookupJob,
-  LookupOutcome,
+import {
+  FILES_MOVING,
+  type LookupInput,
+  type LookupJob,
+  type LookupOutcome,
+  PUBLISHER,
 } from '../store/lookups.ts';
 import type { CandidateInput } from '../store/candidates.ts';
 import type { State } from '../state.ts';
@@ -23,6 +25,7 @@ import {
   PublicationRefusedError,
   type UnifyHandler,
 } from '../unify.ts';
+import type { LibrarySave } from '../relocate.ts';
 import type { ScanService } from '../scan.ts';
 import {
   type Capability,
@@ -43,11 +46,18 @@ import { imageHeader } from '../image-header.ts';
 import { LookupHost, LookupRevoked } from './host.ts';
 import { createJobQueue, type QueueClock, systemClock } from './queue.ts';
 import { createLyrics, lyricsCollectionHash } from '../lyrics.ts';
+import { createTurn } from '../turn.ts';
 import {
   createLookupNetwork,
   intersectHosts,
   type LookupNetwork,
 } from './net.ts';
+
+/** Until a job is tried again whose own work had not begun. */
+const RETRY_MS = 60_000;
+/** The end of a move wakes the saves which wait for it. This is only for a move
+ * that ends without anybody trying. */
+const MOVING_RETRY_MS = 10 * 60_000;
 
 export async function createLookupRunner(options: {
   store: Store;
@@ -60,12 +70,17 @@ export async function createLookupRunner(options: {
   log?: Log;
   unify?: UnifyHandler;
   scan?: Pick<ScanService, 'request'>;
+  /** Saves into files of a library, one at a time and in turn with moves. */
+  save?: (save: LibrarySave) => Promise<void>;
   now?: () => number;
   /** Decides when a waiting job may run. */
   clock?: QueueClock;
 }) {
   const { store, state } = options;
   const clock = options.clock ?? systemClock;
+  const ownTurn = createTurn();
+  const save = options.save ??
+    ((save: LibrarySave) => ownTurn.run(() => save.work()));
   declareImageDownload(state);
   const lyrics = createLyrics(store, state);
   const log = options.log ?? scopedLog('lookups');
@@ -240,6 +255,50 @@ export async function createLookupRunner(options: {
   for (const host of hosts) scheduleConfiguration(host);
   await configuration;
 
+  /** What became of a claimed job, while the store could not take it. Without
+   * that it would stay active, and nobody would ever claim it again. */
+  const owed = new Map<string, () => Promise<void>>();
+  async function settle(job: LookupJob, outcome: LookupOutcome) {
+    owed.set(job.plugin, async () => {
+      await store.lookups.finish(job.id, outcome);
+      // Somebody who follows the proposal has news to read.
+      if (
+        job.plugin === PUBLISHER &&
+        (outcome.state === 'failed' ||
+          outcome.state === 'waiting' && outcome.error === FILES_MOVING)
+      ) {
+        options.notify?.emit(
+          ['proposals'],
+          { proposals: [job.factsHash] },
+          'admins',
+        );
+      }
+    });
+    await payOwed(job.plugin);
+  }
+  async function payOwed(plugin: string) {
+    await owed.get(plugin)?.();
+    owed.delete(plugin);
+  }
+  /** Back on the list, as if it had not been claimed. */
+  const putBack = (job: LookupJob, error: string, delayMs: number) =>
+    settle(job, {
+      state: 'waiting',
+      notBeforeMs: clock.now() + delayMs,
+      error,
+      countAttempt: false,
+    });
+  /** Runs a claimed job. What fails outside of its own work, such as reading the
+   * settings, is no attempt of it. */
+  async function run(host: LookupHost | undefined, job: LookupJob) {
+    try {
+      await (host ? execute(host, job) : saveFor(job));
+    } catch (error) {
+      if (owed.has(job.plugin)) throw error;
+      pluginFailed(job.plugin, error);
+      await putBack(job, String(error), RETRY_MS);
+    }
+  }
   async function execute(host: LookupHost | undefined, job: LookupJob) {
     const budget = await limits();
     const controller = new AbortController();
@@ -253,7 +312,7 @@ export async function createLookupRunner(options: {
       if (!host) {
         await unify(job, signal);
         signal.throwIfAborted();
-        await store.lookups.finish(job.id, { state: 'done' });
+        await settle(job, { state: 'done' });
         options.notify?.emit(['library'], undefined, 'all');
         options.notify?.emit(['proposals'], undefined, 'admins');
         return;
@@ -277,7 +336,7 @@ export async function createLookupRunner(options: {
         }
       }
       if (!facts || !capability) {
-        await store.lookups.finish(job.id, { state: 'done' });
+        await settle(job, { state: 'done' });
         return;
       }
       if (!isReference(capability) && capability.accepts === 'track') {
@@ -289,7 +348,7 @@ export async function createLookupRunner(options: {
       signal.throwIfAborted();
       const result = await host.call(capability, facts, budget, signal);
       if ('retryAfter' in result) {
-        await store.lookups.finish(job.id, {
+        await settle(job, {
           state: 'waiting',
           notBeforeMs: clock.now() + result.retryAfter * 1000,
           error: result.reason,
@@ -308,7 +367,7 @@ export async function createLookupRunner(options: {
           capability.provides,
           result.values,
         );
-        await store.lookups.finish(job.id, { state: 'done' });
+        await settle(job, { state: 'done' });
         return;
       }
       if (!('candidates' in result)) throw new Error('Expected candidates');
@@ -409,7 +468,7 @@ export async function createLookupRunner(options: {
       if (candidates.some((candidate) => candidate.kind === 'cover')) {
         options.notify?.emit(['library'], undefined, 'all');
       }
-      await store.lookups.finish(job.id, { state: 'done' });
+      await settle(job, { state: 'done' });
     } catch (error) {
       pluginFailed(job.plugin, error);
       const disabled = closed || error instanceof LookupRevoked ||
@@ -430,14 +489,7 @@ export async function createLookupRunner(options: {
           notBeforeMs: clock.now() + wait * 1000,
           error: String(error),
         };
-      await store.lookups.finish(job.id, outcome);
-      if (!host && outcome.state === 'failed') {
-        options.notify?.emit(
-          ['proposals'],
-          { proposals: [job.factsHash] },
-          'admins',
-        );
-      }
+      await settle(job, outcome);
     } finally {
       clearTimeout(timer);
     }
@@ -495,6 +547,20 @@ export async function createLookupRunner(options: {
       if (!closed) await store.lookups.enqueue(jobs);
     },
   });
+  /** Jobs of the core save what somebody accepted. */
+  async function saveFor(job: LookupJob) {
+    const candidate = await store.candidates.byId(job.factsHash);
+    await save({
+      libraryId: candidate?.entityType === 'artist'
+        ? async () =>
+          (await store.catalog.artistFolder(candidate.entityId))?.libraryId ??
+            null
+        : candidate?.libraryId ?? null,
+      albumId: candidate?.entityType === 'album' ? candidate.entityId : null,
+      work: () => execute(undefined, job),
+      refused: () => putBack(job, FILES_MOVING, MOVING_RETRY_MS),
+    });
+  }
   for (const host of [undefined, ...hosts]) {
     const plugin = host?.plugin.id ?? 'core.unify';
     queues.set(
@@ -505,9 +571,12 @@ export async function createLookupRunner(options: {
           !host ||
           (host.plugin.manifest !== undefined && host.state !== 'disabled' &&
             host.state !== 'stopping'),
-        claim: (nowMs) => store.lookups.claimNext(plugin, nowMs),
+        async claim(nowMs) {
+          await payOwed(plugin);
+          return await store.lookups.claimNext(plugin, nowMs);
+        },
         nextDue: () => store.lookups.nextDue(plugin),
-        execute: (job) => execute(host, job),
+        execute: (job) => run(host, job),
         failed: (error) => log.event('lookup_failed', { plugin, error }),
         clock,
       }),
