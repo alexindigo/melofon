@@ -52,6 +52,9 @@ export interface RelocationProblem {
 
 export interface Relocation {
   id: string;
+  /** Another one each time that somebody asks for a move or its undo. Whoever
+   * works on an earlier request can't change a later one. */
+  request: string;
   albumId: string;
   libraryId: string;
   /** The side which somebody asked for. */
@@ -67,6 +70,7 @@ export interface Relocation {
   problem: RelocationProblem | null;
   files: MovedFile[];
 }
+type Requested = Pick<Relocation, 'id' | 'request'>;
 export type NewRelocation =
   & Pick<
     Relocation,
@@ -96,7 +100,8 @@ async function read(q: Queries, id: string): Promise<Relocation | null> {
       problem: string | null;
     }
   >(
-    `SELECT id, album_id AS "albumId", library_id AS "libraryId", wanted, target,
+    `SELECT id, seq::VARCHAR AS request, album_id AS "albumId",
+      library_id AS "libraryId", wanted, target,
       state, folders::VARCHAR AS folders, other_access AS "otherAccess",
       problem::VARCHAR AS problem
     FROM relocations WHERE id = ?`,
@@ -119,6 +124,15 @@ async function required(q: Queries, id: string): Promise<Relocation> {
   const relocation = await read(q, id);
   if (!relocation) throw new Error('Unknown relocation');
   return relocation;
+}
+
+/** As it is now, if it is still the same request. */
+async function unlessReplaced(
+  q: Queries,
+  { id, request }: Requested,
+): Promise<Relocation | null> {
+  const now = await read(q, id);
+  return now?.request === request ? now : null;
 }
 
 async function addFiles(
@@ -187,13 +201,13 @@ export function createRelocationsStore(engine: Engine, owners: Owners) {
     /** Files found since somebody said yes. Nothing has moved yet. Null when it
      * does not wait any more: `cancelWaiting` came first. */
     addFiles(
-      id: string,
+      requested: Requested,
       also: readonly Omit<MovedFile, 'side'>[],
     ): Promise<Relocation | null> {
       return atomic(engine, async (q) => {
-        const relocation = await read(q, id);
+        const relocation = await unlessReplaced(q, requested);
         if (relocation?.state !== 'waiting') return null;
-        const { files } = relocation;
+        const { id, files } = relocation;
         await addFiles(
           q,
           id,
@@ -234,6 +248,7 @@ export function createRelocationsStore(engine: Engine, owners: Owners) {
         await q.run(
           `UPDATE relocations SET wanted = ${esc(target)},
             target = ${esc(target)}, state = 'waiting',
+            seq = nextval('relocation_seq'),
             other_access = ${otherAccess}, problem = NULL, changed_at = now()
           WHERE id = ${esc(id)}`,
         );
@@ -255,8 +270,13 @@ export function createRelocationsStore(engine: Engine, owners: Owners) {
     },
     /** From now on files can be on both sides. The folders are known before the
      * first one is made or removed. Null when it does not wait any more. */
-    begin(id: string, folders: MovedFolders): Promise<Relocation | null> {
+    begin(
+      requested: Requested,
+      folders: MovedFolders,
+    ): Promise<Relocation | null> {
       return atomic(engine, async (q) => {
+        if (!await unlessReplaced(q, requested)) return null;
+        const { id } = requested;
         await q.run(
           `UPDATE relocations SET state = 'moving', folders = ${text(folders)},
             changed_at = now() WHERE id = ${esc(id)} AND state = 'waiting'`,
@@ -319,16 +339,17 @@ export function createRelocationsStore(engine: Engine, owners: Owners) {
       );
     },
     /** All files are on this side. A problem says why it is not the one that
-     * somebody wanted. False when it has ended already, or was taken back. */
+     * somebody wanted. False when it has ended already, was taken back,
+     * or was asked for anew. */
     finish(
-      id: string,
+      requested: Requested,
       side: Side,
       problem: RelocationProblem | null,
     ): Promise<boolean> {
       return atomic(engine, async (q) => {
-        const relocation = await read(q, id);
+        const relocation = await unlessReplaced(q, requested);
         if (!relocation || relocation.state === 'done') return false;
-        const { wanted, state, files } = relocation;
+        const { id, wanted, state, files } = relocation;
         await q.run(
           `UPDATE relocations SET state = 'done', target = ${esc(side)},
             problem = ${text(problem)},

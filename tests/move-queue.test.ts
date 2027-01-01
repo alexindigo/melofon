@@ -242,6 +242,72 @@ for (const wanted of ['new', 'old'] as const) {
   }
 }
 
+for (const wanted of ['new', 'old'] as const) {
+  Deno.test(
+    `${
+      wanted === 'new' ? 'a move' : 'an undo'
+    } that is asked for again after Stop does not end with the check of the first`,
+    async () => {
+      const failures: string[] = [];
+      let atCheck: (() => Promise<void>) | undefined;
+      let isGiven = true, isAskedAgain = false;
+      const t = await setup(
+        {
+          trials: {
+            canAddName: () => Promise.resolve(true),
+            async canGiveAccess() {
+              const stop = atCheck;
+              atCheck = undefined;
+              await stop?.();
+              return isGiven;
+            },
+          },
+        },
+        undefined,
+        { event: (id) => void failures.push(id) },
+      );
+      try {
+        const [plan] = t.plans;
+        const ask = async (otherAccess: boolean) => {
+          if (wanted === 'old') return await t.moves.undo(plan.id, otherAccess);
+          await t.relocations.add({ ...plan, otherAccess });
+          t.moves.wake();
+        };
+        if (wanted === 'old') {
+          // The folder is gone afterwards, and the way back has to make it.
+          for (const { files: [file] } of t.plans.slice(1)) {
+            await Deno.remove(`${t.root}/${file.old}`);
+          }
+          await t.relocations.add(plan);
+          t.moves.wake();
+          await idle(t);
+        }
+        isGiven = false;
+        atCheck = async () => {
+          assertEquals(await t.moves.stop(), 1);
+          // With the second yes this time.
+          await ask(true);
+          isAskedAgain = true;
+        };
+        await ask(false);
+        await eventually(() => isAskedAgain);
+        await idle(t);
+        const { state, target, problem, files } =
+          (await t.store.relocations.get(plan.id))!;
+        assertEquals([state, target, problem, files[0].side, failures], [
+          'done',
+          wanted,
+          null,
+          wanted,
+          [],
+        ]);
+      } finally {
+        await t.close();
+      }
+    },
+  );
+}
+
 Deno.test('a move behind an interrupted one starts once that is finished', async () => {
   const t = await setup();
   try {
@@ -344,7 +410,7 @@ async function failing(question: Question, isStored = true) {
         begin: (...args) =>
           fail('the beginning', () => store.relocations.begin(...args)),
         finish: (...args) =>
-          broken && !isStored && args[0] === 'plan 0'
+          broken && !isStored && args[0].id === 'plan 0'
             ? Promise.reject(new Error('IO Error: no space left'))
             : store.relocations.finish(...args),
       },

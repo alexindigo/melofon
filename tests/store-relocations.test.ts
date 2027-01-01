@@ -6,6 +6,7 @@ import { scanLibrary } from '../src/scan.ts';
 import { openStore } from '../src/store/index.ts';
 import {
   type NewRelocation,
+  type Relocation,
   RelocationBusyError,
 } from '../src/store/relocations.ts';
 import { rawSql } from '../src/store/testing.ts';
@@ -71,6 +72,9 @@ async function setup() {
   };
 }
 
+const planned = async (t: Awaited<ReturnType<typeof setup>>) =>
+  (await t.store.relocations.get('plan'))!;
+
 Deno.test('a relocation is kept with the side of every file, also across a restart', async () => {
   const t = await setup();
   try {
@@ -79,6 +83,7 @@ Deno.test('a relocation is kept with the side of every file, also across a resta
     await relocations.add(t.plan);
     const waiting = await relocations.get('plan');
     assertEquals(waiting, {
+      request: waiting!.request,
       ...t.plan,
       wanted: 'new',
       target: 'new',
@@ -88,10 +93,13 @@ Deno.test('a relocation is kept with the side of every file, also across a resta
       files: t.plan.files.map((file) => ({ ...file, side: 'old' as const })),
     });
     assertEquals(await relocations.unfinished(), ['plan']);
-    const moving = await relocations.begin('plan', t.folders);
+    const moving = await relocations.begin(await planned(t), t.folders);
     assertEquals(moving, { ...waiting!, state: 'moving', folders: t.folders });
     // The folders of an attempt under way are what a restart has to go by.
-    const again = await relocations.begin('plan', { old: [], new: [] });
+    const again = await relocations.begin(await planned(t), {
+      old: [],
+      new: [],
+    });
     assertEquals(again, moving);
 
     await relocations.fileMoved('plan', 1, t.root);
@@ -103,7 +111,7 @@ Deno.test('a relocation is kept with the side of every file, also across a resta
     await relocations.fileMoved('plan', 1, t.root);
     // It is there already.
     await relocations.fileMoved('plan', 1, t.root);
-    await relocations.finish('plan', 'old', problem);
+    await relocations.finish(await planned(t), 'old', problem);
     const done = (await relocations.get('plan'))!;
     assertEquals([done.state, done.problem], ['done', problem]);
     assert(done.files.every(({ side }) => side === 'old'));
@@ -119,7 +127,7 @@ Deno.test('a moved song keeps its ID and album through the next scan', async () 
     const before = await t.songs();
     const { relocations, catalog } = t.store;
     await relocations.add(t.plan);
-    await relocations.begin('plan', t.folders);
+    await relocations.begin(await planned(t), t.folders);
     const { revision } = await catalog.librariesSnapshot();
     await Deno.rename(`${t.root}/in`, `${t.root}/out`);
     await Deno.rename(`${t.root}/out/a.mp3`, `${t.root}/out/1 it's.mp3`);
@@ -127,7 +135,7 @@ Deno.test('a moved song keeps its ID and album through the next scan', async () 
     for (const position of [0, 1, 2]) {
       await relocations.fileMoved('plan', position, t.root);
     }
-    await relocations.finish('plan', 'new', null);
+    await relocations.finish(await planned(t), 'new', null);
     const moved = [
       { ...before[0], path: "out/1 it's.mp3" },
       { ...before[1], path: 'out/2.mp3' },
@@ -203,7 +211,7 @@ Deno.test('a song can take the place of one that vanished, and no scan mixes the
     const former = (await t.songs()).find(({ path }) => path === 'out/2.mp3')!;
     const { relocations, catalog } = t.store;
     await relocations.add(t.plan);
-    await relocations.begin('plan', t.folders);
+    await relocations.begin(await planned(t), t.folders);
     const known = await catalog.songsAt(t.library.id, ['out/2.mp3', 'x.mp3']);
     assertEquals([...known.keys()], ['out/2.mp3']);
     assertEquals(known.get('out/2.mp3')!.id, former.id);
@@ -232,7 +240,7 @@ Deno.test('a move ends when its library got another folder or was removed', asyn
   try {
     const { relocations, catalog } = t.store;
     await relocations.add(t.plan);
-    await relocations.begin('plan', t.folders);
+    await relocations.begin(await planned(t), t.folders);
     await assertRejects(
       () => relocations.fileMoved('plan', 0, `${t.root}/elsewhere`),
       LibrarySourcesChanged,
@@ -243,6 +251,40 @@ Deno.test('a move ends when its library got another folder or was removed', asyn
       LibrarySourcesChanged,
     );
     assertEquals((await relocations.get('plan'))!.files[0].side, 'old');
+  } finally {
+    await t.close();
+  }
+});
+
+Deno.test('who works on an earlier request can change nothing of a later one', async () => {
+  const t = await setup();
+  try {
+    const { relocations } = t.store;
+    const isStale = async (earlier: Relocation) => {
+      const now = await planned(t);
+      assert(now.request !== earlier.request);
+      assertEquals(await relocations.addFiles(earlier, []), null);
+      assertEquals(await relocations.begin(earlier, t.folders), null);
+      assertEquals(await relocations.finish(earlier, 'old', null), false);
+      assertEquals(await planned(t), now);
+    };
+    await relocations.add(t.plan);
+    const first = await planned(t);
+    assertEquals(await relocations.cancelWaiting(), ['plan']);
+    await relocations.add(t.plan);
+    await isStale(first);
+
+    await relocations.begin(await planned(t), t.folders);
+    for (const position of [0, 1, 2]) {
+      await relocations.fileMoved('plan', position, t.root);
+    }
+    await relocations.finish(await planned(t), 'new', null);
+    await relocations.addReturn('plan', 'old', false);
+    const undo = await planned(t);
+    await relocations.cancelWaiting();
+    await relocations.addReturn('plan', 'old', true);
+    await isStale(undo);
+    assertEquals((await planned(t)).otherAccess, true);
   } finally {
     await t.close();
   }

@@ -53,7 +53,10 @@ for (let seed = from; seed <= to; seed++) {
       log: {
         event(id, facts) {
           const error = String((facts as { error?: unknown }).error ?? '');
-          if (!id.endsWith('_failed') || error.includes('EIO')) return;
+          // Files that are no music have failures of their own.
+          const isOurs = ['relocation_failed', 'naming_failed', 'scan_failed']
+            .includes(id);
+          if (!isOurs || error.includes('EIO')) return;
           log.push(`  ${id}: ${error}`);
           failures.push(`${id}: ${error}`);
         },

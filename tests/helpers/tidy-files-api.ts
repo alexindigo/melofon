@@ -33,6 +33,7 @@ async function startServices(
   const scan = createScan(store, media, {
     state,
     notify,
+    log: options.log,
     relocations: tidyFiles.relocations,
   });
   tidyFiles.follow(scan);
