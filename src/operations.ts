@@ -6,6 +6,11 @@ export interface Operation {
   readonly settled: Promise<void>;
 }
 
+/** Whether this is the stop itself. Whatever else breaks after it is a failure. */
+export function isStop(error: unknown, signal?: AbortSignal): boolean {
+  return signal?.aborted === true && error === signal.reason;
+}
+
 /** Own work at its entry point, before it can suspend. Domain scheduling,
  * failure handling and cancellation policy remain with the owning service. */
 export function createOperationScope(name: string) {

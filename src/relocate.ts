@@ -30,6 +30,7 @@ import { type Log, scopedLog } from './logging.ts';
 import { lyricsSidecars } from './lyrics.ts';
 import type { Media } from './media.ts';
 import { pathKey } from './naming.ts';
+import { isStop } from './operations.ts';
 import type { KnownFile } from './store/catalog.ts';
 import type { Store } from './store/index.ts';
 import {
@@ -555,6 +556,8 @@ export function createRelocations(options: {
       const checked = available
         ? await check(relocation, root)
         : { problem: { code: 'library_unavailable', path: null } as const };
+      // A shutdown closes the media, too, and no song is known without it.
+      signal?.throwIfAborted();
       if (checked === 'nothing to move') {
         return await end(asked, relocation.target, null);
       }
@@ -587,7 +590,10 @@ export function createRelocations(options: {
         );
         break;
       } catch (error) {
-        signal?.throwIfAborted();
+        // The next start goes on from here.
+        if (signal?.aborted) {
+          throw error instanceof Blocked ? signal.reason : error;
+        }
         if (!(error instanceof Blocked)) {
           log.event('relocation_failed', { relocation: id, error });
         }
@@ -647,7 +653,10 @@ export function createRelocations(options: {
     return found;
   }
 
-  async function announce(relocations: readonly Relocation[]) {
+  async function announce(
+    relocations: readonly Relocation[],
+    signal?: AbortSignal,
+  ) {
     const byLibrary = Map.groupBy(relocations, (row) => row.libraryId);
     for (const [libraryId, rows] of byLibrary) {
       const root = await libraryRoot(libraryId);
@@ -660,7 +669,14 @@ export function createRelocations(options: {
           }
         }
       }
-      if (folders.size) await options.moved?.(libraryId, [...folders]);
+      if (!folders.size) continue;
+      try {
+        await options.moved?.(libraryId, [...folders]);
+      } catch (error) {
+        // Who scans may have closed by now, and the next start scans anyway.
+        signal?.throwIfAborted();
+        throw error;
+      }
     }
   }
 
@@ -673,13 +689,14 @@ export function createRelocations(options: {
     try {
       return await run(relocation, signal);
     } catch (error) {
-      signal?.throwIfAborted();
+      if (isStop(error, signal)) throw error;
       log.event('relocation_failed', { relocation: id, error });
+      signal?.throwIfAborted();
       const problem = { code: 'failed', path: null } as const;
       return await endFailed(relocation, problem).catch((error) => {
-        signal?.throwIfAborted();
         // Not even that can be stored. Whoever asked has to come back later.
         log.event('relocation_failed', { relocation: id, error });
+        signal?.throwIfAborted();
         return 'unknown';
       });
     }
@@ -718,7 +735,7 @@ export function createRelocations(options: {
     }
     if (ended.length) {
       options.finished?.(ended.map(({ id }) => id));
-      await announce(ended);
+      await announce(ended, signal);
     }
     return unclear;
   }

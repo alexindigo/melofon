@@ -31,7 +31,7 @@ import {
   pathKey,
 } from './naming.ts';
 import type { Notify } from './notify.ts';
-import { createOperationScope } from './operations.ts';
+import { createOperationScope, isStop } from './operations.ts';
 import { relocationText } from './relocation-text.ts';
 import { scannerSupportsMedia } from './scan.ts';
 import type { CandidateInput } from './store/candidates.ts';
@@ -439,7 +439,11 @@ export function createNameSuggestions(options: {
     return null;
   }
 
-  async function suggest(library: LibraryRow, naming: LibraryNaming) {
+  async function suggest(
+    library: LibraryRow,
+    naming: LibraryNaming,
+    signal: AbortSignal,
+  ) {
     const { albums, plans, around } = await planLibrary(
       library,
       naming.template,
@@ -451,7 +455,7 @@ export function createNameSuggestions(options: {
     for (const album of albums) {
       const plan = plans.get(album.id)!;
       if (plan.state !== 'renamed') continue;
-      if (operations.closed) throw new Error('Name suggestions are closed');
+      signal.throwIfAborted();
       try {
         const files = await albumFiles(
           around,
@@ -485,14 +489,14 @@ export function createNameSuggestions(options: {
     return { suggestions, unknown };
   }
 
-  async function refreshAll() {
+  async function refreshAll(signal: AbortSignal) {
     const namings = await store.naming.all();
     const libraries = await store.catalog.listLibraries();
     const changed: string[] = [];
     for (const [id, naming] of namings) {
       const library = libraries.find((row) => row.id === id);
       const { suggestions, unknown } = library && naming.enabled
-        ? await suggest(library, naming)
+        ? await suggest(library, naming, signal)
         : { suggestions: [], unknown: undefined };
       changed.push(
         ...await store.candidates.reconcileNames(id, suggestions, unknown),
@@ -551,14 +555,14 @@ export function createNameSuggestions(options: {
       again = true;
       return pending;
     }
-    pending = operations.run(async () => {
+    pending = operations.run(async ({ signal }) => {
       try {
         do {
           again = false;
-          await refreshAll();
+          await refreshAll(signal);
         } while (again && !operations.closed);
       } catch (error) {
-        if (!operations.closed) log.event('naming_failed', { error });
+        if (!isStop(error, signal)) log.event('naming_failed', { error });
       } finally {
         pending = undefined;
       }

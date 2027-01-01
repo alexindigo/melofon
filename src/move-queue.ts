@@ -4,7 +4,7 @@
 import { type QueueClock, systemClock } from './lookups/queue.ts';
 import { type Log, scopedLog } from './logging.ts';
 import type { Notify } from './notify.ts';
-import { createOperationScope } from './operations.ts';
+import { createOperationScope, isStop } from './operations.ts';
 import type { Relocations } from './relocate.ts';
 import type { Store } from './store/index.ts';
 import type { Relocation } from './store/relocations.ts';
@@ -77,7 +77,9 @@ export function createMoveQueue(options: {
     } finally {
       waitingFor = null;
       // One scan for all of them. After a stop the next start scans anyway.
-      if (ended.length && !signal.aborted) await relocations.announce(ended);
+      if (ended.length && !signal.aborted) {
+        await relocations.announce(ended, signal);
+      }
     }
     // What stays open can have a new reason.
     const left = await store.relocations.unfinished();
@@ -92,11 +94,12 @@ export function createMoveQueue(options: {
     cancelRetry = undefined;
     running = true;
     woken = false;
-    void operations.run(({ signal }) => drain(signal)).catch((error) => {
-      if (operations.closed) return false;
-      log.event('relocation_failed', { error });
-      return true;
-    }).then((left) => {
+    void operations.run(({ signal }) =>
+      drain(signal).catch((error) => {
+        if (!isStop(error, signal)) log.event('relocation_failed', { error });
+        return true;
+      })
+    ).then((left) => {
       running = false;
       if (operations.closed) return;
       if (woken) return wake();

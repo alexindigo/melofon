@@ -1,5 +1,9 @@
 import { assert, assertEquals, assertRejects, assertThrows } from '@std/assert';
-import { createOperationScope, type Operation } from '../src/operations.ts';
+import {
+  createOperationScope,
+  isStop,
+  type Operation,
+} from '../src/operations.ts';
 
 Deno.test('operation scope admits synchronously, cancels every identity and joins cleanup', async () => {
   const scope = createOperationScope('Owner');
@@ -114,4 +118,18 @@ Deno.test('operation scope immediate port preserves sync results and owns async 
   await close;
   await rejected;
   assert(cleaned);
+});
+
+Deno.test('only the reason of a stop is the stop', () => {
+  const abort = new AbortController();
+  const early = new Error('before');
+  assertEquals(isStop(early, abort.signal), false);
+  abort.abort();
+  assertEquals(isStop(abort.signal.reason, abort.signal), true);
+  assertEquals(
+    isStop(abort.signal.reason, AbortSignal.any([abort.signal])),
+    true,
+  );
+  assertEquals(isStop(new Error('broken'), abort.signal), false);
+  assertEquals(isStop(undefined, undefined), false);
 });
