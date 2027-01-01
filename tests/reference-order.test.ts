@@ -4,8 +4,8 @@ import { assertEquals } from '@std/assert';
 import { needsAnswer } from '../src/store/reference.ts';
 import type { ReferenceName } from '../src/reference-types.ts';
 import { openStore } from '../src/store/index.ts';
-import { engineForTesting } from '../src/store/engine.ts';
 import { rawSql } from '../src/store/testing.ts';
+import { createHolds } from './helpers/holds.ts';
 
 const names: ReferenceName[] = ['artist.biography', 'artist.similar'];
 
@@ -28,6 +28,7 @@ Deno.test('reference: a source is asked if one of its answers is missing or too 
 Deno.test('reference: whoever saw nothing while the answer was being stored orders nothing', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'melofon-reference-order-' });
   const store = await openStore(dir);
+  const holds = createHolds();
   try {
     await store.openViews();
     const job = {
@@ -47,15 +48,13 @@ Deno.test('reference: whoever saw nothing while the answer was being stored orde
     const claimed = (await store.lookups.claimNext('one'))!;
 
     // The source has answered, and storing it is stuck.
-    const { promise, resolve } = Promise.withResolvers<void>();
-    const slot = engineForTesting(store).exclusive(() => promise);
+    const free = holds.occupy(store);
     const stored = store.reference.put('artist', 'artist', 'one', names, {
       'artist.biography': { text: 'Words' },
     }, 2000);
     const seen = await store.reference.get('artist', 'artist');
     assertEquals(needsAnswer(seen, 'one', names, 1000), true);
-    resolve();
-    await slot;
+    await free();
     await stored;
     await store.lookups.finish(claimed.id, { state: 'done' });
 
@@ -69,6 +68,7 @@ Deno.test('reference: whoever saw nothing while the answer was being stored orde
       1,
     );
   } finally {
+    holds.releaseAll();
     await store.close();
     await Deno.remove(dir, { recursive: true });
   }

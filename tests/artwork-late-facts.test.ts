@@ -7,8 +7,9 @@ import type {
   ArtworkSource,
   KeyedArtworkSource,
 } from '../src/store/artwork.ts';
-import { engineForTesting } from '../src/store/engine.ts';
 import { artworkLibrary, picture } from './helpers/artwork-library.ts';
+import { createHolds } from './helpers/holds.ts';
+import { eventually } from './helpers/lookup.ts';
 
 const LIMIT = 1024 * 1024;
 const settled = () => new Promise((done) => setTimeout(done, 20));
@@ -299,6 +300,7 @@ async function albums(
   }) => Promise<void>,
 ) {
   const f = await artworkLibrary();
+  const holds = createHolds();
   try {
     for (let n = 0; n < 10; n++) {
       await f.song(`Artist/Album ${n}/song.mp3`);
@@ -315,13 +317,10 @@ async function albums(
     await test({
       f,
       refs: rows.map(({ id }) => ({ kind: 'album', id })),
-      occupy() {
-        const { promise, resolve } = Promise.withResolvers<void>();
-        const slot = engineForTesting(f.store).exclusive(() => promise);
-        return () => (resolve(), slot);
-      },
+      occupy: () => holds.occupy(f.store),
     });
   } finally {
+    holds.releaseAll();
     await f.close();
   }
 }
@@ -398,11 +397,10 @@ Deno.test('late facts: a changed cover in a queue is answered at once and announ
     const free = occupy();
     // The first answer is the last known one and asks for a check.
     assertEquals(await f.artwork.lastKnown([ref]), [before]);
-    let after = before;
-    while (JSON.stringify(after) === JSON.stringify(before)) {
-      await settled();
-      [after] = await f.artwork.lastKnown([ref]);
-    }
+    await eventually(async () => {
+      const [after] = await f.artwork.lastKnown([ref]);
+      return JSON.stringify(after) !== JSON.stringify(before);
+    });
     await settled();
     assertEquals(events, []);
     await free();

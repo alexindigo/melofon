@@ -8,6 +8,7 @@ import {
   copyDatabase,
   killAfterEveryStatement,
 } from './helpers/kills.ts';
+import { createHolds } from './helpers/holds.ts';
 import {
   createPublisher,
   newHousehold,
@@ -45,6 +46,7 @@ async function household(
   await store.players.create('Kitchen');
   const saves: (string | Changes)[] = [];
   const timers: number[] = [];
+  const holds = createHolds();
   let gate: Promise<void> | undefined;
   let failing = false;
   const observed = <Args extends unknown[], Result>(
@@ -94,17 +96,21 @@ async function household(
       saves,
       timers,
       async hold() {
-        const { promise, resolve } = Promise.withResolvers<void>();
+        const { promise, release } = holds.hold();
         gate = promise;
         const before = saves.length;
         persistence.forPlayer(2).saveCommand!(1);
-        while (saves.length === before) await Promise.resolve();
+        for (let turns = 0; saves.length === before; turns++) {
+          assert(turns < 1000, 'no save began');
+          await Promise.resolve();
+        }
         gate = undefined;
-        return resolve;
+        return release;
       },
       fail: (on) => failing = on,
     });
   } finally {
+    holds.releaseAll();
     failing = false;
     await persistence.close();
     await store.close();

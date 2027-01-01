@@ -16,6 +16,8 @@ import {
 import type { Log } from '../src/logging.ts';
 import { abortable } from '../src/net-address.ts';
 import { withinRunningTime } from './helpers/http.ts';
+import { createHolds } from './helpers/holds.ts';
+import { eventually } from './helpers/lookup.ts';
 
 interface Fixture {
   dir: string;
@@ -702,12 +704,7 @@ Deno.test('views: a view which breaks sends its readers to the slot', async () =
           // Also one which would not tell.
           f.engine.read((q) => current(q).catch(() => -1)),
         ]);
-        const failed = Promise.withResolvers<void>();
-        const wait = setInterval(() => {
-          if (f.logged.length) failed.resolve();
-        }, 5);
-        await failed.promise;
-        clearInterval(wait);
+        await eventually(() => f.logged.length > 0);
         broken = false;
         await free();
         assertEquals(await answers, [1, 1, 1]);
@@ -767,9 +764,7 @@ Deno.test('views: a reader who was let in before the close still gets its answer
         broken = true;
         const answer = f.get();
         const closing = f.engine.close();
-        while (!f.logged.length) {
-          await new Promise((done) => setTimeout(done, 5));
-        }
+        await eventually(() => f.logged.length > 0);
         broken = false;
         await free();
         assertEquals(await answer, 0);
@@ -786,15 +781,17 @@ Deno.test('views: their queries are in the debug log', async () => {
       seen.push(`${id} ${facts.sql ?? ''}`),
   } as unknown as Log;
   const engine = await openEngine(dir, { log, debugLogQueries: true });
+  const holds = createHolds();
   try {
     await engine.read((q) => q.all('SELECT 1 AS calm'));
-    const held = Promise.withResolvers<void>();
+    const held = holds.hold();
     const slot = engine.exclusive(() => held.promise);
     await engine.read((q) => q.all('SELECT 2 AS past'));
-    held.resolve();
+    held.release();
     await slot;
     assertStringIncludes(seen.join('\n'), 'db_begin SELECT 2 AS past');
   } finally {
+    holds.releaseAll();
     await engine.close();
     await Deno.remove(dir, { recursive: true });
   }
