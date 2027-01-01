@@ -1,11 +1,13 @@
 /** What the place watch has to report, as rule and person. A save which went to
  * the friend changes a place which nobody touched, and is missing at the
- * admin's paused player. */
+ * admin's paused player. `again` steps back at a restart, while the admin hears
+ * a finished episode once more. */
 const ALARMS: Record<string, string[]> = {
   drop: ['pause admin'],
   other: ['nobody friend', 'pause admin'],
   old: ['pause admin'],
   historical: ['nobody admin'],
+  again: ['restart admin'],
 };
 export const PLACE_FAULTS = Object.keys(ALARMS);
 export type PlaceFault = {
@@ -70,7 +72,7 @@ export async function saveWithFault<R extends { positionMs: number }>(
   const saved = fault.mode === 'drop' ? row : await save(
     fault.mode === 'other' ? fault.other : user,
     episode,
-    fault.mode === 'old' ? { ...row, positionMs: 0 } : row,
+    ['old', 'again'].includes(fault.mode) ? { ...row, positionMs: 0 } : row,
   );
   await receipt();
   return saved;

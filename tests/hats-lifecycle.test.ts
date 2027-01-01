@@ -380,6 +380,11 @@ Deno.test('hats: startup port conflict is isolated and retains the desired flag'
         'activate',
       ]);
       assertEquals(
+        server.logs.records().filter((r) => r.event === 'hat_activation_failed')
+          .map((r) => r.hat),
+        ['owntone'],
+      );
+      assertEquals(
         (await store.hats.list()).find((h) => h.name === 'owntone')?.active,
         true,
       );
@@ -388,6 +393,49 @@ Deno.test('hats: startup port conflict is isolated and retains the desired flag'
     }
   } finally {
     held.close();
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('hats: a stop during startup ends it, and no hat has failed', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'melofon-hats-' });
+  const root = `${dir}/layers`;
+  const store = await openStore(`${dir}/db`);
+  try {
+    await fixture(root, 'opensubsonic');
+    await fixture(root, 'owntone');
+    const captured = captureLogs();
+    const stop = new AbortController();
+    const asked: number[][] = [];
+    // The listeners are closed by the same stop.
+    const listens = {
+      ensure(ports: number[]) {
+        asked.push(ports);
+        stop.abort();
+        return Promise.reject(new Error('Listens are closed'));
+      },
+    };
+    const error = await assertRejects(() =>
+      createHats({
+        store,
+        app: {},
+        layersRoot: root,
+        mapping: createPortMapping({}),
+        listens,
+        notify: createNotify(),
+        log: captured.log,
+        stopping: stop.signal,
+      })
+    );
+    assertEquals(error, stop.signal.reason);
+    assertEquals(asked.length, 1, 'the next hat is not tried');
+    await captured.log.flush();
+    assertEquals(
+      captured.records().filter((r) => r.event === 'hat_activation_failed'),
+      [],
+    );
+  } finally {
     await store.close();
     await Deno.remove(dir, { recursive: true });
   }

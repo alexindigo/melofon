@@ -51,6 +51,8 @@ export async function createHats(opts: {
   notify: Notify;
   log?: Log;
   setupMode?: boolean;
+  /** Aborted by a stop. It ends the startup, and no hat has failed then. */
+  stopping?: AbortSignal;
 }): Promise<Hats> {
   const entries = new Map<string, Entry>();
   const flags = new Map(
@@ -126,6 +128,7 @@ export async function createHats(opts: {
       try {
         if (!opts.setupMode) await opts.listens.ensure(entry.view.ports.actual);
       } catch (error) {
+        opts.stopping?.throwIfAborted();
         const failure = hatError('activate', 'hat_activation_failed', error);
         entry.view.errors = [
           ...entry.view.errors.filter((e) => e.phase !== 'activate'),

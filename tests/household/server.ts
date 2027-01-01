@@ -61,6 +61,8 @@ try {
           if (
             f.mode === 'historical' || f.user !== user || f.episode !== episode
           ) return false;
+          // The save of the stop itself; nobody answers requests any more.
+          if (f.mode === 'again') return stopping;
           const response = await fetch(
             `http://127.0.0.1:8000/api/v1/players/${f.player}`,
             {

@@ -1248,6 +1248,10 @@ export function createScan(
     queued = null;
     stop.abort();
   }
+  /** A scan which the shutdown ends is no failure: each start scans again. */
+  const logFailure = (error: unknown) => {
+    if (!stop.signal.aborted) log.event('scan_failed', { error });
+  };
   const enqueue = (request: QueuedScan) => {
     queued = queued
       ? {
@@ -1408,9 +1412,7 @@ export function createScan(
         if (stop.signal.aborted) return;
         const request = { scope: validated, mode };
         if (pending !== null) enqueue(request);
-        else {void launch(request).catch((error) =>
-            log.event('scan_failed', { error })
-          );}
+        else void launch(request).catch(logFailure);
       });
     },
     problems(libraryId) {
@@ -1454,7 +1456,7 @@ export function createScan(
         try {
           await run();
         } catch (error) {
-          log.event('scan_failed', { error });
+          logFailure(error);
         }
       });
     },

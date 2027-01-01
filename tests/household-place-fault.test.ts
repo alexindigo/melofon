@@ -123,6 +123,7 @@ Deno.test('place fault: a receipt follows the save which it is about', async () 
   assertEquals(await run('drop'), ['receipt', 8000]);
   assertEquals(await run('other'), ['save friend e 8000', 'receipt', 8000]);
   assertEquals(await run('old'), ['save admin e 0', 'receipt', 0]);
+  assertEquals(await run('again'), ['save admin e 0', 'receipt', 0]);
   for (
     const [mode, save] of [['other', 'friend e 8000'], ['old', 'admin e 0']]
   ) {
@@ -143,11 +144,12 @@ Deno.test('place fault: each fault has its own alarms, once, and no other', () =
     other: [['nobody', 'friend'], ['pause', 'admin']],
     old: [['pause', 'admin']],
     historical: [['nobody', 'admin']],
+    again: [['restart', 'admin']],
   };
   for (const [mode, alarms] of Object.entries(own)) {
     const check = createFaultCheck(mode, 'e');
     assertEquals(check.missing(), alarms.map((of) => of.join(' ')), mode);
-    assertEquals(check.isOwn(alarm('restart', 'admin')), false);
+    assertEquals(check.isOwn(alarm('restart', 'friend')), false);
     for (const [rule, person] of alarms) {
       assertEquals(check.isOwn(alarm(rule, person, 'f')), false);
       assertEquals(check.isOwn(alarm(rule, person)), true, mode);
