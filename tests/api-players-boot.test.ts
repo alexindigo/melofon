@@ -10,20 +10,13 @@ import { dnsQuestions } from '../src/mdns.ts';
 import { airplayAnswer } from './mdns-builder.ts';
 import { legacyPlayerStorage } from './helpers/legacy-players.ts';
 import { reservePorts } from './helpers/ports.ts';
+import { waitForStartup } from './helpers/server-process.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import { decodeReceiverAudio } from './helpers/raop-audio-consumer.ts';
-import { sleep, speakerMedia, until } from './helpers/speaker-consumer.ts';
+import { speakerMedia, until } from './helpers/speaker-consumer.ts';
 
 const password = 'players-boot-password';
 const speakerIds = ['73588229205', '73588229206'];
-
-async function eventually(check: () => Promise<boolean>) {
-  const end = performance.now() + 30000;
-  while (!await check()) {
-    assert(performance.now() < end, 'cold player HTTP outcome timed out');
-    await sleep(20);
-  }
-}
 
 /** Same production entry point and isolated environment as the cold smoke tests. */
 async function boot(data: string) {
@@ -129,16 +122,7 @@ async function boot(data: string) {
   const own = (path: string, method = 'GET', body?: unknown) =>
     json(ownOrigin, `/api${path}`, method, body);
   try {
-    await eventually(async () => {
-      try {
-        const response = await fetch(`${origin}/_/health`, {
-          signal: AbortSignal.timeout(500),
-        });
-        return (await response.json()).ok === true;
-      } catch {
-        return false;
-      }
-    });
+    await waitForStartup(origin, child.status);
     credential = (await native('/session', 'POST', {
       username: 'admin',
       password,

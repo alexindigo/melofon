@@ -4,6 +4,7 @@
 import { assert, assertEquals } from '@std/assert';
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import { reservePorts } from './helpers/ports.ts';
+import { waitForStartup } from './helpers/server-process.ts';
 
 const USER = 'admin';
 const PASSWORD = 'smoke-password';
@@ -79,21 +80,7 @@ async function boot(dataDir: string, extra: Record<string, string> = {}) {
   };
   const base = `http://127.0.0.1:${port}`;
   try {
-    const until = Date.now() + 30_000;
-    for (;;) {
-      try {
-        const res = await fetch(`${base}/_/health`, {
-          signal: AbortSignal.timeout(1_000),
-        });
-        if ((await res.json()).ok === true) break;
-      } catch {
-        // Not listening yet.
-      }
-      if (Date.now() > until) {
-        throw new Error('server never became healthy');
-      }
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
+    await waitForStartup(base, child.status);
   } catch (error) {
     await stop();
     throw error;

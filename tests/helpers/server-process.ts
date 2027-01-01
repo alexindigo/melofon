@@ -1,7 +1,7 @@
 /** The real main.ts as a child process, for what only a whole server shows. */
 import { assert, assertEquals } from '@std/assert';
 import { abortable } from '../../src/net-address.ts';
-import { withinRunningTime } from './http.ts';
+import { HANG_GUARD_MS, withinRunningTime } from './http.ts';
 import { reservePorts } from './ports.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -9,16 +9,29 @@ const USER = 'admin';
 const PASSWORD = 'process-password';
 const INHERITED = ['HOME', 'PATH', 'DENO_DIR', 'TMPDIR', 'MELOFON_RAOP_LIB'];
 
-async function waitForStartup(
-  healthy: (signal: AbortSignal) => Promise<boolean>,
+async function isHealthy(origin: string, signal?: AbortSignal) {
+  try {
+    const response = await fetch(`${origin}/_/health`, { signal });
+    return (await response.json()).ok === true;
+  } catch {
+    signal?.throwIfAborted();
+    return false;
+  }
+}
+
+/** Waits until a server process answers. Its exit ends the wait as a failure. */
+export async function waitForStartup(
+  origin: string,
   status: Promise<Deno.CommandStatus>,
-  guardMs: number,
+  guardMs = HANG_GUARD_MS,
 ) {
   await withinRunningTime(guardMs, async (guard) => {
     const done = new AbortController();
     const signal = AbortSignal.any([guard, done.signal]);
     const poll = async () => {
-      while (!await healthy(signal)) await delay(50, undefined, { signal });
+      while (!await isHealthy(origin, signal)) {
+        await delay(50, undefined, { signal });
+      }
     };
     const pending = poll();
     try {
@@ -83,23 +96,14 @@ export function serverProcess(dir: string) {
       headers,
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-  async function healthy(signal?: AbortSignal) {
-    try {
-      const response = await fetch(`${origin}/_/health`, { signal });
-      return (await response.json()).ok === true;
-    } catch {
-      signal?.throwIfAborted();
-      return false;
-    }
-  }
   return {
     port,
     own: `http://melofon.home:${own}`,
     api,
-    healthy,
-    async signIn(guardMs = 120_000) {
+    healthy: () => isHealthy(origin),
+    async signIn(guardMs = HANG_GUARD_MS) {
       try {
-        await waitForStartup(healthy, child.status, guardMs);
+        await waitForStartup(origin, child.status, guardMs);
       } catch (cause) {
         try {
           child.kill('SIGKILL');

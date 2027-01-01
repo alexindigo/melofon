@@ -7,6 +7,7 @@ import dgram from 'node:dgram';
 import { dnsQuestions } from '../src/mdns.ts';
 import { airplayAnswer } from './mdns-builder.ts';
 import { reservePorts } from './helpers/ports.ts';
+import { waitForStartup } from './helpers/server-process.ts';
 import { sleep, speakerMedia, until } from './helpers/speaker-consumer.ts';
 import { type FakeRaop, startFakeRaop } from './helpers/fake-raop.ts';
 import { decodeReceiverAudio } from './helpers/raop-audio-consumer.ts';
@@ -168,16 +169,7 @@ async function boot(dir: string, receiver: FakeRaop) {
     assert(exited && status.success, output.join('\n'));
   };
   try {
-    await eventually(async () => {
-      try {
-        const r = await fetch(`${origin}/_/health`, {
-          signal: AbortSignal.timeout(500),
-        });
-        return (await r.json()).ok === true;
-      } catch {
-        return false;
-      }
-    });
+    await waitForStartup(origin, child.status);
     credential = (await native('/session', 'POST', {
       username: 'admin',
       password: 'announcement-password',
