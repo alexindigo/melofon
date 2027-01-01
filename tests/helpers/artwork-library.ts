@@ -16,6 +16,7 @@ import { openStore } from '../../src/store/index.ts';
 import { pictured } from './pictured.ts';
 import { scanWithRelease } from './released-catalog.ts';
 import { pixelPng } from './pixel-image.ts';
+import { watchOpenEngine } from './watched-queries.ts';
 
 /** A small picture which no other number has. */
 export const picture = (n: number) =>
@@ -44,21 +45,7 @@ export async function artworkLibrary() {
   async function open() {
     const store = await openStore(`${dir}/data`);
     const engine = engineForTesting(store);
-    const exclusive = engine.exclusive;
-    engine.exclusive = (work) =>
-      exclusive((q) =>
-        work({
-          ...q,
-          async run(sql) {
-            ask(sql);
-            await q.run(sql);
-          },
-          async all(sql, values) {
-            ask(sql);
-            return await q.all(sql, values);
-          },
-        })
-      );
+    watchOpenEngine(engine, { before: ask });
     const notify = createNotify();
     const state = createState(store, undefined, notify);
     const playlists = createPlaylists(store, notify);

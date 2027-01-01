@@ -32,7 +32,12 @@ export default async (request: HatRequest, context: HatContext) => {
   const signal = context.app.media.hlsSegmentSignal(request._raw.signal);
   const view = await hlsCore(
     context,
-    () => context.app.media.hls(song.path, `${root}/hls`, option, { signal }),
+    () =>
+      context.app.library.openSong(
+        song,
+        (path) =>
+          context.app.media.hls(path, `${root}/hls`, option, { signal }),
+      ),
   );
   if (view instanceof Response) return view;
   if (!view) {

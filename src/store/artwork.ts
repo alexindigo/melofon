@@ -33,7 +33,7 @@ export function createArtworkStore(engine: Engine) {
     sourceHashes: readonly string[],
   ): Promise<Map<string, ArtworkPreview>> {
     if (sourceHashes.length === 0) return Promise.resolve(new Map());
-    return engine.exclusive(async (q) =>
+    return engine.read(async (q) =>
       new Map(
         (await q.all<ArtworkPreview & { sourceHash: string }>(
           `SELECT source_hash AS sourceHash, thumb_hash AS thumbHash,
@@ -49,7 +49,7 @@ export function createArtworkStore(engine: Engine) {
     keys: readonly string[],
   ): Promise<Map<string, ArtworkSource>> {
     if (keys.length === 0) return Promise.resolve(new Map());
-    return engine.exclusive(async (q) =>
+    return engine.read(async (q) =>
       new Map(
         (await q.all<{ key: string; signature: string; facts: string | null }>(
           `SELECT source_key AS key, signature, facts::VARCHAR AS facts

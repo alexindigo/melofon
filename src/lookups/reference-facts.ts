@@ -49,7 +49,7 @@ export async function trackFacts(
   store: Store,
   ids: readonly string[],
 ): Promise<Map<string, TrackFacts>> {
-  const { rows } = await store.catalog.songsSnapshot(ids);
+  const { rows } = await store.catalog.forWriting.songsSnapshot(ids);
   const artists = await store.catalog.artistDetails(
     [...new Set(rows.flatMap((song) => song.artistId ?? []))],
   );

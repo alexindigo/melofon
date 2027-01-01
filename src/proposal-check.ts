@@ -50,7 +50,7 @@ export function createProposalCheck(options: {
   async function forecastCover(
     { entityId, imageHash }: Candidate,
   ): Promise<CoverForecast | null> {
-    const album = await store.catalog.getAlbum(entityId);
+    const album = await store.catalog.forWriting.getAlbum(entityId);
     const songs = album?.songs ?? [];
     const refused: CoverForecast['refused'] = [];
     for (const song of songs) {

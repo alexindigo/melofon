@@ -23,6 +23,7 @@ import { engineForTesting } from '../src/store/engine.ts';
 import { apiFixture } from './helpers/api.ts';
 import { pictured } from './helpers/pictured.ts';
 import { pixelPng } from './helpers/pixel-image.ts';
+import { watchOpenEngine } from './helpers/watched-queries.ts';
 
 /** Every place a song's cover can come from. Six songs show all of them. */
 const kinds = [
@@ -182,20 +183,14 @@ async function setup() {
   });
   // Count statements where every store operation passes: at the engine.
   const engine = engineForTesting(f.store);
-  const { exclusive } = engine;
   let queries = 0;
-  engine.exclusive = (fn) =>
-    exclusive((q) =>
-      fn({
-        ...q,
-        run: (...args) => (queries++, q.run(...args)),
-        all: (...args) => (queries++, q.all(...args)),
-        rawAll: (...args) => (queries++, q.rawAll(...args)),
-        prepare: (...args) => (queries++, q.prepare(...args)),
-      })
-    );
+  watchOpenEngine(engine, { before: () => void queries++ });
   const { credential } = await f.login('bearer');
   const read = async (path: string) => {
+    // What was answered before is stored later, and does not count for this one.
+    await artwork.idle();
+    await persistence.drain();
+    await engine.exclusive(() => Promise.resolve());
     const before = queries;
     const response = await f.get(`/api/v1${path}`, credential);
     const body = await response.json();
@@ -455,20 +450,13 @@ Deno.test('a single cover reads as much from the store whatever the size of its 
     await scanLibrary(t.f.store);
     const songs = await t.library.listSongs({ size: 500, offset: 0 });
     const engine = engineForTesting(t.f.store);
-    const { exclusive } = engine;
     let read = { statements: 0, rows: 0 };
-    engine.exclusive = (fn) =>
-      exclusive((q) =>
-        fn({
-          ...q,
-          async all<T>(...args: Parameters<typeof q.all>) {
-            const rows = await q.all<T>(...args);
-            read.statements++;
-            read.rows += rows.length;
-            return rows;
-          },
-        })
-      );
+    watchOpenEngine(engine, {
+      after(_sql, rows) {
+        read.statements++;
+        read.rows += rows.length;
+      },
+    });
     for (const kind of covers) {
       const cost = async (name: string) => {
         const song = songs.find((song) =>
@@ -485,6 +473,7 @@ Deno.test('a single cover reads as much from the store whatever the size of its 
         ) {
           // The first look at a picture stores its facts; later ones only read.
           await t.artwork.get(ref);
+          await t.artwork.idle();
           read = { statements: 0, rows: 0 };
           const { kind: result } = await t.artwork.get(ref);
           assertEquals(result, kind === 'no picture' ? 'placeholder' : 'image');
@@ -507,17 +496,7 @@ Deno.test('a single song resolves its own picture before reading album facts', a
     const fallback = songs.find((song) => song.title === 'Song 01')!;
     const statements: string[] = [];
     const engine = engineForTesting(t.f.store);
-    const { exclusive } = engine;
-    engine.exclusive = (fn) =>
-      exclusive((q) =>
-        fn({
-          ...q,
-          all<T>(sql: string) {
-            statements.push(sql);
-            return q.all<T>(sql);
-          },
-        })
-      );
+    watchOpenEngine(engine, { before: (sql) => void statements.push(sql) });
     const albumReads = () =>
       statements.filter((sql) =>
         /\b(?:FROM|JOIN) (?:albums|candidates)\b|\bPARTITION BY album_id\b/i

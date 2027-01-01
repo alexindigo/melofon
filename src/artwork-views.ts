@@ -75,7 +75,10 @@ interface Held {
 }
 
 export function createArtworkViews(options: {
-  describePage(refs: readonly ArtworkRef[]): Promise<ArtworkDescription[]>;
+  describePage(
+    refs: readonly ArtworkRef[],
+    options?: { stored?: (done: Promise<void>) => void },
+  ): Promise<ArtworkDescription[]>;
   changed(players: number[]): void;
   log: Log;
 }) {
@@ -86,6 +89,8 @@ export function createArtworkViews(options: {
     Promise<ArtworkDescription[]>,
     ReturnType<typeof Promise.withResolvers<ArtworkDescription[]>>
   >();
+  /** Changes which are told already to whoever asks, and to all once stored. */
+  const announcing = new Set<Promise<void>>();
   let closed = false;
   let running: Promise<void> | undefined;
   let closing: Promise<void> | undefined;
@@ -102,9 +107,11 @@ export function createArtworkViews(options: {
   }
   async function describe(entries: Held[]) {
     const changed = new Set<number>();
+    let stored = Promise.resolve();
     try {
       const values = await options.describePage(
         entries.map((entry) => entry.ref),
+        { stored: (done) => stored = done },
       );
       entries.forEach((entry, i) => {
         const value = copy(values[i]);
@@ -126,8 +133,12 @@ export function createArtworkViews(options: {
         checking.delete(entry);
       });
     }
-    // Store the whole completed page before listeners can start a refetch.
-    if (!closed && changed.size) options.changed([...changed]);
+    // Know the whole completed page before listeners can start a refetch.
+    if (closed || !changed.size) return;
+    const announced = stored.then(() => {
+      if (!closed) options.changed([...changed]);
+    }).finally(() => announcing.delete(announced));
+    announcing.add(announced);
   }
   async function drain() {
     while (!closed && pending.size) {
@@ -241,8 +252,8 @@ export function createArtworkViews(options: {
     return (await Promise.all(values)).map((value) => copy(value!));
   }
   async function idle() {
-    while (running || standalone.size) {
-      await Promise.all([running, ...standalone.keys()]);
+    while (running || standalone.size || announcing.size) {
+      await Promise.all([running, ...standalone.keys(), ...announcing]);
     }
   }
   function close(): Promise<void> {

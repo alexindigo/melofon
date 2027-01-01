@@ -1,6 +1,6 @@
 // Sole SQL writer of the internal, keep-on-rescan catalog revision. Helpers
 // share the caller's slot/transaction; they never open a public store operation.
-import { esc, type Queries } from './engine.ts';
+import { esc, type Queries, type Reads } from './engine.ts';
 
 export async function initializeCatalogRevision(q: Queries): Promise<void> {
   await q.run(`INSERT INTO catalog_revision (id, epoch, revision)
@@ -45,7 +45,7 @@ export async function followCatalog(
     ON CONFLICT (name) DO UPDATE SET missed = excluded.missed`);
 }
 
-export async function catalogRevision(q: Queries): Promise<string> {
+export async function catalogRevision(q: Reads): Promise<string> {
   const [row] = await q.all<{ revision: string }>(
     "SELECT epoch || ':' || revision::VARCHAR AS revision FROM catalog_revision WHERE id = 1",
   );

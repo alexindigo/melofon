@@ -107,7 +107,11 @@ export function createPlaylists(store: Store, notify?: Notify): Playlists {
     id: string,
     access?: 'ownerOrAdmin',
   ) {
-    const row = await get(username, id);
+    const row = await visibleRow(
+      username,
+      id,
+      store.playlists.forWriting.find,
+    );
     if (row === null || row.owner === username) return row;
     if (
       access === 'ownerOrAdmin' &&

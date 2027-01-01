@@ -99,27 +99,33 @@ export function createPodcastProgress(
     return JSON.stringify([userId, episodeId]);
   }
   // Already-admitted writes use this bare helper even after public intake closes.
-  async function readProgress(userId: string, episodeId: string) {
-    return (await store.podcastProgress.getMany(userId, [episodeId]))[
-      episodeId
-    ] ?? null;
+  async function readProgress(
+    userId: string,
+    episodeId: string,
+    from: Pick<Store['podcastProgress'], 'getMany'> =
+      store.podcastProgress.forWriting,
+  ) {
+    return (await from.getMany(userId, [episodeId]))[episodeId] ?? null;
   }
   function pendingOrDurableProgress(
     userId: string,
     episodeId: string,
     accepted: Promise<PendingProgress> | undefined,
+    from?: Pick<Store['podcastProgress'], 'getMany'>,
   ): Promise<PodcastProgressRow | null> {
     // A failed native receipt supplies no row. Recover only that failure;
     // a failed durable read must still reject the admitted operation.
     return accepted
       ? accepted.then(
         (facts) => facts.row,
-        () => readProgress(userId, episodeId),
+        () => readProgress(userId, episodeId, from),
       )
-      : readProgress(userId, episodeId);
+      : readProgress(userId, episodeId, from);
   }
   function get(userId: string, episodeId: string) {
-    return scope.run(() => readProgress(userId, episodeId));
+    return scope.run(() =>
+      readProgress(userId, episodeId, store.podcastProgress)
+    );
   }
   function getMany(userId: string, episodeIds: string[]) {
     return scope.run(() => store.podcastProgress.getMany(userId, episodeIds));
@@ -160,7 +166,10 @@ export function createPodcastProgress(
     async function computeProgress(
       readBefore: () => Promise<PodcastProgressRow | null>,
     ): Promise<PendingProgress> {
-      const target = await store.podcastProgress.target(userId, episodeId);
+      const target = await store.podcastProgress.forWriting.target(
+        userId,
+        episodeId,
+      );
       if (!target) return { row: null, write: false };
       const before = await readBefore();
       const update = await compute(before, target.durationMs);
@@ -270,7 +279,12 @@ export function createPodcastProgress(
         return 0;
       }
       const accepted = pending.get(key(userId, episodeId));
-      const row = await pendingOrDurableProgress(userId, episodeId, accepted);
+      const row = await pendingOrDurableProgress(
+        userId,
+        episodeId,
+        accepted,
+        store.podcastProgress,
+      );
       return row && !row.isPlayed ? row.positionMs : 0;
     });
   }

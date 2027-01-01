@@ -1,4 +1,4 @@
-import { atomic, type Engine, esc, type Queries } from './engine.ts';
+import { atomic, bothWays, type Engine, esc, type Reads } from './engine.ts';
 import { type PageWindow, pageWindowSql } from './paging.ts';
 import { idSet } from './row-sets.ts';
 
@@ -29,7 +29,7 @@ const SELECT = `SELECT id, name, stream_url AS "streamUrl",
 
 const ORDER = 'ORDER BY lower(name), name, id';
 
-async function get(q: Queries, id: string): Promise<StationRow | null> {
+async function get(q: Reads, id: string): Promise<StationRow | null> {
   return (await q.all<StationRow>(`${SELECT} WHERE id = ${esc(id)}`))[0] ??
     null;
 }
@@ -37,9 +37,9 @@ async function get(q: Queries, id: string): Promise<StationRow | null> {
 export function createRadioStore(engine: Engine) {
   return {
     list: (): Promise<StationRow[]> =>
-      engine.exclusive((q) => q.all<StationRow>(`${SELECT} ${ORDER}`)),
+      engine.read((q) => q.all<StationRow>(`${SELECT} ${ORDER}`)),
     page: (pageWindow: PageWindow) =>
-      engine.exclusive(async (q) => {
+      engine.read(async (q) => {
         const [{ total }] = await q.all<{ total: bigint }>(
           'SELECT COUNT(*) AS total FROM radio_stations',
         );
@@ -48,10 +48,12 @@ export function createRadioStore(engine: Engine) {
         );
         return { rows, total: Number(total) };
       }),
-    get: (id: string) => engine.exclusive((q) => get(q, id)),
+    ...bothWays(engine, (read) => ({
+      get: (id: string) => read((q) => get(q, id)),
+    })),
     /** Unknown stations have no entry. */
     coverSources: (ids: readonly string[]): Promise<StationCoverSource[]> =>
-      engine.exclusive((q) =>
+      engine.read((q) =>
         q.all<StationCoverSource>(
           `SELECT id, name, stream_url AS "streamUrl",
             uploaded_artwork AS upload, stream_artwork AS stream

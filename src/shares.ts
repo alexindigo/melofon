@@ -60,7 +60,7 @@ export function createShares(
   async function writable(caller: string, id: string) {
     const user = await store.users.profile(caller);
     if (!user) return 'forbidden' as const;
-    const row = await store.shares.get(id);
+    const row = await store.shares.forWriting.get(id);
     return !row
       ? null
       : row.owner === caller || user.role === 'admin'

@@ -4,6 +4,8 @@ import type { EntityType } from './candidates.ts';
 import type { CatalogChanges } from './catalog-changes.ts';
 import { followCatalog, missedCatalogWrites } from './catalog-revision.ts';
 import { idSet, type Row, rowSets } from './row-sets.ts';
+import type { ReferenceName, ReferenceType } from '../reference-types.ts';
+import { needsAnswer, readReferenceFacts } from './reference.ts';
 
 export interface LookupInput {
   plugin: string;
@@ -386,6 +388,25 @@ export function createLookupsStore(engine: Engine) {
     enqueueIn,
     enqueue(jobs: LookupInput[]): Promise<string[]> {
       return atomic(engine, (q) => enqueueIn(q, jobs));
+    },
+    /** Asks sources about one item, unless they have answered since the cutoff.
+     * Whoever saw that an answer was missing may have looked before it was
+     * stored, so that is decided here once more. */
+    enqueueReference(
+      type: ReferenceType,
+      id: string,
+      jobs: readonly (LookupInput & { names: readonly ReferenceName[] })[],
+      cutoffMs: number,
+    ): Promise<string[]> {
+      return atomic(engine, async (q) => {
+        const facts = await readReferenceFacts(q, type, id);
+        return await enqueueIn(
+          q,
+          jobs.filter(({ plugin, names }) =>
+            needsAnswer(facts, plugin, names, cutoffMs)
+          ),
+        );
+      });
     },
     /** Files have finished moving: saves which waited for that may run now. */
     async releaseSavesIn(q: Queries): Promise<void> {

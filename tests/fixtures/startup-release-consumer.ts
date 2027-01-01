@@ -127,7 +127,7 @@ for (
             storeReleased++;
           };
           if (fail === 'podcast initialization') {
-            store.podcasts.channels = () =>
+            store.podcasts.forWriting.channels = () =>
               Promise.reject(new Error('podcast startup fault'));
           }
           if (fail === 'lookup initialization') {

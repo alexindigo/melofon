@@ -14,6 +14,7 @@ import type {
 } from './store/catalog.ts';
 import type { Candidate } from './store/candidates.ts';
 import { inLibrary } from './libraries.ts';
+import { openSong } from './song-file.ts';
 import {
   createLyrics,
   type Lyrics,
@@ -110,6 +111,12 @@ export interface Library extends
     | 'dedicatedArtistFolders'
     | 'artistCoverSources'
   > {
+  /** Opens the file of a song which the catalog has told of. If it is not there
+   * any more, it is looked for where the catalog has it now. */
+  openSong<T>(
+    song: { id: string; path: string },
+    open: (path: string) => Promise<T | null>,
+  ): Promise<T | null>;
   /** Shared browse policy, with a revision for conditional representations. */
   order(): Promise<CatalogOrder>;
   /** Lyrics of the bounded best artist/title match, from the shared service. */
@@ -419,16 +426,28 @@ function pageCovers(
 export function createLibrary(
   store: Store,
   lyrics: Lyrics = createLyrics(store),
-  options: { dataDir?: string; media?: Media; state?: State; notify?: Notify } =
-    {},
+  options: {
+    dataDir?: string;
+    media?: Media;
+    state?: State;
+    notify?: Notify;
+    /** For somebody who acts on the answers, see `bothWays`. */
+    forWriting?: boolean;
+  } = {},
 ): Library {
-  const catalog = store.catalog;
+  const { forWriting } = options;
+  const catalog = forWriting
+    ? { ...store.catalog, ...store.catalog.forWriting }
+    : store.catalog;
+  const candidates = forWriting
+    ? { ...store.candidates, ...store.candidates.forWriting }
+    : store.candidates;
   const state = options.state ?? createState(store);
   async function artistPhotosMissing(
     ids: readonly string[],
   ): Promise<MissingPictures> {
     const maxBytes = await artworkSourceMaxBytes(state);
-    const accepted = await store.candidates.acceptedArtistPhotos(ids);
+    const accepted = await candidates.acceptedArtistPhotos(ids);
     const artists = await catalog.artistCoverSources(
       ids.filter((id) => !accepted.has(id)),
     );
@@ -457,11 +476,12 @@ export function createLibrary(
     artistPhotoReads({
       artistFolders: catalog.artistFolders,
       shownArtistPhoto: async (id) =>
-        (await store.candidates.shownArtistPhotos([id])).get(id) ?? null,
+        (await candidates.shownArtistPhotos([id])).get(id) ?? null,
     }, options.dataDir);
   return {
     order: createCatalogOrder(state, options.notify),
     artistFolder: catalog.artistFolder,
+    openSong: (song, open) => openSong(store.catalog, song, open),
     videoDetails: catalog.videoDetails,
     async caption(videoId, selection = {}) {
       const details = await catalog.videoDetails(videoId);
@@ -483,10 +503,12 @@ export function createLibrary(
         }
         const path = await catalog.songPath(videoId);
         if (!path || source.stream === undefined) return null;
-        const text = await (options.media ?? createMedia()).captions(
-          path,
-          source.stream,
-          format,
+        const { stream } = source;
+        const media = options.media ?? createMedia();
+        const text = await openSong(
+          store.catalog,
+          { id: videoId, path },
+          (path) => media.captions(path, stream, format),
         );
         return text === null ? null : { text, format };
       } catch {
@@ -565,8 +587,7 @@ export function createLibrary(
     ...coverReads({
       coverSongPath: catalog.coverSongPath,
       albumCoverDirectories: catalog.albumCoverDirectories,
-      albumCandidate: (id) =>
-        store.candidates.strongestOpen('album', id, 'cover'),
+      albumCandidate: (id) => candidates.strongestOpen('album', id, 'cover'),
       libraries: catalog.listLibraries,
     }),
     async songCover(id, maxBytes, read) {
@@ -590,18 +611,18 @@ export function createLibrary(
           ...[...artists.values()].flatMap((a) => a.firstAlbumId ?? []),
         ],
       });
-      const candidates = await store.candidates.strongestOpenCovers(
+      const covers = await candidates.strongestOpenCovers(
         [...albums.keys()],
       );
-      const libraries = candidates.size ? await catalog.listLibraries() : [];
+      const libraries = covers.size ? await catalog.listLibraries() : [];
       return pageCovers(
         {
           songs,
           albums,
-          candidates,
+          candidates: covers,
           libraries,
           artists,
-          artistPhotos: await store.candidates.shownArtistPhotos([
+          artistPhotos: await candidates.shownArtistPhotos([
             ...artists.keys(),
           ]),
         },

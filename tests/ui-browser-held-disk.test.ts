@@ -113,6 +113,39 @@ async function readyControls(page: Page) {
   })()`);
 }
 
+/** "Now playing" keeps its place behind a write, nothing else does. A request
+ * which hangs on the disk never settles, so this cannot pass by chance. */
+async function onlyNowPlayingWaits(page: Page) {
+  await page.poll(`window.diskProof.requests.every(r =>
+    r.settled || new URL(r.url).pathname.endsWith('/now-playing'))`);
+}
+
+/** Status codes of the answers to `suffix` since the save was held. */
+function answersWhileHeld(page: Page, suffix: string) {
+  return page.evaluate<number[]>(
+    `window.diskProof.requests.slice(window.diskProof.heldFrom)
+      .filter(r => r.status && new URL(r.url).pathname.endsWith(${q(suffix)}))
+      .map(r => r.status)`,
+  );
+}
+
+async function songsShown(page: Page, songs: Song[]) {
+  await page.poll(
+    `document.querySelectorAll('.song-table .song-title').length === ${songs.length}`,
+  );
+  for (const song of songs) await text(page, '.song-table', song.label);
+  await page.poll(`!document.querySelector('.results-status [role=status]')`);
+}
+
+/** Opens the songs, which have to come while the save is held. */
+async function loadSongs(page: Page, songs: Song[]) {
+  assertEquals(await answersWhileHeld(page, '/songs'), []);
+  await page.click('a[href="#/library/songs"]');
+  await songsShown(page, songs);
+  await onlyNowPlayingWaits(page);
+  assertEquals((await answersWhileHeld(page, '/songs')).at(0), 200);
+}
+
 async function openQueue(page: Page) {
   if (!await page.evaluate(`!!document.querySelector('#now-playing')`)) {
     await page.click(queue);
@@ -212,7 +245,7 @@ Deno.test({
   let observer: Awaited<ReturnType<typeof chromium>> | undefined;
   let feed: Deno.HttpServer<Deno.NetAddr> | undefined;
   let released = false;
-  let heldReads = false;
+  let holding = false;
   const stops: (() => unknown)[] = [];
   const proof: Record<string, unknown>[] = [];
   const receipt = Deno.env.get('PROOF8_RECEIPT');
@@ -258,9 +291,8 @@ Deno.test({
     await t.step(name, async () => {
       try {
         await action();
-        if (heldReads && !released) {
-          await pages[1].poll(`['/now-playing', '/songs'].every(suffix =>
-            window.diskProof.requests.some(r => !r.settled && new URL(r.url).pathname.endsWith(suffix)))`);
+        if (holding && !released) {
+          for (const page of pages) await onlyNowPlayingWaits(page);
         }
         proof.push({ event: name, ok: true, released });
         saveProof();
@@ -457,6 +489,12 @@ Deno.test({
     await range(a, volume, 0.32);
     const changes = await server.held();
     proof.push({ event: 'player-save-at-COMMIT', changes });
+    for (const page of pages) {
+      await page.evaluate(
+        'void (window.diskProof.heldFrom = window.diskProof.requests.length)',
+      );
+    }
+    holding = true;
     proof.push({ event: 'hold-established-before-inputs' });
 
     await step(
@@ -471,14 +509,16 @@ Deno.test({
           created.name,
         );
         await readyControls(a);
-        const b = pages[1];
-        await b.click('a[href="#/library/songs"]');
-        await text(b, '.results-status [role=status]', 'Loading songs');
+        assertEquals(await answersWhileHeld(a, '/now-playing'), []);
+      },
+    );
+    await step(
+      'The prefixed page shows its songs while its now-playing read stays open',
+      async () => {
+        await loadSongs(b, songs);
         await openQueue(b);
         await b.click(`${footer} .player-picker`);
-        await b.poll(`['/now-playing', '/songs'].every(suffix =>
-          window.diskProof.requests.some(r => !r.settled && new URL(r.url).pathname.endsWith(suffix)))`);
-        heldReads = true;
+        await text(b, '.household-playing', 'Loading...');
       },
     );
     await step(
@@ -588,13 +628,9 @@ Deno.test({
       },
     );
     await step(
-      'Library shows Loading, player remains usable, and health answers before release',
+      'Library shows its songs, player remains usable, and health answers before release',
       async () => {
-        await a.click('a[href="#/library/songs"]');
-        await text(a, '.results-status [role=status]', 'Loading songs');
-        await a.poll(
-          `window.diskProof.requests.some(r => !r.settled && new URL(r.url).pathname.endsWith('/songs'))`,
-        );
+        await loadSongs(a, songs);
         await a.click(queue);
         await openQueue(a);
         await readyControls(a);
@@ -638,15 +674,18 @@ Deno.test({
       ),
     });
     saveProof();
+    // The picker of the prefixed page was open all the time and read again after
+    // each change, so this proves that the disk was really held until here.
+    assertEquals(await answersWhileHeld(b, '/now-playing'), []);
+    await text(b, '.household-playing', 'Loading...');
     released = true;
     proof.push({ event: 'release' });
     await server.release();
-    await step('Library navigation completes after release', async () => {
+    await step('Now playing completes after release', async () => {
+      await text(b, '.household-playing .household-track', created.name);
       for (const page of pages) {
-        await text(page, '.song-table', songs[0].label);
-        await page.poll(
-          `!document.querySelector('.results-status [role=status]')`,
-        );
+        await page.poll('window.diskProof.requests.every(r => r.settled)');
+        await songsShown(page, songs);
       }
     });
     const restoredState = async function restoredState() {

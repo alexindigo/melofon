@@ -394,8 +394,14 @@ async function failing(question: Question, isStored = true) {
       ...store,
       catalog: {
         ...store.catalog,
-        listLibraries: () =>
-          fail('the libraries', () => store.catalog.listLibraries()),
+        forWriting: {
+          ...store.catalog.forWriting,
+          listLibraries: () =>
+            fail(
+              'the libraries',
+              () => store.catalog.forWriting.listLibraries(),
+            ),
+        },
         songsAt: (...args) =>
           fail('known songs', () => store.catalog.songsAt(...args)),
       },

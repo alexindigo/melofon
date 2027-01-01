@@ -60,6 +60,8 @@ export async function missingArtwork(
           missing.push(`${page[i].kind} ${page[i].id}`);
         }
       }
+      // What was read is stored after the answer.
+      await artwork.idle();
     } finally {
       store.artwork.putAll = putAll;
     }

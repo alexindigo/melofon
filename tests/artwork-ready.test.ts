@@ -289,6 +289,7 @@ for (
       ];
       const ask = async () => {
         await draw(f, refs);
+        await f.artwork.idle();
         await f.idle();
       };
       const sorted = (told: Told[]) =>
@@ -320,6 +321,7 @@ Deno.test('playlists with the same picture are all announced when its preview is
     for (const ref of refs) {
       await f.artwork.describePage([ref], { username: 'admin' });
     }
+    await f.artwork.idle();
     const told = await announced(f, () => start(f));
     assertEquals(
       told.flatMap(({ ids }) => ids).toSorted(),

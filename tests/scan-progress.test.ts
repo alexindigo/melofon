@@ -72,7 +72,10 @@ for (const entry of ['run', 'request'] as const) {
         ...f.store,
         catalog: {
           ...f.store.catalog,
-          listLibraries: () => Promise.resolve(sources),
+          forWriting: {
+            ...f.store.catalog.forWriting,
+            listLibraries: () => Promise.resolve(sources),
+          },
         },
       };
       let starts = 0;

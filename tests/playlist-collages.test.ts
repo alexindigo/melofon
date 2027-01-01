@@ -53,6 +53,7 @@ Deno.test('collages: four albums chosen by the revision of their playlist, alone
     const user = { username: 'admin' };
     const refs = lists.map(({ id }) => ref(id));
     const drawn = await f.artwork.describePage(refs, user);
+    await f.artwork.idle();
     for (const [i, { id, changedAtMs, trackIds }] of lists.entries()) {
       // Written out here, so that no upgrade draws other pictures.
       const ranked = await Promise.all(

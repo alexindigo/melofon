@@ -38,6 +38,8 @@ export interface Libraries {
   stats(id: string): ReturnType<Store['scan']['stats']>;
   /** All configured sources, by name. */
   list(): Promise<LibraryRow[]>;
+  /** For whoever writes into their folders: behind every accepted change. */
+  listForWriting(): Promise<LibraryRow[]>;
   snapshot(): Promise<{ libraries: LibraryRow[]; revision: string }>;
   /** Add a validated, disjoint source and queue a background scan. */
   add(name: string, path: string, source?: Provenance): Promise<LibraryRow>;
@@ -126,7 +128,7 @@ export function createLibraries(store: Store, options: {
     // Older installs may contain relative or symlink paths. Compare their
     // actual roots too; validation must not make a second view of that tree.
     // Store rechecks canonical new rows atomically to close concurrent adds.
-    for (const row of await store.catalog.listLibraries()) {
+    for (const row of await store.catalog.forWriting.listLibraries()) {
       if (row.id === id) continue;
       const other = await Deno.realPath(resolve(row.path)).catch(() =>
         resolve(row.path)
@@ -156,6 +158,7 @@ export function createLibraries(store: Store, options: {
   };
   return {
     list: store.catalog.listLibraries,
+    listForWriting: store.catalog.forWriting.listLibraries,
     snapshot: store.catalog.librariesSnapshot,
     stats: store.scan.stats,
 
@@ -174,9 +177,9 @@ export function createLibraries(store: Store, options: {
     },
 
     async update(id, input, source = { kind: 'internal' }) {
-      const previous = (await store.catalog.listLibraries()).find((row) =>
-        row.id === id
-      );
+      const previous = (await store.catalog.forWriting.listLibraries()).find((
+        row,
+      ) => row.id === id);
       if (!previous) throw new LibraryError('not_found', 'Library not found');
       const { library: row, pathChanged } = await store.catalog.updateLibrary(
         id,

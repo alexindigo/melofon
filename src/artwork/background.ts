@@ -237,7 +237,7 @@ export function createArtworkBackground(options: {
 
   async function awayLibraries(): Promise<string[]> {
     const away: string[] = [];
-    for (const { id, path } of await store.catalog.listLibraries()) {
+    for (const { id, path } of await store.catalog.forWriting.listLibraries()) {
       if (!await reachable(path)) away.push(id);
     }
     return away;

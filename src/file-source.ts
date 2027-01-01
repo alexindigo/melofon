@@ -16,7 +16,12 @@ export function createFileSource(
     if (episode) return episode;
     const song = await library.getSong(id);
     return song
-      ? { path: song.path, isVideo: song.isVideo, trackId: song.id }
+      ? {
+        id: song.id,
+        path: song.path,
+        isVideo: song.isVideo,
+        trackId: song.id,
+      }
       : null;
   };
 }

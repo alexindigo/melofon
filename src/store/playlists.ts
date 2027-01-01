@@ -1,4 +1,11 @@
-import { atomic, type Engine, esc, type Queries } from './engine.ts';
+import {
+  atomic,
+  bothWays,
+  type Engine,
+  esc,
+  type Queries,
+  type Reads,
+} from './engine.ts';
 import { requireUserId } from './users.ts';
 import { sortKeySql } from './catalog-sql.ts';
 import { catalogSongRows } from './catalog.ts';
@@ -113,7 +120,7 @@ const PLAYLIST_GROUP = `GROUP BY p.id, p.name, p.comment, u.id, u.name,
   p.public, p.created_at, p.changed_at, p.version`;
 
 async function visiblePlaylists(
-  q: Queries,
+  q: Reads,
   username: string | undefined,
   includePublic: boolean,
 ): Promise<string> {
@@ -122,7 +129,7 @@ async function visiblePlaylists(
   return `(p.user_id = ${esc(id)}${includePublic ? ' OR p.public' : ''})`;
 }
 
-async function playlistSummary(q: Queries, id: string, username?: string) {
+async function playlistSummary(q: Reads, id: string, username?: string) {
   const where = await visiblePlaylists(q, username, true);
   const [row] = await q.all<PlaylistSqlRow>(
     `${PLAYLIST_SELECT} WHERE p.id = ${esc(id)} AND ${where} ${PLAYLIST_GROUP}`,
@@ -130,7 +137,7 @@ async function playlistSummary(q: Queries, id: string, username?: string) {
   return row ? playlistOf(row) : null;
 }
 
-async function playlistRows(q: Queries, where: string): Promise<PlaylistRow[]> {
+async function playlistRows(q: Reads, where: string): Promise<PlaylistRow[]> {
   const rows = await q.all<PlaylistSqlRow>(
     `${PLAYLIST_SELECT} WHERE ${where} ${PLAYLIST_GROUP} ORDER BY p.name, p.id`,
   );
@@ -150,7 +157,7 @@ async function publicationReceipt<Before, After>(
   return { before, after, ownerIsAdmin: owner.role === 'admin' };
 }
 
-async function trackIdsOf(q: Queries, playlistId: string): Promise<string[]> {
+async function trackIdsOf(q: Reads, playlistId: string): Promise<string[]> {
   const rows = await q.all<{ track_id: string }>(
     `SELECT pt.track_id FROM playlist_tracks pt JOIN files f ON f.id = pt.track_id
        WHERE pt.playlist_id = ${esc(playlistId)} ORDER BY pt.position`,
@@ -184,7 +191,7 @@ async function rewriteTracks(
 }
 
 async function getOwned(
-  q: Queries,
+  q: Reads,
   userId_: string,
   id: string,
 ): Promise<PlaylistWithTracks | null> {
@@ -223,13 +230,21 @@ export async function migratePlaylistVersion(q: Queries): Promise<void> {
 
 export function createPlaylistsStore(engine: Engine) {
   return {
+    ...bothWays(engine, (read) => ({
+      find(id: string, username?: string): Promise<PlaylistWithTracks | null> {
+        return read(async (q) => {
+          const row = await playlistSummary(q, id, username);
+          return row && { ...row, trackIds: await trackIdsOf(q, id) };
+        });
+      },
+    })),
     containingSong(
       songId: string,
       opts: PlaylistPageOptions,
       username?: string,
       includePublic = false,
     ): Promise<PlaylistPage | null> {
-      return engine.exclusive(async (q) => {
+      return engine.read(async (q) => {
         if (
           !(await q.all(`SELECT id FROM files WHERE id = ${esc(songId)}`))
             .length
@@ -262,21 +277,19 @@ export function createPlaylistsStore(engine: Engine) {
       });
     },
     list(username?: string, includePublic = false): Promise<PlaylistRow[]> {
-      return engine.exclusive(async (q) => {
+      return engine.read(async (q) => {
         const where = await visiblePlaylists(q, username, includePublic);
         return playlistRows(q, where);
       });
     },
     listOwnedBy(userId: string): Promise<PlaylistRow[]> {
-      return engine.exclusive((q) =>
-        playlistRows(q, `p.user_id = ${esc(userId)}`)
-      );
+      return engine.read((q) => playlistRows(q, `p.user_id = ${esc(userId)}`));
     },
     getOwnedBy(userId: string, id: string): Promise<PlaylistWithTracks | null> {
-      return engine.exclusive((q) => getOwned(q, userId, id));
+      return engine.read((q) => getOwned(q, userId, id));
     },
     page(pageWindow: PageWindow, username?: string): Promise<PlaylistPage> {
-      return engine.exclusive(async (q) => {
+      return engine.read(async (q) => {
         const where = await visiblePlaylists(q, username, true);
         const [{ total }] = await q.all<{ total: bigint }>(
           `SELECT COUNT(*) AS total FROM playlists p WHERE ${where}`,
@@ -290,7 +303,7 @@ export function createPlaylistsStore(engine: Engine) {
     },
     /** `username`: only if this person may see it. */
     summary: (id: string, username?: string) =>
-      engine.exclusive((q) => playlistSummary(q, id, username)),
+      engine.read((q) => playlistSummary(q, id, username)),
     /** Whose these playlists are, and whether everybody sees them. */
     owners(
       ids: readonly string[],
@@ -307,7 +320,7 @@ export function createPlaylistsStore(engine: Engine) {
       username?: string,
     ): Promise<Map<string, CollageSource>> {
       if (ids.length === 0) return Promise.resolve(new Map());
-      return engine.exclusive(async (q) => {
+      return engine.read(async (q) => {
         const visible = await q.all<{ id: string; changedAtMs: number }>(
           `SELECT p.id, epoch_ms(p.changed_at)::BIGINT AS "changedAtMs"
            FROM playlists p WHERE p.id IN (${idSet(ids)})
@@ -332,7 +345,7 @@ export function createPlaylistsStore(engine: Engine) {
       });
     },
     songPage(id: string, pageWindow: PageWindow, username?: string) {
-      return engine.exclusive(async (q) => {
+      return engine.read(async (q) => {
         const where = await visiblePlaylists(q, username, true);
         const [playlist] = await q.all<{ version: number }>(
           `SELECT p.version FROM playlists p WHERE p.id = ${
@@ -350,12 +363,6 @@ export function createPlaylistsStore(engine: Engine) {
           `JOIN ${tracks} ORDER BY pt.position ${pageWindowSql(pageWindow)}`,
         );
         return { rows, total: Number(total), version: playlist.version };
-      });
-    },
-    find(id: string, username?: string): Promise<PlaylistWithTracks | null> {
-      return engine.exclusive(async (q) => {
-        const row = await playlistSummary(q, id, username);
-        return row && { ...row, trackIds: await trackIdsOf(q, id) };
       });
     },
     get(username: string, id: string): Promise<PlaylistWithTracks | null> {

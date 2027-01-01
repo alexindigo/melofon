@@ -15,6 +15,7 @@ import { catalogOf } from './helpers/catalog-of.ts';
 import { rowByRow } from './helpers/row-by-row-catalog.ts';
 import { type Scanner, scanSeries } from './helpers/scan-series.ts';
 import { tagged } from './helpers/tagged.ts';
+import { watchOpenEngine } from './helpers/watched-queries.ts';
 
 function scanner(store: Store, publishing = store): Scanner {
   return {
@@ -76,17 +77,8 @@ Deno.test('scans leave the rows that writing them one by one leaves', async () =
 /** Counts the statements of every slot, by wrapping the store's one engine. */
 function countStatements(store: Store) {
   const engine = engineForTesting(store);
-  const exclusive = engine.exclusive;
   let count = 0;
-  engine.exclusive = (work) =>
-    exclusive((q) =>
-      work({
-        ...q,
-        run: (sql) => (count++, q.run(sql)),
-        all: (sql, values) => (count++, q.all(sql, values)),
-        prepare: (sql) => (count++, q.prepare(sql)),
-      })
-    );
+  watchOpenEngine(engine, { before: () => void count++ });
   return async (work: () => Promise<unknown>) => {
     count = 0;
     await work();

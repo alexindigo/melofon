@@ -1,4 +1,4 @@
-import { atomic, type Engine, esc, type Queries } from './engine.ts';
+import { atomic, bothWays, type Engine, esc, type Reads } from './engine.ts';
 import { type PageWindow, pageWindowSql } from './paging.ts';
 import { idSet } from './row-sets.ts';
 
@@ -62,19 +62,32 @@ const EPISODE = `SELECT id, channel_id AS "channelId", guid, title, description,
   duration, status, file_path AS "filePath", file_content_type AS "fileContentType", size,
   error_message AS "errorMessage" FROM podcast_episodes`;
 const ORDER = ' ORDER BY publish_date DESC NULLS LAST, id';
-const channel = async (q: Queries, id: string) =>
+const channel = async (q: Reads, id: string) =>
   (await q.all<PodcastChannel>(`${CHANNEL} WHERE id=${esc(id)}`))[0] ?? null;
 
 /** Sole writer for both kept tables. No I/O or nested public operations. */
 export function createPodcastsStore(engine: Engine) {
   return {
-    channels: () =>
-      engine.exclusive((q) => q.all<PodcastChannel>(`${CHANNEL} ORDER BY id`)),
-    channel: (id: string) => engine.exclusive((q) => channel(q, id)),
+    ...bothWays(engine, (read) => ({
+      channels: () =>
+        read((q) => q.all<PodcastChannel>(`${CHANNEL} ORDER BY id`)),
+      channel: (id: string) => read((q) => channel(q, id)),
+      episodes: (channelId: string) =>
+        read((q) =>
+          q.all<PodcastEpisode>(
+            `${EPISODE} WHERE channel_id=${esc(channelId)}${ORDER}`,
+          )
+        ),
+      episode: (id: string) =>
+        read(async (q) =>
+          (await q.all<PodcastEpisode>(`${EPISODE} WHERE id=${esc(id)}`))[0] ??
+            null
+        ),
+    })),
     /** Unknown podcasts have no entry. */
     coverPaths(ids: readonly string[]): Promise<Map<string, string | null>> {
       if (ids.length === 0) return Promise.resolve(new Map());
-      return engine.exclusive(async (q) =>
+      return engine.read(async (q) =>
         new Map(
           (await q.all<{ id: string; path: string | null }>(
             `SELECT id, image_path AS path FROM podcast_channels
@@ -154,14 +167,8 @@ export function createPodcastsStore(engine: Engine) {
         return true;
       });
     },
-    episodes: (channelId: string) =>
-      engine.exclusive((q) =>
-        q.all<PodcastEpisode>(
-          `${EPISODE} WHERE channel_id=${esc(channelId)}${ORDER}`,
-        )
-      ),
     episodePage: (channelId: string, pageWindow: PageWindow) =>
-      engine.exclusive(async (q) => {
+      engine.read(async (q) => {
         if (!await channel(q, channelId)) return null;
         const where = `WHERE channel_id=${esc(channelId)}`;
         const [{ total }] = await q.all<{ total: bigint }>(
@@ -173,15 +180,10 @@ export function createPodcastsStore(engine: Engine) {
         return { rows, total: Number(total) };
       }),
     newest: (count: number) =>
-      engine.exclusive((q) =>
+      engine.read((q) =>
         q.all<PodcastEpisode>(
           `${EPISODE}${ORDER} LIMIT ${Math.max(0, Math.floor(count))}`,
         )
-      ),
-    episode: (id: string) =>
-      engine.exclusive(async (q) =>
-        (await q.all<PodcastEpisode>(`${EPISODE} WHERE id=${esc(id)}`))[0] ??
-          null
       ),
     queued: () =>
       engine.exclusive((q) =>

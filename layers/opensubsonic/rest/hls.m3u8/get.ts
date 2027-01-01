@@ -30,7 +30,11 @@ export default async (_request: HatRequest, context: HatContext) => {
   if (!root) return hlsFailure(context);
   const views = await hlsCore(
     context,
-    () => context.app.media.hlsRenditions(song.path, `${root}/hls`, options),
+    () =>
+      context.app.library.openSong(
+        song,
+        (path) => context.app.media.hlsRenditions(path, `${root}/hls`, options),
+      ),
   );
   if (views instanceof Response) return views;
   if (!views) return hlsFailure(context);

@@ -22,7 +22,11 @@ export default async (request: ShareRequest, context: ShareContext) => {
   try {
     return secured(
       leased(
-        await context.app.stream.file(request._raw, track.path),
+        await context.app.stream.file(request._raw, {
+          id: track.id,
+          path: track.path,
+          isVideo: false,
+        }),
         request._raw.signal,
         release,
       ),

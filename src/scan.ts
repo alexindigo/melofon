@@ -253,7 +253,7 @@ export async function scanLibrary(
     createTagReader(options.state ?? createState(store));
   let media_: Media | undefined = media;
   const fallbackMedia = () => (media_ ??= createMedia());
-  const sources = await store.catalog.listLibraries();
+  const sources = await store.catalog.forWriting.listLibraries();
   const selected: ScanSelection = options.selection ?? options.scope ?? {};
   const scope = await currentSelection(selected, sources);
   const mode = options.mode ?? 'full';
@@ -290,7 +290,13 @@ export async function scanLibrary(
     options.progress?.({ ...progress });
   };
   report();
-  const oldFiles = await store.catalog.scanFilesSnapshot();
+  // Asked at once they take their turns in the store one right after the other,
+  // so that no write comes between them.
+  const [oldFiles, retained, retainedAlbums] = await Promise.all([
+    store.catalog.scanFilesSnapshot(),
+    store.catalog.identitySnapshot(),
+    store.catalog.albumIdentitySnapshot(),
+  ]);
   const oldByPath = new Map(
     oldFiles.map((f) => [pathKey(f.libraryId, f.rel), f]),
   );
@@ -325,8 +331,6 @@ export async function scanLibrary(
     }
   };
   // Read-only preparation: previous rows remain unchanged until the transaction.
-  const retained = await store.catalog.identitySnapshot();
-  const retainedAlbums = await store.catalog.albumIdentitySnapshot();
   const byId = new Map(retained.map((row) => [row.id, row]));
   const byPath = new Map<string, IdentityRow>();
   const byStat = new Map<string, IdentityRow>();
@@ -944,10 +948,11 @@ export async function scanLibrary(
   for (let at = 0; at < observed.length; at += OBSERVED_ALBUMS) {
     check();
     const part = observed.slice(at, at + OBSERVED_ALBUMS);
-    const { albums: coverSources } = await store.catalog.coverSources({
-      songs: [],
-      albums: part.map(({ id }) => id),
-    });
+    const { albums: coverSources } = await store.catalog.forWriting
+      .coverSources({
+        songs: [],
+        albums: part.map(({ id }) => id),
+      });
     for (const album of part) {
       const versions = picturesByAlbum.get(album.id)!;
       const folders = coverSources.get(album.id)?.directories ?? [];
@@ -1429,7 +1434,7 @@ export function createScan(
         if (mode !== 'quick' && mode !== 'full') {
           throw new LibraryError('invalid_field', 'Invalid scan mode', 'mode');
         }
-        const sources = await store.catalog.listLibraries();
+        const sources = await store.catalog.forWriting.listLibraries();
         const validated = 'scopes' in scope
           ? { scopes: await currentScanScopes(scope.scopes, sources) }
           : await validateScanScope(scope, sources);

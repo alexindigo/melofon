@@ -1,3 +1,4 @@
+import { watchQueries } from './helpers/watched-queries.ts';
 import {
   assert,
   assertEquals,
@@ -9,6 +10,7 @@ import {
   type CatalogSnapshot,
   createCatalogStore,
 } from '../src/store/catalog.ts';
+import type { Engine } from '../src/store/engine.ts';
 import { openStore } from '../src/store/index.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { createLibrary } from '../src/library.ts';
@@ -92,6 +94,56 @@ function snapshot(): CatalogSnapshot {
     retainedIds: [],
   };
 }
+
+Deno.test('a search within a library finds names which read like a write, also past a held one', async () => {
+  let engine!: Engine;
+  const t = await domainFixture((opened) =>
+    createCatalogStore(engine = opened)
+  );
+  try {
+    await t.domain.addLibrary({ id: 'lib', name: 'Music', path: '/music' });
+    for (
+      const name of [
+        'Insert into',
+        'Delete from',
+        'Update x set',
+        "Don't delete from it",
+      ]
+    ) {
+      const given = snapshot();
+      given.albums[0].name =
+        given.artists[0].name =
+        given.files[0].title =
+          name;
+      await t.domain.replaceCatalog({ ...given, retainedIds: ['song'] });
+      const search = async () => {
+        const found = await t.domain.search3(name.toLowerCase(), {
+          artistCount: 10,
+          artistOffset: 0,
+          albumCount: 10,
+          albumOffset: 0,
+          songCount: 10,
+          songOffset: 0,
+          folderId: 'lib',
+        });
+        return [found.artists, found.albums, found.songs].map((rows) =>
+          rows.length
+        );
+      };
+      assertEquals(await search(), [1, 1, 1], name);
+      const free = Promise.withResolvers<void>();
+      const slot = engine.exclusive(() => free.promise);
+      try {
+        assertEquals(await search(), [1, 1, 1], name);
+      } finally {
+        free.resolve();
+        await slot;
+      }
+    }
+  } finally {
+    await t.close();
+  }
+});
 
 Deno.test('store.catalog revision upgrades existing catalogs, persists across reopen and differs between databases', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'melofon-revision-upgrade-' });
@@ -202,20 +254,7 @@ Deno.test('store.catalog revision advances only on committed publications and so
 Deno.test('store.catalog song and source snapshots cannot pair old facts with a queued mutation revision', async () => {
   let pause: ((sql: string) => Promise<void>) | undefined;
   const t = await domainFixture((engine) =>
-    createCatalogStore({
-      ...engine,
-      exclusive: (fn) =>
-        engine.exclusive((q) =>
-          fn({
-            ...q,
-            async all<T>(sql: string): Promise<T[]> {
-              const rows = await q.all<T>(sql);
-              await pause?.(sql);
-              return rows;
-            },
-          })
-        ),
-    })
+    createCatalogStore(watchQueries(engine, { after: (sql) => pause?.(sql) }))
   );
   try {
     await t.domain.addLibrary({ id: 'lib', name: 'Music', path: '/music' });
@@ -265,20 +304,7 @@ Deno.test('store.catalog song and source snapshots cannot pair old facts with a 
 Deno.test('store.catalog album page counts/rows and detail children share their revision snapshot', async () => {
   let pause: ((sql: string) => Promise<void>) | undefined;
   const t = await domainFixture((engine) =>
-    createCatalogStore({
-      ...engine,
-      exclusive: (fn) =>
-        engine.exclusive((q) =>
-          fn({
-            ...q,
-            async all<T>(sql: string): Promise<T[]> {
-              const rows = await q.all<T>(sql);
-              await pause?.(sql);
-              return rows;
-            },
-          })
-        ),
-    })
+    createCatalogStore(watchQueries(engine, { after: (sql) => pause?.(sql) }))
   );
   try {
     await t.domain.addLibrary({ id: 'lib', name: 'Music', path: '/music' });
@@ -350,20 +376,7 @@ Deno.test('store.catalog album page counts/rows and detail children share their 
 Deno.test('store.catalog video pages and stream details stay atomic across queued publication', async () => {
   let pause: ((sql: string) => Promise<void>) | undefined;
   const t = await domainFixture((engine) =>
-    createCatalogStore({
-      ...engine,
-      exclusive: (fn) =>
-        engine.exclusive((q) =>
-          fn({
-            ...q,
-            async all<T>(sql: string): Promise<T[]> {
-              const rows = await q.all<T>(sql);
-              await pause?.(sql);
-              return rows;
-            },
-          })
-        ),
-    })
+    createCatalogStore(watchQueries(engine, { after: (sql) => pause?.(sql) }))
   );
   try {
     await t.domain.addLibrary({ id: 'lib', name: 'Music', path: '/music' });
@@ -455,20 +468,7 @@ Deno.test('store.catalog video pages and stream details stay atomic across queue
 Deno.test('store.catalog search categories, counts and revision stay atomic across queued publication', async () => {
   let pause: ((sql: string) => Promise<void>) | undefined;
   const t = await domainFixture((engine) =>
-    createCatalogStore({
-      ...engine,
-      exclusive: (fn) =>
-        engine.exclusive((q) =>
-          fn({
-            ...q,
-            async all<T>(sql: string): Promise<T[]> {
-              const rows = await q.all<T>(sql);
-              await pause?.(sql);
-              return rows;
-            },
-          })
-        ),
-    })
+    createCatalogStore(watchQueries(engine, { after: (sql) => pause?.(sql) }))
   );
   try {
     await t.domain.addLibrary({ id: 'lib', name: 'Music', path: '/music' });
@@ -535,20 +535,7 @@ Deno.test('store.catalog search categories, counts and revision stay atomic acro
 Deno.test('store.catalog song page count, rows and revision remain atomic across queued publication', async () => {
   let pause: ((sql: string) => Promise<void>) | undefined;
   const t = await domainFixture((engine) =>
-    createCatalogStore({
-      ...engine,
-      exclusive: (fn) =>
-        engine.exclusive((q) =>
-          fn({
-            ...q,
-            async all<T>(sql: string): Promise<T[]> {
-              const rows = await q.all<T>(sql);
-              await pause?.(sql);
-              return rows;
-            },
-          })
-        ),
-    })
+    createCatalogStore(watchQueries(engine, { after: (sql) => pause?.(sql) }))
   );
   try {
     await t.domain.addLibrary({ id: 'lib', name: 'Music', path: '/music' });
@@ -613,20 +600,7 @@ Deno.test('store.catalog song page count, rows and revision remain atomic across
 Deno.test('store.catalog artist groups, detail counts and memberships keep one snapshot across queued publication', async () => {
   let pause: ((sql: string) => Promise<void>) | undefined;
   const t = await domainFixture((engine) =>
-    createCatalogStore({
-      ...engine,
-      exclusive: (fn) =>
-        engine.exclusive((q) =>
-          fn({
-            ...q,
-            async all<T>(sql: string): Promise<T[]> {
-              const rows = await q.all<T>(sql);
-              await pause?.(sql);
-              return rows;
-            },
-          })
-        ),
-    })
+    createCatalogStore(watchQueries(engine, { after: (sql) => pause?.(sql) }))
   );
   try {
     await t.domain.addLibrary({ id: 'lib', name: 'Music', path: '/music' });
@@ -734,20 +708,7 @@ Deno.test('store.catalog genre reads deduplicate file tags and ignore null or em
 Deno.test('store.catalog genre pages and live statistics keep facts, totals and revision atomic across removal', async () => {
   let pause: ((sql: string) => Promise<void>) | undefined;
   const t = await domainFixture((engine) =>
-    createCatalogStore({
-      ...engine,
-      exclusive: (fn) =>
-        engine.exclusive((q) =>
-          fn({
-            ...q,
-            async all<T>(sql: string): Promise<T[]> {
-              const rows = await q.all<T>(sql);
-              await pause?.(sql);
-              return rows;
-            },
-          })
-        ),
-    })
+    createCatalogStore(watchQueries(engine, { after: (sql) => pause?.(sql) }))
   );
   try {
     for (const operation of ['genres', 'statistics'] as const) {

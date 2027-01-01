@@ -94,10 +94,13 @@ Deno.test('podcast process boundary: Bob controls Alice across two disk-backed D
     assertEquals(second.entryId, first.entryId);
     assertEquals(second.bob, first.bob);
     assertEquals(second.restored?.snapshot, seed.snapshot);
-    assertEquals(second.restored?.queue, seed.queue);
+    // Each start reserves numbers for new entries, so the counter moves on.
+    const { nextId, ...restored } = second.restored!.queue!;
+    assertEquals({ ...restored, nextId: seed.queue.nextId }, seed.queue);
+    assert(nextId >= seed.queue.nextId);
     assertEquals(second.restored?.alice, seed.conflict);
     assertEquals(second.queue.items, seed.queue.items);
-    assertEquals(second.queue.nextId, seed.queue.nextId);
+    assert(second.queue.nextId >= seed.queue.nextId);
     const final = await openStore(`${root}/db`);
     let finalClosed = false;
     let finalFacts;

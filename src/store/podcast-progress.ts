@@ -1,4 +1,11 @@
-import { atomic, type Engine, esc, type Queries } from './engine.ts';
+import {
+  atomic,
+  bothWays,
+  type Engine,
+  esc,
+  type Queries,
+  type Reads,
+} from './engine.ts';
 
 export interface PodcastProgressRow {
   positionMs: number;
@@ -7,7 +14,7 @@ export interface PodcastProgressRow {
 }
 
 /** Validate both identities inside the same slot as the eventual write. */
-async function target(q: Queries, userId: string, episodeId: string) {
+async function target(q: Reads, userId: string, episodeId: string) {
   const [row] = await q.all<{ duration: number | null }>(
     `SELECT e.duration FROM podcast_episodes e
      JOIN podcast_channels c ON c.id=e.channel_id
@@ -38,12 +45,35 @@ export async function removeLeftoverProgress(q: Queries): Promise<void> {
 
 export function createPodcastProgressStore(engine: Engine) {
   return {
-    target: (userId: string, episodeId: string) =>
-      engine.exclusive((q) => target(q, userId, episodeId)),
+    ...bothWays(engine, (read) => ({
+      target: (userId: string, episodeId: string) =>
+        read((q) => target(q, userId, episodeId)),
+      getMany(
+        userId: string,
+        episodeIds: string[],
+      ): Promise<Record<string, PodcastProgressRow>> {
+        if (!episodeIds.length) return Promise.resolve({});
+        return read(async (q) => {
+          const rows = await q.all<PodcastProgressRow & { episodeId: string }>(
+            `SELECT p.episode_id AS "episodeId", p.position_ms AS "positionMs",
+           p.is_played AS "isPlayed", p.changed_at_ms AS "changedAtMs"
+           FROM podcast_progress p
+           JOIN users u ON u.id=p.user_id
+           JOIN podcast_episodes e ON e.id=p.episode_id
+           JOIN podcast_channels c ON c.id=e.channel_id
+           WHERE p.user_id=${esc(userId)}
+           AND p.episode_id IN (${episodeIds.map(esc).join(',')})`,
+          );
+          return Object.fromEntries(
+            rows.map((row) => [row.episodeId, progressOf(row)]),
+          );
+        });
+      },
+    })),
     started(
       userId: string,
     ): Promise<(PodcastProgressRow & { episodeId: string })[]> {
-      return engine.exclusive(async (q) => {
+      return engine.read(async (q) => {
         const rows = await q.all<PodcastProgressRow & { episodeId: string }>(
           `SELECT p.episode_id AS "episodeId", p.position_ms AS "positionMs",
            p.is_played AS "isPlayed", p.changed_at_ms AS "changedAtMs"
@@ -59,27 +89,6 @@ export function createPodcastProgressStore(engine: Engine) {
           episodeId: row.episodeId,
           ...progressOf(row),
         }));
-      });
-    },
-    getMany(
-      userId: string,
-      episodeIds: string[],
-    ): Promise<Record<string, PodcastProgressRow>> {
-      if (!episodeIds.length) return Promise.resolve({});
-      return engine.exclusive(async (q) => {
-        const rows = await q.all<PodcastProgressRow & { episodeId: string }>(
-          `SELECT p.episode_id AS "episodeId", p.position_ms AS "positionMs",
-           p.is_played AS "isPlayed", p.changed_at_ms AS "changedAtMs"
-           FROM podcast_progress p
-           JOIN users u ON u.id=p.user_id
-           JOIN podcast_episodes e ON e.id=p.episode_id
-           JOIN podcast_channels c ON c.id=e.channel_id
-           WHERE p.user_id=${esc(userId)}
-           AND p.episode_id IN (${episodeIds.map(esc).join(',')})`,
-        );
-        return Object.fromEntries(
-          rows.map((row) => [row.episodeId, progressOf(row)]),
-        );
       });
     },
     set(

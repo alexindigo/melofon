@@ -368,7 +368,7 @@ async function uploadLinkFailure(
 }
 
 export async function createLibraryUpload(options: {
-  libraries: { list(): Promise<LibraryRow[]> };
+  libraries: { listForWriting(): Promise<LibraryRow[]> };
   state: Pick<State, 'declare' | 'getTyped'>;
   media: { probe(path: string): Promise<{ hasAudio: boolean }> };
   scan: Pick<ScanService, 'request'>;
@@ -394,7 +394,9 @@ export async function createLibraryUpload(options: {
   const roots = new Map<string, string>();
   const publication = options.turns ?? createTurns();
   async function uploadLibrary(id: string) {
-    const library = (await libraries.list()).find((row) => row.id === id);
+    const library = (await libraries.listForWriting()).find((row) =>
+      row.id === id
+    );
     if (!library) {
       throw new LibraryUploadError('not_found', 'Library not found');
     }
@@ -479,7 +481,7 @@ export async function createLibraryUpload(options: {
       if (!deferredCleanupError(error)) throw error;
     }
   }
-  for (const library of await libraries.list()) {
+  for (const library of await libraries.listForWriting()) {
     roots.set(library.path, library.id);
     await collectParts(library.path, library.id, 'startup');
   }
@@ -674,7 +676,7 @@ export async function createLibraryUpload(options: {
     },
     async close() {
       await operations.close();
-      for (const library of await libraries.list()) {
+      for (const library of await libraries.listForWriting()) {
         roots.set(library.path, library.id);
       }
       for (const [root, library] of roots) {

@@ -12,8 +12,10 @@ import {
   validateUploadPath,
 } from '../src/library-upload.ts';
 import { scannerSupportsMedia } from '../src/scan.ts';
-import type { LibraryRow } from '../src/libraries.ts';
+import { createLibraries, type LibraryRow } from '../src/libraries.ts';
 import type { State } from '../src/state.ts';
+import { openStore } from '../src/store/index.ts';
+import { createHolds } from './helpers/holds.ts';
 import { idleClock } from './helpers/idle-clock.ts';
 import { captureLogs, parseLogfmt } from './helpers/logging.ts';
 
@@ -71,7 +73,7 @@ async function fixture(
   const clock = idleClock();
   const settings = {
     deadline: clock.deadline,
-    libraries: { list: () => Promise.resolve(rows) },
+    libraries: { listForWriting: () => Promise.resolve(rows) },
     state,
     media: {
       probe: () => Promise.resolve({ hasAudio: options.audio ?? true }),
@@ -1261,6 +1263,52 @@ Deno.test('folders for an upload are made only while nobody else changes folders
   } finally {
     held.resolve();
     await service.close();
+    await f.close();
+  }
+});
+
+Deno.test('an upload goes into no folder that its library is leaving, also while that is still being stored', async () => {
+  const f = await fixture();
+  const dir = await Deno.realPath(
+    await Deno.makeTempDir({ prefix: 'upload-leaves-' }),
+  );
+  const store = await openStore(`${dir}/db`);
+  const holds = createHolds();
+  try {
+    const [from, to] = [`${dir}/from`, `${dir}/to`];
+    for (const path of [from, to]) await Deno.mkdir(path);
+    await store.openViews();
+    const libraries = createLibraries(store);
+    const { id } = await libraries.add('Music', from);
+    let leaving: Promise<unknown> | undefined;
+    const service = await createLibraryUpload({
+      ...f.settings,
+      libraries,
+      media: {
+        probe() {
+          // All of it has arrived. Accepted now, and stuck on the disk.
+          const free = holds.occupy(store);
+          leaving = store.catalog.updateLibrary(id, { path: to });
+          setTimeout(free, 50);
+          return Promise.resolve({ hasAudio: true });
+        },
+      },
+    });
+    await failure(
+      () => service.put({ libraryId: id, path: 'a/song.mp3', body: body() }),
+      'library_unavailable',
+    );
+    await leaving;
+    assertEquals(await Array.fromAsync(Deno.readDir(to)), []);
+    await assertRejects(
+      () => Deno.stat(`${from}/a/song.mp3`),
+      Deno.errors.NotFound,
+    );
+    await service.close();
+  } finally {
+    holds.releaseAll();
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
     await f.close();
   }
 });

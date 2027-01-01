@@ -10,6 +10,7 @@ import { engineForTesting } from '../src/store/engine.ts';
 import { apiFixture } from './helpers/api.ts';
 import { picture } from './helpers/artwork-library.ts';
 import { pictured } from './helpers/pictured.ts';
+import { watchOpenEngine } from './helpers/watched-queries.ts';
 
 const ALBUMS = 12;
 const SONGS_EACH = 2;
@@ -23,6 +24,7 @@ async function setup() {
   let playlists!: ReturnType<typeof createPlaylists>;
   let podcasts!: Awaited<ReturnType<typeof createPodcasts>>;
   let radio!: ReturnType<typeof createRadio>;
+  let artwork!: ReturnType<typeof createArtwork>;
   const f = await apiFixture({
     services: async ({ store, state, cfg, notify }) => {
       await createLibraries(store).add('Music', root);
@@ -42,35 +44,20 @@ async function setup() {
       playlists = createPlaylists(store, notify);
       podcasts = await createPodcasts({ store, state, dataDir: cfg.dataDir });
       radio = createRadio(store, { state, dataDir: cfg.dataDir, notify });
-      return {
-        library,
+      artwork = createArtwork(library, {
+        state,
+        dataDir: cfg.dataDir,
+        facts: store.artwork,
         playlists,
         podcasts,
         radio,
-        artwork: createArtwork(library, {
-          state,
-          dataDir: cfg.dataDir,
-          facts: store.artwork,
-          playlists,
-          podcasts,
-          radio,
-        }),
-      };
+      });
+      return { library, playlists, podcasts, radio, artwork };
     },
   });
   const engine = engineForTesting(f.store);
-  const { exclusive } = engine;
   let queries = 0;
-  engine.exclusive = (fn) =>
-    exclusive((q) =>
-      fn({
-        ...q,
-        run: (...args) => (queries++, q.run(...args)),
-        all: (...args) => (queries++, q.all(...args)),
-        rawAll: (...args) => (queries++, q.rawAll(...args)),
-        prepare: (...args) => (queries++, q.prepare(...args)),
-      })
-    );
+  watchOpenEngine(engine, { before: () => void queries++ });
   // Room for every collage of a page, also where processors are few.
   await f.state.set('artwork.maxQueuedResizes', '100');
   const { credential } = await f.login('bearer');
@@ -88,6 +75,8 @@ async function setup() {
       const response = await f.get(`/api/v1${path}`, credential);
       const body = await response.json();
       assertEquals(response.status, 200, JSON.stringify(body));
+      // New facts are stored after the answer, and count for this one.
+      await artwork.idle();
       const rows = Object.values(body).find((value) =>
         Array.isArray(value)
       ) as { artwork: { version: string } | null }[];

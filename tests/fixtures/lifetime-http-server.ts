@@ -1,6 +1,7 @@
 // Faults live only in this cold child. HTTP, owners, Workers and storage are real.
 import { assert, assertEquals } from '@std/assert';
 import { startServer } from '../../src/server.ts';
+import { engineForTesting } from '../../src/store/engine.ts';
 import { openStore } from '../../src/store/index.ts';
 import { eventually } from '../helpers/lookup.ts';
 
@@ -67,9 +68,11 @@ Deno.test('cold production lifetime consumer', async () => {
         async openStore(...args) {
           const store = await openStore(...args);
           // Observe every store port, not just the publication deliberately held.
-          for (const [groupName, group] of Object.entries(store)) {
-            if (!group || typeof group !== 'object') continue;
+          const observe = (groupName: string, group: object) => {
             for (const [method, fn] of Object.entries(group)) {
+              if (method === 'forWriting') {
+                observe(`${groupName}.${method}`, fn);
+              }
               if (typeof fn !== 'function') continue;
               Object.assign(group, {
                 [method]: (...args: unknown[]) => {
@@ -80,6 +83,9 @@ Deno.test('cold production lifetime consumer', async () => {
                 },
               });
             }
+          };
+          for (const [groupName, group] of Object.entries(store)) {
+            if (group && typeof group === 'object') observe(groupName, group);
           }
           const replace = store.catalog.replaceCatalog;
           store.catalog.replaceCatalog = async (...args) => {
@@ -98,8 +104,31 @@ Deno.test('cold production lifetime consumer', async () => {
             return result;
           };
           const save = store.players.saveChanges;
+          const { saveQueue } = store.playback;
+          let stuck: Promise<void> | undefined;
+          store.playback.saveQueue = async (playerId, queue, state) => {
+            await saveQueue(playerId, queue, state);
+            event('landed', {
+              players: [{ playerId, queue: queue.items.map((e) => e.id) }],
+            });
+          };
+          const land = async (changes: Parameters<typeof save>[0]) => {
+            await save(changes);
+            event('landed', {
+              players: changes.players?.map((row) => ({
+                playerId: row.playerId,
+                volume: row.volume,
+                queue: row.queue?.items.map((e) => e.id),
+              })),
+            });
+          };
           store.players.saveChanges = async (changes) => {
-            if (mode !== 'saves' || !exists('arm')) return save(changes);
+            if (mode === 'stuck' && exists('arm')) {
+              // The first save finds the only writer waiting for the disk.
+              stuck ??= engineForTesting(store).exclusive(() => held('save'));
+              return await land(changes);
+            }
+            if (mode !== 'saves' || !exists('arm')) return await land(changes);
             event('save-attempt', { changes });
             if (!exists('recover')) throw new Error('acceptance save failure');
             await save(changes);

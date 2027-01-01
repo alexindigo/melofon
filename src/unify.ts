@@ -80,9 +80,9 @@ export async function unifyTarget(store: Store, candidate: Candidate) {
   if (candidate.entityType !== 'album' || candidate.kind !== 'cover') {
     throw new Error('Not an album cover candidate');
   }
-  const album = await store.catalog.getAlbum(candidate.entityId);
+  const album = await store.catalog.forWriting.getAlbum(candidate.entityId);
   if (!album?.songs.length) throw new Error('Candidate album is missing');
-  const library = (await store.catalog.listLibraries()).find((row) =>
+  const library = (await store.catalog.forWriting.listLibraries()).find((row) =>
     row.id === album.songs[0].libraryId
   );
   if (
@@ -91,7 +91,9 @@ export async function unifyTarget(store: Store, candidate: Candidate) {
   ) {
     throw new Error('Candidate library is missing or read-only');
   }
-  const dirs = await store.catalog.albumCoverDirectories(candidate.entityId);
+  const dirs = await store.catalog.forWriting.albumCoverDirectories(
+    candidate.entityId,
+  );
   const trackDirs = new Set(album.songs.map((song) => dirname(song.path)));
   const directory = trackDirs.size === 1
     ? dirs[0]
@@ -176,7 +178,7 @@ export async function materializeArtistPhoto(
   ) {
     throw new Error('Not an artist photo candidate or data directory missing');
   }
-  if (!await store.catalog.artistById(candidate.entityId)) {
+  if (!await store.catalog.forWriting.artistById(candidate.entityId)) {
     throw new Error('Candidate artist is missing');
   }
   const folder = await store.catalog.artistFolder(candidate.entityId);
@@ -219,7 +221,7 @@ async function unifyArtistPhoto(
     dataDir,
   );
   if (!folder) return;
-  const library = (await store.catalog.listLibraries()).find((row) =>
+  const library = (await store.catalog.forWriting.listLibraries()).find((row) =>
     row.id === folder.libraryId
   );
   if (!library) return;
@@ -336,9 +338,9 @@ export async function materializeLyrics(
   if (candidate.entityType !== 'song' || candidate.kind !== 'lyrics') {
     throw new Error('Not a song lyrics candidate');
   }
-  const song = await store.catalog.getSong(candidate.entityId);
+  const song = await store.catalog.forWriting.getSong(candidate.entityId);
   if (!song) throw new Error('Candidate song is missing');
-  const library = (await store.catalog.listLibraries()).find((l) =>
+  const library = (await store.catalog.forWriting.listLibraries()).find((l) =>
     l.id === song.libraryId
   );
   if (!library || library.id !== candidate.libraryId) {
@@ -989,7 +991,7 @@ export function createUnify(
             async beforePublish(stagedFileHash) {
               signal.throwIfAborted();
               await inLibrary(song.path, library.path);
-              const live = await store.catalog.getSong(song.id);
+              const live = await store.catalog.forWriting.getSong(song.id);
               if (live?.path !== song.path || live.libraryId !== library.id) {
                 throw new Error('Song moved during field publication');
               }
@@ -1038,7 +1040,7 @@ export function createUnify(
     }
     if (candidate.state === 'rejected') return;
     if (candidate.kind === 'lyrics') {
-      const song = await store.catalog.getSong(candidate.entityId);
+      const song = await store.catalog.forWriting.getSong(candidate.entityId);
       const before = song && await savedFile(song.path).catch(() => null);
       await unifyLyrics(
         store,

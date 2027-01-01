@@ -412,9 +412,9 @@ export function createNameSuggestions(options: {
   }
 
   async function albumFolders(root: string, id: string): Promise<string[]> {
-    return (await store.catalog.albumCoverDirectories(id)).map((folder) =>
-      relative(root, folder) || '.'
-    );
+    return (await store.catalog.forWriting.albumCoverDirectories(id)).map((
+      folder,
+    ) => relative(root, folder) || '.');
   }
 
   /** The first new folder that would be more or less open than its model. */
@@ -491,7 +491,7 @@ export function createNameSuggestions(options: {
 
   async function refreshAll(signal: AbortSignal) {
     const namings = await store.naming.all();
-    const libraries = await store.catalog.listLibraries();
+    const libraries = await store.catalog.forWriting.listLibraries();
     const changed: string[] = [];
     for (const [id, naming] of namings) {
       const library = libraries.find((row) => row.id === id);
@@ -508,9 +508,9 @@ export function createNameSuggestions(options: {
   }
 
   async function requireLibrary(id: string): Promise<LibraryRow> {
-    const library = (await store.catalog.listLibraries()).find((row) =>
-      row.id === id
-    );
+    const library = (await store.catalog.forWriting.listLibraries()).find((
+      row,
+    ) => row.id === id);
     if (!library) throw new LibraryError('not_found', 'Library not found');
     return library;
   }
@@ -619,9 +619,9 @@ export function createNameSuggestions(options: {
       relocation: Relocation,
     ): Promise<'changed' | Omit<MovedFile, 'side'>[]> {
       const naming = (await store.naming.all()).get(relocation.libraryId);
-      const library = (await store.catalog.listLibraries()).find((row) =>
-        row.id === relocation.libraryId
-      );
+      const library = (await store.catalog.forWriting.listLibraries()).find((
+        row,
+      ) => row.id === relocation.libraryId);
       if (!naming || !library) return 'changed';
       // Many albums move one after the other, so this looks at one of them and
       // at the folders that it touches.

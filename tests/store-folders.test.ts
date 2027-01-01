@@ -1,3 +1,4 @@
+import { watchQueries } from './helpers/watched-queries.ts';
 import { assertEquals, assertNotEquals, assertRejects } from '@std/assert';
 import { openStore } from '../src/store/index.ts';
 import { createFolders } from '../src/folders.ts';
@@ -82,20 +83,9 @@ Deno.test('store.folders: root and scoped facts, both totals/pages and revision 
   let pause: ((sql: string) => Promise<void>) | undefined;
   const t = await domainFixture((engine) => ({
     catalog: createCatalogStore(engine),
-    folders: createFoldersStore({
-      ...engine,
-      exclusive: (fn) =>
-        engine.exclusive((q) =>
-          fn({
-            ...q,
-            async all<T>(sql: string): Promise<T[]> {
-              const rows = await q.all<T>(sql);
-              await pause?.(sql);
-              return rows;
-            },
-          })
-        ),
-    }),
+    folders: createFoldersStore(
+      watchQueries(engine, { after: (sql) => pause?.(sql) }),
+    ),
   }));
   try {
     for (const scoped of [false, true]) {

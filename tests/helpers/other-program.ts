@@ -132,7 +132,15 @@ export function otherProgram(options: {
         const key = await keyOf(path).catch(ignoreGone);
         if (key !== null) last.push(key);
       }
-      await Deno.remove(`${root}/.melofon`, { recursive: true });
+      for (;;) {
+        try {
+          await Deno.remove(`${root}/.melofon`, { recursive: true });
+          break;
+        } catch (error) {
+          // Melofon has put something into it in the meantime.
+          if ((error as { code?: string }).code !== 'ENOTEMPTY') throw error;
+        }
+      }
       for (const key of last) gone.add(key);
     },
   };

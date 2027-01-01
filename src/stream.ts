@@ -18,6 +18,7 @@ import {
   negotiate,
   type Negotiation,
 } from './stream-negotiation.ts';
+import { openSong, type SongPlaces } from './song-file.ts';
 
 export interface StreamFile {
   /** The song, whatever its file is called. Episodes and loose files have none. */
@@ -156,6 +157,8 @@ export function createStream(
   log: Log = scopedLog('stream'),
   source: FileSource = () => Promise.resolve(null),
   sessions?: Pick<Sessions, 'playbackCapabilities'>,
+  /** Where a song is, for whoever did not find its file any more. */
+  places?: SongPlaces,
 ): StreamService {
   const secret = cfg?.secret ?? crypto.randomUUID();
   const signature = (payload: string) =>
@@ -372,6 +375,33 @@ export function createStream(
     );
     return new Response(body.stream, response) as T;
   }
+  const isRefused = (result: unknown) =>
+    result === null || result instanceof Response && result.status >= 400;
+  /** A move can come between the catalog's answer and the opening of the file.
+   * Then all of it is done once more where the song is now. */
+  async function followed<T>(
+    file: StreamFile,
+    work: (file: StreamFile) => Promise<T>,
+  ): Promise<T> {
+    if (file.id === undefined) return await work(file);
+    let refused: { result: T } | undefined;
+    const dropRefused = async () => {
+      const { result } = refused ?? {};
+      if (result instanceof Response) await result.body?.cancel();
+    };
+    const opened = await openSong(
+      places,
+      { id: file.id, path: file.path },
+      async (path) => {
+        const result = await work({ ...file, path });
+        await dropRefused();
+        if (!isRefused(result)) return { result };
+        refused = { result };
+        return null;
+      },
+    );
+    return (opened ?? refused!).result;
+  }
   const service: StreamService = {
     source,
     acceptsVideoOptions,
@@ -379,7 +409,11 @@ export function createStream(
       const file = typeof source === 'string'
         ? { path: source, isVideo: false }
         : source;
-      return withFile(request, file, () => fixed(request, file.path, options));
+      return withFile(
+        request,
+        file,
+        () => followed(file, ({ path }) => fixed(request, path, options)),
+      );
     },
     async play(request, file, format, maxBitRateKbps, options = {}) {
       if (format === 'raw') return fixed(request, file.path);
@@ -547,15 +581,31 @@ export function createStream(
   return {
     ...service,
     play: (request, file, ...args) =>
-      withFile(request, file, () => service.play(request, file, ...args)),
+      withFile(
+        request,
+        file,
+        () => followed(file, (file) => service.play(request, file, ...args)),
+      ),
     session: (request, file, ...args) =>
-      withFile(request, file, () => service.session(request, file, ...args)),
+      withFile(
+        request,
+        file,
+        () => followed(file, (file) => service.session(request, file, ...args)),
+      ),
     negotiated: (request, file, ...args) =>
-      withFile(request, file, () => service.negotiated(request, file, ...args)),
+      withFile(
+        request,
+        file,
+        () =>
+          followed(file, (file) => service.negotiated(request, file, ...args)),
+      ),
     async decision(file, ...args) {
       let result;
       try {
-        result = await service.decision(file, ...args);
+        result = await followed(
+          file,
+          (file) => service.decision(file, ...args),
+        );
       } catch (error) {
         return releaseFailure(file, error);
       }

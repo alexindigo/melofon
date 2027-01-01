@@ -65,8 +65,11 @@ export function createDecisions(
     return candidate;
   }
 
-  async function getProposal(id: string): Promise<CandidateWithPublication> {
-    const candidate = await store.candidates.proposal(id);
+  async function getProposal(
+    id: string,
+    from: Pick<Store['candidates'], 'proposal'> = store.candidates.forWriting,
+  ): Promise<CandidateWithPublication> {
+    const candidate = await from.proposal(id);
     if (!candidate) throw new CandidateNotFoundError();
     return candidate;
   }
@@ -139,7 +142,7 @@ export function createDecisions(
   /** Only an answer about the file as it is now counts. */
   async function assertNotRefused({ entityId, kind, imageHash }: Candidate) {
     if (kind === 'cover') return; // The album's folder can always take it.
-    const song = await store.catalog.getSong(entityId);
+    const song = await store.catalog.forWriting.getSong(entityId);
     if (!song) return;
     let file;
     try {
@@ -173,12 +176,12 @@ export function createDecisions(
   }
 
   return {
-    get: getProposal,
+    get: (id: string) => getProposal(id, store.candidates),
     /** For somebody who is about to decide: also what saving would do. */
     async view(
       id: string,
     ): Promise<CandidateWithPublication & { forecast: CoverForecast | null }> {
-      const proposal = await getProposal(id);
+      const proposal = await getProposal(id, store.candidates);
       return { ...proposal, forecast: options.check?.look(proposal) ?? null };
     },
     hasImage,

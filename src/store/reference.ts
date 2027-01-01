@@ -1,4 +1,4 @@
-import { atomic, type Engine, esc } from './engine.ts';
+import { atomic, type Engine, esc, type Reads } from './engine.ts';
 import type {
   ReferenceName,
   ReferenceType,
@@ -11,30 +11,51 @@ export interface ReferenceFact {
   value: ReferenceValues[ReferenceName] | null;
   fetchedAtMs: number;
 }
+/** Whether a source has to be asked: it never answered about one of these, or
+ * not since the cutoff. */
+export function needsAnswer(
+  facts: readonly Omit<ReferenceFact, 'value'>[],
+  plugin: string,
+  names: readonly ReferenceName[],
+  cutoffMs: number,
+): boolean {
+  return names.some((name) =>
+    !facts.some((fact) =>
+      fact.plugin === plugin && fact.name === name &&
+      fact.fetchedAtMs >= cutoffMs
+    )
+  );
+}
+
+export async function readReferenceFacts(
+  q: Reads,
+  type: ReferenceType,
+  id: string,
+): Promise<ReferenceFact[]> {
+  const rows = await q.all<
+    {
+      name: ReferenceName;
+      plugin: string;
+      value: string | null;
+      fetchedAtMs: number;
+    }
+  >(
+    `SELECT name, plugin, value::VARCHAR AS value, epoch_ms(fetched_at) AS fetchedAtMs
+    FROM reference_facts WHERE entity_type = ${esc(type)} AND entity_id = ${
+      esc(id)
+    }`,
+  );
+  return rows.map((row) => ({
+    ...row,
+    fetchedAtMs: Number(row.fetchedAtMs),
+    value: row.value === null ? null : JSON.parse(row.value),
+  }));
+}
+
 export function createReferenceStore(engine: Engine) {
   return {
-    get(type: ReferenceType, id: string): Promise<ReferenceFact[]> {
-      return engine.exclusive(async (q) => {
-        const rows = await q.all<
-          {
-            name: ReferenceName;
-            plugin: string;
-            value: string | null;
-            fetchedAtMs: number;
-          }
-        >(
-          `SELECT name, plugin, value::VARCHAR AS value, epoch_ms(fetched_at) AS fetchedAtMs
-          FROM reference_facts WHERE entity_type = ${
-            esc(type)
-          } AND entity_id = ${esc(id)}`,
-        );
-        return rows.map((row) => ({
-          ...row,
-          fetchedAtMs: Number(row.fetchedAtMs),
-          value: row.value === null ? null : JSON.parse(row.value),
-        }));
-      });
-    },
+    get: (type: ReferenceType, id: string): Promise<ReferenceFact[]> =>
+      engine.read((q) => readReferenceFacts(q, type, id)),
     put(
       type: ReferenceType,
       id: string,

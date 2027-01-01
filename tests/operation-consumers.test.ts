@@ -95,10 +95,10 @@ Deno.test('scan close joins request validation and does not launch its continuat
   const f = await authFixture();
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const list = f.store.catalog.listLibraries;
+  const list = f.store.catalog.forWriting.listLibraries;
   let snapshots = 0;
   const snapshot = f.store.catalog.scanFilesSnapshot;
-  f.store.catalog.listLibraries = async () => {
+  f.store.catalog.forWriting.listLibraries = async () => {
     entered.resolve();
     await release.promise;
     return list();

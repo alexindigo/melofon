@@ -1,4 +1,4 @@
-import { esc, type Queries } from './engine.ts';
+import { esc, type Reads } from './engine.ts';
 
 /** A retained identity is usable only in a still-configured library. Current
  * catalog rows keep their existing eligibility, including legacy rows. */
@@ -8,7 +8,7 @@ export function knownSongPredicate(id: string): string {
     WHERE fi.id = ${id}))`;
 }
 
-export async function knownSong(q: Queries, id: string): Promise<boolean> {
+export async function knownSong(q: Reads, id: string): Promise<boolean> {
   const [row] = await q.all<{ known: boolean }>(
     `SELECT ${knownSongPredicate(esc(id))} AS known`,
   );

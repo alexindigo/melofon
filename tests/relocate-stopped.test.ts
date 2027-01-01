@@ -251,10 +251,13 @@ for (const asked of ['after it closed', 'while it closes', 'broken'] as const) {
           ...t.store,
           catalog: {
             ...catalog,
-            async listLibraries() {
-              if (isAsked) await held.pass();
-              if (isAsked && asked === 'broken') throw new Error('broken');
-              return await catalog.listLibraries();
+            forWriting: {
+              ...catalog.forWriting,
+              async listLibraries() {
+                if (isAsked) await held.pass();
+                if (isAsked && asked === 'broken') throw new Error('broken');
+                return await catalog.forWriting.listLibraries();
+              },
             },
           },
         },

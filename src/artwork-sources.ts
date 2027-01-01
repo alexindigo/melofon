@@ -3,12 +3,9 @@ import { stat } from 'node:fs/promises';
 import { imageHash } from './images.ts';
 import { imageHeader } from './image-header.ts';
 import type { Store } from './store/index.ts';
-import type {
-  ArtworkSource,
-  ArtworkSourceFacts,
-  KeyedArtworkSource,
-} from './store/artwork.ts';
+import type { ArtworkSource, ArtworkSourceFacts } from './store/artwork.ts';
 import type { createArtworkCache } from './artwork-cache.ts';
+import { createFactsKeeper, type KeptFacts } from './artwork-facts-keeper.ts';
 
 export interface ArtworkImage {
   bytes: Uint8Array;
@@ -41,7 +38,7 @@ export interface ArtworkReader<T extends DescribedImage> {
   uncertain(key: string): void;
 }
 /** Source facts for one reply, read in sets instead of one by one. */
-export interface ArtworkSourcePage {
+export interface ArtworkSourcePage extends Disposable {
   reader: ArtworkReader<DescribedImage>;
   /** The images themselves, from the same facts. */
   images: ArtworkReader<ArtworkImage & DescribedImage>;
@@ -56,7 +53,8 @@ export interface ArtworkSourcePage {
   /** Whether nothing certain is known about this source: it could not be read,
    * or changed meanwhile. */
   uncertain(key: string): boolean;
-  /** Keeps the facts of everything which was read for the first time. */
+  /** Stores the facts of everything which was read for the first time. Settles
+   * once all facts are stored which this page relies on. */
   save(): Promise<void>;
 }
 
@@ -97,7 +95,17 @@ export function createArtworkSources(
   limit: () => Promise<number>,
   /** Told of every new picture which was generated, once its facts are kept. */
   generated: (key: string) => void = () => {},
+  onFailure: (error: unknown) => void = () => {},
 ) {
+  const keeper = store && createFactsKeeper(store, generated, onFailure);
+  interface Acquired {
+    image: ArtworkImage | null;
+    facts: ArtworkSourceFacts | null;
+    /** Missing if nothing certain is known. */
+    kept?: KeptFacts;
+  }
+  /** Files and drawings which are being read. Whoever wants the same joins. */
+  const acquiring = new Map<string, Promise<Acquired>>();
   /** What a caller gets: from stored facts, or from an image just read. */
   interface Form<T> {
     known(facts: ArtworkSourceFacts): Promise<T | null>;
@@ -119,17 +127,28 @@ export function createArtworkSources(
   type Recall = (
     key: string,
   ) => Promise<ArtworkSource | null> | undefined;
-  type Keep = (
-    source: KeyedArtworkSource,
-    isNewlyGenerated: boolean,
-  ) => Promise<void> | void;
+  /** Facts which are used before they are stored. */
+  type Rely = (kept: KeptFacts) => void;
   type Uncertain = (key: string) => void;
-  async function keepAll(
-    kept: KeyedArtworkSource[],
-    generatedKeys: Iterable<string>,
-  ) {
-    await store?.putAll(kept);
-    for (const key of generatedKeys) generated(key);
+  async function acquire(
+    key: string,
+    stamp: string | null,
+    read: () => Promise<ArtworkImage | null>,
+    valid: () => Promise<boolean>,
+    isGenerated: boolean,
+    isNew: boolean,
+  ): Promise<Acquired> {
+    const image = await read();
+    const facts = image && await sourceFacts(image);
+    // Never bind a read racing a replacement to the replacement's stat signature.
+    if (
+      !keeper || stamp === null || !image && isGenerated || !await valid()
+    ) return { image, facts };
+    if (image && facts) {
+      await cache.put(`${facts.sourceHash}.png`, image.bytes, await limit());
+    }
+    const kept = keeper.note({ key, signature: stamp, facts }, isNew);
+    return { image, facts, kept };
   }
   async function load<T>(
     form: Form<T>,
@@ -139,33 +158,50 @@ export function createArtworkSources(
     valid: () => Promise<boolean>,
     isGenerated: boolean,
     recall: Recall,
-    keep: Keep,
+    rely: Rely,
     uncertain: Uncertain,
   ): Promise<T | null> {
-    const previous = stamp === null ? null : await recall(key);
-    if (previous && previous.signature === stamp) {
-      const known = previous.facts && await form.known(previous.facts);
-      if ((known || !previous.facts) && await valid()) return known;
+    using since = keeper?.since();
+    let previous = stamp === null ? null : since?.latest(key);
+    if (previous === undefined) {
+      const row = await recall(key);
+      previous = since?.latest(key) ?? row;
     }
-    const image = await read();
-    const facts = image && await sourceFacts(image);
-    // Never bind a read racing a replacement to the replacement's stat signature.
-    if (store && stamp !== null && (image || !isGenerated) && await valid()) {
-      if (image && facts) {
-        await cache.put(`${facts.sourceHash}.png`, image.bytes, await limit());
+    // Nothing is awaited from here on until it is clear that nobody else reads
+    // the same.
+    if (previous && previous.signature === stamp) {
+      const unsaved = keeper?.find(key);
+      const known = previous.facts && await form.known(previous.facts);
+      if ((known || !previous.facts) && await valid()) {
+        if (unsaved) rely(unsaved);
+        return known;
       }
-      // One which only fell out of the cache is not a new picture.
-      const isNew = isGenerated && previous?.signature !== stamp;
-      await keep({ key, signature: stamp, facts }, isNew);
-    } else uncertain(key);
-    return image && form.fresh(image, facts!);
+    }
+    // One which only fell out of the cache is not a new picture.
+    const isNew = isGenerated && previous?.signature !== stamp;
+    const id = stamp === null ? null : JSON.stringify([key, stamp]);
+    const joined = id === null ? undefined : acquiring.get(id);
+    const acquired = joined ??
+      acquire(key, stamp, read, valid, isGenerated, isNew);
+    if (id !== null && !joined) {
+      acquiring.set(id, acquired);
+      const done = () => void acquiring.delete(id);
+      acquired.then(done, done);
+    }
+    const { image, facts, kept } = await acquired;
+    if (kept) rely(kept);
+    else uncertain(key);
+    // Everybody owns the bytes which they get.
+    return image && form.fresh(
+      joined ? { ...image, bytes: image.bytes.slice() } : image,
+      facts!,
+    );
   }
   function reader<T extends DescribedImage>(
     form: Form<T>,
     maxBytes: number,
     recall: Recall = (key) => store?.get(key),
-    keep: Keep = (source, isNew) =>
-      keepAll([source], isNew ? [source.key] : []),
+    rely: Rely = () => void keeper?.start(),
     uncertain: Uncertain = () => {},
   ): ArtworkReader<T> {
     /** Whatever fails, nothing certain is known about this source then. */
@@ -186,7 +222,7 @@ export function createArtworkSources(
           async () => before === await signature(path),
           false,
           recall,
-          keep,
+          rely,
           uncertain,
         );
         return await orUncertain(key, loaded);
@@ -202,7 +238,7 @@ export function createArtworkSources(
             () => Promise.resolve(true),
             true,
             recall,
-            keep,
+            rely,
             uncertain,
           ),
         ),
@@ -218,7 +254,10 @@ export function createArtworkSources(
         if (!store) return null;
         const before = await signature(path, false);
         if (before === null) return null;
-        const prior = await store.get(`${kind}:${path}`);
+        const key = `${kind}:${path}`;
+        using since = keeper?.since();
+        const row = since?.latest(key) ?? await store.get(key);
+        const prior = since?.latest(key) ?? row;
         if (prior?.signature !== `${maxBytes}:${before}` || !prior.facts) {
           return null;
         }
@@ -226,30 +265,46 @@ export function createArtworkSources(
         return before === await signature(path, false) ? image : null;
       };
     },
-    images: (maxBytes: number, uncertain?: Uncertain) =>
-      reader(whole, maxBytes, undefined, undefined, uncertain),
+    /** `rely` is told of what is used before it is stored. */
+    images: (
+      maxBytes: number,
+      uncertain?: Uncertain,
+      rely?: (stored: Promise<void>) => void,
+    ) =>
+      reader(
+        whole,
+        maxBytes,
+        undefined,
+        (kept) => {
+          void keeper?.start();
+          rely?.(kept.stored);
+        },
+        uncertain,
+      ),
     descriptions: (maxBytes: number, uncertain?: Uncertain) =>
       reader(described, maxBytes, undefined, undefined, uncertain),
     page(maxBytes: number): ArtworkSourcePage {
       const known = new Map<string, ArtworkSource | null>();
       const files = new Map<string, Promise<DescribedImage | null>>();
-      const fresh = new Map<string, KeyedArtworkSource>();
-      const made = new Set<string>();
+      const relied = new Set<Promise<void>>();
       const doubtful = new Set<string>();
+      const since = keeper?.since();
+      const latest = (key: string) => since?.latest(key) ?? known.get(key);
+      const rely: Rely = ({ source, stored }) => {
+        known.set(source.key, source);
+        relied.add(stored);
+      };
       const from = <T extends DescribedImage>(form: Form<T>) =>
         reader(
           form,
           maxBytes,
           (key) => {
-            const source = fresh.get(key) ?? known.get(key);
+            const source = latest(key);
             return source === undefined
               ? store?.get(key)
               : Promise.resolve(source);
           },
-          (source, isNew) => {
-            fresh.set(source.key, source);
-            if (isNew) made.add(source.key);
-          },
+          rely,
           (key) => {
             doubtful.add(key);
           },
@@ -268,22 +323,27 @@ export function createArtworkSources(
         },
         images: from(whole),
         generatedBefore(key, stamp) {
-          const source = known.get(key);
-          return source?.signature === stamp && source.facts
-            ? { format: source.facts.format, facts: source.facts }
-            : null;
+          const unsaved = keeper?.find(key);
+          const source = latest(key);
+          if (source?.signature !== stamp || !source.facts) return null;
+          if (unsaved) rely(unsaved);
+          return { format: source.facts.format, facts: source.facts };
         },
         async know(kind, names) {
           const keys = [...new Set(names)].map((name) => `${kind}:${name}`);
           const rows = await store?.sources(keys);
           for (const key of keys) known.set(key, rows?.get(key) ?? null);
         },
-        hasImage: (kind, path) => !!known.get(`${kind}:${path}`)?.facts,
+        hasImage: (kind, path) => !!latest(`${kind}:${path}`)?.facts,
         uncertain: (key) => doubtful.has(key),
         async save() {
-          await keepAll([...fresh.values()], made);
+          void keeper?.start();
+          await Promise.all(relied);
         },
+        [Symbol.dispose]: () => since?.[Symbol.dispose](),
       };
     },
+    /** Until everything is stored which was answered. */
+    idle: async () => await keeper?.idle(),
   };
 }

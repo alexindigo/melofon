@@ -2,7 +2,7 @@
 // transaction, so whatever depends on a change can be recorded together with it.
 import { dirname } from 'node:path';
 import { covered, type ScanCoverage } from '../scan-scope.ts';
-import type { Queries } from './engine.ts';
+import type { Queries, Reads } from './engine.ts';
 import { rowSets } from './row-sets.ts';
 
 /** New, changed and removed items, each once and in no particular order. */
@@ -59,7 +59,7 @@ export function pictureKeys(
 
 /** Each folder with its picture files, for covers or for artists. */
 export async function pictureFolders(
-  q: Queries,
+  q: Reads,
   matches: (name: string) => boolean,
 ): Promise<Map<string, string[]>> {
   const rows = await q.all<{ root: string; rel: string; signature: string }>(

@@ -400,7 +400,8 @@ async function startServerRuntime(
   });
   const reports: PlaybackReports = createPlaybackReports({
     nowPlaying,
-    library,
+    // Reports write the length they read here.
+    library: store.catalog.forWriting,
     sessions: authentication.sessions,
     notify,
     serverRows: () => players.serverRows(),
@@ -647,6 +648,7 @@ async function startServerRuntime(
       undefined,
       createFileSource(library, podcasts),
       authentication.sessions,
+      store.catalog,
     ),
     zip: createZip(store.catalog),
     ownResponseBody,
@@ -698,6 +700,9 @@ async function startServerRuntime(
       preparation: row ? outputAdmission.describe(row.id).state : 'failed',
     });
   }
+
+  // Before the scan writes and before anybody can ask.
+  await store.openViews();
 
   // What changed on disk since the last run. Nobody waits for it: until it has
   // finished, the catalog of the last run answers. Requested before the port

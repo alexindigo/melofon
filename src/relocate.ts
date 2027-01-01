@@ -138,7 +138,7 @@ export function createRelocations(options: {
   const sync = options.sync ?? syncFolder;
   const step = options.step ?? (() => Promise.resolve());
 
-  const libraries = store.catalog.listLibraries;
+  const libraries = store.catalog.forWriting.listLibraries;
   async function libraryRoot(id: string): Promise<string | null> {
     return (await libraries()).find((row) => row.id === id)?.path ?? null;
   }

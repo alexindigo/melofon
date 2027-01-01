@@ -41,7 +41,7 @@ import {
   type SourceSettings,
 } from './intake.ts';
 import { createReference, type ReferenceProvider } from '../reference.ts';
-import type { ReferenceType } from '../reference-types.ts';
+import type { ReferenceName, ReferenceType } from '../reference-types.ts';
 import { imageHeader } from '../image-header.ts';
 import { LookupHost, LookupRevoked } from './host.ts';
 import { createJobQueue, type QueueClock, systemClock } from './queue.ts';
@@ -85,7 +85,10 @@ export async function createLookupRunner(options: {
   const lyrics = createLyrics(store, state);
   const log = options.log ?? scopedLog('lookups');
   const library = options.library ??
-    createLibrary(store, undefined, { dataDir: options.dataDir });
+    createLibrary(store, undefined, {
+      dataDir: options.dataDir,
+      forWriting: true,
+    });
   const network = options.network ?? createLookupNetwork({ log, state });
   const unify = options.unify ??
     createUnify(store, { dataDir: options.dataDir, scan: options.scan });
@@ -375,7 +378,9 @@ export async function createLookupRunner(options: {
       for (const candidate of result.candidates) {
         if (capability.accepts === 'track') {
           const value = candidate.values['track.lyrics']!;
-          const song = await store.catalog.getSong(candidate.target.id);
+          const song = await store.catalog.forWriting.getSong(
+            candidate.target.id,
+          );
           if (!song) throw new Error('Candidate target not in catalog');
           candidates.push({
             entityType: 'song',
@@ -405,7 +410,7 @@ export async function createLookupRunner(options: {
         const libraryId = 'library' in target ? target.library.id : null;
         const destination = artist
           ? { path: options.dataDir }
-          : (await store.catalog.listLibraries()).find((l) =>
+          : (await store.catalog.forWriting.listLibraries()).find((l) =>
             l.id === libraryId
           )!;
         if (!await libraryImagesWritable(destination)) continue;
@@ -521,11 +526,12 @@ export async function createLookupRunner(options: {
       type: ReferenceType,
       id: string,
       providers: ReferenceProvider[],
+      missing,
     ) {
       if (closed || !providers.length) return;
       const facts = await referenceFacts(store, type, id);
       if (!facts) return;
-      const jobs: LookupInput[] = [];
+      const jobs: (LookupInput & { names: ReferenceName[] })[] = [];
       for (const { plugin, capability } of providers) {
         if (
           await state.getTyped(`lookups.plugin.${plugin}.enabled`) === false
@@ -542,9 +548,16 @@ export async function createLookupRunner(options: {
           entityId: id,
           factsHash: await factsHash(capability, facts),
           mode: 'all',
+          names: capability.provides.filter((name) =>
+            !missing || missing.names.includes(name)
+          ),
         });
       }
-      if (!closed) await store.lookups.enqueue(jobs);
+      if (closed) return;
+      if (!missing) await store.lookups.enqueue(jobs);
+      else {
+        await store.lookups.enqueueReference(type, id, jobs, missing.cutoffMs);
+      }
     },
   });
   /** Jobs of the core save what somebody accepted. */

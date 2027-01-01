@@ -1,4 +1,4 @@
-import { assert, assertEquals, assertRejects } from '@std/assert';
+import { assert, assertEquals, assertRejects, equal } from '@std/assert';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { atomic, openEngine, type Queries } from '../src/store/engine.ts';
 import { openStore } from '../src/store/index.ts';
@@ -296,6 +296,39 @@ Deno.test('store engine keeps the limits and spill directory of a directly opene
   } finally {
     conn.closeSync();
     instance.closeSync();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test('store engine converts many rows in turns, with the same result as at once', async () => {
+  const dir = await Deno.makeTempDir({ prefix: 'store-engine-' });
+  const engine = await openEngine(dir);
+  try {
+    // Two columns with the same name, and every kind of value we store.
+    const all = (from: number, to: number) =>
+      engine.exclusive((q) =>
+        q.all<{ id: number }>(
+          `SELECT i AS id, i::INTEGER AS id, 'text ' || i AS text, i / 7 AS part,
+            CASE WHEN i % 3 = 0 THEN NULL ELSE i % 2 = 0 END AS maybe,
+            TIMESTAMPTZ '2026-12-31 12:00:00+00' + to_seconds(i) AS at,
+            [i, NULL] AS list, {'n': i, 'm': {'t': i::VARCHAR}} AS nested,
+            i::DECIMAL(18, 2) AS price, 'a'::BLOB AS bytes
+          FROM range(${from}, ${to}) numbers(i) WHERE i % 5 <> 1 ORDER BY i`,
+        )
+      );
+    // So few are converted at once.
+    const parts: unknown[] = [];
+    for (let from = 0; from < 6000; from += 500) {
+      parts.push(...await all(from, from + 500));
+    }
+    const many = await all(0, 6000);
+    assertEquals(many.length, 4800);
+    assertEquals(Object.keys(many[0]).length, 10);
+    const different = many.findIndex((row, i) => !equal(row, parts[i]));
+    if (different >= 0) assertEquals(many[different], parts[different]);
+    assertEquals(await all(0, 0), []);
+  } finally {
+    await engine.close();
     await Deno.remove(dir, { recursive: true });
   }
 });

@@ -459,6 +459,7 @@ test('podcast same-entry Next native authenticated Bob reaches decoder and recei
     assertEquals(playback.playerView().current?.id, Number(items[0].entryId));
     await entered.promise;
     await podcastProgress.drain();
+    await t.f.persistence.drain();
     assertEquals((await store.playback.loadPlayerState(1))?.ownerUserId, bobId);
     assertEquals((await position(alice, episode.id)).positionMs, 500);
     assertEquals((await position(bob, episode.id)).positionMs, 1500);

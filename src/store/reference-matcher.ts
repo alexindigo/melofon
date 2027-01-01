@@ -20,7 +20,7 @@ const present = 'COALESCE(fi.present, true)';
 export function createReferenceMatcherStore(engine: Engine) {
   return {
     artistByName(name: string): Promise<string | null> {
-      return engine.exclusive(async (q) =>
+      return engine.read(async (q) =>
         (await q.all<{ id: string }>(`
         SELECT id FROM artists WHERE lower(name) = lower(${esc(name)})
         ORDER BY id LIMIT 1`))[0]?.id ?? null
@@ -37,7 +37,7 @@ export function createReferenceMatcherStore(engine: Engine) {
       if (!Number.isSafeInteger(count) || count < 0) {
         return Promise.reject(new RangeError('Invalid reference count'));
       }
-      return engine.exclusive(async (q) => {
+      return engine.read(async (q) => {
         const user = esc(await requireUserId(q, username));
         return (await q.all<{ id: string }>(`
         WITH song_plays AS (
@@ -65,7 +65,7 @@ export function createReferenceMatcherStore(engine: Engine) {
       });
     },
     artists(folderId?: LibraryFilter): Promise<MatchArtist[]> {
-      return engine.exclusive((q) =>
+      return engine.read((q) =>
         q.all<MatchArtist>(`
         SELECT ar.id, ar.name, ar.musicbrainz_id AS mbid FROM artists ar
         WHERE EXISTS (SELECT 1 FROM files f
@@ -101,7 +101,7 @@ export function createReferenceMatcherStore(engine: Engine) {
         );
       }
       if (!conditions.length) return Promise.resolve([]);
-      return engine.exclusive((q) =>
+      return engine.read((q) =>
         q.all<MatchTrack>(`
         SELECT f.id, f.title, al.name AS album, f.duration_ms AS "durationMs"
         FROM files f LEFT JOIN albums al ON al.id = f.album_id
@@ -118,7 +118,7 @@ export function createReferenceMatcherStore(engine: Engine) {
     /** Shared presence/library admission, including radio seeds before sampling. */
     eligibleTracks(ids: string[], folderId?: LibraryFilter): Promise<string[]> {
       if (!ids.length) return Promise.resolve([]);
-      return engine.exclusive(async (q) =>
+      return engine.read(async (q) =>
         (await q.all<{ id: string }>(`
         SELECT f.id FROM files f LEFT JOIN file_identity fi ON fi.id = f.id
         WHERE ${present} AND f.id IN (${ids.map(esc).join(', ')})
@@ -138,7 +138,7 @@ export function createReferenceMatcherStore(engine: Engine) {
       if (!Number.isSafeInteger(count) || count < 0) {
         return Promise.reject(new RangeError('Invalid reference count'));
       }
-      return engine.exclusive(async (q) =>
+      return engine.read(async (q) =>
         (await q.all<{ id: string }>(`
         SELECT f.id FROM files f LEFT JOIN file_identity fi ON fi.id = f.id
         WHERE ${present} AND f.id <> ${esc(seedId)}

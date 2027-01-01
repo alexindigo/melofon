@@ -850,14 +850,13 @@ Deno.test('artworkPages: songs, albums and artists share pages, everything else 
 
 Deno.test('API core artwork: songs which share an unseen cover read it once', async () => {
   const t = await fixture({ background: false });
+  const { open } = Deno;
+  let reads = 0;
+  Deno.open = ((path, options) => {
+    if (String(path) === t.cover) reads++;
+    return open(path, options);
+  }) as typeof Deno.open;
   try {
-    const { artwork } = t.f.store;
-    const { putAll } = artwork;
-    const stored: string[] = [];
-    artwork.putAll = (sources) => {
-      stored.push(...sources.map((source) => source.key));
-      return putAll(sources);
-    };
     for (const name of ['two', 'three']) {
       await tagged(`${t.root}/music/Artist/Album/${name}.mp3`, {
         TALB: 'Album',
@@ -875,11 +874,9 @@ Deno.test('API core artwork: songs which share an unseen cover read it once', as
       ).map((song: { artwork: { width: number } }) => song.artwork.width),
       [red.w, red.w, red.w],
     );
-    assertEquals(
-      stored.filter((key) => key === `image-v1:${t.cover}`).length,
-      1,
-    );
+    assertEquals(reads, 1);
   } finally {
+    Deno.open = open;
     await t.close();
   }
 });

@@ -66,7 +66,6 @@ async function fixture(withPodcast = false) {
   let library!: Library;
   const descriptions: string[][] = [];
   const gates = new Set<() => void>();
-  let onDescription: (() => void) | undefined;
   let descriptionGate:
     | { entered: () => void; released: Promise<void> }
     | undefined;
@@ -111,8 +110,6 @@ async function fixture(withPodcast = false) {
       const pageCovers = library.pageCovers;
       library.pageCovers = async (refs) => {
         descriptions.push([...(refs.songs ?? [])]);
-        onDescription?.();
-        onDescription = undefined;
         descriptionGate?.entered();
         await descriptionGate?.released;
         return pageCovers(refs);
@@ -209,11 +206,6 @@ async function fixture(withPodcast = false) {
     events,
     descriptions,
     cover: `${root}/music/A/cover.png`,
-    descriptionStarted() {
-      const entered = Promise.withResolvers<void>();
-      onDescription = () => entered.resolve();
-      return entered.promise;
-    },
     gateDescriptions() {
       const entered = Promise.withResolvers<void>(),
         released = Promise.withResolvers<void>();
@@ -327,12 +319,13 @@ Deno.test('native warm song player, queue page and queue move answer with known 
     await t.artwork.idle?.();
     const checks = t.descriptions.length;
     held = await t.holdCommit();
-    const checking = t.descriptionStarted();
+    // Checks read past the held write, so one is held by itself.
+    const check = t.gateDescriptions();
     assertEquals(
       (await outcome(t.read())).player.current.song.artwork,
       before.player.current.song.artwork,
     );
-    await outcome(checking);
+    await outcome(check.entered);
     for (let n = 0; n < 10; n++) {
       assertEquals(
         (await outcome(t.read())).player.current.song.artwork,
@@ -344,6 +337,7 @@ Deno.test('native warm song player, queue page and queue move answer with known 
       checks + 1,
       'ten held answers start one check',
     );
+    check.release();
     const page = await outcome(t.read(queuePath));
     assertEquals(
       page.items[0].song.artwork,

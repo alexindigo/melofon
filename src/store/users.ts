@@ -1,4 +1,10 @@
-import { atomic, type Engine, esc, type Queries } from './engine.ts';
+import {
+  atomic,
+  type Engine,
+  esc,
+  type Queries,
+  type Reads,
+} from './engine.ts';
 import { passwordToken } from '../password-crypto.ts';
 import { UserError } from '../user-errors.ts';
 import { endUserSessions, ensureSessionRows } from './sessions.ts';
@@ -157,7 +163,7 @@ function userRecord(row: StoredUser): UserRecord {
 }
 
 export async function readUser(
-  q: Queries,
+  q: Reads,
   id: string,
 ): Promise<UserRecord | null> {
   const row = (await q.all<StoredUser>(
@@ -197,7 +203,7 @@ export async function noteLogin(
 }
 
 export async function requireCaller(
-  q: Queries,
+  q: Reads,
   caller: string,
   target?: string,
 ): Promise<UserRecord> {
@@ -268,7 +274,7 @@ export async function upgradeUsers(q: Queries): Promise<void> {
 }
 
 export async function userIdForName(
-  q: Queries,
+  q: Reads,
   username: string,
 ): Promise<string | null> {
   const sql = `SELECT id FROM users WHERE name = ${esc(username)}`;
@@ -277,7 +283,7 @@ export async function userIdForName(
 }
 
 export async function requireUserId(
-  q: Queries,
+  q: Reads,
   username: string,
 ): Promise<string> {
   const id = await userIdForName(q, username);

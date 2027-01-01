@@ -65,6 +65,7 @@ export interface Store {
   lookups: ReturnType<typeof createLookupsStore>;
   reference: ReturnType<typeof createReferenceStore>;
   referenceMatcher: ReturnType<typeof createReferenceMatcherStore>;
+  openViews(): Promise<void>;
   ping(): Promise<void>;
   health(): { ok: boolean; waitingMs?: number };
   close(): Promise<void>;
@@ -129,6 +130,7 @@ export async function openStore(
     lookups,
     reference: createReferenceStore(engine),
     referenceMatcher: createReferenceMatcherStore(engine),
+    openViews: engine.openViews,
     ping: engine.ping,
     health: engine.health,
     close() {

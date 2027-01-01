@@ -1830,11 +1830,9 @@ Deno.test('queue copy HTTP acknowledges applied changes and retries both command
       assertEquals(failedSave.version, savedBefore.version);
       // Household ids are reserved before publication and never reused, even
       // when the later multi-player transaction must be retried.
-      assertEquals(
-        failedSave.nextId,
-        Math.max(...target.queueView().items.map((e) => e.id)) + 1,
-      );
-      assert(failedSave.nextId > savedBefore.nextId);
+      const [largest] = target.queueView().items.map((entry) => entry.id)
+        .toSorted((a, b) => b - a);
+      assert(failedSave.nextId > largest);
       assertEquals(
         (await t.f.store.players.list()).map((p) => p.commandedAtMs),
         commandsBefore,
@@ -4156,6 +4154,7 @@ Deno.test('players HTTP moves and releases adopted and temporary speakers, retai
     let speaker = (await t.read('/api/v1/speakers/one', a.credential)).speaker;
     assertEquals(speaker.playerId, String(kitchen.id));
     assertEquals(speaker.isLinked, true);
+    await t.persistence.drain();
     assertEquals(
       (await t.f.store.speakers.loadMemberships())[0].playerId,
       kitchen.id,

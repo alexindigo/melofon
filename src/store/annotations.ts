@@ -1,4 +1,10 @@
-import { atomic, type Engine, esc, type Queries } from './engine.ts';
+import {
+  atomic,
+  type Engine,
+  esc,
+  type Queries,
+  type Reads,
+} from './engine.ts';
 import { requireUserId } from './users.ts';
 import { folderMembership } from './catalog-sql.ts';
 import { knownSongPredicate } from './known-song.ts';
@@ -52,7 +58,7 @@ export function personalPredicates(
   return predicates;
 }
 
-async function currentAnnotations(q: Queries, userId: string, ids: string[]) {
+async function currentAnnotations(q: Reads, userId: string, ids: string[]) {
   if (ids.length === 0) return {};
   const targets = [...new Set(ids)].map(esc).join(', ');
   const user = esc(userId);
@@ -145,13 +151,13 @@ function eventOf(row: EventSqlRow): StarEvent {
 export function createAnnotationsStore(engine: Engine) {
   return {
     current(userId: string, ids: string[]) {
-      return engine.exclusive((q) => currentAnnotations(q, userId, ids));
+      return engine.read((q) => currentAnnotations(q, userId, ids));
     },
     revision(userId: string): Promise<string> {
       // Includes legacy writes and existing records without introducing a
       // second source of truth. Native response hashes separately cover plays.
       const user = esc(userId);
-      return engine.exclusive(async (q) => {
+      return engine.read(async (q) => {
         const [row] = await q.all<{ revision: string }>(`SELECT concat(
           ${user}, ':',
           (SELECT coalesce(max(seq), 0) FROM star_events WHERE user_id = ${user}),
@@ -266,7 +272,7 @@ export function createAnnotationsStore(engine: Engine) {
       username: string,
       opts: { folderId?: string } = {},
     ): Promise<StarredItem[]> {
-      return atomic(engine, async (q) => {
+      return engine.read(async (q) => {
         const userId_ = await requireUserId(q, username);
         const folder = opts.folderId;
         const liveSql = (Object.keys(targetTables) as TargetType[]).map(
@@ -316,7 +322,7 @@ export function createAnnotationsStore(engine: Engine) {
       username: string,
       targetIds: string[],
     ): Promise<Record<string, PersonalFacts>> {
-      return atomic(engine, async (q) => {
+      return engine.read(async (q) => {
         const userId_ = await requireUserId(q, username);
         const out: Record<string, PersonalFacts> = {};
         for (const id of targetIds) {
@@ -360,7 +366,7 @@ export function createAnnotationsStore(engine: Engine) {
       });
     },
     likes(targetId: string): Promise<{ likes: number; users: number }> {
-      return engine.exclusive(async (q) => {
+      return engine.read(async (q) => {
         const rows = await q.all<{ likes: number; users: number }>(
           `SELECT COUNT(*) AS likes, COUNT(DISTINCT user_id) AS users
          FROM star_events
