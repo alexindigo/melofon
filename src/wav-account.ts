@@ -4,6 +4,7 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { openLibraryFile } from './library-files.ts';
 
 interface Account {
   /** Name, size and hash of all but the tags, in the order of the file. */
@@ -16,7 +17,7 @@ interface Account {
 }
 
 export async function accountForWav(path: string): Promise<Account> {
-  using file = await Deno.open(path, { read: true });
+  using file = await openLibraryFile(path);
   const { size } = await file.stat();
   let position = 0;
   /** Reading in one go from the first byte to the last leaves nothing out. */

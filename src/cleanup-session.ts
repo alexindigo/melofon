@@ -28,6 +28,7 @@ import { scannerSupportsMedia } from './scan.ts';
 import type { State } from './state.ts';
 import { tagRefusalText, TagWriteRefusedError } from './tag-refusal.ts';
 import { readTextTags, writeTags } from './tags.ts';
+import { openLibraryFile } from './library-files.ts';
 
 type CleanupCode =
   | 'invalid_field'
@@ -262,7 +263,7 @@ interface CleanedFile {
 
 /** Hash and send one open file, so its name can go before it is sent. */
 async function openCleanedSong(path: string, signal: AbortSignal) {
-  const file = await Deno.open(path, { read: true });
+  const file = await openLibraryFile(path);
   try {
     const hash = createHash('sha256');
     const buffer = new Uint8Array(256 * 1024);

@@ -1,6 +1,4 @@
 // Core owns filesystem acquisition and durable, field-local undo payloads.
-import { constants } from 'node:fs';
-import { access } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Store } from './store/index.ts';
@@ -22,6 +20,7 @@ import {
   textTagProperties,
   type TextTagSnapshot,
 } from './tags.ts';
+import { lstatLibraryFile, mayWriteLibrary } from './library-files.ts';
 
 export class TagFixSelectionError extends Error {
   override name = 'TagFixSelectionError';
@@ -156,10 +155,12 @@ export async function fieldTarget(store: Store, candidate: Candidate) {
   );
   if (!song || !library) throw new ProposalChangedError();
   try {
-    if (!(await Deno.lstat(song.path)).isFile) throw new SongFileRefusedError();
+    if (!(await lstatLibraryFile(song.path)).isFile) {
+      throw new SongFileRefusedError();
+    }
     await inLibrary(song.path, library.path);
     for (const path of [library.path, dirname(song.path), song.path]) {
-      await access(path, constants.W_OK);
+      await mayWriteLibrary(path);
     }
   } catch (error) {
     throw fieldTargetError(song.path, error);
@@ -181,14 +182,14 @@ export async function assertFieldValues(
 
 /** What Undo needs, taken from a file that still has the expected values. */
 async function originalValues(path: string, expected: Partial<TextTags>) {
-  const before = tagFileSignature(await Deno.lstat(path));
+  const before = tagFileSignature(await lstatLibraryFile(path));
   const original = await snapshotTextTags(
     path,
     Object.keys(expected) as TextField[],
   );
   if (
     !isDeepStrictEqual(original.values, expected) ||
-    !isDeepStrictEqual(before, tagFileSignature(await Deno.lstat(path)))
+    !isDeepStrictEqual(before, tagFileSignature(await lstatLibraryFile(path)))
   ) {
     throw new ProposalChangedError();
   }

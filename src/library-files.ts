@@ -1,6 +1,8 @@
 // Calls to the files of a library may hang as long as its disk does, and each
 // holds one of the 32 threads which Deno has for the database and all others.
 // So they get lanes: whoever finds no place waits in a queue, not on a thread.
+import { constants } from 'node:fs';
+import { access } from 'node:fs/promises';
 import { sep } from 'node:path';
 
 const PER_LIBRARY = 8;
@@ -103,6 +105,10 @@ export const setLibraryRoots = lanes.setRoots;
 export const libraryCall = lanes.call;
 export const statLibraryFile = (path: string, options?: LibraryCall) =>
   lanes.call(path, () => Deno.stat(path), options);
+export const lstatLibraryFile = (path: string) =>
+  lanes.call(path, () => Deno.lstat(path));
+export const mayWriteLibrary = (path: string, mode = constants.W_OK) =>
+  lanes.call(path, () => access(path, mode));
 export const realLibraryPath = (path: string) =>
   lanes.call(path, () => Deno.realPath(path));
 
@@ -129,9 +135,24 @@ export function openLibraryFile(
   path: string,
   options?: LibraryCall,
 ): Promise<Deno.FsFile> {
+  return openingLibraryCall(
+    path,
+    async () =>
+      readInLanes(await Deno.open(path, { read: true }), path, options),
+    options,
+  );
+}
+/** For any call which opens this file on its own, to read or to write it. What
+ * the call needs from other files of a library is read before it. */
+export function openingLibraryCall<T>(
+  path: string,
+  run: () => Promise<T>,
+  options?: LibraryCall,
+): Promise<T> {
   return lanes.call(path, async () => {
-    await Deno.realPath(path);
-    return readInLanes(await Deno.open(path, { read: true }), path, options);
+    // Whatever is wrong with the path, the call itself tells it.
+    await Deno.realPath(path).catch(() => {});
+    return await run();
   }, options);
 }
 
@@ -186,6 +207,8 @@ export function libraryFileBody(file: Deno.FsFile, length = Infinity) {
   }, { highWaterMark: 0 });
 }
 
-export async function readLibraryFile(path: string): Promise<Uint8Array> {
+export async function readLibraryFile(
+  path: string,
+): Promise<Uint8Array<ArrayBuffer>> {
   return await new Response((await openLibraryFile(path)).readable).bytes();
 }

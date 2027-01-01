@@ -14,6 +14,7 @@ import {
   storedId3Frames,
   storedId3Text,
 } from './id3-text.ts';
+import { openLibraryFile } from './library-files.ts';
 
 /** Frames that may appear once, with one ordinary value. */
 const singleText = new Set(
@@ -127,7 +128,7 @@ async function brokenOldFront(path: string): Promise<TagRefusal | undefined> {
 }
 
 async function isMp3(path: string): Promise<boolean> {
-  using file = await Deno.open(path, { read: true });
+  using file = await openLibraryFile(path);
   const head = await readAt(file, 0, 3);
   return isFrameSync(head) || Buffer.from(head).toString() === 'ID3';
 }
@@ -135,7 +136,7 @@ async function isMp3(path: string): Promise<boolean> {
 async function brokenFront(
   path: string,
 ): Promise<TagRefusal | undefined> {
-  using file = await Deno.open(path, { read: true });
+  using file = await openLibraryFile(path);
   const { size } = await file.stat();
   const head = await readAt(file, 0, Math.min(size, 12));
   if (head.length < Math.min(size, 12)) return;
@@ -174,7 +175,7 @@ export async function hasPlainTags(
   path: string,
   values: readonly string[],
 ): Promise<boolean> {
-  using file = await Deno.open(path, { read: true });
+  using file = await openLibraryFile(path);
   const { size } = await file.stat();
   const head = await readAt(file, 0, Math.min(size, 12));
   const text = Buffer.from(head).toString('latin1');

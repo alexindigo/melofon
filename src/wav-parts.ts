@@ -3,6 +3,7 @@
 import { Buffer } from 'node:buffer';
 import { readRange } from './mp3-parts.ts';
 import { type TagRefusal, TagWriteRefusedError } from './tag-refusal.ts';
+import { openLibraryFile } from './library-files.ts';
 
 export interface InfoEntry {
   id: string;
@@ -47,7 +48,7 @@ const refuse = (message: string, reason: TagRefusal): never => {
 
 /** Also the large variants that this module only knows to refuse. */
 export async function isWav(path: string): Promise<boolean> {
-  using file = await Deno.open(path, { read: true });
+  using file = await openLibraryFile(path);
   if ((await file.stat()).size < 12) return false;
   const head = view(await readRange(file, 0, 12)).toString('latin1');
   return /^(RIFF|RF64|BW64|RIFX)/.test(head) && head.endsWith('WAVE');
@@ -63,7 +64,7 @@ async function isEmpty(file: Deno.FsFile, start: number, end: number) {
 }
 
 export async function wavParts(path: string): Promise<WavParts> {
-  using file = await Deno.open(path, { read: true });
+  using file = await openLibraryFile(path);
   const { size } = await file.stat();
   const head = view(await readRange(file, 0, 12));
   if (head.toString('latin1', 0, 4) !== 'RIFF') {

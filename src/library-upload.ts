@@ -1,7 +1,7 @@
 // Core owns receiving and exclusive publication. No catalog identity is assigned here.
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, link, mkdir, rmdir } from 'node:fs/promises';
+import { link, mkdir, rmdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { inLibrary } from './libraries.ts';
 import type { LibraryRow } from './store/catalog.ts';
@@ -17,7 +17,11 @@ import {
   createReceivePart,
   removeReceivePart,
 } from './file-receive.ts';
-import { libraryCall, openLibraryFile } from './library-files.ts';
+import {
+  lstatLibraryFile,
+  mayWriteLibrary,
+  openLibraryFile,
+} from './library-files.ts';
 
 type UploadCode =
   | 'not_found'
@@ -134,7 +138,7 @@ function storageError(error: unknown): boolean {
 
 async function existing(path: string): Promise<Deno.FileInfo | null> {
   try {
-    return await libraryCall(path, () => Deno.lstat(path));
+    return await lstatLibraryFile(path);
   } catch (error) {
     if (error instanceof Deno.errors.NotFound) return null;
     throw error;
@@ -200,7 +204,7 @@ async function uploadDirectory(root: string, create: boolean) {
         if (!alreadyExists(error)) throw error;
       }
     }
-    const info = await libraryCall(path, () => Deno.lstat(path));
+    const info = await lstatLibraryFile(path);
     if (info.isSymlink || !info.isDirectory) {
       throw new LibraryUploadError(
         'library_unavailable',
@@ -241,7 +245,7 @@ async function sameUpload(
 ) {
   await uploadAncestors(root, path);
   const absolute = join(root, path);
-  const info = await libraryCall(absolute, () => Deno.lstat(absolute));
+  const info = await lstatLibraryFile(absolute);
   if (!info.isFile || info.size !== received.sizeBytes) return false;
   using file = await openLibraryFile(absolute);
   const hash = createHash('sha256');
@@ -276,7 +280,7 @@ async function createUploadParents(
     }
     folders.push(parent);
     await inLibrary(folder, root);
-    if (!(await libraryCall(folder, () => Deno.lstat(folder))).isDirectory) {
+    if (!(await lstatLibraryFile(folder)).isDirectory) {
       throw new LibraryUploadError(
         'invalid_field',
         'Invalid parent folder',
@@ -350,7 +354,7 @@ async function uploadLinkFailure(
   ) {
     // The part was already written. Some filesystems reject all hard links with
     // a permission error even though both folders really are writable.
-    await access(parent, constants.W_OK | constants.X_OK);
+    await mayWriteLibrary(parent, constants.W_OK | constants.X_OK);
     throw new LibraryUploadError(
       'library_unavailable',
       'Library filesystem does not support exclusive upload publication',
@@ -530,8 +534,8 @@ export async function createLibraryUpload(options: {
               'Unsupported media file',
             );
           }
-          await access(base, constants.W_OK | constants.X_OK);
-          await access(parent, constants.W_OK | constants.X_OK);
+          await mayWriteLibrary(base, constants.W_OK | constants.X_OK);
+          await mayWriteLibrary(parent, constants.W_OK | constants.X_OK);
         });
         const idle = await bodyIdle.limit();
         const limit = Number(await state.getTyped('uploads.maxConcurrent'));

@@ -1,10 +1,14 @@
 // A bounded music-metadata input. Declared tag lengths are checked before a
 // payload allocation/read; ignored audio and pictures need no buffered copy.
-import { parseFromTokenizer } from 'music-metadata';
-import { openLibraryFile } from './library-files.ts';
+import { parseFile, parseFromTokenizer } from 'music-metadata';
+import { openingLibraryCall, openLibraryFile } from './library-files.ts';
 
 type Tokenizer = Parameters<typeof parseFromTokenizer>[0];
 type Token<T> = { len: number; get(bytes: Uint8Array, offset: number): T };
+
+/** Everything that a file tells about itself. */
+export const parseLibraryFile = (path: string) =>
+  openingLibraryCall(path, () => parseFile(path));
 
 export async function lyricsMetadata(path: string, maxBytes: number) {
   return await boundedMetadata(path, maxBytes, {

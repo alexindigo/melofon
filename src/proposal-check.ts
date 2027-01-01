@@ -1,7 +1,6 @@
 // What saving an open cover or lyrics proposal would do, found out when an
 // admin looks at it. Listeners may see such a proposal already, so it stays
 // where it is; only the promise to put it into the files is checked.
-import { parseFile } from 'music-metadata';
 import { Buffer } from 'node:buffer';
 import { basename } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -15,6 +14,7 @@ import type { Store } from './store/index.ts';
 import type { ProposalFiles } from './store/saves.ts';
 import { tagRefusalReason } from './tag-refusal.ts';
 import { materializeLyrics } from './unify.ts';
+import { parseLibraryFile } from './lyrics-metadata.ts';
 
 /** Songs of the album whose files can't take the cover. */
 export type CoverForecast = Pick<ProposalFiles, 'songCount' | 'refused'>;
@@ -31,7 +31,7 @@ const anyPicture = {
 const KEPT_FORECASTS = 100;
 
 async function hasOnlyPicture(path: string, hash: string): Promise<boolean> {
-  const pictures = everyEmbeddedPicture(await parseFile(path));
+  const pictures = everyEmbeddedPicture(await parseLibraryFile(path));
   return pictures.length === 1 && await imageHash(pictures[0].data) === hash;
 }
 

@@ -6,6 +6,9 @@ import {
   libraryFileBody,
   listFolderNow,
   listFolderToShow,
+  lstatLibraryFile,
+  mayWriteLibrary,
+  openingLibraryCall,
   openLibraryFile,
   readLibraryFile,
   realLibraryPath,
@@ -14,6 +17,7 @@ import {
 } from '../src/library-files.ts';
 import { createMedia } from '../src/media.ts';
 import { pictured } from './helpers/pictured.ts';
+import { parseLibraryFile } from '../src/lyrics-metadata.ts';
 
 const A = '/music/a', B = '/music/b';
 function setup(roots = [A, B]) {
@@ -292,6 +296,57 @@ Deno.test('facts, folders and real paths are those of the disk', async () => {
       () => statLibraryFile(`${path}-gone`),
       Deno.errors.NotFound,
     );
+  });
+});
+
+Deno.test('who opens a file itself gets its path resolved, and its own error', async () => {
+  await song(async (path) => {
+    const made = `${path}-new`;
+    const write = () => Deno.writeTextFile(made, 'new', { createNew: true });
+    await openingLibraryCall(made, write);
+    assertEquals(await Deno.readTextFile(made), 'new');
+    await assertRejects(
+      () => openingLibraryCall(made, write),
+      Deno.errors.AlreadyExists,
+    );
+    await assertRejects(
+      () => openLibraryFile(`${path}-gone`),
+      Deno.errors.NotFound,
+      'open',
+    );
+    await assertRejects(() => parseLibraryFile(`${path}-gone`));
+  });
+});
+
+Deno.test('who compares before and after never gets an earlier answer', async () => {
+  await song(async (path) => {
+    for (
+      const [name, look] of [
+        ['stat', statLibraryFile],
+        ['lstat', lstatLibraryFile],
+      ] as const
+    ) {
+      const native = Deno[name];
+      let asked = 0;
+      Object.assign(Deno, {
+        [name]: (path: string) => (asked++, native(path)),
+      });
+      try {
+        await Promise.all([look(path), look(path)]);
+        assertEquals(asked, 2);
+      } finally {
+        Object.assign(Deno, { [name]: native });
+      }
+    }
+  });
+});
+
+Deno.test('whether a file may be written is asked of the disk', async () => {
+  await song(async (path) => {
+    await mayWriteLibrary(path);
+    await Deno.chmod(path, 0o400);
+    await assertRejects(() => mayWriteLibrary(path));
+    await mayWriteLibrary(path, 4);
   });
 });
 

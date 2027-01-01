@@ -1,15 +1,17 @@
 // Core owns image files and hashing. Store operations only receive references.
-import { constants } from 'node:fs';
-import { access, link, mkdir, open, stat, unlink } from 'node:fs/promises';
+import { link, mkdir, open, unlink } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import type { LibraryRow } from './store/catalog.ts';
 import type { IAudioMetadata, IPicture } from 'music-metadata';
 import type { State } from './state.ts';
 import {
-  libraryCall,
   listFolderNow,
   type ListLibraryFolder,
+  lstatLibraryFile,
+  mayWriteLibrary,
+  openingLibraryCall,
   openLibraryFile,
+  statLibraryFile,
 } from './library-files.ts';
 
 export const DEFAULT_ARTWORK_SOURCE_MEGABYTES = 20;
@@ -129,9 +131,7 @@ export async function listArtistImages(
 
 /** Changes with the file. A file which can't be looked at still counts. */
 export async function pictureSignature(path: string): Promise<string> {
-  const stat = await libraryCall(path, () => Deno.lstat(path)).catch(() =>
-    null
-  );
+  const stat = await lstatLibraryFile(path).catch(() => null);
   return JSON.stringify([
     stat?.size,
     stat?.mtime?.getTime(),
@@ -187,9 +187,12 @@ export async function libraryImagesWritable(
   const probe = `${imageDirectory(library)}/.probe-${crypto.randomUUID()}`;
   try {
     // An old writable cache is not authority to write into a now-read-only root.
-    await access(library.path, constants.W_OK);
+    await mayWriteLibrary(library.path);
     await mkdir(imageDirectory(library), { recursive: true });
-    const file = await open(probe, 'wx', 0o600);
+    const file = await openingLibraryCall(
+      probe,
+      () => open(probe, 'wx', 0o600),
+    );
     await file.close();
     await unlink(probe);
     return true;
@@ -209,7 +212,7 @@ export async function writeCandidateImage(
   const path = candidateImagePath(library, reference.hash, reference.ext);
   if (!await libraryImagesWritable(library)) return null;
   try {
-    await stat(path);
+    await statLibraryFile(path);
     return reference;
   } catch (error) {
     if ((error as { code?: string }).code !== 'ENOENT') throw error;
@@ -217,7 +220,10 @@ export async function writeCandidateImage(
   const temporary = `${imageDirectory(library)}/.write-${crypto.randomUUID()}`;
   let created = false;
   try {
-    const file = await open(temporary, 'wx', 0o600);
+    const file = await openingLibraryCall(
+      temporary,
+      () => open(temporary, 'wx', 0o600),
+    );
     created = true;
     try {
       await file.writeFile(bytes);

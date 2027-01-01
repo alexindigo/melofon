@@ -16,6 +16,11 @@ import { flacParts } from './flac-parts.ts';
 import { hasPlainTags } from './tag-structure.ts';
 import { isWav, wavForTrial, wavParts } from './wav-parts.ts';
 import { type TagChange, tagFileProperties, writeTags } from './tags.ts';
+import {
+  openingLibraryCall,
+  openLibraryFile,
+  statLibraryFile,
+} from './library-files.ts';
 
 export const fileOf = ({ size, mtime }: Deno.FileInfo): SavedFile => ({
   size,
@@ -23,7 +28,7 @@ export const fileOf = ({ size, mtime }: Deno.FileInfo): SavedFile => ({
 });
 
 export async function savedFile(path: string): Promise<SavedFile> {
-  return fileOf(await Deno.stat(path));
+  return fileOf(await statLibraryFile(path));
 }
 
 /** What the writer said about this very file before. Undefined when it was not
@@ -137,7 +142,7 @@ export async function trialRanges(path: string): Promise<TrialPart[]> {
       ? [[0, start + AUDIO_PART], [end - AUDIO_PART, end]]
       : [[0, end]];
   }
-  using file = await Deno.open(path, { read: true });
+  using file = await openLibraryFile(path);
   const { size } = await file.stat();
   const head = new Uint8Array(10);
   const tail = new Uint8Array(Math.min(160, size));
@@ -161,12 +166,11 @@ export async function copyForTrial(
   ranges: TrialPart[],
   signal?: AbortSignal,
 ): Promise<void> {
-  using from = await Deno.open(path, { read: true });
-  using to = await Deno.open(copy, {
-    createNew: true,
-    write: true,
-    mode: 0o600,
-  });
+  using from = await openLibraryFile(path);
+  using to = await openingLibraryCall(
+    copy,
+    () => Deno.open(copy, { createNew: true, write: true, mode: 0o600 }),
+  );
   for (const part of ranges) {
     if (part instanceof Uint8Array) {
       for (let at = 0; at < part.length;) {

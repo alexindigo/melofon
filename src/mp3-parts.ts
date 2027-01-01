@@ -3,6 +3,7 @@
 import { Buffer } from 'node:buffer';
 import { isReadFailure } from './acquisition.ts';
 import { type ApeTag, apeTagLength, parseApeTag } from './ape-tag.ts';
+import { openingLibraryCall, openLibraryFile } from './library-files.ts';
 
 export interface Mp3Parts {
   /** All ID3v2 tags in front of the sound. */
@@ -58,7 +59,7 @@ async function frontEnd(file: Deno.FsFile, size: number) {
 }
 
 export async function mp3Parts(path: string): Promise<Mp3Parts> {
-  using file = await Deno.open(path, { read: true });
+  using file = await openLibraryFile(path);
   const { size } = await file.stat();
   const { end: start, version, damaged } = await frontEnd(file, size);
   const tail = await readRange(file, Math.max(start, size - 355), size);
@@ -106,8 +107,11 @@ export async function assemble(
   source: string,
   parts: (Uint8Array | { start: number; end: number })[],
 ): Promise<void> {
-  using from = await Deno.open(source, { read: true });
-  using to = await Deno.open(target, { write: true, truncate: true });
+  using from = await openLibraryFile(source);
+  using to = await openingLibraryCall(
+    target,
+    () => Deno.open(target, { write: true, truncate: true }),
+  );
   const write = async (bytes: Uint8Array) => {
     for (let at = 0; at < bytes.length;) {
       at += await to.write(bytes.subarray(at));
