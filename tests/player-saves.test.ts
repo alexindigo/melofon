@@ -1,5 +1,6 @@
 import { assertEquals } from '@std/assert';
 import {
+  changesName,
   foldPlayerSaves,
   settlePlayerSaves,
   type WaitingPlayerSave,
@@ -13,7 +14,7 @@ const place = (positionMs: number) =>
 Deno.test('fold: of each player the last of each fact counts, and nothing is changed', async () => {
   const queue = { items: [], nextId: 1, version: 1 };
   const earlier: WaitingPlayerSave[] = [
-    { playerId: 2, volume: 10, name: 'Kitchen' },
+    { playerId: 2, volume: 10, crossfadeMs: 3000 },
     { playerId: 1, queue, state: place(100), commandedAtMs: 5 },
   ];
   const later: WaitingPlayerSave[] = [
@@ -24,7 +25,7 @@ Deno.test('fold: of each player the last of each fact counts, and nothing is cha
   const before = [structuredClone(earlier[0]), { ...earlier[1] }];
   const folded = foldPlayerSaves(earlier, later);
   assertEquals(await settlePlayerSaves(folded), [
-    { playerId: 2, volume: 0, name: 'Kitchen' },
+    { playerId: 2, volume: 0, crossfadeMs: 3000 },
     {
       playerId: 1,
       queue,
@@ -35,6 +36,13 @@ Deno.test('fold: of each player the last of each fact counts, and nothing is cha
   ]);
   assertEquals(earlier, before);
   assertEquals(foldPlayerSaves([], []), []);
+});
+
+Deno.test('fold: a save with a new name is told from others', () => {
+  const volume: WaitingPlayerSave = { playerId: 1, volume: 0 };
+  assertEquals(changesName([]), false);
+  assertEquals(changesName([volume, { playerId: 2, crossfadeMs: 0 }]), false);
+  assertEquals(changesName([volume, { playerId: 2, name: 'Attic' }]), true);
 });
 
 Deno.test('fold: only the place which counts is waited for', async () => {
@@ -62,7 +70,7 @@ Deno.test('fold: storing once what was folded in any grouping equals storing one
           const row: Row = { playerId: 1 + Math.floor(random() * 3) };
           if (random() < .4) row.volume = n;
           if (random() < .4) row.commandedAtMs = n;
-          if (random() < .3) row.name = `${n}`;
+          if (random() < .3) row.crossfadeMs = n;
           if (random() < .3) row.queue = { items: [], nextId: 1, version: n };
           return row;
         }),

@@ -3,7 +3,11 @@ import { assert, assertEquals, assertRejects } from '@std/assert';
 import { createPersistence, type Persistence } from '../src/persistence.ts';
 import { engineForTesting } from '../src/store/engine.ts';
 import { openStore, type Store } from '../src/store/index.ts';
-import { contents, killAfterEveryStatement } from './helpers/kills.ts';
+import {
+  contents,
+  copyDatabase,
+  killAfterEveryStatement,
+} from './helpers/kills.ts';
 import {
   createPublisher,
   newHousehold,
@@ -266,6 +270,97 @@ Deno.test('waiting saves: a deleted or retired player leaves the group, the othe
       50,
     ]);
     assertEquals(persistence.health(), { pendingWrites: 0 });
+  }));
+
+/** Each is allowed, since the one before it has given the name up. Saved in
+ * another order, or only with their last names, two players share one. */
+const RENAMES: Record<string, [number, { volume?: number; name?: string }][]> =
+  {
+    // The held save names the second player first, and so would a fold.
+    'a name which was given up is taken': [
+      [2, { volume: 7 }],
+      [1, { name: 'Attic' }],
+      [2, { name: 'Home' }],
+    ],
+    'two names are swapped by way of a third one': [
+      [1, { volume: 7 }],
+      [2, { name: 'Attic' }],
+      [1, { name: 'Kitchen' }],
+      [2, { name: 'Home' }],
+    ],
+  };
+for (const [what, steps] of Object.entries(RENAMES)) {
+  for (const isFailing of [false, true]) {
+    const when = isFailing ? 'after a failed save' : 'behind a held save';
+    Deno.test(`waiting saves: ${what} ${when}, and everything is stored in order`, () =>
+      household(async ({ dir, persistence, saves, hold, fail, store }) => {
+        await store.openViews();
+        const expected = new Map([
+          [1, { name: 'Home', volume: 50 }],
+          [2, { name: 'Kitchen', volume: 50 }],
+        ]);
+        const done: number[] = [];
+        let published = 0;
+        const publish = (id: number, change: typeof steps[number][1]) => {
+          const n = ++published;
+          Object.assign(expected.get(id)!, change);
+          void persistence.publishedCommands.publish(() => {
+            const engine = persistence.forPlayer(id);
+            if (change.volume) engine.saveVolume!(change.volume);
+            if (change.name) engine.saveName(change.name);
+          }).saved.then(() => done.push(n));
+        };
+        const free = await hold();
+        fail(isFailing);
+        for (const step of steps) publish(...step);
+        free();
+        if (isFailing) {
+          await assertRejects(() => persistence.drain(), Error, 'offline');
+          fail(false);
+        }
+        publish(1, { volume: 11 });
+        publish(2, { volume: 22 });
+        saves.length = 0;
+        await persistence.drain();
+        assertEquals(
+          saves.flatMap((save) =>
+            (save as Changes).players!.flatMap(({ name }) => name ?? [])
+          ),
+          steps.flatMap(([, { name }]) => name ?? []),
+        );
+        assertEquals(done, Array.from({ length: published }, (_, n) => n + 1));
+        assertEquals(persistence.health(), { pendingWrites: 0 });
+        // As after a restart.
+        await copyDatabase(dir, `${dir}/copy`);
+        const again = await openStore(`${dir}/copy`);
+        try {
+          assertEquals(
+            (await again.players.list()).map(({ id, name, volume }) => [
+              id,
+              { name, volume },
+            ]),
+            [...expected],
+          );
+        } finally {
+          await again.close();
+        }
+      }));
+  }
+}
+
+Deno.test('waiting saves: a new name joins nothing, and nothing joins it', () =>
+  household(async ({ persistence, saves, hold }) => {
+    const [home, kitchen] = [1, 2].map((id) => persistence.forPlayer(id));
+    const free = await hold();
+    saves.length = 0;
+    home.saveVolume!(1);
+    kitchen.saveVolume!(2);
+    home.saveName('Attic');
+    home.saveVolume!(3);
+    kitchen.saveVolume!(4);
+    free();
+    await persistence.drain();
+    assertEquals(volumes(saves), ['1,2', 'other', '3,4']);
   }));
 
 Deno.test('waiting saves: closing stores the group which waits and settles every receipt once', () =>

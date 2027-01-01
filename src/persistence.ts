@@ -2,6 +2,7 @@
 // persistence ports. The engine is synchronous, so saves are fire-and-forget,
 // serialized on one tail. Player saves which wait there are folded into one, up
 // to the next save of another kind: a newer queue makes the older ones needless.
+// One with a new name stays by itself.
 // Loads are awaited once at boot. drain() lets tests await the tail before
 // closing and reopening the store.
 import type { Store } from './store/index.ts';
@@ -20,6 +21,7 @@ import type { SpeakerCredentials } from './speaker-credentials.ts';
 import type { QueueSnapshot } from './queue-source.ts';
 import type { PlayerSave } from './store/players.ts';
 import {
+  changesName,
   foldPlayerSaves,
   settlePlayerSaves,
   type WaitingPlayerSave,
@@ -274,6 +276,7 @@ export function createPersistence(
     players?: WaitingPlayerSave[],
     receipt = admit(),
   ) => {
+    if (players && changesName(players)) players = undefined;
     const group: SaveGroup = {
       batches: [{ target, saved: receipt.resolve }],
       save: write,

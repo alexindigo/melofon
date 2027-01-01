@@ -1817,9 +1817,10 @@ give `internal_error`.
 Successful live player controls, volume, speaker membership and linking answers
 mean that the change is published, not that its save has been attempted or
 completed. Whole changes save in order. Those of players which have to wait are
-saved together, and only the last state counts; a failed save is retained and
-retried, and `/_/health` reports the failure until it is saved. Configuration
-operations keep their existing save and refusal behavior.
+saved together, and only the last state counts. A new name is saved by itself.
+A failed save is retained and retried, and `/_/health` reports the failure until
+it is saved. Configuration operations keep their existing save and refusal
+behavior.
 
 Pause, Stop and membership-induced pauses finish adopting the native source
 cutoff before answering. Player detail reads join the same position receipt;

@@ -7,6 +7,13 @@ export type WaitingPlayerSave = Omit<PlayerSave, 'state'> & {
   state?: Promise<NonNullable<PlayerSave['state']>>;
 };
 
+/** Names are unique, and who gives one up frees it for others at once. Stored
+ * is only what was published in this order, each by itself: with the last name
+ * of each alone, two players could share one on the way. */
+export function changesName(rows: readonly WaitingPlayerSave[]): boolean {
+  return rows.some(({ name }) => name !== undefined);
+}
+
 /** What the database holds after `earlier` and then `later`: of each player the
  * last of each fact. No state in between is needed, since a queue always comes
  * with its state, and a state alone belongs to the queue before it. */

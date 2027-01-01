@@ -32,6 +32,8 @@ export const newHousehold = (): Household => ({
   1: newPlayer('Home', 50),
   2: newPlayer('Kitchen', 50),
 });
+/** So few that they are taken again and again, also in another spelling. */
+const NAMES = ['Home', 'home', 'Kitchen', 'KITCHEN', 'Attic'];
 export const text = (household: Household) => JSON.stringify(household);
 
 /** The same, read from the tables. */
@@ -83,6 +85,8 @@ export function createPublisher(persistence: Persistence, seed: number) {
   const engines = { 1: persistence.forPlayer(1), 2: persistence.forPlayer(2) };
   let nextId = 1;
   let step = 0;
+  /** One publication changes one name, as someone who renames a player. */
+  let isRenamed = false;
   function change(id: 1 | 2) {
     const player = household[id], engine = engines[id];
     switch (below(6)) {
@@ -95,10 +99,14 @@ export function createPublisher(persistence: Persistence, seed: number) {
       case 2:
         player.commandedAtMs = 1000 + step;
         return engine.saveCommand!(player.commandedAtMs);
-      case 3:
-        // A name is free for another player only once its loss is saved.
-        player.name = `Player ${id} ${step}`;
+      case 3: {
+        if (isRenamed) break;
+        isRenamed = true;
+        const other = household[id === 1 ? 2 : 1].name.toLowerCase();
+        const free = NAMES.filter((name) => name.toLowerCase() !== other);
+        player.name = free[below(free.length)];
         return engine.saveName(player.name);
+      }
     }
     const isQueue = below(3) > 0;
     if (isQueue) {
@@ -151,6 +159,7 @@ export function createPublisher(persistence: Persistence, seed: number) {
   return {
     publish() {
       step++;
+      isRenamed = false;
       const { saved } = persistence.publishedCommands.publish(() => {
         for (const id of below(3) ? [1 + below(2)] : [1, 2]) {
           for (let n = below(3); n >= 0; n--) change(id as 1 | 2);
