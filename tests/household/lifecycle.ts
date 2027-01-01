@@ -76,3 +76,15 @@ export function sessionKey(who: string, status: number, text: string): string {
   }
   return key;
 }
+
+/** A deadline which passed only because the driver itself stood still then:
+ * without that time the answer was not late. It says nothing about the server. */
+export function ownTimeout(
+  error: unknown,
+  tookMs: number,
+  stoodStillMs: number,
+  limitMs: number,
+) {
+  return error instanceof DOMException && error.name === 'TimeoutError' &&
+    tookMs - stoodStillMs < limitMs;
+}

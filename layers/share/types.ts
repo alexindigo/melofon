@@ -46,6 +46,10 @@ export interface ShareContext {
       cover(id: string, options?: { size?: number }): Promise<Response>;
       placeholder(): Response;
     };
-    zip: { archive(entries: { name: string; path: string }[]): Promise<Blob> };
+    zip: {
+      archive(
+        entries: { name: string; path: string; songId?: string }[],
+      ): Promise<Blob>;
+    };
   };
 }

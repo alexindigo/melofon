@@ -1,4 +1,5 @@
 import { assert, assertEquals } from '@std/assert';
+import { rawSql } from '../src/store/testing.ts';
 import { AUTH, decoded, setupH5 } from './h5-helpers.ts';
 
 const target = (container = 'mp3', audioCodec = 'mp3', protocol = 'http') => ({
@@ -484,6 +485,24 @@ Deno.test('H5 transcoding: tampered, cross-media, stale and cross-user params ar
     const path = `${s.dir}/library/landmarks.wav`;
     await Deno.utime(path, new Date(), new Date(Date.now() + 1000));
     assertEquals((await stream(s, d.transcodeParams)).status, 410);
+  } finally {
+    await s.close();
+  }
+});
+
+Deno.test('H5 transcoding: params stay valid when the file of the song gets another name', async () => {
+  const s = await setupH5();
+  try {
+    const { transcodeParams } = (await decision(s, info())).transcodeDecision;
+    const from = `${s.dir}/library/landmarks.wav`;
+    const to = `${s.dir}/library/Other name.wav`;
+    await Deno.rename(from, to);
+    await rawSql(s.store).run(
+      `UPDATE files SET path = '${to}' WHERE path = '${from}'`,
+    );
+    const response = await stream(s, transcodeParams);
+    assertEquals(response.status, 200);
+    assert((await response.arrayBuffer()).byteLength > 1000);
   } finally {
     await s.close();
   }

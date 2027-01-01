@@ -30,6 +30,9 @@ import type { VideoDetails } from '../video.ts';
 import type { LyricsSource } from '../lyrics.ts';
 import type { LocalVersion } from './candidates.ts';
 import type { AlbumInput } from '../albums.ts';
+import { pathKey } from '../naming.ts';
+import { createRenames } from '../song-file.ts';
+import type { Neighbour, PlacedAlbum, PlacedSong } from '../name-plans.ts';
 import { covered, coversLibraries, type ScanCoverage } from '../scan-scope.ts';
 import { type ScanResult, writeScanResult } from './scan.ts';
 import { advanceCatalogRevision, catalogRevision } from './catalog-revision.ts';
@@ -2156,7 +2159,8 @@ export interface DuplicateGroup {
 export interface FileEvent {
   seq: number;
   occurredAtMs: number;
-  kind: 'linked' | 'ambiguous' | 'audio_changed';
+  /** `moved`: Melofon gave the file this name itself. */
+  kind: 'linked' | 'ambiguous' | 'audio_changed' | 'moved';
   fileId: string;
   fingerprint: string | null;
   fromLibraryId: string | null;
@@ -2525,6 +2529,72 @@ function libraries(q: Reads): Promise<LibraryRow[]> {
   );
 }
 
+/** A file which Melofon itself gave another name, relative to the library. */
+export interface MovedCatalogFile {
+  libraryId: string;
+  /** The library's folder when the file moved. */
+  libraryPath: string;
+  /** The song, or the one whose lyrics it holds. Pictures have none. */
+  songId: string | null;
+  kind: 'song' | 'lyrics' | 'picture';
+  from: string;
+  to: string;
+}
+
+/** A song's file as the catalog knows it. */
+export interface KnownFile {
+  id: string;
+  dev: number | null;
+  ino: number | null;
+  size: number | null;
+  mtimeMs: number | null;
+  /** Of its sound, without any tags. */
+  fingerprint: string | null;
+}
+
+/** A place that a song had before it vanished. Scans know a returning file by
+ * its place, but two songs can't share one. */
+const formerPlace = (id: string, path: string) =>
+  `.melofon/former/${id}/${path}`;
+
+/** The song keeps its ID, and with it everything people have attached to it. */
+async function moveSong(
+  q: Queries,
+  { libraryId, libraryPath, songId, from, to }: MovedCatalogFile,
+) {
+  const id = esc(songId!);
+  const root = libraryPath.replace(/\/+$/, '');
+  const others = await q.all<{ id: string; present: boolean }>(
+    `SELECT id, present FROM file_identity
+    WHERE library_id = ? AND rel_path = ? AND id <> ?`,
+    [libraryId, to, songId!],
+  );
+  for (const other of others) {
+    if (other.present) throw new Error('Another song is known at this place');
+    await q.run(
+      `UPDATE file_identity SET rel_path = ${esc(formerPlace(other.id, to))}
+      WHERE id = ${esc(other.id)}`,
+    );
+  }
+  await q.run(`UPDATE file_identity SET rel_path = ${esc(to)}
+    WHERE id = ${id} AND library_id = ${esc(libraryId)}
+      AND rel_path = ${esc(from)}`);
+  await q.run(`UPDATE files SET path = ${esc(`${root}/${to}`)},
+      album_input = json_merge_patch(album_input, ${
+    esc(JSON.stringify({ rel: to }))
+  }::JSON)
+    WHERE id = ${id} AND path = ${esc(`${root}/${from}`)}`);
+  await (await rowSets(q, ['file_events'])).append('file_events', [{
+    kind: 'moved',
+    file_id: songId,
+    from_library_id: libraryId,
+    from_path: from,
+    to_library_id: libraryId,
+    to_path: to,
+    candidates: [],
+  }], { occurred_at: 'now()' });
+}
+
 export function createCatalogStore(
   engine: Engine,
   clientQueues?: Pick<
@@ -2543,6 +2613,7 @@ export function createCatalogStore(
       : playlists();
   }
   let publications = 0;
+  const renames = createRenames();
   /** The pictures after the last write, while the catalog is still the same. */
   let pictures: { revision: string; sources: PictureSources } | undefined;
   /** Runs a catalog write, and leaves its changes to the lookups. */
@@ -2622,14 +2693,18 @@ export function createCatalogStore(
       });
     },
     /** Someone relied on these picture files. A scan which doesn't find them
-     * any more has to tell, also if none has seen them yet. */
+     * any more has to tell, also if none has seen them yet. One may just have
+     * told nothing: then whatever relied on them is looked at once more. */
     async rememberPictures(
       files: readonly { path: string; signature: string }[],
+      relied: Partial<CatalogChanges> = {},
     ): Promise<void> {
       if (!files.length) return;
       await atomic(engine, async (q) => {
         const added = await addPictures(q, files);
-        if (added) pictures = undefined;
+        if (!added) return;
+        pictures = undefined;
+        await lookups?.lookAtIn(q, relied);
       });
     },
     /** The same for songs whose lyrics no scan has seen yet. */
@@ -2639,6 +2714,7 @@ export function createCatalogStore(
         await q.run(
           `UPDATE files SET has_lyrics = true WHERE id IN (${idSet(songIds)})`,
         );
+        await lookups?.lookAtIn(q, { songs: [...songIds] });
         await advanceCatalogRevision(q);
       });
     },
@@ -2844,6 +2920,154 @@ export function createCatalogStore(
           .catch(() => {});
         throw error;
       }
+    },
+    /** Everything that can name the files of a library, as it is shown. */
+    placedAlbums(libraryId: string, albumId?: string): Promise<PlacedAlbum[]> {
+      return engine.exclusive(async (q) => {
+        const rows = await q.all<
+          PlacedSong & {
+            albumId: string;
+            name: string | null;
+            artistName: string | null;
+            artistKind: ArtistKind;
+            year: number | null;
+          }
+        >(
+          `SELECT f.id, i.rel_path AS place, f.title, ar.name AS artist,
+            f.track, f.disc, al.id AS "albumId", al.name,
+            owner.name AS "artistName", al.artist_kind AS "artistKind",
+            max(f.year) OVER (PARTITION BY al.id) AS year
+          FROM files f JOIN file_identity i ON i.id = f.id
+          JOIN albums al ON al.id = f.album_id
+          LEFT JOIN artists ar ON ar.id = f.artist_id
+          LEFT JOIN artists owner ON owner.id = al.album_artist_id
+          WHERE f.library_id = ${esc(libraryId)}${
+            albumId === undefined ? '' : ` AND al.id = ${esc(albumId)}`
+          }
+          ORDER BY lower(owner.name), lower(al.name), al.id,
+            f.disc, f.track, i.rel_path`,
+        );
+        return [...Map.groupBy(rows, (row) => row.albumId)].map(
+          ([id, songs]) => {
+            const { name, artistName, artistKind, year } = songs[0];
+            return {
+              id,
+              name,
+              artistName,
+              artistKind,
+              year,
+              songs: songs.map(({ id, place, title, artist, track, disc }) => ({
+                id,
+                place,
+                title,
+                artist,
+                track,
+                disc,
+              })),
+            };
+          },
+        );
+      });
+    },
+    /** Songs of other albums below the topmost folders of these places, in any
+     * spelling. An empty one stands for the library's own folder. */
+    neighbours(
+      libraryId: string,
+      albumId: string,
+      places: readonly string[],
+    ): Promise<Neighbour[]> {
+      const wanted = new Set(
+        places.map((place) =>
+          pathKey(place.includes('/') ? place.split('/', 1)[0] : '')
+        ),
+      );
+      const top = `CASE WHEN contains(i.rel_path, '/')
+        THEN split_part(i.rel_path, '/', 1) ELSE '' END`;
+      const others = `FROM files f JOIN file_identity i ON i.id = f.id
+        WHERE f.library_id = ${esc(libraryId)}
+          AND f.album_id <> ${esc(albumId)}`;
+      return engine.exclusive(async (q) => {
+        const tops = (await q.all<{ name: string }>(
+          `SELECT DISTINCT ${top} AS name ${others}`,
+        )).filter(({ name }) => wanted.has(pathKey(name)));
+        if (!tops.length) return [];
+        return await q.all<Neighbour>(
+          `SELECT f.album_id AS "albumId", f.id, i.rel_path AS place ${others}
+            AND ${top} IN (${tops.map(({ name }) => esc(name)).join(', ')})
+          ORDER BY i.rel_path`,
+        );
+      });
+    },
+    /** For whoever remembers a path: the name that Melofon gave it since. */
+    renamed: renames.follow,
+    /** The songs which are known at these places of a library, with the file
+     * that the last scan or save saw there. */
+    songsAt(
+      libraryId: string,
+      paths: readonly string[],
+    ): Promise<Map<string, KnownFile>> {
+      if (!paths.length) return Promise.resolve(new Map());
+      return engine.exclusive(async (q) =>
+        new Map(
+          (await q.all<KnownFile & { path: string }>(
+            `SELECT rel_path AS path, id, dev, ino, size,
+              mtime_ms AS "mtimeMs", fingerprint
+            FROM file_identity WHERE present AND library_id = ${esc(libraryId)}
+              AND rel_path IN (${idSet(paths)})`,
+          )).map(({ path, ...file }) => [path, {
+            ...file,
+            dev: num(file.dev),
+            ino: num(file.ino),
+          }]),
+        )
+      );
+    },
+    /** In the slot which records the move, so that both tell the same. Albums
+     * and folders follow with the next scan of these places. */
+    async moveFileIn(q: Queries, file: MovedCatalogFile): Promise<void> {
+      const { libraryId, libraryPath, from, to, kind } = file;
+      const [library] = await q.all<{ path: string }>(
+        'SELECT path FROM libraries WHERE id = ?',
+        [libraryId],
+      );
+      if (library?.path !== libraryPath) throw new LibrarySourcesChanged();
+      if (kind === 'song') {
+        await moveSong(q, file);
+        const root = libraryPath.replace(/\/+$/, '');
+        q.afterCommit(() =>
+          renames.add(file.songId!, `${root}/${from}`, `${root}/${to}`)
+        );
+      }
+      if (kind === 'picture') {
+        await q.run(`DELETE FROM catalog_pictures
+          WHERE library_id = ${esc(libraryId)} AND rel_path = ${esc(to)}`);
+        await q.run(`UPDATE catalog_pictures SET rel_path = ${esc(to)}
+          WHERE library_id = ${esc(libraryId)} AND rel_path = ${esc(from)}`);
+      }
+      await advanceCatalogRevision(q);
+    },
+    /** These songs have other places, and their album is complete again. A scan
+     * finds nothing changed after that, so it is said here. */
+    async lookAtMovedIn(q: Queries, songIds: readonly string[]): Promise<void> {
+      if (!songIds.length) return;
+      const rows = await q.all<
+        { song: string; album: string | null; artist: string | null }
+      >(
+        `WITH moved AS (
+          SELECT f.id, f.album_id, f.artist_id, al.album_artist_id, f.tag_details
+          FROM files f LEFT JOIN albums al ON al.id = f.album_id
+          WHERE f.id IN (${idSet(songIds)}))
+        SELECT DISTINCT id AS song, album_id AS album,
+          unnest([artist_id, album_artist_id]) AS artist FROM moved
+        UNION SELECT id, album_id, json_extract_string(credit, '$.artist.id')
+          FROM moved, UNNEST(json_extract(tag_details, '$.credits[*]'))
+            AS c(credit)`,
+      );
+      await lookups?.lookAtIn(q, {
+        songs: [...new Set(rows.map(({ song }) => song))],
+        albums: [...new Set(rows.flatMap(({ album }) => album ?? []))],
+        artists: [...new Set(rows.flatMap(({ artist }) => artist ?? []))],
+      });
     },
     libraryCount(): Promise<number> {
       return engine.read(async (q) =>

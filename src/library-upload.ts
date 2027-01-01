@@ -373,6 +373,8 @@ export async function createLibraryUpload(options: {
   media: { probe(path: string): Promise<{ hasAudio: boolean }> };
   scan: Pick<ScanService, 'request'>;
   link?: (source: string, destination: string) => Promise<void>;
+  /** By library folder, shared with whoever else makes or removes folders. */
+  turns?: ReturnType<typeof createTurns>;
   deadline?: typeof createDeadline;
   log?: Log;
 }): Promise<LibraryUpload> {
@@ -390,7 +392,7 @@ export async function createLibraryUpload(options: {
   });
   const bodyIdle = createBodyIdle(state, options.deadline);
   const roots = new Map<string, string>();
-  const publication = createTurns();
+  const publication = options.turns ?? createTurns();
   async function uploadLibrary(id: string) {
     const library = (await libraries.list()).find((row) => row.id === id);
     if (!library) {

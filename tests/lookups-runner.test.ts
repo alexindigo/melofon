@@ -15,6 +15,7 @@ import { createArtwork } from '../src/artwork.ts';
 import { albumFacts, factsHash } from '../src/lookups/album-facts.ts';
 import { createLookupRunner } from '../src/lookups/runner.ts';
 import { createLookupNetwork } from '../src/lookups/net.ts';
+import { createTurn } from '../src/turn.ts';
 import { discoverLookups } from '../src/lookups/manifest.ts';
 import { candidateImagePath, imageHash } from '../src/images.ts';
 import { eventually, lookupPlugin } from './helpers/lookup.ts';
@@ -393,7 +394,9 @@ Deno.test('retry-later persists not-before without counting an attempt and then 
   await setup(async ({ store, state, root, scan, start }) => {
     await state.set('lookups.plugin.fixture.settings.behavior', 'retry');
     await pictured(`${root}/Album/song.mp3`);
-    await start();
+    // The time to look at the waiting job is as long as the test needs.
+    const time = queueClock();
+    await start(time.clock);
     await scan.run();
     await eventually(async () =>
       (await rawSql(store).all<{ state: string; last_error: string }>(
@@ -405,7 +408,9 @@ Deno.test('retry-later persists not-before without counting an attempt and then 
     >('SELECT attempts, epoch_ms(not_before) AS not_before, last_error FROM lookup_jobs');
     assertEquals(waiting.attempts, 0);
     assertEquals(waiting.last_error, 'busy');
-    assert(Number(waiting.not_before) > Date.now());
+    assert(Number(waiting.not_before) > time.clock.now());
+    await eventually(() => time.delays().length > 0);
+    time.advance(200);
     await eventually(async () => (await stats(store)).done === 1);
     const [job] = await rawSql(store).all<{ attempts: number }>(
       'SELECT attempts FROM lookup_jobs',
@@ -671,3 +676,113 @@ Deno.test('closing the runner leaves waiting work in the database and no timer',
     assertEquals(time.delays(), []);
   });
 });
+
+Deno.test('a job that changes library files waits while files are being moved', async () => {
+  const dir = await Deno.makeTempDir();
+  const store = await openStore(`${dir}/data`);
+  const writes = createTurn();
+  const moving = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const order: string[] = [];
+  let asked = false;
+  const runner = await createLookupRunner({
+    store,
+    state: createState(store),
+    dataDir: `${dir}/data`,
+    builtin: `${dir}/none`,
+    save: ({ work }) => {
+      asked = true;
+      return writes.run(work);
+    },
+    unify: () => {
+      order.push('saved');
+      return Promise.resolve();
+    },
+  });
+  try {
+    const move = writes.run(async () => {
+      started.resolve();
+      await moving.promise;
+      order.push('moved');
+    });
+    await started.promise;
+    await store.lookups.enqueue([{
+      plugin: 'core.unify',
+      entityType: 'album',
+      entityId: 'album',
+      factsHash: 'proposal',
+      mode: 'all',
+    }]);
+    await eventually(() => asked);
+    assertEquals(order, []);
+    moving.resolve();
+    await move;
+    await eventually(async () =>
+      (await store.lookups.stats('core.unify')).done === 1
+    );
+    assertEquals(order, ['moved', 'saved']);
+  } finally {
+    moving.resolve();
+    await runner.close();
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+for (const isStopped of [false, true]) {
+  Deno.test(
+    `a save that can't begin is ${isStopped ? 'no' : 'a'} failure ${
+      isStopped ? 'when a stop ends it' : 'while the server runs'
+    }, and is kept`,
+    async () => {
+      const dir = await Deno.makeTempDir();
+      const store = await openStore(`${dir}/data`);
+      const asked = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<void>();
+      const failures: string[] = [];
+      const runner = await createLookupRunner({
+        store,
+        state: createState(store),
+        dataDir: `${dir}/data`,
+        builtin: `${dir}/none`,
+        log: {
+          event(id, facts) {
+            if (id === 'lookup_failed') {
+              failures.push(String((facts as { error: unknown }).error));
+            }
+          },
+        },
+        save: () => {
+          asked.resolve();
+          return answer.promise;
+        },
+        unify: () => Promise.resolve(),
+      });
+      try {
+        await store.lookups.enqueue([{
+          plugin: 'core.unify',
+          entityType: 'album',
+          entityId: 'album',
+          factsHash: 'proposal',
+          mode: 'all',
+        }]);
+        await asked.promise;
+        const closing = isStopped ? runner.close() : undefined;
+        answer.reject(new Error('No turn'));
+        await closing;
+        await eventually(async () =>
+          (await store.lookups.stats('core.unify')).waiting === 1
+        );
+        assertEquals(
+          await rawSql(store).all('SELECT state, attempts FROM lookup_jobs'),
+          [{ state: 'waiting', attempts: 0 }],
+        );
+        assertEquals(failures, isStopped ? [] : ['Error: No turn']);
+      } finally {
+        await runner.close();
+        await store.close();
+        await Deno.remove(dir, { recursive: true });
+      }
+    },
+  );
+}

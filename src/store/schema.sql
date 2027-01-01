@@ -473,7 +473,7 @@ CREATE TABLE IF NOT EXISTS file_identity (
   fingerprint VARCHAR,
   pcm_md5 VARCHAR
 );
--- Append-only history. kind is linked, ambiguous or audio_changed.
+-- Append-only history. kind is linked, ambiguous, audio_changed or moved.
 CREATE SEQUENCE IF NOT EXISTS file_event_seq;
 CREATE TABLE IF NOT EXISTS file_events (
   seq BIGINT PRIMARY KEY DEFAULT nextval('file_event_seq'),
@@ -519,7 +519,7 @@ CREATE TABLE IF NOT EXISTS candidates (
   seq BIGINT DEFAULT nextval('candidate_seq'),
   entity_type VARCHAR NOT NULL CHECK (entity_type IN ('album', 'song', 'artist')),
   entity_id VARCHAR NOT NULL,
-  kind VARCHAR NOT NULL CHECK (kind IN ('cover', 'fields', 'lyrics')),
+  kind VARCHAR NOT NULL CHECK (kind IN ('cover', 'fields', 'lyrics', 'path')),
   source VARCHAR NOT NULL,
   confidence VARCHAR CHECK (confidence IN ('strong', 'medium', 'low')),
   state VARCHAR NOT NULL CHECK (state IN ('open', 'accepted', 'rejected', 'edited')),
@@ -544,6 +544,38 @@ CREATE TABLE IF NOT EXISTS save_answers (
 CREATE TABLE IF NOT EXISTS cover_results (
   candidate_id VARCHAR PRIMARY KEY,
   result JSON NOT NULL
+);
+-- Libraries whose files may get tidy names, and the template for them.
+CREATE TABLE IF NOT EXISTS library_naming (
+  library_id VARCHAR PRIMARY KEY,
+  enabled BOOLEAN NOT NULL,
+  template VARCHAR NOT NULL
+);
+-- Albums whose files get other names, with the side on which each file is now.
+-- Kept forever, since an undo has no time limit. Paths are library-relative.
+CREATE SEQUENCE IF NOT EXISTS relocation_seq;
+CREATE TABLE IF NOT EXISTS relocations (
+  id VARCHAR PRIMARY KEY,
+  seq BIGINT DEFAULT nextval('relocation_seq'),
+  album_id VARCHAR NOT NULL,
+  library_id VARCHAR NOT NULL,
+  wanted VARCHAR NOT NULL CHECK (wanted IN ('old', 'new')),
+  target VARCHAR NOT NULL CHECK (target IN ('old', 'new')),
+  state VARCHAR NOT NULL CHECK (state IN ('waiting', 'moving', 'done')),
+  folders JSON NOT NULL,
+  other_access BOOLEAN NOT NULL,
+  problem JSON,
+  changed_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS file_moves (
+  relocation_id VARCHAR NOT NULL,
+  position INTEGER NOT NULL,
+  kind VARCHAR NOT NULL CHECK (kind IN ('song', 'lyrics', 'picture')),
+  song_id VARCHAR,
+  old_path VARCHAR NOT NULL,
+  new_path VARCHAR NOT NULL,
+  side VARCHAR NOT NULL CHECK (side IN ('old', 'new')),
+  PRIMARY KEY (relocation_id, position)
 );
 CREATE SEQUENCE IF NOT EXISTS lookup_job_seq;
 -- Kept public-link facts, independent of scans. Added on existing installs too.

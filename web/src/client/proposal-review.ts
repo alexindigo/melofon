@@ -12,7 +12,8 @@ import {
   tagFixCanApply,
   tagFixChoiceLocked,
 } from './proposal-fields.ts';
-import type { ProposalFilter, ProposalQuery } from './proposal-query.ts';
+import { movesFiles, needsAccess } from './proposal-names.ts';
+import type { ProposalQuery } from './proposal-query.ts';
 import { createSettingsRead, type SettingsPorts } from './settings-resource.ts';
 import { createState } from './state.ts';
 
@@ -35,6 +36,15 @@ export function allProposalsSelected(
 
 export function applyFixesLabel(count: number): string {
   return `Apply ${count} ${count === 1 ? 'fix' : 'fixes'}`;
+}
+
+/** What the button for everything selected does. */
+export function batchLabel(selected: Pick<Proposal, 'kind'>[]): string {
+  const albums = selected.filter(movesFiles).length;
+  if (!albums) return applyFixesLabel(selected.length);
+  return albums === selected.length
+    ? `Move ${albums} ${albums === 1 ? 'album' : 'albums'}`
+    : `Accept ${selected.length}`;
 }
 
 /** No response is not a failure receipt: the server may have committed it. */
@@ -132,12 +142,7 @@ export async function readProposalSong(
  * from the server, so a decision cannot shift the following rows under a user. */
 export function createProposalReview(
   ports: SettingsPorts & {
-    readPage(
-      offset: number,
-      openOnly: boolean,
-      filter: ProposalFilter,
-      signal: AbortSignal,
-    ): Promise<Page>;
+    readPage(query: ProposalQuery, signal: AbortSignal): Promise<Page>;
     readOne(id: string, signal?: AbortSignal): Promise<Proposal>;
     song?(id: string, signal?: AbortSignal): Promise<Song>;
     decide(
@@ -145,9 +150,10 @@ export function createProposalReview(
       decision: 'accept' | 'reject',
       lyrics?: number[],
       fields?: TagField[],
+      otherAccess?: boolean,
     ): Promise<Proposal>;
-    revert(id: string): Promise<Proposal>;
-    acceptBatch(ids: string[]): Promise<ReviewResult[]>;
+    revert(id: string, otherAccess?: boolean): Promise<Proposal>;
+    acceptBatch(ids: string[], otherAccess?: boolean): Promise<ReviewResult[]>;
     focus?(id: string): void;
   },
   query: ProposalQuery,
@@ -161,6 +167,8 @@ export function createProposalReview(
     errors: {} as Record<string, string>,
     readOnly: false,
     readOnlyLibraries: [] as string[],
+    /** The second yes, for folders that can't be like the old ones. */
+    accessAllowed: [] as string[],
   });
   let ids: string[] | undefined;
   const known = new Map<string, Proposal>();
@@ -177,13 +185,9 @@ export function createProposalReview(
         offset: 0,
         limit: 1,
       }
-      : await ports.readPage(
-        query.offset,
-        query.openOnly,
-        query.filter,
-        signal,
-      );
-    ids ??= page.proposals.map((proposal) => proposal.id);
+      : await ports.readPage(query, signal);
+    // An empty page has no rows that new ones could shift.
+    if (!ids?.length) ids = page.proposals.map((proposal) => proposal.id);
     const received = new Map(
       page.proposals.map((proposal) => [proposal.id, proposal]),
     );
@@ -237,8 +241,26 @@ export function createProposalReview(
     return (resource.state.data?.ids ?? []).filter((id) => {
       const proposal = resource.state.data!.rows[id].proposal;
       return !resource.state.data!.rows[id].unavailable && enabled() &&
-        tagFix(proposal) && tagFixCanApply(proposal) &&
-        proposalFields(proposal).length > 0;
+        tagFixCanApply(proposal) &&
+        (movesFiles(proposal) ||
+          tagFix(proposal) && proposalFields(proposal).length > 0);
+    });
+  }
+  /** Of these, the ones that still wait for the second yes. */
+  function accessMissing(ids: string[]): string[] {
+    return ids.filter((id) => {
+      const row = resource.state.data?.rows[id];
+      return row && needsAccess(row.proposal) &&
+        !state.state.accessAllowed.includes(id);
+    });
+  }
+  function allowAccess(ids: string[], allowed: boolean) {
+    if (state.state.busy) return;
+    state.update({
+      accessAllowed: ids.reduce(
+        (all, id) => toggleProposalSelection(all, id, allowed),
+        state.state.accessAllowed,
+      ),
     });
   }
   function select(id: string, checked: boolean) {
@@ -335,7 +357,13 @@ export function createProposalReview(
     }
     ids = undefined;
     known.clear();
-    state.update({ selected: [], excluded: {}, expanded: [], errors: {} });
+    state.update({
+      selected: [],
+      excluded: {},
+      expanded: [],
+      errors: {},
+      accessAllowed: [],
+    });
     await resource.refresh();
   }
   async function run(
@@ -360,10 +388,19 @@ export function createProposalReview(
             proposalFields(rows[id].proposal).length
         )
         : [];
-      for (let index = 0; index < batched.length; index += 200) {
-        results.push(
-          ...await ports.acceptBatch(batched.slice(index, index + 200)),
-        );
+      // The second yes counts for a whole request, so it goes only with those
+      // that somebody gave it to.
+      const allowed = (id: string) => state.state.accessAllowed.includes(id);
+      for (const otherAccess of [false, true]) {
+        const part = batched.filter((id) => allowed(id) === otherAccess);
+        for (let index = 0; index < part.length; index += 200) {
+          results.push(
+            ...await ports.acceptBatch(
+              part.slice(index, index + 200),
+              otherAccess,
+            ),
+          );
+        }
       }
       for (const id of requested.filter((id) => !batched.includes(id))) {
         try {
@@ -374,7 +411,8 @@ export function createProposalReview(
             });
           }
           if (
-            action === 'accept' && !selectedFields(rows[id].proposal).length
+            action === 'accept' && !movesFiles(rows[id].proposal) &&
+            !selectedFields(rows[id].proposal).length
           ) {
             throw new ApiError(400, {
               code: 'invalid_field',
@@ -382,7 +420,7 @@ export function createProposalReview(
             });
           }
           const proposal = action === 'revert'
-            ? await ports.revert(id)
+            ? await ports.revert(id, allowed(id))
             : await ports.decide(
               rows[id].proposal,
               action,
@@ -390,6 +428,7 @@ export function createProposalReview(
               action === 'accept'
                 ? selectedFields(rows[id].proposal)
                 : undefined,
+              action === 'accept' && allowed(id),
             );
           results.push({ id, proposal, error: null });
         } catch (error) {
@@ -415,7 +454,13 @@ export function createProposalReview(
     }
     try {
       if (!current()) return;
-      const result = proposalBatchResults(state.state.selected, results);
+      const result = {
+        ...proposalBatchResults(state.state.selected, results),
+        // A yes was for this request. Undo can make other folders.
+        accessAllowed: state.state.accessAllowed.filter((id) =>
+          !requested.includes(id)
+        ),
+      };
       for (const item of results) {
         if (item.error?.code === 'library_read_only') {
           readOnlyError(new ApiError(409, item.error), [item.id]);
@@ -458,6 +503,8 @@ export function createProposalReview(
     toggleFields,
     selectedFields,
     readOnlyFor,
+    accessMissing,
+    allowAccess,
     nextSuggestionsAvailable,
     loadNext,
     run,

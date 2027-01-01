@@ -9,9 +9,12 @@ import type { ApiResponse } from '../protocol/responses.ts';
 import type { ApiRight, JsonValue, Me, Song } from '../protocol/types.ts';
 import { resolveMediaUrl } from '../protocol/urls.ts';
 import type { ApiOptions } from './api.ts';
-import type { ProposalFilter } from './proposal-query.ts';
 import { createProposalReview } from './proposal-review.ts';
-import type { ProposalQuery } from './proposal-query.ts';
+import {
+  dayRange,
+  type ProposalFilter,
+  type ProposalQuery,
+} from './proposal-query.ts';
 import {
   createSettingsRead,
   requireAdmin,
@@ -32,6 +35,7 @@ function object(value: JsonValue | undefined) {
 
 export function proposalKind(proposal: Pick<Proposal, 'kind' | 'entityType'>) {
   if (proposal.kind === 'lyrics') return 'Lyrics';
+  if (proposal.kind === 'path') return 'File names';
   if (proposal.kind === 'fields') return 'Metadata';
   return proposal.entityType === 'artist' ? 'Artist photo' : 'Cover art';
 }
@@ -135,9 +139,7 @@ export function createAdminProposals(
   }
 
   async function readPage(
-    offset: number,
-    openOnly: boolean,
-    filter: ProposalFilter = 'all',
+    { offset, openOnly, filter, day }: ProposalQuery,
     signal?: AbortSignal,
   ) {
     const params = new URLSearchParams({ offset: String(offset) });
@@ -149,6 +151,13 @@ export function createAdminProposals(
     }
     if (filter === 'lyrics') params.set('kind', 'lyrics');
     if (filter === 'tags' || filter === 'refused') params.set('kind', 'fields');
+    if (filter === 'names') params.set('kind', 'path');
+    const range = day ? dayRange(day) : null;
+    if (range) {
+      params.set('state', 'accepted');
+      params.set('decidedFromMs', String(range.from));
+      params.set('decidedToMs', String(range.to));
+    }
     const { data, url } = await request<
       ApiResponse<'GET /admin/proposals'>
     >(
@@ -167,7 +176,7 @@ export function createAdminProposals(
   ) {
     return createSettingsRead(
       ports,
-      (signal) => readPage(offset, openOnly, filter, signal),
+      (signal) => readPage({ offset, openOnly, filter }, signal),
       (changes) => !!changes.proposals,
     );
   }
@@ -215,6 +224,7 @@ export function createAdminProposals(
     decision: 'accept' | 'reject',
     lyricsEntries?: number[],
     fields?: TagField[],
+    otherAccess = false,
   ) {
     const { data, url } = await request<
       ApiResponse<
@@ -230,28 +240,38 @@ export function createAdminProposals(
           ? { fields }
           : proposal.kind === 'lyrics' && decision === 'accept' && lyricsEntries
           ? { lyricsEntries }
-          : {},
+          : accessBody(otherAccess),
       },
     );
     return resolveProposal(data.proposal, url);
   }
-  async function revert(id: string) {
+  const accessBody = (otherAccess: boolean): Record<string, boolean> =>
+    otherAccess ? { isOtherAccessAllowed: true } : {};
+  async function revert(id: string, otherAccess = false) {
     requireAdmin(ports, proposalsRight(ports.account()), 'tag-fixes');
     const { data, url } = await request<
       ApiResponse<'POST /admin/proposals/{id}/revert'>
     >(
       `${proposalPath(id)}/revert`,
-      { method: 'POST', priority: 'interactive', body: {} },
+      {
+        method: 'POST',
+        priority: 'interactive',
+        body: accessBody(otherAccess),
+      },
     );
     return resolveProposal(data.proposal, url);
   }
-  async function acceptBatch(ids: string[]) {
+  async function acceptBatch(ids: string[], otherAccess = false) {
     requireAdmin(ports, proposalsRight(ports.account()), 'tag-fixes');
     const { data, url } = await request<
       ApiResponse<'POST /admin/proposals/accept'>
     >(
       `${root}/accept`,
-      { method: 'POST', priority: 'interactive', body: { ids } },
+      {
+        method: 'POST',
+        priority: 'interactive',
+        body: { ids, ...accessBody(otherAccess) },
+      },
     );
     return data.results.map((result) => ({
       ...result,

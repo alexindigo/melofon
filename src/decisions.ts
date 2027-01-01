@@ -6,6 +6,7 @@ import {
   CandidateNotFoundError,
   type CandidateWithPublication,
   ProposalAppliedError,
+  ProposalChangedError,
   PublicationPendingError,
 } from './store/candidates.ts';
 import { candidateImagePath, imageContentType } from './images.ts';
@@ -24,6 +25,20 @@ import type { TextField } from './cleanup-rules.ts';
 import type { CoverForecast, ProposalCheck } from './proposal-check.ts';
 import { knownAnswer, savedFile } from './save-check.ts';
 import { fieldsChange, SaveRefusedError } from './tag-refusal.ts';
+import type { MoveQueue } from './move-queue.ts';
+import { RelocationBusyError } from './store/relocations.ts';
+import type { NameDetails } from './name-suggestions.ts';
+
+/** New folders would belong to somebody else than the old ones. */
+export class FolderAccessError extends Error {
+  override name = 'FolderAccessError';
+  readonly code = 'folder_access';
+  constructor() {
+    super(
+      "New folders can't get the owner, group and permissions of the old ones",
+    );
+  }
+}
 
 function isImageUnavailable(error: unknown): boolean {
   return error instanceof Deno.errors.NotFound ||
@@ -37,6 +52,9 @@ export function createDecisions(
     dataDir?: string;
     notify?: Notify;
     check?: Pick<ProposalCheck, 'look'>;
+    moves?: Pick<MoveQueue, 'wake' | 'undo'>;
+    /** A tag fix was put away: names that waited for it can be suggested. */
+    fixDismissed?: () => void;
   } = {},
 ) {
   const log = scopedLog('decisions');
@@ -137,6 +155,26 @@ export function createDecisions(
     if (reason) throw new SaveRefusedError(reason);
   }
 
+  /** The yes to other names. The files move when it is their turn. */
+  async function acceptNames(
+    candidate: Candidate,
+    otherAccess: boolean,
+  ): Promise<CandidateWithPublication> {
+    const names = candidate.details.names as NameDetails;
+    if (names.otherAccess !== null && !otherAccess) {
+      throw new FolderAccessError();
+    }
+    const accepted = await store.candidates.acceptNames(candidate, {
+      id: candidate.id,
+      albumId: candidate.entityId,
+      libraryId: candidate.libraryId!,
+      otherAccess,
+      files: names.files,
+    });
+    options.moves?.wake();
+    return notifyDecision(accepted);
+  }
+
   return {
     get: (id: string) => getProposal(id, store.candidates),
     /** For somebody who is about to decide: also what saving would do. */
@@ -153,7 +191,11 @@ export function createDecisions(
     },
     async accept(
       candidateId: string,
-      selection: { lyricsEntries?: number[]; fields?: TextField[] } = {},
+      selection: {
+        lyricsEntries?: number[];
+        fields?: TextField[];
+        otherAccess?: boolean;
+      } = {},
     ): Promise<CandidateWithPublication> {
       const candidate = await get(candidateId);
       await assertNotRefused(candidate);
@@ -164,6 +206,9 @@ export function createDecisions(
       }
       if (candidate.kind !== 'fields' && 'fields' in selection) {
         throw new TagFixSelectionError();
+      }
+      if (candidate.kind === 'path') {
+        return await acceptNames(candidate, selection.otherAccess ?? false);
       }
       if (candidate.kind === 'fields') {
         if ((await getProposal(candidateId)).publication.state === 'pending') {
@@ -203,7 +248,14 @@ export function createDecisions(
           },
         );
         return notifyDecision(selected);
-      } else await materializeCandidate(store, candidate);
+      } else {
+        // Its album can lie in two folders just now.
+        const albumId = candidate.entityId;
+        if (await store.relocations.isMoving({ albumId })) {
+          throw new RelocationBusyError();
+        }
+        await materializeCandidate(store, candidate);
+      }
       return notifyDecision(await store.candidates.accept(candidateId));
     },
     async reject(candidateId: string): Promise<CandidateWithPublication> {
@@ -221,11 +273,21 @@ export function createDecisions(
       }
       const rejected = await store.candidates.reject(candidateId);
       if (!rejected) throw new CandidateNotFoundError();
+      if (kind === 'fields') options.fixDismissed?.();
       return notifyDecision(rejected);
     },
-    async revert(candidateId: string): Promise<CandidateWithPublication> {
-      if ((await getProposal(candidateId)).publication.state === 'pending') {
+    async revert(
+      candidateId: string,
+      otherAccess = false,
+    ): Promise<CandidateWithPublication> {
+      const proposal = await getProposal(candidateId);
+      if (proposal.publication.state === 'pending') {
         throw new PublicationPendingError();
+      }
+      if (proposal.kind === 'path') {
+        if (proposal.state !== 'accepted') throw new ProposalChangedError();
+        await options.moves?.undo(candidateId, otherAccess);
+        return notifyDecision(await getProposal(candidateId));
       }
       const outcome = await settleFieldPublication(store, candidateId);
       if (outcome === 'pending') throw new PublicationPendingError();

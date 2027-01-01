@@ -1,4 +1,5 @@
 import { invalidField } from './errors.ts';
+import { optionalBoolean } from './input.ts';
 import type * as wire from '#protocol/admin.ts';
 import type { Sent } from '#protocol/compatibility.ts';
 import type { HatContext, Proposal, ProposalFilters } from './types.ts';
@@ -15,9 +16,29 @@ function filterValue<T extends string>(
   return match;
 }
 
+function instantValue(query: URLSearchParams, key: string): number | undefined {
+  const value = query.get(key);
+  if (value === null) return;
+  const instant = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(instant)) {
+    invalidField(key, `${key} must be a time in epoch milliseconds`);
+  }
+  return instant;
+}
+
+/** The second yes, for new folders that would belong to somebody else. */
+export function otherAccess(
+  body: Record<string, unknown>,
+): { otherAccess?: boolean } {
+  const allowed = optionalBoolean(body, 'isOtherAccessAllowed');
+  return allowed === undefined ? {} : { otherAccess: allowed };
+}
+
 export function proposalFilters(query: URLSearchParams): ProposalFilters {
   const entityId = query.get('entityId') ?? undefined;
   if (entityId === '') invalidField('entityId', 'Invalid entityId');
+  const decidedFromMs = instantValue(query, 'decidedFromMs');
+  const decidedToMs = instantValue(query, 'decidedToMs');
   return {
     state: filterValue(query, 'state', [
       'open',
@@ -25,10 +46,12 @@ export function proposalFilters(query: URLSearchParams): ProposalFilters {
       'rejected',
       'edited',
     ]),
-    kind: filterValue(query, 'kind', ['cover', 'fields', 'lyrics']),
+    kind: filterValue(query, 'kind', ['cover', 'fields', 'lyrics', 'path']),
     entityType: filterValue(query, 'entityType', ['album', 'song', 'artist']),
     entityId,
     ...(filterValue(query, 'refused', ['true']) ? { refused: true } : {}),
+    ...(decidedFromMs === undefined ? {} : { decidedFromMs }),
+    ...(decidedToMs === undefined ? {} : { decidedToMs }),
   };
 }
 

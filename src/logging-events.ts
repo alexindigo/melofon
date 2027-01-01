@@ -95,6 +95,9 @@ export interface EventFacts {
   lookup_plugin_log: { plugin: string; payload: unknown };
   lookup_failed: { plugin: string } & ErrorFacts;
   lyrics_cleanup_failed: { path: string } & ErrorFacts;
+  relocation_failed: { relocation?: string } & ErrorFacts;
+  file_put_back: { path: string };
+  naming_failed: ErrorFacts;
   podcast_failed: ErrorFacts;
   artwork_facts_failed: { sourceHash?: string } & ErrorFacts;
   proposal_image_probe_failed: { proposalId: string } & ErrorFacts;
@@ -137,6 +140,18 @@ export interface EventFacts {
   };
   source_exhausted: { entry: number; reason: string; attempts: number };
   successor_unavailable: { entry: number; reason: string };
+  song_waiting: {
+    player: number;
+    song: string;
+    waitingFor: 'open' | 'read' | 'first_sound';
+    waitMs: number;
+  };
+  song_wait_over: {
+    player: number;
+    song: string;
+    outcome: 'started' | 'failed';
+    waitMs: number;
+  };
   state_listener_failed: ErrorFacts;
   notify_listener_failed: ErrorFacts;
   output_listener_failed: ErrorFacts;
@@ -399,6 +414,24 @@ export const events: Record<EventId, EventDefinition> = {
     'Could not remove lyrics staging file after publication',
     'path error',
   ),
+  relocation_failed: definition(
+    'relocate',
+    'error',
+    'Could not move the files of an album',
+    'relocation error',
+  ),
+  naming_failed: definition(
+    'relocate',
+    'error',
+    'Could not look for tidy file names',
+    'error',
+  ),
+  file_put_back: definition(
+    'relocate',
+    'warn',
+    'Another program changed a file while it was moved',
+    'path',
+  ),
   podcast_failed: definition(
     'podcasts',
     'error',
@@ -555,6 +588,18 @@ export const events: Record<EventId, EventDefinition> = {
     'warn',
     'Playback stopped: the next source could not be prepared',
     'entry reason',
+  ),
+  song_waiting: definition(
+    'playback',
+    'warn',
+    'A song which is due cannot start yet',
+    'player song waitingFor waitMs',
+  ),
+  song_wait_over: definition(
+    'playback',
+    'notice',
+    'The wait for a song is over',
+    'player song outcome waitMs',
   ),
   state_listener_failed: definition(
     'state',

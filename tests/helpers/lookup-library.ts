@@ -3,6 +3,7 @@
 import { createLibraries } from '../../src/libraries.ts';
 import { createLookupRunner } from '../../src/lookups/runner.ts';
 import type { QueueClock } from '../../src/lookups/queue.ts';
+import type { Log } from '../../src/logging.ts';
 import { createNotify } from '../../src/notify.ts';
 import { scanLibrary } from '../../src/scan.ts';
 import { createState } from '../../src/state.ts';
@@ -97,7 +98,7 @@ export async function lookupLibrary() {
     },
     source: (id = 'fixture', overrides?: Record<string, unknown>) =>
       lookupPlugin(`${dir}/lookups`, CODE, id, sourceManifest(overrides)),
-    async start(clock?: QueueClock) {
+    async start(clock?: QueueClock, log?: Log) {
       await runner?.close();
       runner = await createLookupRunner({
         store,
@@ -106,6 +107,7 @@ export async function lookupLibrary() {
         builtin: `${dir}/lookups`,
         notify,
         clock,
+        log,
       });
       return runner;
     },

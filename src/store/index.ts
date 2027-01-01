@@ -16,8 +16,10 @@ import { createPlaybackStore } from './playback.ts';
 import { createPlayersStore } from './players.ts';
 import { createSpeakersStore } from './speakers.ts';
 import { createCatalogStore } from './catalog.ts';
-import { createCandidatesStore } from './candidates.ts';
+import { createCandidatesStore, decideNamesIn } from './candidates.ts';
+import { createNamingStore } from './naming.ts';
 import { createSavesStore } from './saves.ts';
+import { createRelocationsStore } from './relocations.ts';
 import { createLookupsStore } from './lookups.ts';
 import { createReferenceStore } from './reference.ts';
 import { createReferenceMatcherStore } from './reference-matcher.ts';
@@ -58,6 +60,8 @@ export interface Store {
   catalog: ReturnType<typeof createCatalogStore>;
   candidates: ReturnType<typeof createCandidatesStore>;
   saves: ReturnType<typeof createSavesStore>;
+  relocations: ReturnType<typeof createRelocationsStore>;
+  naming: ReturnType<typeof createNamingStore>;
   lookups: ReturnType<typeof createLookupsStore>;
   reference: ReturnType<typeof createReferenceStore>;
   referenceMatcher: ReturnType<typeof createReferenceMatcherStore>;
@@ -109,13 +113,20 @@ export async function openStore(
     speakers,
     catalog: {
       ...catalog,
-      rememberPictures: inTurn(
-        artworkLooks.lookAtUnseenPictures,
-        catalog.rememberPictures,
-      ),
+      async rememberPictures(files, relied) {
+        await artworkLooks.lookAtUnseenPictures(files);
+        await catalog.rememberPictures(files, relied);
+      },
     },
     candidates: createCandidatesStore(engine, lookups),
     saves: createSavesStore(engine),
+    relocations: createRelocationsStore(engine, {
+      moveFileIn: catalog.moveFileIn,
+      lookAtMovedIn: catalog.lookAtMovedIn,
+      releaseSavesIn: lookups.releaseSavesIn,
+      decideNamesIn,
+    }),
+    naming: createNamingStore(engine),
     lookups,
     reference: createReferenceStore(engine),
     referenceMatcher: createReferenceMatcherStore(engine),

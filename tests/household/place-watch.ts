@@ -6,6 +6,7 @@ export type PlacePlayer = {
   id: string;
   episode: string | null;
   positionMs: number;
+  durationMs?: number;
   state: string;
 };
 export type PlaceReading = {
@@ -35,6 +36,13 @@ export function placeSetupFault(args: string[]): string | undefined {
   }
 }
 
+/** An episode counts as played a little before its end, but only the end is
+ * saved with its full length, give or take the rounding. */
+export function heardToEnd(place: Place, durationMs: number | undefined) {
+  return place.isPlayed && durationMs !== undefined &&
+    place.positionMs >= durationMs - 1;
+}
+
 export function createPlaceWatch() {
   const counts = Object.fromEntries(
     ['nobody', 'restart', 'pause'].map((
@@ -45,6 +53,11 @@ export function createPlaceWatch() {
   const touched = new Set<string>();
   const resets = new Set<string>();
   const pauses = new Set<string>();
+  /** Players which a person has started or moved since they were last seen. */
+  const moved = new Set<string>();
+  /** Players on which a person hears again what the saved place is already
+   * past. It stays there until the first save of the new hearing. */
+  const again = new Map<string, { heard: string; place: Place }>();
   let departed = new Set<string>();
   let browserPerson = '';
   const actions: PlaceAction[] = [];
@@ -66,7 +79,39 @@ export function createPlaceWatch() {
         owners.set(a.player, a.person);
       }
       if (a.kind === 'pause') pauses.add(a.player);
+      if (a.kind === 'start' || a.kind === 'reset') moved.add(a.player);
     }
+  }
+  function followAgain(now: PlaceReading) {
+    for (const { id, episode, positionMs, durationMs } of now.players) {
+      const owner = owners.get(id);
+      const place = owner && episode ? now.places[owner]?.[episode] : undefined;
+      const prior = previous?.players.find((p) => p.id === id);
+      const started = moved.delete(id);
+      const heard = place ? key(owner!, episode!) : '';
+      const old = again.get(id);
+      if (
+        old && (old.heard !== heard ||
+          old.place.positionMs !== place!.positionMs ||
+          old.place.isPlayed !== place!.isPlayed)
+      ) again.delete(id);
+      if (!place || positionMs >= place.positionMs) continue;
+      // Its turn has come once more, after another one or right after its end.
+      const repeated = prior?.episode !== episode
+        ? place.isPlayed
+        : positionMs < prior.positionMs && heardToEnd(place, durationMs);
+      if (started || repeated) again.set(id, { heard, place });
+    }
+  }
+  /** What a restart has to keep: the saved place, or how far a person was who
+   * hears the episode again. */
+  function kept(person: string, episode: string, before: Place) {
+    return Math.min(
+      before.positionMs,
+      ...(previous?.players ?? []).filter(({ id }) =>
+        again.get(id)?.heard === key(person, episode)
+      ).map(({ positionMs }) => positionMs),
+    );
   }
   function read(now: PlaceReading, ambiguous = false) {
     const findings: {
@@ -156,7 +201,7 @@ export function createPlaceWatch() {
             episode,
             before,
             after,
-            after.positionMs < before.positionMs - tolerance ||
+            after.positionMs < kept(person, episode, before) - tolerance ||
               (!playing &&
                 (after.positionMs > before.positionMs ||
                   after.isPlayed !== before.isPlayed)),
@@ -213,6 +258,7 @@ export function createPlaceWatch() {
     // observed transition into the next interval, never a time-based lease.
     for (const place of departing) touched.add(place);
     departed = departing;
+    followAgain(now);
     previous = now;
     actions.length = 0;
     resets.clear();

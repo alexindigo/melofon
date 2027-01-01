@@ -13,6 +13,9 @@ function requestSignal(request: Request, signal: AbortSignal): Request {
   });
 }
 
+/** The client has gone. Deno would report an aborted body as an error. */
+const forNobody = () => new Response(null, { status: 499 });
+
 /** Headers are delivered independently of the admitted handler/body lifetime. */
 export function createHttpRequests(
   handler: (request: Request, info?: unknown) => Response | Promise<Response>,
@@ -33,7 +36,11 @@ export function createHttpRequests(
           response.resolve(result);
         } else {
           const body = ownResponseBody(result.body, undefined, signal);
-          response.resolve(new Response(body.stream, result));
+          response.resolve(
+            request.signal.aborted
+              ? forNobody()
+              : new Response(body.stream, result),
+          );
           try {
             await body.settled;
           } catch (error) {
@@ -44,7 +51,10 @@ export function createHttpRequests(
           }
         }
       } catch (error) {
-        response.reject(error);
+        const isAbort = request.signal.aborted &&
+          error === request.signal.reason;
+        if (isAbort) response.resolve(forNobody());
+        else response.reject(error);
       } finally {
         await completed;
       }

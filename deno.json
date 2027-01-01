@@ -1,6 +1,6 @@
 {
   "name": "melofon",
-  "version": "0.5.11",
+  "version": "0.5.12",
   "description": "Household music server: library + HTTP streamer + speaker control",
   "license": "AGPL-3.0-or-later",
   "exports": "./main.ts",
@@ -11,7 +11,7 @@
   },
   "tasks": {
     "build:web": "deno task --config web/deno.json --cwd web build",
-    "check": "deno fmt --check && deno lint && deno check main.ts src/*.ts core/health/get.ts tests/*.ts \"layers/**/*.ts\"",
+    "check": "deno fmt --check && deno lint && deno check --v8-flags=--max-old-space-size=1536 main.ts src/*.ts core/health/get.ts tests/*.ts \"layers/**/*.ts\"",
     "fmt": "deno fmt",
     "dev": "deno run --env --allow-net --allow-env --allow-read --allow-write --allow-ffi --allow-sys --node-modules-dir=auto --watch main.ts",
     "start": "deno --env --allow-net --allow-env --allow-read --allow-write --allow-ffi --allow-sys --node-modules-dir=auto main.ts",

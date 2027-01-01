@@ -4,6 +4,7 @@ import {
   actionProblem,
   closeHousehold,
   expectedRefusal,
+  ownTimeout,
   restartReadFailure,
   sessionKey,
 } from './household/lifecycle.ts';
@@ -108,4 +109,18 @@ Deno.test('household: a sign-in without a usable key fails, it does not go on wi
       `Sign-in of friend gave no key: ${status}`,
     );
   }
+});
+
+Deno.test('household: a deadline which passed while the driver stood still is its own', () => {
+  const late = new DOMException('Signal timed out.', 'TimeoutError');
+  // The session of 2026-12-31: 15.8 s, all of them on the disk of the driver.
+  assertEquals(ownTimeout(late, 15_830, 15_830, 5000), true);
+  assertEquals(ownTimeout(late, 7000, 2500, 5000), true);
+  // Without the standstill the answer would have been late as well.
+  assertEquals(ownTimeout(late, 5010, 0, 5000), false);
+  assertEquals(ownTimeout(late, 9000, 3000, 5000), false);
+  assertEquals(
+    ownTimeout(new TypeError('refused'), 15_830, 15_830, 5000),
+    false,
+  );
 });

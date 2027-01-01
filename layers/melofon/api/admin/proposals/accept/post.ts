@@ -4,18 +4,26 @@ import type { HatContext, HatRequest } from '#melofon/types.ts';
 import { browseQuery } from '#melofon/browse.ts';
 import { core } from '#melofon/errors.ts';
 import { fields } from '#melofon/input.ts';
-import { proposalIds, proposalPayload } from '#melofon/proposals.ts';
+import {
+  otherAccess,
+  proposalIds,
+  proposalPayload,
+} from '#melofon/proposals.ts';
 
 export default async function acceptProposals(
   request: HatRequest,
   context: HatContext,
 ) {
   browseQuery(request);
-  const ids = proposalIds(fields(context, ['ids']));
+  const body = fields(context, ['ids', 'isOtherAccessAllowed']);
+  const ids = proposalIds(body);
+  const allowed = otherAccess(body);
   const results: SentResponse<'POST /admin/proposals/accept'>['results'] = [];
   for (const id of ids) {
     try {
-      const proposal = await core(() => context.app.decisions.accept(id, {}));
+      const proposal = await core(() =>
+        context.app.decisions.accept(id, allowed)
+      );
       results.push({
         id,
         proposal: await proposalPayload(proposal, context, ''),

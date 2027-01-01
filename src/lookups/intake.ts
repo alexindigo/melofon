@@ -160,6 +160,7 @@ export function createLookupIntake(options: {
           path,
           signature: await pictureSignature(path),
         }))),
+        { [`${type}s`]: ids.filter((id) => !missing.has(id)) },
       );
       return [...missing];
     }

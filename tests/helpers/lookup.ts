@@ -65,3 +65,20 @@ export async function eventually(
     throw new Error('Timed out waiting for lookup outcome', { cause: error });
   }
 }
+
+/** A server has one scanner. Before a test scans the same store beside it, that
+ * one has to be done, or both add the same songs. */
+export function scansEnded(
+  read: () => Promise<{
+    scan: {
+      isScanning: boolean;
+      queued: unknown;
+      lastScanEndedAtMs: number | null;
+    };
+  }>,
+): Promise<void> {
+  return eventually(async () => {
+    const { scan } = await read();
+    return !scan.isScanning && !scan.queued && scan.lastScanEndedAtMs !== null;
+  });
+}

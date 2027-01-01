@@ -27,13 +27,14 @@ export function attachment(name: string): string {
   return `${fallback}; filename*=UTF-8''${utf8}`;
 }
 
-export function archiveEntries(songs: Pick<SongRow, 'path'>[]) {
+export function archiveEntries(songs: Pick<SongRow, 'id' | 'path'>[]) {
   const width = String(songs.length).length;
   return songs.map((song, index) => ({
     name: `${String(index + 1).padStart(Math.max(2, width), '0')} - ${
       downloadName(posix.basename(song.path))
     }`,
     path: song.path,
+    songId: song.id,
   }));
 }
 

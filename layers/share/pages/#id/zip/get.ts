@@ -13,6 +13,7 @@ export default async (request: ShareRequest, context: ShareContext) => {
       cleanName(track.path.split('/').pop() ?? track.fileName)
     }`,
     path: track.path,
+    songId: track.id,
   })));
   return secured(
     new Response(blob, {

@@ -6,6 +6,21 @@ export interface Operation {
   readonly settled: Promise<void>;
 }
 
+/** Whether this is the stop itself. Whatever else breaks after it is a failure. */
+export function isStop(error: unknown, signal?: AbortSignal): boolean {
+  return signal?.aborted === true && error === signal.reason;
+}
+
+/** Somebody asked for work after the end. */
+export class OperationsClosed extends Error {}
+
+/** Whether a service said no only because it closes: it takes nothing new, or
+ * ended what it had taken. */
+export function isClosing(error: unknown): boolean {
+  return error instanceof OperationsClosed ||
+    error instanceof DOMException && error.name === 'AbortError';
+}
+
 /** Own work at its entry point, before it can suspend. Domain scheduling,
  * failure handling and cancellation policy remain with the owning service. */
 export function createOperationScope(name: string) {
@@ -30,7 +45,7 @@ export function createOperationScope(name: string) {
     immediate = false,
   ): T | Promise<T> {
     if (closing) {
-      const error = new Error(`${name} is closed`);
+      const error = new OperationsClosed(`${name} is closed`);
       if (immediate) throw error;
       return Promise.reject(error);
     }

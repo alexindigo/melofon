@@ -14,7 +14,7 @@ import {
   cleanupBrowserFixture,
 } from './helpers/browser.ts';
 import { waitForBrowser } from './helpers/browser-wait.ts';
-import { eventually } from './helpers/lookup.ts';
+import { eventually, scansEnded } from './helpers/lookup.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { tagged } from './helpers/tagged.ts';
 
@@ -391,6 +391,7 @@ for (
       await request('admin/settings', 'PATCH', {
         changes: [{ key: 'lookups.maxAttempts', value: 1 }],
       });
+      await scansEnded(() => request('admin/scans/current'));
       await createLibraries(store).add('Generated review music', source);
       await scanLibrary(store);
       const proposals =
@@ -812,6 +813,7 @@ for (
                 TPE1: 'Fixture Artist',
               });
             }
+            await scansEnded(() => request('admin/scans/current'));
             await scanLibrary(store);
             const remaining = await request(
               'admin/proposals?kind=fields&state=open&limit=200',

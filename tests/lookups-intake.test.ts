@@ -937,3 +937,197 @@ lookupTest(
     assertEquals(await listed(f), ANN.length);
   },
 );
+
+/** What a pass does between knowing what is missing and storing its jobs. */
+type Step = 'rememberLyrics' | 'rememberPictures';
+/** Looks at two songs which are new, and lets `meanwhile` happen right before
+ * or after the first time the pass has files to remember, or has none. */
+async function duringPass(
+  f: LookupLibrary,
+  [when, step, some]: ['before' | 'after', Step, boolean],
+  prepare: () => Promise<unknown>,
+  meanwhile: () => Promise<unknown>,
+) {
+  await f.source();
+  const runner = await f.start();
+  await runner.afterScan();
+  for (const track of [1, 2]) await f.song(`Ann/Anns/Ann ${track}.mp3`);
+  await f.scan('full');
+  await prepare();
+  const { catalog } = f.store;
+  const remember = catalog[step] as (...args: unknown[]) => Promise<void>;
+  let did = false;
+  const once = async (files: unknown) => {
+    if (did || (files as unknown[]).length > 0 !== some) return;
+    did = true;
+    await meanwhile();
+  };
+  Object.assign(catalog, {
+    async [step](...args: unknown[]) {
+      if (when === 'before') await once(args[0]);
+      await remember(...args);
+      if (when === 'after') await once(args[0]);
+    },
+  });
+  try {
+    await runner.afterScan();
+    await f.answered();
+  } finally {
+    Object.assign(catalog, { [step]: remember });
+  }
+  assert(did);
+}
+
+lookupTest(
+  'a song which gets lyrics and a new title during a pass is not asked about with that title',
+  async (f) => {
+    await duringPass(
+      f,
+      ['after', 'rememberLyrics', false],
+      () => Promise.resolve(),
+      async () => {
+        await f.write('Ann/Anns/Ann 1.lrc', '[00:01.00]Words');
+        for (const track of [1, 2]) {
+          await f.song(`Ann/Anns/Ann ${track}.mp3`, { TIT2: `New ${track}` });
+        }
+        await f.scan('quick');
+      },
+    );
+    const titles = (await rawSql(f.store).all<{ title: string }>(
+      `SELECT DISTINCT f.title FROM lookup_jobs j
+      JOIN files f ON f.id = j.entity_id ORDER BY f.title`,
+    )).map(({ title }) => title);
+    // The other one still has none.
+    assertEquals(titles, ['New 2']);
+  },
+);
+
+lookupTest(
+  'lyrics, a cover and a photo which no scan has seen and which go during a pass are missing at once',
+  async (f) => {
+    for (
+      const [step, file] of [
+        ['rememberLyrics', 'Ann/Anns/Ann 1.lrc'],
+        ['rememberPictures', 'Ann/Anns/cover.jpg'],
+        ['rememberPictures', 'Ann/artist.jpg'],
+      ] as const
+    ) {
+      await f.forget();
+      await duringPass(
+        f,
+        ['before', step, true],
+        () => f.write(file, '[00:01.00]Words'),
+        async () => {
+          await f.remove(file);
+          // It has never known this file, so nothing has changed for it.
+          await f.scan('quick');
+        },
+      );
+      // No other scan helps out.
+      assertEquals(await f.asked(), ANN, file);
+    }
+  },
+);
+
+/** Calls `each` before every look at the list of what is waiting, with the
+ * number of looks so far. A pass without an end fails. */
+function everyRound(
+  f: LookupLibrary,
+  each: (round: number, type: string) => Promise<unknown>,
+) {
+  const { lookups } = f.store;
+  const { looks } = lookups;
+  const seen = { rounds: 0 };
+  lookups.looks = async (type, limit) => {
+    assert(++seen.rounds < 100, 'the pass goes round and round');
+    await each(seen.rounds, type);
+    return await looks(type, limit);
+  };
+  return seen;
+}
+/** Every job ever stored: what it asked, and how often the source was called. */
+const everyJob = async (f: LookupLibrary) =>
+  (await rawSql(f.store).all<{ job: string }>(
+    `SELECT entity_type || ' ' || attempts AS job FROM lookup_jobs ORDER BY job`,
+  )).map(({ job }) => job);
+const ONCE = ['album 1', 'artist 1', 'song 1'];
+
+for (const what of ['come and go', 'change'] as const) {
+  lookupTest(
+    `a pass ends though new files ${what} during every round, and the source is asked once`,
+    async (f) => {
+      await f.source();
+      const runner = await f.start();
+      await runner.afterScan();
+      await f.song('Ann/Anns/Ann 1.mp3');
+      await f.scan('full');
+      const files = [
+        'Ann/Anns/Ann 1.lrc',
+        'Ann/Anns/cover.jpg',
+        'Ann/artist.jpg',
+      ];
+      let isChanging = true;
+      const seen = everyRound(f, async (round) => {
+        for (const file of files) {
+          if (isChanging && (round % 2 || what === 'change')) {
+            await f.write(file, '[00:01.00]Words');
+          } else await f.remove(file).catch(() => {});
+        }
+      });
+      // Also after further scans.
+      for (let n = 0; n < 4; n++) {
+        seen.rounds = 0;
+        await runner.afterScan();
+        // For each kind one round, one more because of a new file, and an empty
+        // one. Then a second pass, since that was announced, with nothing to do.
+        assert(seen.rounds <= 12, `${seen.rounds} rounds`);
+        await f.scan('quick');
+      }
+      isChanging = false;
+      seen.rounds = 0;
+      await runner.afterScan();
+      await f.scanned('quick');
+      assertEquals(await everyJob(f), ONCE);
+    },
+  );
+}
+
+lookupTest(
+  'an item which is marked again in every round is asked about once, as soon as that stops',
+  async (f) => {
+    await f.source();
+    // Its answer is stored with the song, which marks that once more.
+    await f.state.set('lookups.plugin.fixture.settings.finding', 'Ann 1');
+    const runner = await f.start();
+    await runner.afterScan();
+    await f.song('Ann/Anns/Ann 1.mp3');
+    await f.scan('full');
+    const { finishLooks } = f.store.lookups;
+    const marks = { album: 0, artist: 0, song: 0 };
+    const tables = { album: 'albums', artist: 'artists', song: 'files' };
+    f.store.lookups.finishLooks = async (batch, jobs, unwritable) => {
+      const type = batch.type as keyof typeof marks;
+      const isMarked = marks[type] < 10;
+      if (isMarked) {
+        marks[type]++;
+        await rawSql(f.store).run(`INSERT INTO lookup_looks
+          (entity_type, entity_id, plugin, scanned)
+          SELECT '${type}', id, '', false FROM ${tables[type]}`);
+      }
+      await finishLooks(batch, jobs, unwritable);
+      const asked = (await everyJob(f)).some((job) => job.startsWith(type));
+      assertEquals(asked, !isMarked);
+    };
+    const seen = everyRound(f, () => Promise.resolve());
+    await runner.afterScan();
+    // One round for each mark, the one which counts, and an empty one. If the
+    // answer comes early, one more for its mark and another pass.
+    assertEquals(marks, { album: 10, artist: 10, song: 10 });
+    assert(seen.rounds <= 3 * 12 + 5, `${seen.rounds} rounds`);
+    await f.answered();
+    // Neither the answer nor another pass asks anything again.
+    for (let n = 0; n < 3; n++) await runner.afterScan();
+    await f.answered();
+    assertEquals(await everyJob(f), ONCE);
+  },
+);

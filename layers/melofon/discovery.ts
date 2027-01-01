@@ -28,6 +28,7 @@ export const apiIdentity = {
     'queue-play-entry',
     'podcast-progress',
     'queue-episodes',
+    'file-names',
   ],
 } satisfies { version: 1; features: ApiFeature[] };
 
