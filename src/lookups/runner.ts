@@ -551,7 +551,11 @@ export async function createLookupRunner(options: {
   async function saveFor(job: LookupJob) {
     const candidate = await store.candidates.byId(job.factsHash);
     await save({
-      libraryId: candidate?.libraryId ?? null,
+      libraryId: candidate?.entityType === 'artist'
+        ? async () =>
+          (await store.catalog.artistFolder(candidate.entityId))?.libraryId ??
+            null
+        : candidate?.libraryId ?? null,
       albumId: candidate?.entityType === 'album' ? candidate.entityId : null,
       work: () => execute(undefined, job),
       refused: () => putBack(job, FILES_MOVING, MOVING_RETRY_MS),

@@ -237,27 +237,47 @@ Deno.test('a scan that the shutdown ends while it finishes a move is no failure'
     await goesOn(t);
   }));
 
-Deno.test('a closed scan service that is asked during the shutdown fails no scan', () =>
-  stopping(async (t) => {
-    await interrupt(t.store, t.plan);
-    const held = gate();
-    const files = t.start().files;
-    const scan = createScan(t.store, createMedia(), {
-      log: { event: (id) => void t.logged.push(id) },
-      relocations: files.relocations,
-    });
-    files.follow({
-      ...scan,
-      async request(input) {
-        await held.pass();
-        await scan.request(input);
-      },
-    });
-    await scan.request({ mode: 'full' });
-    await close(scan, held);
-    assertEquals(t.logged, []);
-    await goesOn(t);
-  }));
+for (const asked of ['after it closed', 'while it closes', 'broken'] as const) {
+  Deno.test(`a scan that finished a move asks for another during the shutdown: ${asked}`, () =>
+    stopping(async (t) => {
+      await interrupt(t.store, t.plan);
+      const held = gate();
+      const files = t.start().files;
+      // The database answers the one scan until the other is asked for.
+      let isAsked = false;
+      const { catalog } = t.store;
+      const scan = createScan(
+        {
+          ...t.store,
+          catalog: {
+            ...catalog,
+            async listLibraries() {
+              if (isAsked) await held.pass();
+              if (isAsked && asked === 'broken') throw new Error('broken');
+              return await catalog.listLibraries();
+            },
+          },
+        },
+        createMedia(),
+        {
+          log: { event: (id) => void t.logged.push(id) },
+          relocations: files.relocations,
+        },
+      );
+      files.follow({
+        ...scan,
+        async request(input) {
+          if (asked === 'after it closed') await held.pass();
+          else isAsked = true;
+          await scan.request(input);
+        },
+      });
+      await scan.request({ mode: 'full' });
+      await close(scan, held);
+      assertEquals(t.logged, asked === 'broken' ? ['scan_failed'] : []);
+      await goesOn(t);
+    }));
+}
 
 for (const breaks of [true, false]) {
   Deno.test(`a look for names that ${breaks ? 'breaks during' : 'only ends with'} the shutdown is ${breaks ? 'a' : 'no'} failure`, () =>

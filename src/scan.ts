@@ -67,7 +67,7 @@ import type {
 import type { LibraryFilter } from './store/catalog-sql.ts';
 import { LibraryError } from './library-errors.ts';
 import { createGoneCheck } from './gone-files.ts';
-import { createOperationScope } from './operations.ts';
+import { createOperationScope, isStop } from './operations.ts';
 import type { Relocations } from './relocate.ts';
 import { createTurn, type Turn } from './turn.ts';
 import {
@@ -1269,7 +1269,7 @@ export function createScan(
   /** A scan which the shutdown ends is no failure: each start scans again. What
    * breaks meanwhile for another reason is one. */
   const logFailure = (error: unknown) => {
-    if (stop.signal.aborted && error === stop.signal.reason) return;
+    if (isStop(error, stop.signal)) return;
     log.event('scan_failed', { error });
   };
   const enqueue = (request: QueuedScan) => {

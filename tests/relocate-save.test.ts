@@ -8,7 +8,7 @@ import type { Log } from '../src/logging.ts';
 import { createLookupRunner } from '../src/lookups/runner.ts';
 import { createMedia } from '../src/media.ts';
 import { createNotify } from '../src/notify.ts';
-import type { RelocationStep } from '../src/relocate.ts';
+import type { LibrarySave, RelocationStep } from '../src/relocate.ts';
 import { scanLibrary } from '../src/scan.ts';
 import { createState } from '../src/state.ts';
 import { openStore, type Store } from '../src/store/index.ts';
@@ -132,7 +132,7 @@ Deno.test('nothing is saved where files still have two names, and everything els
     ...failing,
   });
   const saved: string[] = [];
-  const save = async (libraryId: string | null, name: string) => {
+  const save = async (libraryId: LibrarySave['libraryId'], name: string) => {
     let isRefused = false;
     await files.save({
       libraryId,
@@ -149,12 +149,21 @@ Deno.test('nothing is saved where files still have two names, and everything els
     assertEquals((await engine.move('plan'))!.state, 'moving');
     assertEquals(await save(plan.libraryId, 'between'), true);
     await save('another library', 'elsewhere');
-    await save(null, 'an artist');
+    await save(null, 'nothing in a library');
+    const photoIn = (id: string) => () => Promise.resolve(id);
+    assertEquals(await save(photoIn(plan.libraryId), 'photo'), true);
+    await save(photoIn('another library'), 'photo elsewhere');
     broken = false;
     // The save itself brings the move to its end.
     await save(plan.libraryId, 'after');
     assertEquals(await store.relocations.unfinished(), []);
-    assertEquals(saved, ['before', 'elsewhere', 'an artist', 'after']);
+    assertEquals(saved, [
+      'before',
+      'elsewhere',
+      'nothing in a library',
+      'photo elsewhere',
+      'after',
+    ]);
   } finally {
     await files.moves.close();
     await files.names.close();
@@ -276,6 +285,28 @@ async function stuckLibrary(
       await decisions.accept(cover.id);
       return cover.id;
     },
+    /** Somebody accepts a photo for the artist of this library. */
+    async photo(library: { id: string }): Promise<string> {
+      const image = (await writeCandidateImage({ path: dir }, PNG, 'png'))!;
+      const [{ id }] = await rawSql(store).all<{ id: string }>(
+        `SELECT album_artist_id AS id FROM albums WHERE id = '${
+          albums[library.id]
+        }'`,
+      );
+      const [photo] = await store.candidates.addCandidates([{
+        entityType: 'artist',
+        entityId: id,
+        kind: 'cover',
+        source: 'fixture',
+        confidence: 'strong',
+        imageHash: image.hash,
+        imageExt: image.ext,
+        libraryId: null,
+        origin: 'fixture',
+      }]);
+      await decisions.accept(photo.id);
+      return photo.id;
+    },
     /** Nobody else writes until the returned function is called. */
     async holdSaves(): Promise<() => Promise<void>> {
       const held = Promise.withResolvers<void>();
@@ -357,6 +388,39 @@ Deno.test('a refused save waits with its reason, holds up nobody, and goes on wh
       ),
       ['Mira/Tide (2011)/cover.png'],
     );
+  } finally {
+    broken = false;
+    await t.close();
+  }
+});
+
+Deno.test("an artist's photo waits only for the library which has their folder", async () => {
+  let broken = true;
+  const t = await stuckLibrary({
+    stuck: (step) => broken ? failingDisk(step) : Promise.resolve(),
+  });
+  try {
+    await t.stick();
+    const waiting = await t.photo(t.first.library);
+    await eventually(async () =>
+      (await t.publication(waiting)).error?.code === 'files_moving'
+    );
+    const photos = async () =>
+      Object.keys((await tree(t.root)).files).filter((path) =>
+        path.endsWith('/artist.png')
+      );
+    assertEquals(await photos(), []);
+    await t.isSaved(await t.photo(t.second.library));
+    assertEquals(
+      (await tree(t.other)).files['Nika/artist.png'] !== undefined,
+      true,
+    );
+    broken = false;
+    t.repair();
+    t.files.moves.wake();
+    await t.isSaved(waiting);
+    // The album went back, and the artist's folder with it.
+    assertEquals(await photos(), ['Inbox/artist.png']);
   } finally {
     broken = false;
     await t.close();

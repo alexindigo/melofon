@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertRejects, assertThrows } from '@std/assert';
 import {
   createOperationScope,
+  isClosing,
   isStop,
   type Operation,
 } from '../src/operations.ts';
@@ -132,4 +133,17 @@ Deno.test('only the reason of a stop is the stop', () => {
   );
   assertEquals(isStop(new Error('broken'), abort.signal), false);
   assertEquals(isStop(undefined, undefined), false);
+});
+
+Deno.test('a service that closes is told from one that breaks', async () => {
+  const scope = createOperationScope('Test');
+  const taken = scope.run(async ({ signal }) => {
+    await Promise.resolve();
+    signal.throwIfAborted();
+  }).catch((error) => error);
+  await scope.close();
+  assertEquals(isClosing(await taken), true);
+  const refused = await scope.run(() => {}).catch((error) => error);
+  assertEquals([refused.message, isClosing(refused)], ['Test is closed', true]);
+  assertEquals(isClosing(new Error('broken')), false);
 });

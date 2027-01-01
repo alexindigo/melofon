@@ -573,6 +573,35 @@ libraryTest(
 );
 
 libraryTest(
+  'a cover that came after the move goes back to the album, not to its artist',
+  async ({ root, store, plan }) => {
+    await write(`${root}/Inbox/artist.jpg`, 'artist');
+    await Deno.remove(`${root}/Inbox/in/cover.jpg`);
+    const engine = engineFor(store);
+    await engine.add({
+      ...plan,
+      files: [...plan.files.filter(({ kind }) => kind !== 'picture'), {
+        kind: 'picture',
+        songId: null,
+        old: 'Inbox/artist.jpg',
+        new: 'Mira/artist.jpg',
+      }],
+    });
+    assertEquals(outcome(await engine.move('plan')), ['done', 'new', null]);
+    await write(`${root}/${newFolder}/cover.jpg`, 'new cover');
+    await engine.addUndo('plan');
+    assertEquals(outcome(await engine.move('plan')), ['done', 'old', null]);
+    assertEquals(Object.keys((await tree(root)).files).sort(), [
+      'Inbox/artist.jpg',
+      'Inbox/in/a.lrc',
+      'Inbox/in/a.mp3',
+      'Inbox/in/b.mp3',
+      'Inbox/in/cover.jpg',
+    ]);
+  },
+);
+
+libraryTest(
   'undo is refused when a song is another file now',
   async ({ root, store, plan }) => {
     const engine = engineFor(store);

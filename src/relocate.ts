@@ -2,7 +2,7 @@
 // Each file gets its new name first, then the catalog follows, then the old
 // name goes. Whatever stops this in between, every file has a name that the
 // catalog knows, and the next start or scan goes on from the stored rows.
-import { dirname, extname, join, relative } from 'node:path';
+import { basename, dirname, extname, join, relative } from 'node:path';
 import {
   accessOf,
   addName,
@@ -24,13 +24,13 @@ import {
   twinOf,
   writable,
 } from './file-names.ts';
-import { isCoverFile } from './images.ts';
+import { isArtistFile, isCoverFile } from './images.ts';
 import { inLibrary, PathOutsideLibraryError } from './libraries.ts';
 import { type Log, scopedLog } from './logging.ts';
 import { lyricsSidecars } from './lyrics.ts';
 import type { Media } from './media.ts';
 import { pathKey } from './naming.ts';
-import { isStop } from './operations.ts';
+import { isClosing, isStop } from './operations.ts';
 import type { KnownFile } from './store/catalog.ts';
 import type { Store } from './store/index.ts';
 import {
@@ -56,8 +56,9 @@ class Blocked extends Error {
 
 /** A save into files of a library. */
 export interface LibrarySave {
-  /** None for what can be in any library. */
-  libraryId: string | null;
+  /** None for what is in no library. What a move can change is found out when
+   * its turn has come. */
+  libraryId: string | null | (() => Promise<string | null>);
   /** Only for what belongs to a whole album. */
   albumId: string | null;
   work(): Promise<void>;
@@ -634,7 +635,11 @@ export function createRelocations(options: {
     }
     // Only a folder which the move had made belongs to this album for certain.
     const made = new Set(folders.new.map(({ path }) => path));
-    const pictures = files.find(({ kind }) => kind === 'picture') ?? songs[0];
+    // The artist's picture lies above the album.
+    const pictures =
+      files.find(({ kind, old }) =>
+        kind === 'picture' && !isArtistFile(basename(old))
+      ) ?? songs[0];
     for (const folder of new Set(songs.map((song) => dirname(song.new)))) {
       if (!made.has(folder) || !await look(join(root, folder))) continue;
       for await (const entry of Deno.readDir(join(root, folder))) {
@@ -673,8 +678,8 @@ export function createRelocations(options: {
       try {
         await options.moved?.(libraryId, [...folders]);
       } catch (error) {
-        // Who scans may have closed by now, and the next start scans anyway.
-        signal?.throwIfAborted();
+        // Who scans closes as well, and the next start scans anyway.
+        if (isClosing(error)) signal?.throwIfAborted();
         throw error;
       }
     }
@@ -786,7 +791,10 @@ export function createRelocations(options: {
     ): Promise<void> {
       return options.writes.run(async () => {
         const unclear = await finishInterrupted();
-        const mustWait = unclear.some((row) => row.libraryId === libraryId) ||
+        const library = typeof libraryId === 'function'
+          ? await libraryId()
+          : libraryId;
+        const mustWait = unclear.some((row) => row.libraryId === library) ||
           albumId !== null &&
             await store.relocations.isMoving({ albumId });
         await (mustWait ? refused() : work());

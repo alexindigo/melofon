@@ -58,7 +58,7 @@ export function createTidyFiles(options: {
     async save(save: LibrarySave): Promise<void> {
       const { libraryId } = save;
       const isDone = await writes.run(async () => {
-        const where = libraryId === null ? null : { libraryId };
+        const where = typeof libraryId === 'string' ? { libraryId } : null;
         if (await store.relocations.isMoving(where)) return false;
         await save.work();
         return true;
