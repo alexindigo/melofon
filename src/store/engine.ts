@@ -100,10 +100,20 @@ function writesStore(sql: string): boolean {
 const WRITE_AFTER_WITH =
   /\b(INSERT\s+INTO|DELETE\s+FROM|MERGE\s+INTO|UPDATE\s+\S+(\s+AS)?(\s+\w+)?\s+SET)\b/i;
 
+/** Without what is quoted, since a text or name can say anything. A quote
+ * within it is written twice, which looks like two of them side by side. */
+function withoutQuoted(sql: string): string {
+  return sql.replace(
+    /'[^']*'|"[^"]*"/g,
+    (found) => found[0] === "'" ? "''" : 'name',
+  );
+}
+
 /** Told by its first word. Whatever is unknown counts as a write. */
 export function onlyReads(sql: string): boolean {
   const verb = /^\s*(\w+)/.exec(sql)?.[1].toUpperCase();
-  return verb === 'SELECT' || (verb === 'WITH' && !WRITE_AFTER_WITH.test(sql));
+  return verb === 'SELECT' ||
+    (verb === 'WITH' && !WRITE_AFTER_WITH.test(withoutQuoted(sql)));
 }
 
 function refuseWrite(sql: string): void {

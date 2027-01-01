@@ -10,6 +10,7 @@ import {
   type CatalogSnapshot,
   createCatalogStore,
 } from '../src/store/catalog.ts';
+import type { Engine } from '../src/store/engine.ts';
 import { openStore } from '../src/store/index.ts';
 import { createLibraries } from '../src/libraries.ts';
 import { createLibrary } from '../src/library.ts';
@@ -93,6 +94,56 @@ function snapshot(): CatalogSnapshot {
     retainedIds: [],
   };
 }
+
+Deno.test('a search within a library finds names which read like a write, also past a held one', async () => {
+  let engine!: Engine;
+  const t = await domainFixture((opened) =>
+    createCatalogStore(engine = opened)
+  );
+  try {
+    await t.domain.addLibrary({ id: 'lib', name: 'Music', path: '/music' });
+    for (
+      const name of [
+        'Insert into',
+        'Delete from',
+        'Update x set',
+        "Don't delete from it",
+      ]
+    ) {
+      const given = snapshot();
+      given.albums[0].name =
+        given.artists[0].name =
+        given.files[0].title =
+          name;
+      await t.domain.replaceCatalog({ ...given, retainedIds: ['song'] });
+      const search = async () => {
+        const found = await t.domain.search3(name.toLowerCase(), {
+          artistCount: 10,
+          artistOffset: 0,
+          albumCount: 10,
+          albumOffset: 0,
+          songCount: 10,
+          songOffset: 0,
+          folderId: 'lib',
+        });
+        return [found.artists, found.albums, found.songs].map((rows) =>
+          rows.length
+        );
+      };
+      assertEquals(await search(), [1, 1, 1], name);
+      const free = Promise.withResolvers<void>();
+      const slot = engine.exclusive(() => free.promise);
+      try {
+        assertEquals(await search(), [1, 1, 1], name);
+      } finally {
+        free.resolve();
+        await slot;
+      }
+    }
+  } finally {
+    await t.close();
+  }
+});
 
 Deno.test('store.catalog revision upgrades existing catalogs, persists across reopen and differs between databases', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'melofon-revision-upgrade-' });

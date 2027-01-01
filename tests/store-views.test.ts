@@ -155,6 +155,10 @@ Deno.test('views: a statement only reads if its text says so', () => {
       '\n  select * FROM number',
       'WITH n AS (SELECT 1) SELECT * FROM n',
       "WITH n AS (SELECT 1) SELECT * FROM n WHERE action = 'delete'",
+      "WITH n AS (SELECT 1) SELECT * FROM n WHERE a = 'insert into'",
+      "WITH n AS (SELECT 1) SELECT 'it''s', 'don''t delete from it'",
+      'WITH n AS (SELECT 1) SELECT 1 AS "delete from ""x"" y"',
+      `WITH n AS (SELECT '"', 'update x set', '"') SELECT 1`,
     ]
   ) assert(onlyReads(sql), sql);
   for (
@@ -166,6 +170,9 @@ Deno.test('views: a statement only reads if its text says so', () => {
       'WITH n AS (SELECT 1) INSERT INTO number SELECT * FROM n',
       'WITH n AS (SELECT 1) UPDATE number AS x SET value = 1',
       'with n AS (SELECT 1) delete\n from number',
+      "WITH n AS (SELECT 'it''s') DELETE FROM number WHERE a = 'it''s'",
+      `WITH n AS (SELECT '"') INSERT INTO number SELECT '"'`,
+      'WITH n AS (SELECT 1) UPDATE "my number" AS "x" SET value = 1',
     ]
   ) assert(!onlyReads(sql), sql);
 });
