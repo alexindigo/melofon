@@ -728,3 +728,61 @@ Deno.test('a job that changes library files waits while files are being moved', 
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+for (const isStopped of [false, true]) {
+  Deno.test(
+    `a save that can't begin is ${isStopped ? 'no' : 'a'} failure ${
+      isStopped ? 'when a stop ends it' : 'while the server runs'
+    }, and is kept`,
+    async () => {
+      const dir = await Deno.makeTempDir();
+      const store = await openStore(`${dir}/data`);
+      const asked = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<void>();
+      const failures: string[] = [];
+      const runner = await createLookupRunner({
+        store,
+        state: createState(store),
+        dataDir: `${dir}/data`,
+        builtin: `${dir}/none`,
+        log: {
+          event(id, facts) {
+            if (id === 'lookup_failed') {
+              failures.push(String((facts as { error: unknown }).error));
+            }
+          },
+        },
+        save: () => {
+          asked.resolve();
+          return answer.promise;
+        },
+        unify: () => Promise.resolve(),
+      });
+      try {
+        await store.lookups.enqueue([{
+          plugin: 'core.unify',
+          entityType: 'album',
+          entityId: 'album',
+          factsHash: 'proposal',
+          mode: 'all',
+        }]);
+        await asked.promise;
+        const closing = isStopped ? runner.close() : undefined;
+        answer.reject(new Error('No turn'));
+        await closing;
+        await eventually(async () =>
+          (await store.lookups.stats('core.unify')).waiting === 1
+        );
+        assertEquals(
+          await rawSql(store).all('SELECT state, attempts FROM lookup_jobs'),
+          [{ state: 'waiting', attempts: 0 }],
+        );
+        assertEquals(failures, isStopped ? [] : ['Error: No turn']);
+      } finally {
+        await runner.close();
+        await store.close();
+        await Deno.remove(dir, { recursive: true });
+      }
+    },
+  );
+}

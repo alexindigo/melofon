@@ -676,6 +676,7 @@ async function startServerRuntime(
     listens,
     notify,
     setupMode,
+    stopping: releases.stopping,
   });
 
   await reports.startReportExpiry(state);

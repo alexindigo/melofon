@@ -43,6 +43,7 @@ import {
   ActionFailure,
   actionProblem,
   expectedRefusal,
+  ownTimeout,
   restartReadFailure,
   sessionKey,
 } from './lifecycle.ts';
@@ -106,15 +107,44 @@ function write(kind: string, facts: Record<string, unknown> = {}) {
     placeWatch?.action({ person: 'admin', kind: 'unknown' });
   }
   const line = JSON.stringify({ at: new Date().toISOString(), kind, ...facts });
+  const started = Date.now();
   trace.writeSync(new TextEncoder().encode(line + '\n'));
+  slowestWriteMs = Math.max(slowestWriteMs, Date.now() - started);
 }
 const standstills = createStandstills();
+/** The driver's own disk, as it sees it: its trace, written synchronously. */
+let slowestWriteMs = 0;
+let driverTimeouts = 0;
 /** The driver runs again: name the time during which it did not. */
 function awake() {
   const now = Date.now(), gap = standstills.seen(now);
-  if (gap) write('driver-standstill', { ...gap, lastedMs: gap.to - gap.from });
+  const ownWriteMs = slowestWriteMs;
+  slowestWriteMs = 0;
+  if (gap) {
+    write('driver-standstill', {
+      ...gap,
+      lastedMs: gap.to - gap.from,
+      ownWriteMs,
+    });
+  }
   return now;
 }
+/** Whether only the driver was late. Then it says so, and accuses nobody. */
+function stoodStill(
+  error: unknown,
+  started: number,
+  limitMs: number,
+  during: string,
+) {
+  const tookMs = awake() - started;
+  const stoodStillMs = standstills.within(started, started + tookMs);
+  if (!ownTimeout(error, tookMs, stoodStillMs, limitMs)) return false;
+  driverTimeouts++;
+  write('driver-stood-still', { during, tookMs, stoodStillMs });
+  return true;
+}
+const ownFailure = (error: unknown) =>
+  error instanceof ActionFailure && error.code === 'driver_stood_still';
 setInterval(awake, 250);
 const problems = new Map<string, number>();
 let serious: string | undefined;
@@ -449,6 +479,9 @@ async function api<T = Record<string, unknown>>(
         (restarting || restartAtRead !== restartVersion),
     );
     if (classified !== error) throw classified;
+    if (stoodStill(error, started, 60_000, `${method} ${path}`)) {
+      throw new ActionFailure(0, 'driver_stood_still', true, error);
+    }
     if (!(error instanceof ActionFailure) && !restarting && server) {
       problem('no-answer', {
         method,
@@ -935,6 +968,13 @@ const podcasts = withPodcasts
       const p = await details(players[0]);
       const episode = p.current.episode.id;
       const path = `${directory}/place-fault`;
+      const applied = () =>
+        Deno.readTextFile(`${path}.applied`).then(JSON.parse, () => null);
+      const alarmed = () =>
+        untilPlace(
+          () => !faultCheck!.missing().length,
+          () => `no alarm: ${faultCheck!.missing().join(', ')}`,
+        );
       if (placeFault === 'historical') {
         await command(players[0], 'pause', 'quiet');
         await command(players[0], 'next', 'play');
@@ -944,27 +984,38 @@ const podcasts = withPodcasts
           'the departure was not read',
         );
       }
-      faultCheck = createFaultCheck(placeFault, episode);
-      await publishJson(path, {
-        mode: placeFault,
-        user: users.find((u: Json) => u.username === 'admin').id,
-        episode,
-        player: players[0],
-        key,
-        other: users.find((u: Json) => u.username === 'friend').id,
-      });
-      write('fault-armed', { fault: placeFault, episode });
+      const arm = async () => {
+        faultCheck = createFaultCheck(placeFault, episode);
+        await publishJson(path, {
+          mode: placeFault,
+          user: users.find((u: Json) => u.username === 'admin').id,
+          episode,
+          player: players[0],
+          key,
+          other: users.find((u: Json) => u.username === 'friend').id,
+        });
+        write('fault-armed', { fault: placeFault, episode });
+      };
+      if (placeFault === 'again') {
+        // First as it should be, which has to stay silent; then a step back.
+        for (const fault of [false, true]) {
+          await hearAgain(players[0], p);
+          if (fault) await arm();
+          // Without the comparison, which waits for three seconds.
+          await restart('SIGTERM', false);
+          write('heard-again-restarted', { fault });
+        }
+        await untilPlace(applied, 'no save was changed');
+        write('fault-applied', { ...await applied(), key: undefined });
+        return await alarmed();
+      }
+      await arm();
       if (placeFault !== 'historical') {
         await command(players[0], 'pause', 'quiet');
       }
-      const applied = () =>
-        Deno.readTextFile(`${path}.applied`).then(JSON.parse, () => null);
       await untilPlace(applied, 'no save was changed');
       write('fault-applied', { ...await applied(), key: undefined });
-      await untilPlace(
-        () => !faultCheck!.missing().length,
-        () => `no alarm: ${faultCheck!.missing().join(', ')}`,
-      );
+      await alarmed();
       if (placeFault !== 'historical') {
         await command(players[0], 'play', 'play');
       } else {
@@ -977,6 +1028,27 @@ const podcasts = withPodcasts
   })
   : undefined;
 
+/** Hears this episode to its end, starts it again and stays for some seconds.
+ * The old place has to be there still: a save can come at any of them, and then
+ * the episode is heard once more. */
+async function hearAgain(player: string, heard: Json) {
+  const isPlayed = async () => {
+    const path = `/podcast-episodes/${heard.current.episode.id}`;
+    return (await api<Json>('GET', path)).episode.progress?.isPlayed === true;
+  };
+  const { entryId } = heard.current;
+  for (let left = 6; left; left--) {
+    await command(player, 'play', 'play', { entryId });
+    await command(player, 'seek', 'play', {
+      positionMs: heard.durationMs - 3000,
+    });
+    await untilPlace(isPlayed, 'the episode was not heard to its end');
+    await command(player, 'play', 'play', { entryId });
+    await pause(4000);
+    if (await isPlayed()) return;
+  }
+  throw new Error(`Place qualification ${placeFault}: always saved too soon`);
+}
 /** Waits while places are read once a second. */
 async function untilPlace(
   reached: () => unknown,
@@ -1258,6 +1330,25 @@ if (only.length) {
 }
 
 // --- Watching ------------------------------------------------------------
+async function readPlace(person: string, token: string, id: string) {
+  const started = Date.now();
+  try {
+    const response = await fetch(`${base}/api/v1/podcast-episodes/${id}`, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) {
+      throw new Error(`Place read ${person}: ${response.status}`);
+    }
+    const { episode } = await response.json();
+    return episode.progress ?? { positionMs: 0, isPlayed: false };
+  } catch (error) {
+    if (stoodStill(error, started, 5000, 'place-read')) {
+      throw new ActionFailure(0, 'driver_stood_still', true, error);
+    }
+    throw error;
+  }
+}
 async function readPlaces(allowRestart = false) {
   if (
     !placeWatch || !key || (restarting && !allowRestart) ||
@@ -1271,19 +1362,7 @@ async function readPlaces(allowRestart = false) {
   for (const [person, token] of [['admin', key], ['friend', friendKey]]) {
     now.places[person] = {};
     for (const row of rows) {
-      const response = await fetch(
-        `${base}/api/v1/podcast-episodes/${row.id}`,
-        {
-          headers: { authorization: `Bearer ${token}` },
-          signal: AbortSignal.timeout(5000),
-        },
-      );
-      if (!response.ok) {
-        throw new Error(`Place read ${person}: ${response.status}`);
-      }
-      const { episode } = await response.json();
-      now.places[person][row.id] = episode.progress ??
-        { positionMs: 0, isPlayed: false };
+      now.places[person][row.id] = await readPlace(person, token, row.id);
     }
   }
   for (const id of players) {
@@ -1305,7 +1384,7 @@ async function readPlaces(allowRestart = false) {
 async function pollPlaces(allowRestart = false) {
   if (placePending) return placePending;
   placePending = readPlaces(allowRestart).catch((error) => {
-    if (!restarting && !expectExit && serverReady) {
+    if (!restarting && !expectExit && serverReady && !ownFailure(error)) {
       problem('driver-place-read', { error: String(error) });
     }
   }).finally(() => placePending = undefined);
@@ -1833,10 +1912,12 @@ async function pause(ms: number) {
     try {
       await observe();
     } catch (error) {
-      problem('driver-observation-error', {
-        error: String(error),
-        stack: error instanceof Error ? error.stack : undefined,
-      });
+      if (!ownFailure(error)) {
+        problem('driver-observation-error', {
+          error: String(error),
+          stack: error instanceof Error ? error.stack : undefined,
+        });
+      }
     }
     if (serious) throw new Error(`Serious household finding: ${serious}`);
     await sleep(Math.min(1000, Math.max(0, end - Date.now())));
@@ -2051,7 +2132,7 @@ try {
     requestedMinutes: minutes,
     actions: count,
     hostStalledMs: probe.stalledMs,
-    driverStandstills: standstills.summary(),
+    driverStandstills: { ...standstills.summary(), timeouts: driverTimeouts },
     positionReadings: positionCounts,
     problems: Object.fromEntries(problems),
     growthPerHour: growth.length ? growth : 'not measured',

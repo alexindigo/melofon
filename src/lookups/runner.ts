@@ -172,6 +172,11 @@ export async function createLookupRunner(options: {
   const reportFailure = (error: unknown) => {
     if (!closed) log.event('lookup_failed', { plugin: 'runner', error });
   };
+  /** A plugin whose work a stop or its settings took back has not failed. */
+  const pluginFailed = (plugin: string, error: unknown) => {
+    if (closed || error instanceof LookupRevoked) return;
+    log.event('lookup_failed', { plugin, error });
+  };
   const look = () => {
     if (started) void intake.look().catch(reportFailure);
   };
@@ -197,9 +202,7 @@ export async function createLookupRunner(options: {
     applied.set(host, { enabled, hosts: granted, settings });
     await host.configure(enabled, granted, settings);
     if (enabled && !closed && revisions.get(host) === revision) {
-      void host.start().catch((error) =>
-        log.event('lookup_failed', { plugin: manifest.id, error })
-      );
+      void host.start().catch((error) => pluginFailed(manifest.id, error));
     }
   };
   const scheduleConfiguration = (host: LookupHost) => {
@@ -292,7 +295,7 @@ export async function createLookupRunner(options: {
       await (host ? execute(host, job) : saveFor(job));
     } catch (error) {
       if (owed.has(job.plugin)) throw error;
-      log.event('lookup_failed', { plugin: job.plugin, error });
+      pluginFailed(job.plugin, error);
       await putBack(job, String(error), RETRY_MS);
     }
   }
@@ -467,7 +470,7 @@ export async function createLookupRunner(options: {
       }
       await settle(job, { state: 'done' });
     } catch (error) {
-      log.event('lookup_failed', { plugin: job.plugin, error });
+      pluginFailed(job.plugin, error);
       const disabled = closed || error instanceof LookupRevoked ||
         (host !== undefined &&
           await state.getTyped(`lookups.plugin.${host.plugin.id}.enabled`) ===
