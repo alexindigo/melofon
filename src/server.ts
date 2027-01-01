@@ -648,6 +648,7 @@ async function startServerRuntime(
       undefined,
       createFileSource(library, podcasts),
       authentication.sessions,
+      store.catalog,
     ),
     zip: createZip(store.catalog),
     ownResponseBody,

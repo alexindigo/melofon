@@ -8,6 +8,7 @@ import { createState, type State } from './state.ts';
 import { imageHash, libraryImagesWritable } from './images.ts';
 import { acquire, isCancelled, isReadFailure } from './acquisition.ts';
 import { lyricsMetadata } from './lyrics-metadata.ts';
+import { openSong } from './song-file.ts';
 import {
   parseLyricsEntries,
   parseLyricsEntry,
@@ -857,7 +858,12 @@ export function createLyrics(
     shown,
     async bySongId(id: string, vocalLayers = false): Promise<LyricsEntry[]> {
       const path = await store.catalog.songPath(id);
-      return path === null ? [] : await selected(id, path, vocalLayers);
+      if (path === null) return [];
+      // None beside a file which has just moved does not mean that it has none.
+      return await openSong(store.catalog, { id, path }, async (path) => {
+        const found = await selected(id, path, vocalLayers);
+        return found.length ? found : null;
+      }) ?? [];
     },
     /** Which of these songs `bySongId` has nothing for. Right after a scan its
      * word is enough for songs with lyrics, and of the others only those files

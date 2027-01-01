@@ -38,6 +38,8 @@ export interface Libraries {
   stats(id: string): ReturnType<Store['scan']['stats']>;
   /** All configured sources, by name. */
   list(): Promise<LibraryRow[]>;
+  /** For whoever writes into their folders: behind every accepted change. */
+  listForWriting(): Promise<LibraryRow[]>;
   snapshot(): Promise<{ libraries: LibraryRow[]; revision: string }>;
   /** Add a validated, disjoint source and queue a background scan. */
   add(name: string, path: string, source?: Provenance): Promise<LibraryRow>;
@@ -156,6 +158,7 @@ export function createLibraries(store: Store, options: {
   };
   return {
     list: store.catalog.listLibraries,
+    listForWriting: store.catalog.forWriting.listLibraries,
     snapshot: store.catalog.librariesSnapshot,
     stats: store.scan.stats,
 

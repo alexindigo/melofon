@@ -14,6 +14,7 @@ import type {
 } from './store/catalog.ts';
 import type { Candidate } from './store/candidates.ts';
 import { inLibrary } from './libraries.ts';
+import { openSong } from './song-file.ts';
 import {
   createLyrics,
   type Lyrics,
@@ -110,6 +111,12 @@ export interface Library extends
     | 'dedicatedArtistFolders'
     | 'artistCoverSources'
   > {
+  /** Opens the file of a song which the catalog has told of. If it is not there
+   * any more, it is looked for where the catalog has it now. */
+  openSong<T>(
+    song: { id: string; path: string },
+    open: (path: string) => Promise<T | null>,
+  ): Promise<T | null>;
   /** Shared browse policy, with a revision for conditional representations. */
   order(): Promise<CatalogOrder>;
   /** Lyrics of the bounded best artist/title match, from the shared service. */
@@ -474,6 +481,7 @@ export function createLibrary(
   return {
     order: createCatalogOrder(state, options.notify),
     artistFolder: catalog.artistFolder,
+    openSong: (song, open) => openSong(store.catalog, song, open),
     videoDetails: catalog.videoDetails,
     async caption(videoId, selection = {}) {
       const details = await catalog.videoDetails(videoId);
@@ -495,10 +503,12 @@ export function createLibrary(
         }
         const path = await catalog.songPath(videoId);
         if (!path || source.stream === undefined) return null;
-        const text = await (options.media ?? createMedia()).captions(
-          path,
-          source.stream,
-          format,
+        const { stream } = source;
+        const media = options.media ?? createMedia();
+        const text = await openSong(
+          store.catalog,
+          { id: videoId, path },
+          (path) => media.captions(path, stream, format),
         );
         return text === null ? null : { text, format };
       } catch {

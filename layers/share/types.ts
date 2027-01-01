@@ -36,6 +36,7 @@ export interface ShareContext {
       file(
         request: Request,
         path: string | {
+          id?: string;
           path: string;
           isVideo: boolean;
           release?(): Promise<void>;

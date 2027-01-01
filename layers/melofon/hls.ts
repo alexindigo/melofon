@@ -105,7 +105,7 @@ export async function hlsVideo(
 
 export async function withHls<T>(
   context: HatContext,
-  path: string,
+  song: { id: string; path: string },
   option: HlsOptions,
   consume: (view: HlsView) => T | Promise<T>,
   wait?: { signal?: AbortSignal },
@@ -113,7 +113,10 @@ export async function withHls<T>(
   const root = context.app.cfg.dataDir;
   if (!root) fail(500, 'internal_error', 'Unable to prepare HLS video');
   const view = await core(() =>
-    context.app.media.hls(path, `${root}/hls`, option, wait)
+    context.app.library.openSong(
+      song,
+      (path) => context.app.media.hls(path, `${root}/hls`, option, wait),
+    )
   );
   if (!view) fail(500, 'internal_error', 'Unable to prepare HLS video');
   try {
@@ -129,7 +132,10 @@ export async function hlsPlaylist(request: HatRequest, context: HatContext) {
   const root = context.app.cfg.dataDir;
   if (!root) fail(500, 'internal_error', 'Unable to prepare HLS video');
   const views = await core(() =>
-    context.app.media.hlsRenditions(song.path, `${root}/hls`, options)
+    context.app.library.openSong(
+      song,
+      (path) => context.app.media.hlsRenditions(path, `${root}/hls`, options),
+    )
   );
   if (!views) fail(500, 'internal_error', 'Unable to prepare HLS video');
   const lines = ['#EXTM3U', '#EXT-X-VERSION:3'];
@@ -182,7 +188,7 @@ export async function hlsSegment(request: HatRequest, context: HatContext) {
   const song = await hlsVideo(context, request.params.id, options);
   const signal = context.app.media.hlsSegmentSignal(request._raw.signal);
   try {
-    return await withHls(context, song.path, options[0], async (view) => {
+    return await withHls(context, song, options[0], async (view) => {
       const body = await view.segment(index, signal, layout).catch(() => {
         fail(500, 'internal_error', 'Unable to prepare HLS segment');
       });

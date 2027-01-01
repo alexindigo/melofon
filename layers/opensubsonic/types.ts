@@ -168,6 +168,10 @@ export interface HatContext {
         id: string,
       ): Promise<{ album: AlbumRow; songs: SongRow[] } | null>;
       getSong(id: string): Promise<SongRow | null>;
+      openSong<T>(
+        song: { id: string; path: string },
+        open: (path: string) => Promise<T | null>,
+      ): Promise<T | null>;
       search3(
         query: string,
         opts: {
