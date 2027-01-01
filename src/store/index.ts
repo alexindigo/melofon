@@ -112,10 +112,10 @@ export async function openStore(
     speakers,
     catalog: {
       ...catalog,
-      rememberPictures: inTurn(
-        artworkLooks.lookAtUnseenPictures,
-        catalog.rememberPictures,
-      ),
+      async rememberPictures(files, relied) {
+        await artworkLooks.lookAtUnseenPictures(files);
+        await catalog.rememberPictures(files, relied);
+      },
     },
     candidates: createCandidatesStore(engine, lookups),
     saves: createSavesStore(engine),

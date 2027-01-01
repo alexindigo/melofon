@@ -155,6 +155,25 @@ export function completeFailedLookup(q: Queries, id: string): Promise<void> {
     WHERE id = ${esc(id)} AND state = 'failed'`);
 }
 
+/** Without jobs for which the item is looked at again. It changed since it was
+ * taken from the list, so they may mix how it was and how it is now. */
+async function stillValid(
+  q: Queries,
+  type: LookType,
+  jobs: LookupInput[],
+): Promise<LookupInput[]> {
+  if (!jobs.length) return jobs;
+  const looks = await q.all<{ id: string; plugin: string }>(
+    `SELECT DISTINCT entity_id AS id, plugin FROM lookup_looks
+    WHERE entity_type = ${esc(type)}
+      AND entity_id IN (${idSet([...new Set(jobs.map((j) => j.entityId))])})`,
+  );
+  const again = new Set(looks.map(({ id, plugin }) => `${plugin} ${id}`));
+  return jobs.filter(({ plugin, entityId }) =>
+    !again.has(` ${entityId}`) && !again.has(`${plugin} ${entityId}`)
+  );
+}
+
 export function createLookupsStore(engine: Engine) {
   const listeners = new Set<(plugin: string) => void>();
   const looks = createAnnouncer();
@@ -270,7 +289,7 @@ export function createLookupsStore(engine: Engine) {
             WHERE entity_type = 'library'`,
           ));
         }
-        await enqueueIn(q, jobs);
+        await enqueueIn(q, await stillValid(q, type, jobs));
       });
     },
     /** Libraries whose albums wait. All of them: one which stays read-only

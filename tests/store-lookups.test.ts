@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import { openStore, type Store } from '../src/store/index.ts';
 import type { LookupInput } from '../src/store/lookups.ts';
+import { rawSql } from '../src/store/testing.ts';
 import { songQueue } from './helpers/queue.ts';
 
 const input = (overrides: Partial<LookupInput> = {}): LookupInput => ({
@@ -252,6 +253,43 @@ Deno.test('purgeFinished removes what finished before the cutoff and leaves its 
       done: 0,
       failed: 0,
     });
+  });
+});
+
+Deno.test('a job is not stored if its source has to look at the item again, but all others are', async () => {
+  await setup(async (store) => {
+    const lookAgain = (plugin: string) =>
+      rawSql(store).run(`INSERT INTO lookup_looks
+        (entity_type, entity_id, plugin, scanned)
+        VALUES ('album', 'album', '${plugin}', false)`);
+    const jobs = [
+      input(),
+      input({ plugin: 'other' }),
+      input({ entityId: 'calm' }),
+    ];
+    for (
+      const [again, stored] of [
+        [undefined, ['fixture album', 'fixture calm', 'other album']],
+        // Every source.
+        ['', ['fixture calm']],
+        ['fixture', ['fixture calm', 'other album']],
+      ] as const
+    ) {
+      await rawSql(store).run('DELETE FROM lookup_jobs');
+      await rawSql(store).run('DELETE FROM lookup_looks');
+      await lookAgain('');
+      const batch = await store.lookups.looks('album', 10);
+      if (again !== undefined) await lookAgain(again);
+      await store.lookups.finishLooks(batch, jobs);
+      const rows = await rawSql(store).all<{ job: string }>(
+        `SELECT plugin || ' ' || entity_id AS job FROM lookup_jobs ORDER BY job`,
+      );
+      assertEquals(rows.map(({ job }) => job), [...stored]);
+      assertEquals(
+        (await store.lookups.looks('album', 10)).looks.map((l) => l.plugins),
+        again === undefined ? [] : [[again]],
+      );
+    }
   });
 });
 
