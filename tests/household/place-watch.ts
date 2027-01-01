@@ -6,6 +6,7 @@ export type PlacePlayer = {
   id: string;
   episode: string | null;
   positionMs: number;
+  durationMs?: number;
   state: string;
 };
 export type PlaceReading = {
@@ -33,6 +34,13 @@ export function placeSetupFault(args: string[]): string | undefined {
   if (args.includes('--qualify')) {
     return '--qualify plays no episodes; --place would watch nothing';
   }
+}
+
+/** An episode counts as played a little before its end, but only the end is
+ * saved with its full length, give or take the rounding. */
+export function heardToEnd(place: Place, durationMs: number | undefined) {
+  return place.isPlayed && durationMs !== undefined &&
+    place.positionMs >= durationMs - 1;
 }
 
 export function createPlaceWatch() {
@@ -75,7 +83,7 @@ export function createPlaceWatch() {
     }
   }
   function followAgain(now: PlaceReading) {
-    for (const { id, episode, positionMs } of now.players) {
+    for (const { id, episode, positionMs, durationMs } of now.players) {
       const owner = owners.get(id);
       const place = owner && episode ? now.places[owner]?.[episode] : undefined;
       const prior = previous?.players.find((p) => p.id === id);
@@ -88,9 +96,10 @@ export function createPlaceWatch() {
           old.place.isPlayed !== place!.isPlayed)
       ) again.delete(id);
       if (!place || positionMs >= place.positionMs) continue;
-      // Heard to its end, and its turn has come once more.
-      const repeated = place.isPlayed &&
-        (prior?.episode !== episode || positionMs < prior.positionMs);
+      // Its turn has come once more, after another one or right after its end.
+      const repeated = prior?.episode !== episode
+        ? place.isPlayed
+        : positionMs < prior.positionMs && heardToEnd(place, durationMs);
       if (started || repeated) again.set(id, { heard, place });
     }
   }

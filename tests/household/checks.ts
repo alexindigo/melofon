@@ -86,8 +86,16 @@ export function createHolds(maxGapMs = 5_000) {
 /** Times during which the driver itself did not run, for example in a blocking
  * write: whatever it waited for may have been ready long before. */
 export function createStandstills(limitMs = 1000) {
-  const found: { from: number; to: number }[] = [];
+  type Gap = { from: number; to: number };
+  const found: Gap[] = [];
   let last: number | undefined;
+  /** The time which these gaps have in common with `from` to `to`. */
+  const shared = (gaps: Gap[], from: number, to: number) =>
+    gaps.reduce(
+      (sum, gap) =>
+        sum + Math.max(0, Math.min(to, gap.to) - Math.max(from, gap.from)),
+      0,
+    );
   return {
     /** The driver runs now. Call it often, and before judging a duration.
      * Returns the standstill which has just ended, if there was one. */
@@ -99,11 +107,14 @@ export function createStandstills(limitMs = 1000) {
       last = Math.max(last ?? atMs, atMs);
       return gap;
     },
-    within: (from: number, to: number) =>
-      found.reduce(
-        (sum, gap) =>
-          sum + Math.max(0, Math.min(to, gap.to) - Math.max(from, gap.from)),
-        0,
+    within: (from: number, to: number) => shared(found, from, to),
+    /** Only of the standstill during which `atMs` passed. After an earlier one
+     * the driver ran again in time. */
+    across: (atMs: number, from: number, to: number) =>
+      shared(
+        found.filter((gap) => gap.from <= atMs && atMs < gap.to),
+        from,
+        to,
       ),
     summary() {
       const lengths = found.map(({ from, to }) => to - from);
