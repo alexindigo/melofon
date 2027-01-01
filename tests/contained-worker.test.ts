@@ -79,12 +79,26 @@ Deno.test('contained Worker test propagates failed assertions and joins OS exit'
 Deno.test('contained Worker test kills a synchronous hang and joins OS exit', async () => {
   await fixture(async (module) => {
     const error = await assertRejects(
-      () => runContainedWorkerTest(module, 'hang', 2000),
+      () =>
+        runContainedWorkerTest(module, 'hang', {
+          hangsAfter: 'before synchronous hang',
+        }),
       ContainedWorkerTestError,
       'timed out',
     );
     assert(error.stdout.includes('before synchronous hang'));
     assert(!error.stderr.includes('error:'));
+    await assertProcessExited(error.pid);
+  });
+});
+
+Deno.test('contained Worker test ends a child which says nothing in time', async () => {
+  await fixture(async (module) => {
+    const error = await assertRejects(
+      () => runContainedWorkerTest(module, 'hang', { timeoutMs: 1 }),
+      ContainedWorkerTestError,
+      'timed out',
+    );
     await assertProcessExited(error.pid);
   });
 });

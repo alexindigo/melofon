@@ -18,7 +18,7 @@ async function killAndJoin(child: Deno.ChildProcess) {
   try {
     child.kill('SIGKILL');
   } catch (error) {
-    // output() may already have joined exit. Deno then reports its closed
+    // Its status may already have joined exit. Deno then reports its closed
     // process handle as TypeError rather than an OS NotFound error.
     if (
       !(error instanceof Deno.errors.NotFound) &&
@@ -30,13 +30,30 @@ async function killAndJoin(child: Deno.ChildProcess) {
   }
 }
 
+async function readText(
+  stream: ReadableStream<Uint8Array>,
+  onText?: (text: string) => void,
+): Promise<string> {
+  const decoder = new TextDecoder();
+  let text = '';
+  for await (const chunk of stream) {
+    text += decoder.decode(chunk, { stream: true });
+    onText?.(text);
+  }
+  return text + decoder.decode();
+}
+
 /** A Deno test's settled promises do not prove its synchronous Worker exited.
  * Own an OS process for exactly one registration, then join its exit on every
- * path. The deadline is a hang guard, not a performance assertion. */
+ * path. The deadline is a hang guard, not a performance assertion. `hangsAfter`
+ * is what a test prints before it hangs for good: nobody waits for it then. */
 export async function runContainedWorkerTest(
   module: string,
   name: string,
-  timeoutMs = 60_000,
+  { timeoutMs = 60_000, hangsAfter }: {
+    timeoutMs?: number;
+    hangsAfter?: string;
+  } = {},
 ) {
   const filter = `^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
   const child = new Deno.Command(Deno.execPath(), {
@@ -54,27 +71,28 @@ export async function runContainedWorkerTest(
     stdout: 'piped',
     stderr: 'piped',
   }).spawn();
-  const output = child.output();
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const hung = Promise.withResolvers<void>();
   let timedOut = false;
+  const giveUp = () => {
+    timedOut = true;
+    hung.resolve();
+  };
+  const output = Promise.all([
+    readText(child.stdout, (text) => {
+      if (hangsAfter !== undefined && text.includes(hangsAfter)) giveUp();
+    }),
+    readText(child.stderr),
+    child.status,
+  ]);
+  const timer = setTimeout(giveUp, timeoutMs);
   try {
-    await Promise.race([
-      output,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(() => {
-          timedOut = true;
-          resolve();
-        }, timeoutMs);
-      }),
-    ]);
+    await Promise.race([output, hung.promise]);
   } finally {
     clearTimeout(timer);
     await killAndJoin(child);
   }
-  const result = await output;
-  const stdout = new TextDecoder().decode(result.stdout);
-  const stderr = new TextDecoder().decode(result.stderr);
-  if (timedOut || !result.success) {
+  const [stdout, stderr, { success }] = await output;
+  if (timedOut || !success) {
     throw new ContainedWorkerTestError(
       timedOut
         ? `Contained Worker test timed out: ${name}`
