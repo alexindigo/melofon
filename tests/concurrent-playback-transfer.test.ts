@@ -97,7 +97,9 @@ function scheduledSuffix(
 for (const sealed of [false, true]) {
   test(`${sealed ? 'sealed' : 'unsealed'} A -> B transfer joins only B suffix after proven old release`, async () => {
     const f = await concurrentFixture(
-      sealed ? undefined : [44100 * 6 + 353, 44100 * 8 + 351],
+      sealed
+        ? [44100 * 5 + 353, 44100 * 5 + 351]
+        : [44100 * 6 + 353, 44100 * 8 + 351],
     );
     const release = Promise.withResolvers<void>();
     try {
@@ -123,6 +125,9 @@ for (const sealed of [false, true]) {
       );
       const a = f.traces.find((t) => t.ports.has(f.receivers[1].port))!;
       const b = f.traces.find((t) => t.ports.has(f.receivers[2].port))!;
+      // The library plays a sealed song by its own clock, which nothing here
+      // can hold: the transfer has to come before the song ends.
+      if (sealed) await until(() => a.seals.length > 0 && b.seals.length > 0);
       assertEquals(a.seals.length > 0, sealed);
       assertEquals(b.seals.length > 0, sealed);
       const epoch = b.native.epoch, id = b.native.id;
