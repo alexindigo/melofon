@@ -13,6 +13,7 @@ import { createQueueResolver } from '../src/queue-source.ts';
 import { createSpeakers } from '../src/speakers.ts';
 import { restored } from './helpers/prepared.ts';
 import { apiFixture } from './helpers/api.ts';
+import { observeStates } from './helpers/observed-states.ts';
 import { rawSql } from '../src/store/testing.ts';
 import { SpeakerError } from '../src/speaker-errors.ts';
 import { outputAuthority } from '../src/player-outputs.ts';
@@ -1472,15 +1473,13 @@ Deno.test('published player deletion releases runtime membership despite another
   let triggered = false;
   const f = await household({
     ...store,
-    playback: {
-      ...store.playback,
-      saveState(id, state) {
-        if (fail && id === 1) {
-          return Promise.reject(new Error('Home save offline'));
-        }
-        return store.playback.saveState(id, state);
-      },
-    },
+    ...observeStates(
+      store,
+      (id, _state, save) =>
+        fail && id === 1
+          ? Promise.reject(new Error('Home save offline'))
+          : save(),
+    ),
   }, {
     createBoot(id) {
       return {

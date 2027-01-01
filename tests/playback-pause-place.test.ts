@@ -6,6 +6,7 @@ import {
   wave,
 } from './helpers/concurrent-playback.ts';
 import { renderScheduledAudio } from './helpers/raop-scheduled-consumer.ts';
+import { observeStates } from './helpers/observed-states.ts';
 import { nativeHttpFixture } from './helpers/playback-native-http.ts';
 
 for (
@@ -36,15 +37,21 @@ for (
         await f.play();
         await until(() => f.playback.playerView().itemProgressMs > 100);
         await f.saved();
-        const originalSave = f.fixture.store.playback.saveState;
         let saveEntered = false;
-        f.fixture.store.playback.saveState = async (...args) => {
-          if (args[1].state === 'pause') {
+        const { playback, players } = f.fixture.store;
+        const observed = observeStates({ playback, players }, async (
+          _id,
+          { state },
+          store,
+        ) => {
+          if (state === 'pause') {
             saveEntered = true;
             await save.promise;
           }
-          return originalSave(...args);
-        };
+          await store();
+        });
+        playback.saveState = observed.playback.saveState;
+        players.saveChanges = observed.players.saveChanges;
         const { credential } = await f.fixture.login('bearer');
         const [protocol, command] = control.split(' ');
         let commandDone = false;

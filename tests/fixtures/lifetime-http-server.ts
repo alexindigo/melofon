@@ -112,21 +112,23 @@ Deno.test('cold production lifetime consumer', async () => {
               players: [{ playerId, queue: queue.items.map((e) => e.id) }],
             });
           };
+          const land = async (changes: Parameters<typeof save>[0]) => {
+            await save(changes);
+            event('landed', {
+              players: changes.players?.map((row) => ({
+                playerId: row.playerId,
+                volume: row.volume,
+                queue: row.queue?.items.map((e) => e.id),
+              })),
+            });
+          };
           store.players.saveChanges = async (changes) => {
             if (mode === 'stuck' && exists('arm')) {
               // The first save finds the only writer waiting for the disk.
               stuck ??= engineForTesting(store).exclusive(() => held('save'));
-              await save(changes);
-              event('landed', {
-                players: changes.players?.map((row) => ({
-                  playerId: row.playerId,
-                  volume: row.volume,
-                  queue: row.queue?.items.map((e) => e.id),
-                })),
-              });
-              return;
+              return await land(changes);
             }
-            if (mode !== 'saves' || !exists('arm')) return save(changes);
+            if (mode !== 'saves' || !exists('arm')) return await land(changes);
             event('save-attempt', { changes });
             if (!exists('recover')) throw new Error('acceptance save failure');
             await save(changes);

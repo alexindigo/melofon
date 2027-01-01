@@ -1,7 +1,9 @@
 // src/persistence.ts — the store adapter for the player and outputs
 // persistence ports. The engine is synchronous, so saves are fire-and-forget,
-// serialized on one tail. Loads are awaited once at boot. drain() lets tests
-// await the tail before closing and reopening the store.
+// serialized on one tail. Player saves which wait there are folded into one, up
+// to the next save of another kind: a newer queue makes the older ones needless.
+// Loads are awaited once at boot. drain() lets tests await the tail before
+// closing and reopening the store.
 import type { Store } from './store/index.ts';
 import { type Log, scopedLog } from './logging.ts';
 import {
@@ -17,6 +19,11 @@ import type { PersistedPlayerState } from './store/playback.ts';
 import type { SpeakerCredentials } from './speaker-credentials.ts';
 import type { QueueSnapshot } from './queue-source.ts';
 import type { PlayerSave } from './store/players.ts';
+import {
+  foldPlayerSaves,
+  settlePlayerSaves,
+  type WaitingPlayerSave,
+} from './player-saves.ts';
 import type { AdoptedSpeakerSnapshot } from './store/speakers.ts';
 import type { State } from './state.ts';
 import type { PublishedCommandPort } from './save-receipt.ts';
@@ -55,25 +62,32 @@ function sameOutputPreferences(
 const capturePlayerSnapshot = (
   row: CapturedPlayerSave,
   failed: (error: unknown) => void,
-): Promise<PlayerSave> => {
-  const { position, ...facts } = row;
-  const copy = structuredClone(facts);
-  const captured = position && copy.state
-    ? position.then((positionMs) => ({
-      ...copy,
-      state: { ...copy.state!, positionMs },
-    }), (error) => {
+): WaitingPlayerSave => {
+  const { position, ...live } = row;
+  const { state, ...facts } = structuredClone(live);
+  if (!state) return facts;
+  const captured = position
+    ? position.then((positionMs) => ({ ...state, positionMs }), (error) => {
       // Capture cannot be retried by storage. Keep this publication's observed
-      // position; storage errors still retry the immutable whole batch in order.
+      // position; storage errors still retry the captured facts in order.
       failed(error);
-      return copy;
+      return state;
     })
-    : Promise.resolve(copy);
+    : Promise.resolve(state);
   // The ordered writer may still be behind an older batch when this settles.
   // Retain rejection for that writer without an unhandled intermediate promise.
   void captured.catch(() => {});
-  return captured;
+  return { ...facts, state: captured };
 };
+
+/** Published batches which are saved in one transaction. */
+interface SaveGroup {
+  batches: { target: string; saved(): void }[];
+  save(): Promise<void>;
+  /** Only of groups which others of their kind may join. */
+  players?: WaitingPlayerSave[];
+  failed: boolean;
+}
 
 export type { PersistedPlayerState } from './store/playback.ts';
 
@@ -189,12 +203,10 @@ export function createPersistence(
   let policyWork = state ? loadPolicy() : Promise.resolve();
   // Includes published batches still waiting to enter the retry queue on tail.
   let acceptedWrites = 0;
-  const pendingWrites: {
-    save(): Promise<void>;
-    target: string;
-    saved(): void;
-    failed: boolean;
-  }[] = [];
+  const pendingWrites: SaveGroup[] = [];
+  /** Waits for its turn on the tail, and nothing of another kind was accepted
+   * since. The next player save joins it. */
+  let joinable: SaveGroup | undefined;
   const cancelRetry = () => {
     retryEpoch++;
     retryTimer?.cancel();
@@ -210,19 +222,31 @@ export function createPersistence(
       void drain().catch(() => {});
     }, delay);
   };
+  const joinSaves = (group: SaveGroup, later: SaveGroup) => {
+    group.batches.push(...later.batches);
+    group.players = foldPlayerSaves(group.players!, later.players!);
+    group.save = () => savePlayers(group.players!);
+  };
   const retryWrites = async () => {
     cancelRetry();
     while (pendingWrites.length) {
+      const group = pendingWrites[0];
+      // One which failed takes along what came since.
+      while (group.players && pendingWrites[1]?.players) {
+        joinSaves(group, pendingWrites.splice(1, 1)[0]);
+      }
       try {
-        await pendingWrites[0].save();
+        await group.save();
       } catch (error) {
-        pendingWrites[0].failed = true;
+        group.failed = true;
         throw error;
       }
-      const batch = pendingWrites.shift()!;
-      acceptedWrites--;
+      pendingWrites.shift();
       retryAttempt = 0;
-      batch.saved();
+      for (const batch of group.batches) {
+        acceptedWrites--;
+        batch.saved();
+      }
     }
   };
   const observe = (write: Promise<void>) => {
@@ -239,23 +263,35 @@ export function createPersistence(
     acceptedWrites++;
     return Promise.withResolvers<void>();
   };
+  /** On the tail like a save, but of another kind: no player save crosses it. */
+  const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
+    joinable = undefined;
+    return tail.then(work);
+  };
   const enqueue = (
     write: () => Promise<void>,
     target: string,
+    players?: WaitingPlayerSave[],
     receipt = admit(),
   ) => {
-    const work = tail.then(async () => {
-      // Published intent succeeds independently of storage. Retain every whole
-      // batch behind its predecessors; this owner wakes itself when idle.
-      pendingWrites.push({
-        save: write,
-        target,
-        saved: receipt.resolve,
-        failed: false,
+    const group: SaveGroup = {
+      batches: [{ target, saved: receipt.resolve }],
+      save: write,
+      players,
+      failed: false,
+    };
+    if (players && joinable) joinSaves(joinable, group);
+    else {
+      const work = inTurn(async () => {
+        if (joinable === group) joinable = undefined;
+        // Published intent succeeds independently of storage. Retain every whole
+        // batch behind its predecessors; this owner wakes itself when idle.
+        pendingWrites.push(group);
+        await retryWrites();
       });
-      await retryWrites();
-    });
-    observe(work);
+      if (players) joinable = group;
+      observe(work);
+    }
     return { attempted: tail, saved: receipt.promise };
   };
   const outputCache = new Map<string, PersistedOutput>();
@@ -266,9 +302,26 @@ export function createPersistence(
     outputOrdinals.set(row.id, ordinal);
     outputCache.set(row.id, row);
   };
-  // Changed only on the household tail. Successful deletion obsoletes player
-  // snapshots and membership references, not the rest of a published batch.
+  // Successful deletion obsoletes player snapshots and membership references,
+  // not the rest of a published batch or group.
   const deletedPlayers = new Set<number>();
+  /** Of a group. Whoever was deleted meanwhile has nothing left to save. */
+  const savePlayers = async (
+    rows: readonly WaitingPlayerSave[],
+  ): Promise<void> => {
+    const left = rows.filter((row) => !deletedPlayers.has(row.playerId));
+    if (!left.length) return;
+    try {
+      await store.players.saveChanges({
+        players: await settlePlayerSaves(left),
+      });
+    } catch (error) {
+      if (left.some((row) => deletedPlayers.has(row.playerId))) {
+        return await savePlayers(left);
+      }
+      throw error;
+    }
+  };
   const survivingOutput = <
     T extends Pick<PersistedOutput, 'playerId' | 'selected' | 'linked'>,
   >(row: T): T => {
@@ -331,7 +384,7 @@ export function createPersistence(
     `${row.playerId}(${
       Object.keys(row).filter((key) => key !== 'playerId').sort().join(',')
     })`;
-  const savePlayer = (row: CapturedPlayerSave, save = enqueue) => {
+  const savePlayer = (row: CapturedPlayerSave) => {
     if (publication) {
       publication.players.set(row.playerId, {
         ...publication.players.get(row.playerId),
@@ -339,27 +392,35 @@ export function createPersistence(
       });
     } else {
       requireOpen();
-      const captured = capturePlayer(row);
-      save(
-        async () => store.players.saveChanges({ players: [await captured] }),
+      const players = [capturePlayer(row)];
+      enqueue(
+        () => savePlayers(players),
         `player:${playerTarget(row)}`,
+        players,
       );
     }
   };
   const forPlayer = (playerId: number): EnginePersistence => {
     let active = true;
-    let retired = false;
-    const save = (write: () => Promise<void>, target: string) =>
-      enqueue(async () => {
-        if (retired || deletedPlayers.has(playerId)) return;
-        try {
-          await write();
-        } catch (error) {
-          // A write queued behind the successful durable delete may already be
-          // inside the store lane. It no longer has a player to persist or retry.
-          if (!retired) throw error;
-        }
-      }, target);
+    const save = (
+      write: () => Promise<void>,
+      target: string,
+      players: WaitingPlayerSave[],
+    ) =>
+      enqueue(
+        async () => {
+          if (deletedPlayers.has(playerId)) return;
+          try {
+            await write();
+          } catch (error) {
+            // A write queued behind the successful durable delete may already be
+            // inside the store lane. It no longer has a player to persist or retry.
+            if (!deletedPlayers.has(playerId)) throw error;
+          }
+        },
+        target,
+        players,
+      );
     return {
       saveQueue(snapshot, state, position) {
         if (!active) return;
@@ -374,8 +435,9 @@ export function createPersistence(
           });
           save(
             async () =>
-              store.playback.saveQueue(playerId, copy, (await captured).state!),
+              store.playback.saveQueue(playerId, copy, (await captured.state)!),
             `player:${playerId}:queue`,
+            [captured],
           );
         }
       },
@@ -391,24 +453,25 @@ export function createPersistence(
           });
           save(
             async () =>
-              store.playback.saveState(playerId, (await captured).state!),
+              store.playback.saveState(playerId, (await captured.state)!),
             `player:${playerId}:state`,
+            [captured],
           );
         }
       },
       saveCommand(commandedAtMs) {
         if (active) {
-          savePlayer({ playerId, commandedAtMs }, save);
+          savePlayer({ playerId, commandedAtMs });
         }
       },
       saveVolume(volume) {
-        if (active) savePlayer({ playerId, volume }, save);
+        if (active) savePlayer({ playerId, volume });
       },
       saveCrossfade(crossfadeMs) {
-        if (active) savePlayer({ playerId, crossfadeMs }, save);
+        if (active) savePlayer({ playerId, crossfadeMs });
       },
       saveName(name) {
-        if (active) savePlayer({ playerId, name }, save);
+        if (active) savePlayer({ playerId, name });
       },
       publishedCommands,
       changeVolume: async (change) =>
@@ -422,7 +485,7 @@ export function createPersistence(
       },
       retire() {
         active = false;
-        retired = true;
+        deletedPlayers.add(playerId);
       },
     };
   };
@@ -455,10 +518,12 @@ export function createPersistence(
       const outputs = structuredClone([...batch.outputs.values()]);
       const save = enqueue(
         async () =>
-          saveChanges({ players: await Promise.all(players), outputs }),
+          saveChanges({ players: await settlePlayerSaves(players), outputs }),
         `players:${
           [...batch.players.values()].map(playerTarget).join(',')
         } speakers:${outputs.map((row) => row.id).join(',')}`,
+        // One which changes speakers, too, stays by itself.
+        outputs.length ? undefined : players,
         receipt,
       );
       return { command: Promise.resolve(value), saved: save.saved };
@@ -474,7 +539,7 @@ export function createPersistence(
     forPlayer,
     async deletePlayer(playerId) {
       requireOpen();
-      const write = tail.then(async () => {
+      const write = inTurn(async () => {
         await retryWrites();
         deletedPlayers.add(playerId);
         try {
@@ -549,7 +614,7 @@ export function createPersistence(
       try {
         // Reserve the credential incarnation now, before an older queued write
         // can yield to unregister/re-registration of the same speaker id.
-        const before = tail.then(retryWrites);
+        const before = inTurn(retryWrites);
         const write = credentials
           ? credentials.adopt(row.id, save, before)
           : before.then(() => save([]));
@@ -608,7 +673,7 @@ export function createPersistence(
 
     async setOutputIgnored(id, value) {
       requireOpen();
-      const write = tail.then(async () => {
+      const write = inTurn(async () => {
         await retryWrites();
         if (value) await store.speakers.saveIgnored(id);
         else await store.speakers.deleteIgnored(id);
@@ -642,7 +707,9 @@ export function createPersistence(
                 error,
                 attempts: attempt + 1,
                 pendingWrites: acceptedWrites,
-                batches: pendingWrites.map((write) => write.target),
+                batches: pendingWrites.flatMap((group) =>
+                  group.batches.map((batch) => batch.target)
+                ),
               });
               throw error;
             }

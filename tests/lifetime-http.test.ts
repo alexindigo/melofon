@@ -224,7 +224,7 @@ const savedRows = async (t: Awaited<ReturnType<typeof boot>>) =>
     e.players as { playerId: number; volume?: number; queue?: number[] }[]
   );
 
-Deno.test('cold HTTP additions and commands overtake a stuck write, and are saved in their order', async () => {
+Deno.test('cold HTTP additions and commands overtake a stuck write, and are saved completely', async () => {
   const t = await boot('stuck');
   try {
     const { player: kitchen } = await t.api('/players', 'POST', {
@@ -260,17 +260,16 @@ Deno.test('cold HTTP additions and commands overtake a stuck write, and are save
       async () => (await savedRows(t)).some((row) => row.queue?.length === 3),
       60000,
     );
+    // What waited is saved together: of each player the last state.
     const saved = await savedRows(t);
-    const queues = (id: number) =>
-      saved.filter((row) => row.playerId === id && row.queue)
-        .map((row) => row.queue);
-    assertEquals([queues(1), queues(Number(kitchen.id))], [home, other]);
-    // The volume was set after the second addition and before the copy.
-    const at = (found: (row: typeof saved[number]) => boolean) =>
-      saved.findIndex(found);
-    const volume = at((row) => row.volume === 61);
-    assert(at((row) => row.queue?.length === 2) < volume);
-    assert(volume < at((row) => row.queue?.length === 3));
+    assertEquals(saved.length, 3);
+    assertEquals(
+      saved.slice(1).toSorted((a, b) => a.playerId - b.playerId),
+      [
+        { playerId: 1, volume: 61 },
+        { playerId: Number(kitchen.id), queue: other[2] },
+      ],
+    );
     t.child.kill('SIGTERM');
     await t.exited();
     const store = await openStore(`${t.dir}/db`);
@@ -288,7 +287,7 @@ Deno.test('cold HTTP additions and commands overtake a stuck write, and are save
   }
 });
 
-Deno.test('cold HTTP two-player command burst succeeds once and saves in publication order after recovery', async () => {
+Deno.test('cold HTTP two-player command burst succeeds once and is saved completely after recovery', async () => {
   const t = await boot('saves');
   try {
     const { player: kitchen } = await t.api('/players', 'POST', {
@@ -335,7 +334,7 @@ Deno.test('cold HTTP two-player command burst succeeds once and saves in publica
       ),
       [songs[1].id, songs[0].id],
     );
-    // Six commands, six attempts, and each of them the oldest batch.
+    // Six commands, and with each of them one more attempt to save them all.
     await eventually(async () =>
       (await t.events()).filter((e) => e.name === 'save-attempt').length >= 6
     );
@@ -345,49 +344,31 @@ Deno.test('cold HTTP two-player command burst succeeds once and saves in publica
       ok: false,
       persistence: { pendingWrites: 6 },
     });
-    const failed = (await t.events()).filter((e) => e.name === 'save-attempt');
-    assert(failed.length >= 6);
-    assert(
-      failed.every((e) =>
-        JSON.stringify(e.changes) === JSON.stringify(failed[0].changes)
-      ),
-    );
     await t.mark('recover');
-    await eventually(
-      // Health is ok again once the failed batch is saved; five still wait.
-      async () =>
-        (await t.events()).filter((e) => e.name === 'save-landed').length >= 6,
-      60000,
-    );
+    const landed = async () =>
+      (await t.events()).filter((e) => e.name === 'save-landed');
+    await eventually(async () => (await landed()).length >= 1, 60000);
     assertEquals((await t.request('/_/health')).status, 200);
-    const landed = (await t.events()).filter((e) => e.name === 'save-landed');
-    assertEquals(landed.length, 6);
-    assertEquals(landed[0].changes, failed[0].changes);
-    // The successful durable snapshots must follow the exact command sequence.
-    const batches = landed.map((e) => e.changes) as {
+    // One save holds the last state of both players, and nothing is left.
+    const saves = (await landed()).map((e) => e.changes) as {
       players: {
         playerId: number;
         volume?: number;
         queue?: { items: { id: number }[] };
       }[];
     }[];
+    const wanted = [[1, 62, homeQueue], [Number(kitchen.id), 72, kitchenQueue]]
+      .map(([id, volume, { items }]) => [
+        id,
+        volume,
+        items.map((e: { entryId: string }) => Number(e.entryId)),
+      ]);
     assertEquals(
-      batches[0].players.find((p) => String(p.playerId) === kitchen.id)!.queue!
-        .items
-        .map((e) => String(e.id)),
-      kitchenQueue.items.map((e: { entryId: string }) => e.entryId),
-    );
-    assertEquals(
-      batches[1].players.find((p) => p.playerId === 1)!.queue!.items
-        .map((e) => String(e.id)),
-      homeQueue.items.map((e: { entryId: string }) => e.entryId),
-    );
-    assertEquals(
-      batches.slice(2).map((b) => b.players.map((p) => [p.playerId, p.volume])),
-      [[[1, 61]], [[Number(kitchen.id), 71]], [[1, 62]], [[
-        Number(kitchen.id),
-        72,
-      ]]],
+      saves.map(({ players }) =>
+        players.toSorted((a, b) => a.playerId - b.playerId)
+          .map((p) => [p.playerId, p.volume, p.queue?.items.map((e) => e.id)])
+      ),
+      [wanted],
     );
     t.child.kill('SIGTERM');
     await t.exited();
@@ -406,8 +387,8 @@ Deno.test('cold HTTP two-player command burst succeeds once and saves in publica
       const players = await store.players.list();
       assertEquals(players.map((p) => p.volume), [62, 72]);
       assertEquals(
-        (await t.events()).filter((e) => e.name === 'save-landed').length,
-        6,
+        (await landed()).length,
+        1,
       );
     } finally {
       await store.close();

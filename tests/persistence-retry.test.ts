@@ -3,6 +3,7 @@ import { createPersistence } from '../src/persistence.ts';
 import { createOutputs } from '../src/player.ts';
 import { openStore } from '../src/store/index.ts';
 import { apiFixture } from './helpers/api.ts';
+import { observeStates } from './helpers/observed-states.ts';
 import { stopped } from './helpers/queue.ts';
 import { until } from './helpers/speaker-consumer.ts';
 
@@ -234,14 +235,11 @@ Deno.test('a failed close retains ordered published batches and a shared retry c
   const writes: string[] = [];
   const persistence = createPersistence({
     ...store,
-    playback: {
-      ...store.playback,
-      async saveState(id, state) {
-        if (fail) throw new Error('storage offline');
-        writes.push(state.repeat);
-        await store.playback.saveState(id, state);
-      },
-    },
+    ...observeStates(store, async (_id, state, save) => {
+      if (fail) throw new Error('storage offline');
+      writes.push(state.repeat);
+      await save();
+    }),
   }, { event() {} });
   try {
     persistence.saveState({ ...stopped, repeat: 'single' });
@@ -255,7 +253,8 @@ Deno.test('a failed close retains ordered published batches and a shared retry c
     const retry = persistence.close();
     assertEquals(persistence.close(), retry);
     await retry;
-    assertEquals(writes, ['single', 'all']);
+    // Both are in one save, of which the last state counts.
+    assertEquals(writes, ['all']);
     assertEquals((await store.playback.loadPlayerState(1))?.repeat, 'all');
     assertEquals(persistence.health(), { pendingWrites: 0 });
     await assertRejects(
@@ -356,14 +355,11 @@ Deno.test('retiring an engine leaves household retries alive; failed household c
   const persistence = createPersistence(
     {
       ...store,
-      playback: {
-        ...store.playback,
-        async saveState(id, state) {
-          calls++;
-          if (fail) throw new Error('storage offline');
-          await store.playback.saveState(id, state);
-        },
-      },
+      ...observeStates(store, async (_id, _state, save) => {
+        calls++;
+        if (fail) throw new Error('storage offline');
+        await save();
+      }),
     },
     { event() {} },
     undefined,

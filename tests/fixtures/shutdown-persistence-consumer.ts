@@ -114,20 +114,20 @@ Deno.test(mode, async () => {
       );
     }
     assertEquals(storeClosed, true);
-    assertEquals(householdAttempts, recover ? 4 : 3);
+    assertEquals(householdAttempts, 3);
     const loss = logger.records({ limit: 1000 }).records.filter((row) =>
       row.event === 'persistence_shutdown_failed'
     );
     if (recover) {
       assertEquals(
         saved,
-        [61, 73],
-        'the two whole batches keep publication order',
+        [73],
+        'the two batches are saved together, and the last one counts',
       );
       assertEquals(
-        new Set(attempts.slice(0, -1)).size,
+        new Set(attempts.slice(1)).size,
         1,
-        'retry the identical first batch',
+        'after the first alone, retry the identical two',
       );
       assertEquals(beforeClose, 73);
       assertEquals(loss, []);
