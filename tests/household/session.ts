@@ -137,7 +137,11 @@ function stoodStill(
   during: string,
 ) {
   const tookMs = awake() - started;
-  const stoodStillMs = standstills.within(started, started + tookMs);
+  const stoodStillMs = standstills.across(
+    started + limitMs,
+    started,
+    started + tookMs,
+  );
   if (!ownTimeout(error, tookMs, stoodStillMs, limitMs)) return false;
   driverTimeouts++;
   write('driver-stood-still', { during, tookMs, stoodStillMs });
@@ -1371,6 +1375,7 @@ async function readPlaces(allowRestart = false) {
       id,
       episode: p.current?.kind === 'episode' ? p.current.episode.id : null,
       positionMs: p.positionMs,
+      durationMs: p.durationMs,
       state: p.state,
     });
   }

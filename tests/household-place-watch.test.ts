@@ -1,6 +1,7 @@
 import { assertEquals } from '@std/assert';
 import {
   createPlaceWatch,
+  heardToEnd,
   type PlaceReading,
   placeSetupFault,
 } from './household/place-watch.ts';
@@ -215,7 +216,13 @@ function heard(
 ): PlaceReading {
   return {
     places: { admin: { e: place }, friend: { e: { ...finished } } },
-    players: [{ id: '1', episode, positionMs, state: 'playing' }],
+    players: [{
+      id: '1',
+      episode,
+      positionMs,
+      durationMs: finished.positionMs,
+      state: 'playing',
+    }],
   };
 }
 const finished = { positionMs: 18_000, isPlayed: true };
@@ -237,7 +244,13 @@ function untilTheEnd() {
 }
 
 Deno.test('place watch: whoever hears a finished episode again is followed from there, and no further back', () => {
-  for (const again of ['a person starts it', 'its turn comes again']) {
+  for (
+    const again of [
+      'a person starts it',
+      'its turn comes again',
+      'it repeats at once',
+    ]
+  ) {
     for (
       const [after, alarms] of [
         [7000, []],
@@ -248,7 +261,9 @@ Deno.test('place watch: whoever hears a finished episode again is followed from 
       const { w, restarted } = untilTheEnd();
       if (again === 'a person starts it') {
         w.action({ person: 'admin', player: '1', kind: 'start' });
-      } else w.read(heard(finished, 0, null));
+      } else if (again === 'its turn comes again') {
+        w.read(heard(finished, 0, null));
+      }
       // The old place stays until the first save of the new hearing.
       w.read(heard(finished, 0));
       w.read(heard(finished, 7000));
@@ -278,18 +293,38 @@ Deno.test('place watch: whoever seeks back is followed from there, and no furthe
 });
 
 Deno.test('place watch: a player which jumps back by itself excuses no lost place', () => {
-  const w = createPlaceWatch(), far = { positionMs: 9000, isPlayed: false };
-  w.action({ person: 'admin', player: '1', kind: 'start' });
-  w.read(heard(far, 9000));
-  w.read(heard(far, 9500));
-  w.read(heard(far, 1000));
-  w.restarting('SIGTERM');
+  // The second one counts as played already, but was not heard to its end.
+  for (
+    const far of [
+      { positionMs: 9000, isPlayed: false },
+      { positionMs: 17_100, isPlayed: true },
+    ]
+  ) {
+    const w = createPlaceWatch();
+    w.action({ person: 'admin', player: '1', kind: 'start' });
+    w.read(heard(far, far.positionMs));
+    w.read(heard(far, far.positionMs + 100));
+    w.read(heard(far, 1000));
+    w.restarting('SIGTERM');
+    assertEquals(
+      w.read(heard({ positionMs: 1000, isPlayed: false }, 1000)).map((f) =>
+        f.rule
+      ),
+      ['restart'],
+    );
+  }
+});
+
+Deno.test('place watch: the end of an episode may be saved a millisecond early', () => {
+  const played = (positionMs: number) => ({ positionMs, isPlayed: true });
+  assertEquals(heardToEnd(played(30_000), 30_000), true);
+  assertEquals(heardToEnd(played(29_999), 30_000), true);
+  assertEquals(heardToEnd(played(29_101), 30_000), false);
   assertEquals(
-    w.read(heard({ positionMs: 1000, isPlayed: false }, 1000)).map((f) =>
-      f.rule
-    ),
-    ['restart'],
+    heardToEnd({ ...played(30_000), isPlayed: false }, 30_000),
+    false,
   );
+  assertEquals(heardToEnd(played(30_000), undefined), false);
 });
 
 Deno.test('place watch: once the new hearing is saved, that place counts', () => {
