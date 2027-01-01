@@ -2694,14 +2694,18 @@ export function createCatalogStore(
       });
     },
     /** Someone relied on these picture files. A scan which doesn't find them
-     * any more has to tell, also if none has seen them yet. */
+     * any more has to tell, also if none has seen them yet. One may just have
+     * told nothing: then whatever relied on them is looked at once more. */
     async rememberPictures(
       files: readonly { path: string; signature: string }[],
+      relied: Partial<CatalogChanges> = {},
     ): Promise<void> {
       if (!files.length) return;
       await atomic(engine, async (q) => {
         const added = await addPictures(q, files);
-        if (added) pictures = undefined;
+        if (!added) return;
+        pictures = undefined;
+        await lookups?.lookAtIn(q, relied);
       });
     },
     /** The same for songs whose lyrics no scan has seen yet. */
@@ -2711,6 +2715,7 @@ export function createCatalogStore(
         await q.run(
           `UPDATE files SET has_lyrics = true WHERE id IN (${idSet(songIds)})`,
         );
+        await lookups?.lookAtIn(q, { songs: [...songIds] });
         await advanceCatalogRevision(q);
       });
     },
