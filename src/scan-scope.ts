@@ -1,5 +1,6 @@
 import { isAbsolute, relative, resolve } from 'node:path';
 import { LibraryError } from './library-errors.ts';
+import { realLibraryPath, statLibraryFile } from './library-files.ts';
 
 export interface ScanScope {
   libraries?: string[];
@@ -197,8 +198,8 @@ export async function validateScanScope(
     }
     if (rel.split('/').some((part) => part.startsWith('.'))) return invalid();
     try {
-      const actual = await Deno.realPath(resolve(source.path, rel));
-      const root = await Deno.realPath(source.path);
+      const actual = await realLibraryPath(resolve(source.path, rel));
+      const root = await realLibraryPath(source.path);
       const canonical = relative(root, actual);
       if (
         canonical === '..' || canonical.startsWith('../') ||
@@ -207,7 +208,7 @@ export async function validateScanScope(
       if (canonical.split('/').some((part) => part.startsWith('.'))) {
         return invalid();
       }
-      if (!(await Deno.stat(actual)).isDirectory) return invalid();
+      if (!(await statLibraryFile(actual)).isDirectory) return invalid();
       return { folder: { libraryId: source.id, path: canonical } };
     } catch (error) {
       if (error instanceof LibraryError) throw error;

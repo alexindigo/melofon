@@ -1,7 +1,7 @@
 // Core owns stream decisions and their execution. Hats parse wire arguments;
 // one prepared decision governs GET/HEAD, legacy streaming and negotiation.
 // Media delivery has no playback-state capability: apps report separately.
-import { serveFile } from '@std/http/file-server';
+import { serveFile as serveKnownFile } from '@std/http/file-server';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { extname } from 'node:path';
@@ -10,7 +10,12 @@ import type { HlsDimensions } from './hls-cache.ts';
 import type { FileSource } from './file-source.ts';
 import type { Sessions } from './sessions.ts';
 import { ownResponseBody } from './response-body.ts';
-import { matchesIfRange, serveId3v23 } from './stream-id3v23.ts';
+import {
+  libraryFileBody,
+  openLibraryFile,
+  statLibraryFile,
+} from './library-files.ts';
+import { matchesIfRange, notModified, serveId3v23 } from './stream-id3v23.ts';
 import { type Log, scopedLog } from './logging.ts';
 import {
   type ClientCapabilities,
@@ -151,6 +156,62 @@ function validateVideoSize(
   }
 }
 
+/** The bytes which std's file server takes this header for, the last included.
+ * Null: it sends everything. */
+export function requestedRange(
+  value: string,
+  size: number,
+): { start: number; end: number } | null {
+  const [, first, last] = /bytes=(\d+)?-(\d+)?$/u.exec(value) ?? [];
+  if (first !== undefined) {
+    return { start: +first, end: last === undefined ? size - 1 : +last };
+  }
+  return last === undefined ? null : { start: size - +last, end: size - 1 };
+}
+
+/** Answers as std's file server does, which would open and read the file on its
+ * own. It still makes the headers, and every answer without a body. */
+export async function serveFile(
+  request: Request,
+  path: string,
+): Promise<Response> {
+  const fileInfo = await statLibraryFile(path, { sound: true }).catch(
+    (error) => {
+      if (error instanceof Deno.errors.NotFound) return undefined;
+      throw error;
+    },
+  );
+  const known = (request: Request) =>
+    serveKnownFile(request, path, { fileInfo });
+  if (!fileInfo || fileInfo.isDirectory || request.method !== 'GET') {
+    return await known(request);
+  }
+  const { headers } = await known(new Request(request.url, { method: 'HEAD' }));
+  const { size } = fileInfo;
+  const value = request.headers.get('range');
+  const range = value && size ? requestedRange(value, size) : null;
+  if (
+    notModified(request, headers) ||
+    range && (range.end < range.start || range.start >= size || range.end < 0)
+  ) return await known(request);
+  const file = await openLibraryFile(path, {
+    signal: request.signal,
+    sound: true,
+  });
+  if (!range) {
+    return new Response(libraryFileBody(file), { statusText: 'OK', headers });
+  }
+  const start = Math.max(0, range.start), end = Math.min(range.end, size - 1);
+  await file.seek(start, Deno.SeekMode.Start);
+  headers.set('content-range', `bytes ${start}-${end}/${size}`);
+  headers.set('content-length', String(end - start + 1));
+  return new Response(libraryFileBody(file, end - start + 1), {
+    status: 206,
+    statusText: 'Partial Content',
+    headers,
+  });
+}
+
 export function createStream(
   media: Media,
   cfg?: { absentToMp3?: boolean; secret?: string },
@@ -167,7 +228,7 @@ export function createStream(
   const fileKey = ({ id, path }: StreamFile) =>
     createHash('sha256').update(id ?? path).digest('hex');
   const stamp = async (path: string) => {
-    const stat = await Deno.stat(path);
+    const stat = await statLibraryFile(path, { sound: true });
     return `${stat.size}:${stat.mtime?.getTime()}:${stat.ino}`;
   };
   async function originalFile(
@@ -202,7 +263,7 @@ export function createStream(
     const response = converted ?? await originalFile(request, path);
     let probe: Awaited<ReturnType<Media['probe']>>;
     try {
-      probe = await media.probe(path);
+      probe = await media.probe(path, { sound: true });
     } catch (error) {
       try {
         await response.body?.cancel(error);
@@ -234,7 +295,8 @@ export function createStream(
       if (!['audio', 'video'].includes(decision.intent)) return null;
       if (
         decision.intent === 'audio' &&
-        (file.isVideo || (await media.probe(file.path)).hasVideo)
+        (file.isVideo ||
+          (await media.probe(file.path, { sound: true })).hasVideo)
       ) return null;
       return fixed(request, file.path, options);
     }
@@ -242,7 +304,7 @@ export function createStream(
       p.format === decision.format
     );
     if (!profile) return null;
-    const probe = await media.probe(file.path);
+    const probe = await media.probe(file.path, { sound: true });
     if (!probe.hasAudio) return null;
     const offset = offsetSeconds(options.timeOffset);
     const headers = new Headers({
@@ -331,9 +393,9 @@ export function createStream(
     capabilities: ClientCapabilities,
     intent: MediaIntent,
   ) => {
-    const source = await media.describeAudio(file.path);
+    const source = await media.describeAudio(file.path, { sound: true });
     if (!source) return null;
-    const probe = await media.probe(file.path);
+    const probe = await media.probe(file.path, { sound: true });
     return negotiate(source, capabilities, await media.audioProfiles(), {
       intent,
       hasVideo: file.isVideo || probe.hasVideo,
@@ -418,7 +480,7 @@ export function createStream(
     async play(request, file, format, maxBitRateKbps, options = {}) {
       if (format === 'raw') return fixed(request, file.path);
       const ceiling = limit(maxBitRateKbps);
-      const probe = await media.probe(file.path);
+      const probe = await media.probe(file.path, { sound: true });
       const over = probe.bitrateKbps !== null && probe.bitrateKbps > ceiling;
       const container = extname(file.path).slice(1).toLowerCase();
       if (file.isVideo && acceptsVideoOptions(format)) {

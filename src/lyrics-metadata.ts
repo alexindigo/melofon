@@ -1,6 +1,7 @@
 // A bounded music-metadata input. Declared tag lengths are checked before a
 // payload allocation/read; ignored audio and pictures need no buffered copy.
 import { parseFromTokenizer } from 'music-metadata';
+import { openLibraryFile } from './library-files.ts';
 
 type Tokenizer = Parameters<typeof parseFromTokenizer>[0];
 type Token<T> = { len: number; get(bytes: Uint8Array, offset: number): T };
@@ -19,7 +20,7 @@ export async function boundedMetadata(
   maxBytes: number,
   options: Parameters<typeof parseFromTokenizer>[1],
 ) {
-  using file = await Deno.open(path, { read: true });
+  using file = await openLibraryFile(path);
   const stat = await file.stat();
   let position = 0;
   let remaining = maxBytes;

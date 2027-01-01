@@ -1,5 +1,6 @@
 import { convertedMp3Body, openId3v23Mp3 } from './id3v23.ts';
 import { ownResponseBody, ResponseBodyCleanupError } from './response-body.ts';
+import { openLibraryFile } from './library-files.ts';
 import type { SongPlaces } from './song-file.ts';
 import { openZipEntry, type ZipService } from './zip.ts';
 
@@ -173,7 +174,7 @@ async function openEntry(path: string, signal: AbortSignal, id3v23?: boolean) {
     return { body: convertedMp3Body(converted), size: converted.totalBytes };
   }
   signal.throwIfAborted();
-  const file = await Deno.open(path, { read: true });
+  const file = await openLibraryFile(path, { signal, sound: true });
   try {
     signal.throwIfAborted();
     const { size } = await file.stat();

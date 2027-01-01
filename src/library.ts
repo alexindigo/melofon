@@ -59,6 +59,12 @@ export type {
   SongPageOptions,
   SongRow,
 } from './store/catalog.ts';
+import {
+  listFolderNow,
+  listFolderToShow,
+  type ListLibraryFolder,
+  readLibraryFile,
+} from './library-files.ts';
 
 export interface CoverReads {
   /** Embedded (APIC) cover of an album's first song, or of a song id itself. */
@@ -127,12 +133,17 @@ export interface Library extends
     options?: { key?: string; format?: 'srt' | 'vtt' },
   ): Promise<{ text: string; format: 'srt' | 'vtt' } | null>;
   /** The pictures of one reply's songs, albums and artists, from facts read
-   * together. `unreadable`: a folder could not be listed. */
-  pageCovers(ids: {
-    songs?: readonly string[];
-    albums?: readonly string[];
-    artists?: readonly string[];
-  }, unreadable?: () => void): Promise<PageCovers>;
+   * together. `list`: whether they are shown, or decide what is stored.
+   * `unreadable`: a folder could not be listed. */
+  pageCovers(
+    ids: {
+      songs?: readonly string[];
+      albums?: readonly string[];
+      artists?: readonly string[];
+    },
+    list: ListLibraryFolder,
+    unreadable?: () => void,
+  ): Promise<PageCovers>;
   /** A single song's own picture, before any album cover facts are needed. */
   songCover<T>(
     id: string,
@@ -162,6 +173,7 @@ interface ArtistPhotoFacts {
   artistFolders(id: string): Promise<ArtistPhotoFolder[]>;
   shownArtistPhoto(id: string): Promise<Candidate | null>;
   unreadable?(directory: string): void;
+  list: ListLibraryFolder;
 }
 
 /** One which vanished or cannot be read is left out: the reader tells of it. */
@@ -189,7 +201,7 @@ function artistPhotoReads(facts: ArtistPhotoFacts, dataDir?: string) {
   async function list({ directory, libraryPath }: ArtistPhotoFolder) {
     try {
       await inLibrary(directory, libraryPath);
-      return await listArtistImages(directory);
+      return await listArtistImages(directory, facts.list);
     } catch {
       // A stale or redirected directory cannot supply artwork.
       facts.unreadable?.(directory);
@@ -269,6 +281,7 @@ interface CoverFacts {
   albumCoverDirectories(id: string): Promise<string[]>;
   albumCandidate(id: string): Promise<Candidate | null>;
   libraries(): Promise<LibraryRow[]>;
+  list: ListLibraryFolder;
   unreadable?(directory: string): void;
 }
 
@@ -305,7 +318,7 @@ function coverReads(facts: CoverFacts): CoverReads {
       for (const dir of dirs) {
         try {
           const names: string[] = [];
-          for await (const entry of Deno.readDir(dir)) {
+          for (const entry of await facts.list(dir)) {
             if (
               entry.isFile && isCoverFile(entry.name)
             ) {
@@ -345,6 +358,7 @@ function pageCovers(
     artists: Map<string, ArtistCoverSource>;
     artistPhotos: Map<string, Candidate>;
   },
+  list: ListLibraryFolder,
   dataDir?: string,
   told?: () => void,
 ): PageCovers {
@@ -357,6 +371,7 @@ function pageCovers(
   const photos = artistPhotoReads({
     artistFolders: (id) => Promise.resolve(artists.get(id)?.folders ?? []),
     shownArtistPhoto: (id) => Promise.resolve(artistPhotos.get(id) ?? null),
+    list,
     unreadable,
   }, dataDir);
   const reads = coverReads({
@@ -366,6 +381,7 @@ function pageCovers(
       Promise.resolve(albums.get(id)?.directories ?? []),
     albumCandidate: (id) => Promise.resolve(candidates.get(id) ?? null),
     libraries: () => Promise.resolve(libraries),
+    list,
     unreadable,
   });
   // Songs of one album share one look into its folders.
@@ -454,6 +470,7 @@ export function createLibrary(
     const photos = artistPhotoReads({
       artistFolders: (id) => Promise.resolve(artists.get(id)?.folders ?? []),
       shownArtistPhoto: () => Promise.resolve(null),
+      list: listFolderNow,
     });
     const missing = new Set<string>();
     const files: string[] = [];
@@ -477,6 +494,7 @@ export function createLibrary(
       artistFolders: catalog.artistFolders,
       shownArtistPhoto: async (id) =>
         (await candidates.shownArtistPhotos([id])).get(id) ?? null,
+      list: listFolderToShow,
     }, options.dataDir);
   return {
     order: createCatalogOrder(state, options.notify),
@@ -493,7 +511,9 @@ export function createLibrary(
       const format = selection.format ?? source.format;
       try {
         if (source.file) {
-          const text = await Deno.readTextFile(source.file);
+          const text = new TextDecoder().decode(
+            await readLibraryFile(source.file),
+          );
           return {
             text: source.format === format
               ? text
@@ -538,6 +558,7 @@ export function createLibrary(
           Promise.resolve(albums.get(id)?.directories ?? []),
         albumCandidate: () => Promise.resolve(null),
         libraries: () => Promise.resolve([]),
+        list: listFolderNow,
       });
       const missing = new Set<string>();
       const found: string[] = [];
@@ -589,6 +610,7 @@ export function createLibrary(
       albumCoverDirectories: catalog.albumCoverDirectories,
       albumCandidate: (id) => candidates.strongestOpen('album', id, 'cover'),
       libraries: catalog.listLibraries,
+      list: listFolderToShow,
     }),
     async songCover(id, maxBytes, read) {
       const song = (await catalog.songCoverSources([id])).get(id);
@@ -601,6 +623,7 @@ export function createLibrary(
     },
     async pageCovers(
       { songs: songIds = [], albums: albumIds = [], artists: artistIds = [] },
+      list,
       unreadable,
     ) {
       const artists = await catalog.artistCoverSources(artistIds);
@@ -626,6 +649,7 @@ export function createLibrary(
             ...artists.keys(),
           ]),
         },
+        list,
         options.dataDir,
         unreadable,
       );

@@ -6,6 +6,7 @@ import type { Store } from './store/index.ts';
 import type { ArtworkSource, ArtworkSourceFacts } from './store/artwork.ts';
 import type { createArtworkCache } from './artwork-cache.ts';
 import { createFactsKeeper, type KeptFacts } from './artwork-facts-keeper.ts';
+import { libraryCall } from './library-files.ts';
 
 export interface ArtworkImage {
   bytes: Uint8Array;
@@ -70,15 +71,16 @@ async function sourceFacts(image: ArtworkImage): Promise<ArtworkSourceFacts> {
 }
 
 async function signature(path: string, wait = true): Promise<string | null> {
+  const look = () => libraryCall(path, () => stat(path, { bigint: true }));
   try {
-    let s = await stat(path, { bigint: true });
+    let s = await look();
     // Deno 2.9.6 truncates ctime to seconds, including Node's ctimeNs shim.
     // Close that observation window before trusting a signature. Otherwise an
     // in-place same-size edit restoring mtime could alias the previous content.
     const settle = Number(s.ctimeMs) + 1000 - Date.now();
     if (wait && settle > 0 && settle <= 1000) {
       await new Promise((resolve) => setTimeout(resolve, settle));
-      s = await stat(path, { bigint: true });
+      s = await look();
     }
     if (Number(s.ctimeMs) + 1000 > Date.now()) return null;
     return s.isFile()

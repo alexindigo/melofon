@@ -2,6 +2,7 @@
 // frames. Remove unsynchronisation only after finding each frame boundary.
 import { Buffer } from 'node:buffer';
 import { extname } from 'node:path';
+import { openLibraryFile } from './library-files.ts';
 import { ownResponseBody } from './response-body.ts';
 
 const HEADER_BYTES = 10;
@@ -316,7 +317,7 @@ export async function openId3v23Mp3(
   path: string,
 ): Promise<OpenId3v23Mp3 | null> {
   if (extname(path).toLowerCase() !== '.mp3') return null;
-  const file = await Deno.open(path, { read: true });
+  const file = await openLibraryFile(path, { sound: true });
   let keepOpen = false;
   try {
     const info = await file.stat();

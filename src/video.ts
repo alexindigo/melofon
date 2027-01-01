@@ -1,6 +1,7 @@
 // Scan-owned video facts and caption conversion. Paths come only from scanned
 // sidecars; client caption identifiers never become filesystem paths.
 import { basename, dirname, extname, join } from 'node:path';
+import { listFolderNow } from './library-files.ts';
 
 export interface MediaTrack {
   index: number;
@@ -37,7 +38,7 @@ export async function videoDetails(
   const stem = basename(path, extname(path));
   const captions: CaptionSource[] = [];
   const files: string[] = [];
-  for await (const entry of Deno.readDir(dirname(path))) {
+  for (const entry of await listFolderNow(dirname(path))) {
     if (entry.isFile) files.push(entry.name);
   }
   for (const file of files.sort()) {

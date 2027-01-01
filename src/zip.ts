@@ -2,6 +2,7 @@
 // collection downloads stream; download.view uses the buffered archive.
 import { BlobWriter, Uint8ArrayReader, ZipWriter } from '@zip-js/zip-js';
 import { convertedMp3Body, openId3v23Mp3 } from './id3v23.ts';
+import { readLibraryFile } from './library-files.ts';
 import { openSong, type SongPlaces } from './song-file.ts';
 import { createZipStream } from './zip-stream.ts';
 
@@ -48,7 +49,8 @@ async function addEntry(
     entry,
     songPlaces,
     async (path) =>
-      (id3v23 ? await openId3v23Mp3(path) : null) ?? await Deno.readFile(path),
+      (id3v23 ? await openId3v23Mp3(path) : null) ??
+        await readLibraryFile(path),
   ))!;
   if (opened instanceof Uint8Array) {
     await writer.add(entry.name, new Uint8ArrayReader(opened), { level: 0 });

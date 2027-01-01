@@ -5,6 +5,12 @@ import { isDeepStrictEqual } from 'node:util';
 import type { LibraryRow } from './store/catalog.ts';
 import type { IAudioMetadata, IPicture } from 'music-metadata';
 import type { State } from './state.ts';
+import {
+  libraryCall,
+  listFolderNow,
+  type ListLibraryFolder,
+  openLibraryFile,
+} from './library-files.ts';
 
 export const DEFAULT_ARTWORK_SOURCE_MEGABYTES = 20;
 
@@ -93,7 +99,7 @@ export function isArtistFile(name: string): boolean {
  * take it for an empty one: it uses `listArtistImages`. */
 export async function artistImagePaths(directory: string): Promise<string[]> {
   try {
-    return await listArtistImages(directory);
+    return await listArtistImages(directory, listFolderNow);
   } catch (error) {
     if (
       !(error instanceof Deno.errors.NotFound ||
@@ -104,9 +110,12 @@ export async function artistImagePaths(directory: string): Promise<string[]> {
 }
 
 /** Extension priority is explicit, independent of directory enumeration/case. */
-export async function listArtistImages(directory: string): Promise<string[]> {
+export async function listArtistImages(
+  directory: string,
+  list: ListLibraryFolder,
+): Promise<string[]> {
   const names: string[] = [];
-  for await (const entry of Deno.readDir(directory)) {
+  for (const entry of await list(directory)) {
     if (entry.isFile && isArtistFile(entry.name)) names.push(entry.name);
   }
   const rank = (name: string) =>
@@ -120,7 +129,9 @@ export async function listArtistImages(directory: string): Promise<string[]> {
 
 /** Changes with the file. A file which can't be looked at still counts. */
 export async function pictureSignature(path: string): Promise<string> {
-  const stat = await Deno.lstat(path).catch(() => null);
+  const stat = await libraryCall(path, () => Deno.lstat(path)).catch(() =>
+    null
+  );
   return JSON.stringify([
     stat?.size,
     stat?.mtime?.getTime(),
@@ -249,7 +260,7 @@ export async function readImage(
   path: string,
   maxBytes: number,
 ): Promise<Uint8Array | null> {
-  using file = await Deno.open(path, { read: true });
+  using file = await openLibraryFile(path);
   const stat = await file.stat();
   if (!stat.isFile || stat.size > maxBytes) return null;
   const bytes = new Uint8Array(stat.size);

@@ -15,6 +15,12 @@ import {
 } from './lookups/lyrics-values.ts';
 import type { Candidate, LocalVersion } from './store/candidates.ts';
 import type { SongFileFacts } from './store/catalog.ts';
+import {
+  libraryCall,
+  listFolderNow,
+  openLibraryFile,
+  statLibraryFile,
+} from './library-files.ts';
 
 export interface LyricsCue {
   start: number;
@@ -559,7 +565,7 @@ export function isLyricsSidecar(name: string, songPath: string): boolean {
 export async function lyricsSidecars(path: string): Promise<string[]> {
   const rank = lyricsExtensions;
   const paths: string[] = [];
-  for await (const entry of Deno.readDir(dirname(path))) {
+  for (const entry of await listFolderNow(dirname(path))) {
     if (entry.isFile && isLyricsSidecar(entry.name, path)) {
       paths.push(`${dirname(path)}/${entry.name}`);
     }
@@ -614,11 +620,11 @@ export async function readLyricsSidecar(
   vocalLayers = false,
   mediaPath?: string,
 ) {
-  const before = await Deno.lstat(path);
+  const before = await libraryCall(path, () => Deno.lstat(path));
   if (!before.isFile || before.isSymlink) {
     throw new Error('Not a regular lyrics sidecar');
   }
-  using file = await Deno.open(path, { read: true });
+  using file = await openLibraryFile(path);
   const stat = await file.stat();
   if (stat.ino !== before.ino || stat.dev !== before.dev) {
     throw new Error('Lyrics changed before read');
@@ -750,7 +756,7 @@ export function mayStillHaveLyrics(
 export async function unchangedFile(
   { path, size, mtimeMs }: Pick<SongFileFacts, 'path' | 'size' | 'mtimeMs'>,
 ): Promise<boolean> {
-  const stat = await Deno.stat(path).catch(() => null);
+  const stat = await statLibraryFile(path).catch(() => null);
   return size !== null && mtimeMs !== null && stat?.size === size &&
     stat.mtime?.getTime() === mtimeMs;
 }

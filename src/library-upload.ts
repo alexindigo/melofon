@@ -17,6 +17,7 @@ import {
   createReceivePart,
   removeReceivePart,
 } from './file-receive.ts';
+import { libraryCall, openLibraryFile } from './library-files.ts';
 
 type UploadCode =
   | 'not_found'
@@ -133,7 +134,7 @@ function storageError(error: unknown): boolean {
 
 async function existing(path: string): Promise<Deno.FileInfo | null> {
   try {
-    return await Deno.lstat(path);
+    return await libraryCall(path, () => Deno.lstat(path));
   } catch (error) {
     if (error instanceof Deno.errors.NotFound) return null;
     throw error;
@@ -199,7 +200,7 @@ async function uploadDirectory(root: string, create: boolean) {
         if (!alreadyExists(error)) throw error;
       }
     }
-    const info = await Deno.lstat(path);
+    const info = await libraryCall(path, () => Deno.lstat(path));
     if (info.isSymlink || !info.isDirectory) {
       throw new LibraryUploadError(
         'library_unavailable',
@@ -240,9 +241,9 @@ async function sameUpload(
 ) {
   await uploadAncestors(root, path);
   const absolute = join(root, path);
-  const info = await Deno.lstat(absolute);
+  const info = await libraryCall(absolute, () => Deno.lstat(absolute));
   if (!info.isFile || info.size !== received.sizeBytes) return false;
-  using file = await Deno.open(absolute, { read: true });
+  using file = await openLibraryFile(absolute);
   const hash = createHash('sha256');
   const buffer = new Uint8Array(64 * 1024);
   let read = 0;
@@ -275,7 +276,7 @@ async function createUploadParents(
     }
     folders.push(parent);
     await inLibrary(folder, root);
-    if (!(await Deno.lstat(folder)).isDirectory) {
+    if (!(await libraryCall(folder, () => Deno.lstat(folder))).isDirectory) {
       throw new LibraryUploadError(
         'invalid_field',
         'Invalid parent folder',
@@ -321,7 +322,7 @@ export function createTurns() {
 async function syncUploadFolders(folders: string[]) {
   for (const folder of folders) {
     try {
-      using file = await Deno.open(folder, { read: true });
+      using file = await openLibraryFile(folder);
       await file.sync();
     } catch (error) {
       // Directory fsync is not implemented by every supported mounted filesystem.

@@ -40,7 +40,7 @@ function convertedHeaders(
   return headers;
 }
 
-function notModified(request: Request, headers: Headers): boolean {
+export function notModified(request: Request, headers: Headers): boolean {
   const etag = request.headers.get('if-none-match');
   if (etag !== null) return !ifNoneMatch(etag, headers.get('etag')!);
   const since = request.headers.get('if-modified-since');

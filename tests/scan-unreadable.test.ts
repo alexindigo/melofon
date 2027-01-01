@@ -207,7 +207,7 @@ for (
     Deno.test(`scan: a ${kind} read that ${name} because of a cancellation is no unreadable file`, async () => {
       const f = await setup();
       const path = `${f.root}/${file}`;
-      const { lstat, readFile } = Deno;
+      const { lstat, open } = Deno;
       const abort = new AbortController();
       const interrupted = (target: string | URL) => {
         if (String(target) !== path) return false;
@@ -222,10 +222,10 @@ for (
           Deno.lstat = (target) =>
             interrupted(target) ? Promise.reject(failure()) : lstat(target);
         } else {
-          Deno.readFile = (target, options) =>
+          Deno.open = (target, options) =>
             interrupted(target)
               ? Promise.reject(failure())
-              : readFile(target, options);
+              : open(target, options);
         }
         await assertRejects(
           () => f.scan('full', abort.signal),
@@ -236,7 +236,7 @@ for (
         assertEquals([await f.stored('Amber'), await f.stored('Zeta')], before);
         assertEquals(await f.store.catalog.scanFilesSnapshot(), songs);
       } finally {
-        Object.assign(Deno, { lstat, readFile });
+        Object.assign(Deno, { lstat, open });
         await f.close();
       }
     });

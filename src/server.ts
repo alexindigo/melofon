@@ -261,6 +261,7 @@ async function startServerRuntime(
     scan,
     notify,
   });
+  await libraries.know();
   const libraryUpload = await createLibraryUpload({
     libraries,
     state,
