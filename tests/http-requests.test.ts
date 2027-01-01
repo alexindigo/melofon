@@ -183,3 +183,63 @@ Deno.test('HTTP shutdown succeeds after reconciliation retries a retired podcast
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test('an answer for a client which has gone is no error, and its body is released', async () => {
+  const errors: unknown[] = [];
+  let released = 0;
+  const answers: Record<string, (request: Request) => Response> = {
+    late: () =>
+      new Response(
+        new ReadableStream({
+          cancel: () => void released++,
+        }),
+      ),
+    aborted: (request) => {
+      request.signal.throwIfAborted();
+      return new Response();
+    },
+    broken: () => {
+      throw new Error('broken');
+    },
+  };
+  const asked = Promise.withResolvers<void>();
+  let waiting = 0;
+  const noticed = Promise.withResolvers<void>();
+  const requests = createHttpRequests(async (request) => {
+    const answer = answers[new URL(request.url).pathname.slice(1)];
+    if (++waiting === 3) asked.resolve();
+    await new Promise((resolve) =>
+      request.signal.addEventListener('abort', resolve, { once: true })
+    );
+    if (--waiting === 0) noticed.resolve();
+    return answer(request);
+  });
+  const server = Deno.serve({
+    port: 0,
+    onListen() {},
+    onError(error) {
+      errors.push((error as Error).message);
+      return new Response(null, { status: 500 });
+    },
+  }, requests.handle);
+  try {
+    const client = new AbortController();
+    const calls = Object.keys(answers).map((name) =>
+      assertRejects(() =>
+        fetch(`http://127.0.0.1:${server.addr.port}/${name}`, {
+          signal: client.signal,
+        })
+      )
+    );
+    await asked.promise;
+    client.abort();
+    await Promise.all(calls);
+    await noticed.promise;
+  } finally {
+    await requests.close();
+    await server.shutdown();
+  }
+  // What breaks for another reason is still told.
+  assertEquals(errors, ['broken']);
+  assertEquals(released, 1);
+});
