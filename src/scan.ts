@@ -49,6 +49,7 @@ import {
   covered,
   coversLibraries,
   currentScanScopes,
+  currentSelection,
   excluded,
   mergeScanScopes,
   type ScanCoverage,
@@ -254,9 +255,7 @@ export async function scanLibrary(
   const fallbackMedia = () => (media_ ??= createMedia());
   const sources = await store.catalog.listLibraries();
   const selected: ScanSelection = options.selection ?? options.scope ?? {};
-  const scope: ScanSelection = selected.scopes
-    ? { scopes: await currentScanScopes(selected.scopes, sources) }
-    : await validateScanScope(selected, sources);
+  const scope = await currentSelection(selected, sources);
   const mode = options.mode ?? 'full';
   const cleanup = createCleanup(store, options.state ?? createState(store), {
     saveCheck: options.saveCheck,

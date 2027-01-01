@@ -137,6 +137,19 @@ export async function currentScanScopes(
   return current.flat();
 }
 
+/** The same for what a scan was asked for. It can have waited for its turn, and
+ * without its library or folder nothing is left to do. */
+export async function currentSelection(
+  selection: ScanSelection,
+  sources: { id: string; path: string }[],
+): Promise<ScanSelection> {
+  if (selection.scopes) {
+    return { scopes: await currentScanScopes(selection.scopes, sources) };
+  }
+  const [left] = await currentScanScopes([selection], sources);
+  return left ?? { scopes: [] };
+}
+
 export async function validateScanScope(
   input: ScanScope,
   sources: { id: string; path: string }[],

@@ -41,6 +41,7 @@ import {
   type Relocation,
   type RelocationProblem,
   type RelocationProblemCode,
+  type Side,
 } from './store/relocations.ts';
 import type { Turn } from './turn.ts';
 
@@ -79,6 +80,10 @@ type Checked =
   | { folders: MovedFolders }
   | { problem: RelocationProblem }
   | 'nothing to move';
+
+/** How an attempt came out. `cancelled`: somebody took it back before it began.
+ * `unknown`: not even that it failed can be said. */
+type Outcome = Relocation | 'cancelled' | 'unknown';
 
 /** Something in the way is only met with all names in order. Any other failure
  * can have come between two names of a file. */
@@ -506,19 +511,31 @@ export function createRelocations(options: {
     };
   }
 
+  async function end(
+    id: string,
+    side: Side,
+    problem: RelocationProblem | null,
+  ): Promise<Relocation | 'cancelled'> {
+    if (!await store.relocations.finish(id, side, problem)) return 'cancelled';
+    return await store.relocations.get(id) ?? 'cancelled';
+  }
+
   /** Ends with all files on one side: the wanted one, or where they were. When
-   * both ways are blocked it stays unfinished, and every file has one name. */
-  async function run(id: string, signal?: AbortSignal): Promise<Relocation> {
+   * both ways are blocked it stays unfinished, and every file has one name.
+   * Until it begins, somebody can take it back at any time. */
+  async function run(
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<Relocation | 'cancelled'> {
     let relocation = await store.relocations.get(id);
-    if (!relocation) throw new Error('Unknown relocation');
+    if (!relocation) return 'cancelled';
     if (relocation.state === 'done') return relocation;
     signal?.throwIfAborted();
     const root = await libraryRoot(relocation.libraryId);
     if (root === null) {
       // Somebody removed the library. Its files are nobody's business any more.
       const problem = { code: 'library_unavailable', path: null } as const;
-      await store.relocations.finish(id, otherSide(relocation.wanted), problem);
-      return (await store.relocations.get(id))!;
+      return await end(id, otherSide(relocation.wanted), problem);
     }
     const available = await isHere(relocation, root);
     if (
@@ -527,28 +544,23 @@ export function createRelocations(options: {
       const also = await options.current?.(relocation) ?? [];
       if (also === 'changed') {
         const problem = { code: 'suggestion_changed', path: null } as const;
-        await store.relocations.finish(id, 'old', problem);
-        return (await store.relocations.get(id))!;
+        return await end(id, 'old', problem);
       }
       if (also.length) relocation = await store.relocations.addFiles(id, also);
+      if (!relocation) return 'cancelled';
     }
     if (relocation.state === 'waiting') {
       const checked = available
         ? await check(relocation, root)
         : { problem: { code: 'library_unavailable', path: null } as const };
       if (checked === 'nothing to move') {
-        await store.relocations.finish(id, relocation.target, null);
-        return (await store.relocations.get(id))!;
+        return await end(id, relocation.target, null);
       }
       if ('problem' in checked) {
-        await store.relocations.finish(
-          id,
-          otherSide(relocation.target),
-          checked.problem,
-        );
-        return (await store.relocations.get(id))!;
+        return await end(id, otherSide(relocation.target), checked.problem);
       }
       relocation = await store.relocations.begin(id, checked.folders);
+      if (!relocation) return 'cancelled';
       await step('begun');
     }
     if (!available) {
@@ -646,12 +658,8 @@ export function createRelocations(options: {
     }
   }
 
-  /** One that fails must not stop the others, nor the scan. Null when nothing
-   * can be said about it, not even that it failed. */
-  async function finish(
-    id: string,
-    signal?: AbortSignal,
-  ): Promise<Relocation | null> {
+  /** One that fails must not stop the others, nor the scan. */
+  async function finish(id: string, signal?: AbortSignal): Promise<Outcome> {
     try {
       return await run(id, signal);
     } catch (error) {
@@ -662,21 +670,25 @@ export function createRelocations(options: {
         signal?.throwIfAborted();
         // Not even that can be stored. Whoever asked has to come back later.
         log.event('relocation_failed', { relocation: id, error });
-        return null;
+        return 'unknown';
       });
     }
   }
 
   /** Before a move has begun, every file has its old name, so it can end. After
    * that nobody knows how far it came, and it stays open. */
-  async function endFailed(id: string, problem: RelocationProblem) {
-    const { state, target } = (await store.relocations.get(id))!;
-    if (state === 'waiting') {
-      await store.relocations.finish(id, otherSide(target), problem);
-    } else if (state === 'moving') {
+  async function endFailed(
+    id: string,
+    problem: RelocationProblem,
+  ): Promise<Relocation | 'cancelled'> {
+    const relocation = await store.relocations.get(id);
+    if (relocation?.state === 'waiting') {
+      return await end(id, otherSide(relocation.target), problem);
+    }
+    if (relocation?.state === 'moving') {
       await store.relocations.stopped(id, problem);
     }
-    return (await store.relocations.get(id))!;
+    return await store.relocations.get(id) ?? 'cancelled';
   }
 
   /** An interrupted move comes before any other: its files may have two names.
@@ -686,10 +698,11 @@ export function createRelocations(options: {
     const ended: Relocation[] = [];
     for (const id of await store.relocations.unfinished()) {
       signal?.throwIfAborted();
-      const before = (await store.relocations.get(id))!;
-      if (before.state !== 'moving') continue;
+      const before = await store.relocations.get(id);
+      if (before?.state !== 'moving') continue;
       const relocation = await finish(id, signal);
-      if (!relocation) unclear.push(before);
+      if (relocation === 'cancelled') continue;
+      if (relocation === 'unknown') unclear.push(before);
       else if (isUnclear(relocation)) unclear.push(relocation);
       else if (relocation.state === 'done') ended.push(relocation);
     }
@@ -722,13 +735,15 @@ export function createRelocations(options: {
     async next(signal?: AbortSignal): Promise<Relocation | null> {
       const unclear = await finishInterrupted(signal);
       for (const id of await store.relocations.unfinished()) {
-        const { state, libraryId } = (await store.relocations.get(id))!;
+        const waiting = await store.relocations.get(id);
         if (
-          state !== 'waiting' ||
-          unclear.some((other) => other.libraryId === libraryId)
+          waiting?.state !== 'waiting' ||
+          unclear.some((other) => other.libraryId === waiting.libraryId)
         ) continue;
         const relocation = await finish(id, signal);
-        if (!relocation || relocation.state === 'done') return relocation;
+        if (relocation === 'cancelled') continue;
+        if (relocation === 'unknown') return null;
+        if (relocation.state === 'done') return relocation;
         // It has begun and stays open. Others can go unless its files are
         // between two names.
         if (isUnclear(relocation)) unclear.push(relocation);

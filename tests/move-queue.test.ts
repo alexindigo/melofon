@@ -178,6 +178,70 @@ Deno.test('Stop leaves an album moved whose undo has not begun', async () => {
   }
 });
 
+for (const wanted of ['new', 'old'] as const) {
+  for (const works of [true, false]) {
+    Deno.test(
+      `Stop during the check of ${
+        wanted === 'new' ? 'a move' : 'an undo'
+      } that ${
+        works ? 'could go' : 'would be refused'
+      } leaves everything as it is, and the next one goes at once`,
+      async () => {
+        const failures: string[] = [];
+        let atCheck: (() => Promise<void>) | undefined;
+        const t = await setup(
+          {
+            trials: {
+              async canAddName() {
+                const stop = atCheck;
+                atCheck = undefined;
+                await stop?.();
+                return works || !stop;
+              },
+              canGiveAccess: () => Promise.resolve(true),
+            },
+          },
+          undefined,
+          { event: (id) => void failures.push(id) },
+        );
+        const states = async () => {
+          const row = await t.store.relocations.get('plan 0');
+          return row && [row.state, row.wanted, row.target, row.problem];
+        };
+        try {
+          const [first, next] = t.plans;
+          await t.relocations.add(first);
+          if (wanted === 'old') {
+            t.moves.wake();
+            await idle(t);
+            t.passes.length = 0;
+          }
+          const before = [await states(), (await tree(t.root)).files];
+          let stopped = 0;
+          atCheck = async () => {
+            stopped = await t.moves.stop();
+            // Somebody says yes to another one right away.
+            await t.relocations.add(next);
+            t.moves.wake();
+          };
+          if (wanted === 'old') await t.moves.undo('plan 0', false);
+          else t.moves.wake();
+          await idle(t);
+          await eventually(async () => (await t.moves.progress()).total === 0);
+          assertEquals([stopped, failures], [1, []]);
+          assertEquals(await states(), wanted === 'new' ? null : before[0]);
+          const { files } = await tree(t.root);
+          assertEquals(files[next.files[0].new] !== undefined, true);
+          assertEquals(files[first.files[0][wanted]], undefined);
+          assertEquals(t.time.delays(), []);
+        } finally {
+          await t.close();
+        }
+      },
+    );
+  }
+}
+
 Deno.test('a move behind an interrupted one starts once that is finished', async () => {
   const t = await setup();
   try {

@@ -1,4 +1,5 @@
-import { assert, assertEquals } from '@std/assert';
+import { assert, assertEquals, assertRejects } from '@std/assert';
+import { LibraryError } from '../src/library-errors.ts';
 import { createMedia } from '../src/media.ts';
 import { createScan, scanLibrary } from '../src/scan.ts';
 import { openStore, type Store } from '../src/store/index.ts';
@@ -131,6 +132,36 @@ libraryTest(
           path,
         );
       }
+    }
+  },
+);
+
+libraryTest(
+  'a scan of a folder that a move took away meanwhile has nothing to do',
+  async ({ store, plan }) => {
+    const scans = createTurn();
+    const engine = engineFor(store);
+    const failures: string[] = [];
+    const scan = createScan(store, createMedia(), {
+      log: { event: (id) => void (id === 'scan_failed' && failures.push(id)) },
+      relocations: { scans, settle: engine.settle },
+    });
+    const folder = { libraryId: plan.libraryId, path: 'Inbox/in' };
+    try {
+      await engine.add(plan);
+      const joined = await scans.run(async () => {
+        await scan.request({ folder });
+        assertEquals((await engine.move('plan'))!.state, 'done');
+        // Whoever joins that scan gets its result.
+        return { scan: scan.run() };
+      });
+      await joined.scan;
+      const { lastError, count } = await scan.status();
+      assertEquals([lastError, count, failures], [null, 2, []]);
+      // At the time of the request it is still a mistake.
+      await assertRejects(() => scan.request({ folder }), LibraryError);
+    } finally {
+      await scan.close();
     }
   },
 );

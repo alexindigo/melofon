@@ -45,9 +45,19 @@ for (let seed = from; seed <= to; seed++) {
     let isDiskBad = false;
     let killed = Promise.withResolvers<void>();
     let onStep = (_step: RelocationStep) => Promise.resolve();
+    /** What the server calls a failure and no bad disk explains. */
+    const failures: string[] = [];
     const t = await tidyFilesApi({
       saves: true,
       step: (step) => onStep(step),
+      log: {
+        event(id, facts) {
+          const error = String((facts as { error?: unknown }).error ?? '');
+          if (!id.endsWith('_failed') || error.includes('EIO')) return;
+          log.push(`  ${id}: ${error}`);
+          failures.push(`${id}: ${error}`);
+        },
+      },
     });
     const { store } = t.f;
     const albums = [
@@ -427,6 +437,7 @@ for (let seed = from; seed <= to; seed++) {
         }
         await other.check(identities);
       }
+      assertEquals(failures, []);
     } catch (error) {
       console.log(`seed ${seed}\n${log.join('\n')}`);
       throw error;

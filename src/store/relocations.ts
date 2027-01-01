@@ -184,14 +184,16 @@ export function createRelocationsStore(engine: Engine, owners: Owners) {
     add(relocation: NewRelocation): Promise<void> {
       return atomic(engine, (q) => addRelocationIn(q, relocation));
     },
-    /** Files found since somebody said yes. Nothing has moved yet. */
+    /** Files found since somebody said yes. Nothing has moved yet. Null when it
+     * does not wait any more: `cancelWaiting` came first. */
     addFiles(
       id: string,
       also: readonly Omit<MovedFile, 'side'>[],
-    ): Promise<Relocation> {
+    ): Promise<Relocation | null> {
       return atomic(engine, async (q) => {
-        const { state, files } = await required(q, id);
-        if (state !== 'waiting') throw new Error('The files are moving');
+        const relocation = await read(q, id);
+        if (relocation?.state !== 'waiting') return null;
+        const { files } = relocation;
         await addFiles(
           q,
           id,
@@ -252,14 +254,15 @@ export function createRelocationsStore(engine: Engine, owners: Owners) {
       );
     },
     /** From now on files can be on both sides. The folders are known before the
-     * first one is made or removed. */
-    begin(id: string, folders: MovedFolders): Promise<Relocation> {
+     * first one is made or removed. Null when it does not wait any more. */
+    begin(id: string, folders: MovedFolders): Promise<Relocation | null> {
       return atomic(engine, async (q) => {
         await q.run(
           `UPDATE relocations SET state = 'moving', folders = ${text(folders)},
             changed_at = now() WHERE id = ${esc(id)} AND state = 'waiting'`,
         );
-        return await required(q, id);
+        const relocation = await read(q, id);
+        return relocation?.state === 'moving' ? relocation : null;
       });
     },
     /** The other side is the one to reach now. */
@@ -316,26 +319,29 @@ export function createRelocationsStore(engine: Engine, owners: Owners) {
       );
     },
     /** All files are on this side. A problem says why it is not the one that
-     * somebody wanted. */
+     * somebody wanted. False when it has ended already, or was taken back. */
     finish(
       id: string,
       side: Side,
       problem: RelocationProblem | null,
-    ): Promise<void> {
+    ): Promise<boolean> {
       return atomic(engine, async (q) => {
-        const { wanted, state, files } = await required(q, id);
+        const relocation = await read(q, id);
+        if (!relocation || relocation.state === 'done') return false;
+        const { wanted, state, files } = relocation;
         await q.run(
           `UPDATE relocations SET state = 'done', target = ${esc(side)},
             problem = ${text(problem)},
             changed_at = now() WHERE id = ${esc(id)}`,
         );
         await owners.decideNamesIn(q, id, wanted, side);
-        if (state !== 'moving') return;
+        if (state !== 'moving') return true;
         await owners.releaseSavesIn(q);
         await owners.lookAtMovedIn(
           q,
           [...new Set(files.flatMap(({ songId }) => songId ?? []))],
         );
+        return true;
       });
     },
     /** Still unfinished: it is tried again before the next scan. */

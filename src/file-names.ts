@@ -84,12 +84,21 @@ async function setAccess(path: string, wanted: FolderAccess): Promise<boolean> {
   return sameAccess(accessOf(await Deno.lstat(path)), wanted);
 }
 
+/** Tells the trials of this process from those which an earlier one left. */
+const thisProcess = crypto.randomUUID();
+async function trialPath(root: string): Promise<string> {
+  return join(
+    await movingFolder(root),
+    `${thisProcess}.${crypto.randomUUID()}`,
+  );
+}
+
 /** Tried with a folder that nobody sees. */
 export async function canGiveAccess(
   root: string,
   wanted: FolderAccess,
 ): Promise<boolean> {
-  const path = join(await movingFolder(root), crypto.randomUUID());
+  const path = await trialPath(root);
   await mkdir(path);
   try {
     return await setAccess(path, wanted);
@@ -187,7 +196,7 @@ export async function addName(
 
 /** Whether every file here can have two names. The name goes away at once. */
 export async function canAddName(root: string, path: string): Promise<boolean> {
-  const trial = join(await movingFolder(root), crypto.randomUUID());
+  const trial = await trialPath(root);
   try {
     await link(path, trial);
   } catch (error) {
@@ -301,13 +310,16 @@ export async function clearLeftAside(
   return back;
 }
 
-/** Trials that a stop left behind. They never were a file's own name. */
+const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+const trialName = new RegExp(`^(${uuid})\\.${uuid}$`);
+
+/** Trials that a stop left behind. They never were a file's own name. Those of
+ * this process are still going on and go away by themselves. */
 export async function clearTrials(root: string): Promise<void> {
   const folder = await movingFolder(root);
   for await (const entry of Deno.readDir(folder)) {
-    if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(entry.name)) {
-      continue;
-    }
+    const [, owner] = trialName.exec(entry.name) ?? [];
+    if (!owner || owner === thisProcess) continue;
     const path = join(folder, entry.name);
     if (entry.isDirectory) await rmdir(path);
     else await unlink(path);

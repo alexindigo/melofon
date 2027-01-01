@@ -492,6 +492,37 @@ libraryTest(
 );
 
 libraryTest(
+  'a move that is done stays done when its result cannot be read',
+  async ({ root, store, plan }) => {
+    const { get, finish } = store.relocations;
+    let isBroken = false;
+    const engine = engineFor(store, {
+      store: {
+        ...store,
+        relocations: {
+          ...store.relocations,
+          async finish(...args) {
+            isBroken = true;
+            return await finish(...args);
+          },
+          get(id) {
+            if (!isBroken) return get(id);
+            isBroken = false;
+            return Promise.reject(new Error('The database is busy'));
+          },
+        },
+      },
+    });
+    await engine.add(plan);
+    assertEquals(outcome(await engine.move('plan')), ['done', 'new', null]);
+    assertEquals(
+      Object.keys((await tree(root)).files).sort(),
+      plan.files.map((file) => file.new).sort(),
+    );
+  },
+);
+
+libraryTest(
   'a file that vanishes in the middle does not stop the others',
   async ({ root, store, plan }) => {
     const engine = engineFor(store, {
@@ -727,7 +758,7 @@ libraryTest(
     const finish = store.relocations.finish;
     store.relocations.finish = async (...args) => {
       calls.push('done');
-      await finish(...args);
+      return await finish(...args);
     };
     const engine = engineFor(store, {
       sync: (path) => {

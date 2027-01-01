@@ -104,8 +104,9 @@ Deno.test('names that a stop left aside go away or back, each by its label', asy
     await Deno.link(`${root}/kept`, `${folder}/plan~0~x`);
     await write(`${folder}/plan~1~y`, 'foreign');
     await write(`${folder}/plan~10~y`, 'of another file');
-    await Deno.link(`${root}/kept`, `${folder}/${crypto.randomUUID()}`);
-    await Deno.mkdir(`${folder}/${crypto.randomUUID()}`);
+    const left = () => `${crypto.randomUUID()}.${crypto.randomUUID()}`;
+    await Deno.link(`${root}/kept`, `${folder}/${left()}`);
+    await Deno.mkdir(`${folder}/${left()}`);
     await write(`${folder}/somebody's file`, 'foreign');
     const places = new Map([
       ['plan~0', { path: `${root}/old`, keep: `${root}/kept` }],
@@ -132,6 +133,24 @@ Deno.test('trials tell what works here and leave nothing behind', async () => {
     }
     assertEquals(await aside(root), []);
     assertEquals((await Deno.lstat(`${root}/a`)).nlink, 1);
+  });
+});
+
+Deno.test('a trial that is still going on is not cleared away', async () => {
+  await withRoot(async (root) => {
+    await write(`${root}/a`, 'song');
+    const own = accessOf(await Deno.lstat(root));
+    // The suggestions try things while a move begins.
+    const clearing = Array.from({ length: 200 }, () => clearTrials(root));
+    const tried = await Promise.all(
+      Array.from({ length: 100 }, () => [
+        canAddName(root, `${root}/a`),
+        canGiveAccess(root, own),
+      ]).flat(),
+    );
+    await Promise.all(clearing);
+    assertEquals(tried.filter((works) => !works), []);
+    assertEquals(await aside(root), []);
   });
 });
 
