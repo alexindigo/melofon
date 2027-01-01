@@ -36,6 +36,8 @@ import { httpRadio } from './http-radio.ts';
 import type { RadioReply } from './http-radio.ts';
 import type { SourceMetadata } from '../../src/queue-source.ts';
 import { createPersistence } from '../../src/persistence.ts';
+import type { Log } from '../../src/logging.ts';
+import type { WaitClock } from '../../src/song-wait.ts';
 import type {
   AirplaySourceCancelResult,
   AirplaySourceCutoff,
@@ -118,6 +120,10 @@ export async function nativeHttpFixture(options: {
   /** Reconnect lost speakers after these delays; omit for never. */
   retryBackoffMs?: number[];
   beforeDecode?: (path: string, startMs: number) => Promise<void>;
+  /** Hold an opened file before it gives its first audio. */
+  beforeDecodedHead?: (path: string) => Promise<void>;
+  log?: Log;
+  waitClock?: WaitClock;
   /** Stage tiny file fixtures through real decode before giving PCM to the reader. */
   bufferDecodedPcm?: boolean | ((path: string) => boolean);
   afterDecodedChunk?: (
@@ -436,13 +442,15 @@ export async function nativeHttpFixture(options: {
             };
           }
           if (
-            !decoded || !options.afterFirstChunk && !options.afterDecodedChunk
+            !decoded || !options.afterFirstChunk &&
+              !options.afterDecodedChunk && !options.beforeDecodedHead
           ) {
             return decoded;
           }
           return fixturePcm(
             (async function* () {
               let first = true;
+              await options.beforeDecodedHead?.(path);
               for await (const chunk of decoded) {
                 yield chunk;
                 await options.afterDecodedChunk?.(
@@ -609,6 +617,8 @@ export async function nativeHttpFixture(options: {
             crossfadeMs: options.crossfadeMs,
             crossfadeObserved: options.crossfadeObserved,
             crossfadeWaiting: options.crossfadeWaiting,
+            log: options.log,
+            waitClock: options.waitClock,
             ...(options.web ? { sources } : {}),
             media: wrappedMedia,
           });
