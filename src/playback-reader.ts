@@ -36,6 +36,7 @@ import {
   type CrossfadeRecord,
   mixCrossfade,
 } from './playback-mix.ts';
+import { createSongWaits, type SongWaitObserver } from './song-wait.ts';
 
 export function createPlaybackReader(deps: {
   playback: Playback;
@@ -65,6 +66,8 @@ export function createPlaybackReader(deps: {
   /** Conservative monotonic deadline derived from currently queued sink input,
    * not an extra fade wait. Absent means the outgoing tail must be supplied now. */
   inputWindow?(sources: readonly TimelineSource[]): Promise<number>;
+  /** Told about songs which are due and cannot start. */
+  songWaits?: SongWaitObserver;
   transportFailed(error: unknown): void;
   contentFailed(entry: QueueEntry, error: unknown): void;
   sourceCleanupFailed(entry: QueueEntry, error: unknown): void;
@@ -73,6 +76,13 @@ export function createPlaybackReader(deps: {
   const { playback, sink, epoch } = deps;
   const operations = createOperationScope('Playback reader');
   const controller = new AbortController();
+  const waits = createSongWaits<PlaybackSource>(
+    deps.songWaits ?? { waiting() {}, over() {} },
+  );
+  const transportFailed = (error: unknown) => {
+    waits.outputFailed();
+    deps.transportFailed(error);
+  };
   const mappings = new Map<PlaybackSource, TimelineSource>();
   const acceptedMappings = new WeakSet<TimelineSource>();
   type Metadata = Parameters<TimelineWriter['metadata']>[0];
@@ -174,11 +184,14 @@ export function createPlaybackReader(deps: {
       signal.addEventListener('abort', done, { once: true });
       if (signal.aborted) done();
     });
-  const bind = (read: PlaybackRead) => {
+  const bind = (read: PlaybackRead, after?: PlaybackSource) => {
     const source = read.source;
     const mapping = playback.bindSource(source, deps.streamId, epoch);
     if (!mapping) return null;
     leases.add(source);
+    if (read.entry.reference.kind === 'song') {
+      waits.expect(source, read.entry.reference.id, after);
+    }
     mappings.set(source, mapping);
     metadataWrites.set(source, { media: read.entry, pending: [] });
     queueMetadata(source, mapping, 0n);
@@ -199,7 +212,7 @@ export function createPlaybackReader(deps: {
         await wait(25, source);
       }
     }).catch((error) => {
-      if (owns(source)) deps.transportFailed(error);
+      if (owns(source)) transportFailed(error);
     });
     return mapping;
   };
@@ -225,6 +238,7 @@ export function createPlaybackReader(deps: {
           playback.retrySource(read.source, reason, signal),
       });
       if (!pcm) throw new Error('No decodable audio');
+      waits.needs(read.source, 'read');
       void operations.run(() => pcm.completion);
       if (!owns(read.source)) {
         await pcm.return();
@@ -233,6 +247,7 @@ export function createPlaybackReader(deps: {
       // At most one decoded head is retained outside the bounded native ingress.
       try {
         const head = await pcm.next();
+        waits.needs(read.source, 'first_sound');
         return { pcm, head, ready: new Uint8Array(0) };
       } catch (error) {
         await pcm.return();
@@ -291,7 +306,7 @@ export function createPlaybackReader(deps: {
         const { read } = next;
         if (!playback.admitSource(read)) continue;
         continuous = true;
-        const mapping = bind(read);
+        const mapping = bind(read, after);
         if (!mapping) return { status: 'unavailable', reason: 'superseded' };
         try {
           const input = await acquire(read);
@@ -301,6 +316,7 @@ export function createPlaybackReader(deps: {
           return { status: 'read', read, mapping, input };
         } catch {
           if (owns(read.source)) {
+            waits.failed(read.source);
             playback.reportSourceOutcome(read.source, 'decode-error');
           }
           return { status: 'read', read, mapping, input: null };
@@ -319,6 +335,7 @@ export function createPlaybackReader(deps: {
     source: PlaybackSource,
     mapping: TimelineSource,
     target: bigint,
+    filledUp: boolean,
   ) => {
     let key = { epoch, source: mapping.source, target, revision: 1n };
     const revisions = [key];
@@ -337,6 +354,10 @@ export function createPlaybackReader(deps: {
         if (!reachedSourceEnd(completion)) {
           throw new Error(`Source completion failed: ${completion.status}`);
         }
+        waits.ended(
+          source,
+          filledUp ? playback.sourceCompatibilityRemaining(source) : 0,
+        );
         // Native completion is a fact, but publication must also follow the
         // reader's handoff/end decision. In particular compatibility silence
         // must finish before final retirement can destroy its observations.
@@ -347,7 +368,7 @@ export function createPlaybackReader(deps: {
         if (progress && owns(source)) playback.sourceProgress(source, progress);
         await playback.completeSource(source, completion);
       } catch (error) {
-        if (owns(source)) deps.transportFailed(error);
+        if (owns(source)) transportFailed(error);
       } finally {
         try {
           for (const revision of revisions) {
@@ -412,6 +433,7 @@ export function createPlaybackReader(deps: {
         offset += accepted;
         body.written += accepted;
         if (owns(source) && accepted) {
+          waits.started(source);
           body.committed?.();
           body.committed = undefined;
           playback.sourceAccepted(source, receipt.acceptedFrames);
@@ -431,7 +453,7 @@ export function createPlaybackReader(deps: {
         }
         if (!owns(source)) return false;
         if (receipt.status === 'error' || receipt.status === 'canceled') {
-          deps.transportFailed(
+          transportFailed(
             new Error(
               `RAOP append failed: ${receipt.status}/${
                 receipt.error ?? 'none'
@@ -504,7 +526,7 @@ export function createPlaybackReader(deps: {
           } catch (error) {
             deps.sourceCleanupFailed(read.entry, error);
           }
-        }).catch(deps.transportFailed);
+        }).catch(transportFailed);
         return { done: true, value: undefined } as const;
       }
       // Before the first append there is no native input window. Spend at most
@@ -614,7 +636,7 @@ export function createPlaybackReader(deps: {
       await wait(10, source);
     } while (owns(source));
     if (!owns(source)) return null;
-    observeCompletion(source, mapping, target);
+    observeCompletion(source, mapping, target, needsCompatibility(body));
     return { inputEnd: marker.inputEnd, frames: target };
   };
   const prefetch = (input: Input, frames: bigint) => {
@@ -878,6 +900,7 @@ export function createPlaybackReader(deps: {
         if (ready) next.input.ready = ready.bytes;
         if (ready?.failed) {
           if (owns(next.read.source)) {
+            waits.failed(next.read.source);
             playback.reportSourceOutcome(next.read.source, 'decode-error');
           }
           try {
@@ -943,6 +966,7 @@ export function createPlaybackReader(deps: {
         // An overlapped head already committed B while finalizing A. With no
         // overlap, retain A's seal until B's own first accepted append.
         if (incoming?.length) {
+          waits.started(next.read.source);
           publications.get(read.source)?.resolve();
           handoff = undefined;
         } else handoff = { body: outgoing, end };
@@ -954,17 +978,19 @@ export function createPlaybackReader(deps: {
       }
     } catch (error) {
       if (owns(read.source)) {
-        if (error instanceof TransportFailure) deps.transportFailed(error);
+        if (error instanceof TransportFailure) transportFailed(error);
         else {
+          waits.failed(read.source);
           deps.contentFailed(read.entry, error);
           playback.reportSourceOutcome(read.source, 'decode-error');
         }
       }
     } finally {
+      waits.close();
       if (input) await releaseInput(input.pcm);
     }
   });
-  void work.catch(deps.transportFailed);
+  void work.catch(transportFailed);
   return {
     get drained() {
       return drained;
@@ -977,6 +1003,7 @@ export function createPlaybackReader(deps: {
       return acceptedMappings.has(mapping);
     },
     cancel() {
+      waits.close();
       controller.abort();
       for (const source of leases) playback.cancelSource(source);
     },

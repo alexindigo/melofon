@@ -135,6 +135,18 @@ export interface EventFacts {
   };
   source_exhausted: { entry: number; reason: string; attempts: number };
   successor_unavailable: { entry: number; reason: string };
+  song_waiting: {
+    player: number;
+    song: string;
+    waitingFor: 'open' | 'read' | 'first_sound';
+    waitMs: number;
+  };
+  song_wait_over: {
+    player: number;
+    song: string;
+    outcome: 'started' | 'failed';
+    waitMs: number;
+  };
   state_listener_failed: ErrorFacts;
   notify_listener_failed: ErrorFacts;
   output_listener_failed: ErrorFacts;
@@ -541,6 +553,18 @@ export const events: Record<EventId, EventDefinition> = {
     'warn',
     'Playback stopped: the next source could not be prepared',
     'entry reason',
+  ),
+  song_waiting: definition(
+    'playback',
+    'warn',
+    'A song which is due cannot start yet',
+    'player song waitingFor waitMs',
+  ),
+  song_wait_over: definition(
+    'playback',
+    'notice',
+    'The wait for a song is over',
+    'player song outcome waitMs',
   ),
   state_listener_failed: definition(
     'state',

@@ -18,6 +18,7 @@ import { crossfadeFrames, type CrossfadeRecord } from '../playback-mix.ts';
 import type { TimelineSource } from '../playback-timeline.ts';
 import type { PlaybackCapacity } from '../playback-capacity.ts';
 import type { State } from '../state.ts';
+import type { WaitClock } from '../song-wait.ts';
 import { parseSetting, type SettingsSchema } from '../settings-schema.ts';
 import {
   CONNECTION_STRATEGIES,
@@ -63,6 +64,8 @@ export interface AirplayBootDeps {
   retryTimer?: {
     set(callback: () => void, delayMs: number): { cancel(): void };
   };
+  /** Counts how long a due song keeps people waiting. */
+  waitClock?: WaitClock;
 }
 export const AIRPLAY_RETRY_KEY = 'airplay.retry';
 const DEFAULT_SECONDS = [0, 2, 5, 10, 20, 30, 60];
@@ -684,6 +687,13 @@ export function createAirplayBoot(
           path: read.entry.facts.song.path,
           bytes,
         });
+      },
+      songWaits: {
+        clock: deps.waitClock,
+        waiting: (facts) =>
+          log.event('song_waiting', { player: deps.playerId ?? 1, ...facts }),
+        over: (facts) =>
+          log.event('song_wait_over', { player: deps.playerId ?? 1, ...facts }),
       },
       transportFailed: failed,
       contentFailed(entry, error) {
