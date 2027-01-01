@@ -19,6 +19,7 @@ import { createOutputs } from '../src/player.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import { renderScheduledAudio } from './helpers/raop-scheduled-consumer.ts';
 import { nativeHttpFixture } from './helpers/playback-native-http.ts';
+import { assertHoldFits } from './helpers/native-hold.ts';
 import {
   encodeRepresentation,
   representationReply,
@@ -1887,6 +1888,7 @@ test('cold HTTP held native emission cannot consume or release accepted EOF', as
         e.kind === 'flush' || e.kind === 'teardown'
       ),
     );
+    assertHoldFits(f.receiver);
     await Deno.remove(hold);
     await until(
       'single natural consume after native rendering',
