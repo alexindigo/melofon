@@ -14,6 +14,8 @@ import {
   openEngine,
 } from '../src/store/engine.ts';
 import type { Log } from '../src/logging.ts';
+import { abortable } from '../src/net-address.ts';
+import { withinRunningTime } from './helpers/http.ts';
 
 interface Fixture {
   dir: string;
@@ -32,6 +34,23 @@ interface Fixture {
   /** Asks once and does not leave until it is let go. */
   stay(): Promise<{ first: number; leave(): Promise<number> }>;
   walSize(): number;
+  /** Told whenever the engine has asked for that, before it goes on. */
+  onWalSize?: (size: number) => Promise<unknown> | void;
+}
+
+/** Only for a failure: then it says what never came. */
+async function arrival<T>(what: string, work: Promise<T>): Promise<T> {
+  try {
+    return await withinRunningTime(
+      60_000,
+      (signal) => abortable(work, signal),
+    );
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === 'TimeoutError')) {
+      throw error;
+    }
+    throw new Error(`Waited in vain: ${what}`, { cause: error });
+  }
 }
 
 async function views(test: (f: Fixture) => Promise<void>, walLimit?: string) {
@@ -100,6 +119,12 @@ async function views(test: (f: Fixture) => Promise<void>, walLimit?: string) {
       }
     },
   };
+  const { stat } = Deno;
+  Deno.stat = async (path) => {
+    const info = await stat(path);
+    if (String(path).endsWith('.wal')) await f.onWalSize?.(info.size);
+    return info;
+  };
   try {
     await engine.exclusive(async (q) => {
       await q.run('CREATE TABLE number (id INTEGER PRIMARY KEY, value BIGINT)');
@@ -116,6 +141,7 @@ async function views(test: (f: Fixture) => Promise<void>, walLimit?: string) {
     for (const go of waiting) go();
     engine.exclusive = exclusive;
     await engine.close();
+    Deno.stat = stat;
     await Deno.remove(dir, { recursive: true });
   }
 }
@@ -408,6 +434,18 @@ const megabyte = (engine: Engine, n: number) =>
     );
   });
 
+/** Settles once the checkpoint waits for the readers in old views. Ask before
+ * the WAL has twice the limit: the write which takes it there asks for its size
+ * first, then the checkpoint does, and waits at once. */
+function checkpointWaits(f: Fixture): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  let asked = 0;
+  f.onWalSize = (size) => {
+    if (size > 2 * MEGABYTE && ++asked === 2) setTimeout(resolve, 0);
+  };
+  return arrival('the checkpoint waits for the old readers', promise);
+}
+
 Deno.test('views: with a view always open the WAL and the file keep their size', () =>
   views(async (f) => {
     let largest = 0;
@@ -464,12 +502,13 @@ Deno.test('views: from twice the limit on writes wait for the readers in old vie
     await f.put(2);
     await f.put(3);
     assert(f.walSize() > MEGABYTE);
+    const waits = checkpointWaits(f);
     while (f.walSize() <= 2 * MEGABYTE) await megabyte(f.engine, 2);
     const order: string[] = [];
     const late = f.put(4).then(() => order.push('write'));
     for (let n = 0; n < 5; n++) assertEquals(await f.get(), 3);
     order.push('reads');
-    await new Promise((done) => setTimeout(done, 50));
+    await waits;
     order.push('old reader leaves');
     assertEquals([old.first, await old.leave()], [0, 0]);
     await late;
@@ -488,11 +527,13 @@ Deno.test('views: a checkpoint which waits opens a view once the first old reade
       old.push(await f.stay());
       await write.release();
     }
+    const waits = checkpointWaits(f);
     while (f.walSize() <= 2 * MEGABYTE) await megabyte(f.engine, 1);
     const order: string[] = [];
     const late = f.put(4).then(() => order.push('write'));
-    await new Promise((done) => setTimeout(done, 50));
+    await waits;
     const read = f.get().then((value) => order.push(`read ${value}`));
+    // Too short, this would only prove less.
     await new Promise((done) => setTimeout(done, 50));
     assertEquals(order, []);
     await old[1].leave();
@@ -504,6 +545,77 @@ Deno.test('views: a checkpoint which waits opens a view once the first old reade
     assert(f.walSize() < MEGABYTE / 2, `the WAL has ${f.walSize()}`);
     assertEquals(f.logged, []);
   }, '1MB'));
+
+for (const isWaiting of [true, false]) {
+  const when = isWaiting ? 'while it waits for them' : 'before it looks';
+  Deno.test(`views: a checkpoint has a view before it waits for the disk, if the last old readers leave together ${when}`, async () => {
+    const { run } = DuckDBConnection.prototype;
+    const leave = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const disk = Promise.withResolvers<void>();
+    let isStuck = false;
+    // The engine takes this method when it opens a connection.
+    DuckDBConnection.prototype.run = async function (...args) {
+      if (isStuck && args[0] === 'CHECKPOINT') {
+        entered.resolve();
+        await disk.promise;
+      }
+      return await run.apply(this, args);
+    };
+    try {
+      await views(async (f) => {
+        try {
+          // Each has another view, and no connection is left for a new one.
+          const old: Promise<void>[] = [];
+          for (let n = 1; n <= 3; n++) {
+            const write = await f.hold(n);
+            const inside = Promise.withResolvers<void>();
+            old.push(f.engine.read(async (q) => {
+              await current(q);
+              inside.resolve();
+              await leave.promise;
+            }));
+            await inside.promise;
+            await write.release();
+          }
+          isStuck = true;
+          let early: Promise<number> | undefined;
+          if (isWaiting) {
+            const waits = checkpointWaits(f);
+            while (f.walSize() <= 2 * MEGABYTE) await megabyte(f.engine, 1);
+            await waits;
+            early = f.get();
+          } else {
+            // The write has found no connection, and its checkpoint is next.
+            f.onWalSize = async (size) => {
+              if (size <= MEGABYTE) return;
+              leave.resolve();
+              await Promise.all(old);
+            };
+            while (f.walSize() <= MEGABYTE) await megabyte(f.engine, 1);
+          }
+          leave.resolve();
+          await Promise.all(old);
+          await arrival('the checkpoint is at the disk', entered.promise);
+          assertEquals(
+            await arrival('a read is answered past the disk', f.get()),
+            3,
+          );
+          if (early) {
+            const answer = arrival('so is one which was asked before', early);
+            assertEquals(await answer, 3);
+          }
+          assertEquals(f.logged, []);
+        } finally {
+          leave.resolve();
+          disk.resolve();
+        }
+      }, '1MB');
+    } finally {
+      DuckDBConnection.prototype.run = run;
+    }
+  });
+}
 
 /** Rejects while `fails` says so. The engine takes these methods when it opens
  * a connection, so this has to come first. */

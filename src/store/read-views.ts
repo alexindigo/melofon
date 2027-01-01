@@ -198,6 +198,8 @@ export function createReadViews<Values, Rows>(
       }
       if (replaced.size) await promise;
     }
+    // The last ones may have left together, with no room for a view before.
+    if (!current) await replace();
     onEmptied = renewing = undefined;
     opened.resolve();
   }

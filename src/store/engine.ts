@@ -453,6 +453,8 @@ async function openNativeEngine(
         await views.emptied();
         await views.settled();
       }
+      // They may all have left since the last renewal, which found no room.
+      if (!views.open()) await views.renew();
       await q.run('CHECKPOINT');
       checkpointFailing = false;
     }).catch(checkpointFailed).finally(() => checkpointing = false);
