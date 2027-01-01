@@ -81,6 +81,7 @@ import {
 } from './field-fixes.ts';
 import { tagWriterVersion } from './tag-refusal.ts';
 import type { SaveCheck } from './save-check.ts';
+import { createTurns } from './turns.ts';
 import {
   createTagReader,
   declareTagSettings,
@@ -129,6 +130,9 @@ function statKey(stat: FileStat): string | null {
 /** Albums whose folders are looked up in one slot. */
 const OBSERVED_ALBUMS = 500;
 type LocalVersions = { id: string; versions: LocalVersion[] };
+/** Songs whose tags are checked before others get their turn: about 10 ms if
+ * their titles have accents. */
+const CHECKED_SONGS = 20;
 
 /** This is the scan's single tag/probe cache decision, also used to decide
  * whether cleanup needs a new exact observation. Missing facts never hit. */
@@ -1022,6 +1026,7 @@ export async function scanLibrary(
       news.add,
     );
   };
+  const turn = createTurns(CHECKED_SONGS);
   for (const file of files) {
     check();
     // Without all of its lyrics a song is left out, so nothing stored is lost.
@@ -1041,11 +1046,15 @@ export async function scanLibrary(
     // Quick scans reuse unchanged file facts. Full scans also refresh cleanup
     // after a setting/rule change; incomplete observations never withdraw it.
     const preview = cleanupPreviews.get(file.path);
-    if (
-      !file.isVideo &&
+    const checked = !file.isVideo &&
       (rereadFiles.has(file) || askAgain.has(file.id) ||
-        firstLook.has(file.id)) &&
-      cleanup.concerns(file, preview, openFixes.has(file.id))
+        firstLook.has(file.id));
+    if (checked) {
+      await turn();
+      check();
+    }
+    if (
+      checked && cleanup.concerns(file, preview, openFixes.has(file.id))
     ) {
       // Proposals are numbered in the order of the songs.
       await reconcileLyrics();
