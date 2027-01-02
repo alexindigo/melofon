@@ -2,8 +2,10 @@
 // holds one of the 32 threads which Deno has for the database and all others.
 // So they get lanes: whoever finds no place waits in a queue, not on a thread.
 import { constants } from 'node:fs';
-import { access } from 'node:fs/promises';
-import { sep } from 'node:path';
+import fs from 'node:fs/promises';
+import { resolve, sep } from 'node:path';
+import { LibraryError } from './library-errors.ts';
+import type { LibraryRow } from './store/catalog.ts';
 
 const PER_LIBRARY = 8;
 const FOR_SOUND = 4;
@@ -23,16 +25,166 @@ interface Job {
   start(): void;
 }
 
+/** The library was removed or has another folder. */
+export class LibraryGoneError extends LibraryError {
+  constructor() {
+    super('not_found', 'This library was removed or has another folder');
+  }
+}
+/** For a `catch` which takes a failure for an answer. The end of a library's
+ * life is none: it says nothing about the file. */
+export function unlessEnded(error: unknown): null {
+  if (error instanceof LibraryGoneError) throw error;
+  return null;
+}
+
+/** A library with one folder, from when it is stored until it is removed or gets
+ * another folder. The same folder later is a new life. */
+export interface LibraryLife {
+  readonly id: string;
+  /** Another one for each life, also of the same library. */
+  readonly key: string;
+  readonly root: string;
+  /** `closed`: nobody has asked its disk yet. */
+  phase: 'closed' | 'open' | 'gone';
+  /** Ends with it. The reason tells how. */
+  readonly signal: AbortSignal;
+  /** It is gone, and all calls and all lent work of it have ended. */
+  readonly over: Promise<void>;
+}
+interface Life extends LibraryLife {
+  end(reason: unknown): void;
+  /** Calls and lent work. */
+  held: number;
+  settle(): void;
+  /** Earlier lives with these files. What they still do comes first. */
+  earlier: Promise<unknown>;
+}
+
+const contains = (root: string, path: string) =>
+  path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
+/** By real paths: no link leads to another place. */
+export const isInside = (root: string, real: string, path: string) =>
+  real === resolve(path) && contains(root, real);
+
+/** The work, or the end of the signal if that comes first. Nobody waits any more
+ * then for what has begun: it may hang as long as the disk. */
+async function untilEnd<T>(
+  work: () => Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  signal.throwIfAborted();
+  const { promise, resolve, reject } = Promise.withResolvers<T>();
+  const leave = () => reject(signal.reason);
+  signal.addEventListener('abort', leave, { once: true });
+  work().then(resolve, reject)
+    .finally(() => signal.removeEventListener('abort', leave));
+  return await promise;
+}
+
+/** The files of one life of a library, for code that changes them. Whatever is
+ * called here ends with that life. Paths are absolute. */
+function libraryFiles(
+  life: LibraryLife,
+  during: <T>(run: () => Promise<T>) => Promise<T>,
+  lane: <T>(path: string, run: () => Promise<T>) => Promise<T>,
+) {
+  const { root, signal } = life;
+  const call = async <T>(path: string, run: () => Promise<T>): Promise<T> => {
+    if (!contains(root, path)) throw new Error('Path is not in its library');
+    return await during(() => lane(path, run));
+  };
+  const facts = (path: string) => call(path, () => Deno.lstat(path));
+  const real = (path: string) => call(path, () => Deno.realPath(path));
+  return {
+    life,
+    root,
+    signal,
+    /** For native work, which has threads of its own. */
+    during,
+    call,
+    facts,
+    /** What is at this place, without following a link. */
+    look: (path: string): Promise<Deno.FileInfo | null> =>
+      facts(path).catch((error) => {
+        if (['ENOENT', 'ENOTDIR'].includes(error?.code)) return null;
+        throw error;
+      }),
+    list: (path: string) => call(path, () => list(path)),
+    inside: async (path: string) =>
+      isInside(await real(root), await real(path), path),
+    access: (path: string, mode: number) =>
+      call(path, () => fs.access(path, mode)),
+    /** Keeps a folder's entries through a power failure. */
+    sync: (path: string) =>
+      call(path, async () => {
+        // See `openLibraryFile`.
+        await Deno.realPath(path).catch(() => {});
+        using folder = await Deno.open(path, { read: true });
+        await folder.sync();
+      }),
+    rename: (from: string, to: string) =>
+      call(from, () => Deno.rename(from, to)),
+    link: (from: string, to: string) => call(to, () => fs.link(from, to)),
+    unlink: (path: string) => call(path, () => fs.unlink(path)),
+    mkdir: (path: string, recursive = false) =>
+      call(path, () => fs.mkdir(path, { recursive })),
+    rmdir: (path: string) => call(path, () => fs.rmdir(path)),
+    chmod: (path: string, mode: number) =>
+      call(path, () => Deno.chmod(path, mode)),
+    chown: (path: string, uid: number | null, gid: number | null) =>
+      call(path, () => Deno.chown(path, uid, gid)),
+  };
+}
+export type LibraryFiles = ReturnType<typeof libraryFiles>;
+export interface LibraryFile {
+  files: LibraryFiles;
+  path: string;
+}
+type StoredLibrary = Pick<LibraryRow, 'id' | 'path'>;
+
 export function createLibraryLanes() {
-  let roots: readonly string[] = [];
+  let lives: readonly Life[] = [];
   let all = 0;
   const busy = new Map<string, { all: number; others: number }>();
   const queue = new Set<Job>();
   const asked = new Map<string, Promise<unknown>>();
-  const rootOf = (path: string) =>
-    roots.find((root) =>
-      path === root || path.startsWith(root.endsWith(sep) ? root : root + sep)
-    );
+  const living = (id: string) =>
+    lives.find((life) => life.id === id && life.phase !== 'gone');
+  /** Songs have their former paths until a scan, so a former folder counts. */
+  const lifeAt = (path: string) => {
+    const here = lives.filter(({ root }) => contains(root, path));
+    return here.find(({ phase }) => phase !== 'gone') ?? here[0];
+  };
+  function beginLife(id: string, root: string): Life {
+    const abort = new AbortController();
+    const { promise: over, resolve: settle } = Promise.withResolvers<void>();
+    return {
+      id,
+      key: crypto.randomUUID(),
+      root,
+      phase: 'open',
+      signal: abort.signal,
+      over,
+      end: (reason) => abort.abort(reason),
+      held: 0,
+      settle,
+      earlier: Promise.all(
+        lives.filter((life) =>
+          life.phase === 'gone' &&
+          (contains(life.root, root) || contains(root, life.root))
+        ).map((life) => life.over),
+      ),
+    };
+  }
+  async function hold<T>(life: Life, work: () => Promise<T>): Promise<T> {
+    life.held++;
+    try {
+      return await work();
+    } finally {
+      if (!--life.held && life.phase === 'gone') life.settle();
+    }
+  }
   function fits({ root, sound }: Job): boolean {
     const here = busy.get(root);
     return all < IN_ALL && (here?.all ?? 0) < PER_LIBRARY &&
@@ -70,21 +222,61 @@ export function createLibraryLanes() {
     { signal, sound = false }: LibraryCall = {},
   ): Promise<T> {
     signal?.throwIfAborted();
-    const root = rootOf(path);
-    if (root === undefined) return await run();
-    const job: Job = { root, sound, start() {} };
-    await place(job, signal);
-    try {
-      return await run();
-    } finally {
-      count(job, -1);
-      for (const next of queue) if (fits(next)) next.start();
-    }
+    const life = lifeAt(path);
+    if (!life) return await run();
+    return await hold(life, async () => {
+      const job: Job = { root: life.root, sound, start() {} };
+      await place(job, signal);
+      try {
+        return await run();
+      } finally {
+        count(job, -1);
+        for (const next of queue) if (fits(next)) next.start();
+      }
+    });
   }
   return {
-    /** The folders of the libraries, as they are stored. */
-    setRoots(paths: readonly string[]) {
-      roots = paths;
+    /** The libraries as they are stored. The life of `left` ends also if it has
+     * its former folder back by now. */
+    setLibraries(rows: readonly StoredLibrary[], left?: string) {
+      for (const life of lives) {
+        if (
+          life.phase === 'gone' || life.id !== left &&
+            rows.some(({ id, path }) => id === life.id && path === life.root)
+        ) continue;
+        life.phase = 'gone';
+        life.end(new LibraryGoneError());
+        if (!life.held) life.settle();
+      }
+      for (const { id, path } of rows) {
+        if (living(id)) continue;
+        const others = lives.filter(({ root, held }) => root !== path || held);
+        lives = [beginLife(id, path), ...others];
+      }
+    },
+    /** Of a library as somebody has read it. It can have left since. */
+    lifeOf({ id, path }: StoredLibrary): LibraryLife {
+      const life = living(id);
+      if (life?.root !== path) throw new LibraryGoneError();
+      return life;
+    },
+    /** Lends the files of a library to whoever gives them other names. The life
+     * is not over before this work has ended, its steps in the store included.
+     * So it must not wait for a call by path, nor for a turn without the
+     * `signal`, nor for anybody who may do that. */
+    withFiles<T>(
+      life: LibraryLife,
+      work: (files: LibraryFiles) => Promise<T>,
+    ): Promise<T> {
+      const own = life as Life;
+      return hold(own, async () => {
+        await untilEnd(() => own.earlier, own.signal);
+        return await work(libraryFiles(
+          own,
+          (run) => untilEnd(() => hold(own, run), own.signal),
+          (path, run) => call(path, run, { signal: own.signal }),
+        ));
+      });
     },
     call,
     /** Whoever wants the same while it is asked for gets the same answer. It
@@ -100,7 +292,7 @@ export function createLibraryLanes() {
 
 // The threads belong to the process, and so do the lanes.
 const lanes = createLibraryLanes();
-export const setLibraryRoots = lanes.setRoots;
+export const { setLibraries, lifeOf, withFiles } = lanes;
 /** For any other call which goes to such a file, like a native one. */
 export const libraryCall = lanes.call;
 export const statLibraryFile = (path: string, options?: LibraryCall) =>
@@ -108,7 +300,7 @@ export const statLibraryFile = (path: string, options?: LibraryCall) =>
 export const lstatLibraryFile = (path: string) =>
   lanes.call(path, () => Deno.lstat(path));
 export const mayWriteLibrary = (path: string, mode = constants.W_OK) =>
-  lanes.call(path, () => access(path, mode));
+  lanes.call(path, () => fs.access(path, mode));
 export const realLibraryPath = (path: string) =>
   lanes.call(path, () => Deno.realPath(path));
 
@@ -162,12 +354,13 @@ export function inLibraryLanes<T extends object>(
   path: string,
   names: readonly (keyof T)[],
   options?: LibraryCall,
+  call: typeof libraryCall = lanes.call,
 ): T {
   for (const name of names) {
     const own = (open[name] as (...args: unknown[]) => Promise<unknown>)
       .bind(open);
     const laned = (...args: unknown[]) =>
-      lanes.call(path, () => own(...args), options);
+      call(path, () => own(...args), options);
     Object.assign(open, { [name]: laned });
   }
   return open;

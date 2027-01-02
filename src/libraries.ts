@@ -7,13 +7,13 @@
 import { encodeHex } from '@std/encoding/hex';
 import type { Store } from './store/index.ts';
 import type { LibraryRow } from './store/catalog.ts';
-import { isAbsolute, normalize, resolve, sep } from 'node:path';
+import { isAbsolute, normalize, resolve } from 'node:path';
 import { LibraryError } from './library-errors.ts';
 import type { ScanService } from './scan.ts';
 import type { Notify } from './notify.ts';
 import { type Log, scopedLog } from './logging.ts';
 import type { Provenance } from './logging-events.ts';
-import { realLibraryPath, setLibraryRoots } from './library-files.ts';
+import { isInside, realLibraryPath, setLibraries } from './library-files.ts';
 export type { LibraryRow } from './store/catalog.ts';
 
 /** The path exists, but following it leads somewhere else. */
@@ -23,12 +23,7 @@ export class PathOutsideLibraryError extends Error {
 
 export async function inLibrary(path: string, root: string) {
   const realRoot = await realLibraryPath(root);
-  const real = await realLibraryPath(path);
-  const prefix = realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`;
-  if (
-    real !== resolve(path) ||
-    (real !== realRoot && !real.startsWith(prefix))
-  ) {
+  if (!isInside(realRoot, await realLibraryPath(path), path)) {
     throw new PathOutsideLibraryError(
       `Path escapes library or is a symlink: ${path}`,
     );
@@ -154,17 +149,15 @@ export function createLibraries(store: Store, options: {
     }
     return canonical;
   };
-  const know = async () =>
-    setLibraryRoots(
-      (await store.catalog.forWriting.listLibraries()).map(({ path }) => path),
-    );
+  const know = async (left?: string) =>
+    setLibraries(await store.catalog.forWriting.listLibraries(), left);
   const changed = (operation: string, id: string, source: Provenance) => {
     log.event('libraries_changed', { operation, library: id, source });
     options.notify?.emit(['libraries'], { libraries: [id] }, 'admins');
     options.notify?.emit(['library'], undefined, 'all');
   };
   return {
-    know,
+    know: () => know(),
     list: store.catalog.listLibraries,
     listForWriting: store.catalog.forWriting.listLibraries,
     snapshot: store.catalog.librariesSnapshot,
@@ -199,7 +192,7 @@ export function createLibraries(store: Store, options: {
             : { path: await pathOf(input.path, id) }),
         },
       );
-      await know();
+      await know(pathChanged ? id : undefined);
       changed('update', row.id, source);
       if (pathChanged) {
         void options.scan?.start({ afterCurrent: true });
@@ -209,7 +202,7 @@ export function createLibraries(store: Store, options: {
     async remove(id, source = { kind: 'internal' }) {
       const removed = await store.catalog.removeLibrary(id);
       if (removed) {
-        await know();
+        await know(id);
         changed('remove', id, source);
         void options.scan?.start({ afterCurrent: true, ifRunning: true });
       }

@@ -11,6 +11,7 @@ import { scannerSupportsMedia } from './scan.ts';
 import { createBodyIdle, type createDeadline } from './body-idle.ts';
 import { createOperationScope } from './operations.ts';
 import { type Log, scopedLog } from './logging.ts';
+import { createTurn, type Turn } from './turn.ts';
 import {
   cleanReceiveParts,
   createFileReceiver,
@@ -310,16 +311,22 @@ async function removeUploadParents(root: string, created: string[]) {
   }
 }
 
-/** Run work for one key at a time, in order, whatever earlier work did. */
+/** Run work for one key at a time, in order, whatever earlier work did. A signal
+ * ends only the wait. */
 export function createTurns() {
-  const last = new Map<string, Promise<unknown>>();
-  return function take<T>(key: string, work: () => Promise<T>): Promise<T> {
-    const turn = (last.get(key) ?? Promise.resolve()).then(work);
-    const settled = turn.then(() => {}, () => {}).then(() => {
-      if (last.get(key) === settled) last.delete(key);
-    });
-    last.set(key, settled);
-    return turn;
+  const turns = new Map<string, Turn>();
+  return async function take<T>(
+    key: string,
+    work: () => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const turn = turns.get(key) ?? createTurn();
+    turns.set(key, turn);
+    try {
+      return await turn.run(work, signal);
+    } finally {
+      if (!turn.taken) turns.delete(key);
+    }
   };
 }
 

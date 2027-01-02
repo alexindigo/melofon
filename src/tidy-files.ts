@@ -1,7 +1,6 @@
 // Everything about tidy file names in one place: what is suggested, what moves
 // when, and who takes turns with it.
 import type { Log } from './logging.ts';
-import type { Media } from './media.ts';
 import { createMoveQueue } from './move-queue.ts';
 import { createNameSuggestions } from './name-suggestions.ts';
 import type { Notify } from './notify.ts';
@@ -10,15 +9,17 @@ import type { ScanService } from './scan.ts';
 import type { Store } from './store/index.ts';
 import { createTurn } from './turn.ts';
 
+type Relocating = Parameters<typeof createRelocations>[0];
+
 export function createTidyFiles(options: {
   store: Store;
-  media: Pick<Media, 'fingerprint'>;
+  media: Relocating['media'];
   /** Making and removing folders, shared with uploads. */
-  folders: <T>(root: string, work: () => Promise<T>) => Promise<T>;
+  folders: Relocating['folders'];
   notify?: Notify;
   log?: Log;
   /** Points at which a test can stop the process. */
-  step?: Parameters<typeof createRelocations>[0]['step'];
+  step?: Relocating['step'];
 }) {
   const { store, notify, log } = options;
   const scans = createTurn();

@@ -135,6 +135,12 @@ async function unlessReplaced(
   return now?.request === request ? now : null;
 }
 
+/** As it is now, if it is still the same request and has not ended. */
+async function underWay(q: Queries, requested: Requested) {
+  const now = await unlessReplaced(q, requested);
+  return now?.state === 'moving' ? now : null;
+}
+
 async function addFiles(
   q: Queries,
   id: string,
@@ -234,6 +240,16 @@ export function createRelocationsStore(engine: Engine, owners: Owners) {
         return waiting.map(({ id }) => id);
       });
     },
+    /** Whether this request has begun and nobody has ended or replaced it. It is
+     * asked for every file, so it reads none of them. */
+    isUnderWay({ id, request }: Requested): Promise<boolean> {
+      return engine.exclusive(async (q) =>
+        (await q.all(
+          `SELECT 1 FROM relocations WHERE id = ${esc(id)}
+            AND seq::VARCHAR = ${esc(request)} AND state = 'moving'`,
+        )).length > 0
+      );
+    },
     /** All files should go to `target` again. `also` are files which came into
      * the album's folder meanwhile and belong to it. */
     addReturn(
@@ -285,10 +301,15 @@ export function createRelocationsStore(engine: Engine, owners: Owners) {
         return relocation?.state === 'moving' ? relocation : null;
       });
     },
-    /** The other side is the one to reach now. */
-    turnBack(id: string, problem: RelocationProblem): Promise<Relocation> {
+    /** The other side is the one to reach now. Null for another request. */
+    turnBack(
+      requested: Requested,
+      problem: RelocationProblem,
+    ): Promise<Relocation | null> {
       return atomic(engine, async (q) => {
-        const { target } = await required(q, id);
+        const relocation = await underWay(q, requested);
+        if (!relocation) return null;
+        const { id, target } = relocation;
         await q.run(
           `UPDATE relocations SET target = ${esc(otherSide(target))},
             problem = ${text(problem)}, changed_at = now() WHERE id = ${
@@ -298,16 +319,19 @@ export function createRelocationsStore(engine: Engine, owners: Owners) {
         return await required(q, id);
       });
     },
-    /** One file has its name on the other side now, for the catalog as well. */
+    /** One file has its name on the other side now, for the catalog as well.
+     * False for another request. */
     fileMoved(
-      id: string,
+      requested: Requested,
       position: number,
       libraryPath: string,
-    ): Promise<void> {
+    ): Promise<boolean> {
       return atomic(engine, async (q) => {
-        const { libraryId, target, files } = await required(q, id);
+        const relocation = await underWay(q, requested);
+        if (!relocation) return false;
+        const { id, libraryId, target, files } = relocation;
         const file = files[position];
-        if (file.side === target) return;
+        if (file.side === target) return true;
         await owners.moveFileIn(q, {
           libraryId,
           libraryPath,
@@ -320,6 +344,7 @@ export function createRelocationsStore(engine: Engine, owners: Owners) {
           `UPDATE file_moves SET side = ${esc(target)}
           WHERE relocation_id = ${esc(id)} AND position = ${position}`,
         );
+        return true;
       });
     },
     /** Whether a move in this library, or of this album, has begun and not ended.
@@ -366,12 +391,14 @@ export function createRelocationsStore(engine: Engine, owners: Owners) {
       });
     },
     /** Still unfinished: it is tried again before the next scan. */
-    stopped(id: string, problem: RelocationProblem): Promise<void> {
-      return atomic(engine, (q) =>
-        q.run(
+    stopped(requested: Requested, problem: RelocationProblem): Promise<void> {
+      return atomic(engine, async (q) => {
+        if (!await underWay(q, requested)) return;
+        await q.run(
           `UPDATE relocations SET problem = ${text(problem)}, changed_at = now()
-          WHERE id = ${esc(id)}`,
-        ));
+          WHERE id = ${esc(requested.id)}`,
+        );
+      });
     },
   };
 }

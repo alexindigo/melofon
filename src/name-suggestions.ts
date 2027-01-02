@@ -2,16 +2,17 @@
 // go where, and what stays. It reads folders and changes nothing in them.
 import { basename, dirname, extname, join, relative } from 'node:path';
 import { isReadFailure } from './acquisition.ts';
-import {
-  accessOf,
-  canAddName,
-  canGiveAccess,
-  look,
-  writable,
-} from './file-names.ts';
+import { accessOf, canAddName, canGiveAccess, writable } from './file-names.ts';
 import { imageHash, isAlbumPicture, isArtistFile } from './images.ts';
 import { type Log, scopedLog } from './logging.ts';
 import { LibraryError } from './library-errors.ts';
+import {
+  type LibraryFiles,
+  LibraryGoneError,
+  lifeOf,
+  unlessEnded,
+  withFiles,
+} from './library-files.ts';
 import { isLyricsSidecar } from './lyrics.ts';
 import {
   type AlbumPlan,
@@ -94,14 +95,17 @@ const EXAMPLES = 6;
 const namesOldFiles = /\.(cue|m3u8?|pls|xspf|wpl|asx)$/i;
 
 /** Folders that exist in another spelling are used as they are. */
-async function existingSpelling(root: string, folder: string): Promise<string> {
+async function existingSpelling(
+  files: LibraryFiles,
+  folder: string,
+): Promise<string> {
   let at = '';
   const parts = folder.split('/');
   for (const [index, part] of parts.entries()) {
     const here = at ? `${at}/${part}` : part;
-    if (!await look(join(root, here))) {
+    if (!await files.look(join(files.root, here))) {
       let twin: string | undefined;
-      for await (const entry of Deno.readDir(join(root, at))) {
+      for (const entry of await files.list(join(files.root, at))) {
         if (entry.isDirectory && pathKey(entry.name) === pathKey(part)) {
           twin = entry.name;
         }
@@ -116,29 +120,31 @@ async function existingSpelling(root: string, folder: string): Promise<string> {
   return at;
 }
 
-async function entriesOf(folder: string): Promise<Deno.DirEntry[]> {
-  const entries: Deno.DirEntry[] = [];
-  if (!await look(folder)) return entries;
-  for await (const entry of Deno.readDir(folder)) entries.push(entry);
-  return entries.sort((a, b) => a.name < b.name ? -1 : 1);
+async function entriesOf(
+  files: LibraryFiles,
+  folder: string,
+): Promise<Deno.DirEntry[]> {
+  const path = join(files.root, folder);
+  if (!await files.look(path)) return [];
+  return (await files.list(path)).sort((a, b) => a.name < b.name ? -1 : 1);
 }
 
 /** Everything about the library that one album has to know of the others. */
 interface Surroundings {
-  root: string;
+  disk: LibraryFiles;
   template: NamingTemplate;
   /** Songs by folder. */
   songs: Map<string, { albumId: string; place: string }[]>;
 }
 
 function surroundingsOf(
-  root: string,
+  disk: LibraryFiles,
   template: NamingTemplate,
   albums: readonly PlacedAlbum[],
   neighbours: readonly Neighbour[] = [],
 ): Surroundings {
   return {
-    root,
+    disk,
     template,
     songs: Map.groupBy(
       [
@@ -172,7 +178,7 @@ type Renamed = Extract<AlbumPlan, { state: 'renamed' }>;
 
 /** The files of one album with their new places, or why it can't have them. */
 export async function albumFiles(
-  { root, template, songs: songsIn }: Surroundings,
+  { disk, template, songs: songsIn }: Surroundings,
   album: PlacedAlbum,
   plan: Renamed,
   /** Its folders, the one whose cover is shown first. */
@@ -180,7 +186,7 @@ export async function albumFiles(
 ): Promise<Omit<NameDetails, 'otherAccess'> | { reason: Unnamed }> {
   const entries = new Map<string, Deno.DirEntry[]>();
   for (const folder of folders) {
-    entries.set(folder, await entriesOf(join(root, folder)));
+    entries.set(folder, await entriesOf(disk, folder));
   }
   const staying: NameDetails['staying'] = [];
   const lyrics = new Map<string, string[]>();
@@ -205,7 +211,7 @@ export async function albumFiles(
   // Longer endings can shorten a name.
   const placed = placeAlbum(template, album, lyrics);
   if ('reason' in placed) return placed;
-  const to = await existingSpelling(root, plan.folder);
+  const to = await existingSpelling(disk, plan.folder);
   const files: NameDetails['files'] = [];
   for (const { id, place } of album.songs) {
     const stem = `${to}/${placed.stems.get(id)}`;
@@ -224,7 +230,7 @@ export async function albumFiles(
   }
   if (!files.length) return { reason: { code: 'only_case' } };
   const there = new Set(
-    (await entriesOf(join(root, to))).map(({ name }) => pathKey(name)),
+    (await entriesOf(disk, to)).map(({ name }) => pathKey(name)),
   );
   const isTaken = (path: string) => there.has(pathKey(basename(path)));
   const taken = files.find((file) => isTaken(file.new));
@@ -286,7 +292,7 @@ export async function albumFiles(
     Number(b.reason === 'names_old_files') -
     Number(a.reason === 'names_old_files')
   );
-  files.push(...await artistPictures(root, songsIn, plan, files, folders));
+  files.push(...await artistPictures(disk, songsIn, plan, files, folders));
   return {
     albumName: album.name,
     artistName: album.artistName,
@@ -304,16 +310,16 @@ export async function albumFiles(
 /** The artist's own picture goes along with the last album that leaves their
  * folder, if the new one has none. */
 async function artistPictures(
-  root: string,
+  disk: LibraryFiles,
   songsIn: Surroundings['songs'],
   { artistFolder }: Renamed,
   files: NameDetails['files'],
   folders: readonly string[],
 ): Promise<NameDetails['files']> {
   if (artistFolder === null) return [];
-  const target = await existingSpelling(root, artistFolder);
+  const target = await existingSpelling(disk, artistFolder);
   if (
-    (await entriesOf(join(root, target))).some(({ name }) => isArtistFile(name))
+    (await entriesOf(disk, target)).some(({ name }) => isArtistFile(name))
   ) return [];
   const leaving = new Set(files.map((file) => file.old));
   const parents = new Set<string>();
@@ -329,7 +335,7 @@ async function artistPictures(
       songs.some(({ place }) => !leaving.has(place))
     );
     if (others) continue;
-    const pictures = (await entriesOf(join(root, parent))).filter((entry) =>
+    const pictures = (await entriesOf(disk, parent)).filter((entry) =>
       entry.isFile && isArtistFile(entry.name)
     );
     if (pictures.length) {
@@ -377,16 +383,12 @@ export function createNameSuggestions(options: {
       albums,
       await store.candidates.openFieldChanges(),
     );
-    return {
-      albums,
-      plans,
-      around: surroundingsOf(library.path, parsed, albums),
-    };
+    return { parsed, albums, plans };
   }
 
   /** What keeps every album of a library where it is. */
   async function libraryProblem(
-    { path: root }: LibraryRow,
+    files: LibraryFiles,
     albums: readonly PlacedAlbum[],
   ) {
     const problem = (code: Parameters<typeof relocationText>[1]['code']) => ({
@@ -396,14 +398,15 @@ export function createNameSuggestions(options: {
         path: null,
       }).replace(/^Nothing was moved\. /, ''),
     });
-    if (!(await look(root).catch(() => null))?.isDirectory) {
+    const { root } = files;
+    if (!(await files.look(root).catch(unlessEnded))?.isDirectory) {
       return problem('library_unavailable');
     }
-    if (!await writable(root)) return problem('library_read_only');
+    if (!await writable(files, root)) return problem('library_read_only');
     for (const { songs } of albums) {
       for (const { place } of songs) {
-        if (!(await look(join(root, place)))?.isFile) continue;
-        return await trials.canAddName(root, join(root, place))
+        if (!(await files.look(join(root, place)))?.isFile) continue;
+        return await trials.canAddName(files, join(root, place))
           ? null
           : problem('links_unsupported');
       }
@@ -419,20 +422,19 @@ export function createNameSuggestions(options: {
 
   /** The first new folder that would be more or less open than its model. */
   async function otherAccess(
-    root: string,
+    files: LibraryFiles,
     details: Omit<NameDetails, 'otherAccess'>,
     tried: Map<string, boolean>,
   ): Promise<string | null> {
     let at = '';
     for (const part of details.to.split('/')) {
       at = at ? `${at}/${part}` : part;
-      if (await look(join(root, at))) continue;
-      const wanted = accessOf(
-        await Deno.lstat(join(root, dirname(details.files[0].old))),
-      );
+      if (await files.look(join(files.root, at))) continue;
+      const model = join(files.root, dirname(details.files[0].old));
+      const wanted = accessOf(await files.facts(model));
       const key = JSON.stringify(wanted);
       if (!tried.has(key)) {
-        tried.set(key, await trials.canGiveAccess(root, wanted));
+        tried.set(key, await trials.canGiveAccess(files, wanted));
       }
       return tried.get(key) ? null : at;
     }
@@ -440,15 +442,17 @@ export function createNameSuggestions(options: {
   }
 
   async function suggest(
+    disk: LibraryFiles,
     library: LibraryRow,
     naming: LibraryNaming,
     signal: AbortSignal,
   ) {
-    const { albums, plans, around } = await planLibrary(
+    const { parsed, albums, plans } = await planLibrary(
       library,
       naming.template,
     );
-    if (await libraryProblem(library, albums)) return { suggestions: [] };
+    const around = surroundingsOf(disk, parsed, albums);
+    if (await libraryProblem(disk, albums)) return { suggestions: [] };
     const suggestions: CandidateInput[] = [];
     const unknown = new Set<string>();
     const tried = new Map<string, boolean>();
@@ -466,7 +470,7 @@ export function createNameSuggestions(options: {
         if ('reason' in files) continue;
         const details: NameDetails = {
           ...files,
-          otherAccess: await otherAccess(library.path, files, tried),
+          otherAccess: await otherAccess(disk, files, tried),
         };
         suggestions.push({
           entityType: 'album',
@@ -495,12 +499,20 @@ export function createNameSuggestions(options: {
     const changed: string[] = [];
     for (const [id, naming] of namings) {
       const library = libraries.find((row) => row.id === id);
-      const { suggestions, unknown } = library && naming.enabled
-        ? await suggest(library, naming, signal)
-        : { suggestions: [], unknown: undefined };
-      changed.push(
-        ...await store.candidates.reconcileNames(id, suggestions, unknown),
-      );
+      try {
+        const { suggestions, unknown } = library && naming.enabled
+          ? await withFiles(
+            lifeOf(library),
+            (files) => suggest(files, library, naming, signal),
+          )
+          : { suggestions: [], unknown: undefined };
+        changed.push(
+          ...await store.candidates.reconcileNames(id, suggestions, unknown),
+        );
+      } catch (error) {
+        // The scan of its other folder asks again. Until then they stay.
+        if (!(error instanceof LibraryGoneError)) throw error;
+      }
     }
     if (changed.length) {
       options.notify?.emit(['proposals'], { proposals: changed }, 'admins');
@@ -610,13 +622,17 @@ export function createNameSuggestions(options: {
           code: plan.reason.code,
           message: unnamedText(plan.reason),
         })),
-        problem: await libraryProblem(library, albums),
+        problem: await withFiles(
+          lifeOf(library),
+          (files) => libraryProblem(files, albums),
+        ),
       };
     },
     /** Just before an album moves: is it still what somebody said yes to? The
      * artist's picture may go along by now, since others have left. */
     async current(
       relocation: Relocation,
+      files: LibraryFiles,
     ): Promise<'changed' | Omit<MovedFile, 'side'>[]> {
       const naming = (await store.naming.all()).get(relocation.libraryId);
       const library = (await store.catalog.forWriting.listLibraries()).find((
@@ -645,7 +661,7 @@ export function createNameSuggestions(options: {
       )).get(album.id);
       if (plan?.state !== 'renamed') return 'changed';
       const around = surroundingsOf(
-        library.path,
+        files,
         template,
         [album],
         neighbours,

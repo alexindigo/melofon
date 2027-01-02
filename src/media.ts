@@ -83,7 +83,12 @@ import {
   type ReleaseSet,
 } from './releases.ts';
 import type { State } from './state.ts';
-import { inLibraryLanes, libraryCall } from './library-files.ts';
+import {
+  inLibraryLanes,
+  libraryCall,
+  type LibraryFile,
+  type LibraryFiles,
+} from './library-files.ts';
 import {
   createHlsCache,
   fitVideoDimensions,
@@ -119,11 +124,13 @@ function openMedia(
   path: string,
   sound: boolean,
   options?: Parameters<typeof Demuxer.open>[1],
+  files?: LibraryFiles,
 ): Promise<Demuxer> {
   const call = { signal: options?.signal, sound };
-  return libraryCall(path, async () => {
+  const run = files?.call ?? libraryCall;
+  return run(path, async () => {
     const input = await Demuxer.open(path, options);
-    inLibraryLanes(input.getFormatContext(), path, ['seekFrame'], call);
+    inLibraryLanes(input.getFormatContext(), path, ['seekFrame'], call, run);
     return inLibraryLanes(input, path, ['close'], { sound });
   }, call);
 }
@@ -291,7 +298,7 @@ export interface Media {
   /** afp/1: compressed audio packets only, excluding tags and container data.
    * Throws on I/O/demux failure. No audio or packets yields a null fingerprint.
    * pcmMd5 is FLAC's nonzero STREAMINFO checksum, never a decoded-audio hash. */
-  fingerprint(path: string): Promise<AudioFingerprint>;
+  fingerprint(file: string | LibraryFile): Promise<AudioFingerprint>;
   /** Never throws: unreadable/unsupported media probes as all-null/false. */
   probe(path: string, use?: MediaUse): Promise<Probe>;
   /** Inspect a retained prefix with a known logical response size. Seeking is
@@ -2029,9 +2036,12 @@ export function createMedia(
       return profiles;
     },
 
-    async fingerprint(path) {
+    async fingerprint(file) {
       using _heartbeat = acquireHeartbeat();
-      const input = await openMedia(path, false);
+      const { path, files } = typeof file === 'string'
+        ? { path: file, files: undefined }
+        : file;
+      const input = await openMedia(path, false, undefined, files);
       try {
         const audio = input.audio(0);
         if (audio === undefined) return { fingerprint: null, pcmMd5: null };

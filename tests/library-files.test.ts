@@ -1,9 +1,12 @@
-import { assert, assertEquals, assertRejects } from '@std/assert';
+import { assert, assertEquals, assertRejects, assertThrows } from '@std/assert';
 import {
   createLibraryLanes,
   type LibraryCall,
   libraryCall,
   libraryFileBody,
+  type LibraryFiles,
+  LibraryGoneError,
+  lifeOf,
   listFolderNow,
   listFolderToShow,
   lstatLibraryFile,
@@ -12,8 +15,10 @@ import {
   openLibraryFile,
   readLibraryFile,
   realLibraryPath,
-  setLibraryRoots,
+  setLibraries,
   statLibraryFile,
+  unlessEnded,
+  withFiles,
 } from '../src/library-files.ts';
 import { createMedia } from '../src/media.ts';
 import { pictured } from './helpers/pictured.ts';
@@ -22,7 +27,7 @@ import { parseLibraryFile } from '../src/lyrics-metadata.ts';
 const A = '/music/a', B = '/music/b';
 function setup(roots = [A, B]) {
   const lanes = createLibraryLanes();
-  lanes.setRoots(roots);
+  lanes.setLibraries(roots.map((path) => ({ id: path, path })));
   const going: string[] = [], ends = new Map<string, () => void>();
   /** A call which hangs until it is let go. */
   const hang = (path: string, options?: LibraryCall) => {
@@ -158,11 +163,11 @@ async function song(
   const root = await Deno.makeTempDir({ prefix: 'melofon-files-' });
   const bytes = new Uint8Array(5_000_000).map((_, i) => i % 251);
   await Deno.writeFile(`${root}/song`, bytes);
-  setLibraryRoots([root]);
+  setLibraries([{ id: 'music', path: root }]);
   try {
     await test(`${root}/song`, bytes);
   } finally {
-    setLibraryRoots([]);
+    setLibraries([]);
     await Deno.remove(root, { recursive: true });
   }
 }
@@ -375,6 +380,165 @@ Deno.test('only what people are shown may be older than the question', async () 
     } finally {
       Deno.readDir = readDir;
       resolve();
+    }
+  });
+});
+
+/** Two lives of one folder, and one of another. */
+function lives() {
+  const lanes = createLibraryLanes(), order: string[] = [];
+  const music = { id: 'music', path: A }, other = { id: 'other', path: B };
+  lanes.setLibraries([music, other]);
+  const first = lanes.lifeOf(music);
+  /** Lent work, which goes on until it is let. */
+  const lent = (life: typeof first, name: string) => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const begun = Promise.withResolvers<LibraryFiles>();
+    const work = lanes.withFiles(life, async (files) => {
+      order.push(`${name} begins`);
+      begun.resolve(files);
+      await promise;
+      order.push(`${name} ends`);
+    });
+    void work.catch(() => {});
+    return { work, files: begun.promise, end: resolve };
+  };
+  return {
+    lanes,
+    order,
+    music,
+    other,
+    first,
+    lent,
+    settle: () => new Promise((resolve) => setTimeout(resolve)),
+  };
+}
+
+Deno.test('a library lives until it is removed or has another folder', () => {
+  const { lanes, music, other, first } = lives();
+  lanes.setLibraries([{ ...music }, other]);
+  assertEquals(lanes.lifeOf(music), first);
+  assertEquals([first.phase, first.signal.aborted], ['open', false]);
+  lanes.setLibraries([{ ...music, path: '/music/c' }, other]);
+  assertEquals(first.phase, 'gone');
+  assert(first.signal.reason instanceof LibraryGoneError);
+  assertThrows(() => lanes.lifeOf(music), LibraryGoneError);
+  const second = lanes.lifeOf({ ...music, path: '/music/c' });
+  lanes.setLibraries([music, other]);
+  assertEquals([second.phase, lanes.lifeOf(music).phase], ['gone', 'open']);
+  const third = lanes.lifeOf(music);
+  assert(third !== first);
+  // It left and came back before anybody looked.
+  lanes.setLibraries([music, other], 'music');
+  assertEquals(third.phase, 'gone');
+  assert(lanes.lifeOf(music) !== third);
+  const last = lanes.lifeOf(other);
+  lanes.setLibraries([music]);
+  assertEquals(last.phase, 'gone');
+  assertThrows(() => lanes.lifeOf(other), LibraryGoneError);
+});
+
+Deno.test('a life is over after its last call and its last lent work', async () => {
+  const t = lives();
+  let isOver = false;
+  void t.first.over.then(() => isOver = true);
+  const work = t.lent(t.first, 'work'), files = await work.files;
+  const calls = ['a call', 'a call by path'].map(() =>
+    Promise.withResolvers<void>()
+  );
+  const own = files.call(`${A}/1`, () => calls[0].promise);
+  const byPath = t.lanes.call(`${A}/2`, () => calls[1].promise);
+  t.lanes.setLibraries([t.other]);
+  // Whoever waits for the call is let go, and no other call begins.
+  await assertRejects(() => own, LibraryGoneError);
+  await assertRejects(
+    () => files.call(`${A}/3`, () => Promise.reject(new Error('It began'))),
+    LibraryGoneError,
+  );
+  for (const end of [work.end, calls[0].resolve, calls[1].resolve]) {
+    await t.settle();
+    assertEquals(isOver, false);
+    end();
+  }
+  await Promise.all([work.work, byPath]);
+  await t.first.over;
+  await assertRejects(() => t.lent(t.first, 'late').work, LibraryGoneError);
+  assertEquals(t.order, ['work begins', 'work ends']);
+});
+
+Deno.test('work of a new life with the same files begins after the earlier one is over', async () => {
+  const t = lives();
+  const old = t.lent(t.first, 'old');
+  await old.files;
+  t.lanes.setLibraries([t.music, t.other], 'music');
+  const next = t.lent(t.lanes.lifeOf(t.music), 'new');
+  // Another folder has nothing to wait for.
+  const aside = t.lent(t.lanes.lifeOf(t.other), 'other');
+  await aside.files;
+  await t.settle();
+  assertEquals(t.order, ['old begins', 'other begins']);
+  // A life that ends while it waits begins nothing, and the next one waits on.
+  t.lanes.setLibraries([t.music, t.other], 'music');
+  await assertRejects(() => next.work, LibraryGoneError);
+  const last = t.lent(t.lanes.lifeOf(t.music), 'last');
+  await t.settle();
+  old.end();
+  await last.files;
+  assertEquals(t.order.slice(2), ['old ends', 'last begins']);
+  last.end();
+  aside.end();
+});
+
+Deno.test('songs in a former folder keep its lanes until a scan', async () => {
+  const { lanes, hang, going, let: end, settle } = setup();
+  lanes.setLibraries([{ id: A, path: B }, { id: 'new', path: `${B}/x` }]);
+  const calls = many(A, 5).map((path) => hang(path));
+  await settle();
+  assertEquals(going.length, 4);
+  for (const path of many(A, 4)) end(path);
+  await settle();
+  end(many(A, 5)[4]);
+  await Promise.all(calls);
+});
+
+Deno.test('the files of a library are only those in its folder', async () => {
+  const t = lives(), { files, end } = t.lent(t.first, 'work');
+  for (const path of [B, `${A}b/1`, '/']) {
+    await assertRejects(
+      async () => await (await files).look(path),
+      Error,
+      'not in its library',
+    );
+  }
+  end();
+});
+
+Deno.test('only the end of a life is no answer', () => {
+  assertEquals(unlessEnded(new Deno.errors.NotFound()), null);
+  assertThrows(() => unlessEnded(new LibraryGoneError()), LibraryGoneError);
+});
+
+Deno.test('a song sounds the same by its path and by the files of its library', async () => {
+  await song(async (path) => {
+    const mp3 = `${path}.mp3`, media = createMedia();
+    await pictured(mp3, undefined, { TIT2: 'Song' });
+    const root = path.slice(0, path.lastIndexOf('/'));
+    const library = { id: 'music', path: root }, life = lifeOf(library);
+    try {
+      const byPath = await media.fingerprint(mp3);
+      assert(byPath.fingerprint);
+      await withFiles(life, async (files) => {
+        assertEquals(await media.fingerprint({ files, path: mp3 }), byPath);
+        setLibraries([]);
+        await assertRejects(
+          () => media.fingerprint({ files, path: mp3 }),
+          LibraryGoneError,
+        );
+      });
+      // It has closed what it had opened.
+      await life.over;
+    } finally {
+      await media.close();
     }
   });
 });

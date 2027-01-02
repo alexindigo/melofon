@@ -562,10 +562,17 @@ export function isLyricsSidecar(name: string, songPath: string): boolean {
     managedLyricsSidecarHash(name, songPath) !== undefined;
 }
 
-export async function lyricsSidecars(path: string): Promise<string[]> {
+export const lyricsSidecars = async (path: string): Promise<string[]> =>
+  sidecarsAmong(await listFolderNow(dirname(path)), path);
+
+/** The lyrics of this song among the entries of its folder. */
+export function sidecarsAmong(
+  entries: readonly Deno.DirEntry[],
+  path: string,
+): string[] {
   const rank = lyricsExtensions;
   const paths: string[] = [];
-  for (const entry of await listFolderNow(dirname(path))) {
+  for (const entry of entries) {
     if (entry.isFile && isLyricsSidecar(entry.name, path)) {
       paths.push(`${dirname(path)}/${entry.name}`);
     }

@@ -9,8 +9,10 @@ import {
   assertEquals,
   assertNotEquals,
   assertRejects,
+  assertThrows,
 } from '@std/assert';
 import { LibraryError } from '../src/library-errors.ts';
+import { LibraryGoneError, lifeOf } from '../src/library-files.ts';
 import { pathfinder } from '@pathfinder/pathfinder';
 import { openStore } from '../src/store/index.ts';
 import { rawSql } from '../src/store/testing.ts';
@@ -269,5 +271,38 @@ Deno.test('two fixture roots via the API: getMusicFolders lists both, musicFolde
     assertEquals(artistNames(combined), ['Fixture Artist', 'Various Artists']);
   } finally {
     await close();
+  }
+});
+
+Deno.test('a library has another life after each other folder, and none after it is removed', async () => {
+  const dir = await Deno.realPath(
+    await Deno.makeTempDir({ prefix: 'melofon-lives-' }),
+  );
+  const store = await openStore(`${dir}/db`);
+  try {
+    const libraries = createLibraries(store);
+    for (const name of ['one', 'two']) await Deno.mkdir(`${dir}/${name}`);
+    const { id } = await libraries.add('Music', `${dir}/one`);
+    const now = (folder: string) => lifeOf({ id, path: `${dir}/${folder}` });
+    const first = now('one');
+    await libraries.update(id, { name: 'Songs', path: `${dir}/one` });
+    await libraries.know();
+    assertEquals(now('one'), first);
+    await libraries.update(id, { path: `${dir}/two` });
+    assertEquals([first.phase, now('two').phase], ['gone', 'open']);
+    const second = now('two');
+    // Both changes are stored before anybody has looked.
+    await Promise.all([
+      libraries.update(id, { path: `${dir}/one` }),
+      libraries.update(id, { path: `${dir}/two` }),
+    ]);
+    const third = now('two');
+    assert(third !== second);
+    await libraries.remove(id);
+    assertEquals(third.phase, 'gone');
+    assertThrows(() => now('two'), LibraryGoneError);
+  } finally {
+    await store.close();
+    await Deno.remove(dir, { recursive: true });
   }
 });

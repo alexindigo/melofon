@@ -951,6 +951,31 @@ Deno.test('turns run one at a time for a key, also after a failure', async () =>
   assertEquals(order, ['a1', 'b', 'a1 failed', 'a2']);
 });
 
+Deno.test('a signal ends the wait for a turn, and not what has begun', async () => {
+  const take = createTurns();
+  const held = Promise.withResolvers<void>(), abort = new AbortController();
+  const begun = Promise.withResolvers<void>();
+  const order: string[] = [];
+  const first = take('a', async () => {
+    begun.resolve();
+    await held.promise;
+    order.push('first');
+  }, abort.signal);
+  const second = take('a', () => {
+    order.push('never');
+    return Promise.resolve();
+  }, abort.signal);
+  const third = take('a', () => Promise.resolve(order.push('third')));
+  const reason = new Error('the end');
+  await begun.promise;
+  abort.abort(reason);
+  assertEquals(await second.catch((error) => error), reason);
+  assertEquals(order, []);
+  held.resolve();
+  await Promise.all([first, third]);
+  assertEquals(order, ['first', 'third']);
+});
+
 Deno.test('startup and close survive a library root which became a symlink', async () => {
   const f = await fixture();
   const real = `${f.root}-moved`;

@@ -790,7 +790,7 @@ libraryTest(
       return await finish(...args);
     };
     const engine = engineFor(store, {
-      sync: (path) => {
+      sync: (_files, path) => {
         calls.push(place(path));
         return Promise.resolve();
       },
@@ -844,7 +844,7 @@ libraryTest(
     assert((await Deno.lstat(`${root}/${newFolder}`)).isDirectory);
     const calls: string[] = [];
     const engine = engineFor(store, {
-      sync: (path) => {
+      sync: (_files, path) => {
         calls.push(path.slice(root.length + 1) || '.');
         return Promise.resolve();
       },
