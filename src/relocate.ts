@@ -6,14 +6,13 @@ import { basename, dirname, extname, join, relative } from 'node:path';
 import {
   accessOf,
   addName,
-  canAddName,
-  canGiveAccess,
   clearLeftAside,
   clearTrials,
-  errorCode,
   foldersOf,
   hasMovingFolder,
+  isRefusal,
   labelsAside,
+  libraryTrials,
   look,
   makeFolders,
   mayRemove,
@@ -21,8 +20,8 @@ import {
   removeEmptyFolders,
   removeName,
   syncFolder,
+  type TrialProblem,
   twinOf,
-  writable,
 } from './file-names.ts';
 import { isArtistFile, isCoverFile } from './images.ts';
 import { inLibrary, PathOutsideLibraryError } from './libraries.ts';
@@ -93,6 +92,12 @@ const isUnclear = ({ state, problem }: Relocation) =>
   state === 'moving' && problem?.code !== 'file_exists' &&
   problem?.code !== 'file_changed';
 
+/** A library that is read-only has no single file in the way. */
+const trialProblem = (code: TrialProblem, path: string): RelocationProblem => ({
+  code,
+  path: code === 'library_read_only' ? null : path,
+});
+
 /** Folders by the places in them, each once, the outermost first. */
 function relativeFolders(root: string, paths: readonly string[]): string[] {
   return [
@@ -127,14 +132,11 @@ export function createRelocations(options: {
   /** Keeps a folder's entries through a power failure. */
   sync?: (folder: string) => Promise<void>;
   /** What the file system and this process can do, found out by trying. */
-  trials?: {
-    canAddName: typeof canAddName;
-    canGiveAccess: typeof canGiveAccess;
-  };
+  trials?: Partial<typeof libraryTrials>;
 }) {
   const { store } = options;
   const log = options.log ?? scopedLog('relocate');
-  const trials = options.trials ?? { canAddName, canGiveAccess };
+  const trials = { ...libraryTrials, ...options.trials };
   const sync = options.sync ?? syncFolder;
   const step = options.step ?? (() => Promise.resolve());
 
@@ -253,14 +255,17 @@ export function createRelocations(options: {
   }
 
   /** The first folder whose owner, group or permissions can't be given. */
-  async function refusedAccess(root: string, folders: readonly MovedFolder[]) {
-    const tried = new Map<string, boolean>();
+  async function refusedAccess(
+    root: string,
+    folders: readonly MovedFolder[],
+  ): Promise<RelocationProblem | null> {
+    const tried = new Set<string>();
     for (const { path, access } of folders) {
       const key = JSON.stringify(access);
-      if (!tried.has(key)) {
-        tried.set(key, await trials.canGiveAccess(root, access));
-      }
-      if (!tried.get(key)) return path;
+      if (tried.has(key)) continue;
+      tried.add(key);
+      const code = await trials.accessProblem(root, access);
+      if (code) return trialProblem(code, path);
     }
     return null;
   }
@@ -276,7 +281,9 @@ export function createRelocations(options: {
       if (!(await look(root))?.isDirectory) {
         return problem('library_unavailable', null);
       }
-      if (!await writable(root)) return problem('library_read_only', null);
+      if (!await trials.writable(root)) {
+        return problem('library_read_only', null);
+      }
       const files: MovedFile[] = [];
       const known = await store.catalog.songsAt(
         libraryId,
@@ -317,27 +324,27 @@ export function createRelocations(options: {
       const device = (await Deno.lstat(root)).dev;
       for (const folder of used) {
         const path = join(root, folder);
-        if (!await writable(path)) return problem('library_read_only', folder);
+        if (!await trials.writable(path)) {
+          return problem('library_read_only', folder);
+        }
         if ((await Deno.lstat(path)).dev !== device) {
           return problem('links_unsupported', folder);
         }
       }
       for (const file of files) {
-        if (!await trials.canAddName(root, join(root, file[file.side]))) {
-          return problem('links_unsupported', file[file.side]);
-        }
+        const path = file[file.side];
+        const code = await trials.linkProblem(root, join(root, path));
+        if (code) return { problem: trialProblem(code, path) };
       }
       const folders = await planFolders(root, relocation, files);
       if (!otherAccess) {
         const refused = await refusedAccess(root, folders[target]);
-        if (refused !== null) return problem('folder_access', refused);
+        if (refused) return { problem: refused };
       }
       return { folders };
     } catch (error) {
       if (error instanceof Blocked) return problem(error.code, error.path);
-      if (['EACCES', 'EROFS', 'EPERM'].includes(errorCode(error))) {
-        return problem('library_read_only', null);
-      }
+      if (isRefusal(error)) return problem('library_read_only', null);
       throw error;
     }
   }
@@ -440,7 +447,7 @@ export function createRelocations(options: {
     for (const { id: libraryId, path: root } of await libraries()) {
       try {
         const labels = await labelsAside(root);
-        if (!labels.length) continue;
+        if (!labels.length || !await trials.writable(root)) continue;
         const back: string[] = [];
         for (const id of new Set(labels.map((name) => name.split('~')[0]))) {
           const relocation = await store.relocations.get(id);
@@ -455,7 +462,7 @@ export function createRelocations(options: {
           log.event('file_put_back', { path });
         }
       } catch (error) {
-        log.event('relocation_failed', { error });
+        log.event('relocation_failed', { library: libraryId, error });
       }
     }
   }
@@ -506,9 +513,7 @@ export function createRelocations(options: {
   function problemOf(error: unknown): RelocationProblem {
     if (error instanceof Blocked) return { code: error.code, path: error.path };
     return {
-      code: ['EACCES', 'EROFS', 'EPERM'].includes(errorCode(error))
-        ? 'library_read_only'
-        : 'failed',
+      code: isRefusal(error) ? 'library_read_only' : 'failed',
       path: null,
     };
   }
@@ -573,11 +578,14 @@ export function createRelocations(options: {
       if (!relocation) return 'cancelled';
       await step('begun');
     }
-    if (!available) {
-      await store.relocations.stopped(id, {
-        code: 'library_unavailable',
-        path: null,
-      });
+    // It has begun, and goes on once its disk is back or can be changed again.
+    const code = !available
+      ? 'library_unavailable'
+      : await trials.writable(root)
+      ? null
+      : 'library_read_only';
+    if (code) {
+      await store.relocations.stopped(id, { code, path: null });
       return (await store.relocations.get(id))!;
     }
     await clearTrials(root);
@@ -679,8 +687,12 @@ export function createRelocations(options: {
         await options.moved?.(libraryId, [...folders]);
       } catch (error) {
         // Who scans closes as well, and the next start scans anyway.
-        if (isClosing(error)) signal?.throwIfAborted();
-        throw error;
+        if (isClosing(error)) {
+          signal?.throwIfAborted();
+          throw error;
+        }
+        // The other libraries are scanned all the same.
+        log.event('relocation_failed', { library: libraryId, error });
       }
     }
   }
@@ -697,8 +709,7 @@ export function createRelocations(options: {
       if (isStop(error, signal)) throw error;
       log.event('relocation_failed', { relocation: id, error });
       signal?.throwIfAborted();
-      const problem = { code: 'failed', path: null } as const;
-      return await endFailed(relocation, problem).catch((error) => {
+      return await endFailed(relocation, problemOf(error)).catch((error) => {
         // Not even that can be stored. Whoever asked has to come back later.
         log.event('relocation_failed', { relocation: id, error });
         signal?.throwIfAborted();

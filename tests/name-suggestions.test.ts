@@ -262,6 +262,57 @@ namesTest('what would be refused is not offered', async (t) => {
   }
 });
 
+namesTest('a library that refuses the trials says why', async (t) => {
+  await t.song('In/a.mp3');
+  await t.scan();
+  await Deno.mkdir(`${t.root}/.melofon`);
+  await Deno.chmod(`${t.root}/.melofon`, 0o500);
+  assertEquals(await t.suggested(), {});
+  const { problem } = await t.names.preview(t.library.id, '{album}/{title}');
+  assertEquals(problem, {
+    code: 'library_read_only',
+    message: 'The library is read-only.',
+  });
+});
+
+Deno.test('a library that fails keeps its suggestions, and the next one gets its own', async () => {
+  let broken = '';
+  const logged: unknown[] = [];
+  const t = await setup({
+    log: { event: (id, facts) => void logged.push([id, facts]) },
+    trials: {
+      writable: (path) =>
+        path === broken
+          ? Promise.reject(new Error('EIO: i/o error'))
+          : Promise.resolve(true),
+    },
+  });
+  try {
+    await t.names.change(t.library.id, { enabled: true });
+    await t.song('In/a.mp3');
+    const other = `${t.root}-other`;
+    await Deno.mkdir(other);
+    const { id } = await createLibraries(t.store).add('Other', other);
+    await t.names.change(id, { enabled: true });
+    await t.scan();
+    assertEquals(Object.keys(await t.suggested()), ['In']);
+    await Deno.mkdir(`${other}/Later`);
+    await t.song('../music-other/Later/b.mp3', { TALB: 'Ebb' });
+    await t.scan();
+    broken = t.root;
+    assertEquals(Object.keys(await t.suggested()).sort(), ['In', 'Later']);
+    assertEquals(
+      logged.map((entry) => {
+        const [event, { library }] = entry as [string, { library: string }];
+        return [event, library];
+      }),
+      [['naming_failed', t.library.id]],
+    );
+  } finally {
+    await t.close();
+  }
+});
+
 namesTest(
   'a dismissed suggestion stays dismissed until its names are others',
   async (t) => {
@@ -365,8 +416,7 @@ namesTest(
   },
   {
     trials: {
-      canAddName: () => Promise.resolve(true),
-      canGiveAccess: () => Promise.resolve(false),
+      accessProblem: () => Promise.resolve('folder_access'),
     },
   },
 );

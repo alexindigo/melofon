@@ -4,10 +4,20 @@
 import { constants } from 'node:fs';
 import { access, link, mkdir, rmdir, unlink } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
-import type { FolderAccess, MovedFolder } from './store/relocations.ts';
+import type {
+  FolderAccess,
+  MovedFolder,
+  RelocationProblemCode,
+} from './store/relocations.ts';
 
 export const errorCode = (error: unknown): string =>
   (error as { code?: string } | null)?.code ?? '';
+
+/** What a mount or its permissions answer to whoever may not change anything.
+ * For a library that is a result, like any other. */
+export const isRefusal = (error: unknown): boolean =>
+  ['EROFS', 'EACCES', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP']
+    .includes(errorCode(error));
 
 /** What is at this place, without following a link. */
 export async function look(path: string): Promise<Deno.FileInfo | null> {
@@ -93,18 +103,39 @@ async function trialPath(root: string): Promise<string> {
   );
 }
 
-/** Tried with a folder that nobody sees. */
-export async function canGiveAccess(
+/** What a library can't do. */
+export type TrialProblem = Extract<
+  RelocationProblemCode,
+  'library_read_only' | 'links_unsupported' | 'folder_access'
+>;
+
+/** Null when it works. Where not even the trial may be made, nothing can. */
+async function tryOut(
+  root: string,
+  problem: TrialProblem,
+  works: (trial: string) => Promise<boolean>,
+): Promise<TrialProblem | null> {
+  try {
+    return await works(await trialPath(root)) ? null : problem;
+  } catch (error) {
+    if (isRefusal(error)) return 'library_read_only';
+    throw error;
+  }
+}
+
+/** Whether new folders can be like this one, tried with one that nobody sees. */
+export function accessProblem(
   root: string,
   wanted: FolderAccess,
-): Promise<boolean> {
-  const path = await trialPath(root);
-  await mkdir(path);
-  try {
-    return await setAccess(path, wanted);
-  } finally {
-    await rmdir(path);
-  }
+): Promise<TrialProblem | null> {
+  return tryOut(root, 'folder_access', async (path) => {
+    await mkdir(path);
+    try {
+      return await setAccess(path, wanted);
+    } finally {
+      await rmdir(path);
+    }
+  });
 }
 
 async function isEmpty(path: string): Promise<boolean> {
@@ -195,23 +226,34 @@ export async function addName(
 }
 
 /** Whether every file here can have two names. The name goes away at once. */
-export async function canAddName(root: string, path: string): Promise<boolean> {
-  const trial = await trialPath(root);
-  try {
-    await link(path, trial);
-  } catch (error) {
-    if (
-      ['EPERM', 'EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'EMLINK', 'ENOSYS', 'EACCES']
-        .includes(errorCode(error))
-    ) return false;
-    throw error;
-  }
-  try {
-    const [file, second] = [await look(path), await look(trial)];
-    return !!file && !!second && sameFile(file, second);
-  } finally {
-    await unlink(trial);
-  }
+export function linkProblem(
+  root: string,
+  path: string,
+): Promise<TrialProblem | null> {
+  return tryOut(root, 'links_unsupported', async (trial) => {
+    try {
+      await link(path, trial);
+    } catch (error) {
+      if (
+        [
+          'EPERM',
+          'EXDEV',
+          'ENOTSUP',
+          'EOPNOTSUPP',
+          'EMLINK',
+          'ENOSYS',
+          'EACCES',
+        ].includes(errorCode(error))
+      ) return false;
+      throw error;
+    }
+    try {
+      const [file, second] = [await look(path), await look(trial)];
+      return !!file && !!second && sameFile(file, second);
+    } finally {
+      await unlink(trial);
+    }
+  });
 }
 
 /** Gives a file its name back, or the next free one like it. */
@@ -326,15 +368,26 @@ export async function clearTrials(root: string): Promise<void> {
   }
 }
 
-export async function writable(path: string): Promise<boolean> {
+/** Deno's `access` only compares permissions, and a read-only mount leaves them
+ * as they are. To take away a folder that nobody has changes nothing, and the
+ * system says first whether anything here can be changed. */
+export async function writable(
+  path: string,
+  takeAway: (path: string) => Promise<void> = rmdir,
+): Promise<boolean> {
   try {
     await access(path, constants.W_OK | constants.X_OK);
+    await takeAway(join(path, crypto.randomUUID())).catch((error) => {
+      if (errorCode(error) === 'EROFS') throw error;
+    });
     return true;
   } catch (error) {
-    if (['EACCES', 'EROFS', 'EPERM'].includes(errorCode(error))) return false;
+    if (isRefusal(error)) return false;
     throw error;
   }
 }
+
+export const libraryTrials = { writable, linkProblem, accessProblem };
 
 /** In some shared folders only the owner may take a name away. */
 export function mayRemove(

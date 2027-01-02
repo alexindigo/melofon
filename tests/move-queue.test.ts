@@ -192,13 +192,12 @@ for (const wanted of ['new', 'old'] as const) {
         const t = await setup(
           {
             trials: {
-              async canAddName() {
+              async linkProblem() {
                 const stop = atCheck;
                 atCheck = undefined;
                 await stop?.();
-                return works || !stop;
+                return works || !stop ? null : 'links_unsupported';
               },
-              canGiveAccess: () => Promise.resolve(true),
             },
           },
           undefined,
@@ -254,12 +253,11 @@ for (const wanted of ['new', 'old'] as const) {
       const t = await setup(
         {
           trials: {
-            canAddName: () => Promise.resolve(true),
-            async canGiveAccess() {
+            async accessProblem() {
               const stop = atCheck;
               atCheck = undefined;
               await stop?.();
-              return isGiven;
+              return isGiven ? null : 'folder_access';
             },
           },
         },
@@ -385,9 +383,9 @@ async function failing(question: Question, isStored = true) {
               : [],
           )),
       trials: {
-        canAddName: () => fail('a trial link', () => Promise.resolve(true)),
-        canGiveAccess: () =>
-          fail('a trial folder', () => Promise.resolve(true)),
+        linkProblem: () => fail('a trial link', () => Promise.resolve(null)),
+        accessProblem: () =>
+          fail('a trial folder', () => Promise.resolve(null)),
       },
     },
     (store) => ({

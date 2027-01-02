@@ -2,13 +2,7 @@
 // go where, and what stays. It reads folders and changes nothing in them.
 import { basename, dirname, extname, join, relative } from 'node:path';
 import { isReadFailure } from './acquisition.ts';
-import {
-  accessOf,
-  canAddName,
-  canGiveAccess,
-  look,
-  writable,
-} from './file-names.ts';
+import { accessOf, libraryTrials, look } from './file-names.ts';
 import { imageHash, isAlbumPicture, isArtistFile } from './images.ts';
 import { type Log, scopedLog } from './logging.ts';
 import { LibraryError } from './library-errors.ts';
@@ -357,14 +351,11 @@ export function createNameSuggestions(options: {
   store: Pick<Store, 'catalog' | 'candidates' | 'naming'>;
   notify?: Notify;
   log?: Log;
-  trials?: {
-    canAddName: typeof canAddName;
-    canGiveAccess: typeof canGiveAccess;
-  };
+  trials?: Partial<typeof libraryTrials>;
 }) {
   const { store } = options;
   const log = options.log ?? scopedLog('relocate');
-  const trials = options.trials ?? { canAddName, canGiveAccess };
+  const trials = { ...libraryTrials, ...options.trials };
   const operations = createOperationScope('Name suggestions');
   let pending: Promise<void> | undefined;
   let again = false;
@@ -399,13 +390,13 @@ export function createNameSuggestions(options: {
     if (!(await look(root).catch(() => null))?.isDirectory) {
       return problem('library_unavailable');
     }
-    if (!await writable(root)) return problem('library_read_only');
+    if (!await trials.writable(root)) return problem('library_read_only');
     for (const { songs } of albums) {
       for (const { place } of songs) {
-        if (!(await look(join(root, place)))?.isFile) continue;
-        return await trials.canAddName(root, join(root, place))
-          ? null
-          : problem('links_unsupported');
+        const path = join(root, place);
+        if (!(await look(path).catch(() => null))?.isFile) continue;
+        const code = await trials.linkProblem(root, path);
+        return code && problem(code);
       }
     }
     return null;
@@ -432,7 +423,8 @@ export function createNameSuggestions(options: {
       );
       const key = JSON.stringify(wanted);
       if (!tried.has(key)) {
-        tried.set(key, await trials.canGiveAccess(root, wanted));
+        const problem = await trials.accessProblem(root, wanted);
+        tried.set(key, problem !== 'folder_access');
       }
       return tried.get(key) ? null : at;
     }
@@ -494,13 +486,19 @@ export function createNameSuggestions(options: {
     const libraries = await store.catalog.forWriting.listLibraries();
     const changed: string[] = [];
     for (const [id, naming] of namings) {
-      const library = libraries.find((row) => row.id === id);
-      const { suggestions, unknown } = library && naming.enabled
-        ? await suggest(library, naming, signal)
-        : { suggestions: [], unknown: undefined };
-      changed.push(
-        ...await store.candidates.reconcileNames(id, suggestions, unknown),
-      );
+      try {
+        const library = libraries.find((row) => row.id === id);
+        const { suggestions, unknown } = library && naming.enabled
+          ? await suggest(library, naming, signal)
+          : { suggestions: [], unknown: undefined };
+        changed.push(
+          ...await store.candidates.reconcileNames(id, suggestions, unknown),
+        );
+      } catch (error) {
+        // The others still get theirs.
+        if (isStop(error, signal)) throw error;
+        log.event('naming_failed', { library: id, error });
+      }
     }
     if (changed.length) {
       options.notify?.emit(['proposals'], { proposals: changed }, 'admins');
