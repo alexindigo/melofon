@@ -5,6 +5,7 @@ import { scanLibrary } from '../src/scan.ts';
 import { restored } from './helpers/prepared.ts';
 import { eventually, lookupPlugin } from './helpers/lookup.ts';
 import { reservePorts } from './helpers/ports.ts';
+import { hangGuard } from './helpers/http.ts';
 
 type Event = { name: string; [key: string]: unknown };
 async function boot(mode: string) {
@@ -89,7 +90,7 @@ async function boot(mode: string) {
         ...(key ? { Authorization: `Bearer ${key}` } : {}),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(60000),
+      signal: hangGuard(),
     });
   async function api(path: string, method = 'GET', body?: unknown) {
     const response = await request(`/api/v1${path}`, method, body);

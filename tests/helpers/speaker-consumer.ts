@@ -26,6 +26,7 @@ import { createNowPlaying } from '../../src/nowplaying.ts';
 import { createMedia } from '../../src/media.ts';
 import { scanLibrary } from '../../src/scan.ts';
 import { preferredWireInt as wireInt } from '../../layers/owntone/payloads.ts';
+import { hangGuard } from './http.ts';
 
 export const sleep = (ms: number) =>
   new Promise((resolve) => setTimeout(resolve, ms));
@@ -256,7 +257,7 @@ export async function speakerConsumer(
   const ownResponse = (path: string, method = 'GET', body?: unknown) =>
     fetch(`http://melofon.home:${f.extraPorts[0]}/api${path}`, {
       method,
-      signal: AbortSignal.timeout(5000),
+      signal: hangGuard(),
       headers: { 'Content-Type': 'application/json' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });

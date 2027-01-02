@@ -1,25 +1,29 @@
 import { assert, assertEquals } from '@std/assert';
 import { openStore } from '../src/store/index.ts';
 import type { ProcessReceipt } from './fixtures/podcast-progress-process.ts';
+import { processOutput } from './helpers/fixture-process.ts';
 
 /** The child's result is accepted only after the OS reports its zero exit. */
 async function runPhase(root: string, phase: 'first' | 'second') {
-  const child = new Deno.Command(Deno.execPath(), {
-    args: [
-      'run',
-      '--frozen',
-      '--cached-only',
-      '--node-modules-dir=manual',
-      '--allow-all',
-      'tests/fixtures/podcast-progress-process.ts',
-      root,
-      phase,
-    ],
-    stdout: 'piped',
-    stderr: 'piped',
-    signal: AbortSignal.timeout(90_000),
-  }).spawn();
-  const result = await child.output();
+  let child!: Deno.ChildProcess;
+  const result = await processOutput((signal) => {
+    child = new Deno.Command(Deno.execPath(), {
+      args: [
+        'run',
+        '--frozen',
+        '--cached-only',
+        '--node-modules-dir=manual',
+        '--allow-all',
+        'tests/fixtures/podcast-progress-process.ts',
+        root,
+        phase,
+      ],
+      stdout: 'piped',
+      stderr: 'piped',
+      signal,
+    }).spawn();
+    return child.output();
+  });
   const stdout = new TextDecoder().decode(result.stdout);
   const stderr = new TextDecoder().decode(result.stderr);
   assertEquals(result.code, 0, `${phase}: ${stdout}\n${stderr}`);

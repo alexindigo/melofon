@@ -2,6 +2,7 @@ import { assert, assertEquals, assertRejects } from '@std/assert';
 import { cp } from 'node:fs/promises';
 import { apiFixture, error } from './helpers/api.ts';
 import type { hatPayload } from '../layers/melofon/admin-payloads.ts';
+import { hangGuard } from './helpers/http.ts';
 
 type Hat = ReturnType<typeof hatPayload>;
 
@@ -200,7 +201,7 @@ Deno.test('API hats: runtime activation opens a mapped port; deactivation keeps 
     const admin = await f.login('bearer');
     const fetchExtra = () =>
       fetch(`http://melofon.home:${f.actual}/extra/probe`, {
-        signal: AbortSignal.timeout(2000),
+        signal: hangGuard(),
       });
     await assertRejects(fetchExtra, TypeError);
     const before = f.notifications.length;
@@ -355,7 +356,7 @@ Deno.test('API hats: rescan imports no code; found activation waits; failed/rese
     assertEquals(response.status, 200);
     assertEquals((await response.json()).hat.errors, []);
     response = await fetch(`http://melofon.home:${f.actual}/extra/probe`, {
-      signal: AbortSignal.timeout(2000),
+      signal: hangGuard(),
     });
     assertEquals(await response.json(), { hat: 'extra' });
   } finally {

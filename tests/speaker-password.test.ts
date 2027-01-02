@@ -19,6 +19,7 @@ import { startFakeRaop } from './helpers/fake-raop.ts';
 import { decodeReceiverAudio } from './helpers/raop-audio-consumer.ts';
 import { appLogger, installLogger } from '../src/logging.ts';
 import { captureLogs } from './helpers/logging.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const canary = () => crypto.randomUUID() + crypto.randomUUID();
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -188,7 +189,7 @@ async function setup(
       `http://melofon.home:${f.extraPorts[0]}/api${path}`,
       {
         method,
-        signal: AbortSignal.timeout(5000),
+        signal: hangGuard(),
         headers: { 'Content-Type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       },

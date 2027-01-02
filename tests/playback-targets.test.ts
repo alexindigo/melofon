@@ -17,6 +17,7 @@ import { fixturePcm } from './helpers/decoded-pcm.ts';
 import type { MdnsService } from '../src/mdns.ts';
 import type { HelperEventFn } from '../src/boots/airplay.ts';
 import { preferredWireInt as wireInt } from '../layers/owntone/payloads.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(fn: () => boolean) {
@@ -197,7 +198,7 @@ async function setup(storeDir?: string, retryPolicy?: string) {
         method,
         headers: { 'Content-Type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(5000),
+        signal: hangGuard(),
       },
     );
   const ok = async (path: string, method = 'PUT', body?: unknown) => {

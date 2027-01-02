@@ -25,6 +25,7 @@ import {
 import { lookupLyrics } from './helpers/lyrics-lookup.ts';
 import { lyricMp3 } from './helpers/lyrics.ts';
 import { reservePorts } from './helpers/ports.ts';
+import { hangGuard } from './helpers/http.ts';
 
 type Browser = Awaited<ReturnType<typeof chromium>>;
 const origin = 'http://melofon.home';
@@ -102,7 +103,7 @@ async function bearer(
       deviceName,
       use: 'bearer',
     }),
-    signal: AbortSignal.timeout(5000),
+    signal: hangGuard(),
   });
   assertEquals(reply.status, 201);
   return (await reply.json()).key as string;
@@ -121,7 +122,7 @@ async function accountRequest(
       Authorization: `Bearer ${key}`,
       'Content-Type': 'application/json',
     },
-    signal: AbortSignal.timeout(5000),
+    signal: hangGuard(),
   });
 }
 
@@ -634,7 +635,7 @@ for (const prefix of ['', '/music']) {
               body: JSON.stringify({
                 changes: [{ key, value: 50, revision: 0 }],
               }),
-              signal: AbortSignal.timeout(5000),
+              signal: hangGuard(),
             });
             assertEquals(response.status, 200);
             await response.body?.cancel();

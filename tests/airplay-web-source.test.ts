@@ -24,6 +24,7 @@ import {
   type QueueReference,
 } from '../src/queue-source.ts';
 import { httpRadio, icyBlock } from './helpers/http-radio.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const command = { kind: 'internal' as const, via: 'web-source-consumer' };
 
@@ -234,7 +235,7 @@ Deno.test('core station and URL sources deliver exact ICY-stripped audio to two 
     const own = async (path: string, method = 'GET') => {
       const response = await fetch(
         `http://melofon.home:${f!.extraPorts[0]}/api${path}`,
-        { method, signal: AbortSignal.timeout(5000) },
+        { method, signal: hangGuard() },
       );
       const body = await response.text();
       assertEquals(response.status, method === 'GET' ? 200 : 204, body);
@@ -284,7 +285,7 @@ Deno.test('core station and URL sources deliver exact ICY-stripped audio to two 
       `http://melofon.home:${f.extraPorts[0]}/api/queue/items/add?uris=${
         encodeURIComponent(`${server.origin}/audio`)
       }&clear=true&playback=start`,
-      { method: 'POST', signal: AbortSignal.timeout(5000) },
+      { method: 'POST', signal: hangGuard() },
     );
     assertEquals(admitted.status, 200, await admitted.text());
     assertEquals(playback!.queueView().items.length, 1);
@@ -409,7 +410,7 @@ Deno.test('OwnTone pause/stop/next cancel web resolution, probe and active decod
     const control = async (action: string) => {
       const response = await fetch(
         `http://melofon.home:${f!.extraPorts[0]}/api/player/${action}`,
-        { method: 'PUT', signal: AbortSignal.timeout(5000) },
+        { method: 'PUT', signal: hangGuard() },
       );
       assertEquals(response.status, 204, await response.text());
     };

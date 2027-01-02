@@ -15,6 +15,7 @@ import { createLibraries } from '../src/libraries.ts';
 import { scanLibrary } from '../src/scan.ts';
 import { createNowPlaying } from '../src/nowplaying.ts';
 import { preferredWireInt as wireInt } from '../layers/owntone/payloads.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(fn: () => boolean) {
@@ -143,7 +144,7 @@ async function setup() {
     const r = await fetch(`http://melofon.home:${f.extraPorts[0]}/api${path}`, {
       method,
       headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(5000),
+      signal: hangGuard(),
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     assert(r.ok, await r.clone().text());

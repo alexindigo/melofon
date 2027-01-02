@@ -7,6 +7,7 @@ import { createMedia } from '../src/media.ts';
 import { createNetwork } from '../src/lookups/net.ts';
 import { pinnedRequest } from '../src/net-transport.ts';
 import { reservePorts } from './helpers/ports.ts';
+import { hangGuard } from './helpers/http.ts';
 
 for (const mode of ['rollback', 'shutdown'] as const) {
   Deno.test(`listeners retain failed handles and settle all siblings during ${mode}`, async () => {
@@ -230,7 +231,7 @@ Deno.test('network transfer closes the transport when partial file removal fails
       closed,
       new Promise<never>((_, reject) => {
         // Cleared below by the signal-based helper instead of leaking a timer.
-        const signal = AbortSignal.timeout(2000);
+        const signal = hangGuard();
         signal.addEventListener(
           'abort',
           () => reject(new Error('transport still open')),

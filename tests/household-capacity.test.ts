@@ -22,6 +22,7 @@ import { restored } from './helpers/prepared.ts';
 import { receiver, until } from './helpers/speaker-consumer.ts';
 import { apiFixture } from './helpers/api.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
+import { hangGuard } from './helpers/http.ts';
 
 function deferred() {
   let resolve!: () => void;
@@ -565,7 +566,7 @@ Deno.test('OwnTone playback routes command the default player without changing a
         `http://melofon.home:${f.extraPorts[0]}/api/player/${path}`,
         {
           method: 'PUT',
-          signal: AbortSignal.timeout(5000),
+          signal: hangGuard(),
         },
       );
       assertEquals(response.status, 204, path);
@@ -609,7 +610,7 @@ Deno.test('every OwnTone membership route transfers exclusive membership without
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(5000),
+      signal: hangGuard(),
     });
   try {
     const independent = await independentPlayer(h, 1);

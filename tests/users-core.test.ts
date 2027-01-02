@@ -13,6 +13,7 @@ import { pathfinder } from '@pathfinder/pathfinder';
 import { captureLogs } from './helpers/logging.ts';
 import type { Log } from '../src/logging.ts';
 import { pixelPng } from './helpers/pixel-image.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const quote = (s: string) => `'${s.replaceAll("'", "''")}'`;
 
@@ -366,7 +367,7 @@ Deno.test('hat injection: every mount receives config without secrets and usable
     );
     const response = await fetch(
       `http://melofon.home:${server.addr.port}/probe/read`,
-      { signal: AbortSignal.timeout(2000) },
+      { signal: hangGuard() },
     );
     const body = await response.json();
     assertEquals(response.status, 200);

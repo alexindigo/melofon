@@ -2,6 +2,7 @@
 import { appLogger } from '../../src/logging.ts';
 import { installDependencyLogging } from '../../src/logging-dependencies.ts';
 import { parseLogfmt } from '../helpers/logging.ts';
+import { processOutput } from '../helpers/fixture-process.ts';
 
 const log = appLogger();
 for (const key of Object.keys(Deno.env.toObject())) {
@@ -45,13 +46,15 @@ if (mode === 'streams') {
     if (!compile.success) {
       throw new Error(new TextDecoder().decode(compile.stderr));
     }
-    const result = await new Deno.Command(binary, {
-      clearEnv: true,
-      signal: AbortSignal.timeout(10000),
-      env: { PATH: '/usr/bin:/bin', TMPDIR: dir },
-      stdout: 'piped',
-      stderr: 'piped',
-    }).output();
+    const result = await processOutput((signal) =>
+      new Deno.Command(binary, {
+        clearEnv: true,
+        signal,
+        env: { PATH: '/usr/bin:/bin', TMPDIR: dir },
+        stdout: 'piped',
+        stderr: 'piped',
+      }).output()
+    );
     if (!result.success) {
       throw new Error(new TextDecoder().decode(result.stderr));
     }

@@ -7,6 +7,7 @@ import { createAirplayDevices } from '../src/boots/airplay-device.ts';
 import { createAirplayDiscovery } from '../src/boots/airplay-mdns.ts';
 import type { MdnsService } from '../src/mdns.ts';
 import { openStore } from '../src/store/index.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const service: MdnsService = {
   name: '001122334455@Kitchen._raop._tcp.local',
@@ -83,7 +84,7 @@ async function fixture(dir: string) {
       `http://melofon.home:${f.extraPorts[0]}/api/outputs${path}`,
       {
         method,
-        signal: AbortSignal.timeout(5000),
+        signal: hangGuard(),
         ...(body === undefined ? {} : {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),

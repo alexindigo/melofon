@@ -11,6 +11,7 @@ import { appLogger, installLogger } from '../src/logging.ts';
 import { captureLogs } from './helpers/logging.ts';
 import { domainFixture } from './helpers/store.ts';
 import { apiFixture } from './helpers/api.ts';
+import { hangGuard } from './helpers/http.ts';
 
 // Generate test credentials only in the guest. Assertions never render them,
 // even on failure. They must not enter test names, receipts or command lines.
@@ -612,7 +613,7 @@ Deno.test('HTTP speaker reads and logs never expose credentials and HTTP forget 
     }
     const own = await fetch(
       `http://melofon.home:${f.extraPorts[0]}/api/outputs`,
-      { signal: AbortSignal.timeout(5000) },
+      { signal: hangGuard() },
     );
     assertEquals(own.status, 200);
     visible.push(await own.text());

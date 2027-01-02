@@ -9,6 +9,7 @@ import { pathfinder } from '@pathfinder/pathfinder';
 import { facade } from '../src/facade.ts';
 import { authFixture } from './helpers/authentication.ts';
 import { loadLayers } from '../src/layers.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const forwardedHeaders = [
   'X-Forwarded-For',
@@ -107,7 +108,7 @@ Deno.test('core lockdown: inherited status descendants share the guard across he
                       'x-hat': layer.name,
                       ...(header ? { [header]: '' } : {}),
                     },
-                    signal: AbortSignal.timeout(5000),
+                    signal: hangGuard(),
                   },
                 );
                 assertEquals(
@@ -287,7 +288,7 @@ Deno.test('core lockdown: IPv6 loopback is admitted and unknown/non-loopback pee
   const server = Deno.serve({ hostname: '::1', port: 0, onListen() {} }, route);
   try {
     const response = await fetch(`http://[::1]:${server.addr.port}/_/config`, {
-      signal: AbortSignal.timeout(5000),
+      signal: hangGuard(),
     });
     assertEquals(response.status, 200);
     await response.json();
@@ -350,7 +351,7 @@ Deno.test('core lockdown: forwarded IPv6 loopback requests lose local privilege 
           `http://[::1]:${server.addr.port}${path}`,
           {
             headers: { [header]: '' },
-            signal: AbortSignal.timeout(5000),
+            signal: hangGuard(),
           },
         );
         assertEquals(response.status, path === '/_/health' ? 200 : 404);

@@ -24,6 +24,7 @@ import { createHatData } from '../src/hat-data.ts';
 import { createState } from '../src/state.ts';
 import { apiFixture } from './helpers/api.ts';
 import { tagged } from './helpers/tagged.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const HOOK = 3689;
 const DEFAULT_PORT = 4534;
@@ -242,7 +243,7 @@ async function coreBrowseFixture(empty = false) {
       const response = await fetch(
         `http://melofon.home:${f.extraPorts[0]}${path}`,
         {
-          signal: AbortSignal.timeout(5000),
+          signal: hangGuard(),
         },
       );
       assertEquals(response.status, 200, await response.clone().text());
