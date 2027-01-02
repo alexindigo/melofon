@@ -119,6 +119,7 @@ export interface EventFacts {
   listening: { hostname: string; port: number; kind: 'default' | 'extra' };
   server_error: ErrorFacts;
   fatal_shutdown_timeout: { pendingReleases: string[] };
+  shutdown_waiting: { waitingFor: string[] };
   server_finished: { port: number };
   server_failed: { port: number } & ErrorFacts;
   startup_failed: ErrorFacts;
@@ -522,6 +523,12 @@ export const events: Record<EventId, EventDefinition> = {
     'fatal',
     'Fatal shutdown deadline expired',
     'pendingReleases',
+  ),
+  shutdown_waiting: definition(
+    'server',
+    'warn',
+    'The stop is still waiting',
+    'waitingFor',
   ),
   server_finished: definition(
     'server',

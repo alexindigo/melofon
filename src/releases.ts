@@ -42,6 +42,9 @@ export function createReleaseSet() {
       if (stop.signal.aborted) cancelEntry(entry);
     },
     pending: () => [...entries.keys()],
+    /** Those which have begun and not ended. The rest has to wait for them. */
+    waiting: () =>
+      [...entries.values()].filter(({ work }) => work).map(({ name }) => name),
     /** Aborted by `cancel`, for an owner that waits before it can be added. */
     stopping: stop.signal,
     /** Cancel every owner's work in one step, so that no release waits for work

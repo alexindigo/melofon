@@ -112,3 +112,22 @@ Deno.test('every owner is cancelled before the first release, and a failed cance
   assertEquals(releases.pending(), []);
   assertEquals((await releases.release()).failed, []);
 });
+
+Deno.test('waiting names the releases that have begun and not ended', async () => {
+  const releases = createReleaseSet();
+  const first = Promise.withResolvers<void>();
+  const last = Promise.withResolvers<void>();
+  releases.add('listeners', () => first.promise);
+  releases.add('timer', () => {});
+  releases.add('store', () => last.promise, 1);
+  assertEquals(releases.waiting(), []);
+  const done = releases.release();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assertEquals(releases.waiting(), ['listeners']);
+  first.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assertEquals(releases.waiting(), ['store']);
+  last.resolve();
+  await done;
+  assertEquals(releases.waiting(), []);
+});

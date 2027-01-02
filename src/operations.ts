@@ -24,6 +24,11 @@ export function isClosing(error: unknown): boolean {
     error instanceof DOMException && error.name === 'AbortError';
 }
 
+const closingScopes = new Map<symbol, string>();
+/** The names of all scopes that are closed and still wait for their work. */
+export const closingOperations = () =>
+  [...new Set(closingScopes.values())].sort();
+
 /** Own work at its entry point, before it can suspend. Domain scheduling,
  * failure handling and cancellation policy remain with the owning service. */
 export function createOperationScope(name: string) {
@@ -93,9 +98,14 @@ export function createOperationScope(name: string) {
       const completion = Promise.withResolvers<void>();
       closing = completion.promise;
       const admitted = [...pending.values()];
+      const id = Symbol(name);
+      if (admitted.length) closingScopes.set(id, name);
       for (const operation of admitted) operation.abort.abort();
       void Promise.all(admitted.map((operation) => operation.settled)).then(
-        () => completion.resolve(),
+        () => {
+          closingScopes.delete(id);
+          completion.resolve();
+        },
       );
       return closing;
     },

@@ -3,7 +3,7 @@ import { appLogger, type Log, scopedLog } from './logging.ts';
 // A failed server may be stuck before its service manager knows to stop it.
 const FATAL_SHUTDOWN_GRACE_MS = 10_000;
 
-export type ScheduleFatalTimeout = (
+export type ScheduleTimeout = (
   expire: () => void,
   delayMs: number,
 ) => () => void;
@@ -13,13 +13,47 @@ function scheduleTimeout(expire: () => void, delayMs: number) {
   return () => clearTimeout(timer);
 }
 
+function scheduleUnref(expire: () => void, delayMs: number) {
+  const timer = setTimeout(expire, delayMs);
+  Deno.unrefTimer(timer);
+  return () => clearTimeout(timer);
+}
+
+const STOP_REPORT_AFTER_MS = 5_000;
+const STOP_LOOK_MS = 250;
+const STOP_REPORTS = 10;
+
+/** Says what a slow stop waits for, and again when that has changed. It only
+ * looks: nothing is ended, and its timer keeps nothing alive. */
+export function reportSlowStop(
+  waitingFor: () => string[],
+  log: Log,
+  schedule: ScheduleTimeout = scheduleUnref,
+): () => void {
+  let told = '', reports = 0;
+  function look() {
+    const names = waitingFor();
+    if (names.length && names.join() !== told) {
+      told = names.join();
+      reports++;
+      log.event('shutdown_waiting', { waitingFor: names });
+    }
+    if (reports < STOP_REPORTS) cancel = schedule(look, STOP_LOOK_MS);
+  }
+  let cancel = schedule(look, STOP_REPORT_AFTER_MS);
+  return () => cancel();
+}
+
 /** One exit boundary for normal termination, restarts and fatal runtime errors. */
 export function createTermination(options: {
   close(): Promise<void>;
   exit?: (code: number) => void;
   log?: Log;
   pendingReleases?: () => string[];
-  scheduleFatalTimeout?: ScheduleFatalTimeout;
+  scheduleFatalTimeout?: ScheduleTimeout;
+  /** What a stop is waiting for at this moment. */
+  waitingFor?: () => string[];
+  scheduleStopReport?: ScheduleTimeout;
 }) {
   let closing: Promise<void> | undefined;
   let terminating: Promise<void> | undefined;
@@ -55,6 +89,12 @@ export function createTermination(options: {
 
   function shutdown(code = 0): Promise<void> {
     return closing ??= Promise.resolve().then(async () => {
+      // A stop after an internal error has its own limit and its own line.
+      const endReport = failed ? undefined : reportSlowStop(
+        () => options.waitingFor?.() ?? [],
+        log,
+        options.scheduleStopReport,
+      );
       try {
         await options.close();
         await appLogger().flush();
@@ -62,6 +102,8 @@ export function createTermination(options: {
         // A process-triggered shutdown still owns its error logging and exit.
         if (!terminating) stopWatching?.();
         throw error;
+      } finally {
+        endReport?.();
       }
       finishExit(code);
     });
