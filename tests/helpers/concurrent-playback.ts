@@ -131,7 +131,7 @@ export async function concurrentFixture(
       decode: () => ReturnType<Media['decodePcm']>,
     ): ReturnType<Media['decodePcm']>;
     crossfadeObserved?(playerId: number, record: CrossfadeRecord): void;
-    beforeRecordReply?(): Promise<void>;
+    beforeRecordReply?(receiver: number): Promise<void>;
     /** Hold adoption of a real native cutoff without holding its admission. */
     cutoffCapture?(): Promise<void>;
     /** Hold reader progress independently of native and receiver observations. */
@@ -173,12 +173,14 @@ export async function concurrentFixture(
     throw error;
   }
   const receivers = await Promise.all(
-    [0, 1, 2].map(() =>
+    [0, 1, 2].map((index) =>
       startFakeRaop({
         captureAudio: true,
         captureWire: true,
         recoverAudioGaps: true,
-        beforeRecordReply: hooks.beforeRecordReply,
+        ...(hooks.beforeRecordReply && {
+          beforeRecordReply: () => hooks.beforeRecordReply!(index),
+        }),
       })
     ),
   );

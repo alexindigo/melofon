@@ -141,7 +141,7 @@ export interface FakeRaop {
 
 let sessionSeq = 0;
 
-export function startFakeRaop(
+export async function startFakeRaop(
   opts: {
     bindAddress?: string;
     /** A returning speaker keeps its port. Defaults to a free one. */
@@ -187,6 +187,9 @@ export function startFakeRaop(
   const realm = opts.digest?.realm ?? 'Fake RAOP';
   if (/[\r\n"\\]/.test(realm)) throw new Error('invalid fake digest realm');
 
+  // The sockets' thread can take long to start. A sender that connects before
+  // gives up after 15 s without an answer.
+  (await bindReceiverSocket(bindAddress, () => {})).close();
   const tcp = Deno.listen({
     hostname: bindAddress,
     port: opts.port ?? 0,
@@ -596,7 +599,7 @@ export function startFakeRaop(
     }
   })();
 
-  return Promise.resolve({
+  return {
     port,
     sessions,
     requestRetransmit(id, sequence, target) {
@@ -630,5 +633,5 @@ export function startFakeRaop(
         } catch { /* already closed */ }
       }
     },
-  });
+  };
 }

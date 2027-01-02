@@ -1,4 +1,5 @@
 import { assertEquals, assertRejects } from '@std/assert';
+import { isProcessGone } from './helpers/browser.ts';
 import { denoProcess } from './helpers/fixture-process.ts';
 import { eventually } from './helpers/lookup.ts';
 
@@ -59,7 +60,7 @@ function processRunning(pid: number) {
     return !Deno.readTextFileSync(`/proc/${pid}/stat`).split(') ')[1]
       .startsWith('Z');
   } catch (error) {
-    if (error instanceof Deno.errors.NotFound) return false;
+    if (isProcessGone(error)) return false;
     throw error;
   }
 }

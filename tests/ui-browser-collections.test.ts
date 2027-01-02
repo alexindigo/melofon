@@ -1546,6 +1546,8 @@ async function progressLocal(page: Browser) {
   );
 }
 
+/** Plays an episode until a pause has a new place to save, which is whole
+ * milliseconds. Returns where the audio started, in seconds. */
 async function progressPlay(page: Browser, episode: Episode, offset: number) {
   // While it loads, the audio already reports its start position as unpaused.
   const starts = await page.evaluate<number>(
@@ -1554,12 +1556,16 @@ async function progressPlay(page: Browser, episode: Episode, offset: number) {
   await click(page, `button[aria-label=${q(`Play ${episode.title}`)}]`);
   await page.poll(`(() => {
     const audio=document.querySelector('audio');
-    return audio && !audio.paused && audio.currentTime > ${offset} &&
-      window.progressAudioStarts.length > ${starts} &&
+    const start=window.progressAudioStarts[${starts}];
+    return audio && !audio.paused && audio.currentTime > ${offset} && start &&
+      Math.trunc(audio.currentTime*1000) > Math.trunc(start.position*1000) &&
       document.querySelector('.playback-title')?.textContent.includes(${
     q(episode.title)
   });
   })()`);
+  return await page.evaluate<number>(
+    `window.progressAudioStarts[${starts}].position`,
+  );
 }
 
 for (const mount of ['', prefix]) {
@@ -3082,13 +3088,9 @@ for (const mount of ['', prefix]) {
           await progressDetail(fresh, podcast);
           await progressLocal(fresh);
           await fresh.evaluate('window.progressRequests=[]');
-          await progressPlay(fresh, episode, speakerPlace / 1000);
           assert(
-            await fresh.evaluate(
-              `document.querySelector('audio').currentTime<${
-                speakerPlace / 1000 + 2
-              }`,
-            ),
+            await progressPlay(fresh, episode, speakerPlace / 1000) <
+              speakerPlace / 1000 + 2,
           );
           assert(
             await fresh.evaluate(
@@ -3262,12 +3264,7 @@ for (const mount of ['', prefix]) {
         const resumed = await open();
         await progressDetail(resumed, podcast);
         await progressLocal(resumed);
-        await progressPlay(resumed, c, 44.123);
-        assert(
-          await resumed.evaluate(
-            `document.querySelector('audio').currentTime<46`,
-          ),
-        );
+        assert(await progressPlay(resumed, c, 44.123) < 46);
         await progressPause(resumed);
         const finalPath = api + path(c);
         await resumed.poll(

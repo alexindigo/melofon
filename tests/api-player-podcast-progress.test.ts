@@ -672,6 +672,8 @@ for (const writer of ['PUT', 'cross-player capture'] as const) {
       const releaseReader = Promise.withResolvers<void>();
       const releaseStore = Promise.withResolvers<void>();
       const enteredStore = Promise.withResolvers<void>();
+      const publish = Promise.withResolvers<void>();
+      const secondSpeaker = Promise.withResolvers<void>();
       const starts: {
         episodeId: string;
         source: PlaybackSource;
@@ -685,7 +687,13 @@ for (const writer of ['PUT', 'cross-player capture'] as const) {
       const t = await episodeFixture([4410, 4410], [
         44100 * 3 + 77,
         44100 * 2 + 99,
-      ]);
+      ], {
+        // However late the change comes: player 1 stays on its first episode
+        // after the sound has ended, and player 2 where the seek put it.
+        completionPublication: () => publish.promise,
+        beforeRecordReply: (receiver) =>
+          receiver === 2 ? secondSpeaker.promise : Promise.resolve(),
+      });
       let writing: Promise<unknown> | undefined;
       try {
         const { alice, bob } = await people(t.f.server.f);
@@ -775,6 +783,7 @@ for (const writer of ['PUT', 'cross-player capture'] as const) {
         assertEquals(playback.queueView().version, revision);
         assertEquals(t.state().current?.id, Number(items[0].entryId));
         assertEquals(t.state().state, 'play');
+        publish.resolve();
         await t.stopped();
         assert(
           starts.some((s) => s.episodeId === two.id && s.startMs === latest),
@@ -791,6 +800,12 @@ for (const writer of ['PUT', 'cross-player capture'] as const) {
           assertEquals(
             aStarts[1].startMs,
             100 + Number(cutoff.sourceFrames * 1000n / 44100n),
+          );
+          // What sounded before the change does not count below.
+          const { epochs } = trace.audio;
+          epochs.splice(
+            0,
+            epochs.findLastIndex(({ id }) => id <= trace.cutoffs[0].epoch) + 1,
           );
         }
         exact(
@@ -809,6 +824,8 @@ for (const writer of ['PUT', 'cross-player capture'] as const) {
         assertEquals((await position(alice, two.id)).isPlayed, true);
         assertEquals(await position(bob, one.id), null);
       } finally {
+        publish.resolve();
+        secondSpeaker.resolve();
         releaseReader.resolve();
         releaseStore.resolve();
         await writing;
