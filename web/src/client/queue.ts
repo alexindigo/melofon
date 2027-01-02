@@ -279,7 +279,14 @@ export function createQueue(ports: {
   }
 
   function remove(entryId: string) {
-    return write(`/items/${encodeURIComponent(entryId)}`, { method: 'DELETE' });
+    const { page } = store.state;
+    // It may have begun to play since it was shown.
+    const condition = page && hasFeature(ports.server(), 'queue-remove-guarded')
+      ? `?expectedCurrentEntryId=${page.currentEntryId}`
+      : '';
+    return write(`/items/${encodeURIComponent(entryId)}${condition}`, {
+      method: 'DELETE',
+    });
   }
 
   function clear() {

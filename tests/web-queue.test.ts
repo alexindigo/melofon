@@ -720,3 +720,23 @@ Deno.test('Web queue ignores a copy completion after switching source players', 
   assertEquals(queue.state.page?.version, 7);
   assertEquals(fixture.calls.length, 0);
 });
+
+for (const currentEntryId of ['current', null]) {
+  Deno.test(`Web queue removal names the current entry it has shown: ${currentEntryId}`, async () => {
+    const fixture = queueFixture(['queue-remove-guarded']);
+    const { queue } = fixture;
+    const shown = queue.show('home');
+    fixture.take(first).reply(page(currentEntryId, 7));
+    await shown;
+    const removal = queue.remove('duplicate');
+    fixture.take(
+      `${path}/items/duplicate?expectedCurrentEntryId=${currentEntryId}`,
+      'DELETE',
+    ).reject(new ApiError(409, { code: 'queue_conflict' }));
+    await settled();
+    fixture.take(first).reply(page('duplicate', 7));
+    assertEquals(await removal, 'conflict');
+    assert(queue.state.conflicted);
+    assertEquals(fixture.calls.length, 0);
+  });
+}

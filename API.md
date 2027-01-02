@@ -221,6 +221,8 @@ under `/admin/moves`.
 in `GET /api/v1/server` gives the current request cap.
 `queue-move-relative` advertises relative queue moves and the current-entry
 precondition for positional moves.
+`queue-remove-guarded` advertises the current-entry precondition for removing
+an entry from a queue.
 `queue-play-entry` advertises playing a named queue entry and clearing only
 what comes after the current one.
 
@@ -2263,6 +2265,15 @@ preserving play or pause, or stop at the end without wrapping. Resuming
 play with the successor can fail with the playback start errors above.
 204, no body. Emits `queue` and, when removing current, `players` (`state`).
 
+When the server advertises `queue-remove-guarded`, the query
+`expectedCurrentEntryId` can be the observed `currentEntryId` from the queue
+page, or the word `null` for no current entry. Playback can advance without
+changing `version`, so without it an entry that has just started can be
+removed while it plays. If either supplied precondition fails, nothing is
+removed and the answer is the same 409 `queue_conflict` as for a move, with
+`details.version` and, when `expectedCurrentEntryId` was supplied,
+`details.currentEntryId` (string or null).
+
 #### `DELETE /api/v1/players/{id}/queue`
 
 **Signed in.** Clear the queue and stop playback, dropping the bookmark.
@@ -4060,8 +4071,10 @@ approval is always limited to hosts the plugin requested.
    moves, or use `{where: "next"}` to move after whichever item is current
    when the edit applies. To jump to an entry, or to clear only what comes
    next, use the single requests of `queue-play-entry`. For DELETE on an item or
-   the whole queue, pass `expectedVersion` in the query. On queue add and copy, pass it
-   in the body to check the destination's version.
+   the whole queue, pass `expectedVersion` in the query. With
+   `queue-remove-guarded` advertised, also pass `expectedCurrentEntryId` for an
+   item, so that one which has just started is not removed. On queue add and
+   copy, pass `expectedVersion` in the body to check the destination's version.
 3. On 409 `queue_conflict`, refetch and recalculate the edit against the
    latest entries. Do not just substitute the returned version into an
    old edit.

@@ -260,6 +260,14 @@ export interface PlaybackOptionsPatch {
   crossfadeMs?: number;
 }
 
+/** What somebody saw when they decided. Playback goes on to another entry
+ * without a new version. */
+export interface QueuePreconditions {
+  expectedVersion?: number;
+  /** Null: no entry is current. */
+  expectedCurrentEntryId?: number | null;
+}
+
 type QueueMoveResult = { entry: QueueEntry; position: number };
 
 export interface Playback {
@@ -334,16 +342,13 @@ export interface Playback {
   ): void | Promise<void>;
   queueRemove(
     entryId: number,
-    expectedVersion?: number,
+    preconditions?: QueuePreconditions,
     source?: CommandSource,
   ): void | Promise<void>;
   queueMove(
     entryId: number,
     destination: number | 'next',
-    preconditions?: {
-      expectedVersion?: number;
-      expectedCurrentEntryId?: number | null;
-    },
+    preconditions?: QueuePreconditions,
     source?: CommandSource,
   ): QueueMoveResult | Promise<QueueMoveResult>;
   queueCopyView(): QueueCopyCapture;
@@ -1858,9 +1863,8 @@ export function createPlayback(deps: {
     }
     return true;
   };
-  const checkVersion = (
-    expectedVersion?: number,
-    expectedCurrentEntryId?: number | null,
+  const checkPreconditions = (
+    { expectedVersion, expectedCurrentEntryId }: QueuePreconditions = {},
   ) => {
     if (expectedVersion === undefined && expectedCurrentEntryId === undefined) {
       return;
@@ -1875,6 +1879,8 @@ export function createPlayback(deps: {
       throw new QueueConflictError(version, currentEntryId, versionChanged);
     }
   };
+  const checkVersion = (expectedVersion?: number) =>
+    checkPreconditions({ expectedVersion });
   function requireEntry(entryId: number): QueueMoveResult {
     const { items } = player.queue();
     const position = items.findIndex((entry) => entry.id === entryId);
@@ -3143,9 +3149,9 @@ export function createPlayback(deps: {
         true,
       );
     },
-    queueRemove(entryId, expectedVersion, source) {
+    queueRemove(entryId, preconditions, source) {
       requireOpen();
-      checkVersion(expectedVersion);
+      checkPreconditions(preconditions);
       const { position: index } = requireEntry(entryId);
       const view = player.status();
       const current = view.current?.id === entryId;
@@ -3167,7 +3173,7 @@ export function createPlayback(deps: {
         (activate) => {
           // Preparation may await receiver/source facts; the observed revision
           // is checked again at the actual mutation, before any state changes.
-          checkVersion(expectedVersion);
+          checkPreconditions(preconditions);
           requireEntry(entryId);
           player.queueRemove(entryId);
           activate();
@@ -3191,10 +3197,7 @@ export function createPlayback(deps: {
     queueMove(entryId, destination, preconditions, source) {
       requireOpen();
       // No await between checking the observed snapshot and applying the move.
-      checkVersion(
-        preconditions?.expectedVersion,
-        preconditions?.expectedCurrentEntryId,
-      );
+      checkPreconditions(preconditions);
       requireEntry(entryId);
       cancelPositionalStart();
       player.queueMove(entryId, destination);

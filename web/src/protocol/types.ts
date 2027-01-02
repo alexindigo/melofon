@@ -70,7 +70,8 @@ export type ApiFeature =
   | 'cleanup-files'
   | 'queue-play-entry'
   | 'queue-episodes'
-  | 'file-names';
+  | 'file-names'
+  | 'queue-remove-guarded';
 
 /** Names this contract defines. Received lists stay open: ignore the rest. */
 export type ApiRight =
