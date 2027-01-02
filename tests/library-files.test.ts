@@ -6,6 +6,7 @@ import {
   libraryFileBody,
   type LibraryFiles,
   LibraryGoneError,
+  LibraryStopped,
   lifeOf,
   listFolderNow,
   listFolderToShow,
@@ -21,13 +22,14 @@ import {
   withFiles,
 } from '../src/library-files.ts';
 import { createMedia } from '../src/media.ts';
+import { librariesAt } from './helpers/library-files.ts';
 import { pictured } from './helpers/pictured.ts';
 import { parseLibraryFile } from '../src/lyrics-metadata.ts';
 
 const A = '/music/a', B = '/music/b';
 function setup(roots = [A, B]) {
   const lanes = createLibraryLanes();
-  lanes.setLibraries(roots.map((path) => ({ id: path, path })));
+  lanes.setLibraries(librariesAt(...roots));
   const going: string[] = [], ends = new Map<string, () => void>();
   /** A call which hangs until it is let go. */
   const hang = (path: string, options?: LibraryCall) => {
@@ -489,6 +491,34 @@ Deno.test('work of a new life with the same files begins after the earlier one i
   aside.end();
 });
 
+Deno.test('a stop ends every life, and says so instead of "gone"', async () => {
+  const t = lives(), work = t.lent(t.first, 'work'), files = await work.files;
+  const disk = Promise.withResolvers<void>();
+  // The last two wait in the queue, and never begin.
+  const calls = many(A, 6).map((path) =>
+    files.call(path, () => {
+      t.order.push(path);
+      return disk.promise;
+    })
+  );
+  await t.settle();
+  t.lanes.stop();
+  for (const call of calls) await assertRejects(() => call, LibraryStopped);
+  assertThrows(() => t.lanes.lifeOf(t.other), LibraryStopped);
+  await assertRejects(() => files.look(`${A}/1`), LibraryStopped);
+  work.end();
+  await work.work;
+  // The next start in this process waits for what the disk still does.
+  t.lanes.start();
+  t.lanes.setLibraries([t.music, t.other]);
+  const next = t.lent(t.lanes.lifeOf(t.music), 'next');
+  await t.settle();
+  assertEquals(t.order, ['work begins', ...many(A, 4), 'work ends']);
+  disk.resolve();
+  await next.files;
+  next.end();
+});
+
 Deno.test('songs in a former folder keep its lanes until a scan', async () => {
   const { lanes, hang, going, let: end, settle } = setup();
   lanes.setLibraries([{ id: A, path: B }, { id: 'new', path: `${B}/x` }]);
@@ -515,7 +545,9 @@ Deno.test('the files of a library are only those in its folder', async () => {
 
 Deno.test('only the end of a life is no answer', () => {
   assertEquals(unlessEnded(new Deno.errors.NotFound()), null);
-  assertThrows(() => unlessEnded(new LibraryGoneError()), LibraryGoneError);
+  for (const end of [new LibraryGoneError(), new LibraryStopped()]) {
+    assertThrows(() => unlessEnded(end));
+  }
 });
 
 Deno.test('a song sounds the same by its path and by the files of its library', async () => {

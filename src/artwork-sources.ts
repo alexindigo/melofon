@@ -6,7 +6,7 @@ import type { Store } from './store/index.ts';
 import type { ArtworkSource, ArtworkSourceFacts } from './store/artwork.ts';
 import type { createArtworkCache } from './artwork-cache.ts';
 import { createFactsKeeper, type KeptFacts } from './artwork-facts-keeper.ts';
-import { libraryCall } from './library-files.ts';
+import { isLibraryStopped, libraryCall } from './library-files.ts';
 
 export interface ArtworkImage {
   bytes: Uint8Array;
@@ -143,8 +143,11 @@ export function createArtworkSources(
     const image = await read();
     const facts = image && await sourceFacts(image);
     // Never bind a read racing a replacement to the replacement's stat signature.
+    // Nor keep what a stop made of the covers that had answered until then. All
+    // that is stored about a picture comes through here.
     if (
-      !keeper || stamp === null || !image && isGenerated || !await valid()
+      !keeper || stamp === null || !image && isGenerated || !await valid() ||
+      isLibraryStopped()
     ) return { image, facts };
     if (image && facts) {
       await cache.put(`${facts.sourceHash}.png`, image.bytes, await limit());

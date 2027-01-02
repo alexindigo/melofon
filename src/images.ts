@@ -5,6 +5,8 @@ import type { LibraryRow } from './store/catalog.ts';
 import type { IAudioMetadata, IPicture } from 'music-metadata';
 import type { State } from './state.ts';
 import {
+  inLibraryLanes,
+  libraryCall,
   listFolderNow,
   type ListLibraryFolder,
   lstatLibraryFile,
@@ -12,6 +14,7 @@ import {
   openingLibraryCall,
   openLibraryFile,
   statLibraryFile,
+  unlessEnded,
 } from './library-files.ts';
 
 export const DEFAULT_ARTWORK_SOURCE_MEGABYTES = 20;
@@ -131,7 +134,7 @@ export async function listArtistImages(
 
 /** Changes with the file. A file which can't be looked at still counts. */
 export async function pictureSignature(path: string): Promise<string> {
-  const stat = await lstatLibraryFile(path).catch(() => null);
+  const stat = await lstatLibraryFile(path).catch(unlessEnded);
   return JSON.stringify([
     stat?.size,
     stat?.mtime?.getTime(),
@@ -188,13 +191,16 @@ export async function libraryImagesWritable(
   try {
     // An old writable cache is not authority to write into a now-read-only root.
     await mayWriteLibrary(library.path);
-    await mkdir(imageDirectory(library), { recursive: true });
+    await libraryCall(
+      probe,
+      () => mkdir(imageDirectory(library), { recursive: true }),
+    );
     const file = await openingLibraryCall(
       probe,
       () => open(probe, 'wx', 0o600),
     );
     await file.close();
-    await unlink(probe);
+    await libraryCall(probe, () => unlink(probe));
     return true;
   } catch (error) {
     if (readOnly(error)) return false;
@@ -226,13 +232,14 @@ export async function writeCandidateImage(
     );
     created = true;
     try {
+      inLibraryLanes(file, temporary, ['writeFile', 'sync']);
       await file.writeFile(bytes);
       await file.sync();
     } finally {
       await file.close();
     }
     try {
-      await link(temporary, path);
+      await libraryCall(path, () => link(temporary, path));
     } catch (error) {
       if ((error as { code?: string }).code !== 'EEXIST') throw error;
     }
@@ -241,7 +248,7 @@ export async function writeCandidateImage(
     if (readOnly(error)) return null;
     throw error;
   } finally {
-    if (created) await unlink(temporary);
+    if (created) await libraryCall(temporary, () => unlink(temporary));
   }
 }
 

@@ -13,7 +13,12 @@ import type { ScanService } from './scan.ts';
 import type { Notify } from './notify.ts';
 import { type Log, scopedLog } from './logging.ts';
 import type { Provenance } from './logging-events.ts';
-import { isInside, realLibraryPath, setLibraries } from './library-files.ts';
+import {
+  isInside,
+  realLibraryPath,
+  setLibraries,
+  unlessEnded,
+} from './library-files.ts';
 export type { LibraryRow } from './store/catalog.ts';
 
 /** The path exists, but following it leads somewhere else. */
@@ -128,9 +133,8 @@ export function createLibraries(store: Store, options: {
     // Store rechecks canonical new rows atomically to close concurrent adds.
     for (const row of await store.catalog.forWriting.listLibraries()) {
       if (row.id === id) continue;
-      const other = await realLibraryPath(resolve(row.path)).catch(() =>
-        resolve(row.path)
-      );
+      const path = resolve(row.path);
+      const other = await realLibraryPath(path).catch(unlessEnded) ?? path;
       if (canonical === other) {
         throw new LibraryError(
           'path_duplicate',

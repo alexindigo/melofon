@@ -1,8 +1,14 @@
-// A library gets another folder, or is removed, while the disk does not answer a
-// move. Nobody waits for that disk, nothing is stored as a failure, and what is
+// A library gets another folder, or is removed, or the server stops, while the
+// disk does not answer a move. Nobody waits for that disk, nothing is stored as a failure, and what is
 // still under way comes before whoever goes on.
 import { assert, assertEquals } from '@std/assert';
-import { libraryCall, setLibraries } from '../src/library-files.ts';
+import {
+  libraryCall,
+  LibraryStopped,
+  setLibraries,
+  startLibraryCalls,
+  stopLibraryCalls,
+} from '../src/library-files.ts';
 import { createTurns } from '../src/library-upload.ts';
 import { systemClock } from '../src/lookups/queue.ts';
 import type { Log } from '../src/logging.ts';
@@ -24,8 +30,11 @@ import {
 
 const COVER = 'Mira/Tide (2011)/cover.jpg';
 /** More of them: `HELD=kinds` for each kind of call and each state of the files,
- * `HELD=all` for every call. Otherwise a few of the kinds, others each time. */
+ * `HELD=all` for every call. Otherwise a few of the kinds, and half of the ends
+ * for each. */
 const HELD = Deno.env.get('HELD');
+
+const ENDS = ['back', 'other', 'removed', 'stopped'] as const;
 
 async function copy(from: string, to: string) {
   const { success } = await new Deno.Command('cp', { args: ['-a', from, to] })
@@ -143,6 +152,7 @@ async function moving(
       },
     });
   } finally {
+    startLibraryCalls();
     setLibraries([]);
     await store?.close();
     await Deno.remove(dir, { recursive: true });
@@ -161,7 +171,7 @@ async function giveFolder(
 }
 
 for (const [name, way] of Object.entries(WAYS)) {
-  Deno.test(`${name}: its library gets another folder, the same again, or none, while the disk holds any of its calls`, async () => {
+  Deno.test(`${name}: its library gets another folder, the same again, or none, or the server stops, while the disk holds any of its calls`, async () => {
     const media = createMedia();
     let disk: ReturnType<typeof diskCalls> | undefined;
     try {
@@ -183,12 +193,15 @@ for (const [name, way] of Object.entries(WAYS)) {
           : kinds.filter((_, i) => HELD || i % 5 === turn)
             .concat(calls.length - 1);
         let count = 0;
-        for (const call of held) {
-          for (const leave of ['back', 'other', 'removed'] as const) {
+        for (const [turn, call] of held.entries()) {
+          for (const [i, leave] of ENDS.entries()) {
+            if (!HELD && (turn + i) % 2) continue;
             const at = `${leave}: ${calls[call].name} (${call + 1})`;
             const store = await t.again();
             disk = diskCalls(root, call);
-            const work = t.begin(store);
+            const work = t.begin(store).catch((error) => {
+              if (!(error instanceof LibraryStopped)) throw error;
+            });
             await disk.reached;
             const before = await planned(store);
             const begun = disk.calls.length;
@@ -198,7 +211,8 @@ for (const [name, way] of Object.entries(WAYS)) {
             if (leave === 'removed') {
               await store.catalog.removeLibrary(plan.libraryId);
               setLibraries([], plan.libraryId);
-            } else {
+            } else if (leave === 'stopped') stopLibraryCalls();
+            else {
               await copy(root, other);
               await giveFolder(store, plan, other);
               if (leave === 'back') await giveFolder(store, plan, root);
@@ -224,8 +238,9 @@ for (const [name, way] of Object.entries(WAYS)) {
             // As after a kill at this moment.
             assertEquals(after, before, at);
             assertEquals(finished.length, wasDone ? 1 : 0, at);
+            startLibraryCalls();
             const next = t.begin(store);
-            if (leave === 'back') {
+            if (leave !== 'other') {
               // What the disk still does comes first.
               await settled();
               assertEquals(disk.calls.slice(begun), [], at);
@@ -241,8 +256,8 @@ for (const [name, way] of Object.entries(WAYS)) {
               done.problem?.code,
             ], at);
             assertEquals([logged, finished], [[], ['plan']], at);
-            assertEquals(await tree(leave === 'back' ? root : other), end, at);
-            if (leave === 'back') {
+            assertEquals(await tree(leave === 'other' ? other : root), end, at);
+            if (leave !== 'other') {
               await places(store, root);
               await scanLibrary(store, media);
               assertEquals(await belongings(store), t.own, at);
@@ -251,7 +266,7 @@ for (const [name, way] of Object.entries(WAYS)) {
           }
         }
         assert(count > 10);
-        if (HELD) console.log(`${name}: ${count / 3} of ${calls.length} held`);
+        if (HELD) console.log(`${name}: ${count / 4} of ${calls.length} held`);
       });
     } finally {
       disk?.restore();
@@ -430,7 +445,7 @@ for (const when of ['named', 'removed'] as const) {
   });
 }
 
-Deno.test('a library that leaves while names are looked for keeps its suggestions', async () => {
+Deno.test('a library that leaves, or a stop, while names are looked for keeps the suggestions', async () => {
   await moving({}, async (t) => {
     const store = await t.again();
     const names = createNameSuggestions({
@@ -455,13 +470,19 @@ Deno.test('a library that leaves while names are looked for keeps its suggestion
       await names.refresh();
       disk.restore();
       const { calls } = disk;
-      for (const held of differentCalls(calls)) {
-        const at = calls[held].name;
+      for (
+        const [held, isStop] of differentCalls(calls).flatMap((held) =>
+          [[held, false], [held, true]] as const
+        )
+      ) {
+        const at = `${calls[held].name}, ${isStop ? 'a stop' : 'it leaves'}`;
         disk = diskCalls(t.root, held);
         const looking = names.refresh();
         await disk.reached;
-        await giveFolder(store, t.plan, `${t.dir}/elsewhere`);
+        if (isStop) stopLibraryCalls();
+        else await giveFolder(store, t.plan, `${t.dir}/elsewhere`);
         await looking;
+        startLibraryCalls();
         assertEquals([await open(), t.logged], [before, []], at);
         disk.answer();
         await disk.done();

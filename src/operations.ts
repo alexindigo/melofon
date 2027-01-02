@@ -1,3 +1,5 @@
+import { LibraryStopped } from './library-files.ts';
+
 /** An operation's identity and cancellation are separate from its settlement. */
 export interface Operation {
   readonly id: symbol;
@@ -8,7 +10,8 @@ export interface Operation {
 
 /** Whether this is the stop itself. Whatever else breaks after it is a failure. */
 export function isStop(error: unknown, signal?: AbortSignal): boolean {
-  return signal?.aborted === true && error === signal.reason;
+  return error instanceof LibraryStopped ||
+    signal?.aborted === true && error === signal.reason;
 }
 
 /** Somebody asked for work after the end. */

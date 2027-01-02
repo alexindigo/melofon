@@ -19,6 +19,7 @@ import {
   removeReceivePart,
 } from './file-receive.ts';
 import {
+  libraryCall,
   lstatLibraryFile,
   mayWriteLibrary,
   openLibraryFile,
@@ -200,7 +201,7 @@ async function uploadDirectory(root: string, create: boolean) {
     path = join(path, name);
     if (create) {
       try {
-        await mkdir(path);
+        await libraryCall(path, () => mkdir(path));
       } catch (error) {
         if (!alreadyExists(error)) throw error;
       }
@@ -274,7 +275,7 @@ async function createUploadParents(
   for (const segment of path.split('/').slice(0, -1)) {
     const folder = join(parent, segment);
     try {
-      await mkdir(folder);
+      await libraryCall(folder, () => mkdir(folder));
       created.push(folder);
     } catch (error) {
       if (!alreadyExists(error)) throw error;
@@ -301,7 +302,7 @@ async function removeUploadParents(root: string, created: string[]) {
   for (const folder of created.toReversed()) {
     try {
       await uploadFolderInside(folder, root);
-      await rmdir(folder);
+      await libraryCall(folder, () => rmdir(folder));
     } catch (error) {
       if (['ENOTEMPTY', 'EEXIST', 'ENOENT'].includes(ioCode(error) ?? '')) {
         return;
@@ -403,7 +404,8 @@ export async function createLibraryUpload(options: {
     default: 4,
   });
   const bodyIdle = createBodyIdle(state, options.deadline);
-  const roots = new Map<string, string>();
+  const publishName = (from: string, to: string) =>
+    libraryCall(to, () => (options.link ?? link)(from, to));
   const publication = options.turns ?? createTurns();
   async function uploadLibrary(id: string) {
     const library = (await libraries.listForWriting()).find((row) =>
@@ -438,7 +440,7 @@ export async function createLibraryUpload(options: {
       await uploadAncestors(root, input.path);
       signal.throwIfAborted();
       try {
-        await (options.link ?? link)(part, destination);
+        await publishName(part, destination);
       } catch (error) {
         if (alreadyExists(error)) throw error;
         await uploadLinkFailure(error, dirname(destination));
@@ -446,7 +448,7 @@ export async function createLibraryUpload(options: {
       published = true;
       return folders;
     } finally {
-      if (!published) {
+      if (!published && !operations.closed) {
         await removeUploadParents(root, created).catch((error) =>
           cleanupFailure(error, input.libraryId, 'upload')
         );
@@ -459,7 +461,7 @@ export async function createLibraryUpload(options: {
     const directory = dirname(part);
     const second = join(directory, `${crypto.randomUUID()}.part`);
     try {
-      await (options.link ?? link)(part, second);
+      await publishName(part, second);
     } catch (error) {
       await uploadLinkFailure(error, directory);
     }
@@ -468,7 +470,7 @@ export async function createLibraryUpload(options: {
   function cleanupFailure(
     error: unknown,
     library: string,
-    phase: 'startup' | 'upload' | 'close',
+    phase: 'startup' | 'upload',
   ) {
     const failure = uploadFailure(error);
     log.event('library_upload_cleanup_failed', {
@@ -482,20 +484,18 @@ export async function createLibraryUpload(options: {
   async function collectParts(
     root: string,
     library: string,
-    phase: 'startup' | 'close',
   ) {
     try {
       await cleanUploadParts(root);
     } catch (error) {
-      cleanupFailure(error, library, phase);
+      cleanupFailure(error, library, 'startup');
       // A library's unavailable storage cannot stop unrelated libraries or boot.
       // Owned names remain on disk for the next cleanup after access recovers.
       if (!deferredCleanupError(error)) throw error;
     }
   }
   for (const library of await libraries.listForWriting()) {
-    roots.set(library.path, library.id);
-    await collectParts(library.path, library.id, 'startup');
+    await collectParts(library.path, library.id);
   }
   const operations = createOperationScope('Library uploads');
   let active = 0;
@@ -515,7 +515,6 @@ export async function createLibraryUpload(options: {
         signal.throwIfAborted();
         const library = await uploadLibrary(input.libraryId);
         root = library.path;
-        roots.set(root, library.id);
         if (!library.available || !(await existing(root))?.isDirectory) {
           throw new LibraryUploadError(
             'library_unavailable',
@@ -631,7 +630,9 @@ export async function createLibraryUpload(options: {
         failure = uploadFailure(error, signal);
       } finally {
         try {
-          if (root && part) await removeUploadPart(root, part);
+          if (root && part && !ownedSignal.aborted) {
+            await removeUploadPart(root, part);
+          }
         } catch (error) {
           const cleanup = cleanupFailure(error, input.libraryId, 'upload');
           failure ??= cleanup;
@@ -686,14 +687,7 @@ export async function createLibraryUpload(options: {
     cancel() {
       void operations.close();
     },
-    async close() {
-      await operations.close();
-      for (const library of await libraries.listForWriting()) {
-        roots.set(library.path, library.id);
-      }
-      for (const [root, library] of roots) {
-        await collectParts(root, library, 'close');
-      }
-    },
+    /** The next start takes away what an upload had begun. */
+    close: () => operations.close(),
   };
 }

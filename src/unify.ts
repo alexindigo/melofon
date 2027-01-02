@@ -67,13 +67,19 @@ import {
   publicationValues,
 } from './field-fixes.ts';
 import {
+  chmodLibraryFile,
+  libraryCall,
   listFolderNow,
   lstatLibraryFile,
   mayWriteLibrary,
   openingLibraryCall,
   openLibraryFile,
+  openLibraryFileWith,
   readLibraryFile,
+  removeLibraryFile,
+  renameLibraryFile,
   statLibraryFile,
+  throwIfLibraryStopped,
 } from './library-files.ts';
 import { parseLibraryFile } from './lyrics-metadata.ts';
 
@@ -279,7 +285,9 @@ async function unifyArtistPhoto(
   const destination = `${folder.directory}/artist.${
     imageExtension(candidate.imageExt)
   }`;
-  const temporary = `${folder.directory}/.unify-${crypto.randomUUID()}`;
+  const prefix = `.unify-${candidate.id}.`;
+  await removeInterrupted(new Set([folder.directory]), prefix);
+  const temporary = `${folder.directory}/${prefix}${crypto.randomUUID()}`;
   const unchanged = async (path: string) => {
     const current = await lstatLibraryFile(path).then(async (stat) => {
       await inLibrary(path, library.path);
@@ -314,16 +322,16 @@ async function unifyArtistPhoto(
       throw new Error('Artist photos changed before publication');
     }
     for (const path of new Set([...paths, destination])) await unchanged(path);
-    await Deno.rename(temporary, destination);
+    await renameLibraryFile(temporary, destination);
     for (const path of paths) {
       if (path !== destination) {
         await unchanged(path);
-        await Deno.remove(path);
+        await removeLibraryFile(path);
       }
     }
     await syncFile(folder.directory);
   } finally {
-    await Deno.remove(temporary).catch((error) => {
+    await removeLibraryFile(temporary).catch((error) => {
       if (!(error instanceof Deno.errors.NotFound)) throw error;
     });
   }
@@ -451,9 +459,12 @@ async function unifyLyrics(
   };
   await snapshotSidecars();
   const directory = dirname(song.path);
-  const temporary = `${directory}/.unify-${crypto.randomUUID()}`;
+  const prefix = `.unify-${candidate.id}.`;
+  const backupPrefix = `.unify-backup-${candidate.id}.`;
+  await removeInterrupted(new Set([directory]), prefix);
+  const temporary = `${directory}/${prefix}${crypto.randomUUID()}`;
   const sides = await Promise.all(entries.map(async (entry, index) => ({
-    temporary: `${directory}/.unify-${crypto.randomUUID()}${
+    temporary: `${directory}/${prefix}${crypto.randomUUID()}${
       entry.synced ? '.lrc' : '.txt'
     }`,
     destination: await lyricsSidecarPath(song.path, entry, entries.length > 1),
@@ -477,13 +488,11 @@ async function unifyLyrics(
   }
   const releases = createReleaseSet();
   async function createTemporary(path: string, mode: number) {
-    (await openingLibraryCall(
-      path,
-      () => Deno.open(path, { createNew: true, write: true, mode }),
-    )).close();
+    (await openLibraryFileWith(path, { createNew: true, write: true, mode }))
+      .close();
     releases.add(path, async function removeTemporary() {
       try {
-        await Deno.remove(path);
+        await removeLibraryFile(path);
       } catch (error) {
         if (!(error instanceof Deno.errors.NotFound)) throw error;
       }
@@ -499,11 +508,14 @@ async function unifyLyrics(
     if (!original.isFile || !isDeepStrictEqual(signature(original), expected)) {
       throw new Error(`File changed before lyrics backup: ${path}`);
     }
-    const copy = `${directory}/.unify-backup-${crypto.randomUUID()}`;
+    const copy = `${directory}/${backupPrefix}${crypto.randomUUID()}`;
     await createTemporary(copy, 0o600);
     await openingLibraryCall(path, () => Deno.copyFile(path, copy));
-    await Deno.chmod(copy, original.mode! & 0o777);
-    await Deno.utime(copy, original.atime!, original.mtime!);
+    await chmodLibraryFile(copy, original.mode! & 0o777);
+    await libraryCall(
+      copy,
+      () => Deno.utime(copy, original.atime!, original.mtime!),
+    );
     await syncFile(copy);
     backups.set(path, copy);
     return copy;
@@ -518,8 +530,8 @@ async function unifyLyrics(
         await inLibrary(directory, library.path);
         // An unrelated edit during publication owns its new bytes.
         await unchanged(path, published);
-        if (copy) await Deno.rename(copy, path);
-        else await Deno.remove(path);
+        if (copy) await renameLibraryFile(copy, path);
+        else await removeLibraryFile(path);
       } catch (error) {
         if (copy) keep.add(copy);
         errors.push(
@@ -576,7 +588,7 @@ async function unifyLyrics(
     // Edits/additions made during tagging are also archived before replacement.
     const sideStats = await snapshotSidecars();
     const mode = (await statLibraryFile(song.path)).mode! & 0o777;
-    await Deno.chmod(temporary, mode);
+    await chmodLibraryFile(temporary, mode);
     await syncFile(temporary);
     const publishedStat = signature(await statLibraryFile(temporary));
     const stagedSides = new Map<string, ReturnType<typeof signature>>();
@@ -607,19 +619,19 @@ async function unifyLyrics(
     await store.candidates.assertLyricsSelectionCurrent(candidate);
     await unchanged(song.path, beforeStat);
     signal.throwIfAborted();
-    await Deno.rename(temporary, song.path);
+    await renameLibraryFile(temporary, song.path);
     modified.set(song.path, publishedStat);
     for (const side of sides) {
       signal.throwIfAborted();
       await unchanged(side.destination, sideStats.get(side.destination));
-      await Deno.rename(side.temporary, side.destination);
+      await renameLibraryFile(side.temporary, side.destination);
       modified.set(side.destination, stagedSides.get(side.destination)!);
     }
     for (const [path, stat] of sideStats) {
       if (stagedSides.has(path)) continue;
       signal.throwIfAborted();
       await unchanged(path, stat);
-      await Deno.remove(path);
+      await removeLibraryFile(path);
       modified.set(path, undefined);
     }
     await syncFile(directory);
@@ -645,6 +657,8 @@ async function unifyLyrics(
       }))),
     );
   } catch (error) {
+    // Nothing is undone at a stop: the next start does all of it again.
+    throwIfLibraryStopped();
     const errors = await restoreFiles();
     if (errors.length) {
       const log = scopedLog('unify');
@@ -665,6 +679,10 @@ async function unifyLyrics(
     return;
   }
   const { failed } = await releases.release();
+  // Originals which an earlier attempt put aside are kept until one succeeds.
+  if (!failed.length) {
+    await removeInterrupted(new Set([directory]), backupPrefix);
+  }
   const log = scopedLog('unify');
   for (const { name: path, error } of failed) {
     log.event('lyrics_cleanup_failed', { path, error });
@@ -704,7 +722,7 @@ async function removeInterrupted(directories: Set<string>, prefix: string) {
     try {
       for (const entry of await listFolderNow(directory)) {
         if (entry.isFile && entry.name.startsWith(prefix)) {
-          await Deno.remove(`${directory}/${entry.name}`);
+          await removeLibraryFile(`${directory}/${entry.name}`);
         }
       }
     } catch { /* The song or folder that needs it reports the problem. */ }
@@ -822,11 +840,11 @@ async function unifyAlbumCover(
       if (!fingerprint.fingerprint) throw new Error('No afp/1 fingerprint');
       // Reserve a private same-folder file; no recognized media suffix, so a
       // concurrent scan cannot index an incomplete tag write.
-      (await openingLibraryCall(
-        temporary,
-        () =>
-          Deno.open(temporary, { createNew: true, write: true, mode: 0o600 }),
-      )).close();
+      (await openLibraryFileWith(temporary, {
+        createNew: true,
+        write: true,
+        mode: 0o600,
+      })).close();
       await openingLibraryCall(
         song.path,
         () => Deno.copyFile(song.path, temporary),
@@ -853,17 +871,17 @@ async function unifyAlbumCover(
       signal.throwIfAborted();
       await inLibrary(song.path, library.path);
       await unchanged();
-      await Deno.chmod(temporary, beforeStat.mode! & 0o777);
+      await chmodLibraryFile(temporary, beforeStat.mode! & 0o777);
       await syncFile(temporary);
       await mayWriteLibrary(library.path);
-      await Deno.rename(temporary, song.path);
+      await renameLibraryFile(temporary, song.path);
     } catch (error) {
       if (error instanceof TagWriteRefusedError) {
         await rememberRefusal(store, song.id, 'cover', before, error.reason);
       }
       throw error;
     } finally {
-      await Deno.remove(temporary).catch((error) => {
+      await removeLibraryFile(temporary).catch((error) => {
         if (!(error instanceof Deno.errors.NotFound)) throw error;
       });
     }
@@ -909,15 +927,15 @@ async function unifyAlbumCover(
       signal.throwIfAborted();
       await mayWriteLibrary(library.path);
       await unchanged(destination);
-      await Deno.rename(temporary, destination);
+      await renameLibraryFile(temporary, destination);
       for (const path of current) {
         if (path !== destination) {
           await unchanged(path);
-          await Deno.remove(path);
+          await removeLibraryFile(path);
         }
       }
     } finally {
-      await Deno.remove(temporary).catch((error) => {
+      await removeLibraryFile(temporary).catch((error) => {
         if (!(error instanceof Deno.errors.NotFound)) throw error;
       });
     }
@@ -1000,6 +1018,10 @@ export function createUnify(
     if (candidate.kind === 'fields') {
       const { song, library } = await fieldTarget(store, candidate)
         .catch(refusedPublication);
+      await removeInterrupted(
+        new Set([dirname(song.path)]),
+        `.tags-${candidate.id}.`,
+      );
       const payload = fieldPublication(candidate);
       if (!payload) throw new Error('Missing durable field publication');
       let current = candidate;
@@ -1013,6 +1035,7 @@ export function createUnify(
           await write(song.path, {
             text: publicationValues(payload),
             expectedText: publicationExpected(payload),
+            copiesOf: candidate.id,
             ...(payload.direction === 'revert'
               ? { restoreText: payload.original }
               : {}),

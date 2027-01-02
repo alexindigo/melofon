@@ -12,6 +12,7 @@ import { createSaveCheck } from './save-check.ts';
 import { createScan } from './scan.ts';
 import { createAuthentication } from './authentication.ts';
 import { createLibraries } from './libraries.ts';
+import { startLibraryCalls, stopLibraryCalls } from './library-files.ts';
 import { createLibraryUpload, createTurns } from './library-upload.ts';
 import { createTidyFiles } from './tidy-files.ts';
 import { createCleanupFiles } from './cleanup-session.ts';
@@ -179,6 +180,7 @@ async function startServerRuntime(
     debugLogQueries: cfg.debugLogRequests,
   });
   own('store', () => store.close(), 90, 'finishes');
+  own('library calls', startLibraryCalls, 95, stopLibraryCalls);
   const credentials = createSpeakerCredentials({
     store: store.speakers,
     secrets: createSecrets(cfg.secret),

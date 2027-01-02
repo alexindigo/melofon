@@ -1,6 +1,7 @@
 // The server stops while files move. The stop itself is no failure, whatever
 // breaks for another reason is one, and the next start goes on.
 import { assertEquals } from '@std/assert';
+import { startLibraryCalls, stopLibraryCalls } from '../src/library-files.ts';
 import type { Log } from '../src/logging.ts';
 import { createMedia } from '../src/media.ts';
 import { createScan } from '../src/scan.ts';
@@ -309,3 +310,36 @@ for (const breaks of [true, false]) {
       assertEquals(t.logged, breaks ? ['naming_failed'] : []);
     }));
 }
+
+Deno.test('a disk that holds the look at a song when the server stops turns no move back', () =>
+  stopping(async (t) => {
+    await interrupt(t.store, t.plan);
+    // A save has changed the file since the last scan, so only its sound tells.
+    await Deno.utime(`${t.root}/${t.plan.files[0].old}`, 1, 1);
+    const held = gate();
+    try {
+      // A save has no signal of its own.
+      const save = engineFor(t.store, {
+        log: { event: (id) => void t.logged.push(id) },
+        media: {
+          fingerprint: () =>
+            held.pass().then(() => ({ fingerprint: null, pcmMd5: null })),
+        },
+      }).saveAfterInterrupted({
+        libraryId: null,
+        albumId: null,
+        work: () => Promise.resolve(),
+        refused: () => Promise.resolve(),
+      }).catch(() => {});
+      await held.entered;
+      stopLibraryCalls();
+      await save;
+      assertEquals(await row(t.store), ['moving', 'new', null]);
+      assertEquals(t.logged, []);
+    } finally {
+      startLibraryCalls();
+      // The next start comes after whatever the disk still does.
+      held.open();
+    }
+    await goesOn(t);
+  }));

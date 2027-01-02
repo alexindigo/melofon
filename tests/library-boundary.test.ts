@@ -2,11 +2,12 @@
 import { assertEquals } from '@std/assert';
 
 const DIRECT = [
-  /\bDeno\.(open|readFile|readTextFile|stat|lstat|readDir|realPath|writeFile|writeTextFile|copyFile)(Sync)?\(/g,
+  /\bDeno\.(open|readFile|readTextFile|stat|lstat|readDir|realPath|writeFile|writeTextFile|copyFile|rename|remove|link|symlink|mkdir|chmod|chown|utime|truncate)(Sync)?\(/g,
   /\bDemuxer\.open\(path/g,
   /\bparseFile\(/g,
 ];
-const NODE = /(?<![.\w])(stat|access|open|statfs)\(/g;
+const NODE =
+  /(?<![.\w])(stat|access|open|statfs|link|unlink|mkdir|rmdir|rename|chmod)\(/g;
 /** The calls which have a place in the lanes. */
 const IN_LANES =
   /\b(?:libraryCall|openingLibraryCall)\([^=;]*=>\s*(\{\s*for await \(const \w+ of )?(Deno\.\w+|\w+)\(/g;
@@ -28,7 +29,6 @@ const REASONS: Record<string, string[]> = {
     'src/boots/raop-ffi.ts',
     'src/cleanup-staging.ts',
     'src/config.ts',
-    'src/file-receive.ts',
     'src/hls-cache.ts',
     'src/image-files.ts',
     'src/layers.ts',
@@ -36,7 +36,9 @@ const REASONS: Record<string, string[]> = {
     'src/lookups/manifest.ts',
     'src/lookups/net.ts',
     'src/podcast-files.ts',
+    'src/podcasts.ts',
     'src/radio-artwork.ts',
+    'src/save-check.ts',
     'src/store/engine.ts',
     'src/web-assets.ts',
   ],

@@ -31,10 +31,18 @@ export class LibraryGoneError extends LibraryError {
     super('not_found', 'This library was removed or has another folder');
   }
 }
+/** How every library call ends at a stop. It says nothing about the file. */
+export class LibraryStopped extends DOMException {
+  constructor() {
+    super('The server stops', 'AbortError');
+  }
+}
 /** For a `catch` which takes a failure for an answer. The end of a library's
  * life is none: it says nothing about the file. */
 export function unlessEnded(error: unknown): null {
-  if (error instanceof LibraryGoneError) throw error;
+  if (error instanceof LibraryGoneError || error instanceof LibraryStopped) {
+    throw error;
+  }
   return null;
 }
 
@@ -45,7 +53,7 @@ export interface LibraryLife {
   /** Another one for each life, also of the same library. */
   readonly key: string;
   readonly root: string;
-  /** `closed`: nobody has asked its disk yet. */
+  /** `closed`: nobody has asked its disk yet. `gone`: also at a stop. */
   phase: 'closed' | 'open' | 'gone';
   /** Ends with it. The reason tells how. */
   readonly signal: AbortSignal;
@@ -149,6 +157,8 @@ export function createLibraryLanes() {
   const busy = new Map<string, { all: number; others: number }>();
   const queue = new Set<Job>();
   const asked = new Map<string, Promise<unknown>>();
+  /** Another one after each stop, so a call ends with the one of its time. */
+  let stopping = new AbortController();
   const living = (id: string) =>
     lives.find((life) => life.id === id && life.phase !== 'gone');
   /** Songs have their former paths until a scan, so a former folder counts. */
@@ -177,6 +187,11 @@ export function createLibraryLanes() {
       ),
     };
   }
+  function endLife(life: Life, reason: unknown) {
+    life.phase = 'gone';
+    life.end(reason);
+    if (!life.held) life.settle();
+  }
   async function hold<T>(life: Life, work: () => Promise<T>): Promise<T> {
     life.held++;
     try {
@@ -197,22 +212,28 @@ export function createLibraryLanes() {
     if (!sound) here.others += by;
     busy.set(root, here);
   }
-  function place(job: Job, signal?: AbortSignal): Promise<void> {
+  function place(
+    job: Job,
+    end: AbortSignal,
+    signal?: AbortSignal,
+  ): Promise<void> {
     const { promise, resolve, reject } = Promise.withResolvers<void>();
+    let leaving = end;
     const leave = () => {
       queue.delete(job);
-      reject(signal!.reason);
+      reject(leaving.reason);
     };
     job.start = () => {
       queue.delete(job);
-      signal?.removeEventListener('abort', leave);
+      leaving.removeEventListener('abort', leave);
       count(job, 1);
       resolve();
     };
     if (fits(job)) job.start();
     else {
       queue.add(job);
-      signal?.addEventListener('abort', leave, { once: true });
+      if (signal) leaving = AbortSignal.any([end, signal]);
+      leaving.addEventListener('abort', leave, { once: true });
     }
     return promise;
   }
@@ -222,18 +243,37 @@ export function createLibraryLanes() {
     { signal, sound = false }: LibraryCall = {},
   ): Promise<T> {
     signal?.throwIfAborted();
-    const life = lifeAt(path);
+    const life = lifeAt(path), end = stopping.signal;
     if (!life) return await run();
-    return await hold(life, async () => {
+    const work = async () => {
       const job: Job = { root: life.root, sound, start() {} };
-      await place(job, signal);
+      await place(job, end, signal);
       try {
         return await run();
       } finally {
         count(job, -1);
         for (const next of queue) if (fits(next)) next.start();
       }
-    });
+    };
+    return await untilEnd(() => hold(life, work), end);
+  }
+  /** Closes what is open. A stop begins it, too, but doesn't wait for it. */
+  async function close(
+    path: string,
+    run: () => Promise<void>,
+    options?: LibraryCall,
+  ): Promise<void> {
+    let begun = false;
+    const begin = () => {
+      begun = true;
+      return run();
+    };
+    try {
+      await call(path, begin, options);
+    } catch (error) {
+      if (!stopping.signal.aborted) throw error;
+      if (!begun) void run().catch(() => {});
+    }
   }
   return {
     /** The libraries as they are stored. The life of `left` ends also if it has
@@ -244,9 +284,7 @@ export function createLibraryLanes() {
           life.phase === 'gone' || life.id !== left &&
             rows.some(({ id, path }) => id === life.id && path === life.root)
         ) continue;
-        life.phase = 'gone';
-        life.end(new LibraryGoneError());
-        if (!life.held) life.settle();
+        endLife(life, new LibraryGoneError());
       }
       for (const { id, path } of rows) {
         if (living(id)) continue;
@@ -256,6 +294,7 @@ export function createLibraryLanes() {
     },
     /** Of a library as somebody has read it. It can have left since. */
     lifeOf({ id, path }: StoredLibrary): LibraryLife {
+      stopping.signal.throwIfAborted();
       const life = living(id);
       if (life?.root !== path) throw new LibraryGoneError();
       return life;
@@ -279,6 +318,23 @@ export function createLibraryLanes() {
       });
     },
     call,
+    close,
+    untilStop: <T>(work: () => Promise<T>) => untilEnd(work, stopping.signal),
+    stopSignal: () => stopping.signal,
+    /** The server stops: no call begins any more, neither to go on nor to undo
+     * or tidy up. The files are left as a kill would leave them, and the next
+     * start finds what was begun. */
+    stop() {
+      const reason = new LibraryStopped();
+      stopping.abort(reason);
+      for (const life of lives) {
+        if (life.phase !== 'gone') endLife(life, reason);
+      }
+    },
+    /** The stop has ended, and everybody who could go on with it. */
+    start() {
+      stopping = new AbortController();
+    },
     /** Whoever wants the same while it is asked for gets the same answer. It
      * may be older than the question. */
     joined<T>(path: string, run: () => Promise<T>): Promise<T> {
@@ -295,6 +351,12 @@ const lanes = createLibraryLanes();
 export const { setLibraries, lifeOf, withFiles } = lanes;
 /** For any other call which goes to such a file, like a native one. */
 export const libraryCall = lanes.call;
+export const startLibraryCalls = lanes.start;
+export const stopLibraryCalls = lanes.stop;
+export const closeLibraryInput = lanes.close;
+export const throwIfLibraryStopped = () => lanes.stopSignal().throwIfAborted();
+/** From now on a file which could not be read may well be there. */
+export const isLibraryStopped = () => lanes.stopSignal().aborted;
 export const statLibraryFile = (path: string, options?: LibraryCall) =>
   lanes.call(path, () => Deno.stat(path), options);
 export const lstatLibraryFile = (path: string) =>
@@ -341,37 +403,62 @@ export function openingLibraryCall<T>(
   run: () => Promise<T>,
   options?: LibraryCall,
 ): Promise<T> {
+  const end = lanes.stopSignal();
   return lanes.call(path, async () => {
     // Whatever is wrong with the path, the call itself tells it.
     await Deno.realPath(path).catch(() => {});
+    end.throwIfAborted();
     return await run();
   }, options);
 }
 
-/** What is done with something open may hang like its opening. */
-export function inLibraryLanes<T extends object>(
+/** Opens a file with other options than to read it. */
+export const openLibraryFileWith = (path: string, options: Deno.OpenOptions) =>
+  openingLibraryCall(
+    path,
+    async () => readInLanes(await Deno.open(path, options), path),
+  );
+export const renameLibraryFile = (from: string, to: string) =>
+  lanes.call(to, () => Deno.rename(from, to));
+export const removeLibraryFile = (path: string) =>
+  lanes.call(path, () => Deno.remove(path));
+export const chmodLibraryFile = (path: string, mode: number) =>
+  lanes.call(path, () => Deno.chmod(path, mode));
+
+function replace<T extends object>(
   open: T,
-  path: string,
   names: readonly (keyof T)[],
-  options?: LibraryCall,
-  call: typeof libraryCall = lanes.call,
+  by: (run: () => Promise<unknown>) => Promise<unknown>,
 ): T {
   for (const name of names) {
     const own = (open[name] as (...args: unknown[]) => Promise<unknown>)
       .bind(open);
-    const laned = (...args: unknown[]) =>
-      call(path, () => own(...args), options);
-    Object.assign(open, { [name]: laned });
+    Object.assign(open, {
+      [name]: (...args: unknown[]) => by(() => own(...args)),
+    });
   }
   return open;
 }
+/** What is done with something open may hang like its opening. */
+export const inLibraryLanes = <T extends object>(
+  open: T,
+  path: string,
+  names: readonly (keyof T)[],
+  options?: LibraryCall,
+  call = lanes.call,
+) => replace(open, names, (run) => call(path, run, options));
+/** For native work, which reads a file on threads of its own. */
+export const endAtLibraryStop = <T extends object>(
+  open: T,
+  names: readonly (keyof T)[],
+) => replace(open, names, lanes.untilStop);
 
 function readInLanes(
   file: Deno.FsFile,
   path: string,
   options?: LibraryCall,
 ): Deno.FsFile {
-  inLibraryLanes(file, path, ['read', 'stat'], options);
+  inLibraryLanes(file, path, ['read', 'stat', 'write', 'sync'], options);
   let readable: ReadableStream<Uint8Array<ArrayBuffer>> | undefined;
   Object.defineProperty(file, 'readable', {
     get: () => readable ??= libraryFileBody(file),

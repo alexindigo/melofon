@@ -84,6 +84,8 @@ import {
 } from './releases.ts';
 import type { State } from './state.ts';
 import {
+  closeLibraryInput,
+  endAtLibraryStop,
   inLibraryLanes,
   libraryCall,
   type LibraryFile,
@@ -131,7 +133,9 @@ function openMedia(
   return run(path, async () => {
     const input = await Demuxer.open(path, options);
     inLibraryLanes(input.getFormatContext(), path, ['seekFrame'], call, run);
-    return inLibraryLanes(input, path, ['close'], { sound });
+    const close = input.close.bind(input);
+    input.close = () => closeLibraryInput(path, close, { sound });
+    return input;
   }, call);
 }
 
@@ -1724,7 +1728,7 @@ export function createMedia(
     }
   }
 
-  return {
+  const media: Media = {
     ...hls,
     hlsSegmentSignal,
     async probeInputDuration(bytes, size, signal) {
@@ -2617,4 +2621,10 @@ export function createMedia(
       }
     },
   };
+  return endAtLibraryStop(media, [
+    'fingerprint',
+    'probe',
+    'describeAudio',
+    'captions',
+  ]);
 }

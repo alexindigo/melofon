@@ -58,6 +58,12 @@ async function household(
     ask(path: string, init?: RequestInit): Promise<number>;
     signIn(): Promise<number>;
     until(check: () => boolean, what: string): Promise<unknown>;
+    // deno-lint-ignore no-explicit-any
+    read(path: string): Promise<any>;
+    send(path: string, method: string, body?: unknown): Promise<Response>;
+    /** Stops the server and gives its exit code. */
+    stop(): Promise<number | undefined>;
+    start(): Promise<unknown>;
   }) => Promise<void>,
 ) {
   const root = await Deno.realPath(
@@ -74,17 +80,20 @@ async function household(
   }
   const disk = hangingFolder(`${root}/music`);
   reserved.release();
-  const server = await startServer({
-    env: {
-      MELOFON_DATA: `${root}/data`,
-      MELOFON_SECRET: 'hanging-secret',
-      MELOFON_USER: 'admin',
-      MELOFON_PASSWORD: PASSWORD,
-      MELOFON_LISTEN: `0.0.0.0:${port}`,
-      MELOFON_AIRPLAY_MDNS: 'off',
-    },
-    exit: () => {},
-  });
+  let exitCode: number | undefined;
+  const start = () =>
+    startServer({
+      env: {
+        MELOFON_DATA: `${root}/data`,
+        MELOFON_SECRET: 'hanging-secret',
+        MELOFON_USER: 'admin',
+        MELOFON_PASSWORD: PASSWORD,
+        MELOFON_LISTEN: `0.0.0.0:${port}`,
+        MELOFON_AIRPLAY_MDNS: 'off',
+      },
+      exit: (code) => exitCode = code,
+    });
+  let server = await start();
   const origin = `http://melofon.home:${port}`, http = createTestHttp(origin);
   let key = '';
   const call = (path: string, init: RequestInit = {}) =>
@@ -132,6 +141,20 @@ async function household(
         return response.status;
       },
       until: (check, what) => http.until(() => Promise.resolve(check()), what),
+      read: async (path) => await (await call(`/api/v1${path}`)).json(),
+      send: (path, method, body) =>
+        call(`/api/v1${path}`, {
+          method,
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        }),
+      async stop() {
+        await server.shutdown();
+        return exitCode;
+      },
+      async start() {
+        server = await start();
+        await http.ready();
+      },
     });
   } finally {
     disk.release();
@@ -200,3 +223,57 @@ Deno.test('no file is opened before its path was resolved', async () => {
     }
   });
 });
+
+const WAITING: Record<string, (h: Household) => Promise<unknown>> = {
+  'a list and its covers': ({ ask }) =>
+    ask('/api/v1/albums?limit=50').then(() => ask('/api/v1/songs?limit=50')),
+  'a cover': ({ ask, songs }) => ask(`/api/v1/artwork/song:${songs[3]}`),
+  'a player': ({ send, songs }) =>
+    send('/players/1/queue/items', 'POST', {
+      clear: true,
+      startPlaying: true,
+      references: [{ kind: 'song', id: songs[4] }],
+    }),
+  'a scan': ({ send }) => send('/admin/scans', 'POST', { mode: 'full' }),
+  'an upload': async ({ ask, read }) => {
+    const { libraries: [{ id }] } = await read('/admin/libraries');
+    return await ask(`/api/v1/admin/libraries/${id}/files?path=New/new.mp3`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: new Uint8Array(1000),
+    });
+  },
+};
+
+for (const [what, wait] of Object.entries(WAITING)) {
+  Deno.test(`a stop while ${what} hangs: exit code 0, every answered change is stored`, async () => {
+    await household(async (h) => {
+      h.disk.hang();
+      const waiting = wait(h).catch(() => {});
+      await h.until(() => h.disk.hanging() > 0, 'a file hangs');
+      const changes = [
+        h.send(`/songs/${h.songs[5]}/star`, 'PUT'),
+        h.send('/players/1/volume', 'PUT', { volume: 37 }),
+        h.send('/players/1', 'PATCH', { crossfadeMs: 2500 }),
+        h.send('/playlists', 'POST', { name: 'Kept' }),
+      ];
+      for (const change of changes) {
+        const answer = await change, text = await answer.text();
+        assert(answer.ok, `${answer.status} ${text}`);
+      }
+      assertEquals(await h.stop(), 0);
+      await waiting;
+      const begun = h.disk.order.length;
+      h.disk.release();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assertEquals(h.disk.order.slice(begun), []);
+      await h.start();
+      const { song } = await h.read(`/songs/${h.songs[5]}`);
+      assert(song.personal.isStarred);
+      const { player } = await h.read('/players/1');
+      assertEquals([player.volume, player.crossfadeMs], [37, 2500]);
+      const { playlists } = await h.read('/playlists');
+      assert(playlists.some(({ name }: { name: string }) => name === 'Kept'));
+    });
+  });
+}

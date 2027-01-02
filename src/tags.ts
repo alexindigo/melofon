@@ -59,11 +59,15 @@ import {
 import { lostTagReason, TagWriteRefusedError } from './tag-refusal.ts';
 import { brokenTags } from './tag-structure.ts';
 import {
+  chmodLibraryFile,
+  libraryCall,
   lstatLibraryFile,
   mayWriteLibrary,
   openingLibraryCall,
   openLibraryFile,
   readLibraryFile,
+  removeLibraryFile,
+  renameLibraryFile,
 } from './library-files.ts';
 import { parseLibraryFile } from './lyrics-metadata.ts';
 
@@ -80,6 +84,8 @@ export interface TagChange {
   restoreText?: TextTagSnapshot;
   /** Persist this job's verified private-copy digest before the atomic swap. */
   beforePublish?: (stagedFileHash: string) => Promise<void>;
+  /** The proposal: the next start finds its private copies by their name. */
+  copiesOf?: string;
 }
 
 export interface TextTagSnapshot {
@@ -145,11 +151,12 @@ const taglib = () =>
  * on Linux. Byte input keeps those legal filenames literal for every reader
  * and copy editor at this one boundary. */
 async function openTagFile(input: string | Uint8Array) {
-  if (input instanceof Uint8Array) return await (await taglib()).open(input);
+  const library = await taglib();
+  if (input instanceof Uint8Array) return await library.open(input);
   const path = resolve(input);
-  return await (await taglib()).open(
-    path.includes('\\') ? await readLibraryFile(path) : path,
-  );
+  return path.includes('\\')
+    ? await library.open(await readLibraryFile(path))
+    : await openingLibraryCall(path, () => library.open(path));
 }
 
 export const textTagProperties = {
@@ -1228,7 +1235,7 @@ async function editCopy(
       );
     } else file.setLyrics(lyrics.map((entry) => ({ text: entry.text })));
   }
-  await file.saveToFile(path);
+  await libraryCall(path, () => file.saveToFile(path));
 }
 
 function verifyRequested(
@@ -1443,10 +1450,20 @@ export async function readOrRefuse<T>(
 
 /** A copy of a private copy keeps its name in front, so whoever made the first
  * one finds both after a kill. */
-export function privateCopyPrefix(path: string): string {
+export function privateCopyPrefix(path: string, copiesOf?: string): string {
   const name = basename(path);
-  return name.startsWith('.unify-') ? `${name}.` : '.tags-';
+  if (name.startsWith('.unify-')) return `${name}.`;
+  return copiesOf ? `.tags-${copiesOf}.` : '.tags-';
 }
+const privateCopy = (path: string, { copiesOf }: TagChange) =>
+  libraryCall(
+    path,
+    () =>
+      Deno.makeTempFile({
+        dir: dirname(path),
+        prefix: privateCopyPrefix(path, copiesOf),
+      }),
+  );
 
 /** A replaceable copy editor permits failure injection without bypassing the
  * writer's verification/publication owner. Production always uses TagLib. */
@@ -1466,17 +1483,14 @@ export function createTagWriter(options: {
     change: TagChange,
     signal?: AbortSignal,
   ): Promise<Uint8Array> {
-    const song = await Deno.makeTempFile({
-      dir: dirname(path),
-      prefix: privateCopyPrefix(path),
-    });
+    const song = await privateCopy(path, change);
     try {
       const made = songFromTag(tag);
       await openingLibraryCall(song, () => Deno.writeFile(song, made));
       await write(song, change, signal);
       return (await mp3Parts(song)).front;
     } finally {
-      await Deno.remove(song);
+      await removeLibraryFile(song);
     }
   }
 
@@ -1523,7 +1537,7 @@ export function createTagWriter(options: {
       : parts.front;
     const view = await flacView(path, parts);
     await openingLibraryCall(target, () => Deno.writeFile(target, view));
-    await Deno.chmod(target, 0o600);
+    await chmodLibraryFile(target, 0o600);
     signal?.throwIfAborted();
     await edit(target, change, meta);
     const { metadata } = (await flacParts(target))!;
@@ -1725,10 +1739,7 @@ export function createTagWriter(options: {
     ) {
       throw new Error('Text restoration differs from original values');
     }
-    const temporary = await Deno.makeTempFile({
-      dir: dirname(path),
-      prefix: privateCopyPrefix(path),
-    });
+    const temporary = await privateCopy(path, change);
     /** TagLib edits a small copy: ID3v2 and a piece of the sound. It would copy
      * ID3 into an APE tag, take ID3v1 for missing values and merge or drop some
      * frames, so it sees none of these. The rest is copied byte by byte. */
@@ -1745,7 +1756,7 @@ export function createTagWriter(options: {
         }
         const view = await id3View(path, parts, { front: rest });
         await openingLibraryCall(target, () => Deno.writeFile(target, view));
-        await Deno.chmod(target, 0o600);
+        await chmodLibraryFile(target, 0o600);
         signal?.throwIfAborted();
         await edit(target, change, beforeMeta);
         const edited = (await mp3Parts(target)).front;
@@ -1768,7 +1779,7 @@ export function createTagWriter(options: {
         await saveFlac(temporary, path, change, beforeMeta, signal);
       } else {
         await openingLibraryCall(path, () => Deno.copyFile(path, temporary));
-        await Deno.chmod(temporary, 0o600);
+        await chmodLibraryFile(temporary, 0o600);
         signal?.throwIfAborted();
         await edit(temporary, change, beforeMeta);
       }
@@ -1837,7 +1848,7 @@ export function createTagWriter(options: {
         throw new Error('Track changed during tag write');
       }
       await mayWriteLibrary(path);
-      await Deno.chmod(temporary, stat.mode! & 0o777);
+      await chmodLibraryFile(temporary, stat.mode! & 0o777);
       {
         using file = await openLibraryFile(temporary);
         await file.sync();
@@ -1852,9 +1863,9 @@ export function createTagWriter(options: {
         )
       ) throw new Error('Track changed before tag publication');
       signal?.throwIfAborted();
-      await Deno.rename(temporary, path);
+      await renameLibraryFile(temporary, path);
     } finally {
-      await Deno.remove(temporary).catch((error) => {
+      await removeLibraryFile(temporary).catch((error) => {
         if (!(error instanceof Deno.errors.NotFound)) throw error;
       });
     }

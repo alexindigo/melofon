@@ -504,6 +504,7 @@ export function createRelocations(options: {
       await clearIn(library).catch((error) => {
         // The next scan looks into the folder that it has now.
         if (error instanceof LibraryGoneError) return;
+        if (isStop(error)) throw error;
         log.event('relocation_failed', { error });
       });
     }

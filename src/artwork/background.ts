@@ -6,6 +6,7 @@ import type { Notify } from '../notify.ts';
 import { type QueueClock, systemClock, timerDelay } from '../lookups/queue.ts';
 import { type Log, scopedLog } from '../logging.ts';
 import { createArtworkFactsHost } from './facts-host.ts';
+import { isCancelled } from '../acquisition.ts';
 import { libraryCall } from '../library-files.ts';
 
 /** Songs, albums and artists described together. Pictures which were never read are read
@@ -71,7 +72,9 @@ async function reachable(path: string): Promise<boolean> {
       for await (const _entry of Deno.readDir(path)) break;
       return true;
     });
-  } catch {
+  } catch (error) {
+    // A stop says nothing about the folder.
+    if (isCancelled(error)) throw error;
     return false;
   }
 }
