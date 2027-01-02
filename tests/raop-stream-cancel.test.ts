@@ -509,6 +509,7 @@ async function faultChild(mode: string) {
       RAOP_ADMISSION_DIRECTORY: directory,
       RAOP_FI_APPEND_ARM_FILE: `${directory}/append.arm`,
       RAOP_FI_RESET_ARM_FILE: `${directory}/reset.arm`,
+      RAOP_FI_CONNECT_ARM_FILE: `${directory}/connect.arm`,
     },
   }).output();
   await Deno.writeFile(`${directory}/child.stdout`, result.stdout);
@@ -1366,3 +1367,47 @@ for (
     }
   });
 }
+
+const revokedStart = 'a start which a cancel revokes before it ran is told';
+test(revokedStart, async () => {
+  if (Deno.env.get('RAOP_ADMISSION_CASE') !== revokedStart) {
+    return await faultChild(revokedStart);
+  }
+  const directory = Deno.env.get('RAOP_ADMISSION_DIRECTORY')!;
+  const arm = `${directory}/connect.arm`;
+  const observer = Deno.dlopen(`${directory}/faultinject.so`, {
+    raop_fi_once_blocking: { parameters: [], result: 'i32' },
+  });
+  const receiver = await startFakeRaop();
+  const stream = createFfiStream();
+  const states: string[][] = [[], []];
+  const [running, queued] = states.map((seen) =>
+    stream.attach((event, value) => {
+      if (event === 'state' && value) seen.push(value);
+    })
+  );
+  try {
+    await Deno.writeTextFile(arm, 'armed');
+    await running.start(profile(receiver), input);
+    await until(
+      'the loop held in the first start',
+      () => observer.symbols.raop_fi_once_blocking() === 1,
+    );
+    await queued.start(profile(receiver), input);
+    const canceled = stream.cancel(stream.epoch!);
+    await Deno.remove(arm);
+    await canceled;
+    await until(
+      'an end for both starts',
+      () => states.every((seen) => seen.at(-1) === 'stopped'),
+    );
+    await libraryProof();
+  } finally {
+    await Deno.remove(arm).catch((error) => {
+      if (!(error instanceof Deno.errors.NotFound)) throw error;
+    });
+    await stream.close();
+    observer.close();
+    receiver.close();
+  }
+});

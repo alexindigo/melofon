@@ -121,12 +121,20 @@ int raop_fi_live_connections(void)
   return count;
 }
 
+static int once_blocking;
 int connect(int fd, const struct sockaddr *address, socklen_t size)
 {
   static int (*real_connect)(int, const struct sockaddr *, socklen_t);
   int type = 0, rc, saved;
   socklen_t n = sizeof(type);
   if (!real_connect) real_connect = dlsym(RTLD_NEXT, "connect");
+  /* Hold the native loop in the start of one device. */
+  const char *arm = getenv("RAOP_FI_CONNECT_ARM_FILE");
+  if (arm && access(arm, F_OK) == 0) {
+    pthread_mutex_lock(&fd_lock); once_blocking = 1; pthread_mutex_unlock(&fd_lock);
+    while (access(arm, F_OK) == 0) usleep(1000);
+    pthread_mutex_lock(&fd_lock); once_blocking = 0; pthread_mutex_unlock(&fd_lock);
+  }
   rc = real_connect(fd, address, size); saved = errno;
   if ((rc == 0 || saved == EINPROGRESS) && fd >= 0 && fd < 4096 &&
       getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &n) == 0 && type == SOCK_STREAM)
@@ -158,7 +166,6 @@ int close(int fd)
 static char bootstrap[1 << 16];
 static size_t bootstrap_off;
 static int resolving;
-static int once_blocking;
 static _Atomic int poll_blocking;
 int raop_fi_poll_blocking(void) { return atomic_load(&poll_blocking); }
 struct held_poll {
