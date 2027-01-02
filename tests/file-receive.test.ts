@@ -328,7 +328,7 @@ Deno.test('file receiver waits afresh after every byte, not after empty chunks o
     {
       write(buffer) {
         whileWriting.push(clock.running());
-        return Promise.resolve({ bytesWritten: buffer.length });
+        return Promise.resolve(buffer.length);
       },
     },
   );

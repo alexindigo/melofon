@@ -146,7 +146,7 @@ export async function makeFolders(
       if (errorCode(error) !== 'EEXIST') throw error;
       if (!(await files.facts(folder)).isDirectory) throw error;
       // It was made just before a stop, or nobody uses it yet.
-      if ((await files.list(folder)).length) continue;
+      if (!await files.isEmpty(folder)) continue;
       changed.add(folder);
     }
     await setAccess(files, folder, access);

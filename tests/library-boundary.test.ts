@@ -148,3 +148,16 @@ Deno.test('only known places reach files directly', async () => {
   }
   assertEquals(found.sort(), Object.values(REASONS).flat().sort());
 });
+
+Deno.test("no library file is opened by Node's open: its writes run on the main thread", async () => {
+  const found: string[] = [];
+  for await (const path of sources('src')) {
+    const code = await Deno.readTextFile(path);
+    if (
+      /import \{[^}]*\bopen\b[^}]*\} from 'node:fs\/promises'|\bfs\.open\(/
+        .test(code)
+    ) found.push(path);
+  }
+  // The image of a hat, in the data folder.
+  assertEquals(found, ['src/image-files.ts']);
+});

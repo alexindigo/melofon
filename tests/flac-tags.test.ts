@@ -23,6 +23,7 @@ import {
   picture,
   type StoredFrame,
 } from './helpers/old-tags.ts';
+import { privateCopies } from './helpers/private-copies.ts';
 
 const PNG = new Uint8Array(Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -421,6 +422,21 @@ Deno.test('FLAC: in ID3v1 behind it a track or genre is a number, and only text 
       );
       assertEquals(error.reason, 'old_end');
       assertEquals(await Deno.readFile(path), bytes);
+    });
+  }
+});
+
+Deno.test('FLAC: every private copy of a save can be found by who asked for it', async () => {
+  // The tag in front has a title, but no picture: then it is left as it is.
+  for (const [kind, count] of [['title', 3], ['cover', 1]] as const) {
+    await inFile(flac({ front: id3(3) }), async (path, bytes) => {
+      const copies = await privateCopies(() =>
+        writeTags(path, { ...changes[kind], copiesOf: 'asked' })
+      );
+      assertEquals(copies.length, count, kind);
+      assertEquals(copies.filter((n) => !n.startsWith('.tags-asked.')), []);
+      const { front } = read(await Deno.readFile(path));
+      assertEquals(Buffer.compare(front, read(bytes).front) === 0, count === 1);
     });
   }
 });

@@ -1476,13 +1476,16 @@ export function createTagWriter(options: {
   return write;
 
   /** The ID3 tag of a WAV is saved like that of any MP3, with all of the checks
-   * for one, as a small song of its own. */
+   * for one, as a small song of its own. Its copies belong to whoever asked for
+   * those of the whole song. */
   async function savedId3(
     path: string,
     tag: Uint8Array,
-    change: TagChange,
+    tagChange: TagChange,
+    { copiesOf }: TagChange,
     signal?: AbortSignal,
   ): Promise<Uint8Array> {
+    const change = { ...tagChange, copiesOf };
     const song = await privateCopy(path, change);
     try {
       const made = songFromTag(tag);
@@ -1533,7 +1536,7 @@ export function createTagWriter(options: {
       ? await changeInFront(parts.front, change)
       : undefined;
     const front = inFront
-      ? await savedId3(path, parts.front, inFront, signal)
+      ? await savedId3(path, parts.front, inFront, change, signal)
       : parts.front;
     const view = await flacView(path, parts);
     await openingLibraryCall(target, () => Deno.writeFile(target, view));
@@ -1594,6 +1597,7 @@ export function createTagWriter(options: {
           ...(values ? { text: values } : {}),
           ...(before && parts.id3 ? { restoreText: before } : {}),
         },
+        change,
         signal,
       );
     }

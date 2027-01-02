@@ -1,14 +1,13 @@
 // Raw file receiving, independent of library identity and publication policy.
 // Callers validate directory ownership and own handle closure and part removal.
 import { createHash } from 'node:crypto';
-import { open, unlink } from 'node:fs/promises';
+import { unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { IdleLimit } from './body-idle.ts';
 import {
-  inLibraryLanes,
+  createLibraryFile,
   libraryCall,
   listFolderNow,
-  openingLibraryCall,
 } from './library-files.ts';
 
 export type FileReceiveCode =
@@ -58,7 +57,7 @@ export function createFileReceiver(failure: ReceiveFailure) {
     max: number,
     length: number | undefined,
     digest: string | undefined,
-    file?: { write(buffer: Uint8Array): Promise<{ bytesWritten: number }> },
+    file?: { write(buffer: Uint8Array): Promise<number> },
   ) {
     if (!body) {
       throw failure('upload_incomplete', 'Upload body is missing');
@@ -109,7 +108,7 @@ export function createFileReceiver(failure: ReceiveFailure) {
           let at = 0;
           while (at < chunk.value.length) {
             signal.throwIfAborted();
-            at += (await file.write(chunk.value.subarray(at))).bytesWritten;
+            at += await file.write(chunk.value.subarray(at));
           }
         }
       }
@@ -134,9 +133,7 @@ export function createFileReceiver(failure: ReceiveFailure) {
 
 export async function createReceivePart(directory: string) {
   const path = join(directory, `${crypto.randomUUID()}.part`);
-  // Node filesystem errors retain errno codes, notably ENOSPC and EDQUOT.
-  const file = await openingLibraryCall(path, () => open(path, 'wx', 0o600));
-  return { path, file: inLibraryLanes(file, path, ['write', 'sync', 'chmod']) };
+  return { path, file: await createLibraryFile(path) };
 }
 
 export async function removeReceivePart(directory: string, part: string) {

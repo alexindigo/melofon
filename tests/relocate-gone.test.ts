@@ -202,7 +202,7 @@ for (const [name, way] of Object.entries(WAYS)) {
             const work = t.begin(store).catch((error) => {
               if (!(error instanceof LibraryStopped)) throw error;
             });
-            await disk.reached;
+            await disk.reachedBy(work);
             const before = await planned(store);
             const begun = disk.calls.length;
             // Its folders are still looked at then.
@@ -478,7 +478,7 @@ Deno.test('a library that leaves, or a stop, while names are looked for keeps th
         const at = `${calls[held].name}, ${isStop ? 'a stop' : 'it leaves'}`;
         disk = diskCalls(t.root, held);
         const looking = names.refresh();
-        await disk.reached;
+        await disk.reachedBy(looking);
         if (isStop) stopLibraryCalls();
         else await giveFolder(store, t.plan, `${t.dir}/elsewhere`);
         await looking;
