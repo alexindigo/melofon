@@ -269,6 +269,8 @@ namesTest('what would be refused is not offered', async (t) => {
 });
 
 namesTest('a library that refuses the trials says why', async (t) => {
+  // Permissions keep root from nothing.
+  if (Deno.uid() === 0) return;
   await t.song('In/a.mp3');
   await t.scan();
   await Deno.mkdir(`${t.root}/.melofon`);
@@ -279,6 +281,29 @@ namesTest('a library that refuses the trials says why', async (t) => {
     code: 'library_read_only',
     message: 'The library is read-only.',
   });
+});
+
+Deno.test('a library that becomes read-only while it is looked at gets no suggestions', async () => {
+  let isReadOnly = true, count = 0;
+  const t = await setup({
+    trials: {
+      accessProblem: () =>
+        Promise.resolve(isReadOnly && count++ ? 'library_read_only' : null),
+    },
+  });
+  try {
+    await t.names.change(t.library.id, { enabled: true });
+    await t.song('In/a.mp3');
+    await t.song('Later/b.mp3', { TALB: 'Ebb' });
+    // Each kind of folder is tried once.
+    await Deno.chmod(`${t.root}/Later`, 0o700);
+    await t.scan();
+    assertEquals([await t.suggested(), count], [{}, 2]);
+    isReadOnly = false;
+    assertEquals(Object.keys(await t.suggested()).sort(), ['In', 'Later']);
+  } finally {
+    await t.close();
+  }
 });
 
 Deno.test('a library that fails keeps its suggestions, and the next one gets its own', async () => {

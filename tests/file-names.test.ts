@@ -162,6 +162,8 @@ Deno.test('a read-only mount is found out although all permissions are there', a
 });
 
 Deno.test('a library that refuses even the trials is read-only', async () => {
+  // Permissions keep root from nothing.
+  if (Deno.uid() === 0) return;
   await withRoot(async (root, files) => {
     await write(`${root}/a`, 'song');
     const own = accessOf(await Deno.lstat(root));

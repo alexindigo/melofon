@@ -37,7 +37,11 @@ Deno.test('HTTP hang guard: standing still does not use up its time, running doe
   // The guard alone keeps nothing alive.
   await withinRunningTime(
     20_000,
-    () => new Promise((resolve) => guard.addEventListener('abort', resolve)),
+    (signal) =>
+      new Promise((resolve, reject) => {
+        guard.addEventListener('abort', resolve);
+        signal.addEventListener('abort', () => reject(signal.reason));
+      }),
   );
   assertEquals([guard.aborted, guard.reason.name], [true, 'TimeoutError']);
   const error = await assertRejects(
@@ -163,6 +167,7 @@ Deno.test('HTTP hang guard: an answer that stops after its headers ends with the
       }),
     )
   );
+  const unlimited = new AbortController();
   try {
     const plain = await fetch(origin, { signal: hangGuard(200) });
     await assertRejects(
@@ -178,7 +183,6 @@ Deno.test('HTTP hang guard: an answer that stops after its headers ends with the
       'No complete answer in 200 ms: POST /songs',
     );
     assert(!error.message.includes('secret'));
-    const unlimited = new AbortController();
     await assertRejects(
       () =>
         askUntil(
@@ -192,8 +196,8 @@ Deno.test('HTTP hang guard: an answer that stops after its headers ends with the
       AssertionError,
       'the songs never came',
     );
-    unlimited.abort();
   } finally {
+    unlimited.abort();
     await server.shutdown();
   }
 });

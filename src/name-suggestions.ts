@@ -2,7 +2,7 @@
 // go where, and what stays. It reads folders and changes nothing in them.
 import { basename, dirname, extname, join, relative } from 'node:path';
 import { isReadFailure } from './acquisition.ts';
-import { accessOf, libraryTrials } from './file-names.ts';
+import { accessOf, libraryTrials, type TrialProblem } from './file-names.ts';
 import { imageHash, isAlbumPicture, isArtistFile } from './images.ts';
 import { type Log, scopedLog } from './logging.ts';
 import { LibraryError } from './library-errors.ts';
@@ -420,11 +420,11 @@ export function createNameSuggestions(options: {
   }
 
   /** The first new folder that would be more or less open than its model. */
-  async function otherAccess(
+  async function accessOfFolders(
     files: LibraryFiles,
     details: Omit<NameDetails, 'otherAccess'>,
-    tried: Map<string, boolean>,
-  ): Promise<string | null> {
+    tried: Map<string, TrialProblem | null>,
+  ): Promise<{ code: TrialProblem; path: string } | null> {
     let at = '';
     for (const part of details.to.split('/')) {
       at = at ? `${at}/${part}` : part;
@@ -433,10 +433,10 @@ export function createNameSuggestions(options: {
       const wanted = accessOf(await files.facts(model));
       const key = JSON.stringify(wanted);
       if (!tried.has(key)) {
-        const problem = await trials.accessProblem(files, wanted);
-        tried.set(key, problem !== 'folder_access');
+        tried.set(key, await trials.accessProblem(files, wanted));
       }
-      return tried.get(key) ? null : at;
+      const code = tried.get(key);
+      return code ? { code, path: at } : null;
     }
     return null;
   }
@@ -455,7 +455,7 @@ export function createNameSuggestions(options: {
     if (await libraryProblem(disk, albums)) return { suggestions: [] };
     const suggestions: CandidateInput[] = [];
     const unknown = new Set<string>();
-    const tried = new Map<string, boolean>();
+    const tried = new Map<string, TrialProblem | null>();
     for (const album of albums) {
       const plan = plans.get(album.id)!;
       if (plan.state !== 'renamed') continue;
@@ -468,9 +468,12 @@ export function createNameSuggestions(options: {
           await albumFolders(library.path, album.id),
         );
         if ('reason' in files) continue;
+        const other = await accessOfFolders(disk, files, tried);
+        // It has become read-only since this look began, for every album.
+        if (other && other.code !== 'folder_access') return { suggestions: [] };
         const details: NameDetails = {
           ...files,
-          otherAccess: await otherAccess(disk, files, tried),
+          otherAccess: other?.path ?? null,
         };
         suggestions.push({
           entityType: 'album',
