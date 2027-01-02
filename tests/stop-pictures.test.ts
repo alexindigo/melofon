@@ -118,8 +118,9 @@ async function household() {
     songs.map((song) => song.id),
   );
   const artists = await rawSql(first.store).all<{ id: string }>(
-    `SELECT DISTINCT album_artist_id AS id FROM files`,
-  ).catch(() => []);
+    `SELECT DISTINCT album_artist_id AS id FROM albums ORDER BY id`,
+  );
+  assertEquals(artists.length, 5);
   const refs: ArtworkRef[] = [
     ...songs.map((song) => ({ kind: 'song' as const, id: song.id })),
     ...songs.map((song) => ({ kind: 'album' as const, id: song.albumId! })),
@@ -209,16 +210,17 @@ for (const [what, work] of Object.entries(WORK)) {
     ) {
       const server = await home.open();
       const { done, close } = await work(server, home.refs);
-      const settled = done.then(() => {}, () => {});
+      const ended = done.then(() => {}, (error) => ({ error }));
       if (stop) await stop(disk!);
-      else await settled;
+      // Only a stop may end it with a failure.
+      const failure = stop ? undefined : await ended;
       const closing = close();
       if (stop) stopLibraryCalls();
       await closing;
       await server.artwork.close();
-      if (!stop) await settled;
       const rows = await server.rows();
       await server.store.close();
+      if (failure) throw failure.error;
       return rows;
     }
     try {
@@ -231,6 +233,11 @@ for (const [what, work] of Object.entries(WORK)) {
       disk.restore();
       const { calls } = disk;
       assert(calls.length >= 20);
+      if (what === 'a page of pictures') {
+        // The fixture has one picture of an artist, and each of its steps is held.
+        const names = calls.map(({ name }) => name);
+        assert(names.some((name) => /^open .*artist\.png$/.test(name)));
+      }
       for (let held = 0; held < calls.length; held += every) {
         const at = `held: ${calls[held].name} (${held + 1} of ${calls.length})`;
         await home.again();

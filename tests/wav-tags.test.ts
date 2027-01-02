@@ -23,6 +23,7 @@ import {
   wavFile,
   wavInfo,
 } from './helpers/old-tags.ts';
+import { privateCopies } from './helpers/private-copies.ts';
 
 const PNG = new Uint8Array(Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -672,6 +673,19 @@ Deno.test('WAV: undo also takes back the padding byte that a new ID3 tag needed'
       assertEquals((await parseFile(path)).common.title, 'Šong');
       await writeTags(path, { text: snapshot.values, restoreText: snapshot });
       assertEquals(await Deno.readFile(path), bytes);
+    });
+  }
+});
+
+Deno.test('WAV: every private copy of a save can be found by who asked for it', async () => {
+  for (const file of [wavFile([INFO, ID3]), wavFile([ID3])]) {
+    await inFile(file, async (path) => {
+      const copies = await privateCopies(() =>
+        writeTags(path, { ...changes.title, copiesOf: 'asked' })
+      );
+      // The song, its tag as a song, and the copy which is changed.
+      assertEquals(copies.length, 3);
+      assertEquals(copies.filter((n) => !n.startsWith('.tags-asked.')), []);
     });
   }
 });

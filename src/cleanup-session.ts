@@ -354,7 +354,7 @@ export async function createCleanupFiles(options: {
       );
       await file.sync();
     } finally {
-      await file.close();
+      file.close();
     }
     return path;
   }

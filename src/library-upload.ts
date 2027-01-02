@@ -19,6 +19,7 @@ import {
   removeReceivePart,
 } from './file-receive.ts';
 import {
+  chmodLibraryFile,
   libraryCall,
   lstatLibraryFile,
   mayWriteLibrary,
@@ -598,7 +599,7 @@ export async function createLibraryUpload(options: {
                 'File has no supported audio',
               );
             }
-            await file.chmod(0o666 & ~Deno.umask());
+            await chmodLibraryFile(part, 0o666 & ~Deno.umask());
             await file.sync();
             signal.throwIfAborted();
             let folders: string[] = [];
@@ -619,7 +620,7 @@ export async function createLibraryUpload(options: {
             }
             await syncUploadFolders(folders);
           } finally {
-            await file.close();
+            file.close();
           }
         }
         result = {

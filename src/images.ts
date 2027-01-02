@@ -1,17 +1,16 @@
 // Core owns image files and hashing. Store operations only receive references.
-import { link, mkdir, open, unlink } from 'node:fs/promises';
+import { link, mkdir, unlink } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import type { LibraryRow } from './store/catalog.ts';
 import type { IAudioMetadata, IPicture } from 'music-metadata';
 import type { State } from './state.ts';
 import {
-  inLibraryLanes,
+  createLibraryFile,
   libraryCall,
   listFolderNow,
   type ListLibraryFolder,
   lstatLibraryFile,
   mayWriteLibrary,
-  openingLibraryCall,
   openLibraryFile,
   statLibraryFile,
   unlessEnded,
@@ -195,11 +194,7 @@ export async function libraryImagesWritable(
       probe,
       () => mkdir(imageDirectory(library), { recursive: true }),
     );
-    const file = await openingLibraryCall(
-      probe,
-      () => open(probe, 'wx', 0o600),
-    );
-    await file.close();
+    (await createLibraryFile(probe)).close();
     await libraryCall(probe, () => unlink(probe));
     return true;
   } catch (error) {
@@ -226,17 +221,13 @@ export async function writeCandidateImage(
   const temporary = `${imageDirectory(library)}/.write-${crypto.randomUUID()}`;
   let created = false;
   try {
-    const file = await openingLibraryCall(
-      temporary,
-      () => open(temporary, 'wx', 0o600),
-    );
-    created = true;
-    try {
-      inLibraryLanes(file, temporary, ['writeFile', 'sync']);
-      await file.writeFile(bytes);
+    {
+      using file = await createLibraryFile(temporary);
+      created = true;
+      for (let at = 0; at < bytes.length;) {
+        at += await file.write(bytes.subarray(at));
+      }
       await file.sync();
-    } finally {
-      await file.close();
     }
     try {
       await libraryCall(path, () => link(temporary, path));

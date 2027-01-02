@@ -35,6 +35,7 @@ import type { CandidateInput } from '../src/store/candidates.ts';
 import { openStore, type Store } from '../src/store/index.ts';
 import { contents, differentCalls, diskCalls } from './helpers/disk-calls.ts';
 import { HANG_GUARD_MS, withinRunningTime } from './helpers/http.ts';
+import { processOutput } from './helpers/fixture-process.ts';
 import { tagged } from './helpers/tagged.ts';
 import { librariesAt } from './helpers/library-files.ts';
 import { rawSql } from '../src/store/testing.ts';
@@ -567,6 +568,40 @@ Deno.test('a stop at any step of an upload leaves a whole song or none, and the 
     await Deno.remove(root, { recursive: true });
   }
 });
+
+for (const what of ['upload', 'picture']) {
+  Deno.test(`a stop waits for no write that the kernel still works on: ${what}`, async () => {
+    const root = await Deno.realPath(
+      await Deno.makeTempDir({ prefix: 'melofon-stop-' }),
+    );
+    try {
+      const { stdout, stderr } = await processOutput((signal) =>
+        new Deno.Command(Deno.execPath(), {
+          args: [
+            'run',
+            '--frozen',
+            '--cached-only',
+            '--allow-all',
+            'tests/fixtures/hanging-write.ts',
+            root,
+            what,
+          ],
+          stdout: 'piped',
+          stderr: 'piped',
+          signal,
+        }).output()
+      );
+      const text = new TextDecoder();
+      assertEquals(
+        text.decode(stdout),
+        'ended, stopped: true\n',
+        text.decode(stderr),
+      );
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  });
+}
 
 Deno.test('a save that a stop ends behind an interrupted move is due at the next start', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'melofon-save-held-' });

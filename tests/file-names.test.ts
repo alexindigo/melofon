@@ -226,6 +226,42 @@ Deno.test('folders are made like their model and removed only when empty', async
   });
 });
 
+Deno.test('whether a folder is used is told by one entry, and the folder is closed', async () => {
+  await withRoot(async (root, files) => {
+    const folders = ['used', 'empty'].map((path) => ({
+      path,
+      access: { ...accessOf(Deno.lstatSync(root)), mode: 0o750 },
+    }));
+    for (const { path } of folders) {
+      await Deno.mkdir(`${root}/${path}`, { mode: 0o700 });
+    }
+    for (let i = 0; i < 50; i++) await write(`${root}/used/${i}`, 'x');
+    const { readDir } = Deno, read: string[] = [], closed: string[] = [];
+    Deno.readDir = async function* (path) {
+      const name = String(path).slice(root.length + 1);
+      try {
+        for await (const entry of readDir(path)) {
+          read.push(name);
+          yield entry;
+        }
+      } finally {
+        closed.push(name);
+      }
+    };
+    try {
+      assertEquals(await makeFolders(files, folders), [`${root}/empty`]);
+    } finally {
+      Deno.readDir = readDir;
+    }
+    assertEquals(read, ['used']);
+    assertEquals(closed, ['used', 'empty']);
+    const modes = folders.map(({ path }) =>
+      accessOf(Deno.lstatSync(`${root}/${path}`)).mode
+    );
+    assertEquals(modes, [0o700, 0o750]);
+  });
+});
+
 Deno.test('folders of a path end at its library', () => {
   assertEquals(foldersOf('/m', '/m/a/b/c.mp3'), ['/m/a', '/m/a/b']);
   assertEquals(foldersOf('/m', '/m/c.mp3'), []);

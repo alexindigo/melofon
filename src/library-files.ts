@@ -125,6 +125,11 @@ function libraryFiles(
         throw error;
       }),
     list: (path: string) => call(path, () => list(path)),
+    isEmpty: (path: string) =>
+      call(path, async () => {
+        for await (const _ of Deno.readDir(path)) return false;
+        return true;
+      }),
     inside: async (path: string) =>
       isInside(await real(root), await real(path), path),
     access: (path: string, mode: number) =>
@@ -418,12 +423,16 @@ export function openingLibraryCall<T>(
   }, options);
 }
 
-/** Opens a file with other options than to read it. */
+/** Opens a file with other options than to read it. Never by Node's `open`: its
+ * writes run on the main thread, and its `close` waits for a call which hangs. */
 export const openLibraryFileWith = (path: string, options: Deno.OpenOptions) =>
   openingLibraryCall(
     path,
     async () => readInLanes(await Deno.open(path, options), path),
   );
+/** A new file which nobody else may read yet. */
+export const createLibraryFile = (path: string) =>
+  openLibraryFileWith(path, { createNew: true, write: true, mode: 0o600 });
 export const renameLibraryFile = (from: string, to: string) =>
   lanes.call(to, () => Deno.rename(from, to));
 export const removeLibraryFile = (path: string) =>

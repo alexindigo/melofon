@@ -250,8 +250,10 @@ Deno.test('cleanup files: a refused song leaves nothing behind and frees its pla
   const failing = (code: string, method: 'write' | 'sync') => {
     createPart = async (directory) => {
       const part = await createReceivePart(directory);
-      part.file[method] = () =>
-        Promise.reject(Object.assign(new Error('Private'), { code }));
+      Object.assign(part.file, {
+        [method]: () =>
+          Promise.reject(Object.assign(new Error('Private'), { code })),
+      });
       return part;
     };
   };
