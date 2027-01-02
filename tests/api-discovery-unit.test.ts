@@ -39,6 +39,7 @@ Deno.test('withApiIdentity adds API discovery separately from the build version'
         'podcast-progress',
         'queue-episodes',
         'file-names',
+        'queue-remove-guarded',
       ],
     },
   });
