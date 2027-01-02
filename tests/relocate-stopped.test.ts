@@ -277,7 +277,7 @@ for (const asked of ['after it closed', 'while it closes', 'broken'] as const) {
       });
       await scan.request({ mode: 'full' });
       await close(scan, held);
-      assertEquals(t.logged, asked === 'broken' ? ['scan_failed'] : []);
+      assertEquals(t.logged, asked === 'broken' ? ['relocation_failed'] : []);
       await goesOn(t);
     }));
 }
