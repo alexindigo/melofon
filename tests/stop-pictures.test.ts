@@ -1,6 +1,7 @@
 // A stop says nothing about a picture: what is stored after it was either there
 // before, or is what an undisturbed run stores.
 import { assert, assertEquals } from '@std/assert';
+import { setTimeout as delay } from 'node:timers/promises';
 import { type ArtworkRef, createArtwork } from '../src/artwork.ts';
 import { createArtworkBackground } from '../src/artwork/background.ts';
 import { createLibraries } from '../src/libraries.ts';
@@ -56,6 +57,7 @@ async function household() {
     }
   }
   await Deno.writeFile(`${music}/B/artist.png`, picture(9));
+  const written = Date.now();
   await lookupPlugin(
     `${dir}/lookups`,
     `export default { cover() { return { candidates: [] }; }, photo() { return { candidates: [] }; } };`,
@@ -129,6 +131,9 @@ async function household() {
   ];
   await first.artwork.close();
   await first.store.close();
+  // A picture which changed less than a second ago is looked at again. Every run
+  // has to make the same calls, so none begins before that is over.
+  await delay(Math.max(0, written + 1000 - Date.now()));
   const copy = async (from: string, to: string) =>
     await new Deno.Command('cp', { args: ['-a', from, to] }).output();
   await copy(data, `${dir}/fresh`);
@@ -206,14 +211,13 @@ for (const [what, work] of Object.entries(WORK)) {
     let disk: ReturnType<typeof diskCalls> | undefined;
     /** One server from its start until its work is done, or `stop`. */
     async function run(
-      stop?: (disk: ReturnType<typeof diskCalls>) => Promise<void>,
+      stop?: (work: Promise<unknown>) => Promise<void>,
     ) {
       const server = await home.open();
       const { done, close } = await work(server, home.refs);
-      const ended = done.then(() => {}, (error) => ({ error }));
-      if (stop) await stop(disk!);
-      // Only a stop may end it with a failure.
-      const failure = stop ? undefined : await ended;
+      // Only a stop may end the work with a failure.
+      const failure = await (stop ? stop(done) : done)
+        .then(() => null, (error) => ({ error }));
       const closing = close();
       if (stop) stopLibraryCalls();
       await closing;
@@ -242,7 +246,7 @@ for (const [what, work] of Object.entries(WORK)) {
         const at = `held: ${calls[held].name} (${held + 1} of ${calls.length})`;
         await home.again();
         disk = diskCalls(home.music, held);
-        const stopped = await run((disk) => disk.reached);
+        const stopped = await run(disk.reachedBy);
         disk.restore();
         for (const [table, rows] of Object.entries(stopped)) {
           const right = new Set([...before[table], ...complete[table]]);

@@ -122,7 +122,19 @@ export function diskCalls(folder: string, held?: number) {
   }
   return {
     calls,
-    reached: reached.promise,
+    /** Waits until the disk holds its call. Work which is over without it makes
+     * the test fail: the call would never come, and nothing would be proven. */
+    reachedBy: (work: Promise<unknown>) =>
+      Promise.race([
+        reached.promise,
+        work.then(() => {
+          throw new Error(
+            `The work was over after ${calls.length} calls, without call ${
+              (held ?? NaN) + 1
+            }, which the disk should hold`,
+          );
+        }),
+      ]),
     answer: answered.resolve,
     /** What the disk had begun is done. A kill can't take it back either. */
     done: () => Promise.allSettled([...underWay]),

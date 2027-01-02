@@ -158,7 +158,7 @@ Deno.test('an opening from before the stop goes no further, even when the stop h
       createNew: true,
       write: true,
     });
-    await disk.reached;
+    await disk.reachedBy(opening);
     stopLibraryCalls();
     await assertRejects(() => opening, DOMException, 'server stops');
     startLibraryCalls();
@@ -458,7 +458,7 @@ for (const [what, { offer, files }] of Object.entries(OFFERS)) {
         await change.again();
         disk = diskCalls(change.folder, held);
         server = await change.start();
-        await disk.reached;
+        await disk.reachedBy(server.written());
         const begun = disk.calls.length;
         stopLibraryCalls();
         const closing = server.close();
@@ -539,7 +539,7 @@ Deno.test('a stop at any step of an upload leaves a whole song or none, and the 
       service = await createLibraryUpload(settings());
       disk = diskCalls(folder, held);
       const upload = put(service).then(() => 'stored', () => 'refused');
-      await disk.reached;
+      await disk.reachedBy(upload);
       const begun = disk.calls.length;
       service.cancel();
       stopLibraryCalls();
