@@ -4,6 +4,7 @@ import { error, unixMs } from './helpers/api.ts';
 import { statusFixture } from './helpers/api-status.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { startServer } from '../src/server.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const base = '/api/v1/server';
 Deno.test('API server: signed-in projection, actual remapped listens and live hat warnings', async () => {
@@ -172,14 +173,14 @@ Deno.test('API server: production composition exposes deno.json version and star
         password: 'production-status-password',
         use: 'bearer',
       }),
-      signal: AbortSignal.timeout(5000),
+      signal: hangGuard(),
     });
     assertEquals(login.status, 201);
     const { key } = await login.json();
     const get = (path: string) =>
       fetch(origin + path, {
         headers: { Authorization: `Bearer ${key}`, Origin: origin },
-        signal: AbortSignal.timeout(5000),
+        signal: hangGuard(),
       });
     const statusResponse = await get(base);
     assertEquals(statusResponse.status, 200);

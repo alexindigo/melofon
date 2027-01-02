@@ -17,6 +17,7 @@ import { waitForBrowser } from './helpers/browser-wait.ts';
 import { eventually, scansEnded } from './helpers/lookup.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { tagged } from './helpers/tagged.ts';
+import { hangGuard } from './helpers/http.ts';
 
 type Browser = Awaited<ReturnType<typeof chromium>>;
 const origin = 'http://melofon.home';
@@ -366,7 +367,7 @@ for (
           use: 'bearer',
           deviceName: 'Tag fixture',
         }),
-        signal: AbortSignal.timeout(5000),
+        signal: hangGuard(),
       });
       assertEquals(login.status, 201);
       const credential = (await login.json()).key;
@@ -383,7 +384,7 @@ for (
             'Content-Type': 'application/json',
           },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-          signal: AbortSignal.timeout(5000),
+          signal: hangGuard(),
         });
         assertEquals(reply.status, 200, await reply.clone().text());
         return await reply.json();

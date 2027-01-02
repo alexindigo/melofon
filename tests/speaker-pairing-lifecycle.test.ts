@@ -7,7 +7,7 @@ import { createFfiSpawn, createFfiStream } from '../src/boots/raop-ffi.ts';
 import { mapStream } from './helpers/airplay-devices.ts';
 import type { AirplaySpawn } from '../src/boots/airplay-profile.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
-import { withinRunningTime } from './helpers/http.ts';
+import { hangGuard, withinRunningTime } from './helpers/http.ts';
 import { abortable } from '../src/net-address.ts';
 import {
   receiver,
@@ -361,7 +361,7 @@ Deno.test('OwnTone PIN HTTP preserves every typed refusal and propagates unexpec
   const send = () =>
     fetch(url, {
       method: 'PUT',
-      signal: AbortSignal.timeout(5000),
+      signal: hangGuard(),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pin: value, selected: true, volume: 37 }),
     });
@@ -407,7 +407,7 @@ Deno.test('OwnTone PIN HTTP preserves every typed refusal and propagates unexpec
     assertEquals(accepted.status, 204);
     assertEquals(await accepted.text(), '');
     assert(submitted, 'PIN reaches the core lifecycle port unchanged');
-    const read = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    const read = await fetch(url, { signal: hangGuard() });
     assertEquals(read.status, 200);
     const output = await read.json();
     assertEquals(output.selected, true);

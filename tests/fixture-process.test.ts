@@ -1,6 +1,6 @@
 import { assertEquals, assertRejects } from '@std/assert';
 import { isProcessGone } from './helpers/browser.ts';
-import { denoProcess } from './helpers/fixture-process.ts';
+import { denoProcess, processOutput } from './helpers/fixture-process.ts';
 import { eventually } from './helpers/lookup.ts';
 
 const evaluate = (code: string) => [
@@ -38,6 +38,28 @@ Deno.test('a fixture process that hangs is ended, not asked to stop, and shows i
     'still runs after 5000 ms',
   );
   assertEquals(error.message.split('\n').slice(1).join('\n').trim(), 'started');
+});
+
+Deno.test('a process that has to end by itself and does not is the failure, even if it then reports success', async () => {
+  await assertRejects(
+    () =>
+      processOutput(
+        (signal) =>
+          new Deno.Command(Deno.execPath(), {
+            args: evaluate(`
+              Deno.addSignalListener('SIGTERM', () => Deno.exit(0));
+              console.log('started');
+              setInterval(() => {}, 1000);
+            `),
+            stdout: 'piped',
+            stderr: 'piped',
+            signal,
+          }).output(),
+        5000,
+      ),
+    Error,
+    'the process still ran after 5000 ms\nstarted',
+  );
 });
 
 Deno.test('the lookup wait ends when the outcome never comes or the check never answers', async () => {

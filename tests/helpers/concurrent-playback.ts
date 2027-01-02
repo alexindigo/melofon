@@ -34,16 +34,10 @@ import type {
   AirplaySourceCutoff,
 } from '../../src/boots/airplay-profile.ts';
 import { createReleaseSet, releaseOrThrow } from '../../src/releases.ts';
+import { askUntil } from './http.ts';
 
 export async function until(check: () => boolean | Promise<boolean>) {
-  const deadline = performance.now() + 20000;
-  while (!await check()) {
-    assert(
-      performance.now() < deadline,
-      'concurrent playback outcome timed out',
-    );
-    await new Promise((done) => setTimeout(done, 5));
-  }
+  await askUntil(check, 'concurrent playback outcome timed out', undefined, 5);
 }
 export function exact(actual: Uint8Array, expected: Uint8Array) {
   assertEquals(actual.length, expected.length, 'complete PCM length');

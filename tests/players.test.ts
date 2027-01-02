@@ -18,7 +18,7 @@ import { rawSql } from '../src/store/testing.ts';
 import { SpeakerError } from '../src/speaker-errors.ts';
 import { outputAuthority } from '../src/player-outputs.ts';
 import { until } from './helpers/speaker-consumer.ts';
-import { withinRunningTime } from './helpers/http.ts';
+import { hangGuard, withinRunningTime } from './helpers/http.ts';
 import { abortable } from '../src/net-address.ts';
 import { engineForTesting } from '../src/store/engine.ts';
 
@@ -874,7 +874,7 @@ Deno.test('OwnTone HTTP services captured at load time follow the household defa
   const call = (path: string, method = 'GET') =>
     fetch(`http://melofon.home:${f.extraPorts[0]}${path}`, {
       method,
-      signal: AbortSignal.timeout(5000),
+      signal: hangGuard(),
     });
   try {
     const home = await (await call('/api/queue')).json();
@@ -1868,7 +1868,7 @@ async function ownToneVolumes() {
   const origin = `http://melofon.home:${f.extraPorts[0]}`;
   const read = async (path: string) => {
     const response = await fetch(`${origin}/api${path}`, {
-      signal: AbortSignal.timeout(5000),
+      signal: hangGuard(),
     });
     assertEquals(response.status, 200, await response.clone().text());
     return response.json();
@@ -1878,7 +1878,7 @@ async function ownToneVolumes() {
       method: 'PUT',
       headers: { Origin: origin, 'content-type': 'application/json' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(5000),
+      signal: hangGuard(),
     });
     assertEquals(response.status, status, await response.clone().text());
     if (status === 204) assertEquals(await response.text(), '');
@@ -2186,7 +2186,7 @@ Deno.test('OwnTone HTTP output set, toggle and update operate only on the live d
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
       }),
-      signal: AbortSignal.timeout(5000),
+      signal: hangGuard(),
     });
   try {
     const initial = (await (await call('')).json()).outputs;
@@ -2209,7 +2209,7 @@ Deno.test('OwnTone HTTP output set, toggle and update operate only on the live d
       `http://melofon.home:${
         f.extraPorts[0]
       }/api/player/volume?output_id=13&volume=24`,
-      { method: 'PUT', signal: AbortSignal.timeout(5000) },
+      { method: 'PUT', signal: hangGuard() },
     );
     assertEquals(volume.status, 204);
     assertEquals(h.outputs.get('13')?.volume, 24);

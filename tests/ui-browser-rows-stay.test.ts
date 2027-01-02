@@ -16,6 +16,7 @@ import { lookupLyrics } from './helpers/lyrics-lookup.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { tagged } from './helpers/tagged.ts';
 import { videoFixture } from './helpers/video-fixture.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const q = JSON.stringify;
 const origin = 'http://melofon.home';
@@ -49,7 +50,7 @@ async function send<T>(
       ...(key && { Authorization: `Bearer ${key}` }),
     },
     body: body === undefined ? undefined : q(body),
-    signal: AbortSignal.timeout(20_000),
+    signal: hangGuard(),
   });
   const text = await response.text();
   if (!response.ok) throw new Error(`${path}: ${response.status} ${text}`);

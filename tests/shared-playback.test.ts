@@ -30,6 +30,7 @@ import { createHatData } from '../src/hat-data.ts';
 import { createState } from '../src/state.ts';
 import { restored } from './helpers/prepared.ts';
 import { reservePorts } from './helpers/ports.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const HOOK = 3689;
 const DEFAULT_PORT = 4534;
@@ -296,7 +297,7 @@ Deno.test('OwnTone HTTP play/pause/stop projects a server label, never the env u
   const request = (port: number, path: string, method = 'GET') =>
     fetch(
       `http://melofon.home:${port}${path}`,
-      { method, signal: AbortSignal.timeout(5000) },
+      { method, signal: hangGuard() },
     );
   const entries = async () =>
     (await (await request(

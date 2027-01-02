@@ -1,6 +1,7 @@
 import { assert, assertEquals } from '@std/assert';
 import { parseLogfmt } from './helpers/logging.ts';
 import { NATIVE_CHANGED } from './helpers/native-changes.ts';
+import { processOutput } from './helpers/fixture-process.ts';
 
 const permissions = [
   '--allow-run',
@@ -243,9 +244,9 @@ Deno.test({
 });
 
 Deno.test('logging correction: diagnostic ownership alone never keeps an ordinary child alive', async () => {
-  const result = await child('idle-exit', {
-    signal: AbortSignal.timeout(5000),
-  }).output();
+  const result = await processOutput((signal) =>
+    child('idle-exit', { signal }).output()
+  );
   assertEquals(result.code, 0, new TextDecoder().decode(result.stderr));
   assert(records(result.stdout).some((r) => r.payload === 'idle-owner-exit'));
 });

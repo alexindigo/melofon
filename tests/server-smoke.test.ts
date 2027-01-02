@@ -5,6 +5,7 @@ import { assert, assertEquals } from '@std/assert';
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { waitForStartup } from './helpers/server-process.ts';
+import { askUntil, hangGuard } from './helpers/http.ts';
 
 const USER = 'admin';
 const PASSWORD = 'smoke-password';
@@ -68,7 +69,7 @@ async function boot(dataDir: string, extra: Record<string, string> = {}) {
     const exited = await Promise.race([
       child.status.then(() => true),
       new Promise<boolean>((resolve) => {
-        AbortSignal.timeout(10_000).addEventListener(
+        hangGuard().addEventListener(
           'abort',
           () => resolve(false),
         );
@@ -230,11 +231,12 @@ Deno.test('personal facts over the socket: star, rating and play read back', asy
     assertEquals(added.status, 200);
     await added.body?.cancel();
     await rest('startScan');
-    const until = Date.now() + 30_000;
-    while ((await rest('getScanStatus')).scanStatus.scanning) {
-      if (Date.now() > until) throw new Error('scan never finished');
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
+    await askUntil(
+      async () => !(await rest('getScanStatus')).scanStatus.scanning,
+      'scan never finished',
+      undefined,
+      100,
+    );
     const [song] = (await rest('getRandomSongs')).randomSongs.song;
     assert(song?.id, 'a fixture song');
     await rest('star', { id: song.id });

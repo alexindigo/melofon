@@ -5,6 +5,7 @@ import { openStore } from '../../src/store/index.ts';
 import { reservePorts } from './ports.ts';
 import { tagged } from './tagged.ts';
 import { waitForBrowser } from './browser-wait.ts';
+import { askUntil } from './http.ts';
 
 const password = 'stored-password';
 export const situations = [
@@ -18,11 +19,7 @@ type Situation = typeof situations[number];
 type Payload = any;
 
 export async function until(condition: () => boolean | Promise<boolean>) {
-  const deadline = Date.now() + 10000;
-  while (!await condition()) {
-    assert(Date.now() < deadline, 'stored-song outcome timeout');
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
+  await askUntil(condition, 'stored-song outcome timeout');
 }
 
 async function boot(dir: string, held = false) {

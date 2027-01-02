@@ -20,6 +20,7 @@ import { scanLibrary } from '../src/scan.ts';
 import { createStream } from '../src/stream.ts';
 import { createZip } from '../src/zip.ts';
 import { apiFixture, error } from './helpers/api.ts';
+import { hangGuard } from './helpers/http.ts';
 
 Deno.test('download names have safe headers, Unicode filenames and distinct ZIP entries', () => {
   assertEquals(
@@ -480,7 +481,7 @@ Deno.test('a thirteenth HTTP ZIP download finishes and a stalled client cancels 
     };
     // Only a hang guard: the assertions are about which requests complete
     // before any of the other readers are released.
-    const bound = AbortSignal.timeout(120_000);
+    const bound = hangGuard();
     const guard = Promise.withResolvers<never>();
     void guard.promise.catch(() => {});
     const hung = function hung() {

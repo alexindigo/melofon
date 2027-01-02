@@ -1,5 +1,6 @@
 import { assert } from '@std/assert';
 import { waitForBrowser } from './browser-wait.ts';
+import { hangGuard } from './http.ts';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const browserWaitMs = 20_000;
@@ -459,12 +460,12 @@ export async function chromium() {
       ms = browserWaitMs,
       description = expression,
     ): Promise<T> {
-      const deadline = Date.now() + ms;
+      const guard = hangGuard(ms);
       while (true) {
         const value = await evaluate<T>(expression);
         if (value) return value;
         assert(
-          Date.now() < deadline,
+          !guard.aborted,
           `Browser timeout waiting for ${description}`,
         );
         await sleep(50);
@@ -472,7 +473,7 @@ export async function chromium() {
     }
     async function clickElement(find: string, description: string) {
       assert(!clickDelivered, 'Only one click can be active on a page');
-      const deadline = Date.now() + browserWaitMs;
+      const guard = hangGuard(browserWaitMs);
       let clicked = false;
       clickDelivered = () => {
         clicked = true;
@@ -506,7 +507,7 @@ export async function chromium() {
             // app. Re-resolve readiness; never replay a delivered press.
           }
           await sleep(50);
-        } while (Date.now() < deadline);
+        } while (!guard.aborted);
         throw new Error(
           `Browser timeout: no actionable click target for ${description}`,
         );
@@ -584,7 +585,7 @@ export async function chromium() {
     slowExits.push(exitError);
   }
   try {
-    const deadline = Date.now() + 15000;
+    const guard = hangGuard(15000);
     let port = '';
     while (!port) {
       try {
@@ -593,13 +594,13 @@ export async function chromium() {
       } catch (error) {
         if (!(error instanceof Deno.errors.NotFound)) throw error;
       }
-      assert(Date.now() < deadline, 'Chromium debugging endpoint started');
+      assert(!guard.aborted, 'Chromium debugging endpoint started');
       if (!port) await sleep(50);
     }
     const endpoint = `http://127.0.0.1:${port}/json/list`;
     const targets = await waitForBrowser(
       `Chromium targets from ${endpoint}`,
-      fetch(endpoint, { signal: AbortSignal.timeout(6000) })
+      fetch(endpoint, { signal: hangGuard() })
         .then((response) => response.json()),
       5000,
     );

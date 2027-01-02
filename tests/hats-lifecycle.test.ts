@@ -10,6 +10,7 @@ import { openStore, type Store } from '../src/store/index.ts';
 import { rawSql } from '../src/store/testing.ts';
 import { captureLogs } from './helpers/logging.ts';
 import { reservePorts } from './helpers/ports.ts';
+import { hangGuard } from './helpers/http.ts';
 
 async function fixture(
   root: string,
@@ -72,7 +73,7 @@ async function boot(
   }
   async function request(path: string, at = port) {
     return await fetch(`http://melofon.home:${at}${path}`, {
-      signal: AbortSignal.timeout(2000),
+      signal: hangGuard(),
     });
   }
   async function status(path: string, at = port) {

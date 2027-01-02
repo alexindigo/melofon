@@ -10,6 +10,7 @@ import type {
   AirplayProfile,
 } from '../src/boots/airplay-profile.ts';
 import { queueClock } from './helpers/queue-clock.ts';
+import { processOutput } from './helpers/fixture-process.ts';
 
 function fixture() {
   const time = queueClock();
@@ -132,19 +133,21 @@ export async function verifyFailedNativeFree(kind: string) {
 
 for (const kind of ['handle', 'stream']) {
   Deno.test(`native log timer: failed ${kind} free retains the fast pace until restart`, async () => {
-    const result = await new Deno.Command(Deno.execPath(), {
-      args: [
-        'run',
-        '--frozen',
-        '--cached-only',
-        '-A',
-        'tests/fixtures/raop-log-free-failure.ts',
-        kind,
-      ],
-      stdout: 'piped',
-      stderr: 'piped',
-      signal: AbortSignal.timeout(10000),
-    }).output();
+    const result = await processOutput((signal) =>
+      new Deno.Command(Deno.execPath(), {
+        args: [
+          'run',
+          '--frozen',
+          '--cached-only',
+          '-A',
+          'tests/fixtures/raop-log-free-failure.ts',
+          kind,
+        ],
+        stdout: 'piped',
+        stderr: 'piped',
+        signal,
+      }).output()
+    );
     assertEquals(result.code, 0, new TextDecoder().decode(result.stderr));
   });
 }

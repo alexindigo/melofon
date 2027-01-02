@@ -12,6 +12,7 @@ import { sleep, speakerMedia, until } from './helpers/speaker-consumer.ts';
 import { type FakeRaop, startFakeRaop } from './helpers/fake-raop.ts';
 import { decodeReceiverAudio } from './helpers/raop-audio-consumer.ts';
 import { httpRadio, icyBlock, type RadioReply } from './helpers/http-radio.ts';
+import { askUntil, hangGuard } from './helpers/http.ts';
 
 interface Item {
   id: number;
@@ -40,11 +41,7 @@ interface Output {
 }
 
 async function eventually(check: () => Promise<boolean>) {
-  const end = performance.now() + 30000;
-  while (!await check()) {
-    assert(performance.now() < end, 'HTTP consumer outcome timed out');
-    await sleep(20);
-  }
+  await askUntil(check, 'HTTP consumer outcome timed out', undefined, 20);
 }
 
 /** Each test starts the production composition, not an injected service bag. */
@@ -141,7 +138,7 @@ async function boot(dir: string, receiver: FakeRaop) {
           : {}),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(10000),
+      signal: hangGuard(),
     });
     const text = await r.text();
     assert(r.ok, `${method} ${path}: ${r.status} ${text}`);

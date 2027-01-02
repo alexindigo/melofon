@@ -4,6 +4,7 @@ import { apiFixture, error } from './helpers/api.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { waitForStartup } from './helpers/server-process.ts';
 import type { Preferences } from '../layers/melofon/types.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const base = '/api/v1/me/preferences';
 const defaults = {
@@ -613,7 +614,7 @@ async function boot(dataDir: string) {
     }
   }
   const request = (path: string, init: RequestInit = {}) =>
-    fetch(`${origin}${path}`, { ...init, signal: AbortSignal.timeout(5000) });
+    fetch(`${origin}${path}`, { ...init, signal: hangGuard() });
   try {
     await waitForStartup(origin, child.status);
     return { origin, request, stop };

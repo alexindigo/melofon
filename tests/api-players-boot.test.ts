@@ -14,6 +14,7 @@ import { waitForStartup } from './helpers/server-process.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import { decodeReceiverAudio } from './helpers/raop-audio-consumer.ts';
 import { speakerMedia, until } from './helpers/speaker-consumer.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const password = 'players-boot-password';
 const speakerIds = ['73588229205', '73588229206'];
@@ -102,7 +103,7 @@ async function boot(data: string) {
           : {}),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(10000),
+      signal: hangGuard(),
     });
   const json = async (
     base: string,

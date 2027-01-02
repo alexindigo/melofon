@@ -4,6 +4,7 @@ import { startServer } from '../src/server.ts';
 import { createLogger } from '../src/logging.ts';
 import { reservePorts } from './helpers/ports.ts';
 import { apiFixture } from './helpers/api.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const settings = '/api/v1/admin/settings';
 const auth = new URLSearchParams({
@@ -53,7 +54,7 @@ async function boot(dataDir: string, extra: Record<string, string> = {}) {
     fetch(`${base}${path}`, {
       ...init,
       redirect: 'manual',
-      signal: AbortSignal.timeout(5000),
+      signal: hangGuard(),
     });
   const json = (path: string, method: string, body: unknown, cookie = '') =>
     request(path, {
@@ -147,11 +148,11 @@ async function fixtureLibrary(
   }, signed.cookie);
   assertEquals(added.status, 201);
   await added.json();
-  const until = Date.now() + 30000;
+  const guard = hangGuard();
   while (true) {
     const songs = (await f.rest('/music', 'getRandomSongs')).randomSongs.song;
     if (songs?.length === 2) return { signed, song: songs[0] };
-    assert(Date.now() < until, 'photo library scan timed out');
+    assert(!guard.aborted, 'photo library scan timed out');
     await sleep(50);
   }
 }
@@ -201,7 +202,7 @@ Deno.test('base URL full addresses: artistInfo photos include live prefix/origin
             // The configured public host isn't a test server: exercise its exact
             // generated resource path at the running transport instead.
             const image = url.origin === f.origin
-              ? await fetch(url, { signal: AbortSignal.timeout(5000) })
+              ? await fetch(url, { signal: hangGuard() })
               : await f.request(`${url.pathname}${url.search}`);
             assertEquals(image.status, 200);
             assertStringIncludes(image.headers.get('content-type')!, 'image/');
@@ -775,11 +776,11 @@ Deno.test('base URL: a real shared track page and audio stream serve through the
       assertEquals(added.status, 201);
       await added.json();
       let songs;
-      const until = Date.now() + 30000;
+      const guard = hangGuard();
       do {
         songs = (await f.rest('/music', 'getRandomSongs')).randomSongs.song;
         if (songs?.length) break;
-        assert(Date.now() < until, 'fixture scan timed out');
+        assert(!guard.aborted, 'fixture scan timed out');
         await sleep(50);
       } while (true);
       const enabled = await f.json(`/music${settings}`, 'PATCH', {
@@ -839,9 +840,9 @@ Deno.test('base URL: setup is reachable under the seeded prefix and survives the
       });
       assertEquals(response.status, 201);
       assertEquals((await response.json()).restarting, true);
-      const until = Date.now() + 5000;
+      const guard = hangGuard();
       while (!f.exits.length) {
-        assert(Date.now() < until);
+        assert(!guard.aborted);
         await sleep(10);
       }
       assertEquals(f.exits, [75]);
@@ -881,9 +882,9 @@ Deno.test('base URL: WebSocket upgrades keep their transport through the prefix 
         );
         socket.onmessage = (event) =>
           frames.push(JSON.parse(String(event.data)));
-        const until = Date.now() + 5000;
+        const guard = hangGuard();
         while (!frames.length) {
-          assert(Date.now() < until, 'WebSocket hello timeout');
+          assert(!guard.aborted, 'WebSocket hello timeout');
           await sleep(10);
         }
         assertEquals(frames.shift()!.type, 'hello');
@@ -894,13 +895,13 @@ Deno.test('base URL: WebSocket upgrades keep their transport through the prefix 
             frame.events?.settings?.ids.includes('server.baseUrl')
           )
         ) {
-          assert(Date.now() < until, 'WebSocket setting event timeout');
+          assert(!guard.aborted, 'WebSocket setting event timeout');
           await sleep(10);
         }
         assertEquals(socket.readyState, WebSocket.OPEN);
         socket.close();
         while (socket.readyState !== WebSocket.CLOSED) {
-          assert(Date.now() < until);
+          assert(!guard.aborted);
           await sleep(10);
         }
         prefix = next;

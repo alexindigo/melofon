@@ -34,6 +34,7 @@ import {
   failedProgressFloorUpperBound,
   type ProgressClockSample,
 } from './helpers/podcast-progress-clock.ts';
+import { hangGuard } from './helpers/http.ts';
 
 type Browser = Awaited<ReturnType<typeof chromium>>;
 const origin = 'http://melofon.home';
@@ -4583,7 +4584,7 @@ for (const mount of ['', prefix]) {
         await click(page, pause);
         await page.poll(`!${audioElement}?.hasAttribute('src')`);
         // The browser, relay and upstream are independent HTTP consumers.
-        const deadline = AbortSignal.timeout(5000);
+        const deadline = hangGuard();
         while (clients.size) {
           assert(
             !deadline.aborted,

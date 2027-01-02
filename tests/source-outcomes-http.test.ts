@@ -18,6 +18,7 @@ import { createLibraries } from '../src/libraries.ts';
 import { createNowPlaying } from '../src/nowplaying.ts';
 import { scanLibrary } from '../src/scan.ts';
 import { preferredWireInt as wireInt } from '../layers/owntone/payloads.ts';
+import { hangGuard } from './helpers/http.ts';
 
 Deno.test('HTTP clock and source EOF preserve every buffered tail sample at two native receivers', async () => {
   const dir = await Deno.makeTempDir({ prefix: 'melofon-source-tail-' });
@@ -115,12 +116,12 @@ Deno.test('HTTP clock and source EOF preserve every buffered tail sample at two 
       `${base}/queue/items/add?uris=library:track:${
         wireInt(songId)
       }&playback=start`,
-      { method: 'POST', signal: AbortSignal.timeout(5000) },
+      { method: 'POST', signal: hangGuard() },
     );
     assertEquals(added.status, 200, await added.text());
     const read = async () => {
       const response = await fetch(`${base}/player`, {
-        signal: AbortSignal.timeout(5000),
+        signal: hangGuard(),
       });
       assertEquals(response.status, 200);
       return await response.json();

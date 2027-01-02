@@ -17,6 +17,7 @@ import { createPlayback } from '../src/playback.ts';
 import { createPlayer } from '../src/player.ts';
 import { createListens } from '../src/listens.ts';
 import { decoded, landmark, RATE } from './h5-helpers.ts';
+import { hangGuard } from './helpers/http.ts';
 
 const direct = {
   name: 'Native player',
@@ -564,7 +565,7 @@ Deno.test('API song stream: read/HEAD/range/EOF/abort preserve playback, listens
           headers: { Authorization: `Bearer ${t.bearer}` },
           signal: AbortSignal.any([
             controller.signal,
-            AbortSignal.timeout(5000),
+            hangGuard(),
           ]),
         },
       );

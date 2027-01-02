@@ -35,6 +35,7 @@ import { createPersistence, type Persistence } from '../src/persistence.ts';
 import { createQueueResolver } from '../src/queue-source.ts';
 import { planRestore } from '../src/player.ts';
 import { assertRejects } from '@std/assert';
+import { hangGuard } from './helpers/http.ts';
 
 function web(kind: 'station' | 'url' = 'url'): QueueMedia {
   const url = 'http://melofon.home:1234/radio?token=private-query#station';
@@ -119,7 +120,7 @@ async function setup(persistence?: PlayerPersistence | true, dataDir?: string) {
   const own = async (path: string, method = 'GET') => {
     return await fetch(`http://melofon.home:${f.extraPorts[0]}${path}`, {
       method,
-      signal: AbortSignal.timeout(5000),
+      signal: hangGuard(),
     });
   };
   const rest = async () => {

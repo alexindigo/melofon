@@ -37,6 +37,7 @@ import {
   verifyPlaybackBar,
   waitForQueueCovers,
 } from './helpers/browser-playback.ts';
+import { hangGuard } from './helpers/http.ts';
 
 type Browser = Awaited<ReturnType<typeof chromium>>;
 type BrowserPage = Pick<Browser, 'send' | 'evaluate' | 'poll' | 'click'>;
@@ -422,7 +423,7 @@ function api(prefix: string, client: Deno.HttpClient, token?: string) {
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(10_000),
+      signal: hangGuard(),
     });
     const source = await response.text();
     assert(

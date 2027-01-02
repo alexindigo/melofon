@@ -30,6 +30,7 @@ import type { State } from '../src/state.ts';
 import { airplayAnswer } from './mdns-builder.ts';
 import { startFakeRaop } from './helpers/fake-raop.ts';
 import { decodeReceiverAudio } from './helpers/raop-audio-consumer.ts';
+import { hangGuard } from './helpers/http.ts';
 
 async function until(predicate: () => boolean, timeout = 40000) {
   const end = performance.now() + timeout;
@@ -250,7 +251,7 @@ Deno.test({
         `http://melofon.home:${f.extraPorts[0]}/api${path}`,
         {
           method: 'PUT',
-          signal: AbortSignal.timeout(5000),
+          signal: hangGuard(),
         },
       );
       assertEquals(r.status, 204, await r.text());
@@ -805,7 +806,7 @@ Deno.test({
           `http://melofon.home:${f.extraPorts[0]}/api${path}`,
           {
             method,
-            signal: AbortSignal.timeout(5000),
+            signal: hangGuard(),
             headers: { 'Content-Type': 'application/json' },
             ...(body === undefined ? {} : { body: JSON.stringify(body) }),
           },

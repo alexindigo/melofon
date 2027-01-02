@@ -1,7 +1,7 @@
 import { assert, assertEquals } from '@std/assert';
 import { abortable } from '../../src/net-address.ts';
 import { apiFixture } from './api.ts';
-import { withinRunningTime } from './http.ts';
+import { hangGuard, withinRunningTime } from './http.ts';
 import { reservePorts } from './ports.ts';
 
 const guardMs = 20_000;
@@ -67,7 +67,7 @@ export async function closingEventsProcess() {
     try {
       const response = await fetch(`http://127.0.0.1:${controlPort}/${path}`, {
         method: 'POST',
-        signal: AbortSignal.timeout(guardMs),
+        signal: hangGuard(guardMs),
       });
       assertEquals(response.status, 200, await response.clone().text());
       return await response.json();
