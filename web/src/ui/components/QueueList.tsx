@@ -1,4 +1,12 @@
-import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  Show,
+} from 'solid-js';
+import { createListEdits } from '../../client/list-edits.ts';
 import { durationText } from '../../client/library-display.ts';
 import {
   playbackArtist,
@@ -10,6 +18,7 @@ import {
   queueLabel,
   queueMovePosition,
   queueRows,
+  queueWentOn,
 } from '../../client/queue.ts';
 import type { QueueItem } from '../../protocol/types.ts';
 import { useApp } from '../context.ts';
@@ -29,14 +38,15 @@ function QueueRow(
     rows: QueueItem[];
     reorder?: boolean;
     queue: PlaybackQueue;
+    edits: ReturnType<typeof createListEdits>;
+    refuse(refused: boolean): void;
     target: string | undefined;
     aim(id?: string): void;
     registerGrip(id: string, grip: HTMLButtonElement): () => void;
-    moveByKeyboard(id: string, position: number, grip: HTMLButtonElement): void;
+    moveByKeyboard(row: number, by: number, grip: HTMLButtonElement): void;
   },
 ) {
-  const { reportError } = useApp();
-  const queue = props.queue;
+  const { queue, edits } = props;
   const title = () => playbackTitle(props.item);
   const artist = () => playbackArtist(props.item);
   const duration = () => playbackDuration(props.item);
@@ -51,19 +61,15 @@ function QueueRow(
     releaseGrip = props.registerGrip(props.item.entryId, grip);
   }
   onCleanup(() => {
-    cancelDrag();
+    // It left the list while it was dragged.
+    if (cancelDrag()) props.refuse(true);
     releaseGrip?.();
   });
   function move(to: 'up' | 'down' | 'next', close: () => void): void {
-    const position = positionFor(to);
-    if (position === undefined) return;
     close();
-    void queue.move(
-      props.item.entryId,
-      position,
-      to === 'next' ? to : undefined,
-    )
-      ?.catch(reportError);
+    props.refuse(false);
+    if (to !== 'next') edits.step(props.index, to === 'up' ? -1 : 1);
+    else edits.move(edits.at(props.index), 0, to);
   }
   function hitRow(event: PointerEvent): string | undefined {
     const list = (event.currentTarget as HTMLElement).closest('.queue-items');
@@ -78,6 +84,7 @@ function QueueRow(
     ) {
       return;
     }
+    props.refuse(false);
     props.aim();
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
   }
@@ -86,15 +93,17 @@ function QueueRow(
   }
   function finishDrag(event: PointerEvent): void {
     if (!drag.end(event.pointerId)) return;
+    // What is marked counts, even if the rows have moved under the pointer.
+    const row = props.rows.findIndex((row) => row.entryId === props.target);
+    if (props.target) edits.move(edits.at(props.index), row);
     props.aim();
-    const target = hitRow(event);
-    if (target) void queue.drop(target)?.catch(reportError);
-    else queue.cancelDrag();
+    queue.cancelDrag();
   }
-  function cancelDrag(event?: PointerEvent): void {
-    if (!drag.end(event?.pointerId)) return;
+  function cancelDrag(event?: PointerEvent): boolean {
+    if (!drag.end(event?.pointerId)) return false;
     queue.cancelDrag();
     props.aim();
+    return true;
   }
   function reorderKey(event: KeyboardEvent): void {
     if (event.key === 'Escape' && queue.state.dragging === props.item.entryId) {
@@ -109,12 +118,10 @@ function QueueRow(
       : undefined;
     if (!to) return;
     event.preventDefault();
-    if (queue.state.writing || queue.state.dragging) return;
-    const position = positionFor(to);
-    if (position === undefined) return;
+    if (queue.state.dragging) return;
     props.moveByKeyboard(
-      props.item.entryId,
-      position,
+      props.index,
+      to === 'up' ? -1 : 1,
       event.currentTarget as HTMLButtonElement,
     );
   }
@@ -154,7 +161,7 @@ function QueueRow(
             <button
               class='menu-action'
               type='button'
-              disabled={queue.state.writing || positionFor('up') === undefined}
+              disabled={positionFor('up') === undefined}
               onClick={() => move('up', close)}
             >
               Move up
@@ -162,8 +169,7 @@ function QueueRow(
             <button
               class='menu-action'
               type='button'
-              disabled={queue.state.writing ||
-                positionFor('down') === undefined}
+              disabled={positionFor('down') === undefined}
               onClick={() => move('down', close)}
             >
               Move down
@@ -171,8 +177,7 @@ function QueueRow(
             <button
               class='menu-action'
               type='button'
-              disabled={queue.state.writing ||
-                positionFor('next') === undefined}
+              disabled={positionFor('next') === undefined}
               onClick={() => move('next', close)}
             >
               Move to next
@@ -180,10 +185,10 @@ function QueueRow(
             <button
               class='menu-action'
               type='button'
-              disabled={queue.state.writing}
               onClick={() => {
                 close();
-                void queue.remove(props.item.entryId).catch(reportError);
+                props.refuse(false);
+                edits.remove(props.index);
               }}
             >
               Remove from queue
@@ -198,7 +203,6 @@ function QueueRow(
           type='button'
           aria-label={`Reorder ${title()}`}
           aria-keyshortcuts='ArrowUp ArrowDown'
-          aria-disabled={queue.state.writing ? 'true' : 'false'}
           onPointerDown={startDrag}
           onPointerMove={aimDrag}
           onPointerUp={finishDrag}
@@ -233,10 +237,63 @@ function TargetQueueList(props: {
   const [target, setTarget] = createSignal<string>();
   const grips = new Map<string, HTMLButtonElement>();
   let heading!: HTMLHeadingElement;
-  let cancelFocusRestore: (() => void) | undefined;
-  onCleanup(() => {
-    cancelFocusRestore?.();
-    queue.cancelDrag();
+  let focus: ReturnType<typeof queueFocusIntent<Element>> | undefined;
+  onCleanup(() => queue.cancelDrag());
+  const [refused, refuse] = createSignal(false);
+  const settled = () => !queue.state.writing && !queue.state.loading;
+  const edits = createListEdits({
+    unique: true,
+    shown() {
+      const items = queueRows(queue.state.page).map((row) => ({
+        id: row.entryId,
+      }));
+      return { items, total: items.length };
+    },
+    settled,
+    async save(from, to, next) {
+      const { page } = queue.state;
+      const rows = queueRows(page);
+      const id = rows[from].entryId;
+      const player = props.target.state.selectedId;
+      try {
+        const result = await (to === undefined
+          ? queue.remove(id)
+          : queue.move(id, rows[to].position, next));
+        if (result === 'applied') {
+          return true;
+        }
+      } catch (error) {
+        reportError(error);
+        return false;
+      }
+      if (props.target.state.selectedId !== player) return false;
+      if (queueWentOn(page, queue.state.page)) return;
+      refuse(true);
+      return false;
+    },
+    // Without a page, another player was chosen.
+    changed: () => refuse(!!queue.state.page),
+    idle() {
+      const done = focus;
+      requestAnimationFrame(() => done?.cancel());
+    },
+  });
+  function keepFocus() {
+    const active = document.activeElement;
+    const lost = focus?.destination(
+      active === document.body ? null : active,
+      (id) => grips.get(id),
+      heading,
+    );
+    if (lost instanceof HTMLElement) lost.focus({ preventScroll: true });
+  }
+  // Another control takes the focus for good, even if it gives it up again.
+  document.addEventListener('focusin', keepFocus);
+  onCleanup(() => document.removeEventListener('focusin', keepFocus));
+  createEffect(() => [rows(), settled()], () => {
+    keepFocus();
+    if (!queue.state.page) refuse(false);
+    void edits.resume();
   });
 
   function registerGrip(id: string, grip: HTMLButtonElement): () => void {
@@ -246,63 +303,11 @@ function TargetQueueList(props: {
     };
   }
 
-  async function moveByKeyboard(
-    id: string,
-    position: number,
-    grip: HTMLButtonElement,
-  ): Promise<void> {
-    cancelFocusRestore?.();
-    const player = props.target.state.selectedId;
-    const intent = queueFocusIntent<Element>(
-      id,
-      grip,
-      document.activeElement,
-    );
-    function cancelRestore(): void {
-      intent.cancel();
-      document.removeEventListener('focusin', trackFocus);
-      if (cancelFocusRestore === cancelRestore) cancelFocusRestore = undefined;
-    }
-    function trackFocus(event: FocusEvent): void {
-      const target = event.target;
-      if (target instanceof Element && target !== document.body) {
-        intent.focusChanged(target);
-      }
-    }
-    function findGrip(id: string): HTMLButtonElement | undefined {
-      const replacement = grips.get(id);
-      return replacement?.isConnected ? replacement : undefined;
-    }
-    if (document.activeElement === grip) {
-      cancelFocusRestore = cancelRestore;
-      document.addEventListener('focusin', trackFocus);
-    }
-
-    try {
-      if (await queue.move(id, position) === undefined) cancelRestore();
-    } catch (error) {
-      reportError(error);
-    } finally {
-      // The list survives a conflict reload, but its rows (and grips) don't.
-      // Resolve the occurrence in the rendered list, not the old DOM node.
-      if (cancelFocusRestore === cancelRestore) {
-        requestAnimationFrame(function restoreGripFocus() {
-          if (cancelFocusRestore !== cancelRestore) return;
-          const active = document.activeElement;
-          const element = props.target.state.selectedId === player
-            ? intent.destination(
-              active === document.body ? null : active,
-              findGrip,
-              heading,
-            )
-            : undefined;
-          cancelRestore();
-          if (element instanceof HTMLElement) {
-            element.focus({ preventScroll: true });
-          }
-        });
-      }
-    }
+  function moveByKeyboard(row: number, by: number, grip: HTMLButtonElement) {
+    refuse(false);
+    const id = edits.at(row).id;
+    focus = queueFocusIntent<Element>(id, grip, document.activeElement);
+    edits.step(row, by);
   }
   const more = () => {
     const page = queue.state.page;
@@ -324,7 +329,7 @@ function TargetQueueList(props: {
           {(_) => <QueueMenu hasItems={!!queue.state.page?.total} />}
         </Show>
       </header>
-      <Show when={queue.state.conflicted}>
+      <Show when={queue.state.conflicted || refused()}>
         <p role='status' class='playback-empty'>
           The queue changed. Review the updated order.
         </p>
@@ -358,6 +363,8 @@ function TargetQueueList(props: {
                     {(entry) => (
                       <QueueRow
                         queue={queue}
+                        edits={edits}
+                        refuse={refuse}
                         item={entry()}
                         index={index()}
                         rows={rows()}

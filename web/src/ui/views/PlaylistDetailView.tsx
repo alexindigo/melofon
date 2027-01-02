@@ -8,8 +8,10 @@ import {
   Show,
 } from 'solid-js';
 import type { Playlist, Song } from '../../protocol/types.ts';
+import { createListEdits, type Entry } from '../../client/list-edits.ts';
 import { durationText } from '../../client/library-display.ts';
 import { type MediaAction, mediaActions } from '../../client/media-actions.ts';
+import { conflictMessage } from '../../client/playlists.ts';
 import { CollectionDialog } from '../components/CollectionDialog.tsx';
 import { DetailScreen } from '../components/DetailScreen.tsx';
 import {
@@ -37,18 +39,27 @@ export function PlaylistDetailView(props: { id: string }) {
   const [dialog, setDialog] = createSignal<
     { kind: 'edit' | 'delete'; opener: HTMLElement; playlist: Playlist }
   >();
-  const [from, setFrom] = createSignal<number>();
+  const [from, setFrom] = createSignal<Entry>();
   const [over, setOver] = createSignal<number>();
   const [writing, setWriting] = createSignal(false);
   const [error, setError] = createSignal('');
   let pending: AbortController | undefined;
+  let focusRow: number | undefined;
   let tableArea: HTMLDivElement | undefined;
   const instructions = createUniqueId();
   const grips = new Map<() => number, HTMLButtonElement>();
   const editable = createMemo(() =>
     !!detail.state.data && playlists.canEdit(detail.state.data)
   );
-  const rowBusy = () => writing() || songs.state.busy || !!songs.state.error;
+  const rowBusy = () => !!songs.state.error;
+  const settled = () =>
+    !writing() && !songs.state.busy && !detail.state.busy && !rowBusy();
+  const edits = createListEdits({
+    shown: () => songs.state.data,
+    settled,
+    save: changeOrder,
+    changed: () => setError(conflictMessage),
+  });
 
   function playPlaylist(action: MediaAction, playlist: Playlist) {
     void app.runMediaAction(action, { kind: 'playlist', id: playlist.id }, []);
@@ -58,17 +69,28 @@ export function PlaylistDetailView(props: { id: string }) {
     setFrom(undefined);
     setOver(undefined);
   }
-  createEffect(() => songs.state.data, resetDrag);
+  createEffect(() => [songs.state.data, settled()], () => {
+    restoreFocus();
+    void edits.resume();
+  });
   onCleanup(() => pending?.abort());
 
-  async function changeOrder(index: number, to?: number): Promise<void> {
+  /** A row which is moved or removed loses the focus. */
+  function restoreFocus() {
+    if (document.activeElement !== document.body) return;
+    if (focusRow === undefined) return;
+    const last = (songs.state.data?.items.length ?? 0) - 1;
+    const position = Math.min(focusRow, last);
+    const grip = [...grips].find(([at]) => at() === position)?.[1];
+    (grip ?? tableArea)?.focus({ preventScroll: true });
+  }
+
+  async function changeOrder(index: number, to?: number): Promise<boolean> {
     const playlist = detail.state.data;
     const page = songs.state.data;
-    if (!editable() || !playlist || !page || rowBusy()) return;
-    if (to === index || (to !== undefined && !page.items[to])) return;
-    const focused = tableArea?.contains(document.activeElement);
+    if (!editable() || !playlist || !page) return false;
+    if (tableArea?.contains(document.activeElement)) focusRow = to ?? index;
     const request = pending = new AbortController();
-    resetDrag();
     setWriting(true);
     setError('');
     try {
@@ -88,6 +110,7 @@ export function PlaylistDetailView(props: { id: string }) {
           request.signal,
         );
       }
+      return true;
     } catch (failure) {
       if (!request.signal.aborted) {
         setError(
@@ -96,17 +119,12 @@ export function PlaylistDetailView(props: { id: string }) {
             : 'Could not change playlist order.',
         );
       }
+      return false;
     } finally {
       if (!request.signal.aborted) {
         setWriting(false);
-        if (focused && document.activeElement === document.body) {
-          const position = Math.min(
-            to ?? index,
-            (songs.state.data?.items.length ?? 0) - 1,
-          );
-          const grip = [...grips].find(([at]) => at() === position)?.[1];
-          (grip ?? tableArea)?.focus({ preventScroll: true });
-        }
+        restoreFocus();
+        focusRow = undefined;
       }
     }
   }
@@ -127,16 +145,13 @@ export function PlaylistDetailView(props: { id: string }) {
           onDragStart={(event) => {
             if (rowBusy()) return event.preventDefault();
             event.dataTransfer?.setData('text/plain', String(index()));
-            setFrom(index());
+            setFrom(edits.at(index()));
           }}
           onDragEnd={resetDrag}
           onKeyDown={(event) => {
             if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
             event.preventDefault();
-            void changeOrder(
-              index(),
-              index() + (event.key === 'ArrowUp' ? -1 : 1),
-            );
+            edits.step(index(), event.key === 'ArrowUp' ? -1 : 1);
           }}
         >
           <Icon name='grip' />
@@ -147,7 +162,7 @@ export function PlaylistDetailView(props: { id: string }) {
           disabled={rowBusy()}
           aria-label={`Remove ${song().label} at position ${index() + 1}`}
           title='Remove from playlist'
-          onClick={() => void changeOrder(index())}
+          onClick={() => edits.remove(index())}
         >
           <Icon name='close' />
         </button>
@@ -168,7 +183,7 @@ export function PlaylistDetailView(props: { id: string }) {
       if (previous === undefined) return;
       event.preventDefault();
       resetDrag();
-      void changeOrder(previous, index);
+      edits.move(previous, index);
     },
     actions: rowActions,
   };

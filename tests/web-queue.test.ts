@@ -9,6 +9,7 @@ import {
   queueLabel,
   queueMovePosition,
   queueRows,
+  queueWentOn,
 } from '../web/src/client/queue.ts';
 import { ApiError } from '../web/src/protocol/errors.ts';
 import type {
@@ -182,7 +183,7 @@ Deno.test('Web queue preserves later duplicates and plays intent inserts without
   );
 });
 
-Deno.test('Web queue drops drifted pages including current-only changes; no stale drag survives', async () => {
+Deno.test('Web queue drops drifted pages including current-only changes; a drag goes on in the new queue', async () => {
   const fixture = queueFixture();
   const { queue } = fixture;
   const start = queue.show('home');
@@ -197,9 +198,9 @@ Deno.test('Web queue drops drifted pages including current-only changes; no stal
     items: [],
   });
   await settled();
-  assertEquals(queue.state.dragging, null);
   fixture.take(first).reply(page('new'));
   await more;
+  assertEquals(queue.state.dragging, 'duplicate');
   assertEquals(queue.state.page?.currentEntryId, 'new');
   fixture.reconnect();
   fixture.take(first).reply(page('new', 7));
@@ -262,7 +263,7 @@ Deno.test('Web queue refresh publishes all loaded ranges together, even on the s
   await settled();
   fixture.take(later).reply({ ...tail, currentEntryId: 'duplicate' });
   await settled();
-  assertEquals(queue.state.dragging, null);
+  assertEquals(queue.state.dragging, 'later-0');
   assertEquals(titles()?.[0], 'new first');
   const shrank = { ...initial, total: 2, currentEntryId: 'duplicate' };
   fixture.take(first).reply(titled(shrank, 'latest'));
@@ -272,7 +273,7 @@ Deno.test('Web queue refresh publishes all loaded ranges together, even on the s
   assertEquals(fixture.calls.length, 0);
 });
 
-Deno.test('Web queue versioned move and clear, ID-only delete, and 409 reload without replay', async () => {
+Deno.test('Web queue versioned move and clear, ID-only delete, and a refused move keeps its rows and is not repeated', async () => {
   const fixture = queueFixture();
   const { queue } = fixture;
   const start = queue.show('home');
@@ -284,10 +285,13 @@ Deno.test('Web queue versioned move and clear, ID-only delete, and 409 reload wi
   assertEquals(request.options.body, { position: 4, expectedVersion: 1 });
   request.reject(new ApiError(409, { code: 'queue_conflict' }));
   await settled();
-  assert(queue.state.conflicted);
-  assertEquals(queue.state.dragging, null);
+  // The list decides if it is worth another try, and shows the message.
+  assertEquals(queue.state.conflicted, false);
+  assertEquals(queue.state.page?.version, 1);
+  assertEquals(queue.state.dragging, 'duplicate');
   fixture.take(first).reply(page('current', 2));
-  await move;
+  assertEquals(await move, 'conflict');
+  assertEquals(fixture.calls.length, 0);
   const remove = queue.remove('duplicate');
   fixture.take(`${path}/items/duplicate`, 'DELETE').reply(undefined);
   await settled();
@@ -301,7 +305,7 @@ Deno.test('Web queue versioned move and clear, ID-only delete, and 409 reload wi
   assertEquals(fixture.calls.length, 0);
 });
 
-Deno.test('Web queue grip drops with the actual position and rendered version and current entry', async () => {
+Deno.test('Web queue moves an entry with its rendered version and current entry; the current one has no drag', async () => {
   const fixture = queueFixture(['queue-move-relative']);
   const { queue } = fixture;
   const start = queue.show('home');
@@ -312,12 +316,9 @@ Deno.test('Web queue grip drops with the actual position and rendered version an
   await start;
   assertEquals(queue.beginDrag('current'), false);
   assertEquals(queue.beginDrag('duplicate'), true);
-  assertEquals(queue.drop('current'), undefined);
+  queue.cancelDrag();
   assertEquals(queue.state.dragging, null);
-  assertEquals(queue.beginDrag('duplicate'), true);
-  assertEquals(queue.drop('duplicate'), undefined);
-  assertEquals(queue.beginDrag('duplicate'), true);
-  const drop = queue.drop('target');
+  const drop = queue.move('duplicate', target.position);
   const request = fixture.take(`${path}/items/duplicate`, 'PATCH');
   assertEquals(request.options.body, {
     position: 8,
@@ -328,8 +329,39 @@ Deno.test('Web queue grip drops with the actual position and rendered version an
   await settled();
   fixture.take(first).reply({ ...initial, version: 8 });
   assertEquals(await drop, 'conflict');
-  assertEquals(queue.drop('target'), undefined);
+  assertEquals(queue.move('gone', 8), undefined);
   assertEquals(fixture.calls.length, 0);
+});
+
+Deno.test('Web queue went on only if another entry plays, not if somebody changed the order', () => {
+  assertEquals(queueWentOn(page('a', 1), page('b', 1)), true);
+  assertEquals(queueWentOn(page('a', 1), page('b', 2)), true);
+  assertEquals(queueWentOn(page('a', 1), page('a', 2)), false);
+  assertEquals(queueWentOn(page('a', 1), page('a', 1)), false);
+  assertEquals(queueWentOn(page('a', 1), null), false);
+  assertEquals(queueWentOn(null, page('a', 1)), false);
+
+  const [item] = page().items;
+  function rows(current: string, entries: string, view: 'upNext' | 'all') {
+    const items = [...entries].map((entryId) => ({ ...item, entryId }));
+    return { ...page(current), view, items };
+  }
+  for (
+    const [view, before, now, expected] of [
+      ['upNext', 'abcde', 'bcde', true],
+      ['upNext', 'abcde', 'bcdef', true], // one more row is loaded
+      ['upNext', 'abcde', 'bdce', false], // somebody swapped c and d
+      ['all', 'abcde', 'abcde', true],
+      ['all', 'abcde', 'bcde', true], // the played one is removed
+      ['all', 'abcde', 'abdce', false],
+    ] as const
+  ) {
+    assertEquals(
+      queueWentOn(rows('a', before, view), rows('b', now, view)),
+      expected,
+      `${view} ${before} -> ${now}`,
+    );
+  }
 });
 
 for (const advertised of [false, true]) {

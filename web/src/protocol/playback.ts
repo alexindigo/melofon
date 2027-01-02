@@ -71,7 +71,6 @@ export interface PlaybackQueue {
   remove(entryId: string): QueueWrite;
   beginDrag(entryId: string): boolean;
   cancelDrag(): void;
-  drop(targetEntryId: string): QueueWrite | undefined;
   artwork(reference: QueueItem['reference'], signal?: AbortSignal): Promise<
     Artwork | null
   >;

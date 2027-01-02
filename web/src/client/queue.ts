@@ -60,6 +60,18 @@ export function queueMovePosition(
   return rows[index] && target !== index ? rows[target]?.position : undefined;
 }
 
+/** Only then a refused move is worth another try: nobody has changed the order,
+ * the queue has gone on to its next entry. */
+export function queueWentOn(before: QueuePage | null, now: QueuePage | null) {
+  function shared(page: QueuePage, other: QueuePage) {
+    const ids = new Set(queueRows(other).map(({ entryId }) => entryId));
+    return queueRows(page).map(({ entryId }) => entryId)
+      .filter((id) => ids.has(id)).join();
+  }
+  return !!before && !!now && before.currentEntryId !== now.currentEntryId &&
+    shared(before, now) === shared(now, before);
+}
+
 function sameSnapshot(left: QueuePage, right: QueuePage): boolean {
   return left.version === right.version &&
     left.currentEntryId === right.currentEntryId &&
@@ -156,9 +168,6 @@ export function createQueue(ports: {
       const initial = await getPage(id!, 0, controller.signal);
       if (!current()) return;
       let page = resolvePage(initial);
-      if (before && !sameSnapshot(before, page)) {
-        store.update({ dragging: null });
-      }
       while (page.items.length < Math.min(depth, page.total)) {
         const next = await getPage(
           id!,
@@ -182,22 +191,16 @@ export function createQueue(ports: {
           store.update({ page });
           return;
         }
-        store.update({ dragging: null });
       }
       let page = await readWindow(depth);
       if (!current()) return;
       if (!page) {
         // Never splice rows across snapshots, even if only playback advanced.
-        store.update({ dragging: null });
         page = await readWindow(depth);
         if (!current()) return;
         if (!page) throw new Error('Queue changed while refreshing.');
       }
-      store.update(
-        before && !sameSnapshot(before, page)
-          ? { page, dragging: null }
-          : { page },
-      );
+      store.update({ page });
     } catch (error) {
       if (current()) store.update({ error });
     } finally {
@@ -236,7 +239,7 @@ export function createQueue(ports: {
       ...options,
       priority: 'interactive',
     });
-    store.update({ writing: true, conflicted: false, dragging: null });
+    store.update({ writing: true, conflicted: false });
     const retainedDepth = store.state.page?.items.length ?? 0;
     let result: 'applied' | 'conflict' | { error: unknown } = 'applied';
     try {
@@ -248,7 +251,10 @@ export function createQueue(ports: {
         error.code === 'queue_conflict'
       ) {
         result = 'conflict';
-        store.update({ conflicted: true, page: null, dragging: null });
+        // A move stays in the list, and is tried again or refused there.
+        if (options.method !== 'PATCH') {
+          store.update({ conflicted: true, page: null, dragging: null });
+        }
       } else result = { error };
     }
     if (!current()) return;
@@ -380,7 +386,6 @@ export function createQueue(ports: {
 
   function beginDrag(entryId: string): boolean {
     if (
-      !store.state.writing &&
       queueRows(store.state.page).some((item) => item.entryId === entryId)
     ) {
       store.update({ dragging: entryId });
@@ -391,17 +396,6 @@ export function createQueue(ports: {
 
   function cancelDrag(): void {
     store.update({ dragging: null });
-  }
-
-  function drop(targetEntryId: string) {
-    const { dragging } = store.state;
-    const target = queueRows(store.state.page).find((row) =>
-      row.entryId === targetEntryId
-    );
-    cancelDrag();
-    if (dragging && target && dragging !== target.entryId) {
-      return move(dragging, target.position);
-    }
   }
 
   async function artwork(
@@ -479,7 +473,6 @@ export function createQueue(ports: {
     copyReplace,
     beginDrag,
     cancelDrag,
-    drop,
     artwork,
     artworkRevision: covers.revision,
     dispose,

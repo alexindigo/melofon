@@ -30,7 +30,7 @@ export function playlistPath(id: string): string {
 
 type PositionEdit = { from: number; to: number } | { index: number };
 
-const conflictMessage =
+export const conflictMessage =
   'The playlist changed on another device; your change was not applied.';
 
 function isPlaylistConflict(error: unknown): boolean {
