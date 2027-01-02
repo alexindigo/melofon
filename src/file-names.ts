@@ -1,9 +1,9 @@
 // Gives a file another name within its library. No step replaces a file, and a
 // name is taken away only when the same file has another one. All paths here are
-// absolute and inside `root`, a library's folder.
+// absolute and inside the library whose files are given.
 import { constants } from 'node:fs';
-import { access, link, mkdir, rmdir, unlink } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
+import { type LibraryFiles, unlessEnded } from './library-files.ts';
 import type {
   FolderAccess,
   MovedFolder,
@@ -18,16 +18,6 @@ export const errorCode = (error: unknown): string =>
 export const isRefusal = (error: unknown): boolean =>
   ['EROFS', 'EACCES', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP']
     .includes(errorCode(error));
-
-/** What is at this place, without following a link. */
-export async function look(path: string): Promise<Deno.FileInfo | null> {
-  try {
-    return await Deno.lstat(path);
-  } catch (error) {
-    if (['ENOENT', 'ENOTDIR'].includes(errorCode(error))) return null;
-    throw error;
-  }
-}
 
 export function sameFile(a: Deno.FileInfo, b: Deno.FileInfo): boolean {
   return a.dev === b.dev && a.ino === b.ino;
@@ -48,14 +38,14 @@ export function foldersOf(root: string, path: string): string[] {
 /** Names on their way out are put here, where no scan looks. */
 const ownFolder = '.melofon/moving';
 
-export async function movingFolder(root: string): Promise<string> {
-  let path = root;
+export async function movingFolder(files: LibraryFiles): Promise<string> {
+  let path = files.root;
   for (const name of ownFolder.split('/')) {
     path = join(path, name);
-    await mkdir(path).catch((error) => {
+    await files.mkdir(path).catch((error) => {
       if (errorCode(error) !== 'EEXIST') throw error;
     });
-    if (!(await Deno.lstat(path)).isDirectory) {
+    if (!(await files.facts(path)).isDirectory) {
       throw new Error(`Not a folder: ${path}`);
     }
   }
@@ -63,8 +53,8 @@ export async function movingFolder(root: string): Promise<string> {
 }
 
 /** Something has moved in this library before. */
-export async function hasMovingFolder(root: string): Promise<boolean> {
-  return (await look(join(root, ownFolder)))?.isDirectory ?? false;
+export async function hasMovingFolder(files: LibraryFiles): Promise<boolean> {
+  return (await files.look(join(files.root, ownFolder)))?.isDirectory ?? false;
 }
 
 export const accessOf = (
@@ -75,31 +65,33 @@ const sameAccess = (a: FolderAccess, b: FolderAccess) =>
   a.uid === b.uid && a.gid === b.gid && a.mode === b.mode;
 
 /** As far as this process may. Returns whether all of it is as wanted. */
-async function setAccess(path: string, wanted: FolderAccess): Promise<boolean> {
+async function setAccess(
+  files: LibraryFiles,
+  path: string,
+  wanted: FolderAccess,
+): Promise<boolean> {
   const refused = (error: unknown) => {
     if (
       !['EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP', 'EINVAL']
         .includes(errorCode(error))
     ) throw error;
   };
-  const now = accessOf(await Deno.lstat(path));
+  const now = accessOf(await files.facts(path));
   if (now.uid !== wanted.uid) {
-    await Deno.chown(path, wanted.uid, null).catch(refused);
+    await files.chown(path, wanted.uid, null).catch(refused);
   }
   if (now.gid !== wanted.gid) {
-    await Deno.chown(path, null, wanted.gid).catch(refused);
+    await files.chown(path, null, wanted.gid).catch(refused);
   }
   // Another owner clears some of these bits, so they come last.
-  await Deno.chmod(path, wanted.mode).catch(refused);
-  return sameAccess(accessOf(await Deno.lstat(path)), wanted);
+  await files.chmod(path, wanted.mode).catch(refused);
+  return sameAccess(accessOf(await files.facts(path)), wanted);
 }
 
-/** Tells the trials of this process from those which an earlier one left. */
-const thisProcess = crypto.randomUUID();
-async function trialPath(root: string): Promise<string> {
+async function trialPath(files: LibraryFiles): Promise<string> {
   return join(
-    await movingFolder(root),
-    `${thisProcess}.${crypto.randomUUID()}`,
+    await movingFolder(files),
+    `${files.life.key}.${crypto.randomUUID()}`,
   );
 }
 
@@ -111,12 +103,12 @@ export type TrialProblem = Extract<
 
 /** Null when it works. Where not even the trial may be made, nothing can. */
 async function tryOut(
-  root: string,
+  files: LibraryFiles,
   problem: TrialProblem,
   works: (trial: string) => Promise<boolean>,
 ): Promise<TrialProblem | null> {
   try {
-    return await works(await trialPath(root)) ? null : problem;
+    return await works(await trialPath(files)) ? null : problem;
   } catch (error) {
     if (isRefusal(error)) return 'library_read_only';
     throw error;
@@ -125,58 +117,53 @@ async function tryOut(
 
 /** Whether new folders can be like this one, tried with one that nobody sees. */
 export function accessProblem(
-  root: string,
+  files: LibraryFiles,
   wanted: FolderAccess,
 ): Promise<TrialProblem | null> {
-  return tryOut(root, 'folder_access', async (path) => {
-    await mkdir(path);
+  return tryOut(files, 'folder_access', async (path) => {
+    await files.mkdir(path);
     try {
-      return await setAccess(path, wanted);
+      return await setAccess(files, path, wanted);
     } finally {
-      await rmdir(path);
+      await files.rmdir(path);
     }
   });
-}
-
-async function isEmpty(path: string): Promise<boolean> {
-  for await (const _ of Deno.readDir(path)) return false;
-  return true;
 }
 
 /** Makes what is missing. Paths are relative, the outermost folder first.
  * Returns every folder that has another entry or other permissions now. */
 export async function makeFolders(
-  root: string,
+  files: LibraryFiles,
   folders: readonly MovedFolder[],
 ): Promise<string[]> {
   const changed = new Set<string>();
   for (const { path, access } of folders) {
-    const folder = join(root, path);
+    const folder = join(files.root, path);
     try {
-      await mkdir(folder);
+      await files.mkdir(folder);
       changed.add(dirname(folder)).add(folder);
     } catch (error) {
       if (errorCode(error) !== 'EEXIST') throw error;
-      if (!(await Deno.lstat(folder)).isDirectory) throw error;
+      if (!(await files.facts(folder)).isDirectory) throw error;
       // It was made just before a stop, or nobody uses it yet.
-      if (!await isEmpty(folder)) continue;
+      if ((await files.list(folder)).length) continue;
       changed.add(folder);
     }
-    await setAccess(folder, access);
+    await setAccess(files, folder, access);
   }
   return [...changed];
 }
 
 /** The innermost first, and only while they are empty. */
 export async function removeEmptyFolders(
-  root: string,
+  files: LibraryFiles,
   folders: readonly MovedFolder[],
 ): Promise<void> {
   const deepest = [...folders].sort((a, b) =>
     b.path.split('/').length - a.path.split('/').length
   );
   for (const { path } of deepest) {
-    await rmdir(join(root, path)).catch((error) => {
+    await files.rmdir(join(files.root, path)).catch((error) => {
       if (
         !['ENOTEMPTY', 'EEXIST', 'ENOENT', 'ENOTDIR'].includes(errorCode(error))
       ) throw error;
@@ -184,10 +171,12 @@ export async function removeEmptyFolders(
   }
 }
 
-export async function syncFolder(path: string): Promise<void> {
+export async function syncFolder(
+  files: LibraryFiles,
+  path: string,
+): Promise<void> {
   try {
-    using folder = await Deno.open(path, { read: true });
-    await folder.sync();
+    await files.sync(path);
   } catch (error) {
     // Not every mounted file system can do this for folders.
     if (
@@ -201,38 +190,41 @@ export async function syncFolder(path: string): Promise<void> {
 /** The file gets a second name. `taken`: something else has it already.
  * `changed`: the first name belongs to another file now, or to none. */
 export async function addName(
+  files: LibraryFiles,
   from: string,
   to: string,
 ): Promise<'added' | 'taken' | 'changed'> {
-  const file = await look(from);
+  const file = await files.look(from);
   if (!file?.isFile) return 'changed';
   try {
-    await link(from, to);
+    await files.link(from, to);
   } catch (error) {
     if (errorCode(error) === 'EEXIST') {
-      const there = await look(to);
+      const there = await files.look(to);
       return there && sameFile(file, there) ? 'added' : 'taken';
     }
-    if (errorCode(error) === 'ENOENT' && !await look(from)) return 'changed';
+    if (errorCode(error) === 'ENOENT' && !await files.look(from)) {
+      return 'changed';
+    }
     throw error;
   }
-  const [first, second] = [await look(from), await look(to)];
+  const [first, second] = [await files.look(from), await files.look(to)];
   if (first && second && sameFile(first, second) && second.isFile) {
     return 'added';
   }
   // Another program was faster. Only this new name is taken back.
-  if (second && sameFile(file, second)) await unlink(to);
+  if (second && sameFile(file, second)) await files.unlink(to);
   return 'changed';
 }
 
 /** Whether every file here can have two names. The name goes away at once. */
 export function linkProblem(
-  root: string,
+  files: LibraryFiles,
   path: string,
 ): Promise<TrialProblem | null> {
-  return tryOut(root, 'links_unsupported', async (trial) => {
+  return tryOut(files, 'links_unsupported', async (trial) => {
     try {
-      await link(path, trial);
+      await files.link(path, trial);
     } catch (error) {
       if (
         [
@@ -248,32 +240,36 @@ export function linkProblem(
       throw error;
     }
     try {
-      const [file, second] = [await look(path), await look(trial)];
+      const [file, second] = [await files.look(path), await files.look(trial)];
       return !!file && !!second && sameFile(file, second);
     } finally {
-      await unlink(trial);
+      await files.unlink(trial);
     }
   });
 }
 
 /** Gives a file its name back, or the next free one like it. */
-async function putBack(aside: string, path: string): Promise<string> {
+async function putBack(
+  files: LibraryFiles,
+  aside: string,
+  path: string,
+): Promise<string> {
   const stem = path.slice(0, path.length - extname(path).length);
   for (let n = 0;; n++) {
     const name = n ? `${stem} (${n})${extname(path)}` : path;
     try {
-      await link(aside, name);
+      await files.link(aside, name);
     } catch (error) {
       if (errorCode(error) === 'ENOENT') {
-        await mkdir(dirname(path), { recursive: true });
+        await files.mkdir(dirname(path), true);
         n--;
         continue;
       }
       if (errorCode(error) !== 'EEXIST') throw error;
-      const [file, there] = [await look(aside), await look(name)];
+      const [file, there] = [await files.look(aside), await files.look(name)];
       if (!file || !there || !sameFile(file, there)) continue;
     }
-    await unlink(aside);
+    await files.unlink(aside);
     return name;
   }
 }
@@ -287,47 +283,48 @@ export interface NameSteps {
  * aside first: whatever another program puts at this place meanwhile is
  * recognized there, and goes back. Returns where such a file is now. */
 export async function removeName(
-  root: string,
+  files: LibraryFiles,
   path: string,
   keep: string,
   label: string,
   steps: NameSteps = {},
 ): Promise<string | null> {
-  const [file, kept] = [await look(path), await look(keep)];
+  const [file, kept] = [await files.look(path), await files.look(keep)];
   if (!file || !kept || !sameFile(file, kept)) return null;
   const aside = join(
-    await movingFolder(root),
+    await movingFolder(files),
     `${label}~${crypto.randomUUID()}`,
   );
   try {
-    await Deno.rename(path, aside);
+    await files.rename(path, aside);
   } catch (error) {
     if (errorCode(error) === 'ENOENT') return null;
     throw error;
   }
   await steps.aside?.();
-  return await clearAside(aside, path, keep);
+  return await clearAside(files, aside, path, keep);
 }
 
 async function clearAside(
+  files: LibraryFiles,
   aside: string,
   path: string,
   keep: string,
 ): Promise<string | null> {
-  const [file, kept] = [await look(aside), await look(keep)];
+  const [file, kept] = [await files.look(aside), await files.look(keep)];
   if (!file) return null;
   if (kept && sameFile(file, kept)) {
-    await unlink(aside);
+    await files.unlink(aside);
     return null;
   }
-  return await putBack(aside, path);
+  return await putBack(files, aside, path);
 }
 
 /** The labels of the names that are aside, without the folder being made. */
-export async function labelsAside(root: string): Promise<string[]> {
-  if (!await hasMovingFolder(root)) return [];
+export async function labelsAside(files: LibraryFiles): Promise<string[]> {
+  if (!await hasMovingFolder(files)) return [];
   const labels = new Set<string>();
-  for await (const { name } of Deno.readDir(join(root, ownFolder))) {
+  for (const { name } of await files.list(join(files.root, ownFolder))) {
     if (name.includes('~')) labels.add(name.slice(0, name.lastIndexOf('~')));
   }
   return [...labels];
@@ -336,17 +333,16 @@ export async function labelsAside(root: string): Promise<string[]> {
 /** What a stop left aside goes away, or back to its place if another program had
  * put it there. `places` has the two names of each label. */
 export async function clearLeftAside(
-  root: string,
+  files: LibraryFiles,
   places: ReadonlyMap<string, { path: string; keep: string }>,
 ): Promise<string[]> {
-  const folder = await movingFolder(root);
-  const left: string[] = [];
-  for await (const entry of Deno.readDir(folder)) left.push(entry.name);
+  const folder = await movingFolder(files);
   const back: string[] = [];
-  for (const name of left) {
+  for (const { name } of await files.list(folder)) {
     const place = places.get(name.slice(0, name.lastIndexOf('~')));
     if (!place) continue;
-    const path = await clearAside(join(folder, name), place.path, place.keep);
+    const aside = join(folder, name);
+    const path = await clearAside(files, aside, place.path, place.keep);
     if (path) back.push(path);
   }
   return back;
@@ -356,15 +352,15 @@ const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const trialName = new RegExp(`^(${uuid})\\.${uuid}$`);
 
 /** Trials that a stop left behind. They never were a file's own name. Those of
- * this process are still going on and go away by themselves. */
-export async function clearTrials(root: string): Promise<void> {
-  const folder = await movingFolder(root);
-  for await (const entry of Deno.readDir(folder)) {
+ * this life are still going on and go away by themselves. */
+export async function clearTrials(files: LibraryFiles): Promise<void> {
+  const folder = await movingFolder(files);
+  for (const entry of await files.list(folder)) {
     const [, owner] = trialName.exec(entry.name) ?? [];
-    if (!owner || owner === thisProcess) continue;
+    if (!owner || owner === files.life.key) continue;
     const path = join(folder, entry.name);
-    if (entry.isDirectory) await rmdir(path);
-    else await unlink(path);
+    if (entry.isDirectory) await files.rmdir(path);
+    else await files.unlink(path);
   }
 }
 
@@ -372,12 +368,14 @@ export async function clearTrials(root: string): Promise<void> {
  * as they are. To take away a folder that nobody has changes nothing, and the
  * system says first whether anything here can be changed. */
 export async function writable(
+  files: LibraryFiles,
   path: string,
-  takeAway: (path: string) => Promise<void> = rmdir,
+  takeAway: (path: string) => Promise<void> = files.rmdir,
 ): Promise<boolean> {
   try {
-    await access(path, constants.W_OK | constants.X_OK);
+    await files.access(path, constants.W_OK | constants.X_OK);
     await takeAway(join(path, crypto.randomUUID())).catch((error) => {
+      unlessEnded(error);
       if (errorCode(error) === 'EROFS') throw error;
     });
     return true;
@@ -401,12 +399,13 @@ export function mayRemove(
 
 /** The entry that some systems would mix up with this name. */
 export async function twinOf(
+  files: LibraryFiles,
   path: string,
   key: (name: string) => string,
 ): Promise<string | null> {
   const name = basename(path);
   try {
-    for await (const entry of Deno.readDir(dirname(path))) {
+    for (const entry of await files.list(dirname(path))) {
       if (entry.name !== name && key(entry.name) === key(name)) {
         return entry.name;
       }

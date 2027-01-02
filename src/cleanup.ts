@@ -21,6 +21,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { SaveCheck } from './save-check.ts';
 import { fieldsChange } from './tag-refusal.ts';
 import { eligibleCleanupFields } from './cleanup-eligibility.ts';
+import { lstatLibraryFile, openLibraryFile } from './library-files.ts';
 
 /** Only filesystem/parser acquisition is optional. State and store failures must
  * remain fatal, and an incomplete observation must never withdraw a proposal. */
@@ -55,14 +56,14 @@ export async function acquireCleanupTags(
   read: typeof readTextTags = readTextTags,
 ) {
   try {
-    const before = tagFileSignature(await Deno.lstat(path));
+    const before = tagFileSignature(await lstatLibraryFile(path));
     // TagLib's path adapter can erase the OS error kind. Acquire readability
     // here so permission/mount failures remain distinguishable from parsing.
-    using _readable = await Deno.open(path, { read: true });
+    using _readable = await openLibraryFile(path);
     const tags = await read(path);
     const format = await readTextTagFormat(path);
     const unclear = await disagreeingTextFields(path);
-    const after = tagFileSignature(await Deno.lstat(path));
+    const after = tagFileSignature(await lstatLibraryFile(path));
     return {
       tags,
       format,

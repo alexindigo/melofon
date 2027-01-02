@@ -1,10 +1,21 @@
 // Core owns image files and hashing. Store operations only receive references.
-import { constants } from 'node:fs';
-import { access, link, mkdir, open, stat, unlink } from 'node:fs/promises';
+import { link, mkdir, open, unlink } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import type { LibraryRow } from './store/catalog.ts';
 import type { IAudioMetadata, IPicture } from 'music-metadata';
 import type { State } from './state.ts';
+import {
+  inLibraryLanes,
+  libraryCall,
+  listFolderNow,
+  type ListLibraryFolder,
+  lstatLibraryFile,
+  mayWriteLibrary,
+  openingLibraryCall,
+  openLibraryFile,
+  statLibraryFile,
+  unlessEnded,
+} from './library-files.ts';
 
 export const DEFAULT_ARTWORK_SOURCE_MEGABYTES = 20;
 
@@ -93,7 +104,7 @@ export function isArtistFile(name: string): boolean {
  * take it for an empty one: it uses `listArtistImages`. */
 export async function artistImagePaths(directory: string): Promise<string[]> {
   try {
-    return await listArtistImages(directory);
+    return await listArtistImages(directory, listFolderNow);
   } catch (error) {
     if (
       !(error instanceof Deno.errors.NotFound ||
@@ -104,9 +115,12 @@ export async function artistImagePaths(directory: string): Promise<string[]> {
 }
 
 /** Extension priority is explicit, independent of directory enumeration/case. */
-export async function listArtistImages(directory: string): Promise<string[]> {
+export async function listArtistImages(
+  directory: string,
+  list: ListLibraryFolder,
+): Promise<string[]> {
   const names: string[] = [];
-  for await (const entry of Deno.readDir(directory)) {
+  for (const entry of await list(directory)) {
     if (entry.isFile && isArtistFile(entry.name)) names.push(entry.name);
   }
   const rank = (name: string) =>
@@ -120,7 +134,7 @@ export async function listArtistImages(directory: string): Promise<string[]> {
 
 /** Changes with the file. A file which can't be looked at still counts. */
 export async function pictureSignature(path: string): Promise<string> {
-  const stat = await Deno.lstat(path).catch(() => null);
+  const stat = await lstatLibraryFile(path).catch(unlessEnded);
   return JSON.stringify([
     stat?.size,
     stat?.mtime?.getTime(),
@@ -176,11 +190,17 @@ export async function libraryImagesWritable(
   const probe = `${imageDirectory(library)}/.probe-${crypto.randomUUID()}`;
   try {
     // An old writable cache is not authority to write into a now-read-only root.
-    await access(library.path, constants.W_OK);
-    await mkdir(imageDirectory(library), { recursive: true });
-    const file = await open(probe, 'wx', 0o600);
+    await mayWriteLibrary(library.path);
+    await libraryCall(
+      probe,
+      () => mkdir(imageDirectory(library), { recursive: true }),
+    );
+    const file = await openingLibraryCall(
+      probe,
+      () => open(probe, 'wx', 0o600),
+    );
     await file.close();
-    await unlink(probe);
+    await libraryCall(probe, () => unlink(probe));
     return true;
   } catch (error) {
     if (readOnly(error)) return false;
@@ -198,7 +218,7 @@ export async function writeCandidateImage(
   const path = candidateImagePath(library, reference.hash, reference.ext);
   if (!await libraryImagesWritable(library)) return null;
   try {
-    await stat(path);
+    await statLibraryFile(path);
     return reference;
   } catch (error) {
     if ((error as { code?: string }).code !== 'ENOENT') throw error;
@@ -206,16 +226,20 @@ export async function writeCandidateImage(
   const temporary = `${imageDirectory(library)}/.write-${crypto.randomUUID()}`;
   let created = false;
   try {
-    const file = await open(temporary, 'wx', 0o600);
+    const file = await openingLibraryCall(
+      temporary,
+      () => open(temporary, 'wx', 0o600),
+    );
     created = true;
     try {
+      inLibraryLanes(file, temporary, ['writeFile', 'sync']);
       await file.writeFile(bytes);
       await file.sync();
     } finally {
       await file.close();
     }
     try {
-      await link(temporary, path);
+      await libraryCall(path, () => link(temporary, path));
     } catch (error) {
       if ((error as { code?: string }).code !== 'EEXIST') throw error;
     }
@@ -224,7 +248,7 @@ export async function writeCandidateImage(
     if (readOnly(error)) return null;
     throw error;
   } finally {
-    if (created) await unlink(temporary);
+    if (created) await libraryCall(temporary, () => unlink(temporary));
   }
 }
 
@@ -249,7 +273,7 @@ export async function readImage(
   path: string,
   maxBytes: number,
 ): Promise<Uint8Array | null> {
-  using file = await Deno.open(path, { read: true });
+  using file = await openLibraryFile(path);
   const stat = await file.stat();
   if (!stat.isFile || stat.size > maxBytes) return null;
   const bytes = new Uint8Array(stat.size);

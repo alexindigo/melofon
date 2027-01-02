@@ -1,5 +1,6 @@
 import { assert, assertEquals, assertRejects, assertThrows } from '@std/assert';
 import {
+  closingOperations,
   createOperationScope,
   isClosing,
   isStop,
@@ -146,4 +147,22 @@ Deno.test('a service that closes is told from one that breaks', async () => {
   const refused = await scope.run(() => {}).catch((error) => error);
   assertEquals([refused.message, isClosing(refused)], ['Test is closed', true]);
   assertEquals(isClosing(new Error('broken')), false);
+});
+
+Deno.test('a closed scope is named until its last work has ended', async () => {
+  const ours = () =>
+    closingOperations().filter((name) => name.startsWith('Waiting test'));
+  const work = Promise.withResolvers<void>();
+  const scopes = ['B', 'A', 'A', 'idle'].map((name) =>
+    createOperationScope(`Waiting test ${name}`)
+  );
+  const running = scopes.slice(0, 3).map((scope) =>
+    scope.run(() => work.promise)
+  );
+  assertEquals(ours(), []);
+  const closing = scopes.map((scope) => scope.close());
+  assertEquals(ours(), ['Waiting test A', 'Waiting test B']);
+  work.resolve();
+  await Promise.all([...running, ...closing]);
+  assertEquals(ours(), []);
 });

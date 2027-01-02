@@ -6,8 +6,11 @@ import {
 } from '@std/assert';
 import { appLogger, createLogger, installLogger } from '../src/logging.ts';
 import { createReleaseSet, releaseOrThrow } from '../src/releases.ts';
-import { createTermination } from '../src/restart.ts';
+import { createOperationScope } from '../src/operations.ts';
+import { createTermination, reportSlowStop } from '../src/restart.ts';
 import { startServer } from '../src/server.ts';
+import { openStore } from '../src/store/index.ts';
+import { reservePorts } from './helpers/ports.ts';
 
 function fatalTimer() {
   let armed: (() => void) | undefined;
@@ -253,3 +256,99 @@ for (const failedClose of [false, true]) {
     assertEquals(exits, [1]);
   });
 }
+
+function stopReports() {
+  const logger = createLogger({ sinks: { stdout() {}, stderr() {} } });
+  return {
+    logger,
+    log: logger.scope('server'),
+    /** The names of each line, all of them warnings. */
+    lines: () =>
+      logger.records({ limit: 100 }).records.filter(({ event }) =>
+        event === 'shutdown_waiting'
+      ).map(({ level, fields }) => {
+        assertEquals(level, 'warn');
+        return fields.waitingFor;
+      }),
+  };
+}
+
+Deno.test('a slow stop says what it waits for, again when that changes, ten times at most', () => {
+  const timer = fatalTimer(), { log, lines } = stopReports();
+  let names: string[] = ['lookups', 'scan'];
+  const end = reportSlowStop(() => names, log, timer.schedule);
+  assertEquals([timer.delays, lines()], [[5000], []]);
+  timer.expire();
+  timer.expire();
+  assertEquals(lines(), [['lookups', 'scan']]);
+  names = [];
+  timer.expire();
+  names = ['store'];
+  timer.expire();
+  assertEquals(lines(), [['lookups', 'scan'], ['store']]);
+  for (let i = 3; timer.armed; i++) {
+    names = [`${i}`];
+    timer.expire();
+  }
+  assertEquals([lines().length, lines().at(-1)], [10, ['10']]);
+  end();
+
+  const ended = fatalTimer();
+  reportSlowStop(() => names, log, ended.schedule)();
+  assertEquals(ended.armed, false);
+});
+
+Deno.test('a stop names its open releases and operations, and ends as before', async () => {
+  const timer = fatalTimer(), report = stopReports();
+  const previous = appLogger();
+  installLogger(report.logger);
+  const dir = await Deno.makeTempDir({ prefix: 'melofon-slow-stop-' });
+  const held = Promise.withResolvers<void>();
+  const closing = Promise.withResolvers<void>();
+  const exits: number[] = [];
+  using reserved = reservePorts(1);
+  reserved.release();
+  const server = await startServer({
+    env: {
+      MELOFON_DATA: dir,
+      MELOFON_SECRET: 'slow-stop',
+      MELOFON_USER: 'admin',
+      MELOFON_PASSWORD: 'slow-stop-password',
+      MELOFON_LISTEN: `0.0.0.0:${reserved.ports[0]}`,
+      MELOFON_AIRPLAY_MDNS: 'off',
+    },
+    exit: (code) => exits.push(code),
+    scheduleStopReport: timer.schedule,
+    async openStore(...args) {
+      const store = await openStore(...args), close = store.close;
+      store.close = async () => {
+        closing.resolve();
+        await held.promise;
+        await close();
+      };
+      return store;
+    },
+  });
+  const scope = createOperationScope('Slow stop test');
+  const work = scope.run(() => held.promise);
+  void scope.close();
+  try {
+    Deno.kill(Deno.pid, 'SIGTERM');
+    await closing.promise;
+    assertEquals(report.lines(), []);
+    // A second signal joins the stop that is under way.
+    Deno.kill(Deno.pid, 'SIGTERM');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assertEquals([timer.delays, exits], [[5000], []]);
+    timer.expire();
+    assertEquals(report.lines(), [['store', 'Slow stop test']]);
+    held.resolve();
+    await Promise.all([server.shutdown(), work]);
+    assertEquals([exits, timer.armed], [[0], false]);
+  } finally {
+    held.resolve();
+    await server.shutdown();
+    installLogger(previous);
+    await Deno.remove(dir, { recursive: true });
+  }
+});

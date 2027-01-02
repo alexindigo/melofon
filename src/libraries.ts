@@ -7,12 +7,18 @@
 import { encodeHex } from '@std/encoding/hex';
 import type { Store } from './store/index.ts';
 import type { LibraryRow } from './store/catalog.ts';
-import { isAbsolute, normalize, resolve, sep } from 'node:path';
+import { isAbsolute, normalize, resolve } from 'node:path';
 import { LibraryError } from './library-errors.ts';
 import type { ScanService } from './scan.ts';
 import type { Notify } from './notify.ts';
 import { type Log, scopedLog } from './logging.ts';
 import type { Provenance } from './logging-events.ts';
+import {
+  isInside,
+  realLibraryPath,
+  setLibraries,
+  unlessEnded,
+} from './library-files.ts';
 export type { LibraryRow } from './store/catalog.ts';
 
 /** The path exists, but following it leads somewhere else. */
@@ -21,13 +27,8 @@ export class PathOutsideLibraryError extends Error {
 }
 
 export async function inLibrary(path: string, root: string) {
-  const realRoot = await Deno.realPath(root);
-  const real = await Deno.realPath(path);
-  const prefix = realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`;
-  if (
-    real !== resolve(path) ||
-    (real !== realRoot && !real.startsWith(prefix))
-  ) {
+  const realRoot = await realLibraryPath(root);
+  if (!isInside(realRoot, await realLibraryPath(path), path)) {
     throw new PathOutsideLibraryError(
       `Path escapes library or is a symlink: ${path}`,
     );
@@ -36,6 +37,8 @@ export async function inLibrary(path: string, root: string) {
 
 export interface Libraries {
   stats(id: string): ReturnType<Store['scan']['stats']>;
+  /** Tells whoever reads files which folders are libraries. */
+  know(): Promise<void>;
   /** All configured sources, by name. */
   list(): Promise<LibraryRow[]>;
   /** For whoever writes into their folders: behind every accepted change. */
@@ -130,9 +133,8 @@ export function createLibraries(store: Store, options: {
     // Store rechecks canonical new rows atomically to close concurrent adds.
     for (const row of await store.catalog.forWriting.listLibraries()) {
       if (row.id === id) continue;
-      const other = await Deno.realPath(resolve(row.path)).catch(() =>
-        resolve(row.path)
-      );
+      const path = resolve(row.path);
+      const other = await realLibraryPath(path).catch(unlessEnded) ?? path;
       if (canonical === other) {
         throw new LibraryError(
           'path_duplicate',
@@ -151,12 +153,15 @@ export function createLibraries(store: Store, options: {
     }
     return canonical;
   };
+  const know = async (left?: string) =>
+    setLibraries(await store.catalog.forWriting.listLibraries(), left);
   const changed = (operation: string, id: string, source: Provenance) => {
     log.event('libraries_changed', { operation, library: id, source });
     options.notify?.emit(['libraries'], { libraries: [id] }, 'admins');
     options.notify?.emit(['library'], undefined, 'all');
   };
   return {
+    know: () => know(),
     list: store.catalog.listLibraries,
     listForWriting: store.catalog.forWriting.listLibraries,
     snapshot: store.catalog.librariesSnapshot,
@@ -171,6 +176,7 @@ export function createLibraries(store: Store, options: {
         available: true,
       };
       const added = await store.catalog.addLibrary(row);
+      await know();
       changed('add', added.id, source);
       void options.scan?.start({ afterCurrent: true });
       return added;
@@ -190,6 +196,7 @@ export function createLibraries(store: Store, options: {
             : { path: await pathOf(input.path, id) }),
         },
       );
+      await know(pathChanged ? id : undefined);
       changed('update', row.id, source);
       if (pathChanged) {
         void options.scan?.start({ afterCurrent: true });
@@ -199,6 +206,7 @@ export function createLibraries(store: Store, options: {
     async remove(id, source = { kind: 'internal' }) {
       const removed = await store.catalog.removeLibrary(id);
       if (removed) {
+        await know(id);
         changed('remove', id, source);
         void options.scan?.start({ afterCurrent: true, ifRunning: true });
       }

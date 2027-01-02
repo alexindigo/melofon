@@ -4,6 +4,12 @@ import { createHash } from 'node:crypto';
 import { open, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { IdleLimit } from './body-idle.ts';
+import {
+  inLibraryLanes,
+  libraryCall,
+  listFolderNow,
+  openingLibraryCall,
+} from './library-files.ts';
 
 export type FileReceiveCode =
   | 'invalid_field'
@@ -129,21 +135,21 @@ export function createFileReceiver(failure: ReceiveFailure) {
 export async function createReceivePart(directory: string) {
   const path = join(directory, `${crypto.randomUUID()}.part`);
   // Node filesystem errors retain errno codes, notably ENOSPC and EDQUOT.
-  const file = await open(path, 'wx', 0o600);
-  return { path, file };
+  const file = await openingLibraryCall(path, () => open(path, 'wx', 0o600));
+  return { path, file: inLibraryLanes(file, path, ['write', 'sync', 'chmod']) };
 }
 
 export async function removeReceivePart(directory: string, part: string) {
   if (dirname(part) !== directory) throw new Error('Unowned upload part');
   try {
-    await unlink(part);
+    await libraryCall(part, () => unlink(part));
   } catch (error) {
     if ((error as { code?: string } | null)?.code !== 'ENOENT') throw error;
   }
 }
 
 export async function cleanReceiveParts(directory: string) {
-  for await (const entry of Deno.readDir(directory)) {
+  for (const entry of await listFolderNow(directory)) {
     if (
       entry.isFile &&
       /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.part$/.test(entry.name)

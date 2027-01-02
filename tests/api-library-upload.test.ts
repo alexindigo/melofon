@@ -77,6 +77,7 @@ async function fixture() {
   const logs = captureLogs();
   const clock = idleClock();
   let uploads!: LibraryUpload;
+  let startAgain!: () => Promise<LibraryUpload>;
   let scan!: ScanService;
   let libraries!: Libraries;
   let media!: Media;
@@ -95,15 +96,17 @@ async function fixture() {
       });
       libraryId = (await libraries.add('Music', root)).id;
       await Deno.mkdir(`${root}/.melofon/uploads`, { recursive: true });
-      uploads = await createLibraryUpload({
-        libraries,
-        state: f.state,
-        scan,
-        media,
-        log: logs.log,
-        deadline: clock.deadline,
-        link: (source, destination) => Deno.link(source, destination),
-      });
+      startAgain = () =>
+        createLibraryUpload({
+          libraries,
+          state: f.state,
+          scan,
+          media,
+          log: logs.log,
+          deadline: clock.deadline,
+          link: (source, destination) => Deno.link(source, destination),
+        });
+      uploads = await startAgain();
       return {
         libraryUpload: {
           put(input: LibraryUploadInput) {
@@ -184,6 +187,7 @@ async function fixture() {
     scan,
     libraries,
     uploads,
+    startAgain,
     firstBytes: firstBytes.promise,
     aborted: aborted.promise,
     settled: settled.promise,
@@ -512,6 +516,9 @@ Deno.test('library upload API: cleanup failure does not replace the public uploa
     );
     await Deno.chmod(directory, 0o755);
     await f.uploads.close();
+    // A stop leaves the half-done part, the next start takes it away.
+    assertEquals((await f.parts()).length, 1);
+    await (await f.startAgain()).close();
     assertEquals(await f.parts(), []);
   } finally {
     await Deno.chmod(directory, 0o755);

@@ -6,6 +6,8 @@ import type { Notify } from '../notify.ts';
 import { type QueueClock, systemClock, timerDelay } from '../lookups/queue.ts';
 import { type Log, scopedLog } from '../logging.ts';
 import { createArtworkFactsHost } from './facts-host.ts';
+import { isCancelled } from '../acquisition.ts';
+import { libraryCall } from '../library-files.ts';
 
 /** Songs, albums and artists described together. Pictures which were never read are read
  * at the same time, so this also bounds how many of them are in memory. */
@@ -66,9 +68,13 @@ export function artworkPages(
 /** Whether a folder can be listed, as a scan would try it. */
 async function reachable(path: string): Promise<boolean> {
   try {
-    for await (const _entry of Deno.readDir(path)) break;
-    return true;
-  } catch {
+    return await libraryCall(path, async () => {
+      for await (const _entry of Deno.readDir(path)) break;
+      return true;
+    });
+  } catch (error) {
+    // A stop says nothing about the folder.
+    if (isCancelled(error)) throw error;
     return false;
   }
 }

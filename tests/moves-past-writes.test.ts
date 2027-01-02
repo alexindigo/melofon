@@ -197,8 +197,12 @@ Deno.test('a move goes by the folder that its library was given before, also if 
       },
     }, { log: { event() {} } as unknown as Log });
     await relocations.add(plan);
-    const moved = await relocations.move(plan.id);
+    // Nobody has the files of the new folder yet. The move stays as it is.
+    const waiting = await relocations.move(plan.id);
     await changed;
+    assertEquals([waiting?.state, waiting?.problem], ['waiting', null]);
+    assertEquals(await tree(root), before);
+    const moved = await relocations.move(plan.id);
     assertEquals(await tree(root), before);
     assertEquals([moved?.state, moved?.target, moved?.problem], [
       'done',

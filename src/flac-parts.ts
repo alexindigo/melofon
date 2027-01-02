@@ -2,6 +2,7 @@
 // there but stands in front of many old ones.
 import { Buffer } from 'node:buffer';
 import { mp3Parts, readRange } from './mp3-parts.ts';
+import { openLibraryFile } from './library-files.ts';
 
 export interface FlacParts {
   /** An ID3v2 tag in front, or nothing. */
@@ -18,7 +19,7 @@ const LARGEST_METADATA = 256 * 1024 * 1024;
 
 export async function flacParts(path: string): Promise<FlacParts | null> {
   const { front, sound, legacy } = await mp3Parts(path);
-  using file = await Deno.open(path, { read: true });
+  using file = await openLibraryFile(path);
   const { size } = await file.stat();
   let at = sound.start;
   if (

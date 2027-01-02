@@ -402,6 +402,7 @@ for (
 
 Deno.test('private copies: a copy of a copy keeps its name, any other gets the usual one', () => {
   assertEquals(privateCopyPrefix('/music/song.mp3'), '.tags-');
+  assertEquals(privateCopyPrefix('/music/song.mp3', 'a'), '.tags-a.');
   assertEquals(privateCopyPrefix('/music/.unify-a.b'), '.unify-a.b.');
 });
 

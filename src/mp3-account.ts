@@ -4,6 +4,7 @@
 import { Buffer } from 'node:buffer';
 import { isDeepStrictEqual } from 'node:util';
 import { mp3Parts, readRange } from './mp3-parts.ts';
+import { openLibraryFile } from './library-files.ts';
 
 export interface RawFrame {
   id: string;
@@ -78,7 +79,7 @@ export async function unknownBytes(path: string): Promise<string | undefined> {
     if (length !== front.length) return 'a second ID3v2 tag';
     if (tag && !tag.complete) return 'data in the empty space of its tag';
   }
-  using file = await Deno.open(path, { read: true });
+  using file = await openLibraryFile(path);
   for (let at = sound.start; at < sound.end;) {
     const next = Math.min(sound.end, at + 64 * 1024);
     const bytes = await readRange(file, at, next);

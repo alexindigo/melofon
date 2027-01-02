@@ -299,7 +299,8 @@ export async function createLookupRunner(options: {
     } catch (error) {
       if (owed.has(job.plugin)) throw error;
       pluginFailed(job.plugin, error);
-      await putBack(job, String(error), RETRY_MS);
+      // After a stop the next start tries at once, as after a kill.
+      await putBack(job, String(error), closed ? 0 : RETRY_MS);
     }
   }
   async function execute(host: LookupHost | undefined, job: LookupJob) {

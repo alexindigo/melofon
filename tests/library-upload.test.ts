@@ -110,6 +110,13 @@ async function fixture(
     service,
     settings,
     parts,
+    /** A stop leaves the half-done part, the next start takes it away. */
+    async goneAtNextStart() {
+      assertEquals((await parts()).length, 1);
+      const next = await createLibraryUpload(settings);
+      assertEquals(await parts(), []);
+      await next.close();
+    },
     put: (path = 'album/song.mp3', data = bytes) =>
       service.put({
         libraryId: 'music',
@@ -478,9 +485,13 @@ Deno.test('upload streams to disk before EOF, enforces admission, cancels on shu
       if (close) await f.service.close();
       else abort.abort();
       await rejected;
-      assertEquals(await f.parts(), []);
-      if (close) await failure(() => f.put(), 'closed');
-      else assertEquals((await f.put()).created, true);
+      if (close) {
+        await failure(() => f.put(), 'closed');
+        await f.goneAtNextStart();
+      } else {
+        assertEquals(await f.parts(), []);
+        assertEquals((await f.put()).created, true);
+      }
     } finally {
       await f.close();
     }
@@ -711,7 +722,7 @@ Deno.test('filesystems refusing directory sync still return a published upload',
   }
 });
 
-Deno.test('close joins an admitted probe, cancels publication and removes the synced part', async () => {
+Deno.test('close joins an admitted probe and cancels publication, and the next start removes the synced part', async () => {
   const f = await fixture();
   const entered = Promise.withResolvers<void>();
   const released = Promise.withResolvers<void>();
@@ -741,7 +752,7 @@ Deno.test('close joins an admitted probe, cancels publication and removes the sy
     assertEquals(closed, false);
     released.resolve();
     await Promise.all([closing, rejected]);
-    assertEquals(await f.parts(), []);
+    await f.goneAtNextStart();
     await assertRejects(
       () => Deno.stat(`${f.root}/song.mp3`),
       Deno.errors.NotFound,
@@ -753,7 +764,7 @@ Deno.test('close joins an admitted probe, cancels publication and removes the sy
   }
 });
 
-Deno.test('startup and close collect only owned regular parts, never other files or symlinks', async () => {
+Deno.test('startup collects only owned regular parts, never other files or symlinks', async () => {
   const f = await fixture();
   try {
     await f.service.close();
@@ -767,16 +778,11 @@ Deno.test('startup and close collect only owned regular parts, never other files
     await Deno.writeFile(target, bytes);
     await Deno.symlink(target, `${dir}/${crypto.randomUUID()}.part`);
     const restarted = await createLibraryUpload(f.settings);
-    try {
-      await assertRejects(
-        () => Deno.stat(`${dir}/${owned}`),
-        Deno.errors.NotFound,
-      );
-      assertEquals((await f.parts()).length, 3);
-      await Deno.writeFile(`${dir}/${owned}`, bytes);
-    } finally {
-      await restarted.close();
-    }
+    await restarted.close();
+    await assertRejects(
+      () => Deno.stat(`${dir}/${owned}`),
+      Deno.errors.NotFound,
+    );
     assertEquals((await f.parts()).length, 3);
     assertEquals(await Deno.readFile(target), bytes);
   } finally {
@@ -784,7 +790,7 @@ Deno.test('startup and close collect only owned regular parts, never other files
   }
 });
 
-Deno.test('startup and close defer inaccessible stale parts and continue with other libraries', async () => {
+Deno.test('startup defers inaccessible stale parts and continues with other libraries', async () => {
   for (const mode of [0o555, 0o111]) {
     const f = await fixture();
     const other = await Deno.makeTempDir({ prefix: 'upload-other-' });
@@ -806,13 +812,6 @@ Deno.test('startup and close defer inaccessible stale parts and continue with ot
         () => Deno.stat(`${otherDirectory}/${stale}`),
         Deno.errors.NotFound,
       );
-      await Deno.writeFile(`${otherDirectory}/${stale}`, bytes);
-      await restarted.close();
-      assertEquals(await Deno.readFile(`${directory}/${stale}`), bytes);
-      await assertRejects(
-        () => Deno.stat(`${otherDirectory}/${stale}`),
-        Deno.errors.NotFound,
-      );
       const diagnostics = f.logs.map(parseLogfmt).filter((event) =>
         event.event === 'library_upload_cleanup_failed'
       );
@@ -821,14 +820,9 @@ Deno.test('startup and close defer inaccessible stale parts and continue with ot
           event.phase === 'startup' && event.library === 'music'
         ),
       );
-      assert(
-        diagnostics.some((event) =>
-          event.phase === 'close' && event.library === 'music'
-        ),
-      );
       await Deno.chmod(directory, 0o755);
       await restarted.close();
-      assertEquals(await f.parts(), []);
+      await f.goneAtNextStart();
     } finally {
       await Deno.chmod(directory, 0o755);
       await restarted?.close();
@@ -899,7 +893,7 @@ Deno.test('failed part cleanup preserves the original upload error and releases 
     await Deno.chmod(directory, 0o755);
     assertEquals((await f.put('next.mp3')).created, true);
     await f.service.close();
-    assertEquals(await f.parts(), []);
+    await f.goneAtNextStart();
   } finally {
     await Deno.chmod(directory, 0o755);
     await f.close();
@@ -920,7 +914,7 @@ Deno.test('cleanup-only errors remain typed and never remove a published song', 
     await Deno.chmod(directory, 0o755);
     assertEquals((await f.put('published.mp3')).created, false);
     await f.service.close();
-    assertEquals(await f.parts(), []);
+    await f.goneAtNextStart();
   } finally {
     await Deno.chmod(directory, 0o755);
     await f.close();
@@ -949,6 +943,31 @@ Deno.test('turns run one at a time for a key, also after a failure', async () =>
   await failed;
   assertEquals(await second, 2);
   assertEquals(order, ['a1', 'b', 'a1 failed', 'a2']);
+});
+
+Deno.test('a signal ends the wait for a turn, and not what has begun', async () => {
+  const take = createTurns();
+  const held = Promise.withResolvers<void>(), abort = new AbortController();
+  const begun = Promise.withResolvers<void>();
+  const order: string[] = [];
+  const first = take('a', async () => {
+    begun.resolve();
+    await held.promise;
+    order.push('first');
+  }, abort.signal);
+  const second = take('a', () => {
+    order.push('never');
+    return Promise.resolve();
+  }, abort.signal);
+  const third = take('a', () => Promise.resolve(order.push('third')));
+  const reason = new Error('the end');
+  await begun.promise;
+  abort.abort(reason);
+  assertEquals(await second.catch((error) => error), reason);
+  assertEquals(order, []);
+  held.resolve();
+  await Promise.all([first, third]);
+  assertEquals(order, ['first', 'third']);
 });
 
 Deno.test('startup and close survive a library root which became a symlink', async () => {
@@ -1189,8 +1208,8 @@ Deno.test('cancel keeps an upload that is already linked and refuses the next on
     release.resolve();
     assertEquals((await upload).created, true);
     await service.close();
+    await f.goneAtNextStart();
     assertEquals(await Deno.readFile(`${f.root}/album/song.mp3`), bytes);
-    assertEquals(await f.parts(), []);
     assertEquals(f.requests.length, 1, 'the linked song still asks for a scan');
   } finally {
     release.resolve();
@@ -1219,7 +1238,7 @@ Deno.test('cancel aborts an upload that is still being received', async () => {
     await receiving.promise;
     f.service.cancel();
     await upload;
-    assertEquals(await f.parts(), []);
+    await f.goneAtNextStart();
     assertEquals(f.requests, []);
   } finally {
     await f.close();

@@ -866,6 +866,8 @@ Deno.test('API core artwork: songs which share an unseen cover read it once', as
       });
     }
     await t.rescan();
+    // The scan has read it for itself.
+    reads = 0;
     const key = (await t.f.login('bearer')).credential;
     const { songs } = (await read(t.f, 'songs?limit=20', key)).body;
     assertEquals(

@@ -10,6 +10,7 @@ import {
   PublicationPendingError,
 } from './store/candidates.ts';
 import { candidateImagePath, imageContentType } from './images.ts';
+import { libraryCall, openLibraryFile } from './library-files.ts';
 import { scopedLog } from './logging.ts';
 import {
   materializeArtistPhoto,
@@ -92,8 +93,10 @@ export function createDecisions(
     const path = candidateImagePath({ path: root }, imageHash, imageExt);
     let file: Deno.FsFile | undefined;
     try {
-      if (!(await Deno.lstat(path)).isFile) return null;
-      file = await Deno.open(path, { read: true });
+      if (!(await libraryCall(path, () => Deno.lstat(path))).isFile) {
+        return null;
+      }
+      file = await openLibraryFile(path);
       const info = await file.stat();
       if (!info.isFile) return null;
       const result = {

@@ -1,7 +1,7 @@
 // Core owns receiving and exclusive publication. No catalog identity is assigned here.
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, link, mkdir, rmdir } from 'node:fs/promises';
+import { link, mkdir, rmdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { inLibrary } from './libraries.ts';
 import type { LibraryRow } from './store/catalog.ts';
@@ -11,12 +11,19 @@ import { scannerSupportsMedia } from './scan.ts';
 import { createBodyIdle, type createDeadline } from './body-idle.ts';
 import { createOperationScope } from './operations.ts';
 import { type Log, scopedLog } from './logging.ts';
+import { createTurn, type Turn } from './turn.ts';
 import {
   cleanReceiveParts,
   createFileReceiver,
   createReceivePart,
   removeReceivePart,
 } from './file-receive.ts';
+import {
+  libraryCall,
+  lstatLibraryFile,
+  mayWriteLibrary,
+  openLibraryFile,
+} from './library-files.ts';
 
 type UploadCode =
   | 'not_found'
@@ -133,7 +140,7 @@ function storageError(error: unknown): boolean {
 
 async function existing(path: string): Promise<Deno.FileInfo | null> {
   try {
-    return await Deno.lstat(path);
+    return await lstatLibraryFile(path);
   } catch (error) {
     if (error instanceof Deno.errors.NotFound) return null;
     throw error;
@@ -194,12 +201,12 @@ async function uploadDirectory(root: string, create: boolean) {
     path = join(path, name);
     if (create) {
       try {
-        await mkdir(path);
+        await libraryCall(path, () => mkdir(path));
       } catch (error) {
         if (!alreadyExists(error)) throw error;
       }
     }
-    const info = await Deno.lstat(path);
+    const info = await lstatLibraryFile(path);
     if (info.isSymlink || !info.isDirectory) {
       throw new LibraryUploadError(
         'library_unavailable',
@@ -240,9 +247,9 @@ async function sameUpload(
 ) {
   await uploadAncestors(root, path);
   const absolute = join(root, path);
-  const info = await Deno.lstat(absolute);
+  const info = await lstatLibraryFile(absolute);
   if (!info.isFile || info.size !== received.sizeBytes) return false;
-  using file = await Deno.open(absolute, { read: true });
+  using file = await openLibraryFile(absolute);
   const hash = createHash('sha256');
   const buffer = new Uint8Array(64 * 1024);
   let read = 0;
@@ -268,14 +275,14 @@ async function createUploadParents(
   for (const segment of path.split('/').slice(0, -1)) {
     const folder = join(parent, segment);
     try {
-      await mkdir(folder);
+      await libraryCall(folder, () => mkdir(folder));
       created.push(folder);
     } catch (error) {
       if (!alreadyExists(error)) throw error;
     }
     folders.push(parent);
     await inLibrary(folder, root);
-    if (!(await Deno.lstat(folder)).isDirectory) {
+    if (!(await lstatLibraryFile(folder)).isDirectory) {
       throw new LibraryUploadError(
         'invalid_field',
         'Invalid parent folder',
@@ -295,7 +302,7 @@ async function removeUploadParents(root: string, created: string[]) {
   for (const folder of created.toReversed()) {
     try {
       await uploadFolderInside(folder, root);
-      await rmdir(folder);
+      await libraryCall(folder, () => rmdir(folder));
     } catch (error) {
       if (['ENOTEMPTY', 'EEXIST', 'ENOENT'].includes(ioCode(error) ?? '')) {
         return;
@@ -305,23 +312,29 @@ async function removeUploadParents(root: string, created: string[]) {
   }
 }
 
-/** Run work for one key at a time, in order, whatever earlier work did. */
+/** Run work for one key at a time, in order, whatever earlier work did. A signal
+ * ends only the wait. */
 export function createTurns() {
-  const last = new Map<string, Promise<unknown>>();
-  return function take<T>(key: string, work: () => Promise<T>): Promise<T> {
-    const turn = (last.get(key) ?? Promise.resolve()).then(work);
-    const settled = turn.then(() => {}, () => {}).then(() => {
-      if (last.get(key) === settled) last.delete(key);
-    });
-    last.set(key, settled);
-    return turn;
+  const turns = new Map<string, Turn>();
+  return async function take<T>(
+    key: string,
+    work: () => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const turn = turns.get(key) ?? createTurn();
+    turns.set(key, turn);
+    try {
+      return await turn.run(work, signal);
+    } finally {
+      if (!turn.taken) turns.delete(key);
+    }
   };
 }
 
 async function syncUploadFolders(folders: string[]) {
   for (const folder of folders) {
     try {
-      using file = await Deno.open(folder, { read: true });
+      using file = await openLibraryFile(folder);
       await file.sync();
     } catch (error) {
       // Directory fsync is not implemented by every supported mounted filesystem.
@@ -349,7 +362,7 @@ async function uploadLinkFailure(
   ) {
     // The part was already written. Some filesystems reject all hard links with
     // a permission error even though both folders really are writable.
-    await access(parent, constants.W_OK | constants.X_OK);
+    await mayWriteLibrary(parent, constants.W_OK | constants.X_OK);
     throw new LibraryUploadError(
       'library_unavailable',
       'Library filesystem does not support exclusive upload publication',
@@ -391,7 +404,8 @@ export async function createLibraryUpload(options: {
     default: 4,
   });
   const bodyIdle = createBodyIdle(state, options.deadline);
-  const roots = new Map<string, string>();
+  const publishName = (from: string, to: string) =>
+    libraryCall(to, () => (options.link ?? link)(from, to));
   const publication = options.turns ?? createTurns();
   async function uploadLibrary(id: string) {
     const library = (await libraries.listForWriting()).find((row) =>
@@ -426,7 +440,7 @@ export async function createLibraryUpload(options: {
       await uploadAncestors(root, input.path);
       signal.throwIfAborted();
       try {
-        await (options.link ?? link)(part, destination);
+        await publishName(part, destination);
       } catch (error) {
         if (alreadyExists(error)) throw error;
         await uploadLinkFailure(error, dirname(destination));
@@ -434,7 +448,7 @@ export async function createLibraryUpload(options: {
       published = true;
       return folders;
     } finally {
-      if (!published) {
+      if (!published && !operations.closed) {
         await removeUploadParents(root, created).catch((error) =>
           cleanupFailure(error, input.libraryId, 'upload')
         );
@@ -447,7 +461,7 @@ export async function createLibraryUpload(options: {
     const directory = dirname(part);
     const second = join(directory, `${crypto.randomUUID()}.part`);
     try {
-      await (options.link ?? link)(part, second);
+      await publishName(part, second);
     } catch (error) {
       await uploadLinkFailure(error, directory);
     }
@@ -456,7 +470,7 @@ export async function createLibraryUpload(options: {
   function cleanupFailure(
     error: unknown,
     library: string,
-    phase: 'startup' | 'upload' | 'close',
+    phase: 'startup' | 'upload',
   ) {
     const failure = uploadFailure(error);
     log.event('library_upload_cleanup_failed', {
@@ -470,20 +484,18 @@ export async function createLibraryUpload(options: {
   async function collectParts(
     root: string,
     library: string,
-    phase: 'startup' | 'close',
   ) {
     try {
       await cleanUploadParts(root);
     } catch (error) {
-      cleanupFailure(error, library, phase);
+      cleanupFailure(error, library, 'startup');
       // A library's unavailable storage cannot stop unrelated libraries or boot.
       // Owned names remain on disk for the next cleanup after access recovers.
       if (!deferredCleanupError(error)) throw error;
     }
   }
   for (const library of await libraries.listForWriting()) {
-    roots.set(library.path, library.id);
-    await collectParts(library.path, library.id, 'startup');
+    await collectParts(library.path, library.id);
   }
   const operations = createOperationScope('Library uploads');
   let active = 0;
@@ -503,7 +515,6 @@ export async function createLibraryUpload(options: {
         signal.throwIfAborted();
         const library = await uploadLibrary(input.libraryId);
         root = library.path;
-        roots.set(root, library.id);
         if (!library.available || !(await existing(root))?.isDirectory) {
           throw new LibraryUploadError(
             'library_unavailable',
@@ -529,8 +540,8 @@ export async function createLibraryUpload(options: {
               'Unsupported media file',
             );
           }
-          await access(base, constants.W_OK | constants.X_OK);
-          await access(parent, constants.W_OK | constants.X_OK);
+          await mayWriteLibrary(base, constants.W_OK | constants.X_OK);
+          await mayWriteLibrary(parent, constants.W_OK | constants.X_OK);
         });
         const idle = await bodyIdle.limit();
         const limit = Number(await state.getTyped('uploads.maxConcurrent'));
@@ -619,7 +630,9 @@ export async function createLibraryUpload(options: {
         failure = uploadFailure(error, signal);
       } finally {
         try {
-          if (root && part) await removeUploadPart(root, part);
+          if (root && part && !ownedSignal.aborted) {
+            await removeUploadPart(root, part);
+          }
         } catch (error) {
           const cleanup = cleanupFailure(error, input.libraryId, 'upload');
           failure ??= cleanup;
@@ -674,14 +687,7 @@ export async function createLibraryUpload(options: {
     cancel() {
       void operations.close();
     },
-    async close() {
-      await operations.close();
-      for (const library of await libraries.listForWriting()) {
-        roots.set(library.path, library.id);
-      }
-      for (const [root, library] of roots) {
-        await collectParts(root, library, 'close');
-      }
-    },
+    /** The next start takes away what an upload had begun. */
+    close: () => operations.close(),
   };
 }

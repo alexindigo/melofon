@@ -4,6 +4,7 @@
 import { encodeHex } from '@std/encoding/hex';
 import { createAnnotation } from '../../src/annotation.ts';
 import { createLibraries } from '../../src/libraries.ts';
+import { setLibraries } from '../../src/library-files.ts';
 import { createListens } from '../../src/listens.ts';
 import { createMedia } from '../../src/media.ts';
 import { createPlaylists } from '../../src/playlists.ts';
@@ -69,10 +70,25 @@ export function engineFor(store: Store, options: Partial<Engine> = {}) {
     folders: (_root, work) => work(),
     ...options,
   });
+  /** As the start of the server does it. Tests have several stores. */
+  const know = async () =>
+    setLibraries(await store.catalog.forWriting.listLibraries());
+  const known =
+    <A extends unknown[], R>(work: (...args: A) => Promise<R>) =>
+    async (...args: A) => {
+      await know();
+      return await work(...args);
+    };
   return {
     ...engine,
+    next: known(engine.next),
+    settle: known(engine.settle),
+    addUndo: known(engine.addUndo),
+    announce: known(engine.announce),
+    saveAfterInterrupted: known(engine.saveAfterInterrupted),
     /** Moves what waits, up to this one, and tells how it ended. */
     async move(id: string, signal?: AbortSignal) {
+      await know();
       for (;;) {
         const moved = await engine.next(signal);
         if (!moved || moved.id === id) break;

@@ -84,6 +84,14 @@ import {
 } from './releases.ts';
 import type { State } from './state.ts';
 import {
+  closeLibraryInput,
+  endAtLibraryStop,
+  inLibraryLanes,
+  libraryCall,
+  type LibraryFile,
+  type LibraryFiles,
+} from './library-files.ts';
+import {
   createHlsCache,
   fitVideoDimensions,
   HLS_MAX_DIMENSION,
@@ -108,6 +116,28 @@ import {
   renderCaptions,
   TEXT_SUBTITLES,
 } from './video.ts';
+
+/** `sound`: somebody listens or watches, as opposed to one who only looks at the
+ * file. The audio library reads on a thread of its own for each open input,
+ * `av-reader`, which is none of the 32: 40 streams whose reads hang leave the
+ * database all of them. But it waits for that thread on one of the 32 when it
+ * closes, and seeks there. So both need places, too. */
+function openMedia(
+  path: string,
+  sound: boolean,
+  options?: Parameters<typeof Demuxer.open>[1],
+  files?: LibraryFiles,
+): Promise<Demuxer> {
+  const call = { signal: options?.signal, sound };
+  const run = files?.call ?? libraryCall;
+  return run(path, async () => {
+    const input = await Demuxer.open(path, options);
+    inLibraryLanes(input.getFormatContext(), path, ['seekFrame'], call, run);
+    const close = input.close.bind(input);
+    input.close = () => closeLibraryInput(path, close, { sound });
+    return input;
+  }, call);
+}
 
 const ffmpegLevel = FFmpegLog.getLevel();
 const ffmpegMarkers = new Map<string, () => void>();
@@ -263,15 +293,18 @@ export interface PcmOptions {
   startFrame?: bigint;
 }
 
+/** Whether somebody waits to hear or see the file. Without it, nobody does. */
+export type MediaUse = { sound: boolean };
+
 export interface Media {
   /** Stop HLS intake and cancel/join its background encoding and cleanup. */
   close(): Promise<void>;
   /** afp/1: compressed audio packets only, excluding tags and container data.
    * Throws on I/O/demux failure. No audio or packets yields a null fingerprint.
    * pcmMd5 is FLAC's nonzero STREAMINFO checksum, never a decoded-audio hash. */
-  fingerprint(path: string): Promise<AudioFingerprint>;
+  fingerprint(file: string | LibraryFile): Promise<AudioFingerprint>;
   /** Never throws: unreadable/unsupported media probes as all-null/false. */
-  probe(path: string): Promise<Probe>;
+  probe(path: string, use?: MediaUse): Promise<Probe>;
   /** Inspect a retained prefix with a known logical response size. Seeking is
    * confined to the prefix; no native file/network subopens are permitted. */
   probeInputDuration(
@@ -286,7 +319,10 @@ export interface Media {
     format: 'srt' | 'vtt',
   ): Promise<string | null>;
   /** Actual selected audio stream facts, separate from the legacy probe shape. */
-  describeAudio(path: string): Promise<AudioDetails | null>;
+  describeAudio(
+    path: string,
+    use?: MediaUse,
+  ): Promise<AudioDetails | null>;
   /** Only installed, usable encoders; shared by negotiation and execution. */
   audioProfiles(): Promise<AudioProfile[]>;
   /** Audio track of `path` re-encoded to `format`, STREAMED: the muxer write
@@ -703,7 +739,7 @@ async function progressiveAudioSurvives(
   filterExpression: string,
   signal: AbortSignal,
 ): Promise<boolean> {
-  await using input = await Demuxer.open(path, { signal });
+  await using input = await openMedia(path, true, { signal });
   const video = movingVideoStream(input.streams);
   const audio = input.audio();
   if (!video || !audio) return false;
@@ -1389,7 +1425,7 @@ async function probeDimensions(
 ): Promise<HlsDimensions | null> {
   using _heartbeat = acquireHeartbeat();
   try {
-    await using input = await Demuxer.open(path, {
+    await using input = await openMedia(path, false, {
       signal,
       // Dimensions may need initial stream data, but never duration seeking.
       options: { skip_estimate_duration_from_pts: true },
@@ -1413,7 +1449,7 @@ async function probeTiming(
 ): Promise<HlsTimingFacts> {
   using _heartbeat = acquireHeartbeat();
   try {
-    await using input = await Demuxer.open(path, { signal });
+    await using input = await openMedia(path, false, { signal });
     const video = movingVideoStream(input.streams);
     if (!video) return {};
     return {
@@ -1512,7 +1548,7 @@ export function createMedia(
     using _heartbeat = acquireHeartbeat();
     try {
       signal.throwIfAborted();
-      await using input = await Demuxer.open(path, { signal });
+      await using input = await openMedia(path, true, { signal });
       const video = movingVideoStream(input.streams);
       const audio = options.audioTrack === undefined
         ? input.audio()
@@ -1692,7 +1728,7 @@ export function createMedia(
     }
   }
 
-  return {
+  const media: Media = {
     ...hls,
     hlsSegmentSignal,
     async probeInputDuration(bytes, size, signal) {
@@ -1904,7 +1940,7 @@ export function createMedia(
     async captions(path, index, format) {
       using _heartbeat = acquireHeartbeat();
       try {
-        await using input = await Demuxer.open(path);
+        await using input = await openMedia(path, false);
         const stream = input.streams.find((s) => s.index === index);
         if (!stream || stream.codecpar.codecType !== AVMEDIA_TYPE_SUBTITLE) {
           return null;
@@ -1945,10 +1981,10 @@ export function createMedia(
         return null;
       }
     },
-    async describeAudio(path) {
+    async describeAudio(path, { sound } = { sound: false }) {
       using _heartbeat = acquireHeartbeat();
       try {
-        await using input = await Demuxer.open(path);
+        await using input = await openMedia(path, sound);
         const audio = input.audio();
         if (!audio) return null;
         const p = audio.codecpar;
@@ -2004,9 +2040,12 @@ export function createMedia(
       return profiles;
     },
 
-    async fingerprint(path) {
+    async fingerprint(file) {
       using _heartbeat = acquireHeartbeat();
-      const input = await Demuxer.open(path);
+      const { path, files } = typeof file === 'string'
+        ? { path: file, files: undefined }
+        : file;
+      const input = await openMedia(path, false, undefined, files);
       try {
         const audio = input.audio(0);
         if (audio === undefined) return { fingerprint: null, pcmMd5: null };
@@ -2056,11 +2095,11 @@ export function createMedia(
       }
     },
 
-    async probe(path) {
+    async probe(path, { sound } = { sound: false }) {
       using _heartbeat = acquireHeartbeat();
       let input;
       try {
-        input = await Demuxer.open(path);
+        input = await openMedia(path, sound);
       } catch {
         return EMPTY; // not a media file FFmpeg recognizes
       }
@@ -2128,7 +2167,7 @@ export function createMedia(
       let encoder: Encoder;
       let trimStart = 0;
       try {
-        input = await Demuxer.open(path, { signal: opts.signal });
+        input = await openMedia(path, true, { signal: opts.signal });
         const audio = input.audio();
         if (audio === undefined) {
           await input.close();
@@ -2331,7 +2370,7 @@ export function createMedia(
       async function run() {
         using _heartbeat = acquireHeartbeat();
         signal.throwIfAborted();
-        await using input = await Demuxer.open(path, { signal });
+        await using input = await openMedia(path, true, { signal });
         const video = movingVideoStream(input.streams);
         if (!video) return;
         const dimensions = videoStreamDimensions(
@@ -2495,7 +2534,7 @@ export function createMedia(
       if (opts.signal?.aborted) onAbort();
       const open = async () => {
         signal.throwIfAborted();
-        const input = await Demuxer.open(path, { signal });
+        const input = await openMedia(path, true, { signal });
         releases.add('input', () => input.close(), 2);
         signal.throwIfAborted();
         return input;
@@ -2582,4 +2621,10 @@ export function createMedia(
       }
     },
   };
+  return endAtLibraryStop(media, [
+    'fingerprint',
+    'probe',
+    'describeAudio',
+    'captions',
+  ]);
 }

@@ -13,7 +13,6 @@ import {
   isRefusal,
   labelsAside,
   libraryTrials,
-  look,
   makeFolders,
   mayRemove,
   movingFolder,
@@ -24,13 +23,21 @@ import {
   twinOf,
 } from './file-names.ts';
 import { isArtistFile, isCoverFile } from './images.ts';
-import { inLibrary, PathOutsideLibraryError } from './libraries.ts';
+import {
+  type LibraryFile,
+  type LibraryFiles,
+  LibraryGoneError,
+  lifeOf,
+  unlessEnded,
+  withFiles,
+} from './library-files.ts';
+import { LibrarySourcesChanged } from './library-errors.ts';
 import { type Log, scopedLog } from './logging.ts';
-import { lyricsSidecars } from './lyrics.ts';
+import { sidecarsAmong } from './lyrics.ts';
 import type { Media } from './media.ts';
 import { pathKey } from './naming.ts';
 import { isClosing, isStop } from './operations.ts';
-import type { KnownFile } from './store/catalog.ts';
+import type { KnownFile, LibraryRow } from './store/catalog.ts';
 import type { Store } from './store/index.ts';
 import {
   type MovedFile,
@@ -52,6 +59,9 @@ class Blocked extends Error {
     super(`${code}: ${path}`);
   }
 }
+
+/** Somebody has asked anew since, or another attempt has ended this. */
+class Replaced extends Error {}
 
 /** A save into files of a library. */
 export interface LibrarySave {
@@ -82,9 +92,10 @@ type Checked =
   | { problem: RelocationProblem }
   | 'nothing to move';
 
-/** How an attempt came out. `cancelled`: somebody took it back before it began.
+/** How an attempt came out. `cancelled`: somebody took it back before it began,
+ * or has asked anew. `interrupted`: its library has another folder now.
  * `unknown`: not even that it failed can be said. */
-type Outcome = Relocation | 'cancelled' | 'unknown';
+type Outcome = Relocation | 'cancelled' | 'interrupted' | 'unknown';
 
 /** Something in the way is only met with all names in order. Any other failure
  * can have come between two names of a file. */
@@ -113,11 +124,18 @@ function relativeFolders(root: string, paths: readonly string[]): string[] {
 
 export function createRelocations(options: {
   store: Pick<Store, 'catalog' | 'relocations'>;
-  media: Pick<Media, 'fingerprint'>;
+  media: {
+    fingerprint(file: LibraryFile): ReturnType<Media['fingerprint']>;
+  };
   /** Everything that changes files of the library, one at a time. */
   writes: Turn;
-  /** Making and removing folders, shared with uploads, by library folder. */
-  folders: <T>(root: string, work: () => Promise<T>) => Promise<T>;
+  /** Making and removing folders, shared with uploads, by library folder. The
+   * signal ends the wait for it. */
+  folders: <T>(
+    root: string,
+    work: () => Promise<T>,
+    signal?: AbortSignal,
+  ) => Promise<T>;
   /** Files arrived in or left these folders of a library. */
   moved?: (libraryId: string, folders: string[]) => Promise<void>;
   /** These interrupted moves have come to an end. */
@@ -126,11 +144,12 @@ export function createRelocations(options: {
    * another suggestion now; otherwise what has to go along by now. */
   current?: (
     relocation: Relocation,
+    files: LibraryFiles,
   ) => Promise<'changed' | Omit<MovedFile, 'side'>[]>;
   log?: Log;
   step?: (step: RelocationStep) => Promise<void>;
   /** Keeps a folder's entries through a power failure. */
-  sync?: (folder: string) => Promise<void>;
+  sync?: (files: LibraryFiles, folder: string) => Promise<void>;
   /** What the file system and this process can do, found out by trying. */
   trials?: Partial<typeof libraryTrials>;
 }) {
@@ -141,18 +160,20 @@ export function createRelocations(options: {
   const step = options.step ?? (() => Promise.resolve());
 
   const libraries = store.catalog.forWriting.listLibraries;
-  async function libraryRoot(id: string): Promise<string | null> {
-    return (await libraries()).find((row) => row.id === id)?.path ?? null;
-  }
+  const libraryOf = async (id: string) =>
+    (await libraries()).find((row) => row.id === id);
 
   /** A disk that is not mounted leaves an empty folder behind. What has begun
    * here left its own folder, and its files have one of their names. */
-  async function isHere({ state, files }: Relocation, root: string) {
-    if (!(await look(root).catch(() => null))?.isDirectory) return false;
-    if (state === 'waiting' || await hasMovingFolder(root)) return true;
-    for (const file of files) {
+  async function isHere(relocation: Relocation, files: LibraryFiles) {
+    const isThere = (path: string) => files.look(path).catch(unlessEnded);
+    if (!(await isThere(files.root))?.isDirectory) return false;
+    if (relocation.state === 'waiting' || await hasMovingFolder(files)) {
+      return true;
+    }
+    for (const file of relocation.files) {
       for (const path of [file.old, file.new]) {
-        if (await look(join(root, path)).catch(() => null)) return true;
+        if (await isThere(join(files.root, path))) return true;
       }
     }
     return false;
@@ -162,22 +183,18 @@ export function createRelocations(options: {
   const pendingFiles = ({ files, target }: Relocation) =>
     files.filter(({ side }) => side !== target);
 
-  async function checkSource(root: string, file: MovedFile) {
-    const path = join(root, file[file.side]);
-    const info = await look(path);
+  async function checkSource(files: LibraryFiles, file: MovedFile) {
+    const path = join(files.root, file[file.side]);
+    const info = await files.look(path);
     if (!info) {
       // Lyrics or a picture may have been deleted. Then nothing moves.
       if (file.kind !== 'song') return null;
       throw new Blocked('file_missing', file[file.side]);
     }
-    if (!info.isFile) throw new Blocked('file_changed', file[file.side]);
-    try {
-      await inLibrary(path, root);
-    } catch (error) {
-      if (!(error instanceof PathOutsideLibraryError)) throw error;
+    if (!info.isFile || !await files.inside(path)) {
       throw new Blocked('file_changed', file[file.side]);
     }
-    if (!mayRemove(await Deno.lstat(dirname(path)), info)) {
+    if (!mayRemove(await files.facts(dirname(path)), info)) {
       throw new Blocked('library_read_only', file[file.side]);
     }
     return info;
@@ -186,7 +203,7 @@ export function createRelocations(options: {
   /** Unchanged by the same signs as for a scan. A save changes the file, and no
    * scan may have seen it since: then its sound tells that it is this song. */
   async function isKnownSong(
-    path: string,
+    file: LibraryFile,
     info: Deno.FileInfo,
     songId: string | null,
     known?: KnownFile,
@@ -197,20 +214,24 @@ export function createRelocations(options: {
       known!.size === info.size && known!.mtimeMs === info.mtime?.getTime()
     ) return true;
     if (known!.fingerprint === null) return false;
-    const now = await options.media.fingerprint(path).catch(() => null);
+    const now = await file.files.during(() => options.media.fingerprint(file))
+      .catch(unlessEnded);
     return now?.fingerprint === known!.fingerprint;
   }
 
   /** Nothing has this name, nor one that some systems take for the same. */
-  async function checkFree(root: string, path: string) {
-    if (await look(join(root, path))) throw new Blocked('file_exists', path);
+  async function checkFree(files: LibraryFiles, path: string) {
+    const { root } = files;
+    if (await files.look(join(root, path))) {
+      throw new Blocked('file_exists', path);
+    }
     for (const place of [...relativeFolders(root, [path]), path]) {
-      const here = await look(join(root, place));
+      const here = await files.look(join(root, place));
       if (here) {
         if (!here.isDirectory) throw new Blocked('file_exists', place);
         continue;
       }
-      const twin = await twinOf(join(root, place), pathKey);
+      const twin = await twinOf(files, join(root, place), pathKey);
       if (twin) {
         throw new Blocked('file_exists', join(dirname(place), twin));
       }
@@ -218,26 +239,27 @@ export function createRelocations(options: {
     }
   }
 
-  async function folderAccess(root: string, path: string) {
-    return accessOf(await Deno.lstat(join(root, path)));
+  async function folderAccess(files: LibraryFiles, path: string) {
+    return accessOf(await files.facts(join(files.root, path)));
   }
 
   /** Which folders the wanted side lacks, and which ones it leaves. A new one
    * is like the folder the songs come from, one that comes back like it was. */
   async function planFolders(
-    root: string,
+    files: LibraryFiles,
     relocation: Relocation,
-    files: readonly MovedFile[],
+    moving: readonly MovedFile[],
   ): Promise<MovedFolders> {
+    const { root } = files;
     const { target, folders: known } = relocation;
-    const from = files.map((file) => file[file.side]);
-    const model = await folderAccess(root, dirname(from[0]));
+    const from = moving.map((file) => file[file.side]);
+    const model = await folderAccess(files, dirname(from[0]));
     const former = new Map(
       known[target].map(({ path, access }) => [path, access]),
     );
     const missing: MovedFolder[] = [];
-    for (const path of relativeFolders(root, files.map((f) => f[target]))) {
-      if (await look(join(root, path))) continue;
+    for (const path of relativeFolders(root, moving.map((f) => f[target]))) {
+      if (await files.look(join(root, path))) continue;
       missing.push({ path, access: former.get(path) ?? model });
     }
     const left: MovedFolder[] = [];
@@ -247,7 +269,7 @@ export function createRelocations(options: {
       : null;
     for (const path of relativeFolders(root, from)) {
       if (made && !made.has(path)) continue;
-      left.push({ path, access: await folderAccess(root, path) });
+      left.push({ path, access: await folderAccess(files, path) });
     }
     return target === 'new'
       ? { new: missing, old: left }
@@ -256,7 +278,7 @@ export function createRelocations(options: {
 
   /** The first folder whose owner, group or permissions can't be given. */
   async function refusedAccess(
-    root: string,
+    files: LibraryFiles,
     folders: readonly MovedFolder[],
   ): Promise<RelocationProblem | null> {
     const tried = new Set<string>();
@@ -264,7 +286,7 @@ export function createRelocations(options: {
       const key = JSON.stringify(access);
       if (tried.has(key)) continue;
       tried.add(key);
-      const code = await trials.accessProblem(root, access);
+      const code = await trials.accessProblem(files, access);
       if (code) return trialProblem(code, path);
     }
     return null;
@@ -272,31 +294,35 @@ export function createRelocations(options: {
 
   /** Everything that can be known is found out before the first file moves, by
    * trying it where nobody sees it. */
-  async function check(relocation: Relocation, root: string): Promise<Checked> {
+  async function check(
+    relocation: Relocation,
+    files: LibraryFiles,
+  ): Promise<Checked> {
+    const { root } = files;
     const { libraryId, target, otherAccess } = relocation;
     const problem = (code: RelocationProblemCode, path: string | null) => ({
       problem: { code, path },
     });
     try {
-      if (!(await look(root))?.isDirectory) {
+      if (!(await files.look(root))?.isDirectory) {
         return problem('library_unavailable', null);
       }
-      if (!await trials.writable(root)) {
+      if (!await trials.writable(files, root)) {
         return problem('library_read_only', null);
       }
-      const files: MovedFile[] = [];
+      const moving: MovedFile[] = [];
       const known = await store.catalog.songsAt(
         libraryId,
         relocation.files.flatMap((file) => [file.old, file.new]),
       );
       const places = new Set<string>();
       for (const file of pendingFiles(relocation)) {
-        const info = await checkSource(root, file);
+        const info = await checkSource(files, file);
         if (!info) continue;
         const place = file[file.side];
         if (
           file.kind === 'song' && !await isKnownSong(
-            join(root, place),
+            { files, path: join(root, place) },
             info,
             file.songId,
             known.get(place),
@@ -307,38 +333,38 @@ export function createRelocations(options: {
           return problem('file_exists', wanted);
         }
         places.add(pathKey(wanted));
-        await checkFree(root, wanted);
-        files.push(file);
+        await checkFree(files, wanted);
+        moving.push(file);
       }
-      if (!files.length) return 'nothing to move';
+      if (!moving.length) return 'nothing to move';
       const existing = async (path: string) => {
         let at = dirname(path);
-        while (!await look(join(root, at))) at = dirname(at);
+        while (!await files.look(join(root, at))) at = dirname(at);
         return at;
       };
       const used = new Set<string>();
-      for (const file of files) {
+      for (const file of moving) {
         used.add(dirname(file[file.side]));
         used.add(await existing(file[target]));
       }
-      const device = (await Deno.lstat(root)).dev;
+      const device = (await files.facts(root)).dev;
       for (const folder of used) {
         const path = join(root, folder);
-        if (!await trials.writable(path)) {
+        if (!await trials.writable(files, path)) {
           return problem('library_read_only', folder);
         }
-        if ((await Deno.lstat(path)).dev !== device) {
+        if ((await files.facts(path)).dev !== device) {
           return problem('links_unsupported', folder);
         }
       }
-      for (const file of files) {
+      for (const file of moving) {
         const path = file[file.side];
-        const code = await trials.linkProblem(root, join(root, path));
+        const code = await trials.linkProblem(files, join(root, path));
         if (code) return { problem: trialProblem(code, path) };
       }
-      const folders = await planFolders(root, relocation, files);
+      const folders = await planFolders(files, relocation, moving);
       if (!otherAccess) {
-        const refused = await refusedAccess(root, folders[target]);
+        const refused = await refusedAccess(files, folders[target]);
         if (refused) return { problem: refused };
       }
       return { folders };
@@ -357,26 +383,27 @@ export function createRelocations(options: {
   async function giveName(
     relocation: Relocation,
     position: number,
-    root: string,
+    files: LibraryFiles,
     safe: Set<string>,
     known: ReadonlyMap<string, KnownFile> | null,
   ): Promise<boolean> {
+    const { root } = files;
     const { id, target, folders } = relocation;
     const file = relocation.files[position];
     const from = join(root, file[file.side]);
     const to = join(root, file[target]);
     for (;;) {
-      if (!await look(from)) return false;
+      if (!await files.look(from)) return false;
       // Together, so that nobody takes the empty folder away in between.
       const added = await options.folders(root, async () => {
-        const made = await makeFolders(root, folders[target]);
+        const made = await makeFolders(files, folders[target]);
         if (made.length) await step('folders made');
         for (const folder of made) safe.delete(folder);
-        return await addName(from, to);
-      });
+        return await addName(files, from, to);
+      }, files.signal);
       if (added === 'taken') throw new Blocked('file_exists', file[target]);
       if (added === 'changed') {
-        const now = await look(from);
+        const now = await files.look(from);
         if (now && !now.isFile) {
           throw new Blocked('file_changed', file[file.side]);
         }
@@ -385,11 +412,12 @@ export function createRelocations(options: {
       if (known && file.kind === 'song') {
         // Another program can have put another song there since the check. The
         // new name stays with this one, so it is the one to look at.
-        const info = await look(to);
+        const info = await files.look(to);
         if (!info) continue;
         const place = file[file.side];
-        if (!await isKnownSong(to, info, file.songId, known.get(place))) {
-          await removeName(root, to, from, label(id, position));
+        const named = { files, path: to };
+        if (!await isKnownSong(named, info, file.songId, known.get(place))) {
+          await removeName(files, to, from, label(id, position));
           throw new Blocked('file_changed', place);
         }
       }
@@ -397,37 +425,45 @@ export function createRelocations(options: {
       // these folders, and nobody knows whether they are on disk.
       for (const folder of [root, ...foldersOf(root, to)]) {
         if (safe.has(folder)) continue;
-        await sync(folder);
+        await sync(files, folder);
         safe.add(folder);
       }
-      await sync(dirname(to));
+      await sync(files, dirname(to));
       await step('named');
-      await store.relocations.fileMoved(id, position, root);
+      if (!await store.relocations.fileMoved(relocation, position, root)) {
+        throw new Replaced();
+      }
       await step('recorded');
       return true;
     }
   }
 
   async function takeName(
-    { id, files, target }: Relocation,
+    { id, files: moved, target }: Relocation,
     position: number,
-    root: string,
+    files: LibraryFiles,
   ) {
-    const path = join(root, files[position][otherSide(target)]);
-    const keep = join(root, files[position][target]);
+    const path = join(files.root, moved[position][otherSide(target)]);
+    const keep = join(files.root, moved[position][target]);
     const steps = { aside: () => step('aside') };
-    const back = await removeName(root, path, keep, label(id, position), steps);
+    const back = await removeName(
+      files,
+      path,
+      keep,
+      label(id, position),
+      steps,
+    );
     if (back) log.event('file_put_back', { path: back });
     await step('removed');
   }
 
   /** After a stop a file can have two names. The recorded one stays, and this
    * attempt starts like the first. */
-  async function tidyNames(relocation: Relocation, root: string) {
-    const places = twoNames(relocation, root);
-    const back = await clearLeftAside(root, places);
+  async function tidyNames(relocation: Relocation, files: LibraryFiles) {
+    const places = twoNames(relocation, files.root);
+    const back = await clearLeftAside(files, places);
     for (const [label, { path, keep }] of places) {
-      const placed = await removeName(root, path, keep, label);
+      const placed = await removeName(files, path, keep, label);
       if (placed) back.push(placed);
     }
     for (const path of back) log.event('file_put_back', { path });
@@ -443,51 +479,61 @@ export function createRelocations(options: {
 
   /** After a power failure a name can be aside again although its move was
    * done. Nobody else would ever look there. */
-  async function clearFinished() {
-    for (const { id: libraryId, path: root } of await libraries()) {
-      try {
-        const labels = await labelsAside(root);
-        if (!labels.length || !await trials.writable(root)) continue;
-        const back: string[] = [];
-        for (const id of new Set(labels.map((name) => name.split('~')[0]))) {
-          const relocation = await store.relocations.get(id);
-          if (
-            relocation?.state !== 'done' || relocation.libraryId !== libraryId
-          ) continue;
-          back.push(...await clearLeftAside(root, twoNames(relocation, root)));
-        }
-        await sync(await movingFolder(root));
-        for (const path of back) {
-          await sync(dirname(path));
-          log.event('file_put_back', { path });
-        }
-      } catch (error) {
-        log.event('relocation_failed', { library: libraryId, error });
+  const clearIn = async (library: LibraryRow) =>
+    await withFiles(lifeOf(library), async (files) => {
+      const { root } = files;
+      const labels = await labelsAside(files);
+      if (!labels.length || !await trials.writable(files, root)) return;
+      const back: string[] = [];
+      for (const id of new Set(labels.map((name) => name.split('~')[0]))) {
+        const relocation = await store.relocations.get(id);
+        if (
+          relocation?.state !== 'done' || relocation.libraryId !== library.id
+        ) continue;
+        back.push(...await clearLeftAside(files, twoNames(relocation, root)));
       }
+      await sync(files, await movingFolder(files));
+      for (const path of back) {
+        await sync(files, dirname(path));
+        log.event('file_put_back', { path });
+      }
+    });
+
+  async function clearFinished() {
+    for (const library of await libraries()) {
+      await clearIn(library).catch((error) => {
+        // The next scan looks into the folder that it has now.
+        if (error instanceof LibraryGoneError) return;
+        if (isStop(error)) throw error;
+        log.event('relocation_failed', { library: library.id, error });
+      });
     }
   }
 
   /** Names went, others came. All of that is on disk before anybody calls the
    * move done, since nobody looks at a finished one again. */
-  async function syncPlaces({ files }: Relocation, root: string) {
+  async function syncPlaces(relocation: Relocation, files: LibraryFiles) {
+    const { root } = files;
+    const names = relocation.files.flatMap((file) => [file.old, file.new]);
     const places = [
       root,
-      ...relativeFolders(root, files.flatMap((file) => [file.old, file.new]))
-        .map((folder) => join(root, folder)),
-      await movingFolder(root),
+      ...relativeFolders(root, names).map((folder) => join(root, folder)),
+      await movingFolder(files),
     ];
-    for (const folder of places) if (await look(folder)) await sync(folder);
+    for (const folder of places) {
+      if (await files.look(folder)) await sync(files, folder);
+    }
   }
 
   /** Brings all files to the target. Repeating it does no harm. */
   async function bringFiles(
     relocation: Relocation,
-    root: string,
+    files: LibraryFiles,
     signal?: AbortSignal,
   ) {
-    const { libraryId, target, wanted, files, folders } = relocation;
+    const { libraryId, target, wanted, folders } = relocation;
     const safe = new Set<string>();
-    await tidyNames(relocation, root);
+    await tidyNames(relocation, files);
     // On the way back all files go along, so that the album is in one place.
     const known = target === wanted
       ? await store.catalog.songsAt(
@@ -495,19 +541,21 @@ export function createRelocations(options: {
         pendingFiles(relocation).map((file) => file[file.side]),
       )
       : null;
-    for (const [position, file] of files.entries()) {
+    for (const [position, file] of relocation.files.entries()) {
       signal?.throwIfAborted();
       if (file.side === target) continue;
-      if (await giveName(relocation, position, root, safe, known)) {
-        await takeName(relocation, position, root);
+      if (!await store.relocations.isUnderWay(relocation)) throw new Replaced();
+      if (await giveName(relocation, position, files, safe, known)) {
+        await takeName(relocation, position, files);
       }
     }
     await options.folders(
-      root,
-      () => removeEmptyFolders(root, folders[otherSide(target)]),
+      files.root,
+      () => removeEmptyFolders(files, folders[otherSide(target)]),
+      files.signal,
     );
     await step('folders removed');
-    await syncPlaces(relocation, root);
+    await syncPlaces(relocation, files);
   }
 
   function problemOf(error: unknown): RelocationProblem {
@@ -534,21 +582,46 @@ export function createRelocations(options: {
   async function run(
     asked: Relocation,
     signal?: AbortSignal,
+  ): Promise<Outcome> {
+    signal?.throwIfAborted();
+    try {
+      const library = await libraryOf(asked.libraryId);
+      if (library) {
+        return await withFiles(
+          lifeOf(library),
+          // An earlier life may have gone on with it until now.
+          async (files) => {
+            const now = await store.relocations.get(asked.id);
+            if (now?.request !== asked.request || now.state === 'done') {
+              throw new Replaced();
+            }
+            return await runWith(files, now, signal);
+          },
+        );
+      }
+    } catch (error) {
+      if (error instanceof Replaced) return 'cancelled';
+      if (!(error instanceof LibraryGoneError)) throw error;
+      // It goes on in the other folder, as after a kill.
+      if (await libraryOf(asked.libraryId)) return 'interrupted';
+    }
+    // Somebody removed the library. Its files are nobody's business any more.
+    const problem = { code: 'library_unavailable', path: null } as const;
+    return await end(asked, otherSide(asked.wanted), problem);
+  }
+
+  async function runWith(
+    files: LibraryFiles,
+    asked: Relocation,
+    signal?: AbortSignal,
   ): Promise<Relocation | 'cancelled'> {
     const { id } = asked;
     let relocation: Relocation | null = asked;
-    signal?.throwIfAborted();
-    const root = await libraryRoot(relocation.libraryId);
-    if (root === null) {
-      // Somebody removed the library. Its files are nobody's business any more.
-      const problem = { code: 'library_unavailable', path: null } as const;
-      return await end(asked, otherSide(relocation.wanted), problem);
-    }
-    const available = await isHere(relocation, root);
+    const available = await isHere(relocation, files);
     if (
       relocation.state === 'waiting' && relocation.wanted === 'new' && available
     ) {
-      const also = await options.current?.(relocation) ?? [];
+      const also = await options.current?.(relocation, files) ?? [];
       if (also === 'changed') {
         const problem = { code: 'suggestion_changed', path: null } as const;
         return await end(asked, 'old', problem);
@@ -560,7 +633,7 @@ export function createRelocations(options: {
     }
     if (relocation.state === 'waiting') {
       const checked = available
-        ? await check(relocation, root)
+        ? await check(relocation, files)
         : { problem: { code: 'library_unavailable', path: null } as const };
       // A shutdown closes the media, too, and no song is known without it.
       signal?.throwIfAborted();
@@ -581,24 +654,30 @@ export function createRelocations(options: {
     // It has begun, and goes on once its disk is back or can be changed again.
     const code = !available
       ? 'library_unavailable'
-      : await trials.writable(root)
+      : await trials.writable(files, files.root)
       ? null
       : 'library_read_only';
     if (code) {
-      await store.relocations.stopped(id, { code, path: null });
+      await store.relocations.stopped(asked, { code, path: null });
       return (await store.relocations.get(id))!;
     }
-    await clearTrials(root);
+    await clearTrials(files);
     for (let attempt = 0;; attempt++) {
       try {
-        await bringFiles(relocation, root, signal);
-        await store.relocations.finish(
-          asked,
-          relocation.target,
-          relocation.target === relocation.wanted ? null : relocation.problem,
-        );
+        await bringFiles(relocation, files, signal);
+        const { target, wanted, problem } = relocation;
+        const why = target === wanted ? null : problem;
+        if (!await store.relocations.finish(asked, target, why)) {
+          throw new Replaced();
+        }
         break;
       } catch (error) {
+        unlessEnded(error);
+        if (error instanceof Replaced) throw error;
+        // The library has left, and its life ends any moment.
+        if (error instanceof LibrarySourcesChanged) {
+          throw new LibraryGoneError();
+        }
         // The next start goes on from here.
         if (signal?.aborted) {
           throw error instanceof Blocked ? signal.reason : error;
@@ -608,10 +687,11 @@ export function createRelocations(options: {
         }
         const problem = problemOf(error);
         if (attempt) {
-          await store.relocations.stopped(id, problem);
+          await store.relocations.stopped(asked, problem);
           break;
         }
-        relocation = await store.relocations.turnBack(id, problem);
+        relocation = await store.relocations.turnBack(asked, problem);
+        if (!relocation) throw new Replaced();
         await step('turned back');
       }
     }
@@ -620,17 +700,19 @@ export function createRelocations(options: {
 
   /** Lyrics and covers which came to the album after it had moved. */
   async function newCompanions(
-    { files, folders }: Relocation,
-    root: string,
+    { files: moved, folders }: Relocation,
+    files: LibraryFiles,
   ): Promise<Omit<MovedFile, 'side'>[]> {
-    const known = new Set(files.map((file) => file.new));
+    const { root } = files;
+    const known = new Set(moved.map((file) => file.new));
     const found: Omit<MovedFile, 'side'>[] = [];
-    const songs = files.filter(({ kind }) => kind === 'song');
+    const songs = moved.filter(({ kind }) => kind === 'song');
     for (const song of songs) {
       const stem = song.new.slice(0, -extname(song.new).length);
       const former = song.old.slice(0, -extname(song.old).length);
-      if (!await look(join(root, song.new))) continue;
-      for (const path of await lyricsSidecars(join(root, song.new))) {
+      const at = join(root, song.new);
+      if (!await files.look(at)) continue;
+      for (const path of sidecarsAmong(await files.list(dirname(at)), at)) {
         const place = relative(root, path);
         if (known.has(place)) continue;
         found.push({
@@ -645,12 +727,12 @@ export function createRelocations(options: {
     const made = new Set(folders.new.map(({ path }) => path));
     // The artist's picture lies above the album.
     const pictures =
-      files.find(({ kind, old }) =>
+      moved.find(({ kind, old }) =>
         kind === 'picture' && !isArtistFile(basename(old))
       ) ?? songs[0];
     for (const folder of new Set(songs.map((song) => dirname(song.new)))) {
-      if (!made.has(folder) || !await look(join(root, folder))) continue;
-      for await (const entry of Deno.readDir(join(root, folder))) {
+      if (!made.has(folder) || !await files.look(join(root, folder))) continue;
+      for (const entry of await files.list(join(root, folder))) {
         const place = join(folder, entry.name);
         if (!entry.isFile || !isCoverFile(entry.name) || known.has(place)) {
           continue;
@@ -666,26 +748,37 @@ export function createRelocations(options: {
     return found;
   }
 
+  /** Those of these folders which are there. */
+  async function thoseLeft(files: LibraryFiles, folders: Iterable<string>) {
+    const left: string[] = [];
+    for (const folder of folders) {
+      if (await files.look(join(files.root, folder)).catch(unlessEnded)) {
+        left.push(folder === '.' ? '' : folder);
+      }
+    }
+    return left;
+  }
+
   async function announce(
     relocations: readonly Relocation[],
     signal?: AbortSignal,
   ) {
     const byLibrary = Map.groupBy(relocations, (row) => row.libraryId);
     for (const [libraryId, rows] of byLibrary) {
-      const root = await libraryRoot(libraryId);
-      if (root === null) continue;
-      const folders = new Set<string>();
-      for (const { old, new: now } of rows.flatMap(({ files }) => files)) {
-        for (const folder of [dirname(old), dirname(now)]) {
-          if (await look(join(root, folder)).catch(() => null)) {
-            folders.add(folder === '.' ? '' : folder);
-          }
-        }
-      }
-      if (!folders.size) continue;
+      const library = await libraryOf(libraryId);
+      if (!library) continue;
       try {
-        await options.moved?.(libraryId, [...folders]);
+        const places = rows.flatMap(({ files }) => files)
+          .flatMap((file) => [dirname(file.old), dirname(file.new)]);
+        const folders = await withFiles(
+          lifeOf(library),
+          (files) => thoseLeft(files, new Set(places)),
+        );
+        // It waits for a scan, so nothing is lent any more.
+        if (folders.length) await options.moved?.(libraryId, folders);
       } catch (error) {
+        // All of its other folder is scanned.
+        if (error instanceof LibraryGoneError) continue;
         // Who scans closes as well, and the next start scans anyway.
         if (isClosing(error)) {
           signal?.throwIfAborted();
@@ -730,7 +823,9 @@ export function createRelocations(options: {
     if (now.state === 'waiting') {
       return await end(relocation, otherSide(target), problem);
     }
-    if (now.state === 'moving') await store.relocations.stopped(id, problem);
+    if (now.state === 'moving') {
+      await store.relocations.stopped(relocation, problem);
+    }
     return await store.relocations.get(id) ?? 'cancelled';
   }
 
@@ -745,8 +840,9 @@ export function createRelocations(options: {
       if (before?.state !== 'moving') continue;
       const relocation = await finish(before, signal);
       if (relocation === 'cancelled') continue;
-      if (relocation === 'unknown') unclear.push(before);
-      else if (isUnclear(relocation)) unclear.push(relocation);
+      if (relocation === 'unknown' || relocation === 'interrupted') {
+        unclear.push(before);
+      } else if (isUnclear(relocation)) unclear.push(relocation);
       else if (relocation.state === 'done') ended.push(relocation);
     }
     if (ended.length) {
@@ -762,13 +858,18 @@ export function createRelocations(options: {
     /** Remembers that all files should go back. */
     async addUndo(id: string, otherAccess = false): Promise<void> {
       const relocation = await store.relocations.get(id);
-      const root = relocation && await libraryRoot(relocation.libraryId);
       if (!relocation) throw new Error('Unknown relocation');
+      const library = await libraryOf(relocation.libraryId);
       await store.relocations.addReturn(
         id,
         'old',
         otherAccess,
-        root ? await newCompanions(relocation, root) : [],
+        library
+          ? await withFiles(
+            lifeOf(library),
+            (files) => newCompanions(relocation, files),
+          )
+          : [],
       );
     },
     /** Moves the album that has waited longest, after whatever was interrupted,
@@ -786,6 +887,10 @@ export function createRelocations(options: {
         const relocation = await finish(waiting, signal);
         if (relocation === 'cancelled') continue;
         if (relocation === 'unknown') return null;
+        if (relocation === 'interrupted') {
+          unclear.push(waiting);
+          continue;
+        }
         if (relocation.state === 'done') return relocation;
         // It has begun and stays open. Others can go unless its files are
         // between two names.

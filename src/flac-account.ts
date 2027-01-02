@@ -5,6 +5,7 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { rawId3Tag } from './mp3-account.ts';
+import { openLibraryFile } from './library-files.ts';
 
 const PADDING = 1;
 const COMMENTS = 4;
@@ -32,7 +33,7 @@ export async function accountForFlac(
   path: string,
   options: { sound: boolean } = { sound: true },
 ): Promise<FlacAccount> {
-  using file = await Deno.open(path, { read: true });
+  using file = await openLibraryFile(path);
   const { size } = await file.stat();
   let position = 0;
   async function take(length: number) {

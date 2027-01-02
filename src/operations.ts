@@ -1,3 +1,5 @@
+import { LibraryStopped } from './library-files.ts';
+
 /** An operation's identity and cancellation are separate from its settlement. */
 export interface Operation {
   readonly id: symbol;
@@ -8,7 +10,8 @@ export interface Operation {
 
 /** Whether this is the stop itself. Whatever else breaks after it is a failure. */
 export function isStop(error: unknown, signal?: AbortSignal): boolean {
-  return signal?.aborted === true && error === signal.reason;
+  return error instanceof LibraryStopped ||
+    signal?.aborted === true && error === signal.reason;
 }
 
 /** Somebody asked for work after the end. */
@@ -20,6 +23,11 @@ export function isClosing(error: unknown): boolean {
   return error instanceof OperationsClosed ||
     error instanceof DOMException && error.name === 'AbortError';
 }
+
+const closingScopes = new Map<symbol, string>();
+/** The names of all scopes that are closed and still wait for their work. */
+export const closingOperations = () =>
+  [...new Set(closingScopes.values())].sort();
 
 /** Own work at its entry point, before it can suspend. Domain scheduling,
  * failure handling and cancellation policy remain with the owning service. */
@@ -90,9 +98,14 @@ export function createOperationScope(name: string) {
       const completion = Promise.withResolvers<void>();
       closing = completion.promise;
       const admitted = [...pending.values()];
+      const id = Symbol(name);
+      if (admitted.length) closingScopes.set(id, name);
       for (const operation of admitted) operation.abort.abort();
       void Promise.all(admitted.map((operation) => operation.settled)).then(
-        () => completion.resolve(),
+        () => {
+          closingScopes.delete(id);
+          completion.resolve();
+        },
       );
       return closing;
     },

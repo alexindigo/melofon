@@ -88,6 +88,12 @@ import {
   declareTagSettings,
   type TagReader,
 } from './scan-tags.ts';
+import {
+  listFolderNow,
+  openLibraryFile,
+  readLibraryFile,
+  statLibraryFile,
+} from './library-files.ts';
 
 const AUDIO_EXTENSIONS = new Set([
   '.mp3',
@@ -198,9 +204,9 @@ async function* walkMedia(
   signal?.throwIfAborted();
   // Catch only directory acquisition, never a consumer's file processing.
   // Buffer before yielding so partial reads cannot invalidate emitted coverage.
-  const entries: Deno.DirEntry[] = [];
+  let entries: readonly Deno.DirEntry[];
   try {
-    for await (const entry of Deno.readDir(dir)) entries.push(entry);
+    entries = await listFolderNow(dir);
   } catch (error) {
     unreadable(relative(root, dir), error);
     return;
@@ -421,11 +427,14 @@ export async function scanLibrary(
     const root = sources.find((source) => source.id === libraryId)!.path;
     const versions = new Map<string, LocalVersion>();
     for (
-      const path of await acquire(directory, () => listArtistImages(directory))
+      const path of await acquire(
+        directory,
+        () => listArtistImages(directory, listFolderNow),
+      )
     ) {
       const hash = await acquire(
         path,
-        async () => await imageHash(await Deno.readFile(path)),
+        async () => await imageHash(await readLibraryFile(path)),
       );
       versions.set(hash, {
         imageHash: hash,
@@ -489,7 +498,7 @@ export async function scanLibrary(
     // Even a folder scan reports root availability, independently of its target.
     if (targets.some((t) => t.library === source.id && t.path !== '')) {
       try {
-        for await (const _entry of Deno.readDir(root)) { /* exhaust */ }
+        await listFolderNow(root);
       } catch (error) {
         unreadable('', error);
       }
@@ -515,7 +524,7 @@ export async function scanLibrary(
           if (isCoverFile(name)) {
             try {
               coverPictures.set(abs, {
-                imageHash: await imageHash(await Deno.readFile(abs)),
+                imageHash: await imageHash(await readLibraryFile(abs)),
                 imageExt: imageExtension(extOf(abs).slice(1)),
                 libraryId: source.id,
                 origin: rel,
@@ -531,7 +540,7 @@ export async function scanLibrary(
             }
             continue;
           }
-          const info = await Deno.stat(abs).catch(() => null);
+          const info = await statLibraryFile(abs).catch(() => null);
           progress.filesSeen++;
           report('reading');
           const stat: FileStat = {
@@ -553,7 +562,7 @@ export async function scanLibrary(
           }
           const old = oldByPath.get(pathKey(source.id, rel));
           if (scanFileFactsReusable(mode, stat, old)) {
-            using _readable = await Deno.open(abs, { read: true });
+            using _readable = await openLibraryFile(abs);
             const audio = await acquireFingerprint(
               abs,
               source.id,

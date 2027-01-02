@@ -18,6 +18,11 @@ import {
   resizeImage,
 } from './media.ts';
 import { createArtworkCache } from './artwork-cache.ts';
+import {
+  listFolderNow,
+  listFolderToShow,
+  type ListLibraryFolder,
+} from './library-files.ts';
 import type { Podcasts } from './podcasts.ts';
 import {
   type ArtworkImage,
@@ -322,11 +327,16 @@ export function createArtwork(library: Library, options: {
     id: string,
     maxBytes: number,
     reader: ArtworkReader<T>,
+    from: PageCovers | ListLibraryFolder,
     kind?: ArtworkRef['kind'],
-    page?: PageCovers,
     podcasts?: ReadonlyMap<string, string | null>,
   ): Promise<Source<T> | null | 'unknown'> {
     const unreadable = () => reader.uncertain(id);
+    const page = typeof from === 'function' ? undefined : from;
+    const pageOf = (ids: Parameters<Library['pageCovers']>[0]) =>
+      typeof from === 'function'
+        ? library.pageCovers(ids, from, unreadable)
+        : from;
     if (kind === 'radio' || !kind && id.startsWith('radio-')) {
       const station = (await stations([id], maxBytes, reader)).get(id);
       return station
@@ -355,13 +365,12 @@ export function createArtwork(library: Library, options: {
         }
         return song.albumId === null
           ? null
-          : await resolve(song.albumId, maxBytes, reader, 'album');
+          : await resolve(song.albumId, maxBytes, reader, from, 'album');
       }
       if (kind === 'song') return 'unknown';
     }
     // The same facts as for a page, never the album with all its songs.
-    const covers = page ??
-      (asAlbum ? await library.pageCovers({ albums: [id] }, unreadable) : null);
+    const covers = page ?? (asAlbum ? await pageOf({ albums: [id] }) : null);
     const song = covers && asSong ? await covers.getSong(id) : null;
     if (covers && song) {
       const own = await covers.embeddedCover(
@@ -372,7 +381,7 @@ export function createArtwork(library: Library, options: {
       if (own !== null) return { ...own, sourceKind: 'embedded' };
       return song.albumId === null
         ? null
-        : await resolve(song.albumId, maxBytes, reader, 'album', covers);
+        : await resolve(song.albumId, maxBytes, reader, covers, 'album');
     }
     if (covers && asAlbum && await covers.getAlbum(id)) {
       const path = await covers.albumCoverPath(id);
@@ -414,8 +423,7 @@ export function createArtwork(library: Library, options: {
       return candidate && { ...candidate, sourceKind: 'album-candidate' };
     }
     if (!kind || kind === 'artist') {
-      const artists = page ??
-        await library.pageCovers({ artists: [id] }, unreadable);
+      const artists = await pageOf({ artists: [id] });
       const artist = await artists.getArtist(id);
       if (!artist) return 'unknown';
       const photo = await artists.artistPhoto(id, maxBytes, reader.file);
@@ -424,8 +432,8 @@ export function createArtwork(library: Library, options: {
         artist.firstAlbumId,
         maxBytes,
         reader,
-        'album',
         artists,
+        'album',
       );
     }
     return 'unknown';
@@ -471,7 +479,7 @@ export function createArtwork(library: Library, options: {
   ) {
     const images: T[] = [];
     for (const album of albumIds) {
-      const image = await resolve(album, maxBytes, reader, 'album', covers);
+      const image = await resolve(album, maxBytes, reader, covers, 'album');
       if (
         image && image !== 'unknown' && withinPixels(image.facts, maxPixels)
       ) images.push(image);
@@ -523,10 +531,14 @@ export function createArtwork(library: Library, options: {
     username: string | undefined,
     rules: Policy,
     reader: ArtworkReader<Image & DescribedImage>,
+    listFolder: ListLibraryFolder,
   ): Promise<Source<Image & DescribedImage> | null | 'unknown'> {
     const list = (await collages([id], username)).get(id);
     if (!list) return 'unknown';
-    const covers = await library.pageCovers({ albums: list.albumIds });
+    const covers = await library.pageCovers(
+      { albums: list.albumIds },
+      listFolder,
+    );
     return await drawnCollage(list, rules, reader, covers);
   }
 
@@ -541,6 +553,7 @@ export function createArtwork(library: Library, options: {
     ref: string | ArtworkRef,
     opts: Options,
     rules: Policy,
+    listFolder: ListLibraryFolder,
     rely?: (stored: Promise<void>) => void,
   ): Promise<ArtworkSnapshot> {
     const reader = sources.images(rules.maxBytes, undefined, rely);
@@ -550,11 +563,12 @@ export function createArtwork(library: Library, options: {
         : null
       : ref;
     const source = typed?.kind === 'playlist'
-      ? await playlist(typed.id, opts.username, rules, reader)
+      ? await playlist(typed.id, opts.username, rules, reader, listFolder)
       : await resolve(
         typed?.id ?? ref as string,
         rules.maxBytes,
         reader,
+        listFolder,
         typed?.kind,
       );
     if (source === 'unknown') return { kind: 'unknown' };
@@ -613,6 +627,7 @@ export function createArtwork(library: Library, options: {
       ref.id,
       rules.maxBytes,
       sources.descriptions(rules.maxBytes),
+      listFolderToShow,
       ref.kind,
     );
     if (source === 'unknown') return { kind: 'unknown' };
@@ -629,9 +644,10 @@ export function createArtwork(library: Library, options: {
     ids: { songs: string[]; albums: string[]; artists: string[] },
     collageAlbums: readonly string[],
     files: readonly string[],
+    listFolder: ListLibraryFolder,
   ): Promise<PageCovers> {
     const albums = [...new Set([...ids.albums, ...collageAlbums])];
-    const covers = await library.pageCovers({ ...ids, albums });
+    const covers = await library.pageCovers({ ...ids, albums }, listFolder);
     await page.know('embedded-v1', covers.songPaths());
     const photos = await covers.artistPhotoPaths();
     await page.know('image-v1', [...photos.values()].flat());
@@ -716,6 +732,8 @@ export function createArtwork(library: Library, options: {
       { songs: ids('song'), albums: ids('album'), artists: ids('artist') },
       [...lists.values()].flatMap((list) => list.albumIds),
       [...podcasts?.values() ?? []].flatMap((path) => path ?? []),
+      // Whoever acts on the answer needs one which is not older than the question.
+      uncertain ? listFolderNow : listFolderToShow,
     );
     const items = refs.map(({ id }) => followed(id, page, covers));
     async function find(
@@ -733,8 +751,8 @@ export function createArtwork(library: Library, options: {
           id,
           rules.maxBytes,
           reader,
-          kind,
           covers,
+          kind,
           podcasts,
         );
       }
@@ -809,7 +827,7 @@ export function createArtwork(library: Library, options: {
     opts: Options = {},
   ): Promise<ArtworkResult> {
     const rules = await policy();
-    const selected = await snapshot(id, opts, rules);
+    const selected = await snapshot(id, opts, rules, listFolderToShow);
     if (selected.kind === 'unknown') return { kind: 'unknown' };
     if (selected.kind === 'missing') {
       return { kind: 'placeholder', response: placeholder() };
@@ -922,6 +940,7 @@ export function createArtwork(library: Library, options: {
             ...sources.images(maxBytes),
             file: sources.cachedFile(maxBytes),
           },
+          listFolderToShow,
           'song',
         );
       return image && image !== 'unknown' ? image : null;
@@ -936,7 +955,7 @@ export function createArtwork(library: Library, options: {
     },
     placeholder,
     snapshot: async (ref, opts = {}) =>
-      await snapshot(ref, opts, await policy()),
+      await snapshot(ref, opts, await policy(), listFolderToShow),
     describe,
     describePage,
     lastKnown: views.lastKnown,
@@ -960,6 +979,7 @@ export function createArtwork(library: Library, options: {
         ref,
         opts,
         rules,
+        listFolderNow,
         (stored) => relied.push(stored),
       );
       await Promise.all(relied);

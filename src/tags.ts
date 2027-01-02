@@ -3,15 +3,12 @@
 import { type PropertyMap, TagLib } from 'taglib-wasm';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
-import { access } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   type IAudioMetadata,
   type ILyricsTag,
   parseBuffer,
-  parseFile,
 } from 'music-metadata';
 import { createMedia, type Media } from './media.ts';
 import type { TextField, TextTags } from './cleanup-rules.ts';
@@ -61,6 +58,18 @@ import {
 } from './wav-parts.ts';
 import { lostTagReason, TagWriteRefusedError } from './tag-refusal.ts';
 import { brokenTags } from './tag-structure.ts';
+import {
+  chmodLibraryFile,
+  libraryCall,
+  lstatLibraryFile,
+  mayWriteLibrary,
+  openingLibraryCall,
+  openLibraryFile,
+  readLibraryFile,
+  removeLibraryFile,
+  renameLibraryFile,
+} from './library-files.ts';
+import { parseLibraryFile } from './lyrics-metadata.ts';
 
 export interface TagLyrics {
   text: string;
@@ -75,6 +84,8 @@ export interface TagChange {
   restoreText?: TextTagSnapshot;
   /** Persist this job's verified private-copy digest before the atomic swap. */
   beforePublish?: (stagedFileHash: string) => Promise<void>;
+  /** The proposal: the next start finds its private copies by their name. */
+  copiesOf?: string;
 }
 
 export interface TextTagSnapshot {
@@ -123,7 +134,7 @@ export async function tagFileProperties(path: string): Promise<PropertyMap> {
 
 export async function textTagFileHash(path: string): Promise<string> {
   const hash = createHash('sha256');
-  const file = await Deno.open(path, { read: true });
+  const file = await openLibraryFile(path);
   for await (const chunk of file.readable) hash.update(chunk);
   return hash.digest('hex');
 }
@@ -140,11 +151,12 @@ const taglib = () =>
  * on Linux. Byte input keeps those legal filenames literal for every reader
  * and copy editor at this one boundary. */
 async function openTagFile(input: string | Uint8Array) {
-  if (input instanceof Uint8Array) return await (await taglib()).open(input);
+  const library = await taglib();
+  if (input instanceof Uint8Array) return await library.open(input);
   const path = resolve(input);
-  return await (await taglib()).open(
-    path.includes('\\') ? await Deno.readFile(path) : path,
-  );
+  return path.includes('\\')
+    ? await library.open(await readLibraryFile(path))
+    : await openingLibraryCall(path, () => library.open(path));
 }
 
 export const textTagProperties = {
@@ -221,7 +233,7 @@ async function id3View(
   parts: Mp3Parts,
   { legacy = false, front = currentFront(parts) } = {},
 ) {
-  using file = await Deno.open(path, { read: true });
+  using file = await openLibraryFile(path);
   const { start, end } = parts.sound;
   return new Uint8Array(Buffer.concat([
     front,
@@ -288,7 +300,7 @@ async function taggedFlac(path: string): Promise<FlacParts | null> {
 
 /** FLAC with a piece of its sound, as if there were no other tag. */
 async function flacView(path: string, { metadata, frames }: FlacParts) {
-  using file = await Deno.open(path, { read: true });
+  using file = await openLibraryFile(path);
   return new Uint8Array(Buffer.concat([
     metadata,
     await readRange(
@@ -306,7 +318,7 @@ async function textTagsOf(source: string | Uint8Array): Promise<TextTags> {
   // it from absence; other formats also retain empty native values.
   const meta = source instanceof Uint8Array
     ? await parseBuffer(source)
-    : await parseFile(source);
+    : await parseLibraryFile(source);
   const native = Object.values(meta.native).flat();
   const mp3 = file.getFormat() === 'MP3';
   const frames = mp3 ? file.getId3v2Frames() : [];
@@ -676,7 +688,7 @@ const id3TextFrames = (bytes: Uint8Array) =>
 
 /** The leading tags as they are on disk, however many. */
 async function frontTags(path: string): Promise<Uint8Array> {
-  using file = await Deno.open(path, { read: true });
+  using file = await openLibraryFile(path);
   const { size: fileSize } = await file.stat();
   let end = 0;
   while (end + 10 <= fileSize) {
@@ -735,7 +747,7 @@ export function tagFileSignature(s: Deno.FileInfo) {
 
 /** Only inspect the trailer's fixed positions, never search audio for TAG. */
 async function id3v1(path: string): Promise<Uint8Array> {
-  using file = await Deno.open(path, { read: true });
+  using file = await openLibraryFile(path);
   const { size } = await file.stat();
   const tail = new Uint8Array(Math.min(355, size));
   await file.seek(size - tail.length, Deno.SeekMode.Start);
@@ -1223,7 +1235,7 @@ async function editCopy(
       );
     } else file.setLyrics(lyrics.map((entry) => ({ text: entry.text })));
   }
-  await file.saveToFile(path);
+  await libraryCall(path, () => file.saveToFile(path));
 }
 
 function verifyRequested(
@@ -1314,7 +1326,7 @@ function hasUnknownPicture(tag: ApeTag, meta: IAudioMetadata): boolean {
 async function sameSound(a: string, b: string): Promise<boolean> {
   const hash = async (path: string) => {
     const { sound } = await mp3Parts(path);
-    using file = await Deno.open(path, { read: true });
+    using file = await openLibraryFile(path);
     const hash = createHash('sha256');
     for (let at = sound.start; at < sound.end;) {
       const next = Math.min(sound.end, at + 1024 * 1024);
@@ -1438,10 +1450,20 @@ export async function readOrRefuse<T>(
 
 /** A copy of a private copy keeps its name in front, so whoever made the first
  * one finds both after a kill. */
-export function privateCopyPrefix(path: string): string {
+export function privateCopyPrefix(path: string, copiesOf?: string): string {
   const name = basename(path);
-  return name.startsWith('.unify-') ? `${name}.` : '.tags-';
+  if (name.startsWith('.unify-')) return `${name}.`;
+  return copiesOf ? `.tags-${copiesOf}.` : '.tags-';
 }
+const privateCopy = (path: string, { copiesOf }: TagChange) =>
+  libraryCall(
+    path,
+    () =>
+      Deno.makeTempFile({
+        dir: dirname(path),
+        prefix: privateCopyPrefix(path, copiesOf),
+      }),
+  );
 
 /** A replaceable copy editor permits failure injection without bypassing the
  * writer's verification/publication owner. Production always uses TagLib. */
@@ -1461,16 +1483,14 @@ export function createTagWriter(options: {
     change: TagChange,
     signal?: AbortSignal,
   ): Promise<Uint8Array> {
-    const song = await Deno.makeTempFile({
-      dir: dirname(path),
-      prefix: privateCopyPrefix(path),
-    });
+    const song = await privateCopy(path, change);
     try {
-      await Deno.writeFile(song, songFromTag(tag));
+      const made = songFromTag(tag);
+      await openingLibraryCall(song, () => Deno.writeFile(song, made));
       await write(song, change, signal);
       return (await mp3Parts(song)).front;
     } finally {
-      await Deno.remove(song);
+      await removeLibraryFile(song);
     }
   }
 
@@ -1515,8 +1535,9 @@ export function createTagWriter(options: {
     const front = inFront
       ? await savedId3(path, parts.front, inFront, signal)
       : parts.front;
-    await Deno.writeFile(target, await flacView(path, parts));
-    await Deno.chmod(target, 0o600);
+    const view = await flacView(path, parts);
+    await openingLibraryCall(target, () => Deno.writeFile(target, view));
+    await chmodLibraryFile(target, 0o600);
     signal?.throwIfAborted();
     await edit(target, change, meta);
     const { metadata } = (await flacParts(target))!;
@@ -1600,18 +1621,18 @@ export function createTagWriter(options: {
   ): Promise<void> {
     const path = resolve(input);
     signal?.throwIfAborted();
-    const stat = await Deno.lstat(path);
+    const stat = await lstatLibraryFile(path);
     if (!stat.isFile || stat.isSymlink) {
       throw new TagWriteRefusedError(
         'Tag target is not a regular file',
         'not_a_file',
       );
     }
-    await access(path, constants.W_OK);
+    await mayWriteLibrary(path);
     const media = createMedia();
     /** All that a save must keep, as read from one file. */
     async function observe(file: string, knownFormat?: string) {
-      const meta = await parseFile(file);
+      const meta = await parseLibraryFile(file);
       const format = knownFormat ?? await readTextTagFormat(file);
       const parts = format === 'MP3' ? await mp3Parts(file) : undefined;
       const flac = format === 'FLAC' ? await flacParts(file) : undefined;
@@ -1718,10 +1739,7 @@ export function createTagWriter(options: {
     ) {
       throw new Error('Text restoration differs from original values');
     }
-    const temporary = await Deno.makeTempFile({
-      dir: dirname(path),
-      prefix: privateCopyPrefix(path),
-    });
+    const temporary = await privateCopy(path, change);
     /** TagLib edits a small copy: ID3v2 and a piece of the sound. It would copy
      * ID3 into an APE tag, take ID3v1 for missing values and merge or drop some
      * frames, so it sees none of these. The rest is copied byte by byte. */
@@ -1736,11 +1754,9 @@ export function createTagWriter(options: {
         if (aside.length && !sameFrames(whole, rest, aside)) {
           throw new TagWriteRefusedError('A frame was lost', 'unrelated_tag');
         }
-        await Deno.writeFile(
-          target,
-          await id3View(path, parts, { front: rest }),
-        );
-        await Deno.chmod(target, 0o600);
+        const view = await id3View(path, parts, { front: rest });
+        await openingLibraryCall(target, () => Deno.writeFile(target, view));
+        await chmodLibraryFile(target, 0o600);
         signal?.throwIfAborted();
         await edit(target, change, beforeMeta);
         const edited = (await mp3Parts(target)).front;
@@ -1762,8 +1778,8 @@ export function createTagWriter(options: {
       else if (flac) {
         await saveFlac(temporary, path, change, beforeMeta, signal);
       } else {
-        await Deno.copyFile(path, temporary);
-        await Deno.chmod(temporary, 0o600);
+        await openingLibraryCall(path, () => Deno.copyFile(path, temporary));
+        await chmodLibraryFile(temporary, 0o600);
         signal?.throwIfAborted();
         await edit(temporary, change, beforeMeta);
       }
@@ -1824,17 +1840,17 @@ export function createTagWriter(options: {
       signal?.throwIfAborted();
       if (
         !isDeepStrictEqual(
-          tagFileSignature(await Deno.lstat(path)),
+          tagFileSignature(await lstatLibraryFile(path)),
           tagFileSignature(stat),
         ) ||
         await textTagFileHash(path) !== beforeHash
       ) {
         throw new Error('Track changed during tag write');
       }
-      await access(path, constants.W_OK);
-      await Deno.chmod(temporary, stat.mode! & 0o777);
+      await mayWriteLibrary(path);
+      await chmodLibraryFile(temporary, stat.mode! & 0o777);
       {
-        using file = await Deno.open(temporary, { read: true });
+        using file = await openLibraryFile(temporary);
         await file.sync();
       }
       await assertTextValues(path, change.expectedText);
@@ -1842,14 +1858,14 @@ export function createTagWriter(options: {
       if (
         await textTagFileHash(path) !== beforeHash ||
         !isDeepStrictEqual(
-          tagFileSignature(await Deno.lstat(path)),
+          tagFileSignature(await lstatLibraryFile(path)),
           tagFileSignature(stat),
         )
       ) throw new Error('Track changed before tag publication');
       signal?.throwIfAborted();
-      await Deno.rename(temporary, path);
+      await renameLibraryFile(temporary, path);
     } finally {
-      await Deno.remove(temporary).catch((error) => {
+      await removeLibraryFile(temporary).catch((error) => {
         if (!(error instanceof Deno.errors.NotFound)) throw error;
       });
     }

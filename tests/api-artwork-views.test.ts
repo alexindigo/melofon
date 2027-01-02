@@ -108,11 +108,11 @@ async function fixture(withPodcast = false) {
       await scanLibrary(f.store);
       library = createLibrary(f.store);
       const pageCovers = library.pageCovers;
-      library.pageCovers = async (refs) => {
+      library.pageCovers = async (refs, ...rest) => {
         descriptions.push([...(refs.songs ?? [])]);
         descriptionGate?.entered();
         await descriptionGate?.released;
-        return pageCovers(refs);
+        return pageCovers(refs, ...rest);
       };
       const nowPlaying = createNowPlaying(f.store, { state: f.state });
       persistence = createPersistence(f.store);

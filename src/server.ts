@@ -12,6 +12,7 @@ import { createSaveCheck } from './save-check.ts';
 import { createScan } from './scan.ts';
 import { createAuthentication } from './authentication.ts';
 import { createLibraries } from './libraries.ts';
+import { startLibraryCalls, stopLibraryCalls } from './library-files.ts';
 import { createLibraryUpload, createTurns } from './library-upload.ts';
 import { createTidyFiles } from './tidy-files.ts';
 import { createCleanupFiles } from './cleanup-session.ts';
@@ -77,7 +78,8 @@ import { shutdownNativeLogging } from './boots/raop-ffi.ts';
 import { createSetup } from './setup.ts';
 import { acceptsHtml } from './facade.ts';
 import { createWebAssets } from './web-assets.ts';
-import { createTermination, type ScheduleFatalTimeout } from './restart.ts';
+import { closingOperations } from './operations.ts';
+import { createTermination, type ScheduleTimeout } from './restart.ts';
 import type { Log } from './logging.ts';
 import { acquireHeartbeat } from './heartbeat.ts';
 import {
@@ -89,7 +91,8 @@ import {
 interface ServerOptions {
   env?: Record<string, string>;
   exit?: (code: number) => void;
-  scheduleFatalTimeout?: ScheduleFatalTimeout;
+  scheduleFatalTimeout?: ScheduleTimeout;
+  scheduleStopReport?: ScheduleTimeout;
   setupLog?: Log;
   openStore?: typeof openStore;
   /** Test fault boundary, after ownership is registered, before the next await. */
@@ -98,7 +101,7 @@ interface ServerOptions {
 
 export async function startServer(options: ServerOptions = {}) {
   const heartbeat = acquireHeartbeat();
-  let stopped = false;
+  let stopped = false, joiningStart = false;
   const releases = createReleaseSet();
   releases.add('heartbeat', () => heartbeat[Symbol.dispose](), 100);
   // Startup can still acquire resources. Cancel it, and join it before
@@ -106,12 +109,20 @@ export async function startServer(options: ServerOptions = {}) {
   const termination = createTermination({
     exit: options.exit,
     pendingReleases: releases.pending,
+    waitingFor: () => [
+      ...(joiningStart ? ['startup'] : []),
+      ...releases.waiting(),
+      ...closingOperations(),
+    ],
+    scheduleStopReport: options.scheduleStopReport,
     scheduleFatalTimeout: options.scheduleFatalTimeout,
     async close() {
       stopped = true;
       releases.cancel();
       // After a failed startup, only what its rollback could not release is left.
+      joiningStart = true;
       await starting.catch(() => {});
+      joiningStart = false;
       await releaseOrThrow(releases, 'Server shutdown failed');
     },
   });
@@ -179,6 +190,7 @@ async function startServerRuntime(
     debugLogQueries: cfg.debugLogRequests,
   });
   own('store', () => store.close(), 90, 'finishes');
+  own('library calls', startLibraryCalls, 95, stopLibraryCalls);
   const credentials = createSpeakerCredentials({
     store: store.speakers,
     secrets: createSecrets(cfg.secret),
@@ -261,6 +273,7 @@ async function startServerRuntime(
     scan,
     notify,
   });
+  await libraries.know();
   const libraryUpload = await createLibraryUpload({
     libraries,
     state,
