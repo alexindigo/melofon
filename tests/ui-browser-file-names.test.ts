@@ -33,9 +33,23 @@ const page = `document.querySelector('.settings-page')`;
 const sees = (scope: string, text: string) =>
   `(${scope})?.innerText.includes(${js(text)})`;
 
+/** A refresh disables the buttons for a moment, so look and click at once. */
 async function press(web: Browser, scope: string, label: string) {
-  await web.poll(`${button(scope, label)}?.matches(':not(:disabled)')`);
-  await web.evaluate(`${button(scope, label)}.click()`);
+  await web.poll(`(() => {
+    const el = ${button(scope, label)};
+    if (!el?.matches(':not(:disabled)')) return false;
+    el.click();
+    return true;
+  })()`);
+}
+/** Nothing has moved. What Melofon tries out in its own folder goes again. */
+async function assertUntouched(
+  root: string,
+  before: Awaited<ReturnType<typeof tree>>,
+) {
+  const { files, folders } = await tree(root);
+  assertEquals({ files, folders, own: [] }, before);
+  await eventually(async () => !(await tree(root)).own.length);
 }
 async function fill(
   web: Browser,
@@ -331,7 +345,7 @@ Deno.test({
     await press(web, page, 'Save');
     // Saved, the form closes.
     await web.poll(`!document.querySelector('[name=template]')`);
-    assertEquals(await tree(music), before);
+    await assertUntouched(music, before);
 
     // The suggestions.
     await open(web, '#/settings/proposals?filter=names');
@@ -375,7 +389,7 @@ Deno.test({
     await web.poll(sees(page, 'Stop'));
     await press(web, row('Winter Cities'), 'Move files');
     await web.poll(sees(page, '0 of 2 albums done. Waiting for the scan.'));
-    assertEquals(await tree(music), before);
+    await assertUntouched(music, before);
     await capture(web, 'names-waiting');
     held.resolve();
     held = undefined;
